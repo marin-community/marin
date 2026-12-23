@@ -20,8 +20,11 @@ verification file, and the ``state.json`` the search server repeats.
 
 import argparse
 import concurrent.futures
+import http.client
 import json
 import random
+import time
+import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -102,6 +105,10 @@ class Answer:
     def truncated(self) -> bool:
         return self.finish_reason == "length"
 
+    @property
+    def failed(self) -> bool:
+        return self.finish_reason.startswith("request-failed")
+
 
 def evidence_block(hits: list[dict]) -> str:
     """What a reader of one search call sees: its snippets, numbered."""
@@ -129,7 +136,13 @@ def served_model(base_url: str, timeout: int) -> str:
     return models["data"][0]["id"]
 
 
-def complete(base_url: str, model: str, text: str, timeout: int, max_tokens: int) -> Completion:
+COMPLETION_ATTEMPTS = 3
+"""How many times one prompt is asked before the reply is recorded as no answer."""
+
+
+def complete(
+    base_url: str, model: str, text: str, timeout: int, max_tokens: int, attempts: int = COMPLETION_ATTEMPTS
+) -> Completion:
     """One deterministic chat completion from an OpenAI-compatible endpoint, with reasoning on.
 
     The served teacher reasons at `reasoning_effort: xhigh` and writes its reasoning before the
@@ -150,10 +163,18 @@ def complete(base_url: str, model: str, text: str, timeout: int, max_tokens: int
         ).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        answer = json.loads(response.read())
-    choice = answer["choices"][0]
-    return Completion(reply=choice["message"]["content"] or "", finish_reason=choice.get("finish_reason") or "")
+    last_error = ""
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                answer = json.loads(response.read())
+            choice = answer["choices"][0]
+            return Completion(reply=choice["message"]["content"] or "", finish_reason=choice.get("finish_reason") or "")
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
+            last_error = type(error).__name__
+            if attempt + 1 < attempts:
+                time.sleep(30 * (attempt + 1))
+    return Completion(reply="", finish_reason=f"request-failed:{last_error}")
 
 
 def retrieve(root: Path, runtime: Path, queries: list[str]) -> list[list[dict]]:
@@ -208,6 +229,14 @@ def ask(base_url: str, model: str, request: Request, timeout: int, max_tokens: i
     )
 
 
+PROGRESS_EVERY = 25
+
+
+def write_checkpoint(uri: str, answers: list[Answer]) -> None:
+    """Append-safe JSONL of every finished answer, so an interrupted run resumes where it stopped."""
+    StoragePath(uri).write_text("".join(json.dumps(asdict(answer)) + "\n" for answer in answers))
+
+
 def score(answers: list[Answer]) -> dict[str, object]:
     """What a condition earned on its tasks."""
     return {
@@ -216,6 +245,7 @@ def score(answers: list[Answer]) -> dict[str, object]:
         "abstained": sum(answer.abstained for answer in answers),
         "letters": sum(answer.letter is not None for answer in answers),
         "truncated": sum(answer.truncated for answer in answers),
+        "failed": sum(answer.failed for answer in answers),
         "accuracy": round(sum(answer.correct for answer in answers) / len(answers), 4),
         "abstention_rate": round(sum(answer.abstained for answer in answers) / len(answers), 4),
         "mean_reward": round(sum(answer.reward for answer in answers) / len(answers), 4),
@@ -250,6 +280,7 @@ def main() -> None:
     parser.add_argument("--sample", type=int, default=200)
     parser.add_argument("--seed", type=int, default=20261223)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--checkpoint", help="JSONL of finished answers, appended every PROGRESS_EVERY answers")
     parser.add_argument("--timeout", type=int, default=7200, help="per-request deadline; the teacher config allows two hours")
     parser.add_argument("--max-tokens", type=int, default=MAX_OUTPUT_TOKENS, help="the reply cap the teacher serves with")
     parser.add_argument("--out", required=True)
@@ -267,11 +298,37 @@ def main() -> None:
     requests = requests_for(sample, evidence)
     print(f"tasks {len(sample)} of {len(staged)}, prompts {len(requests)}, rejected {dict(rejected)}", flush=True)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        answers = list(
-            pool.map(lambda request: ask(base_url, model, request, args.timeout, args.max_tokens), requests)
-        )
+    done: dict[tuple[str, str], Answer] = {}
+    if args.checkpoint:
+        checkpoint = StoragePath(args.checkpoint)
+        if checkpoint.exists():
+            for line in checkpoint.read_text().splitlines():
+                record = json.loads(line)
+                answer = Answer(**record)
+                done[(answer.task_id, answer.condition)] = answer
+            print(f"resumed {len(done)} answers from {args.checkpoint}", flush=True)
+    pending = [request for request in requests if (request.task_id, request.condition) not in done]
+    print(f"asking {len(pending)} of {len(requests)} prompts", flush=True)
+
+    def record(answer: Answer) -> None:
+        done[(answer.task_id, answer.condition)] = answer
+
+    if pending:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+            futures = [
+                pool.submit(ask, base_url, model, request, args.timeout, args.max_tokens) for request in pending
+            ]
+            for finished, future in enumerate(concurrent.futures.as_completed(futures), start=1):
+                record(future.result())
+                if finished % PROGRESS_EVERY == 0 or finished == len(pending):
+                    print(f"answered {finished} of {len(pending)}", flush=True)
+                    if args.checkpoint:
+                        write_checkpoint(args.checkpoint, list(done.values()))
+
+    answers = [done[(request.task_id, request.condition)] for request in requests]
     summary = summarize(answers)
+    if sum(answer.failed for answer in answers) > len(answers) // 5:
+        raise RuntimeError(f"{sum(answer.failed for answer in answers)} of {len(answers)} requests failed")
     StoragePath(args.out).write_text(
         json.dumps(
             {"model": model, "sample": len(sample), "summary": summary, "answers": [asdict(a) for a in answers]},
