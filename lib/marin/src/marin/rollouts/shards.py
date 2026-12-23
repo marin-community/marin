@@ -40,7 +40,7 @@ from rolloutengine.completion import CompletionModel
 from rolloutengine.models import Model, RolloutLimits
 from shellbox.context import ShellboxContext
 from shellbox.image import DOCKERFILE, DockerBuildContext, InlineFile, TaskResource
-from shellbox.machine import CommandSemantics, NetworkPolicy
+from shellbox.machine import DAYTONA_MAX_SANDBOX_DISK_MB, CommandSemantics, NetworkPolicy
 from shellbox.requirements import DOCKER_IMAGE_PATTERN
 from taskcompendium.evaluation.corpus import (
     MANIFEST_FILENAME,
@@ -121,8 +121,6 @@ HARNESS_CHAT = "chat"
 RETRYABLE_OUTCOMES = frozenset({Outcome.INFRA_ERROR.value, Outcome.UNAVAILABLE.value})
 # Metric the shard protocol declares; the separate grading pass fills the parquet's grade column.
 SHARD_METRIC = "score"
-# The program caps an agentic sandbox's disk here, because the provider rejects a larger request.
-SANDBOX_DISK_CAP_MB = 10 * 1024
 # The rollout table's columns, in the plan's order.
 ROLLOUT_COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
     ("task_id", pa.string()),
@@ -189,7 +187,7 @@ class ShardRow(BaseModel):
         if ":" in self.shard_id:
             raise ValueError("A shard id must not contain ':', which separates a corpus source row")
         if len(self.task_keys) != len(self.task_ids):
-            raise ValueError(f"Shard {self.shard_id} has a task key for each task id or none")
+            raise ValueError(f"Shard {self.shard_id} needs one task key per task id")
         if len(set(self.task_keys)) != len(self.task_keys):
             raise ValueError(f"Shard {self.shard_id} repeats a task key")
         harnesses = {HARNESS_PI, HARNESS_OPENCODE} if self.agentic else {HARNESS_CHAT}
@@ -232,8 +230,8 @@ def read_seed_rows(pool: str, task_keys: Collection[str]) -> dict[str, dict[str,
     return found
 
 
-def written_task_ids(parquet: str) -> frozenset[str]:
-    """Task ids the parquet records as written; infrastructure failures stay pending for a later shard."""
+def written_task_keys(parquet: str) -> frozenset[str]:
+    """Pool task keys the parquet records as written; infrastructure failures stay pending for a later shard."""
     path = StoragePath(parquet)
     if not path.exists():
         return frozenset()
@@ -284,7 +282,7 @@ def setup_files(environment_files: str | None) -> tuple[dict[str, str], dict[str
 def environment_requirements(
     environment: str, environment_files: str | None, workdir: str | None
 ) -> EnvironmentRequirements:
-    """Translate the pool's own environment spec into Shellbox requirements without resizing it."""
+    """Translate the pool's own environment spec into Shellbox requirements, capping only the disk."""
     document = _environment_document(environment)
     kind = document.get("type")
     files, _ = setup_files(environment_files)
@@ -297,7 +295,7 @@ def environment_requirements(
         if document.get(name) is not None:
             common[name] = document[name]
     if document.get("storage_mb") is not None:
-        common["storage_mb"] = min(document["storage_mb"], SANDBOX_DISK_CAP_MB)
+        common["storage_mb"] = min(document["storage_mb"], DAYTONA_MAX_SANDBOX_DISK_MB)
     if kind == "image":
         image = document.get("image")
         if not image:
@@ -333,7 +331,7 @@ def _build_context(dockerfile: str, files: dict[str, str]) -> DockerBuildContext
 def disk_gb(environment: str | None) -> tuple[int | None, int]:
     """The disk a row declares and the disk the program applies, both in whole GB."""
     declared_mb = None if not environment else _environment_document(environment).get("storage_mb")
-    applied_mb = min(declared_mb or SANDBOX_DISK_CAP_MB, SANDBOX_DISK_CAP_MB)
+    applied_mb = min(declared_mb or DAYTONA_MAX_SANDBOX_DISK_MB, DAYTONA_MAX_SANDBOX_DISK_MB)
     declared = None if declared_mb is None else math.ceil(declared_mb / 1024)
     return declared, math.ceil(applied_mb / 1024)
 
@@ -560,8 +558,8 @@ def rollout_row(
     metrics = raw.get("rollout_metrics") or {}
     outcome = attempt.get("outcome")
     # Retryable and invalid attempts record why they failed; a finished rollout has no error class.
-    retried_in_a_later_shard = outcome in RETRYABLE_OUTCOMES or outcome == Outcome.INVALID_TASK.value
-    error_class = (failure.get("exception_type") or outcome) if retried_in_a_later_shard else None
+    unfinished = outcome in RETRYABLE_OUTCOMES or outcome == Outcome.INVALID_TASK.value
+    error_class = (failure.get("exception_type") or outcome) if unfinished else None
     return {
         "task_id": row["TASK_ID"],
         "pool_task_key": row["POOL_TASK_KEY"],
@@ -599,7 +597,7 @@ def collect_rollout_rows(
     seed_rows: Mapping[str, Mapping[str, Any]],
     run_id: str,
 ) -> list[dict[str, Any]]:
-    """One row per task from the archive's latest finished attempt, in shard order."""
+    """One row per pool task key from the archive's latest finished attempt, in shard order."""
     reader = ReadView(archive)
     latest: dict[str, Mapping[str, Any]] = {}
     for row in reader.iter_rows(ATTEMPTS_TABLE):
@@ -621,10 +619,10 @@ def collect_rollout_rows(
 
 
 def merge_rollout_rows(path: str, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Join freshly collected rows over the parquet's existing ones, keeping one row per task id."""
+    """Join freshly collected rows over the parquet's existing ones, keeping one row per pool task key."""
     existing = _read_parquet(StoragePath(path)) if StoragePath(path).exists() else []
-    merged = {row["task_id"]: row for row in existing}
-    merged.update({row["task_id"]: row for row in rows})
+    merged = {row["pool_task_key"]: row for row in existing}
+    merged.update({row["pool_task_key"]: row for row in rows})
     return list(merged.values())
 
 
@@ -724,7 +722,7 @@ async def run_shard(
             f"but the run config serves {config.model.name} at {config.model.revision}"
         )
     seed_rows = read_seed_rows(shard.pool, shard.task_keys)
-    done = written_task_ids(rollout_parquet)
+    done = written_task_keys(rollout_parquet)
     pending = [task_key for task_key in shard.task_keys if task_key not in done]
     if not pending:
         logger.info("Shard %s is complete: %d tasks written", shard.shard_id, len(shard.task_keys))
@@ -882,7 +880,7 @@ def main() -> None:
     arguments = parser.parse_args()
     if arguments.dry_run:
         shard = {row.shard_id: row for row in read_shard_manifest(arguments.manifest)}[arguments.shard]
-        done = written_task_ids(arguments.rollout_parquet)
+        done = written_task_keys(arguments.rollout_parquet)
         written = len([task_key for task_key in shard.task_keys if task_key in done])
         counts = {"shard": shard.shard_id, "tasks": len(shard.task_ids), "written": written}
         print(json.dumps({**counts, "pending": counts["tasks"] - counts["written"]}, indent=2))

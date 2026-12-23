@@ -6,6 +6,7 @@
 import base64
 import json
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pyarrow as pa
@@ -21,6 +22,9 @@ from shellbox.image import DOCKERFILE, DockerBuildContext
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.models import NoGrader
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import PreTrainedTokenizerFast
 
 POOL_COLUMNS = [
     "POOL_TASK_KEY",
@@ -106,13 +110,17 @@ def shard(
 
 
 def run_config(
-    *, context_window: int = 4096, pi_thinking_format: str | None = None, trust_remote_code: bool = False
+    *,
+    context_window: int = 4096,
+    pi_thinking_format: str | None = None,
+    tokenizer: str = "fixture",
+    trust_remote_code: bool = False,
 ) -> EvaluationRunConfig:
     return EvaluationRunConfig(
         model=ModelIdentity(
             name="fixture-teacher",
             revision="teacher-pin",
-            tokenizer="fixture",
+            tokenizer=tokenizer,
             tokenizer_revision="tokenizer-pin",
             trust_remote_code=trust_remote_code,
             context_window=context_window,
@@ -286,7 +294,7 @@ def test_shard_corpus_round_trips_through_the_published_reader(tmp_path):
         shards.shard_corpus(root, other, protocol, shard=fixture)
 
 
-def test_written_task_ids_exclude_infrastructure_failures(tmp_path):
+def test_written_task_keys_exclude_infrastructure_failures(tmp_path):
     path = str(tmp_path / "shard.parquet")
     rows = [
         {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "pool_task_key": "a", "outcome": "graded"},
@@ -297,8 +305,21 @@ def test_written_task_ids_exclude_infrastructure_failures(tmp_path):
     ]
     pq.write_table(pa.Table.from_pylist(rows, schema=shards.ROLLOUT_SCHEMA), path)
 
-    assert shards.written_task_ids(path) == {"a", "d", "e"}
-    assert shards.written_task_ids(str(tmp_path / "absent.parquet")) == frozenset()
+    assert shards.written_task_keys(path) == {"a", "d", "e"}
+    assert shards.written_task_keys(str(tmp_path / "absent.parquet")) == frozenset()
+
+
+def test_a_rollout_merge_keeps_rows_whose_pool_task_keys_share_a_task_id(tmp_path):
+    path = str(tmp_path / "shard.parquet")
+    written = {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "task_id": "fixture:a", "outcome": "graded"}
+    shards.write_rollout_parquet(path, [{**written, "pool_task_key": "first"}, {**written, "pool_task_key": "second"}])
+
+    merged = shards.merge_rollout_rows(path, [{**written, "pool_task_key": "second", "outcome": "invalid_task"}])
+
+    assert sorted((row["pool_task_key"], row["outcome"]) for row in merged) == [
+        ("first", "graded"),
+        ("second", "invalid_task"),
+    ]
 
 
 def test_a_rollout_row_measures_the_attempt(tmp_path):
@@ -416,7 +437,7 @@ async def test_a_shard_records_finished_tasks_when_one_fails(tmp_path):
 
     rows = pq.read_table(output).to_pylist()
     assert [(row["task_id"], row["outcome"]) for row in rows] == [("fixture:a", "graded"), ("fixture:b", "infra_error")]
-    assert shards.written_task_ids(output) == {"fixture:a"}
+    assert shards.written_task_keys(output) == {"fixture:a"}
 
 
 @pytest.mark.asyncio
@@ -486,17 +507,40 @@ def test_main_reports_a_dry_run(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {"shard": "fixture-source-1", "tasks": 1, "written": 0, "pending": 1}
 
 
-class _TokenizerLoaded(RuntimeError):
-    """Load a custom-code tokenizer is the last step this test reaches; the rest calls a served teacher."""
+def custom_code_tokenizer(root: Path) -> tuple[Path, Path]:
+    """Save a tokenizer whose config points at custom code, and the file that code writes when it runs."""
+    directory = root / "custom-tokenizer"
+    PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"<unk>": 0, "<s>": 1, "a": 2}, unk_token="<unk>")), bos_token="<s>"
+    ).save_pretrained(directory)
+    marker = root / "custom-code-ran"
+    (directory / "custom_tokenizer.py").write_text(
+        "import pathlib\n"
+        "from transformers import PreTrainedTokenizerFast\n"
+        f"pathlib.Path({str(marker)!r}).write_text('ran')\n"
+        "class CustomTokenizer(PreTrainedTokenizerFast):\n"
+        "    pass\n"
+    )
+    config_path = directory / "tokenizer_config.json"
+    tokenizer_config = json.loads(config_path.read_text())
+    tokenizer_config["auto_map"] = {"AutoTokenizer": ["custom_tokenizer.CustomTokenizer", None]}
+    config_path.write_text(json.dumps(tokenizer_config))
+    return directory, marker
 
 
-def test_execute_shard_loads_a_custom_code_tokenizer_when_the_teacher_declares_it(tmp_path, monkeypatch):
-    def custom_code_tokenizer(name: str, *, revision: str, trust_remote_code: bool) -> None:
-        if not trust_remote_code:
-            raise ValueError(f"{name} ships custom tokenizer code; it does not load without trust_remote_code")
-        raise _TokenizerLoaded
+def test_execute_shard_runs_a_teachers_tokenizer_code_only_when_its_model_declares_it(tmp_path, monkeypatch):
+    directory, marker = custom_code_tokenizer(tmp_path)
+    loaded: list[object] = []
 
-    monkeypatch.setattr(shards, "load_tokenizer", custom_code_tokenizer)
+    async def record_run(_shard, **arguments):
+        loaded.append(arguments["tokenizer"])
+
+    @asynccontextmanager
+    async def unused_client(*_arguments, **_keywords):
+        yield object()
+
+    monkeypatch.setattr(shards, "run_shard", record_run)
+    monkeypatch.setattr(shards, "model_client", unused_client)
     row = shard(write_pool(tmp_path / "pool.parquet", [pool_row("fixture:a")]), ("fixture:a",))
     paths = {
         "corpus_root": str(tmp_path / "corpus"),
@@ -506,7 +550,12 @@ def test_execute_shard_loads_a_custom_code_tokenizer_when_the_teacher_declares_i
         "api_key": "unused",
     }
 
-    with pytest.raises(_TokenizerLoaded):
-        shards.execute_shard(row, config=run_config(trust_remote_code=True), **paths)
-    with pytest.raises(ValueError, match="trust_remote_code"):
-        shards.execute_shard(row, config=run_config(), **paths)
+    shards.execute_shard(row, config=run_config(tokenizer=str(directory)), **paths)
+
+    assert not marker.exists()
+    assert type(loaded[0]).__name__ != "CustomTokenizer"
+
+    shards.execute_shard(row, config=run_config(tokenizer=str(directory), trust_remote_code=True), **paths)
+
+    assert marker.exists()
+    assert type(loaded[1]).__name__ == "CustomTokenizer"
