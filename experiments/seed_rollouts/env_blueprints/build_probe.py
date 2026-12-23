@@ -62,7 +62,9 @@ def describe(error: BaseException) -> list[dict[str, str]]:
     return chain
 
 
-async def probe(key: str, *, org: str, image: str | None = None, check: str | None = None) -> dict[str, Any]:
+async def probe(
+    key: str, *, org: str, backend: str = "daytona", image: str | None = None, check: str | None = None
+) -> dict[str, Any]:
     """Build one blueprint's environment (or pull a pinned image), run its toolcheck, and report what happened."""
     blueprint = BLUEPRINTS.get(key)
     if blueprint is None and image and check:
@@ -82,10 +84,13 @@ async def probe(key: str, *, org: str, image: str | None = None, check: str | No
         startup_timeout=BUILD_TIMEOUT,
         cleanup_timeout=60,
     )
-    config = ShellboxConfig(
-        order=(Backend.DAYTONA,),
-        options={Backend.DAYTONA: {"api_key_env": ORG_KEYS[org], "image_build": "declarative"}},
-    )
+    if backend == "local":
+        config = ShellboxConfig(order=(Backend.LOCAL,))
+    else:
+        config = ShellboxConfig(
+            order=(Backend.DAYTONA,),
+            options={Backend.DAYTONA: {"api_key_env": ORG_KEYS[org], "image_build": "declarative"}},
+        )
     report: dict[str, Any] = {"blueprint": key, "org": org, "sources": blueprint_sources().get(key, [])}
     started = time.monotonic()
     try:
@@ -113,6 +118,7 @@ async def main() -> None:
     parser.add_argument("--blueprint", action="append", help="Blueprint key to probe; default every unproven one.")
     parser.add_argument("--image", help="Pin an existing image digest to pull instead of building a blueprint.")
     parser.add_argument("--check", help="Toolcheck command for --image.")
+    parser.add_argument("--backend", default="daytona", choices=("daytona", "local"), help="Shellbox backend.")
     parser.add_argument("--org", default="rl", choices=sorted(ORG_KEYS), help="Daytona account to build in.")
     parser.add_argument("--out", required=True, help="Where to write the probe's report.")
     arguments = parser.parse_args()
@@ -120,7 +126,9 @@ async def main() -> None:
     if arguments.image:
         key = arguments.image
         logger.info("%s: pulling on %s", key, arguments.org)
-        report = await probe(key, org=arguments.org, image=arguments.image, check=arguments.check)
+        report = await probe(
+            key, org=arguments.org, backend=arguments.backend, image=arguments.image, check=arguments.check
+        )
         reports = [report]
         print(json.dumps(report, sort_keys=True), flush=True)
     else:
@@ -128,7 +136,7 @@ async def main() -> None:
         reports = []
     for key in [] if arguments.image else keys:
         logger.info("%s: building on %s", key, arguments.org)
-        report = await probe(key, org=arguments.org)
+        report = await probe(key, org=arguments.org, backend=arguments.backend)
         logger.info("%s: %s in %.0f s", key, "passed" if report["passed"] else "FAILED", report["seconds"])
         reports.append(report)
         print(json.dumps(report, sort_keys=True), flush=True)
