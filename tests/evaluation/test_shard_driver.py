@@ -105,13 +105,16 @@ def shard(
     )
 
 
-def run_config(*, context_window: int = 4096, pi_thinking_format: str | None = None) -> EvaluationRunConfig:
+def run_config(
+    *, context_window: int = 4096, pi_thinking_format: str | None = None, trust_remote_code: bool = False
+) -> EvaluationRunConfig:
     return EvaluationRunConfig(
         model=ModelIdentity(
             name="fixture-teacher",
             revision="teacher-pin",
             tokenizer="fixture",
             tokenizer_revision="tokenizer-pin",
+            trust_remote_code=trust_remote_code,
             context_window=context_window,
             serving={"backend": "constant-reply"},
         ),
@@ -481,3 +484,29 @@ def test_main_reports_a_dry_run(tmp_path, monkeypatch, capsys):
     shards.main()
 
     assert json.loads(capsys.readouterr().out) == {"shard": "fixture-source-1", "tasks": 1, "written": 0, "pending": 1}
+
+
+class _TokenizerLoaded(RuntimeError):
+    """Load a custom-code tokenizer is the last step this test reaches; the rest calls a served teacher."""
+
+
+def test_execute_shard_loads_a_custom_code_tokenizer_when_the_teacher_declares_it(tmp_path, monkeypatch):
+    def custom_code_tokenizer(name: str, *, revision: str, trust_remote_code: bool) -> None:
+        if not trust_remote_code:
+            raise ValueError(f"{name} ships custom tokenizer code; it does not load without trust_remote_code")
+        raise _TokenizerLoaded
+
+    monkeypatch.setattr(shards, "load_tokenizer", custom_code_tokenizer)
+    row = shard(write_pool(tmp_path / "pool.parquet", [pool_row("fixture:a")]), ("fixture:a",))
+    paths = {
+        "corpus_root": str(tmp_path / "corpus"),
+        "archive_root": str(tmp_path / "archive"),
+        "rollout_parquet": str(tmp_path / "rollouts.parquet"),
+        "endpoint": "http://solver.test/v1",
+        "api_key": "unused",
+    }
+
+    with pytest.raises(_TokenizerLoaded):
+        shards.execute_shard(row, config=run_config(trust_remote_code=True), **paths)
+    with pytest.raises(ValueError, match="trust_remote_code"):
+        shards.execute_shard(row, config=run_config(), **paths)
