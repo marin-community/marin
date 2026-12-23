@@ -1084,13 +1084,8 @@ class InferenceEngine:
         if window_capacity is not None:
             if not isinstance(model, SnowballLMHeadModel):
                 raise ValueError("A compact window cache requires a Snowball model")
-            page_size = table.page_size
             window = model.config.sliding_window
-            prefill_size = config.max_prefill_size or table.max_len_per_seq
-            # Pin one tail per active request and budget all writes during the largest prefill.
-            tail_pages = (window + page_size - 1) // page_size + 1
-            prefill_pages = (prefill_size + page_size - 1) // page_size + config.max_seqs_in_prefill
-            min_pages = config.max_seqs * tail_pages + prefill_pages
+            min_pages = _window_working_set_pages(config, table, window, config.max_seqs)
             if not min_pages <= window_capacity < table.num_pages:
                 raise ValueError(f"Compact window cache capacity must be in [{min_pages}, {table.num_pages})")
             window_pages = WindowPageMap.init(table.num_pages, window_capacity, window)
