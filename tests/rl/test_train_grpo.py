@@ -226,6 +226,19 @@ def test_offline_grpo_main_resume_preserves_state_and_rejects_disabled_restore(t
                 trainer=dataclasses.replace(config.trainer, load_checkpoint=False),
             )
         )
+    with pytest.raises(ValueError, match="complete checkpoint restoration"):
+        main(
+            dataclasses.replace(
+                config, stop_after=None, trainer=dataclasses.replace(config.trainer, allow_partial_checkpoint=True)
+            )
+        )
+    alternate = dataclasses.replace(config.trainer.checkpointer, temporary_base_path=str(tmp_path / "other-run"))
+    with pytest.raises(ValueError, match="same root"):
+        main(
+            dataclasses.replace(
+                config, stop_after=None, trainer=dataclasses.replace(config.trainer, checkpointer=alternate)
+            )
+        )
     after_rejection = _arrays(restore(f"{checkpoint_root}/step-1"))
     for saved, restored in zip(first_step, after_rejection, strict=True):
         np.testing.assert_array_equal(saved, restored)
@@ -249,3 +262,14 @@ def test_offline_grpo_main_resume_preserves_state_and_rejects_disabled_restore(t
     assert resumed_export.keys() == uninterrupted_export.keys()
     for name in resumed_export:
         np.testing.assert_array_equal(resumed_export[name], uninterrupted_export[name])
+
+
+@pytest.mark.parametrize(
+    "location", ["https://store.invalid/capture?key=canary", "https://canary@store.invalid/capture"]
+)
+def test_offline_grpo_rejects_credentials_before_tracking(tmp_path, offline_config, location):
+    with pytest.raises(ValueError, match="credential-free") as exc:
+        main(dataclasses.replace(offline_config, captures=[location, *offline_config.captures[1:]]))
+    assert "canary" not in str(exc.value)
+    assert not (tmp_path / "metrics").exists()
+    assert not (tmp_path / "checkpoints").exists()

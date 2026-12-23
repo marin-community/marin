@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
+import hashlib
 
 import numpy as np
 import pytest
@@ -43,3 +44,18 @@ def test_captured_rollout_rejects_loss_outside_the_response(tmp_path):
 
     with pytest.raises(ValueError, match="contained in response_mask"):
         write_captured_rollout(path, dataclasses.replace(capture, loss_mask=np.ones_like(capture.loss_mask)), {})
+
+
+def test_capture_writer_owns_schema_and_reader_rejects_replaced_batch(tmp_path):
+    path = tmp_path / "batch.npz"
+    capture = _capture()
+    write_captured_rollout(str(path), capture, {"step": 1})
+    original = hashlib.sha256(path.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="schema_version"):
+        write_captured_rollout(str(path), capture, {"schema_version": 2})
+    _, manifest = read_captured_rollout(str(path), expected_sha256=original)
+    assert manifest["step"] == 1
+
+    write_captured_rollout(str(path), capture, {"step": 2})
+    with pytest.raises(ValueError, match="capture changed"):
+        read_captured_rollout(str(path), expected_sha256=original)

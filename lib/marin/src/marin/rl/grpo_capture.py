@@ -4,6 +4,8 @@
 """Portable, pickle-free captures for offline GRPO learning."""
 
 import dataclasses
+import hashlib
+import io
 import json
 from dataclasses import dataclass
 
@@ -64,6 +66,8 @@ class CapturedRollout:
 
 def write_captured_rollout(uri: str, rollout: CapturedRollout, manifest: dict) -> None:
     """Write a rollout capture and its provenance through the configured filesystem."""
+    if "schema_version" in manifest:
+        raise ValueError("schema_version is reserved for the GRPO capture writer")
     rollout.validate()
     arrays = {
         field.name: value for field in dataclasses.fields(rollout) if (value := getattr(rollout, field.name)) is not None
@@ -75,9 +79,12 @@ def write_captured_rollout(uri: str, rollout: CapturedRollout, manifest: dict) -
         np.savez_compressed(output, **arrays)
 
 
-def read_captured_rollout(uri: str) -> tuple[CapturedRollout, dict]:
+def read_captured_rollout(uri: str, *, expected_sha256: str | None = None) -> tuple[CapturedRollout, dict]:
     """Read a capture without allowing executable pickle payloads."""
-    with StoragePath(uri).open("rb") as source, np.load(source, allow_pickle=False) as archive:
+    data = StoragePath(uri).read_bytes()
+    if expected_sha256 is not None and hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError("GRPO capture changed after continuation validation")
+    with np.load(io.BytesIO(data), allow_pickle=False) as archive:
         manifest = json.loads(str(archive["manifest"]))
         if manifest["schema_version"] != SCHEMA_VERSION:
             raise ValueError(f"Unsupported GRPO capture schema: {manifest['schema_version']}")

@@ -10,6 +10,7 @@ import logging
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
+from urllib.parse import urlsplit
 
 import draccus
 import equinox as eqx
@@ -35,6 +36,8 @@ from transformers import AutoTokenizer
 from marin.rl.grpo_capture import CapturedRollout, read_captured_rollout
 
 logger = logging.getLogger(__name__)
+# The source host reads the entire rollout stream before comparing the contract.
+_CONTRACT_TIMEOUT = 3600.0
 
 
 @dataclass
@@ -190,6 +193,14 @@ def _capture_identity(uri: str) -> _CaptureIdentity:
 
 
 def _validate_config(config: OfflineGrpoConfig) -> None:
+    for uri in (*config.captures, config.initial_model, config.tokenizer, config.hf_save_path):
+        location = urlsplit(uri)
+        if location.username is not None or location.query or location.fragment:
+            raise ValueError("Use credential-free GRPO locations without query strings or fragments")
+    if config.trainer.checkpointer.temporary_base_path is not None:
+        raise ValueError("Offline GRPO must restore from the same root as its continuation contract")
+    if config.trainer.allow_partial_checkpoint:
+        raise ValueError("Offline GRPO requires complete checkpoint restoration")
     if config.trainer.initialize_from or config.trainer.load_checkpoint_path:
         raise ValueError("Resume offline runs using the same checkpointer base path and run id")
     if config.trainer.batch_axis_name != "batch":
@@ -220,13 +231,18 @@ def _continuation_contract(config: OfflineGrpoConfig, microbatch_size: int) -> _
     )
 
 
-def _validate_or_write_continuation_contract(trainer: Trainer, config: OfflineGrpoConfig, microbatch_size: int) -> None:
+def _validate_or_write_continuation_contract(
+    trainer: Trainer, config: OfflineGrpoConfig, microbatch_size: int
+) -> list[str]:
+    digests: list[str] = []
     error: Exception | None = None
     error_message: str | None = None
     if jax.process_index() == 0:
         try:
             contract_path = StoragePath(trainer.checkpoint_path) / "offline-grpo.json"
-            payload = dataclasses.asdict(_continuation_contract(config, microbatch_size))
+            contract = _continuation_contract(config, microbatch_size)
+            digests = [capture.sha256 for capture in contract.captures]
+            payload = dataclasses.asdict(contract)
             has_checkpoint = any(is_checkpoint_path(path) for path in trainer.checkpoint_search_paths)
             if has_checkpoint and trainer.config.load_checkpoint is False:
                 raise ValueError("Existing offline checkpoints require restoration; use a fresh run id to restart")
@@ -245,11 +261,12 @@ def _validate_or_write_continuation_contract(trainer: Trainer, config: OfflineGr
             # failure, or peers would hang while initializing the trainer state.
             error = exc
             error_message = f"Offline continuation contract failed: {type(exc).__name__}: {exc}"
-    error_message = multihost_broadcast_sync(error_message)
+    error_message, digests = multihost_broadcast_sync((error_message, digests), timeout=_CONTRACT_TIMEOUT)
     if error is not None:
         raise error
     if error_message is not None:
         raise RuntimeError(error_message)
+    return digests
 
 
 def _initial_state(trainer: Trainer, config: OfflineGrpoConfig, context, tokenizer: AutoTokenizer):
@@ -271,11 +288,11 @@ def _initial_state(trainer: Trainer, config: OfflineGrpoConfig, context, tokeniz
     )
 
 
-def _train_captures(trainer: Trainer, state, config: OfflineGrpoConfig, tokenizer: AutoTokenizer):
+def _train_captures(trainer: Trainer, state, config: OfflineGrpoConfig, tokenizer: AutoTokenizer, digests: list[str]):
     end_step = config.stop_after or config.trainer.num_train_steps
     while int(state.step) < end_step:
         uri = config.captures[int(state.step)]
-        rollout, manifest = read_captured_rollout(uri)
+        rollout, manifest = read_captured_rollout(uri, expected_sha256=digests[int(state.step)])
         if manifest["tokenizer"] != config.tokenizer:
             raise ValueError("Capture tokenizer does not match the policy tokenizer")
         if rollout.sequences.min() < 0 or rollout.sequences.max() >= len(tokenizer):
@@ -318,9 +335,9 @@ def main(config: OfflineGrpoConfig):
     with Trainer(
         config.trainer, config.optimizer.build(config.trainer.num_train_steps), loss, add_default_hooks=False
     ) as trainer:
-        _validate_or_write_continuation_contract(trainer, config, microbatch_size)
+        digests = _validate_or_write_continuation_contract(trainer, config, microbatch_size)
         state = _initial_state(trainer, config, context, tokenizer)
-        state = _train_captures(trainer, state, config, tokenizer)
+        state = _train_captures(trainer, state, config, tokenizer, digests)
         if int(state.step) == config.trainer.num_train_steps:
             assert context.converter is not None
             context.converter.save_pretrained(state.model, config.hf_save_path, upload_to_hf=False)
