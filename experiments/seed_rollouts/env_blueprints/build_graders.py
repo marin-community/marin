@@ -28,7 +28,13 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.seed_rollouts.env_blueprints.graders.lean_workspace import lean_workspace_row
-from experiments.seed_rollouts.env_blueprints.graders.sources import RULES, GradeRule, grader_for, upstream_rows
+from experiments.seed_rollouts.env_blueprints.graders.sources import (
+    RULES,
+    GradeRule,
+    grader_for,
+    threejs_workspace_row,
+    upstream_rows,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("blueprint-graders")
@@ -50,6 +56,7 @@ COLUMNS = (
     "ANSWER_TYPE",
 )
 LEAN_WORKSPACE = "lean_workspace"
+THREEJS_SCENE = "threejs_scene"
 PROBE_CHARS = 24
 
 
@@ -140,6 +147,24 @@ NO_EXTRAS: dict[str, Any] = {
 }
 
 
+def built_row(pool_row: dict[str, Any], source: str, built: dict[str, Any]) -> dict[str, Any]:
+    """One grader row from a builder that also states the row's environment, resources and answer type."""
+    return {
+        "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
+        "SOURCE": source,
+        "TASK_ID": pool_row["TASK_ID"],
+        "GRADER": json.dumps(built["grader"], sort_keys=True),
+        "TASK": built["task"],
+        "UNGRADEABLE_REASON": None,
+        "ENVIRONMENT": json.dumps(built["environment"], sort_keys=True) if built["environment"] else None,
+        "VERIFIER_RESOURCES": (
+            json.dumps(built["verifier_resources"], sort_keys=True) if built["verifier_resources"] else None
+        ),
+        "OUTPUT_PATHS": json.dumps(built["output_paths"]) if built["output_paths"] else None,
+        "ANSWER_TYPE": built["answer_type"],
+    }
+
+
 def ungradeable(pool_row: dict[str, Any], source: str, reason: str) -> dict[str, Any]:
     return {
         "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
@@ -158,25 +183,19 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
     agree = 0
     stated = 0
     for pool_row in rows:
+        if rule.build == THREEJS_SCENE:
+            built_scene = threejs_workspace_row(pool_row["TASK"])
+            if built_scene is None:
+                out.append(ungradeable(pool_row, rule.source, "the row states no scene"))
+                continue
+            out.append(built_row(pool_row, rule.source, built_scene))
+            continue
         if rule.build == LEAN_WORKSPACE:
             built_lean = lean_workspace_row(rule.source, pool_row["TASK"])
             if built_lean is None:
                 out.append(ungradeable(pool_row, rule.source, "its theorem does not freeze into a Lean contract"))
                 continue
-            out.append(
-                {
-                    "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
-                    "SOURCE": rule.source,
-                    "TASK_ID": pool_row["TASK_ID"],
-                    "GRADER": json.dumps(built_lean["grader"], sort_keys=True),
-                    "TASK": built_lean["task"],
-                    "UNGRADEABLE_REASON": None,
-                    "ENVIRONMENT": json.dumps(built_lean["environment"], sort_keys=True),
-                    "VERIFIER_RESOURCES": json.dumps(built_lean["verifier_resources"], sort_keys=True),
-                    "OUTPUT_PATHS": json.dumps(built_lean["output_paths"]),
-                    "ANSWER_TYPE": built_lean["answer_type"],
-                }
-            )
+            out.append(built_row(pool_row, rule.source, built_lean))
             continue
         suffix = pool_row["TASK_ID"].split(":", 1)[1]
         if rule.shape.endswith("by_index"):
@@ -288,7 +307,11 @@ def main() -> None:
     for rule in rules:
         logger.info("%s: reading its upstream dataset", rule.source)
         try:
-            table = identity(rule) if rule.build != LEAN_WORKSPACE else {"keyed": {}, "ordered": [], "scenes": {}}
+            table = (
+                identity(rule)
+                if rule.build not in (LEAN_WORKSPACE, THREEJS_SCENE)
+                else {"keyed": {}, "ordered": [], "scenes": {}}
+            )
             built, stats = graded_rows(rule, pool[rule.source], table)
         except ValueError as error:
             # A join this lane cannot verify contributes no graders: a wrong reference would grade the

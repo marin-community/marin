@@ -336,13 +336,27 @@ def cadquery_grader(row: dict[str, Any]) -> tuple[dict[str, Any], str | None] | 
     return script_grader(cadquery_solid, config), prompt
 
 
-def threejs_grader(row: dict[str, Any]) -> tuple[dict[str, Any], None] | None:
-    """A render grader: the answer's HTML must draw a three.js scene under the environment's Chromium."""
-    messages = row.get("messages")
-    if not isinstance(messages, list) or not messages:
-        return None
+SCENE_PATH = "/workspace/scene.html"
+
+
+def threejs_workspace_row(task: str) -> dict[str, Any] | None:
+    """A render grader over the workspace file the model saves, and the prompt that names its path.
+
+    The scene is the HTML file the model writes in its sandbox, not its closing message, so the row
+    declares ``output_paths`` for that file and the grader renders it there.
+    """
     script = Path(__file__).parent / "threejs_scene.js"
-    return node_script_grader(script, {"min_screenshot_bytes": 6000}), None
+    grader = node_script_grader(script, {"answer_path": SCENE_PATH, "min_screenshot_bytes": 6000})
+    grader["answer_path"] = None
+    prompt = f"{task.rstrip()}\n\nSave the complete HTML file at `{SCENE_PATH}` in your workspace before you answer."
+    return {
+        "grader": grader,
+        "environment": None,
+        "verifier_resources": None,
+        "output_paths": [SCENE_PATH],
+        "answer_type": "file",
+        "task": prompt,
+    }
 
 
 BUILDERS = {
@@ -353,7 +367,6 @@ BUILDERS = {
     "svg_drawing": svg_grader,
     "alea_gold": alea_grader,
     "cadquery": cadquery_grader,
-    "threejs_scene": threejs_grader,
 }
 
 
