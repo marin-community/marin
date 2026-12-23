@@ -112,6 +112,8 @@ def test_complete_minibatch_weights_match_skyrl_loss_and_gradient(microbatches):
     # Exercise both clipped signs, unclipped tokens, variable masks, and global
     # normalization with very different eligible-token counts in each slice.
     deltas = torch.linspace(-0.5, 0.5, 24).reshape(8, 3)
+    deltas[0, 0] = 0.5
+    deltas[0, 2] = 0.1
     logprobs = (data["action_log_probs"] + deltas).requires_grad_()
     weights = policy_data_weights(data["loss_mask"], data["response_span_tags"], config.think_token_weight)
     counts = step_counts(
@@ -153,6 +155,8 @@ def test_complete_minibatch_weights_match_skyrl_loss_and_gradient(microbatches):
     expected_grad = torch.autograd.grad(expected, logprobs, retain_graph=True)[0]
     actual_grad = torch.autograd.grad(actual, logprobs)[0]
     torch.testing.assert_close(actual_grad, expected_grad, atol=1e-7, rtol=1e-6)
+    assert actual_grad[0, 0] == actual_grad[1, 0] == 0
+    assert actual_grad[0, 2] != 0
 
 
 def test_masked_nan_scores_and_credit_are_sanitized_without_mutating_input():

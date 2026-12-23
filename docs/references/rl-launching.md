@@ -454,7 +454,8 @@ Select `trainer.strategy: levanter` for a Snowball policy with JAX optimizer
 state and disaggregated SkyRL rollout engines. Supply the learner Python
 environment and mesh under `trainer.policy.levanter_config`. The product of
 the mesh axes must equal the full policy GPU allocation, and a complete
-optimizer minibatch must divide across the data and expert axes.
+optimizer minibatch after trajectory selection must divide across the data
+and expert axes. Scoring and updates use the same microbatch size per GPU.
 
 This strategy publishes through the existing expert-block transport. The JAX
 learner emits frozen weights to host memory, and the Torch sender stages those

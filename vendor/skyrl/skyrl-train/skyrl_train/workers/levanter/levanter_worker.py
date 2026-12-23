@@ -13,8 +13,8 @@ from omegaconf import OmegaConf
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 from marin.rl.levanter_worker_protocol import LearnerProcess
+from skyrl_train.config.driver_validation import validate_levanter_cfg
 from skyrl_train.config.trajectory_selection import optimization_samples_per_prompt
-from skyrl_train.config.validation import validate_levanter_algorithm
 from skyrl_train.distributed.dispatch import ActorInfo, MeshRank, concatenate_outputs_after_mesh_dispatch
 from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
 from skyrl_train.weight_sync.expert_block.levanter_sender import LevanterExpertBlockSender
@@ -35,17 +35,9 @@ def _child_environment(python_executable: str, memory_fraction: float) -> dict[s
 
 
 def _runtime_config(cfg, *, model_path: str, num_training_steps: int, process_id: int, coordinator_address: str) -> dict:
-    validate_levanter_algorithm(cfg.trainer.algorithm)
+    validate_levanter_cfg(cfg)
     optimizer = cfg.trainer.policy.optimizer_config
-    if optimizer.optimizer != "AdamW" or optimizer.scheduler != "constant_with_warmup" or optimizer.num_warmup_steps != 0:
-        raise ValueError("The native quick-loop learner supports constant AdamW without warmup")
     extra = OmegaConf.to_container(optimizer.optimizer_kwargs, resolve=True)
-    if set(extra) - {"eps"}:
-        raise ValueError(f"Unsupported native AdamW options: {sorted(set(extra) - {'eps'})}")
-    if float(cfg.generator.sampling_params.temperature) != 1.0:
-        raise ValueError("The native quick-loop learner requires policy scoring temperature=1")
-    if cfg.trainer.placement.colocate_all or cfg.trainer.offload_optimizer_during_rollouts:
-        raise ValueError("The native learner requires disaggregated, GPU-resident policy state")
     model = cfg.trainer.policy.model
     runtime = OmegaConf.to_container(cfg.trainer.policy.levanter_config, resolve=True)
     runtime["checkpoint_dir"] = cfg.trainer.ckpt_path
@@ -152,10 +144,6 @@ class LevanterHostWorker:
         output.metadata = {"train_status": status}
         return output
 
-    def init_weight_sync_state(self, inference_engine_client) -> None:
-        if self.cfg.generator.weight_sync_transport != "expert_block":
-            raise ValueError("The native learner requires expert-block publication")
-
     def expert_block_rpc(self, method: str, *args):
         replies = self._expert_block_replies(method, *args)
         # Ray's single-return RPC wraps the entire result in one ObjectRef.
@@ -195,7 +183,7 @@ class LevanterHostWorker:
         # JAX's allocator owns its buffers for the lifetime of this learner.
         return None
 
-    def close_telemetry(self) -> None:
+    def shutdown(self) -> None:
         if self.child is not None:
             try:
                 self.child.request("shutdown", {})
@@ -285,7 +273,7 @@ class LevanterRayActorGroup:
 
     def kill_actors(self, no_restart: bool = True) -> None:
         # Shutdown all child process groups concurrently before releasing GPUs.
-        refs = [actor.close_telemetry.remote() for actor in self._actor_handlers]
+        refs = [actor.shutdown.remote() for actor in self._actor_handlers]
         ray.wait(refs, num_returns=len(refs), timeout=10)
         for actor in self._actor_handlers:
             ray.kill(actor, no_restart=no_restart)

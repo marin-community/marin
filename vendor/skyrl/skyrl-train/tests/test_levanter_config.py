@@ -1,5 +1,6 @@
 """Strategy validation keeps native mesh geometry separate from Megatron DP."""
 
+import pytest
 from omegaconf import OmegaConf
 
 from skyrlrecipe import RecipePatch, sections
@@ -35,11 +36,18 @@ def test_validates_full_config_with_global_gpu_mesh_and_four_host_data_axis():
     config = levanter_config()
     # These unused Megatron dimensions must not determine native DP geometry.
     config.trainer.policy.megatron_config.tensor_model_parallel_size = 3
-    # Native forward scoring and update execution can use independent slices.
-    config.trainer.micro_forward_batch_size_per_gpu = 3
     validate_cfg(config, check_runtime_resources=False)
-    assert config.trainer.policy.levanter_config.mesh_axes.replica_dcn == 1
-    assert config.trainer.algorithm.resolved_group_advantage is not None
+    # Four prompts yield sixteen rows, too few to give every batch shard work.
+    config.trainer.policy_mini_batch_size = 4
+    with pytest.raises(ValueError, match="complete policy minibatches"):
+        validate_cfg(config, check_runtime_resources=False)
+
+
+def test_native_scoring_cannot_request_a_different_slice_from_the_learner():
+    config = levanter_config()
+    config.trainer.micro_forward_batch_size_per_gpu = 3
+    with pytest.raises(ValueError, match="equal forward and training microbatch"):
+        validate_cfg(config, check_runtime_resources=False)
 
 
 def test_authored_native_recipe_round_trip_preserves_runtime_precision_and_mesh():
@@ -76,5 +84,6 @@ def test_existing_megatron_recipe_still_validates_without_native_runtime_environ
     config = get_default_config()
     config.trainer.logger = "console"
     validate_cfg(config, check_runtime_resources=False)
-    assert config.trainer.strategy == "megatron"
-    assert config.trainer.policy.levanter_config.python_executable is None
+    config.trainer.micro_forward_batch_size_per_gpu = 3
+    with pytest.raises(ValueError, match="Megatron recomputes"):
+        validate_cfg(config, check_runtime_resources=False)

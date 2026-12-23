@@ -625,7 +625,7 @@ class BasePPOExp:
         )
 
     def get_worker_classes(self):
-        """Return policy and reference Ray actor classes."""
+        """Return policy and reference actor classes, or placeholders for native host workers."""
         if self.cfg.trainer.strategy == "levanter":
             # Levanter owns one model-free actor per host and launches JAX children.
             return None, None

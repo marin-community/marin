@@ -18,6 +18,7 @@ from marinskyrl.runtime_options import (
     BatchBuilder,
     OUTCOME_ADVANTAGE_ESTIMATORS,
     PolicyLossType,
+    WeightSyncTransport,
     reference_model_required,
 )
 from skyrl_train.config.behavior_logprobs import configure_behavior_logprob_sampling
@@ -204,6 +205,10 @@ def validate_levanter_cfg(cfg: DictConfig) -> None:
     validate_levanter_algorithm(cfg.trainer.algorithm)
     restrictions = [
         ("trainer.batch_builder=driver", cfg.trainer.batch_builder != BatchBuilder.DRIVER),
+        (
+            "equal forward and training microbatch sizes",
+            cfg.trainer.micro_forward_batch_size_per_gpu != cfg.trainer.micro_train_batch_size_per_gpu,
+        ),
         ("disaggregated placement", cfg.trainer.placement.colocate_all),
         ("whole-node policy bundles", cfg.trainer.placement.policy_per_gpu_bundles),
         ("resident optimizer state", cfg.trainer.offload_optimizer_during_rollouts),
@@ -217,7 +222,7 @@ def validate_levanter_cfg(cfg: DictConfig) -> None:
         ("no LoRA", cfg.trainer.policy.model.lora.rank != 0),
         ("sequence_parallel_size=1", cfg.trainer.policy.sequence_parallel_size != 1),
         ("policy scoring temperature=1", cfg.generator.sampling_params.temperature != 1.0),
-        ("expert-block publication", cfg.generator.weight_sync_transport != "expert_block"),
+        ("expert-block publication", cfg.generator.weight_sync_transport != WeightSyncTransport.EXPERT_BLOCK),
         ("NCCL publication", cfg.generator.weight_sync_backend != "nccl"),
     ]
     for requirement, unsupported in restrictions:

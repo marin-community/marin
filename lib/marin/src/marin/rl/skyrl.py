@@ -300,15 +300,16 @@ class SkyRLRolePlan(_InferenceGeometry):
                 f"got {self.policy_num_gpus_per_node} and {topology.gpus_per_node}"
             )
 
-        if _declared_config_value(config, "trainer.strategy") == "levanter":
-            _validate_levanter_geometry(config, self)
-            return
-
+        levanter = _declared_config_value(config, "trainer.strategy") == "levanter"
         forward_batch = _declared_config_value(config, "trainer.micro_forward_batch_size_per_gpu")
         if forward_batch is not _MISSING_CONFIG_VALUE and forward_batch != self.micro_train_batch_size_per_gpu:
+            strategy = "Levanter" if levanter else "Megatron"
             raise ValueError(
-                "Megatron requires equal micro_forward_batch_size_per_gpu and micro_train_batch_size_per_gpu"
+                f"{strategy} requires equal micro_forward_batch_size_per_gpu and micro_train_batch_size_per_gpu"
             )
+        if levanter:
+            _validate_levanter_geometry(config, self)
+            return
         for role, nodes in (
             ("policy", self.policy_num_nodes),
             ("ref", self.reference_num_nodes or self.policy_num_nodes),
