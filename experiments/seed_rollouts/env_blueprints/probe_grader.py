@@ -17,6 +17,7 @@ permissions, the toolchain's path) beside the grader's stdout, stderr and exit s
 
 import argparse
 import asyncio
+import base64
 import json
 import logging
 import tempfile
@@ -126,12 +127,16 @@ def main() -> None:
     parser.add_argument("--graders", required=True)
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--answer-file", help="Answer text to stage; defaults to a piecewise LaTeX expression.")
+    parser.add_argument("--answer-base64", help="Base64 answer text, for a probe submitted from another host.")
     parser.add_argument("--org", default="rl", choices=sorted(ORG_KEYS))
     arguments = parser.parse_args()
     configure_coreweave_s3()
     grader, row = grader_of(arguments.graders, arguments.task_id)
     environment = environment_of(arguments.task_id)
-    answer = Path(arguments.answer_file).read_text() if arguments.answer_file else DEFAULT_ANSWER
+    if arguments.answer_base64:
+        answer = base64.b64decode(arguments.answer_base64).decode("utf-8")
+    else:
+        answer = Path(arguments.answer_file).read_text() if arguments.answer_file else DEFAULT_ANSWER
     report = asyncio.run(probe(environment, grader, answer, org=arguments.org))
     print(json.dumps({"task": arguments.task_id, "source": row["SOURCE"], **report}, indent=1, sort_keys=True))
 
