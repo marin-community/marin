@@ -234,7 +234,7 @@ async def test_shutdown_waits_for_active_generation(
     wait_timeout = 20
     streamed = []
 
-    def on_tokens(choice, tokens):
+    def on_tokens(_, tokens):
         streamed.extend(tokens)
         started.set()
         assert unblock.wait(timeout=wait_timeout)
