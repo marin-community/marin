@@ -31,6 +31,7 @@ class EnvironmentBlueprint:
     key: str
     image: str
     dockerfile: str
+    check: str
     proven: bool
     note: str
 
@@ -53,6 +54,7 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
         dockerfile=(
             "FROM python:3.12-slim\n" "RUN pip install --no-cache-dir sympy numpy scipy mpmath\n" "WORKDIR /workspace\n"
         ),
+        check="python -c 'import sympy, numpy, scipy, mpmath; print(sympy.__version__)'",
         proven=True,
         note="the exact build math_tir already runs on Daytona",
     ),
@@ -60,6 +62,7 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
         key="python-plain",
         image="python:3.12-slim",
         dockerfile="FROM python:3.12-slim\nWORKDIR /app\n",
+        check="python -c 'print(1)'",
         proven=True,
         note="bare python image already in use by the tool-use and ds-1000 sources",
     ),
@@ -73,8 +76,16 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
             "&& rm -rf /var/lib/apt/lists/*\n"
             "WORKDIR /workspace\n"
         ),
+        check=(
+            "mkdir -p /tmp/check && cd /tmp/check && printf '%s\\n' "
+            "'\\documentclass[border=3pt]{standalone}' '\\usepackage{tikz}' "
+            "'\\usetikzlibrary{arrows.meta,positioning,calc}' '\\begin{document}' "
+            "'\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}' '\\end{document}' > check.tex "
+            "&& pdflatex -interaction=nonstopmode -halt-on-error check.tex >/dev/null "
+            "&& pdflatex --version | head -1 && ls check.pdf"
+        ),
         proven=False,
-        note="pdflatex so a TikZ or notation answer compiles and the log is readable",
+        note="pdflatex plus TikZ so a TikZ or notation answer compiles and the log is readable",
     ),
     "python-svg": EnvironmentBlueprint(
         key="python-svg",
@@ -83,8 +94,14 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
             "FROM python:3.12-slim\n"
             "RUN apt-get update && apt-get install -y --no-install-recommends librsvg2-bin "
             "&& rm -rf /var/lib/apt/lists/*\n"
-            "RUN pip install --no-cache-dir svgpathtools numpy lxml\n"
+            "RUN pip install --no-cache-dir svgpathtools numpy lxml pillow\n"
             "WORKDIR /workspace\n"
+        ),
+        check=(
+            "python -c 'import svgpathtools, lxml, numpy, PIL; print(svgpathtools.__name__)' "
+            '&& printf \'%s\' \'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+            '<rect width="10" height="10" fill="red"/></svg>\' > /tmp/check.svg '
+            "&& rsvg-convert -o /tmp/check.png /tmp/check.svg && ls -l /tmp/check.png"
         ),
         proven=False,
         note="parse and rasterize SVG so the model can measure or render its own drawing",
@@ -99,8 +116,13 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
             "RUN pip install --no-cache-dir cadquery\n"
             "WORKDIR /workspace\n"
         ),
+        check=(
+            "python -c 'import cadquery as cq; "
+            'box = cq.Workplane("XY").box(2, 3, 4); '
+            "print(cq.__version__, round(box.val().Volume(), 3))'"
+        ),
         proven=False,
-        note="CadQuery import plus an export the model can measure; the grader already execs the script",
+        note="CadQuery import plus a solid it can measure; the grader execs the model's script",
     ),
     "verilog": EnvironmentBlueprint(
         key="verilog",
@@ -111,6 +133,11 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
             "&& rm -rf /var/lib/apt/lists/*\n"
             "WORKDIR /workspace\n"
         ),
+        check=(
+            "printf '%s\\n' 'module top; initial begin $display(\"ok\"); $finish; end endmodule' "
+            "> /tmp/check.sv && iverilog -g2012 -o /tmp/check.out /tmp/check.sv && vvp /tmp/check.out "
+            "&& iverilog -V 2>&1 | head -1 && verilator --version"
+        ),
         proven=False,
         note="iverilog simulation and verilator lint, the two tools the partner grader runs",
     ),
@@ -118,6 +145,7 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
         key="rdkit",
         image="python:3.12-slim",
         dockerfile="FROM python:3.12-slim\nRUN pip install --no-cache-dir rdkit\nWORKDIR /workspace\n",
+        check="python -c 'from rdkit import Chem; print(Chem.MolToSmiles(Chem.MolFromSmiles(\"OCC\")))'",
         proven=False,
         note="RDKit canonicalizes a candidate SMILES so the model can check its own answer",
     ),
@@ -125,23 +153,50 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
         key="matplotlib",
         image="python:3.12-slim",
         dockerfile="FROM python:3.12-slim\nRUN pip install --no-cache-dir matplotlib pandas numpy\nWORKDIR /workspace\n",
+        check=(
+            'python -c \'import matplotlib; matplotlib.use("Agg"); '
+            "import matplotlib.pyplot as plt; import pandas, numpy; "
+            'plt.figure().savefig("/tmp/chart.png"); print(matplotlib.__version__)\''
+        ),
         proven=False,
-        note="render the requested chart and compare it with the reference",
+        note="plot the table behind a chart question and compare it with the reference chart",
     ),
     "lean-mathlib": EnvironmentBlueprint(
         key="lean-mathlib",
         image="ubuntu:24.04",
         dockerfile=(
             "FROM ubuntu:24.04\n"
-            "RUN apt-get update && apt-get install -y --no-install-recommends curl git ca-certificates "
+            "RUN apt-get update && apt-get install -y --no-install-recommends curl git ca-certificates xz-utils "
             "&& rm -rf /var/lib/apt/lists/*\n"
-            "RUN curl -sSfL https://github.com/leanprover/elan/releases/download/v4.2.4/"
-            "elan-x86_64-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin\n"
-            "RUN elan toolchain install leanprover/lean4:v4.34.1 && elan default leanprover/lean4:v4.34.1\n"
+            "ENV ELAN_HOME=/opt/elan\n"
+            "ENV PATH=/opt/elan/bin:/opt/mathlib/.lake/build/bin:$PATH\n"
+            "RUN curl -fsSL "
+            "https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz "
+            "-o /tmp/elan.tar.gz "
+            '&& echo "42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63  /tmp/elan.tar.gz" '
+            "| sha256sum -c - "
+            "&& tar -xzf /tmp/elan.tar.gz -C /tmp elan-init "
+            "&& /tmp/elan-init -y --default-toolchain none --no-modify-path "
+            "&& rm /tmp/elan.tar.gz /tmp/elan-init\n"
+            "RUN git init -q /opt/mathlib && cd /opt/mathlib "
+            "&& git fetch -q --depth 1 https://github.com/leanprover-community/mathlib4.git "
+            "d13f23b723b8a846827a245b89c10fc7d3f11612 "
+            "&& git checkout -q FETCH_HEAD "
+            '&& test "$(cat lean-toolchain)" = "leanprover/lean4:v4.34.1" '
+            '&& elan default "$(cat lean-toolchain)" '
+            "&& lake exe cache get "
+            "&& lake env printenv LEAN_PATH > /opt/mathlib/lean-path "
+            '&& readlink -f "$(elan which lean)" > /opt/mathlib/lean-bin '
+            "&& rm -rf .git && chmod -R a+rX /opt/elan /opt/mathlib\n"
             "WORKDIR /workspace\n"
         ),
+        check=(
+            "cd /tmp && printf '%s\\n' 'import Mathlib' 'theorem check (n : Nat) : n + 0 = n := by simp' > Check.lean "
+            '&& env LEAN_PATH="$(cat /opt/mathlib/lean-path)" "$(cat /opt/mathlib/lean-bin)" Check.lean '
+            "&& lean --version"
+        ),
         proven=False,
-        note="Lean 4.34.1 plus a per-task Mathlib cache; the eval grader pins the same toolchain",
+        note="Lean 4.34.1 with the Mathlib cache, the toolchain the Lean eval grader pins",
     ),
     "office": EnvironmentBlueprint(
         key="office",
@@ -153,6 +208,7 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
             "RUN pip install --no-cache-dir openpyxl python-pptx python-docx pypdf matplotlib pandas\n"
             "WORKDIR /workspace\n"
         ),
+        check="python -c 'import openpyxl, pptx, docx, pypdf, matplotlib, pandas; print(openpyxl.__version__)'",
         proven=False,
         note="build and inspect the deliverable file (xlsx/pptx/docx) the way the rubric reads it",
     ),
@@ -163,8 +219,15 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
             "FROM node:20-slim\n"
             "RUN apt-get update && apt-get install -y --no-install-recommends chromium "
             "&& rm -rf /var/lib/apt/lists/*\n"
-            "RUN npm install --no-audit --no-fund three@0.160.0 puppeteer-core@23.11.1\n"
+            "RUN npm install --no-audit --no-fund --prefix /opt/scene three@0.160.0 puppeteer-core@23.11.1\n"
             "WORKDIR /workspace\n"
+        ),
+        check=(
+            'node -e \'const three = require("/opt/scene/node_modules/three");'
+            "const scene = new three.Scene();"
+            "scene.add(new three.Mesh(new three.BoxGeometry(1, 1, 1), new three.MeshBasicMaterial()));"
+            "console.log(three.REVISION, scene.children.length)' "
+            "&& chromium --version"
         ),
         proven=False,
         note="headless Chromium with three.js so a scene renders and a screenshot can be checked",

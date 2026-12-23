@@ -76,6 +76,16 @@ def test_environment_document_carries_the_blueprint_build():
     assert modes.environment_document(modes.mode_for("MBZUAI/medix-rl-data")) is None
 
 
+def test_every_blueprint_carries_the_toolcheck_that_proves_it():
+    assert modes.BLUEPRINTS
+    for key, blueprint in modes.BLUEPRINTS.items():
+        assert blueprint.key == key
+        assert blueprint.image, f"{key} names no base image"
+        assert blueprint.dockerfile.startswith(f"FROM {blueprint.image}\n"), f"{key} builds from another base"
+        assert blueprint.check.strip(), f"{key} has no toolcheck"
+        assert blueprint.note, f"{key} has no evidence"
+
+
 def test_a_pool_without_the_mode_column_is_only_accepted_on_a_frozen_revision():
     row = {"POOL_TASK_KEY": "k", "SOURCE": "math_tir"}
     with pytest.raises(ValueError, match="no MODE"):
