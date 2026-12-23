@@ -157,14 +157,16 @@ SPECIAL_PACKAGE_HINTS = {
     "g++": "python-science",
 }
 SPLIT_ENV_DEFAULT = {
-    "gdpval": "office",
-    "paperbench": "python-science",
-    "tb_science_lite": "python-science",
-    "terminal_bench": "python-science",
-    "deepswe": "python-science",
-    "swebench_pro": "python-science",
-    "swebench_science": "python-science",
+    "gdpval": "ricardo-office",
+    "paperbench": "ricardo-ml",
+    "tb_science_lite": "ricardo-science",
+    "terminal_bench": "ricardo-science",
+    "deepswe": "ricardo-science",
+    "swebench_pro": "ricardo-science",
+    "swebench_science": "ricardo-science",
 }
+NO_GPU_RE = re.compile(r"\bno\s+gpu\b|\bwithout\s+(?:a\s+)?gpu\b|\bcpu[- ]only\b", re.I)
+COMMIT_RE = re.compile(r"\b[0-9a-f]{40}\b")
 GENERIC_DIRS = {
     "/app",
     "/workspace",
@@ -196,6 +198,9 @@ class TraceFeatures:
     urls: set[str] = field(default_factory=set)
     final_answer: str = ""
     trace_seen: bool = False
+    read_contents: dict[str, int] = field(default_factory=dict)
+    cat_files: set[str] = field(default_factory=set)
+    commit_hashes: set[str] = field(default_factory=set)
 
     def add_command(self, command: str) -> None:
         command = command.strip()
@@ -219,6 +224,7 @@ class TraceFeatures:
     def observe(self, messages: Any) -> None:
         if not isinstance(messages, list):
             return
+        pending_reads: dict[str, str] = {}
         for message in messages:
             if not isinstance(message, dict):
                 continue
@@ -243,6 +249,10 @@ class TraceFeatures:
                         command = str(arguments.get("command") or arguments.get("cmd") or "")
                         self.bash_calls += 1
                         self.add_command(command)
+                        for match in re.finditer(r"\bcat\s+([^\s;|&`]+)", command):
+                            target = match.group(1).strip("'\"")
+                            if target and not target.startswith("-") and target != ">" and "/dev/" not in target:
+                                self.cat_files.add(target)
                     elif name in {"write", "create", "apply_patch"}:
                         self.write_calls += 1
                         path = arguments.get("path") or arguments.get("file_path") or arguments.get("file")
@@ -258,6 +268,8 @@ class TraceFeatures:
                         path = arguments.get("path") or arguments.get("file_path") or arguments.get("file")
                         if path:
                             self.files_read.add(str(path))
+                            if call.get("id"):
+                                pending_reads[str(call["id"])] = str(path)
                     else:
                         command = str(arguments.get("command") or "")
                         if command:
@@ -266,6 +278,15 @@ class TraceFeatures:
                         path = arguments.get("path") or arguments.get("file_path")
                         if path:
                             self.files_read.add(str(path))
+            elif message.get("role") == "tool":
+                content = str(message.get("content") or "")
+                call_id = str(message.get("tool_call_id") or "")
+                if call_id in pending_reads:
+                    path = pending_reads.pop(call_id)
+                    if content and not content.startswith("Read image"):
+                        self.read_contents[path] = len(content)
+                for match in COMMIT_RE.findall(content[:20000]):
+                    self.commit_hashes.add(match)
 
 
 def _extract_paths(task: str) -> tuple[list[str], list[str]]:
@@ -327,30 +348,33 @@ ENGINEERING_VERB = re.compile(
 
 def _needs_gpu(task: str, features: TraceFeatures) -> bool:
     low = task.lower()
+    if NO_GPU_RE.search(task):
+        return False
     gpu_packages = any(pkg in {"torch", "tensorflow", "jax", "cuda", "cupy"} for pkg in features.packages)
-    mentions_hardware = bool(GPU_RE.search(low)) and not bool(
-        re.search(r"\b(?:no|without|not\s+have)\s+(?:a\s+)?gpu\b|\bgpu\b[^\n]{0,20}\bnot\b", low)
-    )
+    mentions_hardware = bool(GPU_RE.search(task))
     training_commands = any(
         re.search(r"\b(?:nvidia-smi|torchrun|deepspeed|accelerate\s+launch|python[^\n]*train)\b", command)
         for command in features.commands
     )
+    # paperbench's CPU-only Code-Dev traces inspect torch installations but run no training.
+    if any("paper.md" in path or "/home/paper" in path for path in features.files_read | {" ".join(features.commands)}):
+        return training_commands and not gpu_packages
     return gpu_packages or mentions_hardware or training_commands
 
 
 def _env_group(task: str, features: TraceFeatures, split: str) -> str:
     low = task.lower()
     if split == "gdpval":
-        return "office"
+        return "ricardo-office"
     if _needs_gpu(task, features):
         return "gpu"
     if "pdflatex" in low or "tikz" in low or "latex" in low or ".tex" in low:
         return "latex"
     if "three.js" in low or "chromium" in low or "puppeteer" in low:
-        return "node"
+        return "ricardo-node"
     if re.search(r"\b(?:node|npm|javascript|typescript|jsx|tsx)\b", low):
-        return "node"
-    return SPLIT_ENV_DEFAULT.get(split, "python-science")
+        return "ricardo-node"
+    return SPLIT_ENV_DEFAULT.get(split, "ricardo-science")
 
 
 def _classify_row(
@@ -369,12 +393,17 @@ def _classify_row(
     has_code_file = bool(CODE_FILE_RE.search(task))
     # Assets.
     assets: list[dict[str, Any]] = []
+    paperbench_cpu = split == "paperbench" and not needs_gpu
     if split == "paperbench":
         assets.append(
             {
-                "kind": "paper",
-                "description": f"research paper PDF/markdown + addendum ({upstream_task_id})",
-                "fetchable": bool(re.match(r"pb-[0-9]{4}_[0-9]+", upstream_task_id)),
+                "kind": "paper_trace" if paperbench_cpu else "paper",
+                "description": (
+                    f"paper.md + addendum recovered from the trace into ENVIRONMENT_FILES ({upstream_task_id})"
+                    if paperbench_cpu
+                    else f"research paper PDF/markdown + addendum ({upstream_task_id})"
+                ),
+                "fetchable": True,
             }
         )
     if needs_repo:
@@ -398,7 +427,7 @@ def _classify_row(
                 "fetchable": False,
             }
         )
-    if split == "gdpval" and not missing_paths and PROMPT_FILE_MENTION.search(task):
+    if split == "gdpval" and not missing_paths and "here are their paths" in low:
         assets.append(
             {
                 "kind": "task_files",
@@ -444,6 +473,10 @@ def _classify_row(
         reason = "answerable from text alone; trace tool use incidental"
         assets = []
         needs_repo = False
+    elif paperbench_cpu:
+        row_class = "AGENTIC-RUNNABLE"
+        env_group = "ricardo-ml"
+        reason = "CPU-only Code-Dev reproduction; paper.md + addendum recovered from trace into ENVIRONMENT_FILES"
     elif assets:
         row_class = "AGENTIC-NEEDS-ASSET"
         env_group = _env_group(task, features, split)
@@ -452,10 +485,16 @@ def _classify_row(
         row_class = "AGENTIC-RUNNABLE"
         env_group = _env_group(task, features, split)
         reason = "self-contained task; standard image tools suffice"
-    if needs_gpu and row_class != "CHAT" and not any(item["kind"] == "gpu" for item in assets):
+    if needs_gpu and row_class != "CHAT" and not any(item["kind"] in {"gpu", "paper"} for item in assets):
         assets.append({"kind": "gpu", "description": "needs GPU/CUDA training", "fetchable": False})
         row_class = "AGENTIC-NEEDS-ASSET"
         env_group = "gpu"
+        reason = "; ".join(f"{item['kind']}: {item['description']}" for item in assets)
+    elif needs_gpu and row_class != "CHAT":
+        row_class = "AGENTIC-NEEDS-ASSET"
+        env_group = "gpu"
+        assets = [item for item in assets if item["kind"] != "paper"]
+        assets.append({"kind": "gpu", "description": "needs GPU/CUDA training", "fetchable": False})
         reason = "; ".join(f"{item['kind']}: {item['description']}" for item in assets)
     return {
         "ROW_CLASS": row_class,
@@ -586,8 +625,11 @@ def main() -> None:
                 "READ_CALLS": task_features.read_calls,
                 "FILES_WRITTEN_JSON": json.dumps(sorted(task_features.files_written)[:20], sort_keys=True),
                 "FILES_READ_JSON": json.dumps(sorted(task_features.files_read)[:20], sort_keys=True),
+                "FULL_READ_PATHS_JSON": json.dumps(sorted(task_features.read_contents), sort_keys=True),
+                "CAT_FILES_JSON": json.dumps(sorted(task_features.cat_files)[:40], sort_keys=True),
+                "COMMIT_HASHES_JSON": json.dumps(sorted(task_features.commit_hashes)[:10], sort_keys=True),
                 "COMMANDS_SAMPLE_JSON": json.dumps(task_features.commands[:8], sort_keys=True)[:4000],
-                "FINAL_ANSWER": final_answer[:4000],
+                "FINAL_ANSWER": final_answer[:12000],
                 "FINAL_ANSWER_CHARS": len(final_answer),
             }
         )
