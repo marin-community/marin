@@ -23,12 +23,14 @@ OUT_ROOT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-ag
 CLUSTER = "marin"
 RUNNER = "experiments/seed_rollouts/agentic/runner.py"
 REPO = Path(__file__).resolve().parents[3]
-# The Daytona accounts' keys and the tokenizer's, as OpenBao entries the launcher injects.
+# The Daytona accounts' keys, HF tokenizer token, and Together judge key (me/evals), as OpenBao entries.
 SECRET_REFS = (
     "secret/tasks/users/me/daytona",
     "secret/tasks/users/me/rl",
     "secret/tasks/users/me/hf",
+    "secret/tasks/users/me/evals",
 )
+LEAN_SECRET_REFS = ("secret/tasks/users/me/hf",)
 WORKER_CPU = 8
 WORKER_MEMORY = "32GB"
 WORKER_DISK = "100GB"
@@ -58,10 +60,12 @@ def submit_arguments(
         profile = ["--container-profile", "container_profile_userns", "--cpu", str(WORKER_CPU), "--memory", "64GB", "--disk", "80GB"]
         concurrency = 1
         extra_runner = ["--backend", "local"]
+        secret_refs = LEAN_SECRET_REFS
     else:
         profile = ["--cpu", str(WORKER_CPU), "--memory", WORKER_MEMORY, "--disk", WORKER_DISK, "--extra", "daytona"]
         concurrency = slot.concurrency
         extra_runner = []
+        secret_refs = SECRET_REFS
     return [
         "uv",
         "run",
@@ -82,7 +86,7 @@ def submit_arguments(
         "egress_policy_cluster",
         "--secret-behavior",
         "isolate",
-        *[part for ref in SECRET_REFS for part in ("--secret-ref", ref)],
+        *[part for ref in secret_refs for part in ("--secret-ref", ref)],
         "--tracking-category",
         "development",
         "--tracking-gh-issue",
