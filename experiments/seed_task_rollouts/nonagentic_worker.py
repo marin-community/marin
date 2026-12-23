@@ -74,18 +74,43 @@ def shard_progress(shard: shards.ShardRow, rollout_parquet: str) -> tuple[int, i
     return done, len(shard.task_keys) - done
 
 
-def shard_totals(rollout_parquet: str) -> dict[str, int]:
-    """Rows written, rows a rerun will retry, and the tokens the shard's written rows carry."""
+def shard_totals(shard: shards.ShardRow, *, archive_root: str, rollout_parquet: str) -> dict[str, int]:
+    """Attempts, tokens and length stops the shard carries, from its packed evidence or its rollout rows.
+
+    The driver packs every finished attempt of a shard into one ``evidence.parquet`` under the archive
+    root and drops the per-attempt archive, so that object is the progress record once a shard is over.
+    A shard that finished before the packing landed has only its rollout parquet.
+    """
+    evidence = StoragePath(shards.evidence_path(archive_root, shard))
+    if evidence.exists():
+        with evidence.open("rb") as stream:
+            table = pq.read_table(stream, columns=["outcome", "prompt_tokens", "completion_tokens", "stop_reason"])
+        outcomes = table.column("outcome").to_pylist()
+        return {
+            "attempts": table.num_rows,
+            "failures": sum(1 for outcome in outcomes if outcome in shards.RETRYABLE_OUTCOMES),
+            "length_stops": sum(1 for reason in table.column("stop_reason").to_pylist() if reason == "length"),
+            "prompt_tokens": sum(value or 0 for value in table.column("prompt_tokens").to_pylist()),
+            "completion_tokens": sum(value or 0 for value in table.column("completion_tokens").to_pylist()),
+        }
     if not StoragePath(rollout_parquet).exists():
-        return {"failures": 0, "prompt_tokens": 0, "completion_tokens": 0}
+        return {"attempts": 0, "failures": 0, "length_stops": 0, "prompt_tokens": 0, "completion_tokens": 0}
     with StoragePath(rollout_parquet).open("rb") as stream:
-        table = pq.read_table(stream, columns=["outcome", "prompt_tokens", "completion_tokens"])
+        table = pq.read_table(stream, columns=["outcome", "prompt_tokens", "completion_tokens", "stop_reason"])
     outcomes = table.column("outcome").to_pylist()
     return {
+        "attempts": table.num_rows,
         "failures": sum(1 for outcome in outcomes if outcome in shards.RETRYABLE_OUTCOMES),
+        "length_stops": sum(1 for reason in table.column("stop_reason").to_pylist() if reason == "length"),
         "prompt_tokens": sum(value or 0 for value in table.column("prompt_tokens").to_pylist()),
         "completion_tokens": sum(value or 0 for value in table.column("completion_tokens").to_pylist()),
     }
+
+
+def evidence_objects(archive_root: str, shard: shards.ShardRow) -> int | None:
+    """How many objects the shard's packed evidence directory holds, once the packing has run."""
+    directory = StoragePath(f"{archive_root}/{shard.shard_id}")
+    return len(directory.ls()) if directory.exists() else None
 
 
 def run_shard_once(
@@ -119,8 +144,15 @@ def run_slot(
     archive_root: str,
     rollout_root: str,
     state_root: str,
+    revision: str,
+    handoff: str,
 ) -> None:
-    """Work one slot's queue, then sweep the shards it left pending once more."""
+    """Work one slot's queue, then sweep the shards it left pending once more.
+
+    ``handoff`` names a JSON object carrying the revision the fleet should move to. The worker compares
+    it with its own ``revision`` between shards and stops when they differ, so a revision change costs
+    a slot only the boundary it is standing on instead of the shard in flight.
+    """
     configure_coreweave_s3()
     job_id = str(iris_ctx().job_id)
     slot_queue = read_json(queue)
@@ -171,7 +203,8 @@ def run_slot(
                     "rows_written": done,
                     "pending": 0,
                     "wall_seconds": previous.get("wall_seconds"),
-                    **shard_totals(rollout_parquet),
+                    **shard_totals(shard, archive_root=archive_root, rollout_parquet=rollout_parquet),
+                    "evidence_objects": evidence_objects(archive_root, shard),
                 },
             )
             return True
@@ -197,14 +230,14 @@ def run_slot(
                     "state": "failed",
                     "rows_written": done,
                     "pending": pending,
-                    **shard_totals(rollout_parquet),
+                    **shard_totals(shard, archive_root=archive_root, rollout_parquet=rollout_parquet),
                     "error": f"{type(error).__name__}: {error}",
                     "wall_seconds": round(time.monotonic() - started, 1),
                 },
             )
             return False
         done, pending = shard_progress(shard, rollout_parquet)
-        totals = shard_totals(rollout_parquet)
+        totals = shard_totals(shard, archive_root=archive_root, rollout_parquet=rollout_parquet)
         write_json(
             state_path,
             {
@@ -213,11 +246,12 @@ def run_slot(
                 "rows_written": done,
                 "pending": pending,
                 **totals,
+                "evidence_objects": evidence_objects(archive_root, shard),
                 "wall_seconds": round(time.monotonic() - started, 1),
             },
         )
         logger.info(
-            "shard %s sweep %d: %d written, %d pending, %d retryable rows, %d completion tokens, %.0f s",
+            "shard %s sweep %d: %d written, %d pending, %d retryable attempts, %d completion tokens, %.0f s",
             shard_id,
             sweep,
             done,
@@ -228,9 +262,20 @@ def run_slot(
         )
         return pending == 0
 
+    def handed_off() -> bool:
+        if not StoragePath(handoff).exists():
+            return False
+        wanted = read_json(handoff).get("revision")
+        if wanted and wanted != revision:
+            logger.info("slot %s: handing off to revision %s at the shard boundary (running %s)", slot, wanted, revision)
+            return True
+        return False
+
     fast_failures = 0
     incomplete: dict[str, dict] = {}
     for index, entry in enumerate(slot_queue["shards"], start=1):
+        if handed_off():
+            return
         done = work(entry, 1)
         seconds = read_json(str(StoragePath(shard_state_root) / f"{entry['shard_id']}.json")).get("wall_seconds") or 0
         fast_failures = 0 if done else fast_failures + (1 if seconds < FAST_FAILURE_SECONDS else 0)
@@ -268,6 +313,8 @@ def main() -> None:
     parser.add_argument("--archive-root", required=True, help="Root for the shards' FineStore archives.")
     parser.add_argument("--rollout-root", required=True, help="Root for the shards' rollout parquets.")
     parser.add_argument("--state-root", required=True, help="Root for the per-shard state records.")
+    parser.add_argument("--revision", required=True, help="The marin revision this job was submitted from.")
+    parser.add_argument("--handoff", required=True, help="JSON marker naming the revision to move to.")
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -280,6 +327,8 @@ def main() -> None:
         archive_root=arguments.archive_root,
         rollout_root=arguments.rollout_root,
         state_root=arguments.state_root,
+        revision=arguments.revision,
+        handoff=arguments.handoff,
     )
 
 
