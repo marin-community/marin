@@ -118,7 +118,11 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
             continue
         reference = textual_reference(upstream)
         if reference is not None and probe_text(reference) not in " ".join(pool_row["TASK"].split()):
-            raise ValueError(f"{pool_row['TASK_ID']} does not carry its upstream row's text; the join is misaligned")
+            raise ValueError(
+                f"{pool_row['TASK_ID']} does not carry its upstream row's text; the join is misaligned\n"
+                f"pool: {' '.join(pool_row['TASK'].split())[-400:]}\n"
+                f"upstream: {' '.join(reference.split())[:400]}"
+            )
         built = grader_for(rule, upstream)
         if built is None:
             out.append(
