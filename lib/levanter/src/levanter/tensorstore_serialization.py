@@ -59,9 +59,20 @@ _LOCK_FILE_SUFFIX = ".__lock"
 # Orders manifest commits across processes. TensorStore's lock excludes writers but does not
 # refresh another client's cached directory entry, so a commit can rename over a newer manifest.
 _COMMIT_ORDER_LOCK_NAME = ".commit-order.lock"
+# The holder refreshes the lock file every _COMMIT_ORDER_REFRESH while its commit runs, which can last
+# as long as the whole save, and stops after _COMMIT_ORDER_MAX_HOLD. A waiter gives up once the file has
+# gone _COMMIT_ORDER_TIMEOUT_S without a refresh or a new holder: when the holder's process died, or
+# when one commit has run for longer than _COMMIT_ORDER_MAX_HOLD.
 _COMMIT_ORDER_TIMEOUT_S = 600
+_COMMIT_ORDER_REFRESH = 30
+_COMMIT_ORDER_MAX_HOLD = 3600
+# How often a waiter asks the file server for the lock's current state. NFS clients with
+# acregmin=60 otherwise answer stat from a cache that hides refreshes for a minute.
+_COMMIT_ORDER_CHECK = 1
 # A live save refreshes this file. The next save removes lock files only after it is gone or stale.
 _WRITER_LEASE_NAME = ".writer-lease"
+# Bounds the total wait to acquire a writer lease.
+_WRITER_LEASE_TIMEOUT = 600
 _WRITER_LEASE_REFRESH_S = 30
 _WRITER_LEASE_STALE_S = 90
 _AT_FDCWD = -100
@@ -430,7 +441,7 @@ class _WriterLease:
         return True
 
     def acquire(self) -> None:
-        deadline = time.monotonic() + _COMMIT_ORDER_TIMEOUT_S
+        deadline = time.monotonic() + _WRITER_LEASE_TIMEOUT
         while not self.try_acquire():
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Timed out waiting for the checkpoint writer holding {self.path}")
@@ -491,35 +502,79 @@ def _prepare_file_io_locking(
     return file_io_locking, lease
 
 
+def _statx(path: str) -> bytes | None:
+    """``path``'s ``struct statx`` as the file server has it now, or None where ``statx`` is unavailable.
+
+    ``AT_STATX_FORCE_SYNC`` bypasses the NFS client's attribute and directory caches.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    if not hasattr(libc, "statx"):
+        return None
+    buffer = ctypes.create_string_buffer(256)
+    libc.statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+    libc.statx.restype = ctypes.c_int
+    if libc.statx(_AT_FDCWD, os.fsencode(path), _AT_STATX_FORCE_SYNC, _STATX_BASIC_STATS, buffer) == 0:
+        return buffer.raw
+    error = ctypes.get_errno()
+    if error == errno.ENOSYS:
+        return None
+    if error == errno.ENOENT:
+        raise FileNotFoundError(error, os.strerror(error), path)
+    raise OSError(error, os.strerror(error), path)
+
+
 def _revalidate_directory(directory: str) -> None:
     """Ask the file server for ``directory``'s current entries.
 
     An NFS client answers later lookups from its directory cache and can keep opening the inode
     from before another client replaced the file. ``statx(AT_STATX_FORCE_SYNC)`` refreshes that
-    cache. A kernel without ``statx`` leaves the cache as it is.
+    cache. Without ``statx`` the cache stays as it is.
     """
-    buffer = ctypes.create_string_buffer(256)
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
-    libc.statx.restype = ctypes.c_int
-    if libc.statx(_AT_FDCWD, os.fsencode(directory), _AT_STATX_FORCE_SYNC, _STATX_BASIC_STATS, buffer) == 0:
-        return
-    error = ctypes.get_errno()
-    if error == errno.ENOSYS:
-        return
-    raise OSError(error, os.strerror(error), directory)
+    _statx(directory)
+
+
+def _server_file_identity(path: str) -> tuple[int, int] | None:
+    """``path``'s inode and mtime as the file server has them now, or None if it does not exist.
+
+    Without ``statx``, falls back to ``stat``, which an NFS client may answer from its cache.
+    """
+    try:
+        raw = _statx(path)
+        if raw is None:
+            stat = os.stat(path)
+            return stat.st_ino, stat.st_mtime_ns
+    except FileNotFoundError:
+        return None
+    # struct statx: stx_ino is a u64 at byte 32; stx_mtime is an i64 second and u32 nanosecond at byte 112.
+    inode = int.from_bytes(raw[32:40], "little")
+    seconds = int.from_bytes(raw[112:120], "little", signed=True)
+    nanoseconds = int.from_bytes(raw[120:124], "little")
+    return inode, seconds * 10**9 + nanoseconds
 
 
 class _HeldCommit:
+    """A hold of the commit-order lock, whose file a thread refreshes until it is released."""
+
     def __init__(self, path: str, fd: int):
         self.path = path
         self._fd: int | None = fd
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._refresh, args=(fd,), daemon=True)
+        self._thread.start()
+
+    def _refresh(self, fd: int) -> None:
+        # A commit hung past the cap stops refreshing, so its waiters time out.
+        deadline = time.monotonic() + _COMMIT_ORDER_MAX_HOLD
+        while not self._stop.wait(_COMMIT_ORDER_REFRESH) and time.monotonic() < deadline:
+            os.utime(fd)
 
     def release(self) -> None:
         fd = self._fd
         if fd is None:
             return
         self._fd = None
+        self._stop.set()
+        self._thread.join()
         os.close(fd)
         try:
             os.unlink(self.path)
@@ -539,14 +594,27 @@ class _CommitOrder:
         self._path = os.path.join(directory, _COMMIT_ORDER_LOCK_NAME)
 
     def acquire(self) -> _HeldCommit:
-        deadline = time.monotonic() + _COMMIT_ORDER_TIMEOUT_S
+        # Changes when a new holder creates the file or the current one refreshes it.
+        lock_state = _server_file_identity(self._path)
+        checked = time.monotonic()
+        deadline = checked + _COMMIT_ORDER_TIMEOUT_S
         while True:
             try:
                 fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
                 break
             except FileExistsError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"Timed out waiting to commit {self.directory}; {self._path} is still held")
+                now = time.monotonic()
+                if now - checked >= _COMMIT_ORDER_CHECK:
+                    checked = now
+                    current = _server_file_identity(self._path)
+                    if current != lock_state:
+                        lock_state = current
+                        deadline = now + _COMMIT_ORDER_TIMEOUT_S
+                if now >= deadline:
+                    raise TimeoutError(
+                        f"Timed out waiting to commit {self.directory}; {self._path} has had no new holder "
+                        f"or refresh for {_COMMIT_ORDER_TIMEOUT_S} s"
+                    )
                 time.sleep(0.02)
         os.write(fd, f"{socket.gethostname()} {os.getpid()}\n".encode())
         return _HeldCommit(self._path, fd)
