@@ -380,7 +380,8 @@ class MoeDispatchConfig:
     """Static execution settings shared by expert weights and functional MoE calls.
 
     The default backend is `ring_gather_combine` on GPUs and `ring` elsewhere.
-    Without an expert axis of size two or more, EP backends fall back to local `scatter`.
+    With fewer than two expert shards, EP backends use local `scatter` unless
+    `shadow_experts` is set, in which case dispatch raises `ValueError`.
     Set `capacity_factor=None` for mesh-dependent dropless capacity on backends that support it.
 
     `pooled_transport_capacity_factor` limits sends per destination pool for
@@ -388,9 +389,9 @@ class MoeDispatchConfig:
     `num_expert_waves` sets the wave count for the pooled backend.
     `expert_chunks` splits the local `sonic_cute` expert bank into equal chunks.
 
-    `combine_in_fp32` weights and sums expert outputs in float32, including the ring
-    psum-scatter, then casts once to the input dtype. The ring and local scatter paths
-    support it.
+    `ring`, `ring_gather_combine` and local `scatter` support `combine_in_fp32`.
+    It weights and sums expert outputs in float32, including the ring psum-scatter,
+    then casts once to the input dtype.
 
     On `ragged_all_to_all`, `shadow_experts` computes the busiest experts on each
     shard outside the transport capacity. `overflow_rounds` carries excess assignments
