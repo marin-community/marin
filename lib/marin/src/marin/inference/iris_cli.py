@@ -128,6 +128,7 @@ _VLLM_ONLY_OPTIONS = {
     "vllm_release": "--vllm-release",
     "session_router": "--session-router",
     "data_parallel_size": "--data-parallel-size",
+    "pipeline_parallel_size": "--pipeline-parallel-size",
     "vllm_args": "--vllm-arg",
     "vllm_metrics_config": "--vllm-metrics-config",
     "max_num_batched_tokens": "--max-num-batched-tokens",
@@ -243,7 +244,10 @@ def _apply_data_parallel_size(
     backend: str,
     tensor_parallel_size: int | None,
     data_parallel_size: int | None,
+    pipeline_parallel_size: int,
 ) -> tuple[ServingPlan, ServingGeometry | None]:
+    if pipeline_parallel_size > 1 and (data_parallel_size is None or plan.gpu_count is None):
+        raise click.ClickException("--pipeline-parallel-size requires --gpu and --data-parallel-size")
     if data_parallel_size is None:
         return plan, None
     if backend != "vllm" or tensor_parallel_size is None:
@@ -256,7 +260,7 @@ def _apply_data_parallel_size(
             ServingGeometry(
                 tensor_parallel_size=tensor_parallel_size,
                 data_parallel_size=data_parallel_size,
-                pipeline_parallel_size=1,
+                pipeline_parallel_size=pipeline_parallel_size,
                 gpus_per_task=plan.gpu_count,
             ),
         )
@@ -515,6 +519,12 @@ def _wait_and_report_endpoint(
     default=None,
     help="Total native DP ranks (GPU ServingGeometry or single-host TPU multiprocess DP).",
 )
+@click.option(
+    "--pipeline-parallel-size",
+    type=click.IntRange(min=1),
+    default=1,
+    help="Pipeline stages per replica, across GPU tasks. Requires --data-parallel-size.",
+)
 @click.option("--session-router", is_flag=True, help="Route stable X-Session-ID values to native DP ranks.")
 @click.option(
     "--vllm-release",
@@ -653,6 +663,7 @@ def main(
     hbm_utilization: float,
     tensor_parallel_size: int | None,
     data_parallel_size: int | None,
+    pipeline_parallel_size: int,
     session_router: bool,
     vllm_release: Path | None,
     dtype: str,
@@ -759,6 +770,7 @@ def main(
         backend=backend,
         tensor_parallel_size=tensor_parallel_size,
         data_parallel_size=data_parallel_size,
+        pipeline_parallel_size=pipeline_parallel_size,
     )
 
     brokered = broker or instances > 1

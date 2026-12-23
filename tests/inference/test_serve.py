@@ -1750,3 +1750,33 @@ def test_iris_serve_checks_tpu_layout_against_the_slice(monkeypatch, tpu, tp, dp
 
     assert (result.exit_code == 0) is accepted, result.output
     assert client.submit.called is accepted
+
+
+def test_iris_serve_pipeline_stages_span_gpu_tasks(monkeypatch):
+    result, client, services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        *("--gpu", "H100x8", "--tensor-parallel-size", "8", "--data-parallel-size", "1"),
+        *("--pipeline-parallel-size", "4", "--no-wait"),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert client.submit.call_args.kwargs["replicas"] == 4
+    geometry = services[0].iris.serving_geometry
+    assert geometry is not None
+    assert (geometry.pipeline_parallel_size, geometry.total_gpus) == (4, 32)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--gpu", "H100x8", "--tensor-parallel-size", "8"),
+        ("--tpu", "v6e-4", "--tensor-parallel-size", "4", "--data-parallel-size", "1"),
+    ],
+)
+def test_iris_serve_rejects_pipeline_stages_without_gpu_geometry(monkeypatch, args):
+    result, client, _services, _mint = _invoke_iris_serve(
+        monkeypatch, *args, "--pipeline-parallel-size", "2", "--no-wait"
+    )
+
+    assert result.exit_code != 0
+    client.submit.assert_not_called()
