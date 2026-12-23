@@ -68,7 +68,7 @@ class LevanterPolicyGroup:
         self.step: int | None = None
         self._cleanup = ExitStack()
 
-    def initialize_requests(self, restore_path: str | None) -> list:
+    def initialize_requests(self) -> list:
         """Verify host placement and start all ranks with the same coordinator."""
         addresses = ray.get([host.coordinator_address.remote() for host in self.hosts], timeout=self.startup_timeout)
         if len({address.split(":")[0] for address in addresses}) != len(self.hosts):
@@ -79,7 +79,6 @@ class LevanterPolicyGroup:
                 "coordinator_address": addresses[0],
                 "world_size": len(self.hosts) * GPUS_PER_HOST,
                 "timeout_seconds": self.timeout,
-                "restore_path": restore_path,
                 "options": self.options,
             },
         )
@@ -110,8 +109,8 @@ class LevanterPolicyGroup:
             self.kill_actors()
             raise
 
-    def initialize(self, *, restore_path: str | None = None) -> int:
-        """Start all native ranks from the SFT export or a concrete learner checkpoint."""
+    def initialize(self) -> int:
+        """Start all native ranks from the SFT export before the trainer checks for a checkpoint."""
         if self.hosts:
             raise RuntimeError("Native policy group already started")
         actor = ray.remote(num_gpus=GPUS_PER_HOST, num_cpus=GPUS_PER_HOST, max_restarts=0, max_task_retries=0)(
@@ -127,8 +126,7 @@ class LevanterPolicyGroup:
                 )
                 self._cleanup.callback(ray.kill, host, no_restart=True)
                 self.hosts.append(host)
-            refs = self.initialize_requests(restore_path)
-            reports = self._reports(refs, expected_step=0 if restore_path is None else None)
+            reports = self._reports(self.initialize_requests(), expected_step=0)
             if [row["participant"] for row in reports] != list(range(self.world_size)):
                 raise RuntimeError("Native rank order does not match the expert/context mesh")
             if len({row["device"] for row in reports}) != self.world_size:

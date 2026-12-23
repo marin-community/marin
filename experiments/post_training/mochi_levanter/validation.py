@@ -3,7 +3,7 @@
 
 """Check each Mochi driver configuration before reserving its Iris GPU gang."""
 
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from skyrl_train.config.driver_validation import moe_router_replay_requested
 from skyrl_train.config.objective_spec import CorrectionAction, TokenRule, off_policy_correction
 
@@ -35,6 +35,13 @@ def _validate_layout(cfg: DictConfig, *, policy_hosts: int, engines: int) -> Non
     )
     if geometry != (engines, 1, 1, RECEIVERS, RECEIVERS) or placement.colocate_all:
         raise ValueError(f"Expected {engines} separate DP=EP={RECEIVERS}, TP=PP=1 engines, got {geometry}")
+    # SkyRL reserves a dedicated group before inference only for strict spread or a policy selector.
+    selector = OmegaConf.select(cfg, "runtime.placement.policy")
+    if placement.policy_per_gpu_bundles or not (placement.policy_strict_spread_pg or selector):
+        raise ValueError(
+            "Mochi needs whole-host policy bundles. Disable policy_per_gpu_bundles and set "
+            "policy_strict_spread_pg or a runtime.placement.policy selector."
+        )
     if (
         generator.backend != "vllm"
         or generator.enforce_eager
