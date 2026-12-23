@@ -11,6 +11,9 @@
 # Under low/medium effort, K2 Horizon often closes <ifm|think_faster>/<ifm|think_fast> with </ifm|think>,
 # which vLLM 0.34.0's k2_horizon reasoning parser fails to split (vllm-project/vllm#62743); the
 # k2_horizon_any_think_end plugin parser accepts any of K2's closing think tags.
+# vLLM 0.34.0's k2_horizon tool parser returns no calls for a tool-call group in which one call names an
+# unknown tool or has malformed arguments, which ends a Pi episode (#13346); the k2_horizon_each_call plugin
+# parser keeps the group's other calls.
 name: k2-horizon-375b-a23b
 location: IFM/K2-Horizon-375B-A23B
 revision: 7a17b47a74b9371e71ed64b4080192e01caa6174
@@ -37,7 +40,7 @@ serve:
   reasoning_parser: k2_horizon_any_think_end
   vllm_source: upstream
   vllm_version: 0.34.0
-  tool_call_parser: k2_horizon
+  tool_call_parser: k2_horizon_each_call
   vllm_extra_args:
   - --enable-prefix-caching
   - --enable-expert-parallel
@@ -46,6 +49,8 @@ serve:
   - string
   - --reasoning-parser-plugin
   - experiments/evaluation/serve/vllm_plugins/k2_horizon_any_think_end.py
+  - --tool-parser-plugin
+  - experiments/evaluation/serve/vllm_plugins/k2_horizon_each_call.py
   chat_template: |
     {{- bos_token }}
     {%- if tool_presentation is defined -%}
