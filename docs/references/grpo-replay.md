@@ -85,8 +85,11 @@ observed June scorer/training discrepancy; other models and shapes still require
 validation. Frozen tensors retain their dtype. The training path keeps
 FP32 master parameters and exposes FP32 or BF16 temporal gradient accumulation;
 global gradient clipping precedes the stage-local optimizer updates.
-Routing drops are rejected by default. `RoutingDropPolicy.REPORT` explicitly
-allows capacity experiments and reports assignment counts, including padding.
+By default, `score_pipeline_batch` rejects drops in each microbatch and
+`prepare_pipeline_train` checks the accumulated drops before returning each
+update. A rejected update consumes its input state. Restart from a checkpoint.
+For capacity experiments, pass `routing_drop_policy=RoutingDropPolicy.REPORT`
+to both functions to log dropped assignment counts, including padding, and continue.
 
 `log_ratio_abs_max` measures the largest absolute difference between current and
 old logprobs where `policy_weights > 0`. PPO clipping-pressure metrics count

@@ -205,13 +205,14 @@ def test_scorer_repeatability_reports_routing_separately_from_logprobs():
 
 
 @pytest.mark.parametrize("counter", ["routing_sender_drops", "routing_receiver_drops"])
-def test_routing_drop_experiment_is_explicit_and_reports_unchanged_counts(counter):
+def test_routing_drop_experiment_is_explicit_and_reports_unchanged_counts(counter, caplog):
     metrics = {"routing_assignments": 48, "routing_sender_drops": 0, "routing_receiver_drops": 0}
     metrics[counter] = 40
     with pytest.raises(FloatingPointError, match="capacity dropped assignments"):
         validate_routing_drops(metrics, context="test scorer")
-    # REPORT is the capacity-experiment mode: drops are recorded without aborting the scorer.
-    validate_routing_drops(metrics, context="test scorer", policy=RoutingDropPolicy.REPORT)
+    validate_routing_drops(metrics, context="training update", policy=RoutingDropPolicy.REPORT)
+    assert "training update" in caplog.text
+    assert f"'{counter}': 40" in caplog.text
 
 
 @pytest.mark.parametrize("with_reference", [False, True])

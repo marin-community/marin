@@ -556,13 +556,20 @@ def _place_existing(tree, targets, mpmd_mesh):
     return jax.tree.map(place, tree, targets)
 
 
+class RoutingDropPolicy(StrEnum):
+    REJECT = "reject"
+    REPORT = "report"
+
+
 class PreparedPipelineTrain(NamedTuple):
     update: Callable
     state: PipelineState
     batches: PipelineBatch
 
 
-def prepare_pipeline_train(step, state, batches, mpmd_mesh):
+def prepare_pipeline_train(
+    step, state, batches, mpmd_mesh, *, routing_drop_policy: RoutingDropPolicy = RoutingDropPolicy.REJECT
+):
     """Compile, place scalar state, and consume input batches into stage-owned arrays."""
     api = _require_jaxpp()
     # JaxPP establishes a stage-sized lowering mesh; an enclosing full mesh conflicts.
@@ -583,19 +590,22 @@ def prepare_pipeline_train(step, state, batches, mpmd_mesh):
     state = _place_existing(state, state_specs, mpmd_mesh)
     batches = api.spmd_to_mpmd_reshard(mpmd_mesh, batches, batch_specs, threshold=0)
     batches = _place_existing(batches, batch_specs, mpmd_mesh)
-    return PreparedPipelineTrain(partial(_run_pipeline_update, compiled), state, batches)
+    update = partial(_run_pipeline_update, compiled, mpmd_mesh=mpmd_mesh, routing_drop_policy=routing_drop_policy)
+    return PreparedPipelineTrain(update, state, batches)
 
 
-def _run_pipeline_update(compiled, state, batches):
+def _run_pipeline_update(compiled, state, batches, *, mpmd_mesh, routing_drop_policy):
     # JaxPP's donation lifetime fences execute on individual stage meshes.
     with jax.set_mesh(None):
         optimizer, metrics = compiled(_OptimizerState(state.trainable, state.opt_state), state.frozen, batches)
+        if mpmd_mesh.jax_mesh.shape["expert"] > 1:
+            # The last stage owns the reduced counters. All hosts must agree to
+            # accept the donated update before starting another collective.
+            routing = {name: metrics[name] for name in ROUTING_METRIC_NAMES}
+            targets = {name: NamedSharding(mpmd_mesh.jax_mesh, P()) for name in routing}
+            totals = _require_jaxpp().mpmd_to_spmd_reshard(mpmd_mesh, routing, targets, threshold=0)
+            validate_routing_drops(totals, context="GRPO training update", policy=routing_drop_policy)
     return PipelineState(optimizer.trainable, state.frozen, optimizer.opt_state), metrics
-
-
-class RoutingDropPolicy(StrEnum):
-    REJECT = "reject"
-    REPORT = "report"
 
 
 def validate_routing_drops(metrics, *, context, policy: RoutingDropPolicy = RoutingDropPolicy.REJECT):
