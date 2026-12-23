@@ -4,8 +4,8 @@
 """Stage-owned GRPO execution using JaxPP's standard 1F1B schedule.
 
 Each stage owns its model weights and optimizer moments.
-Model-specific stage wrappers implement the protocol below; this module owns
-only scoring, objective reduction, global clipping, and optimizer execution.
+Model-specific stage wrappers implement the protocol below. The pipeline
+packs batches, places state, scores trajectories, and applies clipped updates.
 """
 
 import dataclasses
@@ -49,14 +49,13 @@ PIPELINE_SCHEDULE = "std_1f1b"
 _SCORING_WINDOW_SIZE = 8
 _NO_ROUTING_DROP_LAYER = -1
 BATCH_AXES = ("replica_dcn", "data", "expert")
-ROUTING_METRIC_NAMES = (
-    "routing_assignments",
-    "routing_sender_drops",
-    "routing_receiver_drops",
-    "routing_max_layer_drops",
-    "routing_drop_layer",
-)
-ROUTING_MAX_METRICS = ("routing_max_layer_drops", "routing_drop_layer")
+_PIPELINE_AXIS = "pipeline"
+_DEFAULT_GRADIENT_DTYPE = "float32"
+_LOG_RATIO_MAX = "log_ratio_abs_max"
+_DROP_LAYER = "routing_drop_layer"
+_DROP_COUNTERS = ("routing_sender_drops", "routing_receiver_drops")
+ROUTING_MAX_METRICS = ("routing_max_layer_drops", _DROP_LAYER)
+ROUTING_METRIC_NAMES = ("routing_assignments", *_DROP_COUNTERS, *ROUTING_MAX_METRICS)
 METRIC_NAMES = (
     "loss",
     "policy_loss",
@@ -67,7 +66,7 @@ METRIC_NAMES = (
     "ppo_clip_pressure_low",
     "ppo_clip_pressure_high",
     "ppo_ratio_exact_unit_fraction",
-    "log_ratio_abs_max",
+    _LOG_RATIO_MAX,
 )
 
 
@@ -87,7 +86,7 @@ class GrpoPipelineConfig:
     stages: int
     microbatches: int
     max_grad_norm: float
-    gradient_accum_dtype: str = "float32"
+    gradient_accum_dtype: str = _DEFAULT_GRADIENT_DTYPE
     expert_axis_size: int = 1
 
     def __post_init__(self):
@@ -120,15 +119,15 @@ class PipelineBatch:
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class PipelineState:
-    trainable: tuple[Any, ...]
-    frozen: tuple[Any, ...]
+    trainable: tuple[PipelineStage, ...]
+    frozen: tuple[PipelineStage, ...]
     opt_state: tuple[optax.OptState, ...]
 
 
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class _OptimizerState:
-    trainable: tuple[Any, ...]
+    trainable: tuple[PipelineStage, ...]
     opt_state: tuple[optax.OptState, ...]
 
 
@@ -244,12 +243,12 @@ def make_pipeline_mesh(config: GrpoPipelineConfig, *, replica_axis_size: int = 1
     shape = (config.stages, replica_axis_size, jax.device_count() // fixed, expert_axis_size, 1)
     ordered_devices = sorted(jax.devices(), key=lambda device: (device.process_index, device.local_hardware_id))
     devices = np.asarray(ordered_devices, dtype=object).reshape(shape)
-    mesh = Mesh(devices, ("pipeline", *BATCH_AXES, "model"), axis_types=(AxisType.Explicit,) * len(shape))
+    mesh = Mesh(devices, (_PIPELINE_AXIS, *BATCH_AXES, "model"), axis_types=(AxisType.Explicit,) * len(shape))
     if mesh.is_multi_process:
         for stage_index in range(config.stages):
             if {device.process_index for device in devices[stage_index].flat} != {stage_index}:
                 raise ValueError("Every process must own all devices of exactly one pipeline stage")
-    return mesh, api.MpmdMesh(mesh, "pipeline")
+    return mesh, api.MpmdMesh(mesh, _PIPELINE_AXIS)
 
 
 def _is_array(value):
@@ -326,6 +325,7 @@ def _score_stages(
     report_routing=False,
     compute_weight_boundary: Callable = lambda value: value,
 ):
+    """Return log probabilities, paired with reduced stage counters when reporting routing."""
     # TODO: Before training MoE policies from rollouts, replay their router decisions
     # during pipeline scoring and training.
     hidden = None
@@ -334,7 +334,7 @@ def _score_stages(
         # Integer auxiliary outputs generate float0 cotangents that JaxPP cannot
         # transfer. Cast exact per-microbatch counts back to int32 after AD.
         name: jnp.asarray(
-            _NO_ROUTING_DROP_LAYER if name == "routing_drop_layer" else 0,
+            _NO_ROUTING_DROP_LAYER if name == _DROP_LAYER else 0,
             dtype=jnp.float32,
         )
         for name in ROUTING_METRIC_NAMES
@@ -400,7 +400,15 @@ def pipeline_loss(
 
 
 def _pipeline_value_and_grad(
-    compute_params, frozen, batch, *, config, mp_policy, mark, gradient_accum_dtype="float32", report_routing=False
+    compute_params,
+    frozen,
+    batch,
+    *,
+    config,
+    mp_policy,
+    mark,
+    gradient_accum_dtype=_DEFAULT_GRADIENT_DTYPE,
+    report_routing=False,
 ):
     def loss(params):
         return pipeline_loss(
@@ -435,13 +443,13 @@ def make_pipeline_train_step(
     grpo: GrpoConfig,
     mpmd_mesh,
 ):
-    """Compile 1F1B gradients and global clipping; each update consumes its state."""
+    """Build the 1F1B update with global clipping. Each update consumes its input state."""
     if sample_batches.tokens.shape[0] != config.microbatches:
         raise ValueError("Pipeline batch count must match configured microbatches")
     api = _require_jaxpp()
     metric_names = (*METRIC_NAMES, *ROUTING_METRIC_NAMES) if config.expert_axis_size > 1 else METRIC_NAMES
     metric_ops = {
-        name: api.Max if name in ("log_ratio_abs_max", *ROUTING_MAX_METRICS) else api.Add for name in metric_names
+        name: api.Max if name in (_LOG_RATIO_MAX, *ROUTING_MAX_METRICS) else api.Add for name in metric_names
     }
 
     def step(state, frozen, batches):
@@ -610,9 +618,7 @@ def _run_pipeline_update(compiled, state, batches, *, mpmd_mesh, routing_drop_po
 
 def validate_routing_drops(metrics, *, context, policy: RoutingDropPolicy = RoutingDropPolicy.REJECT):
     """Reject routing drops unless an experiment explicitly requests reporting."""
-    sender = int(metrics.get("routing_sender_drops", 0))
-    receiver = int(metrics.get("routing_receiver_drops", 0))
-    if not (sender or receiver):
+    if not any(int(metrics[name]) for name in _DROP_COUNTERS):
         return
     message = f"{context}: expert capacity dropped assignments (padding included): {dict(metrics)}"
     if policy == RoutingDropPolicy.REJECT:
@@ -642,10 +648,10 @@ def _scorer_repeatability_details(first_logprobs, repeated_logprobs, policy_weig
 class _PreparedPipelineScorer:
     execute: Callable
     batch_specs: Any
-    trainable: tuple[Any, ...]
-    frozen: tuple[Any, ...]
+    trainable: tuple[PipelineStage, ...]
+    frozen: tuple[PipelineStage, ...]
     report_routing: bool
-    output_sharding: Any
+    output_sharding: NamedSharding | tuple[NamedSharding, dict[str, NamedSharding]]
 
 
 def _compile_pipeline_scorer(scorer, state, sample, mpmd_mesh) -> _PreparedPipelineScorer:
@@ -669,16 +675,17 @@ def _compile_pipeline_scorer(scorer, state, sample, mpmd_mesh) -> _PreparedPipel
 def _score_first_pipeline_microbatch(api, scorer: _PreparedPipelineScorer, sample, mpmd_mesh):
     placed = api.spmd_to_mpmd_reshard(mpmd_mesh, sample, scorer.batch_specs, threshold=0)
     placed = _place_existing(placed, scorer.batch_specs, mpmd_mesh)
-    with jax.set_mesh(None):
-        score = scorer.execute(scorer.trainable, scorer.frozen, placed)
-        score = api.mpmd_to_spmd_reshard(mpmd_mesh, score, scorer.output_sharding, threshold=0)
-    jax.block_until_ready(score)
-    barrier_sync()
-    with jax.set_mesh(None):
-        repeated = scorer.execute(scorer.trainable, scorer.frozen, placed)
-        repeated = api.mpmd_to_spmd_reshard(mpmd_mesh, repeated, scorer.output_sharding, threshold=0)
-    jax.block_until_ready(repeated)
-    barrier_sync()
+
+    def score_once():
+        with jax.set_mesh(None):
+            result = scorer.execute(scorer.trainable, scorer.frozen, placed)
+            result = api.mpmd_to_spmd_reshard(mpmd_mesh, result, scorer.output_sharding, threshold=0)
+        jax.block_until_ready(result)
+        barrier_sync()
+        return result
+
+    score = score_once()
+    repeated = score_once()
     if all(
         bool(jnp.array_equal(a, b)) for a, b in zip(jax.tree.leaves(score), jax.tree.leaves(repeated), strict=True)
     ):
@@ -707,9 +714,7 @@ def score_pipeline_batch(
     api = _require_jaxpp()
     sample = jax.tree.map(lambda x: x[0], batches)
     prepared = _compile_pipeline_scorer(scorer, state, sample, mpmd_mesh)
-    routing_totals = {
-        name: _NO_ROUTING_DROP_LAYER if name == "routing_drop_layer" else 0 for name in ROUTING_METRIC_NAMES
-    }
+    routing_totals = {name: _NO_ROUTING_DROP_LAYER if name == _DROP_LAYER else 0 for name in ROUTING_METRIC_NAMES}
 
     def checked_score(result, index):
         if not prepared.report_routing:
