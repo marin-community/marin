@@ -134,8 +134,10 @@ class InferenceEngineConfig:
         if self.max_queued_tokens < self.max_seqs_in_prefill:
             raise ValueError("max_queued_tokens must be >= max_seqs_in_prefill")
 
-    def validate_request_size(self, prompt_length: int, n_generations: int) -> None:
-        """Check per-request admission limits without touching device state."""
+    def validate_request_size(
+        self, prompt_length: int, n_generations: int, max_num_tokens: int
+    ) -> "_KvPageReservation":
+        """Check admission limits and return the request's worst-case page budget."""
         max_prefill = self.max_prefill_size or self.max_seq_len
         if not 0 < prompt_length <= max_prefill:
             raise ValueError("Prompts must be nonempty and fit within max_prefill_size")
@@ -143,6 +145,15 @@ class InferenceEngineConfig:
             raise ValueError("Prompts must leave room for generation within max_seq_len")
         if not 1 <= n_generations <= self.max_seqs:
             raise ValueError("Requested choices exceed the configured capacity")
+
+        shared_pages = prompt_length // self.page_size
+        # The final sampled token is returned without being written to the KV cache.
+        kv_token_count = max(prompt_length, min(max_num_tokens, self.max_seq_len) - 1)
+        pages_per_choice = (kv_token_count + self.page_size - 1) // self.page_size
+        reservation = _KvPageReservation(shared_pages, pages_per_choice - shared_pages)
+        if self.max_pages is not None and reservation.total(n_generations) > self.max_pages:
+            raise ValueError("A request and its choices must fit within the KV page table")
+        return reservation
 
     @property
     def imputed_max_tokens_per_round(self) -> int:
@@ -932,10 +943,12 @@ class InferenceEngine:
         self.sampler = sampler
         self.gen_state: GenState = GenState(cache=cache, decode_state=decode_state)
         self._initial_decode_state = decode_state
-        # Impute max_prefill_size if not set
-        if config.max_prefill_size is None:
-            config = dataclasses.replace(config, max_prefill_size=decode_state.page_table.max_len_per_seq)
-        self.config = config
+        prefill_size = config.max_prefill_size
+        if prefill_size is None:
+            prefill_size = decode_state.page_table.max_len_per_seq
+        self.config = dataclasses.replace(
+            config, max_prefill_size=prefill_size, max_pages=decode_state.page_table.num_pages
+        )
         # Track free local sequence slots as explicit ids (smallest id first to match allocator expectations).
         # Respect any pre-populated allocations in the provided PageTable.
         sequences = decode_state.sequences
@@ -1025,15 +1038,6 @@ class InferenceEngine:
         # _run_prefill returns (GenState, _DecodeOutputs)
         self.gen_state, outputs = new_state
         return outputs
-
-    def _kv_page_reservation(self, request: Request) -> _KvPageReservation:
-        page_size = self.config.page_size
-        shared_pages = len(request.prompt_tokens) // page_size
-        # The final sampled token is returned without being written to the KV cache.
-        max_tokens = min(int(request.decode_params.max_num_tokens), self.config.max_seq_len)
-        kv_token_count = max(len(request.prompt_tokens), max_tokens - 1)
-        pages_per_choice = (kv_token_count + page_size - 1) // page_size
-        return _KvPageReservation(shared_pages, pages_per_choice - shared_pages)
 
     def _prefill_prompts(
         self, requests: Sequence[Request], page_requirements: dict[int, _KvPageReservation]
@@ -1201,7 +1205,6 @@ class InferenceEngine:
         if len({request.request_id for request in requests}) != len(requests):
             raise ValueError("Request IDs must be unique within a generation batch")
         for request in requests:
-            self.config.validate_request_size(len(request.prompt_tokens), request.n_generations)
             stops = request.decode_params.stop_tokens
             if stops is not None and (
                 stops.axis_size(_STOP_SEQUENCE_AXIS) > self.config.max_stop_seqs
@@ -1264,15 +1267,17 @@ class InferenceEngine:
         outstanding: dict[int, Request] = {}
         seen_ids: set[int] = set()
         page_requirements: dict[int, _KvPageReservation] = {}
-        num_pages = self.gen_state.decode_state.page_table.num_pages
 
         def queue_requests(incoming: Sequence[Request]) -> None:
             self._validate_generation_requests(incoming)
             if seen_ids.intersection(request.request_id for request in incoming):
                 raise ValueError("Request IDs must be unique during continuous generation")
-            reservations = {request.request_id: self._kv_page_reservation(request) for request in incoming}
-            if any(reservations[request.request_id].total(request.n_generations) > num_pages for request in incoming):
-                raise ValueError("A request and its choices must fit within the KV page table")
+            reservations = {
+                request.request_id: self.config.validate_request_size(
+                    len(request.prompt_tokens), request.n_generations, int(request.decode_params.max_num_tokens)
+                )
+                for request in incoming
+            }
             page_requirements.update(reservations)
 
             for request in incoming:

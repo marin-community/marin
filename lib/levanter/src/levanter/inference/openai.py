@@ -610,9 +610,11 @@ def _stop_tokens_error(config: InferenceEngineConfig, stops: list[list[int]] | N
     return None
 
 
-def _validate_http_request_size(config: InferenceEngineConfig, prompt_length: int, num_choices: int) -> None:
+def _validate_http_request_size(
+    config: InferenceEngineConfig, prompt_length: int, num_choices: int, max_tokens: int
+) -> None:
     try:
-        config.validate_request_size(prompt_length, num_choices)
+        config.validate_request_size(prompt_length, num_choices, prompt_length + max_tokens)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -626,7 +628,7 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
             prompts = request.prompt
 
         stop_tokens = _encode_stop_tokens(request.stop, ctx.tokenizer)
-        num_choices = request.n or 1
+        num_choices = request.n if request.n is not None else 1
         if error := _stop_tokens_error(ctx.config.service, stop_tokens, ctx.model.Vocab.size):
             raise HTTPException(status_code=400, detail=error)
 
@@ -650,7 +652,7 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
                         f"max_seq_len={ctx.config.service.max_seq_len}"
                     ),
                 )
-            _validate_http_request_size(ctx.config.service, len(prompt_tokens), num_choices)
+            _validate_http_request_size(ctx.engine.config, len(prompt_tokens), num_choices, request.max_tokens)
             prompt_token_lists.append(prompt_tokens)
             total_prompt_tokens += len(prompt_tokens)
 
@@ -817,11 +819,11 @@ async def _create_chat_completion(ctx: InferenceContext, request: ChatCompletion
         )
 
         stop_tokens = _encode_stop_tokens(request.stop, ctx.tokenizer)
-        num_choices = request.n or 1
+        num_choices = request.n if request.n is not None else 1
         if error := _stop_tokens_error(ctx.config.service, stop_tokens, ctx.model.Vocab.size):
             raise HTTPException(status_code=400, detail=error)
 
-        _validate_http_request_size(ctx.config.service, len(prompt_tokens), num_choices)
+        _validate_http_request_size(ctx.engine.config, len(prompt_tokens), num_choices, request.max_tokens)
 
         # Create future and submit request
         future: asyncio.Future = asyncio.Future()
@@ -931,7 +933,7 @@ class _GrpcInference:
         if request.expected_logprob_mode not in (inference_pb2.LOGPROB_MODE_UNSPECIFIED, score_mode):
             await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "The server uses a different logprob mode")
         try:
-            ctx.config.service.validate_request_size(len(prompt), num_choices)
+            config.validate_request_size(len(prompt), num_choices, len(prompt) + max_tokens)
         except ValueError as exc:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
         if not max_tokens or len(prompt) + max_tokens > config.max_seq_len:
