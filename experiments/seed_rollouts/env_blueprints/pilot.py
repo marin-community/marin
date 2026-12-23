@@ -25,6 +25,7 @@ from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from marin.rollouts.task_modes import ModeBasis
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
@@ -107,7 +108,9 @@ def main() -> None:
                 "GRADER": entry["GRADER"],
                 "TASK": entry["TASK"] or row["TASK"],
                 "MODE": decision.mode.value,
-                "MODE_BASIS": decision.basis.value,
+                # A piloted row carries the basis a dispatched row carries: the pilot is what decides
+                # whether the blueprint is ready, so the row must not be held while it is being proven.
+                "MODE_BASIS": ModeBasis.BLUEPRINT_READY.value,
                 "BENCHMARK": None,
             }
         )
