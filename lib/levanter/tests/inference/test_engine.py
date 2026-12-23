@@ -198,26 +198,20 @@ def test_continuous_generation_finishes_a_new_short_request_while_the_first_is_a
     assert completed[10].tokens == [[3] * 5]
 
 
-def test_decode_buckets_preserve_generations_and_bound_kernel_token_shapes(monkeypatch):
+class BucketWidthModel(DummyModel):
+    """Emit the number of kernel input positions as the sampled token."""
+
+    def decode(self, input_ids, kv_cache, batch_info, pos_ids):
+        positions = input_ids.resolve_axis("position")
+        logits = hax.nn.one_hot(positions.size, self.Vocab, dtype=jnp.float32)
+        return logits.broadcast_axis(positions), kv_cache
+
+
+def test_generation_uses_prefill_and_decode_buckets():
     mesh = create_mesh_from_axis_specs(ici_axes={"model": jax.device_count()}, dcn_axes={})
-    prefill_sizes = []
-    decode_sizes = []
-    run_prefill = engine_module._run_prefill
-    run_decode = engine_module._run_generation_loop
-
-    def record_prefill(state, model, sampler, work, *args):
-        prefill_sizes.append(work.queue.queued_tokens.size)
-        return run_prefill(state, model, sampler, work, *args)
-
-    def record_decode(state, model, sampler, capacity, *args):
-        decode_sizes.append(capacity)
-        return run_decode(state, model, sampler, capacity, *args)
-
-    monkeypatch.setattr(engine_module, "_run_prefill", record_prefill)
-    monkeypatch.setattr(engine_module, "_run_generation_loop", record_decode)
     with hax.partitioning.set_mesh(mesh):
         engine = InferenceEngine.from_model_with_config(
-            model=DummyModel(vocab_size=10),  # type: ignore
+            model=BucketWidthModel(vocab_size=10),  # type: ignore
             tokenizer=None,
             config=InferenceEngineConfig(
                 max_seq_len=8,
@@ -239,6 +233,5 @@ def test_decode_buckets_preserve_generations_and_bound_kernel_token_shapes(monke
         ]
         result = engine.generate(requests)
 
-    assert result.tokens == [[3, 3, 3], [3]]
-    assert prefill_sizes == [4]
-    assert decode_sizes and set(decode_sizes) == {1}
+    # Four prompt tokens share the prefill. Only the first request continues decoding.
+    assert result.tokens == [[4, 1, 1], [4]]
