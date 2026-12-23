@@ -100,7 +100,8 @@ def place(rows: list[dict]) -> list[dict]:
             )
         slot: Slot = known[row["teacher"]].slot_for(counters[row["teacher"]])
         counters[row["teacher"]] += 1
-        placed.append({**row, "region": slot.region, "sandbox_org": slot.org, "runner_stream": slot.stream})    return placed
+        placed.append({**row, "region": slot.region, "sandbox_org": slot.org, "runner_stream": slot.stream})
+    return placed
 
 
 def summarize(placed: list[dict]) -> dict:
