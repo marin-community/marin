@@ -29,7 +29,7 @@ from experiments.post_training.task_curation.datasets.lean.proofs import (
 )
 
 HERE = Path(__file__).resolve().parent
-LEAN_REPO = Path(__file__).resolve().parents[3] / "experiments/post_training/task_curation/datasets/lean"
+LEAN_REPO = Path(__file__).resolve().parents[3] / "post_training/task_curation/datasets/lean"
 LEAN_GRADE = LEAN_REPO / "lean_grade.py"
 LEAN_WORKSPACE_GRADE = LEAN_REPO / "lean_workspace_grade.py"
 SCORER_TIMEOUT = 480.0
@@ -138,12 +138,15 @@ def lean_workspace_row(source: str, task: str) -> dict[str, Any] | None:
         "cwd": "/",
         "placement": {
             "kind": "grader_machine",
+            # A placement's environment is an EnvironmentRequirements record, not a pool environment
+            # document: the runtime validates the serialized grader against it.
             "environment": {
-                "type": "image",
-                "image": LEAN_KERNEL_IMAGE,
+                "docker_image": LEAN_KERNEL_IMAGE,
+                "command_semantics": "linux_process",
                 "network": "deny",
                 "cpus": 4,
                 "memory_mb": GRADER_MEMORY_MB,
+                "working_directory": "/work",
             },
         },
         "answer_path": None,

@@ -97,6 +97,46 @@ RULES: tuple[GradeRule, ...] = (
         reference_fields=("id", "messages"),
     ),
     GradeRule(
+        source="project-numina/Kimina-Prover-Promptset",
+        repo="project-numina/Kimina-Prover-Promptset",
+        revision="3009c548d90160d0f5e963d72238610c6732f812",
+        shape="pool_text",
+        build="lean_workspace",
+        reference_fields=(),
+    ),
+    GradeRule(
+        source="GoedelLM:RL_dataset_V2/lean4_completion",
+        repo="Goedel-LM/RL_dataset_V2",
+        revision="5c99dce377f387bd271d726f205e69380b792a9d",
+        shape="pool_text",
+        build="lean_workspace",
+        reference_fields=(),
+    ),
+    GradeRule(
+        source="GoedelLM:RL_dataset_V2/lean4_revision",
+        repo="Goedel-LM/RL_dataset_V2",
+        revision="5c99dce377f387bd271d726f205e69380b792a9d",
+        shape="pool_text",
+        build="lean_workspace",
+        reference_fields=(),
+    ),
+    GradeRule(
+        source="Goedel v3",
+        repo="PrincetonPLI/Goedel-Prover-V3-train",
+        revision="2205e193110016515f81a5a799e2526910159add",
+        shape="pool_text",
+        build="lean_workspace",
+        reference_fields=(),
+    ),
+    GradeRule(
+        source="marcusm117:ProofNet-Verified (fuzzed)",
+        repo="marcusm117/ProofNet-Verified",
+        revision="08d4c516eb92d2c1442612a1e5afd5d25d86f4e4",
+        shape="pool_text",
+        build="lean_workspace",
+        reference_fields=(),
+    ),
+    GradeRule(
         source="vinod-anbalagan/chart-reasoning-verified",
         repo="vinod-anbalagan/chart-reasoning-verified",
         revision="05eaa0153e41abcdcc76879bbcc1f6b0db3e2f27",
@@ -296,13 +336,27 @@ def cadquery_grader(row: dict[str, Any]) -> tuple[dict[str, Any], str | None] | 
     return script_grader(cadquery_solid, config), prompt
 
 
-def threejs_grader(row: dict[str, Any]) -> tuple[dict[str, Any], None] | None:
-    """A render grader: the answer's HTML must draw a three.js scene under the environment's Chromium."""
-    messages = row.get("messages")
-    if not isinstance(messages, list) or not messages:
-        return None
+SCENE_PATH = "/workspace/scene.html"
+
+
+def threejs_workspace_row(task: str) -> dict[str, Any] | None:
+    """A render grader over the workspace file the model saves, and the prompt that names its path.
+
+    The scene is the HTML file the model writes in its sandbox, not its closing message, so the row
+    declares ``output_paths`` for that file and the grader renders it there.
+    """
     script = Path(__file__).parent / "threejs_scene.js"
-    return node_script_grader(script, {"min_screenshot_bytes": 6000}), None
+    grader = node_script_grader(script, {"answer_path": SCENE_PATH, "min_screenshot_bytes": 6000})
+    grader["answer_path"] = None
+    prompt = f"{task.rstrip()}\n\nSave the complete HTML file at `{SCENE_PATH}` in your workspace before you answer."
+    return {
+        "grader": grader,
+        "environment": None,
+        "verifier_resources": None,
+        "output_paths": [SCENE_PATH],
+        "answer_type": "file",
+        "task": prompt,
+    }
 
 
 BUILDERS = {
@@ -313,7 +367,6 @@ BUILDERS = {
     "svg_drawing": svg_grader,
     "alea_gold": alea_grader,
     "cadquery": cadquery_grader,
-    "threejs_scene": threejs_grader,
 }
 
 
@@ -324,6 +377,7 @@ def grader_for(rule: GradeRule, row: dict[str, Any]) -> tuple[dict[str, Any], st
 
 SERVER = "https://datasets-server.huggingface.co"
 SERVER_PAGE = 100
+PAGE_SPACING_SECONDS = 0.5
 
 
 def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
@@ -341,15 +395,17 @@ def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
 
     def page(offset: int, config: str, split: str) -> dict[str, Any] | None:
         query = f"dataset={rule.repo}&config={config}&split={split}&offset={offset}&length={SERVER_PAGE}"
-        for attempt in range(4):
+        for attempt in range(6):
             try:
+                # The server rate-limits a sustained page scan, so reads are spaced and a refusal backs
+                # off with room for the window to clear.
+                time.sleep(PAGE_SPACING_SECONDS)
                 return json.loads(urllib.request.urlopen(f"{SERVER}/rows?{query}", timeout=30).read())
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as error:
-                # The server rate-limits a burst of page reads, so a refusal backs off and retries.
-                if attempt == 3:
+                if attempt == 5:
                     logger.warning("%s %s/%s page %d unreadable: %s", rule.source, config, split, offset, error)
                     return None
-                time.sleep(3 * (attempt + 1))
+                time.sleep(2 ** (attempt + 2))
         return None
 
     def walk(config: str, split: str) -> list[dict[str, Any]]:
@@ -367,7 +423,7 @@ def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
             offset += SERVER_PAGE
         return kept
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         for chunk in pool.map(lambda pair: walk(*pair), pairs):
             yield from chunk
 

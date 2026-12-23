@@ -3,11 +3,15 @@
 
 """The held sources' graders read their reference from the row and grade the answer the task asks for."""
 
+import base64
 import json
 
 import pytest
+from pydantic import TypeAdapter
+from taskcompendium.models import Grader
 
 from experiments.seed_rollouts.env_blueprints.graders import latex_figure, sources, svg_figure
+from experiments.seed_rollouts.env_blueprints.graders.lean_workspace import lean_workspace_row
 
 
 def test_extract_takes_the_last_code_block():
@@ -94,3 +98,24 @@ def test_the_alea_grader_only_grades_the_task_types_whose_gold_is_one_number():
     grader, _ = area
     assert grader["parameters"]["expected"] == "1256.64"
     assert sources.alea_grader({"task": "hit", "meta": json.dumps({"gold": {"hits": []}})}) is None
+
+
+def test_a_lean_row_serializes_a_grader_the_runtime_accepts():
+    task = "## Lean 4 Statement\n```lean4\nimport Mathlib\n\ntheorem demo (n : Nat) : n + 0 = n := by sorry\n```"
+    row = lean_workspace_row("project-numina/Kimina-Prover-Promptset", task)
+    assert row is not None
+    grader = TypeAdapter(Grader).validate_json(json.dumps(row["grader"]))
+    assert grader.kind == "script"
+    assert grader.answer_path is None
+    assert grader.placement.kind == "grader_machine"
+    assert grader.placement.environment.docker_image.startswith("ghcr.io/marin-community/rollout-images@sha256:")
+    assert [resource["path"] for resource in row["verifier_resources"]] == [
+        "lean_grade.py",
+        "lean_workspace_grade.py",
+        "config.json",
+    ]
+    assert row["output_paths"] == ["/work/Main.lean"]
+    assert row["answer_type"] == "file"
+    seeded = base64.b64encode(b"import Mathlib\n\ntheorem demo (n : Nat) : n + 0 = n := by\n  sorry\n").decode()
+    assert seeded in row["environment"]["setup_commands"][1]
+    assert "/work/Main.lean" in row["environment"]["setup_commands"][1]

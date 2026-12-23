@@ -231,8 +231,11 @@ def header_defect(prefix: str, header: FileHeader) -> ImportRejection | None:
         return source_defect("no_imports", "The reference check needs Lean, which only the prefix's imports bring")
     if not header.alone or LATE_IMPORT.search(without_comments(prefix[header.end :], keep_strings=False)):
         return source_defect("malformed_header", "Lean takes one module per import, all of them before any command")
-    if any(module != "Mathlib" and not module.startswith("Mathlib.") for module in header.imports):
-        return source_defect("non_mathlib_import", "The grader image provides Mathlib only")
+    # The Goedel-Lean transcripts import Aesop beside Mathlib, and the pinned grader image provides it
+    # (probed: ``import Mathlib`` + ``import Aesop`` compiles in the image). Any other module is refused.
+    allowed = {"Mathlib", "Aesop"}
+    if any(module not in allowed and not module.startswith("Mathlib.") for module in header.imports):
+        return source_defect("non_mathlib_import", "The grader image provides Mathlib and Aesop only")
     return None
 
 
