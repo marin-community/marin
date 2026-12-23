@@ -182,6 +182,7 @@ class NumericSpec:
     tolerance_rel: float
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+    sech_scale: float | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
