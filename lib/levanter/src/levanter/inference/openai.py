@@ -72,6 +72,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_MODEL_NAME = "levanter"
 _EVENT_STREAM = "text/event-stream"
 _CHAT_CHUNK = "chat.completion.chunk"
+_ASSISTANT_ROLE = "assistant"
 MAX_POLICY_ID_LENGTH = 256
 RESERVED_CHAT_TEMPLATE_KWARGS = frozenset({"add_generation_prompt", "chat_template", "return_dict", "tokenize"})
 
@@ -551,7 +552,7 @@ def _chat_completion_events(
             chunks.append(
                 ChatCompletionChunkChoice(
                     index=choice.index,
-                    delta=ChoiceDelta(role=None if prefix else "assistant", content=remainder),
+                    delta=ChoiceDelta(role=None if prefix else _ASSISTANT_ROLE, content=remainder),
                     logprobs=logprobs,
                 )
             )
@@ -859,6 +860,7 @@ def _submit_chat_completion(
     request: ChatCompletionRequest,
     on_tokens: collections.abc.Callable[[int, list[int]], None] | None = None,
 ) -> tuple[list[int], asyncio.Future[list[InferenceResponse]]]:
+    """Submit a chat request and return its encoded prompt and completion future."""
     prompt_tokens = _compute_tokens(request.messages, ctx.tokenizer, request.tools, request.chat_template_kwargs)
     choices = request.n if request.n is not None else 1
     stop_tokens = _encode_stop_tokens(request.stop, ctx.tokenizer)
@@ -919,7 +921,7 @@ def _format_chat_completion(
         choices.append(
             ChatCompletionChoice(
                 index=i,
-                message=ChatCompletionMessage(role="assistant", content=generation.text),
+                message=ChatCompletionMessage(role=_ASSISTANT_ROLE, content=generation.text),
                 finish_reason="stop",
                 logprobs=logprobs,
             )
@@ -966,10 +968,11 @@ class _StreamingChoice:
     pieces: list[str] = field(default_factory=list)
 
     def event(self, header: ChatCompletionChunk, tokens: list[int]) -> str | None:
+        """Return a chat delta, or None while the decoder buffers an incomplete token sequence."""
         text = self.decode(tokens)
         if not text:
             return None
-        delta = ChoiceDelta(role=None if self.pieces else "assistant", content=text)
+        delta = ChoiceDelta(role=None if self.pieces else _ASSISTANT_ROLE, content=text)
         self.pieces.append(text)
         chunk = header.model_copy(update={"choices": [ChatCompletionChunkChoice(index=self.index, delta=delta)]})
         return _sse_event(chunk.model_dump_json())
