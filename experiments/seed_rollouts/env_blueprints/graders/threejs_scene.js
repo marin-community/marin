@@ -26,10 +26,10 @@ function report(detail, reward) {
 
 async function score(html, config) {
   if (!html.trim()) {
-    return { reason: "no_html" }, 0.0;
+    return [{ reason: "no_html" }, 0.0];
   }
   if (!/<canvas|WebGLRenderer|THREE\./i.test(html)) {
-    return { reason: "no_scene" }, 0.0;
+    return [{ reason: "no_scene" }, 0.0];
   }
   const staged = html.replace(CDN_IMPORT, THREE_MODULE);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "threejs-grade-"));
@@ -66,14 +66,14 @@ async function score(html, config) {
       errors: errors.slice(0, 3),
     };
     if (errors.length > 0) {
-      return { ...detail, reason: "page_error" }, 0.0;
+      return [{ ...detail, reason: "page_error" }, 0.0];
     }
     if (!scene.canvas) {
-      return { ...detail, reason: "no_canvas" }, 0.0;
+      return [{ ...detail, reason: "no_canvas" }, 0.0];
     }
     const minimum = Number(config.min_screenshot_bytes || DEFAULT_MIN_BYTES);
     const painted = shot.length >= minimum;
-    return { ...detail, reason: painted ? "rendered" : "blank_frame", min_bytes: minimum }, painted ? 1.0 : 0.0;
+    return [{ ...detail, reason: painted ? "rendered" : "blank_frame", min_bytes: minimum }, painted ? 1.0 : 0.0];
   } finally {
     await browser.close();
     fs.rmSync(directory, { recursive: true, force: true });
