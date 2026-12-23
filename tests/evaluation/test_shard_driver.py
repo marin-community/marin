@@ -160,6 +160,23 @@ def test_environment_keeps_a_pinned_image_and_its_resources():
     assert requirements.docker_build is None
 
 
+def test_absolute_setup_files_become_machine_resources(tmp_path):
+    files = json.dumps({"/workspace/brief.docx": "base64:" + "aGVsbG8=", "context.py": "print(1)\n"})
+    pool = write_pool(
+        tmp_path / "pool.parquet",
+        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, files=files, harness="pi")],
+    )
+    rows = shards.read_seed_rows(pool, ["fixture:a"])
+    task = shards.seed_task_spec(
+        rows["fixture:a"], shard=shard(pool, ("fixture:a",), agentic=True, harness="pi"), source_row="s:0"
+    )
+
+    build = task.environment_requirements.docker_build
+    assert isinstance(build, DockerBuildContext)
+    assert [resource.path for resource in build.files] == [DOCKERFILE, "context.py"]
+    assert [resource.path for resource in task.resources.worker] == ["workspace/brief.docx"]
+
+
 def test_a_tag_pinned_image_becomes_a_dockerfile_over_the_same_base():
     requirements = shards.environment_requirements(
         json.dumps({"type": "image", "image": "python:3.12-slim"}), None, None

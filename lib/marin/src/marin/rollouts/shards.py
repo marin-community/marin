@@ -75,6 +75,7 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     NoGrader,
     PlainText,
+    ResourceGroups,
     Source,
     TaskSpec,
     TextMessage,
@@ -258,18 +259,29 @@ def _inline_file(path: str, payload: str) -> TaskResource:
     return TaskResource(path=path, source=InlineFile(content_base64=content))
 
 
+def setup_files(environment_files: str | None) -> tuple[dict[str, str], dict[str, str]]:
+    """Split setup files into the build context's relative paths and absolute destinations to upload.
+
+    A relative path is a Dockerfile input, as a build context carries. An absolute path names where
+    the file belongs in the running machine, which a task whose recipe does not COPY its files needs.
+    """
+    if not environment_files or not environment_files.strip():
+        return {}, {}
+    parsed = json.loads(environment_files)
+    if not isinstance(parsed, dict) or not all(isinstance(value, str) for value in parsed.values()):
+        raise ValueError("ENVIRONMENT_FILES must be a JSON object of path to file content")
+    build = {path: content for path, content in parsed.items() if not path.startswith("/")}
+    runtime = {path.lstrip("/"): content for path, content in parsed.items() if path.startswith("/")}
+    return build, runtime
+
+
 def environment_requirements(
     environment: str, environment_files: str | None, workdir: str | None
 ) -> EnvironmentRequirements:
     """Translate the pool's own environment spec into Shellbox requirements without resizing it."""
     document = _environment_document(environment)
     kind = document.get("type")
-    files: dict[str, str] = {}
-    if environment_files and environment_files.strip():
-        parsed = json.loads(environment_files)
-        if not isinstance(parsed, dict):
-            raise ValueError("ENVIRONMENT_FILES must be a JSON object of path to content")
-        files = parsed
+    files, _ = setup_files(environment_files)
     common: dict[str, Any] = {
         "command_semantics": CommandSemantics.LINUX_PROCESS,
         "network": NetworkPolicy.ALLOW,
@@ -323,6 +335,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         "grader": row["GRADER"] or "",
         "pool_task_id": row["TASK_ID"],
     }
+    _, uploaded = setup_files(row["ENVIRONMENT_FILES"]) if shard.agentic else ({}, {})
     return TaskSpec(
         id=row["POOL_TASK_KEY"],
         source=Source(
@@ -336,6 +349,9 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
             environment_requirements(environment, row["ENVIRONMENT_FILES"], row["WORKDIR"])
             if shard.agentic
             else EnvironmentRequirements()
+        ),
+        resources=ResourceGroups(
+            worker=tuple(_inline_file(path, payload) for path, payload in sorted(uploaded.items()))
         ),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
