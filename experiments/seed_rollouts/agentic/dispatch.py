@@ -39,14 +39,30 @@ PRIORITY = {"cw-us-west-01a": "batch", "cw-rno2a": "interactive", "cw-us-east-02
 START_GAP_SECONDS = 20
 
 
-def job_name(teacher: str, slot: Slot) -> str:
+def job_name(teacher: str, slot: Slot, backend: str = "daytona") -> str:
     """A short stable name for one slot's runner."""
     endpoint = slot.endpoint.rsplit("/", 1)[-1]
-    return f"seed-agentic-{endpoint}-s{slot.stream}"
+    prefix = "seed-agentic-lean" if backend == "local" else "seed-agentic"
+    return f"{prefix}-{endpoint}-s{slot.stream}"
 
 
-def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str, start_delay: float = 0.0) -> list[str]:
+def submit_arguments(
+    teacher: str,
+    slot: Slot,
+    manifest: str,
+    out_root: str,
+    start_delay: float = 0.0,
+    backend: str = "daytona",
+) -> list[str]:
     """The detached submission of one slot's runner."""
+    if backend == "local":
+        profile = ["--container-profile", "container_profile_userns", "--cpu", str(WORKER_CPU), "--memory", "64GB", "--disk", "80GB"]
+        concurrency = 1
+        extra_runner = ["--backend", "local"]
+    else:
+        profile = ["--cpu", str(WORKER_CPU), "--memory", WORKER_MEMORY, "--disk", WORKER_DISK, "--extra", "daytona"]
+        concurrency = slot.concurrency
+        extra_runner = []
     return [
         "uv",
         "run",
@@ -58,13 +74,8 @@ def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str, sta
         "--target-cluster",
         slot.region,
         "--job-name",
-        job_name(teacher, slot),
-        "--cpu",
-        str(WORKER_CPU),
-        "--memory",
-        WORKER_MEMORY,
-        "--disk",
-        WORKER_DISK,
+        job_name(teacher, slot, backend=backend),
+        *profile,
         "--enable-extra-resources",
         "--priority",
         PRIORITY[slot.region],
@@ -73,14 +84,12 @@ def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str, sta
         "--secret-behavior",
         "isolate",
         *[part for ref in SECRET_REFS for part in ("--secret-ref", ref)],
-        "--extra",
-        "daytona",
         "--tracking-category",
         "development",
         "--tracking-gh-issue",
         "https://github.com/marin-community/marin-logbooks/issues/155",
         "--description",
-        f"Seed-task agentic shards for {teacher} on {slot.region} stream {slot.stream}",
+        f"Seed-task agentic ({backend}) shards for {teacher} on {slot.region} stream {slot.stream}",
         "--no-wait",
         "--",
         "uv",
@@ -101,13 +110,14 @@ def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str, sta
         "--endpoint",
         slot.endpoint,
         "--concurrency",
-        str(slot.concurrency),
+        str(concurrency),
         "--stream",
         str(slot.stream),
         "--out-root",
         out_root,
         "--start-delay",
         str(int(start_delay)),
+        *extra_runner,
     ]
 
 
@@ -140,6 +150,7 @@ def main() -> None:
     )
     parser.add_argument("--manifest", default=MANIFEST, help="Dispatchable manifest parquet.")
     parser.add_argument("--out-root", default=OUT_ROOT, help="Root for rollouts, archives and the ledger.")
+    parser.add_argument("--backend", choices=("daytona", "local"), default="daytona", help="Sandbox backend.")
     parser.add_argument("--dry-run", action="store_true", help="Print the submissions without running them.")
     parser.add_argument(
         "--only-missing",
@@ -156,7 +167,7 @@ def main() -> None:
         for slot in placement.slots:
             if f"{teacher}:{slot.stream}" in arguments.skip:
                 continue
-            if running is not None and job_name(teacher, slot) in running:
+            if running is not None and job_name(teacher, slot, backend=arguments.backend) in running:
                 continue
             command = submit_arguments(
                 teacher,
@@ -164,6 +175,7 @@ def main() -> None:
                 arguments.manifest,
                 arguments.out_root,
                 start_delay=launched * START_GAP_SECONDS,
+                backend=arguments.backend,
             )
             launched += 1
             if arguments.dry_run:
