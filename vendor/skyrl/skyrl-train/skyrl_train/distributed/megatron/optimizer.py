@@ -23,6 +23,7 @@ import torch
 from megatron.core.optimizer import OptimizerConfig, ParamKey, ParamWithNamePredicate, get_standard_config_overrides
 from megatron.core.optimizer import get_megatron_optimizer as get_megatron_optimizer_native
 from megatron.core.optimizer.cpu_offloading import HybridDeviceOptimizer
+from megatron.core.optimizer.distrib_optimizer import DistributedOptimizer
 from megatron.core.optimizer.emerging_optimizers import EmergingOptimizerEntry, _EMERGING_OPTIMIZERS
 from megatron.core.optimizer_param_scheduler import OptimizerParamScheduler
 from megatron.core.utils import get_model_config
@@ -38,22 +39,41 @@ _GRUG_EMERGING_ROUTES = ("grug_muonh_qkv", "grug_muonh_gate_up", "grug_adamh")
 
 
 def _update_fp32_params_by_new_state(self: HybridDeviceOptimizer) -> None:
-    """Copy loaded masters into the fp32 copies of lower-precision parameters.
+    """Copy loaded masters into the parameters that the sub-optimizers update.
 
-    Replaces Megatron's version (through 0.19.2), which looks up ``param_to_fp32_param`` for
-    every parameter with state. That map holds only parameters that were not already fp32, and
-    the distributed optimizer passes fp32 main shards only, so every checkpoint load failed
-    with ``KeyError``. An fp32 parameter has no separate copy to update.
+    Megatron's version (through 0.19.2) looks up ``param_to_fp32_param`` for every parameter with
+    state and raises ``KeyError`` for one that was already fp32. The distributed optimizer passes
+    only fp32 main shards. Such a shard still has a separate CPU copy when it is offloaded, and the
+    next step overwrites the restored shard with that copy, so the copy must be refreshed too.
     """
     if not self.param_update_in_fp32:
         return
     for param, state in self.state.items():
-        fp32_param = self.param_to_fp32_param.get(param)
-        if fp32_param is not None:
-            fp32_param.data.copy_(state["master_param"])
+        inner_param = self.param_to_inner_param[param]
+        master_param = state.get("master_param")
+        if master_param is not None and master_param is not inner_param:
+            inner_param.data.copy_(master_param)
 
 
 HybridDeviceOptimizer._update_fp32_params_by_new_state = _update_fp32_params_by_new_state
+
+
+_native_set_main_param_and_optimizer_states = DistributedOptimizer._set_main_param_and_optimizer_states
+
+
+def _set_main_param_and_optimizer_states(self: DistributedOptimizer, model_param, tensors: dict) -> None:
+    """Restore one parameter from a checkpoint that omits the CPU optimizer's extra state.
+
+    Megatron (through 0.19.2) requires a tensor for every state entry. ``fully_reshardable``
+    checkpoints keep ``step`` in the parameter groups and the fp32 master only as ``param``. Remove
+    this and the patch above once Megatron includes https://github.com/NVIDIA/Megatron-LM/pull/7449.
+    """
+    if isinstance(self.optimizer, HybridDeviceOptimizer) and "param" in tensors:
+        tensors = {"step": None, "master_param": tensors["param"], **tensors}
+    _native_set_main_param_and_optimizer_states(self, model_param, tensors)
+
+
+DistributedOptimizer._set_main_param_and_optimizer_states = _set_main_param_and_optimizer_states
 
 
 def _register_load_state_dict_hooks(self: HybridDeviceOptimizer) -> None:
