@@ -44,11 +44,11 @@ REVISION = "41028dbc9e06eb388ba99f9fb7a0078123b564c3"
 FILE = "mcqa_search.jsonl"
 SOURCE_ID = "Nemotron:Nemotron-RL-knowledge-web_search-mcqa"
 CORPUS_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas/offline-search/nemotron-web-search-mcqa"
-CORPUS_VERSION = "2026.12.22.2"
+CORPUS_VERSION = "2026.12.23.2"
 SUPPORT_SNAPSHOT = f"{CORPUS_ROOT}/{CORPUS_VERSION}/evidence/tasks.jsonl"
 """The retrieval record of the corpus the served image carries, which decides each task's bucket."""
 
-SUPPORT_SNAPSHOT_SHA256 = "9db9bffdec13ef90eff0e85c250a8415fc9537d3c183de4d2177600efd8e8b22"
+SUPPORT_SNAPSHOT_SHA256 = "b79a6b45fd2583e6684825030b20758b45077a67a10853c05de7b40bf54167c4"
 SUPPORT_THRESHOLD = 0.6
 """The keyed support below which a task's evidence does not carry the answer."""
 
@@ -309,8 +309,8 @@ def source() -> RlDataSource[CurationRecipe]:
             "2929 and 0.5976 against an alternative's 0.5916, in a 29.4 GB index instead of 61.5 GB; it does "
             "not change discrimination, because half of a keyed option's distinctive terms also occur in its "
             "own distractors. Every task therefore offers a final abstention option, paid the chance rate of "
-            "the source's options (1/n), and carries the corpus's bucket for it as a label: 1215 supported, "
-            "1560 unsupported-key and 154 no-distinctive-term under the served crawl. The per-task measurement "
+            "the source's options (1/n), and carries the corpus's bucket for it as a label: 1712 supported, "
+            "1063 unsupported-key and 154 no-distinctive-term under the served corpus. The per-task measurement "
             "behind those labels is evidence/unsupported.jsonl. Selecting or replacing the served corpus is a "
             "separate decision from this repair, and needs an actor image that carries the new index."
         ),
