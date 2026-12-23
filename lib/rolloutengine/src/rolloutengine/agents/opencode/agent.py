@@ -15,20 +15,26 @@ import asyncio
 import json
 import logging
 import shlex
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from shellbox import http_service
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.agents.bundle import NodeBundle, bin_directory, install_bundle
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
-from rolloutengine.agents.model_relay import ModelRelay, serve_model_relay
-from rolloutengine.agents.taskcontext import mcp_servers, task_instruction
+from rolloutengine.agents.installed import (
+    AgentCommands,
+    ContextLengthExceededError,
+    ModelAuthenticationError,
+    NonZeroAgentExitCodeError,
+    run_installed_agent,
+)
+from rolloutengine.agents.taskcontext import McpServer, mcp_servers, task_instruction
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
+from rolloutengine.models import ContextRecovery, RolloutLimits
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +46,6 @@ OPENAI_COMPATIBLE_PACKAGE = "@ai-sdk/openai-compatible"
 """The provider package OpenCode installs to call an OpenAI-compatible endpoint with chat completions."""
 RELAY_PORT = 8788
 """The task machine's loopback port of the model relay: Harbor's candidate-model relay port."""
-RELAY_TIMEOUT_MARGIN = 30.0
-"""Slack added above the model-turn deadline so RolloutEngine's turn timeout fires before the HTTP relay's 504."""
 API_KEY = "EMPTY"
 """The credential that OpenCode sends. The relay ignores it; the policy model's credentials stay on the host."""
 AGENT_LOGS_DIR = "/logs/agent"
@@ -58,7 +62,6 @@ AUTHENTICATION_FAILURE_MARKER = "HARBOR_OPENCODE_MODEL_AUTHENTICATION_ERROR"
 CONTEXT_LENGTH_FAILURE_MARKER = "HARBOR_OPENCODE_CONTEXT_LENGTH_EXCEEDED"
 CONNECTION_FAILURE_MARKER = "HARBOR_OPENCODE_MODEL_CONNECTION_ERROR"
 ERROR_MESSAGE_PREFIX = "HARBOR_OPENCODE_ERROR"
-OUTPUT_PREVIEW_CHARACTERS = 1000
 NODE_URL = "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz"
 NODE_SHA256 = "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
 OPENCODE_INSTALL = NodeBundle(node_url=NODE_URL, node_sha256=NODE_SHA256, package="opencode-ai@1.19.6", version="1.19.6")
@@ -182,7 +185,7 @@ class OpencodeOptions:
         margin = min(CONFIG_MARGIN_TOKENS, max(0, self.max_input_tokens - output - 1))
         return {"context": max(1, self.max_input_tokens - output - margin), "output": output}
 
-    def config_document(self, servers: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    def config_document(self, servers: Mapping[str, McpServer]) -> dict[str, Any]:
         """OpenCode's configuration: the relay as the model's provider, and the task's MCP servers."""
         document: dict[str, Any] = {
             "$schema": "https://opencode.ai/config.json",
@@ -198,33 +201,9 @@ class OpencodeOptions:
         }
         if servers:
             document["mcp"] = {
-                name: {"type": "remote", "url": server["url"], "oauth": MCP_OAUTH} for name, server in servers.items()
+                name: {"type": "remote", "url": server.url, "oauth": MCP_OAUTH} for name, server in servers.items()
             }
         return document
-
-
-class NonZeroAgentExitCodeError(RuntimeError):
-    """An OpenCode command exited with a non-zero exit code."""
-
-    def __init__(self, message: str, *, result: ExecResult):
-        super().__init__(message)
-        self.result = result
-
-
-class ModelAuthenticationError(NonZeroAgentExitCodeError):
-    """OpenCode could not authenticate to its model endpoint."""
-
-
-class AgentKilledBySignalError(NonZeroAgentExitCodeError):
-    """An OpenCode command exited with the shell's status for a signal, for example after an out-of-memory kill."""
-
-    def __init__(self, message: str, *, signal_number: int, result: ExecResult):
-        super().__init__(message, result=result)
-        self.signal_number = signal_number
-
-
-class ContextLengthExceededError(Exception):
-    """OpenCode ended on a request that exceeded the model's context window."""
 
 
 @dataclass(frozen=True)
@@ -275,16 +254,8 @@ def opencode_harness(options: OpencodeOptions) -> OpencodeHarness:
     )
 
 
-def _relay_request_timeout(limits: RolloutLimits) -> float:
-    """Return the relay request timeout, extending past any configured turn deadline so RolloutEngine fires first."""
-    budget = limits.model_turn_timeout or limits.total_turn_timeout or limits.attempt_timeout
-    if budget is None:
-        return http_service.REQUEST_TIMEOUT
-    return max(http_service.REQUEST_TIMEOUT, budget + RELAY_TIMEOUT_MARGIN)
-
-
 async def run_opencode(options: OpencodeOptions, context: HarnessContext, complete: AgentCompletion) -> None:
-    """Check the image's OpenCode, then run it on the task's instruction with the model relay.
+    """Install the pinned bundle when the options name one, check OpenCode, then run it on the instruction.
 
     Signal kills, authentication errors, and host failures that the relay recorded fail the attempt. A
     context-length exit and an ordinary non-zero exit after a completed turn let the engine grade OpenCode's
@@ -301,34 +272,17 @@ async def run_opencode(options: OpencodeOptions, context: HarnessContext, comple
         MachineEnvironment(context.machine, context.rollout_id),
         mcp_servers(context.task.environment_requirements.tool_providers),
     )
-    completed_turn = False
-
-    async def relayed_complete(prompt: Prompt) -> ModelTurn:
-        nonlocal completed_turn
-        turn = await complete(prompt)
-        completed_turn = True
-        return turn
-
-    relay = ModelRelay(relayed_complete, _no_tokenization)
-    async with serve_model_relay(
-        context.machine, relay, port=options.relay_port, request_timeout=_relay_request_timeout(context.limits)
-    ):
-        await agent.setup()
-        if options.setup_timeout is not None:
-            context.begin_turn_budget()
-        try:
-            await agent.run(instruction)
-        except (AgentKilledBySignalError, ModelAuthenticationError):
-            raise
-        except (NonZeroAgentExitCodeError, ContextLengthExceededError) as error:
-            if relay.upstream_failure is not None:
-                # OpenCode stopped after the host failed its request, so the attempt fails with the host's error.
-                raise relay.upstream_failure from error
-            if not completed_turn and isinstance(error, NonZeroAgentExitCodeError):
-                if CONNECTION_FAILURE_MARKER in error.result.stderr.splitlines():
-                    raise ConnectionError(f"OpenCode's first model turn failed in transport: {error}") from error
-                raise
-            logger.warning("OpenCode failed in attempt %s; grading its work: %s", context.rollout_id, error)
+    await run_installed_agent(
+        "OpenCode",
+        agent=agent,
+        context=context,
+        instruction=instruction,
+        complete=complete,
+        tokenize=_no_tokenization,
+        relay_port=options.relay_port,
+        setup_timeout=options.setup_timeout,
+        connection_marker=CONNECTION_FAILURE_MARKER,
+    )
 
 
 async def _no_tokenization(payload: dict[str, Any]) -> Any:
@@ -339,20 +293,19 @@ async def _no_tokenization(payload: dict[str, Any]) -> Any:
 class OpencodeAgent:
     """Harbor's OpenCode agent over the task machine: its setup, which checks the version, and its run."""
 
-    def __init__(
-        self, options: OpencodeOptions, environment: MachineEnvironment, mcp_servers: dict[str, dict[str, Any]]
-    ):
+    def __init__(self, options: OpencodeOptions, environment: MachineEnvironment, mcp_servers: Mapping[str, McpServer]):
         self.options = options
         self.environment = environment
         self.mcp_servers = mcp_servers
         self.version: str | None = options.version_pin or None
-        self.extra_env = {
+        extra_env = {
             "OPENCODE_FAKE_VCS": "git",
             "OPENCODE_DISABLE_FFF": "1",
         }
         if options.install is not None:
             # The bundle's own Node comes before any image copy for a launcher that is a Node script.
-            self.extra_env["PATH"] = f"{bin_directory(INSTALLED_AGENT_DIR)}:/usr/local/bin:/usr/bin:/bin"
+            extra_env["PATH"] = f"{bin_directory(INSTALLED_AGENT_DIR)}:/usr/local/bin:/usr/bin:/bin"
+        self.commands = AgentCommands(environment, extra_env, redactions=(API_KEY,))
 
     async def setup(self) -> None:
         """Create the agent directory, install OpenCode when the options pin one, and check its version."""
@@ -373,35 +326,8 @@ class OpencodeAgent:
             raise RuntimeError(f"Image provides OpenCode {installed_version}, but the agent requires {self.version}")
         self.version = installed_version
 
-    def _truncate_output(self, text: str | None) -> str:
-        if not text:
-            return "None"
-        text = text.replace(API_KEY, "<redacted>")
-        if len(text) > OUTPUT_PREVIEW_CHARACTERS:
-            return "[truncated] ... " + text[-OUTPUT_PREVIEW_CHARACTERS:]
-        return text
-
-    async def _exec(self, command: str, user: str | None = None, env: dict[str, str] | None = None) -> ExecResult:
-        """Run ``command`` with the agent environment; raise on a non-zero exit."""
-        result = await self.environment.exec(
-            command=f"set -o pipefail; {command}", user=user, env={**(env or {}), **self.extra_env}
-        )
-        if result.return_code == 0:
-            return result
-        # The output comes before the command, whose instruction can fill a failure record's message.
-        message = (
-            f"Command failed (exit {result.return_code})\n"
-            f"stderr: {self._truncate_output(result.stderr)}\n"
-            f"stdout: {self._truncate_output(result.stdout)}\n"
-            f"command: {command}"
-        )
-        # A return code of 128 + N (N in 1..64) is the shell's convention for "terminated by signal N".
-        if 128 < result.return_code <= 128 + 64:
-            raise AgentKilledBySignalError(message, signal_number=result.return_code - 128, result=result)
-        raise NonZeroAgentExitCodeError(message, result=result)
-
     async def exec_as_agent(self, command: str, env: dict[str, str] | None = None) -> ExecResult:
-        return await self._exec(command, env=env)
+        return await self.commands.exec_as_agent(command, env=env)
 
     def register_config_command(self) -> str:
         """A shell command that registers the relay as OpenCode's provider of the model."""

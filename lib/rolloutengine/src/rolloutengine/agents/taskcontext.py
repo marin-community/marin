@@ -4,7 +4,7 @@
 """The task context an installed agent receives, and the MCP servers its tools come from."""
 
 from collections.abc import Mapping
-from typing import Any
+from dataclasses import dataclass
 
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
@@ -23,13 +23,21 @@ def task_instruction(task: TaskSpec, *, agent: str) -> str:
     return events[0].content
 
 
-def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[str, Any]]:
-    """The MCP configuration of each ``mcp:v1`` provider, by name.
+@dataclass(frozen=True)
+class McpServer:
+    """An ``mcp:v1`` provider's HTTP transport and its URL."""
+
+    transport: str
+    url: str
+
+
+def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, McpServer]:
+    """The MCP servers of each ``mcp:v1`` provider, by name.
 
     Raises:
         UnsupportedTask: A provider's initial state is not an HTTP transport and URL.
     """
-    servers: dict[str, dict[str, Any]] = {}
+    servers: dict[str, McpServer] = {}
     for name, provider in providers.items():
         if provider.action_interface != MCP_INTERFACE:
             continue
@@ -41,5 +49,5 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[
             or not isinstance(state["url"], str)
         ):
             raise UnsupportedTask(f"MCP server {name!r} must name an SSE or streamable HTTP transport and its URL")
-        servers[name] = state
+        servers[name] = McpServer(transport=state["transport"], url=state["url"])
     return servers

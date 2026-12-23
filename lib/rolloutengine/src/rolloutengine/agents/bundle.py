@@ -29,13 +29,11 @@ from pathlib import Path
 from rolloutengine.agents.environment import MachineEnvironment
 
 BUNDLE_FILENAME = "agent-bundle.tar.gz"
-REMOTE_FILENAME = "/tmp/agent-bundle.tar.gz"
+REMOTE_DIRECTORY = "/tmp"
 BUNDLE_DIRNAME = "bundle"
 BUILD_TIMEOUT_SECONDS = 600
 _NODE_DIRNAME = "node"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
-_bundles: dict[str, Path] = {}
-_bundle_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -70,18 +68,34 @@ def bin_directory(directory: str) -> str:
     return f"{directory}/bin"
 
 
-def bundle_tarball(bundle: NodeBundle) -> Path:
-    """The cached tarball of ``bundle``, built on this host on first use.
+class BundleCache:
+    """The bundles one runner built, keyed by the pin that names them."""
 
-    The tarball holds one top-level ``bundle`` directory whose ``bin`` holds Node, npm and the package's
-    command, so the task machine needs no Node of its own.
-    """
-    with _bundle_lock:
-        if (cached := _bundles.get(bundle.key)) is not None and cached.is_file():
-            return cached
-        path = _build(bundle)
-        _bundles[bundle.key] = path
-        return path
+    def __init__(self) -> None:
+        self._tarballs: dict[str, Path] = {}
+        self._lock = threading.Lock()
+
+    def tarball(self, bundle: NodeBundle) -> Path:
+        """The cached tarball of ``bundle``, built on this host on first use.
+
+        The tarball holds one top-level ``bundle`` directory whose ``bin`` holds Node, npm and the package's
+        command, so the task machine needs no Node of its own.
+        """
+        with self._lock:
+            if (cached := self._tarballs.get(bundle.key)) is not None and cached.is_file():
+                return cached
+            path = _build(bundle)
+            self._tarballs[bundle.key] = path
+            return path
+
+
+BUNDLES = BundleCache()
+"""The bundles this runner builds; one tarball per pinned Node distribution and package."""
+
+
+def bundle_tarball(bundle: NodeBundle) -> Path:
+    """The tarball of ``bundle`` that this runner built, or builds now."""
+    return BUNDLES.tarball(bundle)
 
 
 def _build(bundle: NodeBundle) -> Path:
@@ -128,11 +142,12 @@ def _download(url: str, sha256: str, destination: Path) -> None:
 async def install_bundle(bundle: NodeBundle, environment: MachineEnvironment, directory: str) -> str:
     """Upload and extract ``bundle`` into ``directory``, and return the directory with its commands."""
     tarball = await asyncio.to_thread(bundle_tarball, bundle)
-    await environment.upload_file(tarball, REMOTE_FILENAME)
+    remote_path = f"{REMOTE_DIRECTORY}/{BUNDLE_FILENAME}"
+    await environment.upload_file(tarball, remote_path)
     await environment.exec(
         f"mkdir -p {directory} && "
-        f"tar -xzf {REMOTE_FILENAME} -C {directory} --strip-components=1 && "
-        f"rm -f {REMOTE_FILENAME} && chmod -R a+rX {directory}",
+        f"tar -xzf {remote_path} -C {directory} --strip-components=1 && "
+        f"rm -f {remote_path} && chmod -R a+rX {directory}",
         user="root",
     )
     return bin_directory(directory)

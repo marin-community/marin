@@ -42,8 +42,9 @@ from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.secrets import get_secret
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
+from rolloutengine.agents.installed import AgentKilledBySignalError, ModelAuthenticationError
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
-from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
+from rolloutengine.agents.pi.agent import PiThinkingFormat
 from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError, TmuxSessionEndedError
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness, UnsupportedTask

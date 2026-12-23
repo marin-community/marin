@@ -42,14 +42,16 @@ from taskcompendium.models import (
 )
 
 from rolloutengine.agents.environment import MachineEnvironment
-from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
-from rolloutengine.agents.pi import agent as pi_agent
-from rolloutengine.agents.pi.agent import (
-    CONNECTION_FAILURE_MARKER,
+from rolloutengine.agents.installed import (
     AgentKilledBySignalError,
     ContextLengthExceededError,
     ModelAuthenticationError,
     NonZeroAgentExitCodeError,
+)
+from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
+from rolloutengine.agents.pi import agent as pi_agent
+from rolloutengine.agents.pi.agent import (
+    CONNECTION_FAILURE_MARKER,
     PiAgent,
     PiOptions,
     PiThinking,
@@ -902,7 +904,7 @@ async def test_worker_pi_reports_provider_diagnostics_on_first_turn_failure():
 
 async def test_pi_relay_extends_request_timeout_beyond_default_for_slow_model_turns(monkeypatch):
     monkeypatch.setattr("shellbox.http_service.REQUEST_TIMEOUT", 0.05)
-    monkeypatch.setattr("rolloutengine.agents.pi.agent.RELAY_TIMEOUT_MARGIN", 0.5)
+    monkeypatch.setattr("rolloutengine.agents.installed.RELAY_TIMEOUT_MARGIN", 0.5)
 
     async def tokenize(_payload):
         return {"count": 2, "tokens": [1, 2]}

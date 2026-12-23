@@ -17,17 +17,15 @@ from taskcompendium.models import ConversationInput, EnvironmentRequirements, Pr
 
 from rolloutengine.agents import bundle as bundle_module
 from rolloutengine.agents.environment import MachineEnvironment
-from rolloutengine.agents.opencode import agent as opencode_agent
-from rolloutengine.agents.opencode.agent import (
-    AUTHENTICATION_FAILURE_MARKER,
+from rolloutengine.agents.installed import (
     AgentKilledBySignalError,
     ContextLengthExceededError,
     ModelAuthenticationError,
     NonZeroAgentExitCodeError,
-    OpencodeAgent,
-    OpencodeOptions,
 )
-from rolloutengine.agents.taskcontext import MCP_INTERFACE
+from rolloutengine.agents.opencode import agent as opencode_agent
+from rolloutengine.agents.opencode.agent import AUTHENTICATION_FAILURE_MARKER, OpencodeAgent, OpencodeOptions
+from rolloutengine.agents.taskcontext import MCP_INTERFACE, McpServer
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
@@ -70,9 +68,7 @@ def test_opencode_options_reserve_the_reply_inside_the_served_window():
 
 def test_opencode_config_registers_the_relay_as_the_models_provider():
     options = OpencodeOptions(model=MODEL, max_input_tokens=32768, max_output_tokens=4096)
-    document = options.config_document(
-        {"search": {"transport": "sse", "url": "http://127.0.0.1:9000/sse"}},
-    )
+    document = options.config_document({"search": McpServer(transport="sse", url="http://127.0.0.1:9000/sse")})
 
     provider = document["provider"]["hosted_vllm"]
     assert provider["npm"] == "@ai-sdk/openai-compatible"
@@ -86,10 +82,9 @@ def test_opencode_config_registers_the_relay_as_the_models_provider():
 class RecordingEnvironment:
     """A task machine that records the commands and uploads of an agent's setup."""
 
-    def __init__(self, tmp_path: Path, stdout: str):
+    def __init__(self, stdout: str):
         self.commands: list[tuple[str, str | None, dict[str, str] | None]] = []
         self.uploads: list[tuple[str, str]] = []
-        self.tmp_path = tmp_path
         self.stdout = stdout
 
     async def exec(self, command: str, cwd: str | None = None, env: dict[str, str] | None = None, **kwargs):
@@ -104,7 +99,7 @@ async def test_opencode_installs_its_bundle_before_checking_the_version(tmp_path
     tarball = tmp_path / "bundle.tar.gz"
     tarball.write_bytes(b"fixture")
     monkeypatch.setattr(bundle_module, "bundle_tarball", lambda bundle: tarball)
-    environment = RecordingEnvironment(tmp_path, f"{INSTALLED_OPENCODE_VERSION}\n")
+    environment = RecordingEnvironment(f"{INSTALLED_OPENCODE_VERSION}\n")
     agent = OpencodeAgent(
         OpencodeOptions(model=MODEL, max_input_tokens=32768, max_output_tokens=4096, install=INSTALL),
         environment,
@@ -123,7 +118,7 @@ async def test_opencode_installs_its_bundle_before_checking_the_version(tmp_path
 
 
 async def test_opencode_setup_rejects_a_mismatched_version(tmp_path):
-    environment = RecordingEnvironment(tmp_path, "1.18.0\n")
+    environment = RecordingEnvironment("1.18.0\n")
     agent = OpencodeAgent(
         OpencodeOptions(model=MODEL, max_input_tokens=32768, max_output_tokens=4096, version=INSTALLED_OPENCODE_VERSION),
         environment,
