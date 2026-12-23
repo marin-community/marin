@@ -44,6 +44,7 @@ from taskcompendium.models import (
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
 from rolloutengine.agents.pi import agent as pi_agent
+from rolloutengine.agents.pi import install as pi_install
 from rolloutengine.agents.pi.agent import (
     CONNECTION_FAILURE_MARKER,
     MCP_INTERFACE,
@@ -58,6 +59,7 @@ from rolloutengine.agents.pi.agent import (
     mcp_servers,
     pi_harness,
 )
+from rolloutengine.agents.pi.install import PiInstall
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
@@ -157,6 +159,82 @@ cat pi-events.jsonl
     monkeypatch.setattr(pi_agent, "MCP_CONFIGURE_PATH", str(tmp_path / "installed-agent" / "pi_configure_mcp.cjs"))
     monkeypatch.setattr(pi_agent, "STAGING_DIR_TEMPLATE", str(tmp_path / "pi.XXXXXXXX"))
     return MachineEnvironment(LocalPi(), "fixture")
+
+
+PI_INSTALL = PiInstall(
+    node_url="https://example.invalid/node.tar.xz",
+    node_sha256="a" * 64,
+    package="@mariozechner/pi-coding-agent@9.9.9",
+    version=INSTALLED_PI_VERSION,
+)
+
+
+def test_pi_install_requires_a_pinned_bundle():
+    with pytest.raises(ValueError, match="pinned sha256"):
+        PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="abc", package="pi@1", version="1")
+    with pytest.raises(ValueError, match="npm package"):
+        PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="a" * 64, package="", version="1")
+    with pytest.raises(ValueError, match="the version it provides"):
+        PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="a" * 64, package="pi@1", version="")
+    with pytest.raises(ValueError, match="requires an http"):
+        PiInstall(node_url="n.tar.xz", node_sha256="a" * 64, package="pi@1", version="1")
+
+
+def test_pi_install_fixes_the_required_version():
+    with pytest.raises(ValueError, match="pinned install provides"):
+        PiOptions(
+            model=MODEL,
+            thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+            max_input_tokens=32768,
+            max_output_tokens=4096,
+            version="another-version",
+            install=PI_INSTALL,
+        )
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        install=PI_INSTALL,
+    )
+    assert options.install is not None
+
+
+async def test_pi_installs_its_bundle_before_checking_the_version(tmp_path, monkeypatch):
+    commands = []
+    uploads = []
+
+    class FakeEnvironment:
+        async def exec(self, command, **kwargs):
+            commands.append((command, kwargs.get("user"), kwargs.get("env")))
+            if command.endswith("--version"):
+                return pi_agent.ExecResult(stdout=f"{INSTALLED_PI_VERSION}\n", stderr="", return_code=0)
+            return pi_agent.ExecResult(stdout="", stderr="", return_code=0)
+
+        async def upload_file(self, source_path, target_path):
+            uploads.append((str(source_path), target_path))
+
+    tarball = tmp_path / "pi-bundle.tar.gz"
+    tarball.write_bytes(b"fixture")
+    monkeypatch.setattr(pi_install, "bundle_tarball", lambda install: tarball)
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        install=PI_INSTALL,
+    )
+    agent = PiAgent(options, FakeEnvironment(), {})
+
+    await agent.setup()
+
+    assert uploads == [(str(tarball), "/tmp/pi-bundle.tar.gz")]
+    extraction = [command for command, _, _ in commands if "tar -xzf" in command]
+    assert extraction and "chmod -R a+rX /opt/harbor-pi" in extraction[0]
+    version_checks = [command for command, _, _ in commands if command.endswith("--version")]
+    assert version_checks == ["set -o pipefail; pi --version"]
+    assert commands[-1][2]["PATH"].startswith("/opt/harbor-pi/bin:")
+    assert agent.version == INSTALLED_PI_VERSION
 
 
 @pytest.mark.skipif(
