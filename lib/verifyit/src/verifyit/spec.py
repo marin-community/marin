@@ -162,6 +162,11 @@ class McqSpec:
     extraction: McqExtraction = field(default=McqExtraction.ANSWER_LINE, kw_only=True)
     # The text of each option, in letter order; used by SUPERGPQA_REFERENCE and FINAL_CHOICE.
     option_texts: tuple[str, ...] = field(default=(), kw_only=True)
+    # The letter of the option that states the evidence does not determine the answer, and the credit a
+    # reply that selects it earns. Charging less than the key and no more than a blind guess lets a task
+    # reward a calibrated abstention instead of a guess.
+    abstention: str | None = field(default=None, kw_only=True)
+    abstention_reward: float = field(default=0.0, kw_only=True)
 
 
 @dataclass(frozen=True)
