@@ -101,6 +101,7 @@ JUDGE_RELAY_ROUTES = MappingProxyType({path: target for path, (target, _) in _JU
 _JUDGE_RELAY_APIS = MappingProxyType({path: api for path, (_, api) in _JUDGE_RELAY_ENDPOINTS.items()})
 STATE_PATH = "/app/state.json"
 STAGING_ARCHIVE = "/tmp/taskcompendium-grading.tar"
+_PYTHONPATH = "PYTHONPATH"
 RUNTIME_PACKAGES_DIR = "/opt/taskcompendium-runtime"
 """Pure-Python verifyit runtime staged into package-based machines (such as ShellSim)."""
 DIAGNOSTIC_OUTPUT_BYTES = 16_384
@@ -586,6 +587,7 @@ class Verifier:
     _grading: _SandboxGrading
     _attempt: GradingAttempt
     _environment: EnvironmentRequirements
+    _stage_verifyit: bool
     _archive: Path
     _submission: Path
     _judge_connection: JudgeConnection | None
@@ -601,13 +603,12 @@ class Verifier:
             relay = _relay_script_judge(machine, connection, judge.request_timeout)
             # The relay adds the connection's request-body fields, whatever client the script uses.
             connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY, extra_body={})
-        stage_verifyit = _stages_verifyit_runtime(self._environment, self.request)
         env = _grading_env(
             self._grading,
             self._attempt,
             connection,
-            stage_verifyit=stage_verifyit,
-            base_pythonpath=self.request.env.get("PYTHONPATH"),
+            stage_verifyit=self._stage_verifyit,
+            base_pythonpath=self.request.env.get(_PYTHONPATH),
         )
         try:
             async with relay:
@@ -700,7 +701,7 @@ def _grading_env(
     """Variables the grading command receives beyond its environment's: stop reason, runtime path and script judge."""
     env = {}
     if stage_verifyit and grading.spec is not None:
-        env["PYTHONPATH"] = f"{RUNTIME_PACKAGES_DIR}:{base_pythonpath}" if base_pythonpath else RUNTIME_PACKAGES_DIR
+        env[_PYTHONPATH] = f"{RUNTIME_PACKAGES_DIR}:{base_pythonpath}" if base_pythonpath else RUNTIME_PACKAGES_DIR
     if attempt.stop_reason is not None:
         env["TASKCOMPENDIUM_STOP_REASON"] = attempt.stop_reason
     if isinstance(grading.grader, ScriptGrader) and grading.grader.judge is not None:
@@ -759,7 +760,7 @@ async def _grade_agent_machine_staged(
         attempt,
         judge_connection,
         stage_verifyit=stage_verifyit,
-        base_pythonpath=task.environment_requirements.environment_variables.get("PYTHONPATH"),
+        base_pythonpath=task.environment_requirements.environment_variables.get(_PYTHONPATH),
     )
     try:
         with TemporaryDirectory(prefix="taskcompendium-grading-") as directory:
@@ -884,12 +885,13 @@ async def _grade_staged(
     """Collect the submission and build the archives for sandbox grading."""
     placement = grading.placement
     assert isinstance(placement, GraderMachine)
+    stage_verifyit = _stages_verifyit_runtime(placement.environment, request)
     files = _grading_files(
         task,
         attempt,
         grading,
         submissions,
-        stage_verifyit=_stages_verifyit_runtime(placement.environment, request),
+        stage_verifyit=stage_verifyit,
     )
 
     try:
@@ -933,6 +935,7 @@ async def _grade_staged(
                 grading,
                 attempt,
                 placement.environment,
+                stage_verifyit,
                 archive_path,
                 submission_archive,
                 judge_connection,

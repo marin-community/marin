@@ -83,7 +83,6 @@ from taskcompendium.pipeline.models import CheckStatus, RawRow
 from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime import grading as grading_runtime
 from taskcompendium.runtime.grading import (
-    RUNTIME_PACKAGES_DIR,
     SPEC_PATH,
     STAGING_ARCHIVE,
     _relay_script_judge,
@@ -291,6 +290,7 @@ class LocalGradingMachine(ShellboxProcessMachine):
     env: dict[str, str] = field(default_factory=dict)
     remove_exit_code: int = 0
     closed: bool = False
+    staged_packages: bool = False
 
     def local(self, path: str) -> Path:
         return self.root / path.lstrip("/")
@@ -348,7 +348,14 @@ class LocalGradingMachine(ShellboxProcessMachine):
         env = {**os.environ, **self.env, **command.env}
         if program == "python3":
             argv[0] = sys.executable
-            env["PYTHONPATH"] = os.pathsep.join(path for path in sys.path if path)
+            if self.staged_packages:
+                # Isolate the staged packages from the host checkout and its site-packages.
+                argv.insert(1, "-S")
+                env["PYTHONPATH"] = os.pathsep.join(
+                    str(self.local(path)) for path in command.env["PYTHONPATH"].split(":")
+                )
+            else:
+                env["PYTHONPATH"] = os.pathsep.join(path for path in sys.path if path)
             if SPEC_PATH in command.argv:
                 spec_path = self.local(SPEC_PATH)
                 spec = spec_from_table(tomllib.loads(spec_path.read_text()))
@@ -378,7 +385,11 @@ class LocalGradingMachines(DockerMachineFactory):
     async def create(self, spec):
         (self.root / spec.workdir.lstrip("/")).mkdir(parents=True, exist_ok=True)
         machine = LocalGradingMachine(
-            root=self.root, workdir=spec.workdir, env=dict(spec.env), remove_exit_code=self.remove_exit_code
+            root=self.root,
+            workdir=spec.workdir,
+            env=dict(spec.env),
+            remove_exit_code=self.remove_exit_code,
+            staged_packages=isinstance(spec.source, PackageSpec),
         )
         self.machines.append(machine)
         return machine
@@ -982,7 +993,8 @@ async def test_script_judge_relay_rewrites_reasoning_effort_for_chat_and_respons
 
 
 @pytest.mark.asyncio
-async def test_package_spec_verifyit_grader_stages_runtime_and_pythonpath():
+@pytest.mark.parametrize(("reply", "reward"), [("42", 1.0), ("41", 0.0)])
+async def test_package_spec_verifyit_grader_stages_runtime_and_pythonpath(tmp_path, reply, reward):
     source = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.SHELL_SIMULATOR,
@@ -1000,40 +1012,18 @@ async def test_package_spec_verifyit_grader_stages_runtime_and_pythonpath():
         resources=ResourceGroups(verifier=package.resources),
     )
     attempt = GradingAttempt(
-        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="42")))
+        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))
     )
 
-    class PackageMachine(FileMachine):
-        def __init__(self):
-            super().__init__()
-            self.commands: list[Command] = []
-
-        async def run(self, command: Command):
-            self.commands.append(command)
-            if command.argv[:2] == ("python3", "-c"):
-                self.files["/logs/verifier/verdict.json"] = b'{"reward": 1.0, "status": "scored", "detail": {}}'
-                return EXITED
-            return await super().run(command)
-
-    class PackageMachines(FileMachines):
+    class PackageMachines(LocalGradingMachines):
         backend = Backend.SHELLSIM
 
         def matches(self, spec: MachineSpec) -> bool:
             return isinstance(spec.source, PackageSpec)
 
-        async def create(self, spec: MachineSpec):
-            machine = PackageMachine()
-            self.machines.append(machine)
-            return machine
-
-    factory = PackageMachines()
+    factory = PackageMachines(tmp_path)
     result = await grade_in_sandbox(
         task, attempt, ShellboxContext((factory,)), MachineSpec(PackageSpec(pypi_packages=()))
     )
 
-    assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
-    machine = factory.machines[0]
-    assert isinstance(machine, PackageMachine)
-    assert f"{RUNTIME_PACKAGES_DIR}/verifyit/grade.py" in machine.files
-    verifyit_command = next(cmd for cmd in machine.commands if cmd.argv[:2] == ("python3", "-c"))
-    assert verifyit_command.env["PYTHONPATH"] == RUNTIME_PACKAGES_DIR
+    assert (result.status, result.reward) == (Outcome.GRADED, reward)
