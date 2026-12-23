@@ -62,10 +62,16 @@ def describe(error: BaseException) -> list[dict[str, str]]:
     return chain
 
 
-async def probe(key: str, *, org: str) -> dict[str, Any]:
-    """Build one blueprint's environment, run its toolcheck, and report what happened."""
-    blueprint = BLUEPRINTS[key]
-    environment = json.dumps({"type": "dockerfile", "image": blueprint.image, "dockerfile": blueprint.dockerfile})
+async def probe(key: str, *, org: str, image: str | None = None, check: str | None = None) -> dict[str, Any]:
+    """Build one blueprint's environment (or pull a pinned image), run its toolcheck, and report what happened."""
+    blueprint = BLUEPRINTS.get(key)
+    if blueprint is None and image and check:
+        environment = json.dumps({"type": "image", "image": image})
+        key = image
+    else:
+        assert blueprint is not None
+        check = blueprint.check
+        environment = json.dumps({"type": "dockerfile", "image": blueprint.image, "dockerfile": blueprint.dockerfile})
     requirements = shard_driver.environment_requirements(environment, None, "/workspace")
     runtime = MachineRuntimeSpec(
         network=NetworkPolicy.ALLOW,
@@ -87,9 +93,7 @@ async def probe(key: str, *, org: str) -> dict[str, Any]:
             machine = await machines.create_machine(machine_spec(requirements, runtime))
             report["build_seconds"] = round(time.monotonic() - started, 1)
             try:
-                result = await machine.run(
-                    Command(argv=("sh", "-lc", blueprint.check), user="root", timeout=CHECK_TIMEOUT)
-                )
+                result = await machine.run(Command(argv=("sh", "-lc", check), user="root", timeout=CHECK_TIMEOUT))
                 report["check_exit"] = result.exit_code
                 report["check_reason"] = str(result.reason)
                 report["check_stdout"] = result.stdout.decode(errors="replace")[-2000:]
@@ -107,13 +111,22 @@ async def probe(key: str, *, org: str) -> dict[str, Any]:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blueprint", action="append", help="Blueprint key to probe; default every unproven one.")
+    parser.add_argument("--image", help="Pin an existing image digest to pull instead of building a blueprint.")
+    parser.add_argument("--check", help="Toolcheck command for --image.")
     parser.add_argument("--org", default="rl", choices=sorted(ORG_KEYS), help="Daytona account to build in.")
     parser.add_argument("--out", required=True, help="Where to write the probe's report.")
     arguments = parser.parse_args()
     configure_coreweave_s3()
-    keys = arguments.blueprint or [key for key, blueprint in BLUEPRINTS.items() if not blueprint.proven]
-    reports = []
-    for key in keys:
+    if arguments.image:
+        key = arguments.image
+        logger.info("%s: pulling on %s", key, arguments.org)
+        report = await probe(key, org=arguments.org, image=arguments.image, check=arguments.check)
+        reports = [report]
+        print(json.dumps(report, sort_keys=True), flush=True)
+    else:
+        keys = arguments.blueprint or [key for key, blueprint in BLUEPRINTS.items() if not blueprint.proven]
+        reports = []
+    for key in [] if arguments.image else keys:
         logger.info("%s: building on %s", key, arguments.org)
         report = await probe(key, org=arguments.org)
         logger.info("%s: %s in %.0f s", key, "passed" if report["passed"] else "FAILED", report["seconds"])

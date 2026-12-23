@@ -38,6 +38,8 @@ class ModeBasis(StrEnum):
     HOSTED_ENVIRONMENT = "hosted_environment"
     BLUEPRINT_READY = "blueprint_ready"
     BLUEPRINT_PROPOSED = "blueprint_proposed"
+    IMAGE_INPUT_CORDON = "image_input_cordon"
+    """Agentic and environment-bound, but a task whose input is an image: cordoned until the user lifts it."""
     NO_EXECUTOR = "no_executor"
 
 
@@ -45,7 +47,7 @@ class ModeBasis(StrEnum):
 # its mixed-source rows are recorded for discard rather than rerun under the wrong mode.
 LEGACY_POOL_REVISIONS = frozenset({"bb4ae0f9bcde881d11ac92a4c9671865e167a272031eeb7b60291e605c595fa8"})
 
-HELD_BASES = frozenset({ModeBasis.BLUEPRINT_PROPOSED, ModeBasis.HOSTED_ENVIRONMENT})
+HELD_BASES = frozenset({ModeBasis.BLUEPRINT_PROPOSED, ModeBasis.HOSTED_ENVIRONMENT, ModeBasis.IMAGE_INPUT_CORDON})
 
 
 def is_held_row(row: Mapping[str, Any]) -> bool:

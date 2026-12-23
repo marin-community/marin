@@ -42,10 +42,26 @@ def test_every_source_rule_names_its_environment():
         assert decision.basis is not ModeBasis.NO_EXECUTOR
         if decision.basis in (ModeBasis.BLUEPRINT_READY, ModeBasis.BLUEPRINT_PROPOSED):
             assert decision.blueprint in modes.BLUEPRINTS, f"{source} names an unknown blueprint"
+        if decision.basis is ModeBasis.IMAGE_INPUT_CORDON and decision.blueprint is not None:
+            assert decision.blueprint in modes.BLUEPRINTS, f"{source} names an unknown blueprint"
         if decision.basis is ModeBasis.BLUEPRINT_READY:
             assert modes.BLUEPRINTS[decision.blueprint].proven, f"{source} claims a ready build that was never proven"
         if decision.basis is ModeBasis.HOSTED_ENVIRONMENT and decision.hosted is None:
             assert source == modes.RICARDO_SOURCE, f"{source} needs a hosted environment name"
+
+
+def test_an_image_input_source_is_held_with_its_cordon_reason():
+    for source in (
+        "vinod-anbalagan/chart-reasoning-verified",
+        "FineEnvs/geoguesser-tasks",
+        "dattasid/draftforge-cad-engineering-drawings",
+    ):
+        decision = modes.mode_for(source)
+        assert decision.basis is ModeBasis.IMAGE_INPUT_CORDON
+        assert modes.is_held(decision), f"{source} must be held while cordoned"
+        assert decision.note
+    assert modes.environment_document(modes.mode_for("vinod-anbalagan/chart-reasoning-verified")) is not None
+    assert modes.environment_document(modes.mode_for("FineEnvs/geoguesser-tasks")) is None
 
 
 def test_the_mixed_source_has_a_decision_for_each_split():
