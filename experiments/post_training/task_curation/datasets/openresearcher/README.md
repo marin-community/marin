@@ -52,13 +52,60 @@ The image's state file repeats the pin every task declares:
 body truncated to 512 tokens; `get_document` answers with `{"docid", "text"}` or `null`. A request
 whose state differs from the image's `state.json` fails instead of reading the wrong index.
 
+## Corpus
+
+The served image carries the general web crawl above. A task population that names scientific fields,
+medical facts and textbook derivations is better served by a corpus built from releases that cover
+those fields, and [`corpus.py`](corpus.py) stages one: each source is pinned by revision, its license
+is checked against the repository's license registry before a row is written, and the staged parquet
+plus `corpus-manifest.json` and `ATTRIBUTION.txt` carry the whole provenance.
+
+| Source | Revision | License | Documents |
+| --- | --- | --- | --- |
+| `wikimedia/wikipedia` (`20231101.en`) | `b04c8d1ceb2f5cd4588862100d08de323dccfbaa` | CC-BY-SA-4.0 | 6,407,814 |
+| `gfissore/arxiv-abstracts-2021` (title and abstract) | `e4c5fbd4dec8e46a5dc869216fe1c94cc585757a` | CC0-1.0 | 1,999,486 |
+
+The staged corpus is `s3://marin-us-east-02a/marin/rl-data/atlas/offline-search/nemotron-web-search-mcqa/corpus/2026.12.23.2`
+(`documents=8407300`, `corpus_sha256=0573db0c…`), and its index is
+`s3://…/nemotron-web-search-mcqa/bm25-index/2026.12.23.1` (29.4 GB). It is not yet the corpus an actor
+image serves; switching the image is a separate build that must publish a new digest and a new
+`index_manifest_sha256`, which every task then pins.
+
+Measured over the web-search MCQA population with this module's own coverage job, the staged corpus
+raises keyed distinctive-term support from 1215 of 2929 tasks (41.5%) to 1712 (58.4%) and mean keyed
+support from 0.4968 to 0.5976, in a 29.4 GB index instead of 61.5 GB. It does not move discrimination:
+the keyed option is the best-supported option in 440 tasks instead of 429, because half of a keyed
+option's distinctive terms also occur in its own distractors, so a corpus that carries the key's
+vocabulary carries a distractor's too. The same job proposes the 1217 tasks the corpus cannot support,
+with a reason per task, in `evidence/proposed-drops.jsonl`.
+
 ## Rebuilding
+
+`corpus --output <root>` stages every declared source into `data/*.parquet`, which is the layout
+`index build` reads:
+
+```bash
+python -m experiments.post_training.task_curation.datasets.openresearcher.corpus \
+  --output s3://marin-us-east-02a/marin/rl-data/atlas/offline-search/nemotron-web-search-mcqa/corpus/<VERSION>
+```
 
 `index build` writes a Pyserini `JsonCollection` from the corpus parquet shards, indexes it, checks
 the document count, and publishes `bm25/`, `index-manifest.json` and `verification.json`. `index
 verify` re-checks a downloaded copy against the sealed manifest and the recorded document count. Run
-either inside the retrieval image, which provides Pyserini and the JVM, in a regional Iris CPU job:
-the corpus and index must stay in the region that holds them.
+either inside the retrieval image, which provides Pyserini and the JVM, or pass `--runtime` so a
+regional Iris CPU job builds the same pinned venv and JVM in its own scratch directory. Either way run
+in a regional Iris CPU job: the corpus and index must stay in the region that holds them.
+
+```bash
+python -m experiments.post_training.task_curation.datasets.openresearcher.index build \
+  --corpus <corpus root> --output <index root> --workdir /scratch/build \
+  --documents <count> --threads 32 --runtime /scratch/runtime
+```
+
+The snippets `search` returns follow the query into the document: the served state truncates a
+document to its first 512 tokens, and a document's opening paragraph is its subject rather than the
+fact a question asks about, so a snippet is the passage that names the most query words within the
+same budget.
 
 ## Sandbox constraints
 

@@ -55,23 +55,13 @@ from experiments.post_training.task_curation.datasets.openresearcher.retrieval i
     STATE_NAME,
     TOKENIZER_DIRECTORY,
 )
+from experiments.post_training.task_curation.datasets.openresearcher.runtime import ensure_runtime, java_home
 from experiments.post_training.task_curation.pipeline import source_recipe
 
 PINNED_SOURCE_SHA256 = "a2709c01ca6ef854cb9ecc5a3c888758f6dd60e789ef2a65ae5b719d064f2131"
 """SHA-256 of the pinned ``mcqa_search.jsonl`` bytes this snapshot is built from."""
 
 TOKENIZER_FILES = ("config.json", "merges.txt", "tokenizer.json", "tokenizer_config.json", "vocab.json")
-RUNTIME_REQUIREMENTS = ("pyserini==1.2.0", "torch==2.7.0+cpu", "transformers==4.53.2", "openai==1.97.0")
-"""The retrieval runtime the pinned image was built with.
-
-pyserini's Lucene searcher imports its OpenAI encoder module, which builds a client at import;
-that version tolerates an unset key, and this job never asks it for an embedding.
-"""
-CPU_WHEEL_INDEX = "https://download.pytorch.org/whl/cpu"
-JAVA_ARCHIVE = (
-    "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.9%2B10/"
-    "OpenJDK21U-jre_x64_linux_hotspot_21.0.9_10.tar.gz"
-)
 SUPPORT_THRESHOLD = 0.6
 SUPPORT_THRESHOLDS = (0.4, 0.6, 0.8)
 QUERY_BATCH = 64
@@ -114,6 +104,10 @@ class RetrievalRecord:
     support: dict[str, float]
     supported: bool
     distinctive: bool
+    keyed_terms: int
+    best_option: str
+    best_support: float
+    phrase: dict[str, float]
 
 
 @dataclass(frozen=True)
@@ -141,12 +135,30 @@ def distinctive_terms(option: str) -> frozenset[str]:
     return frozenset(word for word in words if len(word) >= DISTINCTIVE_TERM_LENGTH and word not in STOPWORDS)
 
 
+def distinctive_phrases(option: str) -> frozenset[str]:
+    """An option's adjacent content-word pairs, which a document that states it carries verbatim."""
+    words = [word for word in normalize(option).split() if word not in STOPWORDS]
+    return frozenset(f"{first} {second}" for first, second in zip(words, words[1:], strict=False))
+
+
 def support(evidence: str, terms: frozenset[str]) -> float:
     """The share of ``terms`` present in ``evidence``."""
     if not terms:
         return 0.0
     haystack = normalize(evidence)
     return round(sum(term in haystack for term in terms) / len(terms), 6)
+
+
+def phrase_support(evidence: str, phrases: frozenset[str]) -> float:
+    """The share of ``phrases`` present verbatim in ``evidence``.
+
+    A document collection can carry an option's words without ever stating the option; adjacent
+    content-word pairs are the cheapest test of whether it states it.
+    """
+    if not phrases:
+        return 0.0
+    haystack = normalize(evidence)
+    return round(sum(phrase in haystack for phrase in phrases) / len(phrases), 6)
 
 
 def evidence_text(hits: Sequence[dict[str, Any]]) -> str:
@@ -159,8 +171,14 @@ def retrieval_record(
 ) -> RetrievalRecord:
     """The per-task record of one probe and the support it gives each option."""
     evidence = evidence_text(hits)
-    support_by_letter = {label: support(evidence, distinctive_terms(text)) for label, text in contract.options}
+    terms_by_letter = {label: distinctive_terms(text) for label, text in contract.options}
+    support_by_letter = {label: support(evidence, terms) for label, terms in terms_by_letter.items()}
+    phrase_by_letter = {label: phrase_support(evidence, distinctive_phrases(text)) for label, text in contract.options}
     keyed = support_by_letter[contract.expected]
+    best_option, best_support = max(
+        ((label, value) for label, value in support_by_letter.items() if label != contract.expected),
+        key=lambda item: item[1],
+    )
     return RetrievalRecord(
         task_id=task_id,
         row=row,
@@ -173,19 +191,99 @@ def retrieval_record(
         support=support_by_letter,
         supported=keyed >= SUPPORT_THRESHOLD,
         distinctive=all(keyed > value for label, value in support_by_letter.items() if label != contract.expected),
+        keyed_terms=len(terms_by_letter[contract.expected]),
+        best_option=best_option,
+        best_support=best_support,
+        phrase=phrase_by_letter,
     )
+
+
+@dataclass(frozen=True)
+class ProposedDrop:
+    """One task the corpus does not carry, with the measurement that says so."""
+
+    task_id: str
+    row: str
+    reason: str
+    keyed_terms: int
+    keyed_support: float
+    best_option: str
+    best_support: float
+
+
+NO_DISTINCTIVE_TERM = "no-distinctive-term"
+UNSUPPORTED_KEY = "unsupported-key"
+"""The two ways a task stays unsupportable: its options carry nothing a document could name, or the
+corpus's retrieved documents do not name the keyed option."""
+
+
+def proposed_drops(records: Sequence[RetrievalRecord]) -> list[ProposedDrop]:
+    """The tasks the corpus cannot support, each with the reason the measurement reports.
+
+    A task whose every option has no distinctive term cannot be measured at all, because the support
+    of an empty term set is zero for every option. A task whose keyed option falls below the support
+    threshold retrieves documents that do not carry it, and no reading of those documents would
+    distinguish it. This is a proposal beside the population, not a filter applied to it.
+    """
+    drops = []
+    for record in records:
+        if record.keyed_terms == 0 and record.support[record.expected] == 0.0:
+            reason = NO_DISTINCTIVE_TERM
+        elif not record.supported:
+            reason = UNSUPPORTED_KEY
+        else:
+            continue
+        drops.append(
+            ProposedDrop(
+                task_id=record.task_id,
+                row=record.row,
+                reason=reason,
+                keyed_terms=record.keyed_terms,
+                keyed_support=record.support[record.expected],
+                best_option=record.best_option,
+                best_support=record.best_support,
+            )
+        )
+    return drops
 
 
 def coverage(records: Sequence[RetrievalRecord]) -> dict[str, Any]:
     """The population's coverage: how many tasks retrieve anything, keyed support, and discrimination."""
     total = len(records)
     distractors = [value for record in records for label, value in record.support.items() if label != record.expected]
+    best = [max(value for label, value in record.support.items() if label != record.expected) for record in records]
+    margins = [record.support[record.expected] - other for record, other in zip(records, best, strict=True)]
     return {
         "tasks": total,
         "with_hits": sum(1 for record in records if record.docids),
         "documents": len({docid for record in records for docid in record.docids}),
         "supported": sum(record.supported for record in records),
         "distinctive": sum(record.distinctive for record in records),
+        "keyed_best": sum(record.support[record.expected] > other for record, other in zip(records, best, strict=True)),
+        "ties": sum(record.support[record.expected] == other for record, other in zip(records, best, strict=True)),
+        "distractor_best": sum(
+            record.support[record.expected] < other for record, other in zip(records, best, strict=True)
+        ),
+        "mean_margin": round(sum(margins) / total, 6) if total else 0.0,
+        "phrase": {
+            "keyed_best": sum(
+                record.phrase[record.expected] > max(value for label, value in record.phrase.items() if label != record.expected)
+                for record in records
+            ),
+            "mean_keyed": round(sum(record.phrase[record.expected] for record in records) / total, 6) if total else 0.0,
+            "mean_distractor": round(
+                sum(
+                    value
+                    for record in records
+                    for label, value in record.phrase.items()
+                    if label != record.expected
+                )
+                / sum(len(record.phrase) - 1 for record in records),
+                6,
+            )
+            if records
+            else 0.0,
+        },
         "supported_by_threshold": {
             str(threshold): sum(record.support[record.expected] >= threshold for record in records)
             for threshold in SUPPORT_THRESHOLDS
@@ -231,10 +329,20 @@ def download_index(manifest_uri: str, root: Path, workers: int) -> Path:
     return target
 
 
-def bootstrap(root: Path, workers: int, runtime: Path | None) -> None:
-    """Stage the pinned state, tokenizer and index, and build the Pyserini runtime when asked."""
+def index_state(index_root: str, corpus_revision: str) -> dict[str, Any]:
+    """The retrieval state a staged index serves, keyed by the digest of its sealed manifest."""
+    manifest = json.loads(StoragePath(str(StoragePath(index_root) / corpus_index.MANIFEST_NAME)).read_bytes())
+    state = declaration.RETRIEVAL.model_copy(
+        update={"index_manifest_sha256": corpus_index.manifest_sha256(manifest), "corpus_revision": corpus_revision}
+    )
+    return state.model_dump(mode="json")
+
+
+def bootstrap(root: Path, workers: int, runtime: Path | None, index_root: str, corpus_revision: str) -> None:
+    """Stage the state of the index to measure, its tokenizer and the index, and build the runtime when asked."""
     root.mkdir(parents=True, exist_ok=True)
-    (root / STATE_NAME).write_text(json.dumps(declaration.RETRIEVAL.model_dump(mode="json"), indent=2) + "\n")
+    state = index_state(index_root, corpus_revision)
+    (root / STATE_NAME).write_text(json.dumps(state, indent=2) + "\n")
     tokenizer = root / TOKENIZER_DIRECTORY
     tokenizer.mkdir(exist_ok=True)
     source = StoragePath(f"hf://Qwen/Qwen3-0.6B@{declaration.RETRIEVAL.tokenizer_revision}")
@@ -243,47 +351,34 @@ def bootstrap(root: Path, workers: int, runtime: Path | None) -> None:
         if not target.is_file():
             target.write_bytes((source / name).read_bytes())
     print(f"staged tokenizer at {tokenizer}", flush=True)
-    print(f"downloading index into {root / INDEX_DIRECTORY}", flush=True)
-    download_index(str(StoragePath(corpus_index.DEFAULT_INDEX_ROOT) / corpus_index.MANIFEST_NAME), root, workers)
-    if runtime is not None:
-        install_runtime(runtime)
-
-
-def install_runtime(runtime: Path) -> None:
-    """A Pyserini venv and a JVM, which the index and the tokenizer work needs."""
-    if (runtime / "bin/python").is_file():
-        return
-    subprocess.run(["uv", "venv", "--python", "3.12", str(runtime)], check=True)
-    env = {**os.environ, "UV_EXTRA_INDEX_URL": CPU_WHEEL_INDEX, "UV_INDEX_STRATEGY": "unsafe-best-match"}
-    subprocess.run(
-        ["uv", "pip", "install", "--python", str(runtime / "bin/python"), *RUNTIME_REQUIREMENTS], check=True, env=env
+    (root / corpus_index.VERIFICATION_NAME).write_bytes(
+        StoragePath(str(StoragePath(index_root) / corpus_index.VERIFICATION_NAME)).read_bytes()
     )
-    java = runtime / "java21"
-    java.parent.mkdir(parents=True, exist_ok=True)
-    archive = runtime / "java21.tar.gz"
-    subprocess.run(["curl", "-fsSL", "-o", str(archive), JAVA_ARCHIVE], check=True)
-    java.mkdir(exist_ok=True)
-    subprocess.run(["tar", "-xzf", str(archive), "-C", str(java), "--strip-components=1"], check=True)
-    archive.unlink()
+    print(f"downloading index into {root / INDEX_DIRECTORY}", flush=True)
+    download_index(str(StoragePath(index_root) / corpus_index.MANIFEST_NAME), root, workers)
+    if runtime is not None:
+        ensure_runtime(runtime)
 
 
-def ask(server: subprocess.Popen[str], request: dict[str, Any]) -> dict[str, Any]:
+def ask(server: subprocess.Popen[str], request: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     """One request and one answer over the retrieval server's line protocol."""
     assert server.stdin is not None and server.stdout is not None
-    server.stdin.write(json.dumps({**request, "state": declaration.RETRIEVAL.model_dump(mode="json")}) + "\n")
+    server.stdin.write(json.dumps({**request, "state": state}) + "\n")
     server.stdin.flush()
     return json.loads(server.stdout.readline())
 
 
-def probe_batches(probes: list[str], server: subprocess.Popen[str]) -> Iterable[list[dict[str, Any]]]:
+def probe_batches(
+    probes: list[str], server: subprocess.Popen[str], state: dict[str, Any]
+) -> Iterable[list[dict[str, Any]]]:
     """Send the probes to the retrieval server and yield one hit list per probe."""
     for start in range(0, len(probes), QUERY_BATCH):
-        yield ask(server, {"queries": probes[start : start + QUERY_BATCH]})["results"]
+        yield ask(server, {"queries": probes[start : start + QUERY_BATCH]}, state)["results"]
 
 
-def read_document(server: subprocess.Popen[str], docid: str) -> dict[str, Any]:
+def read_document(server: subprocess.Popen[str], docid: str, state: dict[str, Any]) -> dict[str, Any]:
     """Read one complete document the way ``get_document`` does, which the snippets never exercise."""
-    found = ask(server, {"docid": docid})["document"]
+    found = ask(server, {"docid": docid}, state)["document"]
     if found is None:
         return {"docid": docid, "found": False}
     text = found["text"].encode()
@@ -291,7 +386,8 @@ def read_document(server: subprocess.Popen[str], docid: str) -> dict[str, Any]:
 
 
 def start_server(runtime: Path, root: Path) -> subprocess.Popen[str]:
-    env = {**os.environ, "PYTHONPATH": str(DATASETS_ROOT), "JAVA_HOME": str(runtime / "java21")}
+    documents = json.loads((root / corpus_index.VERIFICATION_NAME).read_text())["documents"]
+    env = {**os.environ, "PYTHONPATH": str(DATASETS_ROOT), "JAVA_HOME": str(java_home(runtime))}
     return subprocess.Popen(
         [
             str(runtime / "bin/python"),
@@ -300,7 +396,7 @@ def start_server(runtime: Path, root: Path) -> subprocess.Popen[str]:
             "--root",
             str(root),
             "--documents",
-            str(corpus_index.DEFAULT_DOCUMENTS),
+            str(documents),
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -331,20 +427,20 @@ def rows(source: bytes) -> tuple[list[StagedRow], Counter]:
     return staged, rejected
 
 
-def measure(root: Path, runtime: Path) -> Measurement:
+def measure(root: Path, runtime: Path, state: dict[str, Any]) -> Measurement:
     """Probe the corpus once per converting row and record what each probe retrieved."""
     source = pinned_source(f"hf://datasets/{declaration.DATASET}@{declaration.REVISION}/{declaration.FILE}")
     staged, rejected = rows(source)
     server = start_server(runtime, root)
     try:
         probes = [declaration.question_stem(staged_row.contract.question) for staged_row in staged]
-        hits = (hit_list for batch in probe_batches(probes, server) for hit_list in batch)
+        hits = (hit_list for batch in probe_batches(probes, server, state) for hit_list in batch)
         records = [
             retrieval_record(staged_row.task_id, staged_row.row, staged_row.row_sha256, staged_row.contract, hit_list)
             for staged_row, hit_list in zip(staged, hits, strict=True)
         ]
         retrieved = next((docid for record in records for docid in record.docids), None)
-        check = read_document(server, retrieved) if retrieved is not None else None
+        check = read_document(server, retrieved, state) if retrieved is not None else None
     finally:
         if server.stdin is not None:
             server.stdin.close()
@@ -359,14 +455,20 @@ def snapshot_files(
     records: Sequence[RetrievalRecord],
     rejected: Counter,
     version: str,
+    state: dict[str, Any],
+    index_documents: int,
     document_check: dict[str, Any] | None = None,
 ) -> tuple[dict[str, bytes], dict[str, Any]]:
     """The pinned rows, their retrieval records and the manifest, sealed over what is written."""
     measured = coverage(records)
+    drops = proposed_drops(records)
     files = {
         f"source/{declaration.FILE}": source,
         "evidence/tasks.jsonl": b"".join(
             json.dumps(asdict(record), ensure_ascii=False, sort_keys=True).encode() + b"\n" for record in records
+        ),
+        "evidence/proposed-drops.jsonl": b"".join(
+            json.dumps(asdict(drop), ensure_ascii=False, sort_keys=True).encode() + b"\n" for drop in drops
         ),
     }
     inventory = [{"path": path, "sha256": bytes_sha256(data), "bytes": len(data)} for path, data in files.items()]
@@ -385,16 +487,22 @@ def snapshot_files(
             "rejected": dict(sorted(rejected.items())),
             "option_counts": dict(sorted(Counter(str(record.options) for record in records).items())),
         },
+        "screening": {
+            "proposal": "evidence/proposed-drops.jsonl",
+            "proposed_drops": len(drops),
+            "by_reason": dict(sorted(Counter(drop.reason for drop in drops).items())),
+            "kept": len(records) - len(drops),
+        },
         "retrieval": {
             "action_interface": OPENRESEARCHER_ACTION_INTERFACE,
             "actor_image": declaration.ACTOR_IMAGE,
-            "corpus_revision": declaration.RETRIEVAL.corpus_revision,
-            "index_manifest_sha256": declaration.RETRIEVAL.index_manifest_sha256,
-            "documents": corpus_index.DEFAULT_DOCUMENTS,
-            "index_root": corpus_index.DEFAULT_INDEX_ROOT,
-            "tokenizer_revision": declaration.RETRIEVAL.tokenizer_revision,
-            "top_k": declaration.RETRIEVAL.top_k,
-            "snippet_max_tokens": declaration.RETRIEVAL.snippet_max_tokens,
+            "state": state,
+            "index_documents": index_documents,
+            "corpus_revision": state["corpus_revision"],
+            "index_manifest_sha256": state["index_manifest_sha256"],
+            "tokenizer_revision": state["tokenizer_revision"],
+            "top_k": state["top_k"],
+            "snippet_max_tokens": state["snippet_max_tokens"],
             "probe": "the question before its first option line, with no option text",
             "distinctive_term_length": DISTINCTIVE_TERM_LENGTH,
             "document_check": document_check,
@@ -424,6 +532,16 @@ def report(files: dict[str, bytes], manifest: dict[str, Any], output: str) -> No
         flush=True,
     )
     print(f"mean keyed support {retrieval['mean_keyed_support']} vs distractor {retrieval['mean_distractor_support']}")
+    print(
+        f"keyed best {retrieval['keyed_best']}, tied {retrieval['ties']}, distractor best {retrieval['distractor_best']}, "
+        f"mean margin {retrieval['mean_margin']}",
+        flush=True,
+    )
+    screening = manifest["screening"]
+    print(
+        f"proposed drops {screening['proposed_drops']} {screening['by_reason']}; kept {screening['kept']}",
+        flush=True,
+    )
     for path, data in files.items():
         print(f"  {path}: {len(data)} bytes", flush=True)
     print(f"snapshot {output} corpus_sha256 {manifest['corpus_sha256']}", flush=True)
@@ -431,12 +549,18 @@ def report(files: dict[str, bytes], manifest: dict[str, Any], output: str) -> No
 
 def snapshot(args: argparse.Namespace) -> None:
     """Measure the pinned rows against the staged index, then publish unless the run only reports."""
+    state = json.loads((args.root / STATE_NAME).read_text())
     digest = corpus_index.verify_files(
-        args.root / INDEX_DIRECTORY, str(StoragePath(corpus_index.DEFAULT_INDEX_ROOT) / corpus_index.MANIFEST_NAME)
+        args.root / INDEX_DIRECTORY, str(StoragePath(args.index_root) / corpus_index.MANIFEST_NAME)
     )
     print(f"index files match manifest {digest}", flush=True)
-    run = measure(args.root, args.runtime)
-    files, manifest = snapshot_files(run.source, run.records, run.rejected, args.version, run.document_check)
+    if digest != state["index_manifest_sha256"]:
+        raise ValueError("The staged index is not the manifest the staged state pins")
+    index_documents = json.loads((args.root / corpus_index.VERIFICATION_NAME).read_text())["documents"]
+    run = measure(args.root, args.runtime, state)
+    files, manifest = snapshot_files(
+        run.source, run.records, run.rejected, args.version, state, index_documents, run.document_check
+    )
     manifest = {**manifest, "commit": args.commit, "iris_task_id": os.environ.get("IRIS_TASK_ID")}
     output = str(StoragePath(declaration.CORPUS_ROOT) / args.version)
     report(files, manifest, output)
@@ -455,10 +579,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     bootstrap_parser.add_argument("--root", type=Path, required=True)
     bootstrap_parser.add_argument("--workers", type=int, default=8)
     bootstrap_parser.add_argument("--runtime", type=Path)
+    bootstrap_parser.add_argument("--index-root", default=corpus_index.DEFAULT_INDEX_ROOT)
+    bootstrap_parser.add_argument("--corpus-revision", default=declaration.RETRIEVAL.corpus_revision)
     snapshot_parser = commands.add_parser("snapshot", help="measure coverage and publish the snapshot")
     snapshot_parser.add_argument("--version", required=True)
     snapshot_parser.add_argument("--root", type=Path, required=True)
     snapshot_parser.add_argument("--runtime", type=Path, required=True)
+    snapshot_parser.add_argument("--index-root", default=corpus_index.DEFAULT_INDEX_ROOT)
     snapshot_parser.add_argument("--commit")
     snapshot_parser.add_argument("--write", action="store_true", help="publish the snapshot; without it, only report")
     return parser.parse_args(argv)
@@ -467,7 +594,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     if args.command == "bootstrap":
-        bootstrap(args.root, args.workers, args.runtime)
+        bootstrap(args.root, args.workers, args.runtime, args.index_root, args.corpus_revision)
         return
     snapshot(args)
 

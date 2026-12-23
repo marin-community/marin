@@ -31,6 +31,7 @@ from experiments.post_training.task_curation.sources import all_sources, runnabl
 SOURCE_ID = "Nemotron:Nemotron-RL-knowledge-web_search-mcqa"
 CONTEXT = ConversionContext({}, None)
 FIXTURE = Path(__file__).with_name("fixtures") / "nemotron-websearch-mcqa-rows.json"
+STATE = declaration.RETRIEVAL.model_dump(mode="json")
 ROWS: list[dict] = json.loads(FIXTURE.read_text())
 
 
@@ -167,7 +168,16 @@ def test_support_counts_a_question_that_retrieves_the_keyed_option_and_not_its_a
     assert record.support["A"] == 1.0
     assert record.support["B"] < 0.5
     assert record.supported and record.distinctive
+    assert record.keyed_terms == 3 and record.best_option in {"B", "C", "D"}
     assert record.docids == ("d1",) and record.scores == (4.5,)
+
+
+def test_phrase_support_counts_only_a_pair_the_evidence_states_together() -> None:
+    """A collection can carry an option's words without ever stating the option."""
+    phrases = corpus.distinctive_phrases("transient transaminase elevation confirms hepatotoxicity")
+    assert phrases == {"transient transaminase", "transaminase elevation", "elevation confirms", "confirms hepatotoxicity"}
+    assert corpus.phrase_support("transient transaminase elevation confirms hepatotoxicity", phrases) == 1.0
+    assert corpus.phrase_support("transient findings unrelated to the transaminase pathway", phrases) == 0.0
 
 
 def test_a_question_whose_evidence_names_every_option_is_not_distinctive() -> None:
@@ -213,6 +223,10 @@ def test_coverage_reports_each_population_count_and_both_means() -> None:
         support={"A": 0.8, "B": 0.2},
         supported=True,
         distinctive=True,
+        keyed_terms=4,
+        best_option="B",
+        best_support=0.2,
+        phrase={"A": 0.5, "B": 0.0},
     )
     uncovered = corpus.RetrievalRecord(
         task_id="b",
@@ -226,10 +240,17 @@ def test_coverage_reports_each_population_count_and_both_means() -> None:
         support={"A": 0.1, "B": 0.2},
         supported=False,
         distinctive=False,
+        keyed_terms=0,
+        best_option="A",
+        best_support=0.1,
+        phrase={"A": 0.0, "B": 0.25},
     )
     measured = corpus.coverage([covered, uncovered])
     assert measured["tasks"] == 2 and measured["with_hits"] == 1 and measured["documents"] == 1
     assert measured["supported"] == 1 and measured["distinctive"] == 1
+    assert measured["keyed_best"] == 2 and measured["ties"] == 0 and measured["distractor_best"] == 0
+    assert measured["mean_margin"] == 0.35
+    assert measured["phrase"] == {"keyed_best": 2, "mean_keyed": 0.375, "mean_distractor": 0.0}
     assert measured["supported_by_threshold"] == {"0.4": 1, "0.6": 1, "0.8": 1}
     assert measured["mean_keyed_support"] == 0.5
     assert measured["mean_distractor_support"] == 0.15
@@ -253,16 +274,20 @@ def records_for(source: bytes) -> tuple[list[corpus.RetrievalRecord], Counter]:
 def test_the_snapshot_seals_every_convertible_task_and_its_measurement() -> None:
     source = fixture_bytes()
     records, rejected = records_for(source)
-    files, manifest = corpus.snapshot_files(source, records, rejected, "test")
+    files, manifest = corpus.snapshot_files(source, records, rejected, "test", STATE, 14878084)
     assert manifest["retrieval"]["document_check"] is None
     tasks = manifest["tasks"]
     assert (tasks["converted"], tasks["total"]) == (len(ROWS), len(ROWS))
     assert tasks["option_counts"] == {"10": 1, "4": 1}
     assert tasks["rejected"] == {}
     assert manifest["retrieval"]["tasks"] == len(ROWS)
-    assert manifest["retrieval"]["index_manifest_sha256"] == declaration.RETRIEVAL.index_manifest_sha256
+    assert manifest["retrieval"]["index_manifest_sha256"] == STATE["index_manifest_sha256"]
     inventory = manifest["files"]
-    assert [item["path"] for item in inventory] == [f"source/{declaration.FILE}", "evidence/tasks.jsonl"]
+    assert [item["path"] for item in inventory] == [
+        f"source/{declaration.FILE}",
+        "evidence/tasks.jsonl",
+        "evidence/proposed-drops.jsonl",
+    ]
     for item in inventory:
         assert item["sha256"] == corpus.bytes_sha256(files[item["path"]])
         assert item["bytes"] == len(files[item["path"]])
@@ -272,11 +297,44 @@ def test_the_snapshot_seals_every_convertible_task_and_its_measurement() -> None
     assert written[0]["probe"] == declaration.question_stem(ROWS[0]["responses_create_params"]["input"])
 
 
+def test_a_task_whose_options_carry_no_distinctive_term_is_proposed_for_dropping() -> None:
+    """An option of short words is unmeasurable: every option's support is zero, so no reading decides it."""
+    contract = declaration.mcqa_contract(
+        {
+            "responses_create_params": {"input": "Which holds?\nA: 5 eggs\nB: 6 eggs\nC: 7 eggs\nD: 8 eggs"},
+            "expected_answer": "A",
+        }
+    )
+    assert isinstance(contract, declaration.McqaContract)
+    drops = corpus.proposed_drops([corpus.retrieval_record("task", "row:0", "digest", contract, [])])
+    assert [drop.reason for drop in drops] == [corpus.NO_DISTINCTIVE_TERM]
+    assert drops[0].keyed_terms == 0
+
+
+def test_a_task_whose_retrieved_documents_miss_the_keyed_option_is_proposed_for_dropping() -> None:
+    contract = declaration.mcqa_contract(
+        {
+            "responses_create_params": {
+                "input": (
+                    "Which pathway confirms hepatotoxicity?\nA: transient transaminase elevation\n"
+                    "B: isolated hyperbilirubinemia\nC: reduced renal clearance\nD: elevated creatinine kinase"
+                )
+            },
+            "expected_answer": "A",
+        }
+    )
+    assert isinstance(contract, declaration.McqaContract)
+    hits = [{"docid": "d1", "score": 1.0, "snippet": "unrelated text about a different organ"}]
+    record = corpus.retrieval_record("task", "row:0", "digest", contract, hits)
+    assert not record.supported
+    assert [drop.reason for drop in corpus.proposed_drops([record])] == [corpus.UNSUPPORTED_KEY]
+
+
 def test_an_unconvertible_row_is_reported_instead_of_counted_as_measured() -> None:
     broken = {"responses_create_params": {"input": "No options here."}, "expected_answer": "A"}
     source = fixture_bytes(extra=json.dumps(broken).encode() + b"\n")
     records, rejected = records_for(source)
-    files, manifest = corpus.snapshot_files(source, records, rejected, "test")
+    files, manifest = corpus.snapshot_files(source, records, rejected, "test", STATE, 14878084)
     tasks = manifest["tasks"]
     assert (tasks["converted"], tasks["total"]) == (len(ROWS), len(ROWS) + 1)
     assert tasks["rejected"] == {"unsupported_choice_contract": 1}
