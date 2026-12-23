@@ -75,19 +75,10 @@ def _read(path: str) -> list[dict[str, Any]]:
 def _reason(split: str, scan: dict[str, Any] | None) -> str:
     target = SPLIT_TARGETS.get(split, split)
     if split in NO_CORPUS:
-        return f"no corpus in Marin for {target}; upstream split is synthetic tasks targeting {target} (see STATUS.md item 3)"
+        return f"no corpus in Marin: synthetic tasks targeting {target} (see STATUS.md item 3)"
     if scan is None:
         return "no scan record for this upstream task"
-    detail = json.loads(scan["MATCH_DETAIL_JSON"])
-    best_scores = [float(entry.get("prompt_score") or 0.0) for entry in detail.get("corpora", {}).values()]
-    best = max(best_scores, default=0.0)
-    repo_hits = sum(len(entry.get("repo_hits") or []) for entry in detail.get("corpora", {}).values())
-    if repo_hits:
-        return (
-            f"synthetic task targeting {target}; no corpus TaskSpec match "
-            f"(best prompt similarity {best:.3f}; repo/asset URL overlap only)"
-        )
-    return f"synthetic task targeting {target}; no corpus TaskSpec match (best prompt similarity {best:.3f})"
+    return f"synthetic task targeting {target}; no corpus TaskSpec match"
 
 
 def main() -> None:
