@@ -33,8 +33,8 @@ from experiments.seed_rollouts.agentic.teachers import teachers
 
 SHARDS = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/shards.parquet"
 HELD = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_inline_unresolved.parquet"
-POOL = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.v3.parquet"
-HARNESSES = ("pi", "opencode")
+POOL = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.mode.graded.all.v2.parquet"
+HARNESSES = ("pi", "opencode", "shell")
 RUNNER = "shard"
 SHARD_FIELDS = (
     "shard_id",
@@ -70,28 +70,41 @@ def unstageable_keys(pool: str, wanted: frozenset[str]) -> frozenset[str]:
     return frozenset(keys)
 
 
-def dispatchable(shards_path: str, held: frozenset[str]) -> list[dict]:
+def dispatchable(
+    shards_path: str,
+    held: frozenset[str],
+    *,
+    sources: frozenset[str] | None = None,
+    pool_path: str | None = None,
+    pool_revision: str | None = None,
+    valid_task_keys: frozenset[str] | None = None,
+) -> list[dict]:
     """Every standard-runner agentic manifest row of a harness this lane can run, minus held tasks."""
     rows = []
     for row in parquet_rows(StoragePath(shards_path)):
         if not row["agentic"] or row["harness"] not in HARNESSES or row["runner"] != RUNNER:
             continue
+        if sources is not None and row["source"] not in sources:
+            continue
         kept = [
             (task_id, task_key)
             for task_id, task_key in zip(row["task_ids"], row["task_keys"], strict=True)
-            if task_key not in held
+            if task_key not in held and (valid_task_keys is None or task_key in valid_task_keys)
         ]
         if not kept:
             continue
-        rows.append(
-            {
-                **{field: row[field] for field in SHARD_FIELDS},
-                "task_ids": [task_id for task_id, _ in kept],
-                "task_keys": [task_key for _, task_key in kept],
-                "pass": int(row["pass"]),
-                "queue_position": int(row["queue_position"]),
-            }
-        )
+        record = {
+            **{field: row[field] for field in SHARD_FIELDS},
+            "task_ids": [task_id for task_id, _ in kept],
+            "task_keys": [task_key for _, task_key in kept],
+            "pass": int(row["pass"]),
+            "queue_position": int(row["queue_position"]),
+        }
+        if pool_path is not None:
+            record["pool"] = pool_path
+        if pool_revision is not None:
+            record["pool_revision"] = pool_revision
+        rows.append(record)
     rows.sort(key=lambda row: (row["pass"], row["queue_position"]))
     return rows
 
@@ -145,14 +158,39 @@ def main() -> None:
     parser.add_argument("--shards", default=SHARDS, help="Pool shard manifest parquet.")
     parser.add_argument("--held", default=HELD, help="Task keys the pool held back.")
     parser.add_argument("--pool", default=POOL, help="The filtered pool the manifest's shards read.")
+    parser.add_argument("--sources", default="", help="Optional comma-separated source allowlist.")
     parser.add_argument("--out", required=True, help="Where to publish the dispatchable manifest.")
     arguments = parser.parse_args()
     configure_coreweave_s3()
-    rows = dispatchable(arguments.shards, held_keys(arguments.held))
+    sources = frozenset(s.strip() for s in arguments.sources.split(",") if s.strip()) or None
+    base_held = held_keys(arguments.held)
+    rows = dispatchable(arguments.shards, base_held, sources=sources)
     wanted = frozenset(key for row in rows for key in row["task_keys"])
-    unstageable = unstageable_keys(arguments.pool, wanted)
-    held = held_keys(arguments.held) | unstageable
-    placed = place(dispatchable(arguments.shards, held))
+    valid_keys: set[str] = set()
+    unstageable: set[str] = set()
+    pool_cols = ("POOL_TASK_KEY", "ENVIRONMENT", "ENVIRONMENT_FILES", "task_spec")
+    for pool_row in parquet_rows(StoragePath(arguments.pool), columns=pool_cols):
+        key = pool_row["POOL_TASK_KEY"]
+        if key not in wanted:
+            continue
+        has_spec = bool(pool_row.get("task_spec"))
+        if has_spec:
+            valid_keys.add(key)
+        elif not stages_its_context(pool_row["ENVIRONMENT"], pool_row["ENVIRONMENT_FILES"]):
+            unstageable.add(key)
+        else:
+            valid_keys.add(key)
+    held = base_held | unstageable
+    placed = place(
+        dispatchable(
+            arguments.shards,
+            held,
+            sources=sources,
+            pool_path=arguments.pool,
+            pool_revision="seed_tasks.filtered.mode.graded.all",
+            valid_task_keys=frozenset(valid_keys),
+        )
+    )
     destination = StoragePath(arguments.out)
     destination.parent.mkdirs()
     with destination.open("wb") as handle:

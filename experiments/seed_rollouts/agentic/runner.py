@@ -49,8 +49,8 @@ from rolloutengine.agents.pi.install import PiInstall
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import Harness
-from rolloutengine.harness.python_tool import STATEFUL_PYTHON_INTERFACE, StatefulPythonToolProvider
 from rolloutengine.harness.shell import ShellHarness
+from taskcompendium.runtime.shell import ShellToolConfig
 from rolloutengine.models import RolloutLimits
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, NetworkPolicy
@@ -186,7 +186,7 @@ def harnesses(config: EvaluationRunConfig, client, thinking: str | None) -> dict
         OPENCODE_HARNESS: opencode,
         "shell": lambda _agent, _budget: ShellHarness(
             command_timeout=None,
-            tools={STATEFUL_PYTHON_INTERFACE: StatefulPythonToolProvider()},
+            shell_tool=ShellToolConfig(name="bash", command_parameter="command"),
         ),
     }
 
