@@ -426,7 +426,7 @@ class PiOptions:
                             "maxTokens": self.max_output_tokens,
                             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
                             **(
-                                {"thinkingLevelMap": REASONING_EFFORT_LEVELS}
+                                {"thinkingLevelMap": dict(REASONING_EFFORT_LEVELS)}
                                 if self.thinking_format is PiThinkingFormat.REASONING_EFFORT
                                 else {}
                             ),

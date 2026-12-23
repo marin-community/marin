@@ -964,6 +964,48 @@ async def test_pi_relay_extends_request_timeout_beyond_default_for_slow_model_tu
     assert "Done." in extended_machine.answers[1].text
 
 
+@requires_worker_pi
+async def test_worker_pi_sends_reasoning_effort_on_the_wire_for_a_reasoning_effort_teacher(monkeypatch):
+    bodies: list[dict[str, Any]] = []
+    relay_class = pi_agent.ModelRelay
+
+    class RecordingRelay(relay_class):
+        async def handle(self, request):
+            if request.path.endswith("/chat/completions"):
+                bodies.append(json.loads(request.body))
+            return await super().handle(request)
+
+    monkeypatch.setattr(pi_agent, "ModelRelay", RecordingRelay)
+
+    async def complete(_prompt):
+        return turn({"role": "assistant", "content": "done"})
+
+    options = PiOptions(
+        MODEL,
+        PiThinkingFormat.REASONING_EFFORT,
+        32768,
+        4096,
+        version=INSTALLED_PI_VERSION,
+        thinking=PiThinking.MAX,
+        setup_timeout=30,
+    )
+    async with ShellboxConfig(order=(Backend.SHELLSIM,)).context() as context:
+        async with context.allocate_machine(MachineSpec(PackageSpec())) as machine:
+            rollout = await harness_rollout(
+                worker_pi_harness(options, worker_tokenizer),
+                task(),
+                complete,
+                machine=machine,
+                limits=rollout_limits(max_turns=2),
+                trace=TraceMode.MESSAGES,
+            )
+
+    assert rollout.failure is None, rollout.failure
+    assert bodies, "Pi sent no chat completion request"
+    assert all(body.get("reasoning_effort") == "max" for body in bodies)
+    assert all("chat_template_kwargs" not in body for body in bodies)
+
+
 def test_pi_sends_the_thinking_level_in_the_field_the_teachers_tokenizer_reads():
     chat_template = PiOptions(
         model=MODEL,
