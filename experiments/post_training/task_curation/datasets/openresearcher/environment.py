@@ -10,7 +10,10 @@ searches this corpus.
 
 from taskcompendium.openresearcher import OpenResearcherState
 
-ACTOR_IMAGE = "cr.hf.co/open-athena/rl-data-openresearcher-websearch-mcqa@sha256:bb831465881deb10bd9433bc03bb95d43b4a640cb5499272e39ac6abf81bd2c6"
+ACTOR_IMAGE = (
+    "cr.hf.co/open-athena/rl-data-openresearcher-websearch-mcqa"
+    "@sha256:bb831465881deb10bd9433bc03bb95d43b4a640cb5499272e39ac6abf81bd2c6"
+)
 """The published full-index retrieval image the research tasks already run."""
 
 RETRIEVAL = OpenResearcherState(

@@ -24,6 +24,7 @@ from functools import lru_cache
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import answer_task, source_defect
 from taskcompendium.convert.delivery import rewritten_task
@@ -32,7 +33,6 @@ from taskcompendium.openresearcher import OPENRESEARCHER_ACTION_INTERFACE, openr
 from taskcompendium.pipeline.controls import Controls, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
-from rigging.filesystem.storage_path import StoragePath
 from verifyit.spec import McqExtraction, McqSpec
 
 from experiments.post_training.task_curation.datasets.openresearcher.environment import ACTOR_IMAGE, RETRIEVAL
@@ -232,7 +232,7 @@ def mcq_spec(contract: "McqaContract") -> McqSpec:
         contract.expected,
         options=len(contract.options) + 1,
         extraction=McqExtraction.FINAL_CHOICE,
-        option_texts=tuple(text for _, text in contract.options) + (ABSTENTION_OPTION,),
+        option_texts=(*[text for _, text in contract.options], ABSTENTION_OPTION),
         abstention=abstention_letter(len(contract.options)),
         abstention_reward=abstention_share(len(contract.options)),
     )

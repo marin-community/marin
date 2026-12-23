@@ -30,9 +30,9 @@ runtime and JVM there; it is idempotent, so a retried task reuses what it alread
 import argparse
 import concurrent.futures
 import hashlib
+import itertools
 import json
 import os
-import re
 import subprocess
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -128,10 +128,12 @@ def bytes_sha256(data: bytes) -> str:
 normalize = declaration.normalize
 distinctive_terms = declaration.distinctive_terms
 STOPWORDS = declaration.STOPWORDS
+
+
 def distinctive_phrases(option: str) -> frozenset[str]:
     """An option's adjacent content-word pairs, which a document that states it carries verbatim."""
     words = [word for word in normalize(option).split() if word not in STOPWORDS]
-    return frozenset(f"{first} {second}" for first, second in zip(words, words[1:], strict=False))
+    return frozenset(f"{first} {second}" for first, second in itertools.pairwise(words))
 
 
 def support(evidence: str, pieces: frozenset[str]) -> float:
@@ -249,22 +251,22 @@ def coverage(records: Sequence[RetrievalRecord]) -> dict[str, Any]:
         "mean_margin": round(sum(margins) / total, 6) if total else 0.0,
         "phrase": {
             "keyed_best": sum(
-                record.phrase[record.expected] > max(value for label, value in record.phrase.items() if label != record.expected)
+                record.phrase[record.expected]
+                > max(value for label, value in record.phrase.items() if label != record.expected)
                 for record in records
             ),
             "mean_keyed": round(sum(record.phrase[record.expected] for record in records) / total, 6) if total else 0.0,
-            "mean_distractor": round(
-                sum(
-                    value
-                    for record in records
-                    for label, value in record.phrase.items()
-                    if label != record.expected
+            "mean_distractor": (
+                round(
+                    sum(
+                        value for record in records for label, value in record.phrase.items() if label != record.expected
+                    )
+                    / sum(len(record.phrase) - 1 for record in records),
+                    6,
                 )
-                / sum(len(record.phrase) - 1 for record in records),
-                6,
-            )
-            if records
-            else 0.0,
+                if records
+                else 0.0
+            ),
         },
         "supported_by_threshold": {
             str(threshold): sum(record.support[record.expected] >= threshold for record in records)
@@ -515,8 +517,8 @@ def report(files: dict[str, bytes], manifest: dict[str, Any], output: str) -> No
     )
     print(f"mean keyed support {retrieval['mean_keyed_support']} vs distractor {retrieval['mean_distractor_support']}")
     print(
-        f"keyed best {retrieval['keyed_best']}, tied {retrieval['ties']}, distractor best {retrieval['distractor_best']}, "
-        f"mean margin {retrieval['mean_margin']}",
+        f"keyed best {retrieval['keyed_best']}, tied {retrieval['ties']}, "
+        f"distractor best {retrieval['distractor_best']}, mean margin {retrieval['mean_margin']}",
         flush=True,
     )
     support = manifest["support"]

@@ -42,7 +42,11 @@ def supported_rows(monkeypatch):
         declaration,
         "support_records",
         lambda: {
-            f"{declaration.FILE}:{index}": {"row": f"{declaration.FILE}:{index}", "support": {row["expected_answer"]: 0.9}, "expected": row["expected_answer"]}
+            f"{declaration.FILE}:{index}": {
+                "row": f"{declaration.FILE}:{index}",
+                "support": {row["expected_answer"]: 0.9},
+                "expected": row["expected_answer"],
+            }
             for index, row in enumerate(ROWS)
         },
     )
@@ -85,7 +89,7 @@ def test_every_fixture_row_converts_to_a_letter_task_on_the_pinned_corpus(index:
     options = declaration.labeled_choices(data["responses_create_params"]["input"])
     assert spec.options == len(options) + 1
     assert spec.extraction is McqExtraction.FINAL_CHOICE
-    assert spec.option_texts == tuple(text for _, text in options) + (declaration.ABSTENTION_OPTION,)
+    assert spec.option_texts == (*[text for _, text in options], declaration.ABSTENTION_OPTION)
     assert spec.abstention == chr(ord("A") + len(options))
     assert spec.abstention_reward == round(1 / len(options), 6)
     requirements = task.environment_requirements
@@ -210,7 +214,12 @@ def test_support_counts_a_question_that_retrieves_the_keyed_option_and_not_its_a
 def test_phrase_support_counts_only_a_pair_the_evidence_states_together() -> None:
     """A collection can carry an option's words without ever stating the option."""
     phrases = corpus.distinctive_phrases("transient transaminase elevation confirms hepatotoxicity")
-    assert phrases == {"transient transaminase", "transaminase elevation", "elevation confirms", "confirms hepatotoxicity"}
+    assert phrases == {
+        "transient transaminase",
+        "transaminase elevation",
+        "elevation confirms",
+        "confirms hepatotoxicity",
+    }
     assert corpus.support("transient transaminase elevation confirms hepatotoxicity", phrases) == 1.0
     assert corpus.support("transient findings unrelated to the transaminase pathway", phrases) == 0.0
 
