@@ -72,20 +72,22 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
         dockerfile=(
             "FROM python:3.12-slim\n"
             "RUN apt-get update && apt-get install -y --no-install-recommends texlive-latex-base "
-            "texlive-pictures texlive-latex-recommended texlive-fonts-recommended "
+            "texlive-pictures texlive-latex-recommended texlive-fonts-recommended poppler-utils "
             "&& rm -rf /var/lib/apt/lists/*\n"
+            "RUN pip install --no-cache-dir pillow\n"
             "WORKDIR /workspace\n"
         ),
         check=(
             "mkdir -p /tmp/check && cd /tmp/check && printf '%s\\n' "
-            "'\\documentclass[border=3pt]{standalone}' '\\usepackage{tikz}' "
-            "'\\usetikzlibrary{arrows.meta,positioning,calc}' '\\begin{document}' "
+            "'\\documentclass{article}' '\\pagestyle{empty}' '\\usepackage{tikz}' "
+            "'\\usetikzlibrary{arrows.meta,positioning,calc,intersections,through}' '\\begin{document}' "
             "'\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}' '\\end{document}' > check.tex "
             "&& pdflatex -interaction=nonstopmode -halt-on-error check.tex >/dev/null "
-            "&& pdflatex --version | head -1 && ls check.pdf"
+            "&& pdftoppm -r 72 -gray -png -singlefile check.pdf page && ls page.png "
+            "&& python -c 'from PIL import Image; print(Image.open(\"page.png\").size)'"
         ),
         proven=False,
-        note="pdflatex plus TikZ so a TikZ or notation answer compiles and the log is readable",
+        note="pdflatex plus TikZ and a rasterizer, so a TikZ or notation answer compiles and is compared",
     ),
     "python-svg": EnvironmentBlueprint(
         key="python-svg",
