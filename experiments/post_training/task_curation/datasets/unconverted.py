@@ -4,8 +4,14 @@
 """Sources retained in the inventory that do not yet have a conversion recipe."""
 
 
+from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.status_taxonomy import DataRestriction
 
+from experiments.post_training.task_curation.datasets.skyrl.math import (
+    HARDMATH_DATASET,
+    HARDMATH_REVISION,
+    HARDMATH_UPSTREAM_DATASET,
+)
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
 from experiments.post_training.task_curation.source import (
     DEPRECATED_TAG,
@@ -26,6 +32,11 @@ TASKTROVE_RELEASE = SourceReference(
     "open-athena/task-trove",
     "ec049a4fb541ffbe5bbccb803e826563f5718dbf",
     ("https://huggingface.co/datasets/open-athena/task-trove/tree/" "ec049a4fb541ffbe5bbccb803e826563f5718dbf"),
+)
+HARDMATH_RHS_INPUT = SourceReference(
+    HARDMATH_DATASET,
+    HARDMATH_REVISION,
+    huggingface_dataset_url(HARDMATH_DATASET, HARDMATH_REVISION),
 )
 
 
@@ -1201,6 +1212,29 @@ def sources() -> list[RlDataSource]:
                 daytona_count_basis=(
                     "production snapshot_identity over the pinned release payloads; task.toml environment config"
                 ),
+            )
+        ),
+        RlDataSource(
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset=HARDMATH_UPSTREAM_DATASET,
+                upstream_name=HARDMATH_DATASET,
+                subset=None,
+                variant="rhs",
+                build_path="MarinSkyRL",
+                origin=SourceOrigin.PAFITIS,
+                family="math-answer",
+                tags=("rlvr", "single-turn", "gym/aime", "license:mit", EXCLUDED_TAG),
+                notes=(
+                    "Right-hand-side HARDMath variant of the runnable pafitis:hardmath population. "
+                    "Excluded under the 2026-12-02 task-quality ruling: a retained-record audit "
+                    "measured 679 of 683 tasks at reward 0 because the shipped references are mostly "
+                    "unpassable, with integral references carried as numerical power-law fits, "
+                    "duplicated list members, and a list contract the prompts never state. The MIT "
+                    "lineage through sarahmart/HARDMath stays intact, so this is not a license ban. "
+                    "Re-admit only through the reference repair in marin#12692."
+                ),
+                dataset=HARDMATH_RHS_INPUT,
             )
         ),
     ]

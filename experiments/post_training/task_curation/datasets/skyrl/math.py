@@ -37,6 +37,9 @@ SOLUTION_FIELDS = ("solution", "answer_type", "extracted_answer", "source")
 ASDIV_REVISION = "883f90a9a65bf00304ba8f37423910fe743abc47"
 NUMINA_INEQUALITY = re.compile(r"[<>≤≥]|\\(?:leqslant|geqslant|leq|geq|le|ge|lt|gt)\b")
 ASDIV_UNITS = re.compile(r"\s*\([^)]*\)\s*$")
+HARDMATH_DATASET = "pafitis/HARDMath_processed_training"
+HARDMATH_REVISION = "937e9f10356e31e854f6efb9a2507f1e200c8b25"
+HARDMATH_UPSTREAM_DATASET = "hardmath"
 HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
 HARDMATH_SYMBOLIC_TYPE = "nondimensionalization_symbolic"
 HARDMATH_SYMBOLIC_COEFFICIENTS = ("a_1", "a_2", "a_3")
@@ -523,8 +526,8 @@ SOURCES = (
     MathSource(
         "hardmath",
         HfSource(
-            "pafitis/HARDMath_processed_training",
-            "937e9f10356e31e854f6efb9a2507f1e200c8b25",
+            HARDMATH_DATASET,
+            HARDMATH_REVISION,
             ("data/train-00000-of-00001.parquet",),
             SourceFormat.PARQUET,
         ),
@@ -533,8 +536,8 @@ SOURCES = (
         HARDMATH_RUBRIC,
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
-            upstream_dataset="hardmath",
-            upstream_name="pafitis/HARDMath_processed_training",
+            upstream_dataset=HARDMATH_UPSTREAM_DATASET,
+            upstream_name=HARDMATH_DATASET,
             subset=None,
             build_path="MarinSkyRL",
             origin=SourceOrigin.PAFITIS,

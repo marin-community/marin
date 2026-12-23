@@ -157,6 +157,24 @@ def test_status_prefers_deprecated_then_excluded_then_inventory():
     assert runnable.declaration.status == "Available"
 
 
+def test_the_hardmath_rhs_variant_is_excluded_and_never_a_selection_candidate():
+    """The @rhs variant projects as a closed population on its base declaration's upstream."""
+    sources = all_sources()
+    variant = sources["pafitis:hardmath@rhs"]
+    runnable_ids = {source.info.id for source in runnable_sources().values()}
+
+    # Catalog consumers read the projected status: an excluded row is a closed population, not an
+    # unconverted inventory entry.
+    assert variant.declaration.status == "Excluded"
+    # The Atlas license view reads license: tags; the ruling closed this population for unpassable
+    # references rather than its licensing, so the MIT lineage must stay declared.
+    assert "license:mit" in variant.info.tags
+    assert "pafitis:hardmath@rhs" not in runnable_ids
+
+    # The ruling closes the @rhs variant only; the base declaration keeps its runnable status.
+    assert "pafitis:hardmath" in runnable_ids
+
+
 def test_quick_curation_cannot_admit_tasks():
     """A QUICK summary admits nothing regardless of counts; a FULL summary carries them."""
     summary = {
