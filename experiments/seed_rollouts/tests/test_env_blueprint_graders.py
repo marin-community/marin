@@ -81,7 +81,10 @@ def test_the_svg_grader_holds_the_drawing_to_the_reference_canvas():
     built = sources.svg_grader({"svg": '<svg width="480" height="480"><rect/></svg>'})
     assert built is not None
     grader, _ = built
-    assert json.loads(grader["env"]["VERIFY_TASK_CONFIG"]) == {"canvas": [480.0, 480.0], "forbid_text": True}
+    config = json.loads(grader["env"]["VERIFY_TASK_CONFIG"])
+    assert config["canvas"] == [480.0, 480.0]
+    assert config["forbid_text"] is True
+    assert config["answer_path"] == grader["answer_path"]
 
 
 def test_the_alea_grader_only_grades_the_task_types_whose_gold_is_one_number():

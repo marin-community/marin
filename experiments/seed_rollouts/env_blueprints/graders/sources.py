@@ -105,12 +105,16 @@ RULES: tuple[GradeRule, ...] = (
 
 
 def script_grader(module: Any, config: dict[str, Any]) -> dict[str, Any]:
-    """A ScriptGrader whose command is ``module``'s own source, with ``config`` in its environment."""
+    """A ScriptGrader whose command is ``module``'s own source, with ``config`` in its environment.
+
+    The configuration carries the grader's ``answer_path``, so the file the runtime stages and the file
+    the script reads are the same value by construction.
+    """
     return {
         "kind": "script",
         "argv": ["python3", "-c", inspect.getsource(module)],
         "cwd": SCRIPT_CWD,
-        "env": {"VERIFY_TASK_CONFIG": json.dumps(config, sort_keys=True)},
+        "env": {"VERIFY_TASK_CONFIG": json.dumps({"answer_path": ANSWER_PATH, **config}, sort_keys=True)},
         "placement": {"kind": "agent_machine"},
         "answer_path": ANSWER_PATH,
         "reward": {"kind": "stdout"},
