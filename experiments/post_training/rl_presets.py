@@ -370,6 +370,14 @@ class BatchMix:
         if any(not family or share <= 0 for family, share in self.shares.items()) or sum(self.shares.values()) != 1:
             raise ValueError("batch mix needs named families with positive shares that sum to 1")
 
+    @classmethod
+    def from_weights(cls, weights: Mapping[str, Fraction | int]) -> BatchMix:
+        """Normalize positive per-family weights, such as prompt groups per update, into shares."""
+        if any(weight <= 0 for weight in weights.values()):
+            raise ValueError("batch mix weights must be positive")
+        total = sum(weights.values())
+        return cls({family: Fraction(weight) / total for family, weight in weights.items()})
+
     def groups(self, batch_size: int, selection_families: set[str]) -> dict[str, int]:
         if self.shares.keys() != selection_families:
             raise ValueError(

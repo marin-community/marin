@@ -396,7 +396,7 @@ W&B or FineStore. If the log has a final `rollout_drain` entry, add its counts o
 
 For Mochi’s `train-long-agentic` preset, [pass a setting](../recipes/rl-experiments.md#change-one-input)
 with `--set trainer.rollout_buffer.batch_policy=rolling`. The runner derives the counts from
-the preset’s batch mix and batch size.
+the preset’s batch mix and batch size. [Pass `--batch-mix`](../recipes/rl-experiments.md#run-big-mochi) to replace the preset’s mix for one launch.
 
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.
