@@ -407,6 +407,15 @@ def test_ifeval_empty_control_runs_in_process(name):
     assert {check.check: check.status for check in report.checks} == {"empty": CheckStatus.PASS}
 
 
+def _check_nemotron_reward(row, reply, reward):
+    task = converted_task(RECIPES["nemotron_if"], row)
+    result = grade_task(
+        task,
+        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))),
+    )
+    assert (result.status, result.reward) == (Outcome.GRADED, reward)
+
+
 @pytest.mark.parametrize(
     ("reply", "reward"),
     [("a calm haiku about rain.", 1.0), ("a calm haiku, about rain.", 0.5), ("A calm haiku, about rain.", 0.0)],
@@ -419,12 +428,7 @@ def test_ifeval_rewards_the_fraction_of_constraints_a_reply_meets(reply, reward)
             "instruction_kwargs": [{}, {}],
         },
     }
-    task = converted_task(RECIPES["nemotron_if"], row)
-    result = grade_task(
-        task,
-        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))),
-    )
-    assert (result.status, result.reward) == (Outcome.GRADED, reward)
+    _check_nemotron_reward(row, reply, reward)
 
 
 @pytest.mark.parametrize(
@@ -443,12 +447,7 @@ def test_nemotron_paragraphs_follow_the_prompts_markdown_divider(reply, reward):
             "instruction_kwargs": [{"num_paragraphs": 2}, {"num_bullets": 2}],
         },
     }
-    task = converted_task(RECIPES["nemotron_if"], row)
-    result = grade_task(
-        task,
-        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))),
-    )
-    assert (result.status, result.reward) == (Outcome.GRADED, reward)
+    _check_nemotron_reward(row, reply, reward)
 
 
 @pytest.mark.parametrize(

@@ -68,6 +68,6 @@ def test_litmus_golden_renders_only_the_wrapper_its_contract_reads(extraction: d
     assert graded_reward(task, "0.0") == 0.0
 
 
-def test_litmus_stages_only_the_row_contract_as_verifier_resources():
+def test_litmus_includes_only_the_row_contract_in_verifier_resources():
     task = converted_litmus({"output_regex": r"\[\[([-\d.]+)\]\]"})
     assert [resource.path for resource in task.resources.verifier] == ["contract.json"]

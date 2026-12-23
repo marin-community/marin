@@ -429,6 +429,7 @@ SAFETY_PREFERENCE = Component(
     ),
 )
 
+SWE_NEXT_ACTION_COMPONENT = "ultra_sft_step3200_swe_pivot_len40k"
 NEXT_ACTION_COMPONENT = "agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent"
 
 COMPONENTS: dict[str, Component] = {
@@ -461,8 +462,8 @@ COMPONENTS: dict[str, Component] = {
     "ultra_sft_step3200_stem_mcqa_cot_rima_new": MCQA,
     "ultra_sft_step3200_structured_outputs_v2": STRUCTURED_OUTPUT,
     "ultra_sft_step3200_structured_outputs_v3": STRUCTURED_OUTPUT,
-    f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_GYM}": SWE_NEXT_ACTION,
-    f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_REBENCH}": SWE_NEXT_ACTION,
+    f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_GYM}": SWE_NEXT_ACTION,
+    f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_REBENCH}": SWE_NEXT_ACTION,
     "ultra_sft_step3200_tau_pivot": TAU_PIVOT,
     "ultra_sft_step3200_toolcall_schema": TOOLCALL_SCHEMA,
     "ultra_v3_agentic_rl_step73_citation_format_v2": FORMAT,
@@ -493,8 +494,8 @@ RECIPE_VERSIONS = {
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,
     "ultra_v3_agentic_rl_step73_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
-    f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_GYM}": REPAIRED_RECIPE_VERSION,
-    f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_REBENCH}": REPAIRED_RECIPE_VERSION,
+    f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_GYM}": REPAIRED_RECIPE_VERSION,
+    f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_REBENCH}": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_tau_pivot": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_toolcall_schema": TOOLCALL_SCHEMA_RECIPE_VERSION,
     "ultra_sft_step3200_calendar_v2": REASONING_MARKUP_RECIPE_VERSION,
@@ -994,21 +995,21 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
         ),
-        "ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym": SourceInfo(
+        f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_GYM}": SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="nemotron_ultra_rlvr1",
             upstream_name="nemotron_ultra_rlvr1",
-            subset="ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+            subset=f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_GYM}",
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
         ),
-        "ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2": SourceInfo(
+        f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_REBENCH}": SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="nemotron_ultra_rlvr1",
             upstream_name="nemotron_ultra_rlvr1",
-            subset="ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
+            subset=f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_REBENCH}",
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
@@ -1196,21 +1197,21 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
         ),
-        "ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym": SourceInfo(
+        f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_GYM}": SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="nemotron_ultra_rlvr2",
             upstream_name="nemotron_ultra_rlvr2",
-            subset="ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+            subset=f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_GYM}",
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
         ),
-        "ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2": SourceInfo(
+        f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_REBENCH}": SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="nemotron_ultra_rlvr2",
             upstream_name="nemotron_ultra_rlvr2",
-            subset="ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
+            subset=f"{SWE_NEXT_ACTION_COMPONENT}/{SweSplit.SWE_REBENCH}",
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
