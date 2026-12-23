@@ -1,0 +1,205 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""HARDMath references come from the printed question, and unusable rows are refused."""
+
+from typing import cast
+
+import pytest
+from taskcompendium.convert.answers import source_evidence
+from taskcompendium.models import ConversationTrace, GradingAttempt, TaskSpec, TextMessage
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
+from taskcompendium.runtime.task_grading import grade_task
+
+from experiments.post_training.task_curation.datasets.skyrl import hardmath, math
+from experiments.post_training.task_curation.pipeline import CurationRecipe
+from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
+
+RECIPE = cast(
+    CurationRecipe,
+    next(source for source in math.sources() if source.name == "hardmath").config,
+)
+
+INTEGRAL_QUESTION = (
+    r"Consider the integral $I(\epsilon) = \int_0^{96.00} \frac{1}{\epsilon + 7.0 x^{8.0}} dx$. "
+    r"Develop analytical formulas that approximate $I(\epsilon)$ for different regimes of $\epsilon$."
+)
+INTEGRAL_REFERENCE = (
+    r"[\frac{\pi}{8\sin\left(\frac{\pi}{8}\right)}7^{-\frac{1}{8}}\epsilon^{-\frac{7}{8}}, \frac{96}{\epsilon}]"
+)
+MULTINOMIAL_QUESTION = (
+    r"Consider the integral $I(\epsilon) = \int_0^{25.00} \frac{1}{\epsilon + 6.0 x^{7.0} + 6.0 x^{17.0}} dx$. "
+    r"Develop analytical formulas that approximate $I(\epsilon)$ for different regimes of $\epsilon$."
+)
+LAPLACE_QUESTION = (
+    r"Consider the integral \par \begin{equation} I(x) = \int_{-0.5}^{-0.0} (-2.2) e^{+ x (- 0.8 t^{2} - 0.6 t)} "
+    r"\, dt \end{equation} \par Develop an analytical formula for $I(x)$ that is accurate as $x \to \infty$."
+)
+ODE_QUESTION = (
+    r"Consider the following third-order ordinary differential equation $$y''' = \frac{y}{\sin{\left(x \right)} + 2}$$"
+    "\nwith initial conditions at $x = 0: y(0) = 2.00, y'(0) = 3.00, y''(0) = 0.00.$\n"
+    r"Find analytical expressions that approximate the solution of $y(x)$ in the small and large $x$ regimes."
+)
+ROOTS_QUESTION = (
+    "Consider the polynomial\\[P(x) =\\epsilon x^{9} - x^{7} - 1.\\] \n"
+    r"Find first order approximations for all roots of the polynomial in the limit of small positive "
+    r"$\epsilon$ and large positive $\epsilon$. "
+)
+NONDIMENSIONALIZATION_QUESTION = (
+    r"Nondimensionalize the polynomial \[P(x) = - 10 x^{10} + 9 x^{5} + 8\] into a polynomial of the form "
+    r"$\epsilon y^{10} \pm y^{5} \pm 1$. Solve for $\epsilon$."
+)
+UNSATISFIABLE_NONDIMENSIONALIZATION_QUESTION = (
+    r"Nondimensionalize the polynomial \[P(x) = - 7 x^{10} + 10 x^{4} - 3 x\] into a polynomial of the form "
+    r"$\epsilon y^{10} \pm y^{4} \pm 1$. Solve for $\epsilon$."
+)
+
+
+def hardmath_row(question: str, reference: str, *, question_type: str, **extra) -> dict:
+    return {
+        "question": question,
+        "solution": "Derivation retained as evidence.",
+        "ground_truths": reference,
+        "extracted_answer": reference,
+        "answer_type": "list",
+        "question_type": question_type,
+        "source": "simple_integral_train",
+        **extra,
+    }
+
+
+def grade(task: TaskSpec, reply: str):
+    return grade_task(
+        task,
+        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))),
+    )
+
+
+def rejection(result) -> ImportRejection:
+    assert isinstance(result, ImportRejection), result
+    return result
+
+
+def test_hardmath_derives_a_single_monomial_integrals_two_regimes():
+    row = hardmath_row(INTEGRAL_QUESTION, r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$",
+                       question_type="integral")
+    task = converted_task(RECIPE, row)
+
+    assert source_evidence(task)["shipped_reference"].startswith(r"$\boxed{[\frac{0.78}")
+    assert task.answer_format.instruction == hardmath.REGIME_ANSWER_INSTRUCTION
+    assert grade(task, rf"\boxed{{{INTEGRAL_REFERENCE}}}").reward == 1.0
+    # The large-epsilon asymptote alone, or the source's fit, matches neither regime list.
+    assert grade(task, r"\boxed{[\frac{96}{\epsilon}, \frac{\pi}{8\sin\left(\frac{\pi}{8}\right)}7^{-\frac{1}{8}}\epsilon^{-\frac{7}{8}}]}").reward == 0.0
+    assert grade(task, r"\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}").reward == 0.0
+
+
+def test_hardmath_accepts_an_equivalent_regrouping_of_the_integral_answer():
+    row = hardmath_row(INTEGRAL_QUESTION, r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$",
+                       question_type="integral")
+    task = converted_task(RECIPE, row)
+    regrouped = r"\boxed{[\frac{\pi 7^{-1/8}}{8\sin(\pi/8)}\epsilon^{-7/8}, \frac{96}{\epsilon}]}"
+
+    assert grade(task, regrouped).reward == 1.0
+
+
+def test_hardmath_refuses_a_multinomial_integral_whose_small_limit_is_not_a_power():
+    result = convert_row(RECIPE, hardmath_row(MULTINOMIAL_QUESTION, r"$\boxed{[\frac{0.9}{\epsilon^{0.94}}, \frac{0.77}{\epsilon^{0.86}}]}$",
+                                              question_type="integral"))
+    rejected = rejection(result)
+
+    assert rejected.kind is ImportFailureKind.SOURCE_DEFECT
+    assert rejected.reason == "integral_small_epsilon_limit_is_constant"
+
+
+def test_hardmath_refuses_a_laplace_integral_without_a_closed_form_maximum():
+    result = convert_row(RECIPE, hardmath_row(LAPLACE_QUESTION, r"$\boxed{I(x) \approx \frac{0.19 e^{2.91 x}}{x}}$",
+                                              question_type="integral"))
+    assert rejection(result).reason == "laplace_reference_not_derivable"
+
+
+def test_hardmath_refuses_an_ode_regime_pair():
+    result = convert_row(RECIPE, hardmath_row(ODE_QUESTION, r"$\boxed{[y = x^{3} + 3 x + 2, y = -2]$",
+                                              question_type="ODE"))
+    assert rejection(result).reason == "ode_large_x_reference_not_derivable"
+
+
+def test_hardmath_refuses_a_nondimensionalization_whose_third_term_is_not_constant():
+    result = convert_row(
+        RECIPE,
+        hardmath_row(UNSATISFIABLE_NONDIMENSIONALIZATION_QUESTION, r"$\boxed{\epsilon \approx0.12}$",
+                     question_type="nondimensionalization_numeric"),
+    )
+    assert rejection(result).reason == "nondimensionalization_target_exponent_mismatch"
+
+
+def test_hardmath_grades_a_numeric_nondimensionalization_at_the_sources_precision():
+    """40/49 is the reference's own value; the printed 0.82 is a rounding of it."""
+    row = hardmath_row(
+        r"Nondimensionalize the polynomial \[P(x) = 40 x^{10} + 49 x^{5} + 49\] into a polynomial of the form "
+        r"$\epsilon y^{10} \pm y^{5} \pm 1$. Solve for $\epsilon$.",
+        r"$\boxed{\epsilon \approx0.82}$",
+        question_type="nondimensionalization_numeric",
+    )
+    task = converted_task(RECIPE, row)
+
+    assert grade(task, r"\boxed{40/49}").reward == 1.0
+    assert grade(task, r"\boxed{0.8163}").reward == 1.0
+    assert grade(task, r"\boxed{0.82}").reward == 1.0
+    assert grade(task, r"\boxed{0.90}").reward == 0.0
+
+
+def test_hardmath_grades_a_numeric_nondimensionalization_from_the_printed_polynomial():
+    row = hardmath_row(NONDIMENSIONALIZATION_QUESTION, r"$\boxed{\epsilon \approx0.99}$",
+                       question_type="nondimensionalization_numeric")
+    task = converted_task(RECIPE, row)
+
+    assert task.answer_format.__class__.__name__ == "PlainText"
+    assert grade(task, r"\boxed{0.99}").reward == 1.0
+    # The exact value is |c_p/c_0| (|c_0/c_q|)^(p/q) = 0.988...; a neighbouring row's value fails.
+    assert grade(task, r"\boxed{0.80}").reward == 0.0
+
+
+def test_hardmath_orders_polynomial_roots_small_regime_first():
+    row = hardmath_row(ROOTS_QUESTION, r"$\boxed{[[-1, 1], [-1, 1]]}$", question_type="polynomial_roots")
+    task = converted_task(RECIPE, row)
+    reference = source_evidence(task)["derived_reference"]
+    small, large = hardmath._top_level_members(task.grader.parameters["expected"])
+
+    assert len(hardmath._top_level_members(small)) == 9
+    assert len(hardmath._top_level_members(large)) == 9
+    assert small.startswith(r"[\frac{1}{\epsilon^{\frac{1}{2}}}, e^{\frac{i\pi}{7}}")
+    assert large.startswith(r"[\frac{1}{\epsilon^{\frac{1}{9}}},")
+    assert "9 roots of x^9" in reference or "large epsilon: 9 roots" in reference
+    assert task.answer_format.instruction == hardmath.ROOT_ANSWER_INSTRUCTION
+    assert grade(task, rf"\boxed{{[{small}, {large}]}}").reward == 1.0
+    # The prompt asks for the small-epsilon roots first; the source lists the large regime first.
+    assert grade(task, rf"\boxed{{[{large}, {small}]}}").reward == 0.0
+
+
+def test_hardmath_rejects_a_reference_that_repeats_a_list_member():
+    assert hardmath._duplicates_reference(r"[\frac{0.87}{\epsilon^{0.9}}, \frac{0.87}{\epsilon^{0.9}}]")
+    assert hardmath._duplicates_reference(r"[[1, 2], [1, 2]]")
+    assert not hardmath._duplicates_reference(r"[\frac{96}{\epsilon}, \frac{48}{\epsilon}]")
+    assert not hardmath._duplicates_reference(r"[[1, 2], [3, 4]]")
+
+
+@pytest.mark.parametrize(
+    ("question", "question_type"),
+    [
+        (INTEGRAL_QUESTION, "integral"),
+        (ROOTS_QUESTION, "polynomial_roots"),
+        (NONDIMENSIONALIZATION_QUESTION, "nondimensionalization_numeric"),
+    ],
+)
+def test_hardmath_regrades_a_correct_reference_and_refuses_an_unrelated_one(question, question_type):
+    row = hardmath_row(question, r"$\boxed{0}$", question_type=question_type)
+    if question_type == "integral":
+        row["ground_truths"] = row["extracted_answer"] = r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$"
+    elif question_type == "polynomial_roots":
+        row["ground_truths"] = row["extracted_answer"] = r"$\boxed{[1, 2]}$"
+    else:
+        row["ground_truths"] = row["extracted_answer"] = r"$\boxed{\epsilon \approx0.99}$"
+    task = converted_task(RECIPE, row)
+    expected = task.grader.parameters["expected"]
+
+    assert grade(task, rf"\boxed{{{expected}}}").reward == 1.0

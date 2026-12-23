@@ -23,12 +23,13 @@ from taskcompendium.convert.answers import (
     source_defect,
     unsupported,
 )
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, RawRow
 from verifyit.modes.extract import extract_boxed
 
+from experiments.post_training.task_curation.datasets.skyrl import hardmath
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, UrlSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
@@ -41,6 +42,33 @@ HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
 HARDMATH_SYMBOLIC_TYPE = "nondimensionalization_symbolic"
 HARDMATH_SYMBOLIC_COEFFICIENTS = ("a_1", "a_2", "a_3")
 HARDMATH_POSITIVE_PREMISE = "Assume $a_1$, $a_2$, and $a_3$ are positive."
+HARDMATH_DROP_DETAILS = {
+    "integral_small_epsilon_limit_is_constant": (
+        "The small-epsilon limit is the finite constant int_0^L dx/P(x), not a power of epsilon, so the "
+        "requested regime formula does not exist"
+    ),
+    "laplace_reference_not_derivable": (
+        "The Laplace-method maximum of the transcendental exponent has no closed form, so the shipped fit "
+        "cannot be replaced by an exact leading term"
+    ),
+    "integral_reference_not_derivable": "The integral's leading terms cannot be derived from the printed prompt",
+    "ode_large_x_reference_not_derivable": (
+        "The large-x expression crosses the ODE's singularities with no continuation condition, and the "
+        "shipped pair joins unrelated fits"
+    ),
+    "nondimensionalization_target_exponent_mismatch": (
+        "The target form's exponents do not match the printed polynomial's exponents, so no scaling exists"
+    ),
+    "nondimensionalization_reference_not_derivable": "The nondimensionalization scale is not real and nonzero",
+    "nondimensionalization_reference_disagrees": (
+        "The derived epsilon does not reproduce the shipped value at the source's own precision"
+    ),
+    "polynomial_roots_reference_not_derivable": "The polynomial is outside the eps*x^p + s2*x^q + s3 family",
+    "duplicate_reference_members": "The reference repeats a list member, which the list grader cannot satisfy",
+    "unsupported_question_type": "The row's question_type is outside the repaired HARDMath families",
+}
+HARDMATH_UNSUPPORTED_REASONS = frozenset({"unsupported_question_type"})
+
 
 REFERENCE_CHECK = (
     "Check that the reference answer solves the complete public problem. Difficulty alone is not a quality defect."
@@ -287,12 +315,20 @@ def convert_gsm8k(row: RawRow, _context: ConversionContext) -> TaskSpec | Import
 
 
 def convert_hardmath(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    if row.data.get("question_type") == HARDMATH_SYMBOLIC_TYPE and row.data.get("source") == HARDMATH_SYMBOLIC_SOURCE:
-        question = row.data.get("question")
-        answer = row.data.get("ground_truths")
-        if not isinstance(question, str) or not all(name in question for name in ("a_{1}", "a_{2}", "a_{3}")):
+    question, shipped = row.data.get("question"), row.data.get("ground_truths")
+    if not isinstance(question, str) or not isinstance(shipped, str):
+        return source_defect("missing_prompt_or_reference", "question and ground_truths strings are required")
+    kind = row.data.get("question_type")
+    if kind == HARDMATH_SYMBOLIC_TYPE and row.data.get("source") == HARDMATH_SYMBOLIC_SOURCE:
+        answer = shipped
+        if not all(name in question for name in ("a_{1}", "a_{2}", "a_{3}")):
             return source_defect("invalid_question", "Symbolic nondimensionalization requires the three coefficients")
-        boxed = extract_boxed(answer) if isinstance(answer, str) else None
+        if not hardmath.symbolic_target_matches(question):
+            return source_defect(
+                "nondimensionalization_target_exponent_mismatch",
+                "The target form's exponents do not match the printed polynomial's exponents",
+            )
+        boxed = extract_boxed(answer)
         if not boxed or not boxed.startswith(r"\epsilon="):
             return source_defect("invalid_reference", "Symbolic nondimensionalization requires an epsilon equation")
         return math_answer_task(
@@ -302,11 +338,31 @@ def convert_hardmath(row: RawRow, _context: ConversionContext) -> TaskSpec | Imp
             evidence=_fields(row, ("question", *SOLUTION_FIELDS)),
             positive_symbols=HARDMATH_SYMBOLIC_COEFFICIENTS,
         )
+    if kind == HARDMATH_SYMBOLIC_TYPE:
+        return source_defect("invalid_question", "Symbolic nondimensionalization requires the poly1_train source")
+    extracted = row.data.get("extracted_answer")
+    derivation = hardmath.repair(kind, question, shipped, extracted if isinstance(extracted, str) else "")
+    if isinstance(derivation, str):
+        reject = unsupported if derivation in HARDMATH_UNSUPPORTED_REASONS else source_defect
+        return reject(derivation, HARDMATH_DROP_DETAILS[derivation])
+    # The shipped answer is a numerical fit over a finite window, so it is kept as evidence only.
+    evidence = {**_fields(row, SOLUTION_FIELDS), "shipped_reference": shipped, "derived_reference": derivation.detail}
+    if kind == "nondimensionalization_numeric":
+        return numeric_answer_task(
+            row,
+            prompt=question,
+            answer=derivation.reference,
+            tolerance_abs=0.5 * 10**-hardmath.DECIMAL_PLACES,
+            tolerance_rel=0.0,
+            evidence=evidence,
+        )
+    instruction = hardmath.ROOT_ANSWER_INSTRUCTION if kind == "polynomial_roots" else hardmath.REGIME_ANSWER_INSTRUCTION
     return math_answer_task(
         row,
-        prompt=row.data.get("question"),
-        answer=row.data.get("ground_truths"),
-        evidence=_fields(row, SOLUTION_FIELDS),
+        prompt=question,
+        answer=derivation.reference,
+        evidence=evidence,
+        answer_format=PlainText(instruction=instruction),
     )
 
 
@@ -531,6 +587,9 @@ SOURCES = (
         convert_hardmath,
         IntendedUse.TRAIN,
         HARDMATH_RUBRIC,
+        # Version 2 derives each reference from the printed question instead of keeping the source's
+        # numerical fit, and drops the rows whose reference cannot be derived.
+        version="2",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="hardmath",
