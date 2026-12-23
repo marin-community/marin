@@ -4,12 +4,14 @@
 """Run the frozen 64K AgentX replay against native Snowball on one v5p-8."""
 
 import argparse
+import base64
 import dataclasses
 import json
 import logging
 import os
 import tempfile
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 import haliax as hax
@@ -17,7 +19,9 @@ import httpx
 import jax
 import jax.numpy as jnp
 import jmp
+import numpy as np
 from levanter.compat.hf_checkpoints import HFCheckpointConverter, RepoRef
+from levanter.inference.binary import PROMPT_TOKEN_IDS, TOKEN_IDS, choice_expert_routes, choice_tensor_key, decode_frame
 from levanter.inference.engine import Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.inference.openai import InferenceServer, InferenceServerConfig
@@ -67,6 +71,39 @@ def _warmup(server: InferenceServer, capture_routes: bool) -> None:
         ctx.engine.reset()
 
 
+def validate_chat_stream(lines: Iterable[str], capture_routes: bool) -> None:
+    """Require a finished choice and verify its predictor routes before timing the replay."""
+    finished = False
+    for line in lines:
+        if not line.startswith("data: "):
+            continue
+        payload = line[6:]
+        if payload == "[DONE]":
+            if finished:
+                return
+            break
+        event = json.loads(payload)
+        if "error" in event:
+            raise RuntimeError("Native chat preflight returned a stream error")
+        choices = event["choices"]
+        if not choices:
+            continue  # Usage follows the single choice.
+        if finished or len(choices) != 1 or choices[0]["index"] != 0:
+            raise RuntimeError("Unexpected native chat preflight choice")
+        finished = bool(choices[0].get("finish_reason"))
+        if finished and capture_routes:
+            frame = event.get("levanter_route_frame")
+            if not isinstance(frame, str) or not frame:
+                raise RuntimeError("Missing route frame on the final chat choice")
+            _, tensors = decode_frame(base64.b64decode(frame, validate=True))
+            prompt = tensors[PROMPT_TOKEN_IDS]
+            tokens = tensors[choice_tensor_key(0, TOKEN_IDS)]
+            _, valid = choice_expert_routes(tensors, 0, np.concatenate((prompt, tokens)))
+            if not prompt.size or not tokens.size or not valid[:-1].all():
+                raise RuntimeError("Missing predictor routes in native chat preflight")
+    raise RuntimeError("Native chat preflight did not complete its requested stream")
+
+
 def _check_chat_stream(server_url: str, model: str, capture_routes: bool) -> None:
     request = {
         "model": model,
@@ -77,20 +114,9 @@ def _check_chat_stream(server_url: str, model: str, capture_routes: bool) -> Non
         "stream_options": {"include_usage": True},
         "return_route_captures": capture_routes,
     }
-    completed = False
-    route_frame = False
     with httpx.stream("POST", f"{server_url}/v1/chat/completions", json=request, timeout=180.0) as response:
         response.raise_for_status()
-        for line in response.iter_lines():
-            if not line.startswith("data: "):
-                continue
-            payload = line[6:]
-            if payload == "[DONE]":
-                completed = True
-                break
-            route_frame |= "levanter_route_frame" in json.loads(payload)
-    if not completed or (capture_routes and not route_frame):
-        raise RuntimeError("Native chat preflight did not complete its requested stream")
+        validate_chat_stream(response.iter_lines(), capture_routes)
     logger.info("Native chat stream completed with route capture %s", capture_routes)
 
 
