@@ -103,7 +103,7 @@ from marin.rollouts.evaluation import (
     HarnessFactory,
     run_evaluation,
 )
-from marin.rollouts.task_modes import require_task_mode
+from marin.rollouts.task_modes import TaskMode, require_task_mode
 
 logger = logging.getLogger(__name__)
 
@@ -343,7 +343,11 @@ def disk_gb(environment: str | None) -> tuple[int | None, int]:
 
 def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) -> TaskSpec:
     """Build the TaskSpec of one pool row, keeping the pool's task text, environment and grading terms."""
-    mode = require_task_mode(row, agentic=shard.agentic, pool_revision=shard.pool_revision)
+    mode = require_task_mode(
+        row,
+        mode=TaskMode.AGENTIC if shard.agentic else TaskMode.CHAT,
+        pool_revision=shard.pool_revision,
+    )
     environment = row["ENVIRONMENT"] if shard.agentic else ""
     declared_disk, applied_disk = disk_gb(environment)
     labels = {
@@ -355,8 +359,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         "backend": row["BACKEND"] or "",
         "grader": row["GRADER"] or "",
         "pool_task_id": row["TASK_ID"],
-        "mode": mode.mode.value if mode else "legacy",
-        "mode_basis": mode.basis.value if mode else "legacy",
+        "mode": mode.value if mode else "legacy",
         "declared_disk_gb": "" if declared_disk is None else str(declared_disk),
         "applied_disk_gb": str(applied_disk),
     }

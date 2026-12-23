@@ -27,9 +27,11 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 from huggingface_hub import HfApi, hf_hub_download
-from marin.rollouts.task_modes import (
-    MODE_BASIS_COLUMN,
-    MODE_COLUMN,
+from marin.rollouts.task_modes import MODE_BASIS_COLUMN, MODE_COLUMN
+from rigging.filesystem.buckets import filesystem_for
+from rigging.secrets import get_secret
+
+from experiments.seed_rollouts.modes import (
     RICARDO_BENCHMARK_COLUMN,
     RICARDO_SOURCE,
     SOURCE_MODES,
@@ -37,8 +39,6 @@ from marin.rollouts.task_modes import (
     is_held,
     mode_for,
 )
-from rigging.filesystem.buckets import filesystem_for
-from rigging.secrets import get_secret
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("mode_map")
@@ -65,9 +65,7 @@ MAP_COLUMNS = [
 ]
 
 
-def ricardo_benchmarks(
-    fs: Any, kept_ids: dict[int, str], kept_texts: dict[str, str], token: str | None
-) -> dict[str, str]:
+def ricardo_benchmarks(kept_ids: dict[int, str], kept_texts: dict[str, str], token: str | None) -> dict[str, str]:
     """Benchmark label per kept pool task of Ricardo Stage 3, keyed by ``POOL_TASK_KEY``.
 
     The pool's ``TASK_ID`` is a position in this scan, so the label is only right if the scan reproduces
@@ -170,7 +168,7 @@ def main() -> None:
     }
     benches: dict[str, str] = {}
     if ricardo_keys:
-        benches = ricardo_benchmarks(fs, ricardo_keys, pool["RICARDO_TEXT"], get_secret("HF_TOKEN"))
+        benches = ricardo_benchmarks(ricardo_keys, pool["RICARDO_TEXT"], get_secret("HF_TOKEN"))
         log.info("Ricardo splits: %s", dict(sorted(collections.Counter(benches.values()).items())))
 
     rows: list[dict[str, Any]] = []
