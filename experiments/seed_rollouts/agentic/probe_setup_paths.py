@@ -47,10 +47,16 @@ def main() -> None:
     affected: Counter = Counter()
     missing_example: dict[str, str] = {}
     by_prefix: Counter = Counter()
+    by_reference: Counter = Counter()
     for row in parquet_rows(StoragePath(POOL), columns=COLUMNS):
         if not (row["ENVIRONMENT"] or "").strip() or not (row["ENVIRONMENT_FILES"] or "").strip():
             continue
-        files = json.loads(row["ENVIRONMENT_FILES"])
+        try:
+            files = json.loads(row["ENVIRONMENT_FILES"])
+        except json.JSONDecodeError:
+            # A row may still keep its context as an external reference rather than an inline map.
+            by_reference[row["SOURCE"]] += 1
+            continue
         if not isinstance(files, dict) or not files:
             continue
         per_source[row["SOURCE"]] += 1
@@ -74,6 +80,8 @@ def main() -> None:
                 "rows_whose_files_miss_the_dockerfile": sum(affected.values()),
                 "by_source": dict(affected.most_common()),
                 "examples": missing_example,
+                "rows_with_an_external_reference": sum(by_reference.values()),
+                "external_reference_by_source": dict(by_reference.most_common(10)),
                 "leading_directories": {f"{s} {p}": c for (s, p), c in by_prefix.most_common(20)},
             },
             indent=1,
