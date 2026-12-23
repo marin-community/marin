@@ -5,7 +5,7 @@
 
 The repository stores each package as ``<environment>/<shard>/<name>.tar.gz``, whose files sit under
 ``tasks/<name>/``. Its card publishes train and held-out counts, but no file says which tasks were held
-out, so each environment declares its own split.
+out, so any split here is the environment module's own.
 """
 
 import base64
@@ -23,6 +23,8 @@ from experiments.post_training.task_curation.harbor_packages import ARCHIVE_SUFF
 
 REPO = "baselabs/nibbling-environments"
 REVISION = "1f90bb9aef6666fb26f723e45877530646db1b33"
+UPSTREAM_DATASET = "nibbling-environments"
+BUILD_PATH = "Nibbling environments"
 
 
 def package_rows(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:

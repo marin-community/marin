@@ -11,6 +11,8 @@ environment with Compose sidecars. ``tests/`` are verifier resources at ``/tests
 ``/setup_files``. A dataset's grading rule decides how attempts are graded.
 """
 
+import math
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +22,7 @@ from pydantic import Field
 from shellbox.image import TaskResource
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from shellbox.requirements import ReadinessRequirement
+from shellbox.users import ROOT
 
 from taskcompendium.evaluation.spec import EpisodeInputs
 from taskcompendium.importers.harbor.compose import (
@@ -185,10 +188,16 @@ def _container_source(environment: EnvironmentConfig, build_context: Path, secti
 
 
 def _verifier_source(config: HarborTaskConfig, directory: Path) -> ContainerSource | None:
-    """The separate verifier's container; Harbor builds it from ``tests/``, never ``environment/``."""
+    """The separate verifier's container: its own image or ``tests/`` build, else a fresh copy of the agent's."""
     if config.verifier.mode != VerifierMode.SEPARATE:
         return None
-    return _container_source(config.verifier_environment, directory / TESTS_DIR, "verifier.environment")
+    tests = directory / TESTS_DIR
+    if config.verifier_environment.docker_image or (tests / DOCKERFILE).is_file():
+        return _container_source(config.verifier_environment, tests, "verifier.environment")
+    primary = _primary_sources(config, directory)
+    if primary.compose is not None:
+        raise UnsupportedHarborFeature("a separate verifier that copies a Compose service group")
+    return primary.main
 
 
 def image_references(directory: Path) -> tuple[str, ...]:
@@ -222,6 +231,25 @@ def _readiness(healthcheck: Healthcheck | None) -> ReadinessRequirement | None:
     )
 
 
+def _healthcheck_command(healthcheck: Healthcheck) -> str:
+    """A setup command that polls ``healthcheck`` as Harbor does before the agent starts.
+
+    Some packages prepare the agent's machine in their healthcheck, so it runs as root and must succeed.
+    """
+    check = f"timeout {healthcheck.timeout_sec:g} {shlex.join(task_shell(healthcheck.command))}"
+    return (
+        f"started=$(date +%s); failures=0\n"
+        f"until {check}; do\n"
+        f"  if [ $(($(date +%s) - started)) -lt {math.ceil(healthcheck.start_period_sec)} ]; then\n"
+        f"    sleep {healthcheck.start_interval_sec:g}; continue\n"
+        f"  fi\n"
+        f"  failures=$((failures + 1))\n"
+        f'  if [ "$failures" -ge {healthcheck.retries} ]; then echo "Healthcheck failed" >&2; exit 1; fi\n'
+        f"  sleep {healthcheck.interval_sec:g}\n"
+        f"done"
+    )
+
+
 def _environment_files(config: HarborTaskConfig, directory: Path, sources: _PrimarySources) -> tuple[TaskResource, ...]:
     """Harbor copies ``environment/`` into the working directory of a prebuilt image without build inputs."""
     environment_dir = directory / ENVIRONMENT_DIR
@@ -248,6 +276,8 @@ def _agent_environment(
         raise UnsupportedHarborFeature("MCP servers outside a Compose service group")
     compose_environment = {} if sources.compose is None else sources.compose.main_environment
     compose_workdir = None if sources.compose is None else sources.compose.main_working_directory
+    # Only a service group has a runtime that polls readiness; a single machine polls while it is set up.
+    polled_at_setup = environment.healthcheck if sources.compose is None else None
     allow_internet = config.agent_internet and (sources.compose is None or not sources.compose.main_network_disabled)
     return EnvironmentRequirements(
         capabilities=AGENT_CAPABILITIES,
@@ -255,7 +285,11 @@ def _agent_environment(
         docker_image=main.docker_image,
         docker_build=main.docker_build,
         working_directory=environment.workdir or compose_workdir or main.workdir,
-        setup_commands=(LOG_DIRECTORIES,) + ((environment.setup.command,) if environment.setup else ()),
+        setup_commands=(
+            LOG_DIRECTORIES,
+            *((_healthcheck_command(polled_at_setup),) if polled_at_setup else ()),
+            *((environment.setup.command,) if environment.setup else ()),
+        ),
         execution_user=None if config.agent.user is None else str(config.agent.user),
         network=NetworkPolicy.ALLOW if allow_internet else NetworkPolicy.DENY,
         cpus=environment.cpus,
@@ -264,7 +298,7 @@ def _agent_environment(
         environment_variables={**environment.env, **compose_environment, **config.agent.env},
         tool_providers=mcp_providers(environment.mcp_servers, services),
         services=services,
-        readiness=_readiness(environment.healthcheck),
+        readiness=None if polled_at_setup else _readiness(environment.healthcheck),
     )
 
 
@@ -289,7 +323,11 @@ def _verifier_environment(config: HarborTaskConfig, directory: Path, pin: Pin) -
 
 
 def _artifacts(config: HarborTaskConfig) -> tuple[VerifierArtifact, ...]:
-    """Harbor's artifacts, always including ``/logs/artifacts``, copied to the same paths for the verifier."""
+    """Harbor's artifacts, always including ``/logs/artifacts``, copied to the same paths for the verifier.
+
+    Harbor copies them as root. A package that names an agent user can keep them from that user, as an audit log
+    or a collected submission.
+    """
     artifacts = list(config.artifacts)
     if not any(artifact.source.rstrip("/") == ARTIFACTS_DIR for artifact in artifacts):
         artifacts.insert(0, ArtifactConfig(source=ARTIFACTS_DIR))
@@ -301,6 +339,7 @@ def _artifacts(config: HarborTaskConfig) -> tuple[VerifierArtifact, ...]:
             kind=ArtifactKind.AUTO,
             exclude=artifact.exclude,
             missing=MissingArtifactPolicy.SKIP,
+            user=None if config.agent.user is None else ROOT,
         )
         for artifact in artifacts
     )

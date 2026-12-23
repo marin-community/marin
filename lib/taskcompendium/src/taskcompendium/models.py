@@ -380,6 +380,8 @@ class VerifierArtifact(BaseModel):
     kind: ArtifactKind
     exclude: tuple[str, ...] = ()
     missing: MissingArtifactPolicy = MissingArtifactPolicy.ERROR
+    user: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    """The account that reads the artifact. ``None`` is the agent's, which misses other accounts' private files."""
 
     _validate_paths = field_validator("source", "target")(_absolute_file_path)
 

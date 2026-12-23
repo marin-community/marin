@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import re
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -342,9 +343,9 @@ def test_prebuilt_image_with_separate_verifier(tmp_path):
     agent = task.environment_requirements
     assert agent.docker_image == pinned("alexgshaw/count-lines:20251031")
     assert (agent.working_directory, agent.environment_variables) == ("/app", {"DATA_DIR": "/setup_files"})
-    assert agent.readiness is not None
-    assert agent.readiness.argv[-1] == "test -d /app"
-    assert (agent.readiness.attempts, agent.readiness.command_timeout) == (4, 5.0)
+    # A single machine has no readiness runtime, so its setup polls the healthcheck instead.
+    assert agent.readiness is None
+    assert any("test -d /app" in command for command in agent.setup_commands)
     grader = task.grader
     assert isinstance(grader, ScriptGrader)
     assert (grader.argv, grader.cwd, grader.answer_path, grader.timeout) == (
@@ -425,6 +426,63 @@ def test_dockerfile_build_pins_every_external_base(tmp_path):
             image_digests={reference: digest(reference) for reference in references[:2]},
             job=JobSettings(),
         )
+
+
+@pytest.mark.parametrize(
+    "passes_on, retries, start_period, exit_code",
+    [(1, 1, 0, 0), (3, 3, 0, 0), (3, 2, 0, 1), (3, 1, 30, 0)],
+    ids=["first-check", "last-retry", "retries-spent", "start-period-forgives"],
+)
+def test_a_single_machine_polls_its_healthcheck_during_setup(tmp_path, passes_on, retries, start_period, exit_code):
+    calls = tmp_path / "calls"
+    script = tmp_path / "check.sh"
+    script.write_text(f"echo call >> {calls}\n[ $(wc -l < {calls}) -ge {passes_on} ]\n")
+    config = (
+        f'[environment.healthcheck]\ncommand = "sh {script}"\ntimeout_sec = 5.0\ninterval_sec = 0.01\n'
+        f"start_interval_sec = 0.01\nstart_period_sec = {start_period}.0\nretries = {retries}\n"
+    )
+    package = {**DOCKERFILE_MULTISTAGE, "task.toml": config}
+    agent = lower(write_package(tmp_path, "package", package)).task.environment_requirements
+
+    result = subprocess.run(["bash", "-c", agent.setup_commands[-1]], capture_output=True, timeout=30)
+
+    assert result.returncode == exit_code
+
+
+@pytest.mark.parametrize("agent, user", [("[agent]", None), ('[agent]\nuser = "solver"', "0")])
+def test_artifacts_are_copied_as_root_from_a_package_with_an_agent_user(tmp_path, agent, user):
+    files = replaced(PREBUILT_SEPARATE, "task.toml", "[agent]", agent)
+
+    placement = lower(write_package(tmp_path, "package", files)).task.grader.placement
+
+    assert [artifact.user for artifact in placement.artifacts] == [user]
+
+
+def test_a_separate_verifier_without_its_own_image_is_a_fresh_copy_of_the_agent_image(tmp_path):
+    config = """\
+[verifier]
+environment_mode = "separate"
+
+[[verifier.collect]]
+command = "git diff > /tmp/agent.patch"
+user = "root"
+
+[verifier.environment]
+memory_mb = 4096
+workdir = "/workspace"
+"""
+    package = {**DOCKERFILE_MULTISTAGE, "task.toml": config}
+    del package["tests/Dockerfile"]
+
+    task = lower(write_package(tmp_path, "package", package)).task
+
+    assert isinstance(task.grader, ScriptGrader)
+    placement = task.grader.placement
+    assert isinstance(placement, GraderMachine)
+    assert placement.environment.docker_build == task.environment_requirements.docker_build
+    assert (placement.environment.memory_mb, placement.environment.working_directory) == (4096, "/workspace")
+    assert [hook.argv[-1] for hook in placement.collect] == ["git diff > /tmp/agent.patch"]
+    assert "test.sh" in [resource.path for resource in task.resources.verifier]
 
 
 def test_compose_sidecars_become_services_with_endpoints_and_readiness(tmp_path):
@@ -529,7 +587,7 @@ def test_environments_without_services_keep_their_serialized_form():
         ({"task.toml": '[environment]\nos = "Windows"\n'}, "only Linux"),
         (
             {"task.toml": '[[verifier.collect]]\ncommand = "true"\nuser = "grader"\n'},
-            "collect hooks with their own users",
+            "collect hooks that run as a user other than root",
         ),
         (
             {"task.toml": '[[environment.mcp_servers]]\nname = "search"\nurl = "http://localhost:9000/sse"\n'},

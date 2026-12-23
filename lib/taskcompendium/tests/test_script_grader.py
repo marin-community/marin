@@ -31,6 +31,7 @@ from shellbox.machine import (
     Result,
 )
 from shellbox.machine import Machine as ShellboxMachine
+from shellbox.users import ROOT
 from verifyit.grade import main as verifyit_main
 from verifyit.spec import NumericSpec
 
@@ -379,6 +380,52 @@ async def test_artifact_transfer_grades_valid_files_and_rejects_invalid_submissi
         assert not list(agent.path("/tmp").glob("taskcompendium-artifact-*"))
     finally:
         await agent.close()
+
+
+@dataclass(frozen=True)
+class PrivateFileMachine:
+    """A task machine whose agent sees no ``path``, which belongs to root."""
+
+    machine: ShellboxMachine
+    path: str
+
+    async def run(self, command: Command) -> Result:
+        if command.user != ROOT and self.path in command.argv:
+            command = replace(command, argv=tuple("/absent" if part == self.path else part for part in command.argv))
+        return await self.machine.run(replace(command, user=None))
+
+    async def download(self, source: str, target: Path) -> None:
+        await self.machine.download(source, target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user, reward", [(None, 0.0), (ROOT, 1.0)])
+async def test_an_artifact_is_read_as_its_declared_user(user, reward):
+    machine = await ShellSimMachineFactory().create(MachineSpec(PackageSpec(), workdir="/app"))
+    await machine.run(Command(("sh", "-c", "mkdir -p /audit && printf entry > /audit/ledger")))
+    ledger = VerifierArtifact(
+        source="/audit/ledger",
+        target="/audit/ledger",
+        kind=ArtifactKind.AUTO,
+        missing=MissingArtifactPolicy.SKIP,
+        user=user,
+    )
+    grader = ScriptGrader(
+        argv=("sh", "-c", "test -f /audit/ledger"),
+        placement=GraderMachine(environment=GRADER_ENVIRONMENT, artifacts=(ledger,)),
+        reward=ExitCodeReward(),
+    )
+    task = arithmetic_task(grader)
+
+    result = await grade_in_sandbox(
+        task,
+        answered(task, "12"),
+        ShellboxContext((FixtureImageFactory(),)),
+        GRADER_MACHINE,
+        task_machine=PrivateFileMachine(machine, "/audit/ledger"),
+    )
+
+    assert (result.status, result.reward) == (Outcome.GRADED, reward)
 
 
 @pytest.mark.asyncio
