@@ -67,6 +67,12 @@ auth:
               -----BEGIN PUBLIC KEY-----
               MCowBQYDK2VwAyEAEzpEtSO+vCz1o0TW86c1lQeE8qy66UYkKRpFyCZboeA=
               -----END PUBLIC KEY-----
+      - cluster: cw-us-west-01a
+        public_keys:
+          - |
+              -----BEGIN PUBLIC KEY-----
+              MCowBQYDK2VwAyEA6Wbk0DNALFAEZl3QFy4aI2UjNei/0dmyQQeyMN5fMyc=
+              -----END PUBLIC KEY-----
       - cluster: grafana
         public_keys:
           - |
