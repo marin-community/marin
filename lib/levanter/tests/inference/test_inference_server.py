@@ -226,6 +226,20 @@ def test_models_endpoint_reports_the_configured_model(test_client):
     assert payload["data"][0]["max_model_len"] == server.inference_context.engine.config.max_seq_len
 
 
+@pytest.mark.parametrize("invalid", [{"stop": ["a"] * 5}, {"stop": [" A" * 17]}, {"n": 0}, {"n": 3}])
+def test_chat_stream_rejects_invalid_capacity_before_generation(test_client, invalid):
+    client, _ = test_client
+    request = {
+        "model": TEST_MODEL_NAME,
+        "messages": [{"role": "user", "content": "Hello"}],
+        "max_tokens": 2,
+        "stream": True,
+    }
+    response = client.post("/v1/chat/completions", json=request | invalid)
+    assert response.status_code == 400
+    assert response.headers["content-type"] == "application/json"
+
+
 def test_chat_stream_matches_complete_text_for_each_choice(test_client):
     client, _ = test_client
     payload = {

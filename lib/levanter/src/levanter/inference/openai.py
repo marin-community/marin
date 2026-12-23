@@ -659,6 +659,24 @@ def _completion_logprobs(
     )
 
 
+def _validate_stop_tokens(ctx: InferenceContext, stops: list[list[int]] | None) -> None:
+    config = ctx.config.service
+    if stops and (
+        len(stops) > config.max_stop_seqs
+        or any(not 0 < len(seq) <= config.max_stop_tokens for seq in stops)
+        or any(not 0 <= token < ctx.model.Vocab.size for seq in stops for token in seq)
+    ):
+        raise HTTPException(status_code=400, detail="Stop tokens exceed the configured capacity or vocabulary")
+
+
+def _validate_completion_size(ctx: InferenceContext, prompt_length: int, choices: int) -> None:
+    config = ctx.config.service
+    if not 0 < prompt_length <= (config.max_prefill_size or config.max_seq_len) or prompt_length >= config.max_seq_len:
+        raise HTTPException(status_code=400, detail="Prompt must fit prefill and leave room for generation")
+    if not 1 <= choices <= config.max_seqs:
+        raise HTTPException(status_code=400, detail="Requested choices exceed the configured sequence capacity")
+
+
 async def _create_completion(ctx: InferenceContext, request: CompletionRequest) -> Completion:
     """Create a text completion using OpenAI API format."""
     try:
@@ -668,6 +686,8 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
             prompts = request.prompt
 
         stop_tokens = _encode_stop_tokens(request.stop, ctx.tokenizer)
+        _validate_stop_tokens(ctx, stop_tokens)
+        choices_per_prompt = request.n if request.n is not None else 1
 
         # Create futures for all prompts
         futures = []
@@ -689,6 +709,7 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
                         f"max_seq_len={ctx.config.service.max_seq_len}"
                     ),
                 )
+            _validate_completion_size(ctx, len(prompt_tokens), choices_per_prompt)
             prompt_token_lists.append(prompt_tokens)
             total_prompt_tokens += len(prompt_tokens)
 
@@ -706,7 +727,7 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
                 stop_tokens=stop_tokens,
                 seed=request.seed,
                 future=future,
-                n_generations=request.n or 1,
+                n_generations=choices_per_prompt,
                 echo_logprobs_top_k=echo_logprobs_top_k,
             )
 
@@ -849,16 +870,20 @@ def _submit_chat_completion(
     on_tokens: collections.abc.Callable[[int, list[int]], None] | None = None,
 ) -> tuple[list[int], asyncio.Future[list[InferenceResponse]]]:
     prompt_tokens = _compute_tokens(request.messages, ctx.tokenizer, request.tools, request.chat_template_kwargs)
+    choices = request.n if request.n is not None else 1
+    _validate_completion_size(ctx, len(prompt_tokens), choices)
+    stop_tokens = _encode_stop_tokens(request.stop, ctx.tokenizer)
+    _validate_stop_tokens(ctx, stop_tokens)
     future = asyncio.get_running_loop().create_future()
     ctx.submit_request(
         prompt_tokens=prompt_tokens,
         max_tokens=request.max_tokens,
         temperature=request.temperature,
         top_p=request.top_p,
-        stop_tokens=_encode_stop_tokens(request.stop, ctx.tokenizer),
+        stop_tokens=stop_tokens,
         seed=request.seed,
         future=future,
-        n_generations=request.n or 1,
+        n_generations=choices,
         on_tokens=on_tokens,
     )
     return prompt_tokens, future
@@ -1036,13 +1061,7 @@ def _validate_binary_options(ctx: InferenceContext, prompt: np.ndarray, options:
     vocab_size = ctx.model.Vocab.size
     if np.any((prompt < 0) | (prompt >= vocab_size)):
         raise HTTPException(status_code=400, detail="Prompt contains an out-of-vocabulary token")
-    stops = options.stop_tokens
-    if stops and (
-        len(stops) > config.max_stop_seqs
-        or any(not 0 < len(seq) <= config.max_stop_tokens for seq in stops)
-        or any(not 0 <= token < vocab_size for seq in stops for token in seq)
-    ):
-        raise HTTPException(status_code=400, detail="Stop tokens exceed the configured capacity or vocabulary")
+    _validate_stop_tokens(ctx, options.stop_tokens)
 
 
 async def _generate_binary(ctx: InferenceContext, request: HttpRequest) -> Response:
