@@ -15,28 +15,12 @@ The contract, its state and its two tool definitions live in
 the rollout-side provider that runs this directory's `tool` module inside the actor machine lives in
 [`rolloutengine.harness.openresearcher`](../../../../../lib/rolloutengine/src/rolloutengine/harness/openresearcher.py).
 
-## Pinned artifacts
+## Served index
 
-| Artifact | Location | Digest |
-| --- | --- | --- |
-| Corpus (staged parquet) | `s3://marin-us-east-02a/marin/task-curation/download/c24918a0eb6d5916/2026.10.07.1` | `8367703b…` |
-| BM25 index (61.5 GB, 14,878,084 documents) | `s3://marin-us-east-02a/marin/rl-data/openresearcher/bm25-index/2026.11.15.1` | manifest `3203f0e6…` |
-| Actor image (index at `/opt/openresearcher`, state at `/opt/openresearcher/state.json`) | `ghcr.io/marin-community/rl-data-openresearcher` | `sha256:ff448d3a683247068454eaa67ee7e25e75b5357ee74e80696b5df18d15e016fa` |
-| Grader image (runtime without the index) | `ghcr.io/marin-community/rl-data-openresearcher` | `sha256:6ccb79c34d3c1da34c6bd947b9a0206e852b2e00d79b671efade9af1f853e9cb` |
-
-The index build recorded `documents=14878084`, `content_mismatches=0` over the whole corpus, and its
-file manifest is `index-manifest.json` beside the `bm25/` directory. The image was built from
-repository commit `036cceab…`, which this directory's runtime reproduces; the image digest, not the
-commit, is what a task pins, so the pinned corpus stays byte-identical while this code is maintained.
-The image's state file repeats the pin every task declares:
-
-```json
-{"implementation_revision": "036cceab31e06844720488fd29e504d479777f05",
- "corpus_revision": "8367703babe6e080899a48782f365c284c32b668",
- "index_manifest_sha256": "3203f0e6387c2e6a3e7509a5d4261cbce2c8e263abb0b72bf2eb580f1929f177",
- "tokenizer_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
- "top_k": 5, "snippet_max_tokens": 512, "include_get_document": true}
-```
+The actor image holds the frozen index at `/opt/openresearcher`; its `state.json` repeats the pin
+every task declares: the implementation and corpus revisions, the index manifest digest, the
+tokenizer revision, and the retrieval budget. A request whose state differs from that file fails
+instead of reading the wrong index, and the image digest, not a commit, is what a task pins.
 
 ## Serving
 
@@ -47,8 +31,7 @@ The image's state file repeats the pin every task declares:
 ```
 
 `search` answers with five hits of `{"docid", "score", "snippet"}`, where a snippet is the document
-body truncated to 512 tokens; `get_document` answers with `{"docid", "text"}` or `null`. A request
-whose state differs from the image's `state.json` fails instead of reading the wrong index.
+body truncated to 512 tokens; `get_document` answers with `{"docid", "text"}` or `null`.
 
 ## Rebuilding
 

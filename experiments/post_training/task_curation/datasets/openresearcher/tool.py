@@ -17,6 +17,7 @@ from importlib import import_module
 from pathlib import Path
 
 ROOT = Path("/opt/openresearcher")
+"""The image's retrieval root, which holds ``state.json``, the index and the tokenizer."""
 
 
 @contextmanager
