@@ -71,12 +71,16 @@ LONGMINO_MARIN_VERSION = "2026.12.19"
 LONGMINO_BANDS = {"64k-128k": 1, "128k-256k": 2, "256k-512k": 3, "512k-1M": 3, "1M+": 3}
 
 CROSSREPO_CACHE = "s3://marin-us-east-02a/marin/lcemix/caches/crossrepo/prod_v1_topup@2026.12.22"
+# The #161 lane's 2026-12-22 band top-up holds fresh contexts in (32k, 64k] and (128k, 256k]
+# only, so it adds supply exactly where the first B2 cache was thin. It is a second cache rather
+# than a re-tokenization of the first, so no context already in CROSSREPO_CACHE is re-read.
+CROSSREPO_BAND_TOPUP_CACHE = "s3://marin-us-east-02a/marin/lcemix/caches/crossrepo/prod_v1_band_topup@2026.12.22"
 SYNTH_ROOT = "s3://marin-us-east-02a/marin/experiments/lcsynth/component-c-2026.12.22"
 SYNTH_CACHE_ROOT = "s3://marin-us-east-02a/marin/lcemix/caches/synth/component-c-2026.12.22"
 SYNTH_FAMILIES = ("instance_recall", "state_tracking", "aggregation", "doc_qa", "structure_queries")
 SYNTH_BUCKETS = ("32k", "64k", "128k", "256k")
 
-DEFAULT_OUTPUT_PREFIX = "s3://marin-us-east-02a/marin/lcemix/mix/2026.12.22"
+DEFAULT_OUTPUT_PREFIX = "s3://marin-us-east-02a/marin/lcemix/mix/2026.12.22-r2"
 BAND_CACHE_ROOT = "s3://marin-us-east-02a/marin/lcemix/caches"
 BAND_CACHE_VERSION = "2026.12.22"
 DEFAULT_SAMPLED_STATS = "s3://marin-us-east-02a/marin/lcemix/inventory/2026.12.19/sources/sources.json"
@@ -326,6 +330,14 @@ def cuts(
         Cut("crossrepo_prod_v1_topup__64k", crossrepo_cache, "B2", (1,), BAND_LOWER_BOUNDS[1], BAND_LOWER_BOUNDS[2]),
         Cut("crossrepo_prod_v1_topup__128k", crossrepo_cache, "B2", (2,), BAND_LOWER_BOUNDS[2], BAND_LOWER_BOUNDS[3]),
         Cut("crossrepo_prod_v1_topup__256k", crossrepo_cache, "B2", (3,), BAND_LOWER_BOUNDS[2], None),
+    ]
+    # The band top-up carries only (32k, 64k] and (128k, 256k] contexts, so its cuts land in the
+    # 32k, 128k and 256k stages and leave the 64k stage reading the first cache alone.
+    crossrepo_band_topup = prefix_join(CROSSREPO_BAND_TOPUP_CACHE, "train")
+    result += [
+        Cut("crossrepo_band_topup__32k", crossrepo_band_topup, "B2", (0,), BAND_LOWER_BOUNDS[0], BAND_LOWER_BOUNDS[1]),
+        Cut("crossrepo_band_topup__128k", crossrepo_band_topup, "B2", (2,), BAND_LOWER_BOUNDS[2], BAND_LOWER_BOUNDS[3]),
+        Cut("crossrepo_band_topup__256k", crossrepo_band_topup, "B2", (3,), BAND_LOWER_BOUNDS[2], None),
     ]
     for family in SYNTH_FAMILIES:
         for band, bucket in enumerate(SYNTH_BUCKETS):

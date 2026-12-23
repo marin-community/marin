@@ -5,6 +5,7 @@
 
 import itertools
 import math
+from collections import defaultdict
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from experiments.lce_mix_natural.build_band_cache import documents_from_rows, pl
 from experiments.lce_mix_natural.build_caches import render_messages
 from experiments.lce_mix_natural.mix import (
     BAND_LOWER_BOUNDS,
+    BAND_NAMES,
     BAND_TARGETS_TOKENS,
     CODE_SOURCES,
     PROSE_SOURCES,
@@ -186,6 +188,43 @@ def test_plan_skips_a_bands_the_longmino_buckets_already_cover():
     expected_modulus = math.ceil(total_supply / BAND_TARGETS_TOKENS["A"][0])
     assert {step["modulus"] for step in steps} == {expected_modulus}
     assert all(step["lower"] == BAND_LOWER_BOUNDS[0] and step["upper"] == BAND_LOWER_BOUNDS[1] for step in steps)
+
+
+def test_band_topup_supplies_b2_in_the_bands_it_was_built_for():
+    """The 2026-12-22 band top-up is fresh supply in (32k, 64k] and (128k, 256k] only.
+
+    Before it, B2's 32k stage re-read its 0.87B of short contexts 6.90 times and its 128k stage
+    ran 1.47 passes; adding the top-up as extra cuts makes both bands one pass or less without
+    re-reading a context that the first cache already holds.
+    """
+    topup_cuts = [cut for cut in _fixture_cuts() if cut.key.startswith("crossrepo_band_topup__")]
+    assert {cut.stages for cut in topup_cuts} == {(0,), (2,), (3,)}
+
+    def bands(short: int, s0: int, s1: int, s2: int, s3: int) -> DocumentLengthStats:
+        total = short + s0 + s1 + s2 + s3
+        return _row(total, {32768: s0 + s1 + s2 + s3, 65536: s1 + s2 + s3, 131072: s2 + s3, 262144: s3})
+
+    cut_list = _fixture_cuts()
+    rows = {
+        cut.key: bands(10_000_000_000, 100_000_000_000, 100_000_000_000, 100_000_000_000, 100_000_000_000)
+        for cut in cut_list
+    }
+    for cut in cut_list:
+        if cut.key.startswith("crossrepo_prod_v1_topup__"):
+            rows[cut.key] = bands(0, 870_000_000, 16_510_000_000, 6_810_000_000, 50_000_000)
+        elif cut.key.startswith("crossrepo_band_topup__"):
+            rows[cut.key] = bands(0, 7_190_000_000, 0, 3_500_000_000, 0)
+
+    rows_by_stage = defaultdict(list)
+    for row in parity_rows(_stats(rows), cut_list):
+        if row["component"] == "B2" and row["stage"] in ("32k", "128k", "256k"):
+            rows_by_stage[row["stage"]].append(row)
+    for stage in ("32k", "128k", "256k"):
+        measured = rows_by_stage[stage]
+        target = BAND_TARGETS_TOKENS["B2"][BAND_NAMES.index(stage)]
+        assert sum(row["planned_tokens"] for row in measured) == pytest.approx(target)
+        assert all(row["passes"] <= 1.0 for row in measured), stage
+        assert len(measured) == 2
 
 
 def test_collapsed_weights_average_the_curriculum(tmp_path):
