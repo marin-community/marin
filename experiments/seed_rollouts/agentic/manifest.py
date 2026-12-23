@@ -33,8 +33,8 @@ from experiments.seed_rollouts.agentic.teachers import teachers
 
 SHARDS = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/shards.parquet"
 HELD = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_inline_unresolved.parquet"
-POOL = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.v2.parquet"
-HARNESS = "pi"
+POOL = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.v3.parquet"
+HARNESSES = ("pi", "opencode")
 RUNNER = "shard"
 SHARD_FIELDS = (
     "shard_id",
@@ -71,10 +71,10 @@ def unstageable_keys(pool: str, wanted: frozenset[str]) -> frozenset[str]:
 
 
 def dispatchable(shards_path: str, held: frozenset[str]) -> list[dict]:
-    """Every pi-harness standard-runner agentic manifest row, in queue order, minus held tasks."""
+    """Every standard-runner agentic manifest row of a harness this lane can run, minus held tasks."""
     rows = []
     for row in parquet_rows(StoragePath(shards_path)):
-        if not row["agentic"] or row["harness"] != HARNESS or row["runner"] != RUNNER:
+        if not row["agentic"] or row["harness"] not in HARNESSES or row["runner"] != RUNNER:
             continue
         kept = [
             (task_id, task_key)
