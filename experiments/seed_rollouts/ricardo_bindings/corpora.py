@@ -15,14 +15,12 @@ import json
 import logging
 import re
 import urllib.request
-import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from io import BytesIO
 from typing import Any
 
+import pyarrow.parquet as pq
 from rigging.filesystem.buckets import filesystem_for
-from rigging.filesystem.storage_path import StoragePath
 
 log = logging.getLogger(__name__)
 
@@ -35,12 +33,12 @@ ATLAS_SOURCES = {
     "terminal_bench": ("Harbor:terminal-bench-2.0", ATLAS_TERMINAL_BENCH_2_0),
 }
 
-HARBOR_REGISTRY = "https://raw.githubusercontent.com/marin-community/harbor/38742b0f9f411c95e0c01468785cac7bb77c9894/registry.json"
+HARBOR_REGISTRY = (
+    "https://raw.githubusercontent.com/marin-community/harbor/38742b0f9f411c95e0c01468785cac7bb77c9894/registry.json"
+)
 SWEBENCH_SCIENCE_DATASET = "OpenMOSS-Team/SWE-bench-Science"
 SWEBENCH_SCIENCE_REVISION = "997408298e8e4d09978b1120b95c4540d1a71bcb"
-SWEBENCH_SCIENCE_MANIFEST = (
-    f"https://huggingface.co/datasets/{SWEBENCH_SCIENCE_DATASET}/resolve/{SWEBENCH_SCIENCE_REVISION}/manifests/tasks.jsonl"
-)
+SWEBENCH_SCIENCE_MANIFEST = f"https://huggingface.co/datasets/{SWEBENCH_SCIENCE_DATASET}/resolve/{SWEBENCH_SCIENCE_REVISION}/manifests/tasks.jsonl"
 TERMINAL_BENCH_2_1_REPO = "harbor-framework/terminal-bench-2-1"
 TERMINAL_BENCH_2_1_COMMIT = "c5ee500c185224c97cd6caff7866a990a0057f41"
 TERMINAL_BENCH_SCIENCE_REPO = "harbor-framework/terminal-bench-science"
@@ -127,7 +125,7 @@ def _parse_atlas_task(row: dict[str, Any], corpus: str) -> CorpusTask:
     harbor_path = labels.get("harbor_path") or str(row["task_id"])
     prompt = _clean_prompt(row.get("prompt") or "")
     if not prompt:
-        events = ((task_json.get("context") or {}).get("events") or [])
+        events = (task_json.get("context") or {}).get("events") or []
         if events:
             prompt = _clean_prompt(events[0].get("content") or "")
     image, digest = _image_from_task_json(task_json)
@@ -168,8 +166,6 @@ def _parse_atlas_task(row: dict[str, Any], corpus: str) -> CorpusTask:
 def _load_atlas_corpus(corpus: str, url: str) -> list[CorpusTask]:
     fs, _ = filesystem_for(url)
     with fs.open(url, "rb") as stream:
-        import pyarrow.parquet as pq
-
         table = pq.read_table(stream, columns=["task_id", "prompt", "task_json"])
     rows = table.to_pylist()
     manifests: dict[str, dict[str, Any]] = {}
@@ -196,9 +192,7 @@ def _github_instructions(repo: str, commit: str, root: str, suffix: str = "instr
     paths = sorted(
         entry["path"]
         for entry in tree.get("tree", [])
-        if entry.get("type") == "blob"
-        and entry["path"].startswith(f"{root}/")
-        and entry["path"].endswith(f"/{suffix}")
+        if entry.get("type") == "blob" and entry["path"].startswith(f"{root}/") and entry["path"].endswith(f"/{suffix}")
     )
     tasks: dict[str, str] = {}
     for path in paths:
@@ -210,7 +204,7 @@ def _github_instructions(repo: str, commit: str, root: str, suffix: str = "instr
         url = f"https://raw.githubusercontent.com/{repo}/{commit}/{path}"
         try:
             return name, _http_text(url, timeout=30.0)
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             log.warning("could not fetch %s: %s", url, error)
             return name, ""
 
@@ -220,9 +214,7 @@ def _github_instructions(repo: str, commit: str, root: str, suffix: str = "instr
 
 
 def _load_terminal_bench_2_1() -> list[CorpusTask]:
-    instructions = _github_instructions(
-        TERMINAL_BENCH_2_1_REPO, TERMINAL_BENCH_2_1_COMMIT, "tasks"
-    )
+    instructions = _github_instructions(TERMINAL_BENCH_2_1_REPO, TERMINAL_BENCH_2_1_COMMIT, "tasks")
     return [
         CorpusTask(
             corpus="Harbor:terminal-bench-2.1",
@@ -235,9 +227,7 @@ def _load_terminal_bench_2_1() -> list[CorpusTask]:
 
 
 def _load_terminal_bench_science() -> list[CorpusTask]:
-    instructions = _github_instructions(
-        TERMINAL_BENCH_SCIENCE_REPO, TERMINAL_BENCH_SCIENCE_COMMIT, "tasks"
-    )
+    instructions = _github_instructions(TERMINAL_BENCH_SCIENCE_REPO, TERMINAL_BENCH_SCIENCE_COMMIT, "tasks")
     return [
         CorpusTask(
             corpus="Harbor:terminal-bench-science",
@@ -266,7 +256,7 @@ def _load_deep_swe() -> list[CorpusTask]:
         name, url = item
         try:
             prompt = _http_text(url, timeout=30.0)
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             log.warning("could not fetch %s: %s", url, error)
             prompt = ""
         return CorpusTask(
