@@ -18,7 +18,7 @@ from marin.rl.skyrl import ArtifactHfModel
 from skyrlrecipe import RecipePatch, sections
 
 from experiments.post_training import rl
-from experiments.post_training.rl_compose import selection_artifact
+from experiments.post_training.rl_compose import recovery_checkpoint, selection_artifact
 from experiments.post_training.rl_presets import ModelPresets
 from experiments.post_training.snowball_doom_ftpo import adopt_snowball_checkpoint
 from experiments.post_training.snowball_rl import _TRAIN_LONG_AGENTIC, _TRAIN_MEDIUM_AGENTIC
@@ -152,6 +152,7 @@ def _run_in_iris(
     *,
     tasks_ref: str | None = None,
     priority: str | None = None,
+    resume_ref: str | None = None,
 ) -> int:
     preset = SNOWBALL_RLVR.by_name[preset_name]
     if priority is not None:
@@ -163,7 +164,10 @@ def _run_in_iris(
             preset, recipe=replace(preset.recipe, layout=replace(preset.recipe.layout, priority=priority.lower()))
         )
     tasks = selection_artifact(tasks_ref) if tasks_ref is not None else None
-    built = rl.build_experiment(preset, table=SNOWBALL_RLVR, tasks=tasks, init=init, validate_plan=True)
+    resume = recovery_checkpoint(resume_ref, preset=preset) if resume_ref is not None else None
+    if resume is not None:
+        init = None
+    built = rl.build_experiment(preset, table=SNOWBALL_RLVR, tasks=tasks, init=init, resume=resume, validate_plan=True)
     run_artifacts(*built.runs)
     return 0
 
@@ -180,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
         preset_name = "rlvr-pilot"
         tasks_ref: str | None = None
         priority: str | None = None
+        resume_ref: str | None = None
         for idx, token in enumerate(remaining):
             if token == "--preset" and idx + 1 < len(remaining):
                 preset_name = remaining[idx + 1]
@@ -193,7 +198,11 @@ def main(argv: list[str] | None = None) -> int:
                 priority = remaining[idx + 1]
             elif token.startswith("--priority="):
                 priority = token.split("=", 1)[1]
-        return _run_in_iris(preset_name, init, tasks_ref=tasks_ref, priority=priority)
+            elif token == "--resume" and idx + 1 < len(remaining):
+                resume_ref = remaining[idx + 1]
+            elif token.startswith("--resume="):
+                resume_ref = token.split("=", 1)[1]
+        return _run_in_iris(preset_name, init, tasks_ref=tasks_ref, priority=priority, resume_ref=resume_ref)
     sys.argv = [sys.argv[0], *remaining]
     return rl.main(SNOWBALL_RLVR, init=init)
 
