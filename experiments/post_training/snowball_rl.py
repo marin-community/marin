@@ -28,7 +28,7 @@ from experiments.post_training.rl_agentic_recipe import (
     IMAGE_SANDBOX_DEPLOYMENT,
     NO_AGENTIC_TASKS,
     NO_IMAGE_SANDBOX,
-    NO_STEP_DEADLINES,
+    ROLLOUT_DEFAULT_LIMITS,
     agentic_limits,
     agentic_preset,
     shell_tool_preset,
@@ -424,7 +424,7 @@ _TRAIN_LONG_AGENTIC = agentic_preset(
     ).merge(_AGENTIC_PATCH),
 )
 
-# The smallest saturated H100 layout from the sizing ladder: ten trainer nodes and four DP8/EP8 engines.
+# 112 H100: ten trainer nodes and four DP8/EP8 engines (marin#11969, closing comment 7092229159).
 _ABLATION_PLAN = replace(_AGENTIC_PLAN, num_inference_engines=4)
 _ABLATION_LAYOUT = replace(
     _AGENTIC_LAYOUT,
@@ -467,14 +467,7 @@ _RL_ABLATIONS_SNOWBALL_DEFAULT = agentic_preset(
         budget="112 H100; 170.4 s per update at 64 groups, about 5.2 GPU-hours per update",
     ),
     name="rl-ablations-snowball-default",
-    limits=agentic_limits(
-        trial_timeout=1800,
-        agent_timeout=1800,
-        stall_timeout=3600,
-    )
-    .merge(NO_STEP_DEADLINES)
-    .merge(_AGENTIC_PATCH)
-    .merge(_ABLATION_PATCH),
+    limits=ROLLOUT_DEFAULT_LIMITS.merge(_AGENTIC_PATCH).merge(_ABLATION_PATCH),
 )
 _TRAIN_MEDIUM_AGENTIC = replace(
     _TRAIN_LONG_AGENTIC.with_updates(10),

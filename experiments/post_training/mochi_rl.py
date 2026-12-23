@@ -23,7 +23,7 @@ from experiments.post_training.mochi_assets import (
     MOCHI_TOKENIZER_REVISION,
     MOCHI_TOKENIZER_URI,
 )
-from experiments.post_training.rl_agentic_recipe import NO_STEP_DEADLINES, agentic_limits, agentic_preset
+from experiments.post_training.rl_agentic_recipe import ROLLOUT_DEFAULT_LIMITS, agentic_limits, agentic_preset
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
     STOP_TOKEN_IDS,
@@ -402,67 +402,47 @@ def _big_mochi_preset() -> Preset:
 _BIG_MOCHI = _big_mochi_preset()
 
 # Big Mochi under the rollout timeout default.
-_RL_ABLATIONS_MOCHI_DEFAULT_LIMITS = agentic_limits(
-    trial_timeout=1800,
-    agent_timeout=1800,
-    stall_timeout=3600,
-    memory_mb=4096,
-).merge(NO_STEP_DEADLINES)
-
-
-def _rl_ablations_mochi_default() -> Preset:
-    base = agentic_preset(
-        _BIG_MOCHI_CORE,
-        name="rl-ablations-mochi-default",
-        limits=_RL_ABLATIONS_MOCHI_DEFAULT_LIMITS,
-    )
-    turn_limit = base.recipe.config.context_budget.max_turns
-    environment = sections.Environment(
-        task_sessions={
-            "task_spec": {
-                "task_machine": {"network": "deny"},
-                "online_setup_families": list(_ONLINE_SETUP_FAMILIES),
-                "by_family": {
-                    _SWE_REBENCH_FAMILY: {"session": {"max_turns": turn_limit}},
-                    "taskforge": {"session": {"max_turns": turn_limit}},
-                },
+_RL_ABLATIONS_MOCHI_DEFAULT_LIMITS = ROLLOUT_DEFAULT_LIMITS.merge(
+    RecipePatch(environment=sections.Environment(task_sessions={"task_spec": {"task_machine": {"memory_mb": 4096}}}))
+)
+_RL_ABLATIONS_MOCHI_DEFAULT_BASE = agentic_preset(
+    _BIG_MOCHI_CORE,
+    name="rl-ablations-mochi-default",
+    limits=_RL_ABLATIONS_MOCHI_DEFAULT_LIMITS,
+)
+_RL_ABLATIONS_MOCHI_TURN_LIMIT = _RL_ABLATIONS_MOCHI_DEFAULT_BASE.recipe.config.context_budget.max_turns
+_RL_ABLATIONS_MOCHI_DEFAULT_CONFIG = _RL_ABLATIONS_MOCHI_DEFAULT_BASE.recipe.config.merge(
+    RecipePatch(
+        environment=sections.Environment(
+            task_sessions={
+                "task_spec": {
+                    "task_machine": {"network": "deny"},
+                    "online_setup_families": list(_ONLINE_SETUP_FAMILIES),
+                    "by_family": {
+                        _SWE_REBENCH_FAMILY: {"session": {"max_turns": _RL_ABLATIONS_MOCHI_TURN_LIMIT}},
+                        "taskforge": {"session": {"max_turns": _RL_ABLATIONS_MOCHI_TURN_LIMIT}},
+                    },
+                }
             }
-        }
+        ),
+        trainer=sections.Trainer(
+            policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024))
+        ),
+        generator=sections.Generator(
+            gpu_memory_utilization=0.80,
+            error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
+        ),
     )
-    config = base.recipe.config.merge(
-        RecipePatch(
-            environment=environment,
-            trainer=sections.Trainer(
-                policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024))
-            ),
-            generator=sections.Generator(
-                gpu_memory_utilization=0.80,
-                error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
-            ),
-        )
-    )
-    recipes = {
-        racks: replace(
-            base.recipe,
-            config=config,
-            layout=replace(
-                _big_mochi_layout(racks, batch_size),
-                job_timeout_seconds=_BIG_MOCHI_JOB_HOURS * 3600,
-                coordinator_timeout_hours=_BIG_MOCHI_COORDINATOR_HOURS,
-            ),
-        )
-        for racks, batch_size in _BIG_MOCHI_BATCH_BY_RACKS.items()
-    }
-    return replace(
-        base,
-        tasks_input="optional",
-        batch_mix=_BIG_MOCHI_BATCH_MIX,
-        recipe=recipes[_BIG_MOCHI_DEFAULT_RACKS],
-        rack_recipes=recipes,
-    )
-
-
-_RL_ABLATIONS_MOCHI_DEFAULT = _rl_ablations_mochi_default()
+)
+_RL_ABLATIONS_MOCHI_DEFAULT = replace(
+    _BIG_MOCHI,
+    name="rl-ablations-mochi-default",
+    recipe=replace(_BIG_MOCHI.recipe, config=_RL_ABLATIONS_MOCHI_DEFAULT_CONFIG),
+    rack_recipes={
+        racks: replace(recipe, config=_RL_ABLATIONS_MOCHI_DEFAULT_CONFIG)
+        for racks, recipe in _BIG_MOCHI.rack_recipes.items()
+    },
+)
 
 MOCHI = ModelPresets(
     model="mochi",

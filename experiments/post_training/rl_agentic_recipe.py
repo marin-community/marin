@@ -83,20 +83,31 @@ def agentic_limits(
     )
 
 
-# Removes the step deadlines that ``agentic_limits`` sets when the trial attempt is the only clock.
-NO_STEP_DEADLINES = RecipePatch(
+# The rollout timeout default: no deadline on a turn, tool call, or command; one 30-minute attempt.
+_SWESMITH_TASK_MACHINE = SWESMITH_MACHINE.model_dump(include={"network", "cpus", "storage_mb", "gpus"}, mode="json")
+ROLLOUT_DEFAULT_LIMITS = RecipePatch(
     environment=sections.Environment(
         task_sessions={
+            "daytona": {"ttl_minutes": 30},
             "task_spec": {
                 "session": {
+                    "attempt_timeout": 1800,
                     "model_turn_timeout": None,
                     "tool_turn_timeout": None,
                     "total_turn_timeout": None,
                     "command_timeout": None,
-                }
-            }
+                    "verifier_timeout": VERIFIER_TIMEOUT,
+                },
+                "task_machine": {
+                    "startup_timeout": SWESMITH_MACHINE.startup_timeout,
+                    "cleanup_timeout": SWESMITH_MACHINE.cleanup_timeout,
+                    **_SWESMITH_TASK_MACHINE,
+                    "memory_mb": None,
+                },
+            },
         }
-    )
+    ),
+    trainer=sections.Trainer(algorithm=sections.Algorithm(group_admission=sections.GroupAdmission(stall_timeout=3600))),
 )
 
 
