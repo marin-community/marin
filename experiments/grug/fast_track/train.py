@@ -1909,7 +1909,9 @@ def _use_xla_autotune_cache(path: str) -> bool:
         fs.get(path, local)
         flags += [
             f"--xla_gpu_load_autotune_results_from={local}",
-            "--xla_gpu_require_complete_aot_autotune_results=true",
+            # Not --xla_gpu_require_complete_aot_autotune_results: the seed compiles only train_step, so the
+            # dropless eval's GEMMs are missing from the cache and would fail the eval. With sharding off each rank
+            # autotunes those locally, exchanging nothing.
             "--xla_gpu_shard_autotuning=false",
         ]
     os.environ["XLA_FLAGS"] = " ".join([os.environ.get("XLA_FLAGS", ""), *flags]).strip()
