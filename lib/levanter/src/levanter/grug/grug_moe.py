@@ -15,6 +15,7 @@ Implementation overview:
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from typing import cast
 
@@ -394,7 +395,8 @@ class MoEExpertMlp(eqx.Module):
     """Expert MLP weights for routed MoE calls."""
 
     w_gate: jax.Array
-    w_up: jax.Array
+    """Gate projection, followed by the up projection when packed."""
+    w_up: jax.Array | None
     w_down: jax.Array
     implementation: MoeImplementation = eqx.field(static=True)
     activation: MoeActivation = eqx.field(static=True)
@@ -446,6 +448,19 @@ class MoEExpertMlp(eqx.Module):
             overflow_rounds=overflow_rounds,
         )
 
+    def with_packed_gate_up(self) -> "MoEExpertMlp":
+        """Store both projections in the layout consumed by grouped experts."""
+        if self.w_up is None:
+            return self
+        return replace(self, w_gate=jnp.concatenate((self.w_gate, self.w_up), axis=-1), w_up=None)
+
+    def split_gate_up(self) -> tuple[jax.Array, jax.Array]:
+        """Return the separate gate and up weights, in that order."""
+        if self.w_up is not None:
+            return self.w_gate, self.w_up
+        gate, up = jnp.split(self.w_gate, 2, axis=-1)
+        return gate, up
+
     @named_call
     def __call__(
         self,
@@ -457,11 +472,12 @@ class MoEExpertMlp(eqx.Module):
         mesh: jax.sharding.AbstractMesh | None = None,
         report_capacity_overflow: bool = False,
     ) -> Float[Array, "T D"] | tuple[Float[Array, "T D"], MoeDispatchCounts]:
+        gate_up = self.w_gate if self.w_up is None else (self.w_gate, self.w_up)
         return moe_mlp(
             x,
             selected_experts,
             combine_weights,
-            (self.w_gate, self.w_up),
+            gate_up,
             self.w_down,
             token_valid=token_valid,
             activation=self.activation,

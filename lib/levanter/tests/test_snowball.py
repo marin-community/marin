@@ -506,14 +506,24 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     "model_axis_size,expert_axis_size,selected_decode",
     [(1, 1, False), (2, 1, False), (1, 2, False), (1, 2, True)],
 )
+@pytest.mark.parametrize("packed_experts", [False, True])
 def test_snowball_paged_generation_matches_full_forward(
-    model_axis_size, expert_axis_size, selected_decode, n_generations
+    model_axis_size, expert_axis_size, selected_decode, packed_experts, n_generations
 ):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
     with use_cpu_devices(model_axis_size * expert_axis_size):
         mesh = compact_grug_mesh(model_axis_size=model_axis_size, expert_axis_size=expert_axis_size)
         with jax.set_mesh(mesh):
-            model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+            reference = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+            model = reference
+            if packed_experts:
+                state = reference.to_state_dict()
+                model = reference.with_packed_experts().from_state_dict(state)
+                assert all(block.mlp.expert_mlp.w_up is None for block in model.transformer.blocks)
+                exported = model.to_state_dict()
+                assert exported.keys() == state.keys()
+                for name, value in exported.items():
+                    np.testing.assert_array_equal(value, state[name])
             if selected_decode:
                 model = model.with_selected_ep_decode()
             engine = InferenceEngine.from_model_with_config(
@@ -558,7 +568,7 @@ def test_snowball_paged_generation_matches_full_forward(
                 full_tokens = prompt + generated
                 # The teacher-forced forward uses one copy per batch shard.
                 token_rows = jnp.broadcast_to(jnp.asarray(full_tokens), (expert_axis_size, len(full_tokens)))
-                logits = model(hax.named(token_rows, ("batch", "position"))).array
+                logits = reference(hax.named(token_rows, ("batch", "position"))).array
                 next_logits = logits[0, len(prompt) - 1 : -1]
                 expected = jnp.argmax(next_logits, axis=-1)
                 np.testing.assert_array_equal(generated, expected)
@@ -1294,11 +1304,11 @@ def test_snowball_init_preserves_weights_and_shardings_with_sharded_temporaries(
 
 @pytest.mark.multidevice
 @pytest.mark.parametrize(
-    "is_abstract,has_placement",
-    [(False, True), (True, True), (True, False)],
-    ids=["concrete", "abstract-placed", "abstract-unplaced"],
+    "is_abstract,has_placement,packed_experts",
+    [(False, True, False), (True, True, False), (True, False, False), (True, True, True)],
+    ids=["concrete", "abstract-placed", "abstract-unplaced", "abstract-placed-packed"],
 )
-def test_expert_weight_import_uses_template_placement_or_default(is_abstract, has_placement):
+def test_expert_weight_import_uses_template_placement_or_default(is_abstract, has_placement, packed_experts):
     with use_test_devices(8) as devices:
         mesh = Mesh(
             np.asarray(devices).reshape(1, 2, 1, 4, 1),
@@ -1323,6 +1333,10 @@ def test_expert_weight_import_uses_template_placement_or_default(is_abstract, ha
                         jax.reshard(weight, spec),
                     )
             state_dict = snowball_to_state_dict(template)
+            if packed_experts:
+                template = eqx.tree_at(
+                    lambda t: t.blocks, template, tuple(block.with_packed_experts() for block in template.blocks)
+                )
             import_template = template
             if is_abstract:
                 import_template = jax.tree.map(
@@ -1338,6 +1352,9 @@ def test_expert_weight_import_uses_template_placement_or_default(is_abstract, ha
                 for field in ("w_gate", "w_up", "w_down"):
                     expected = getattr(original.mlp.expert_mlp, field)
                     actual = getattr(loaded.mlp.expert_mlp, field)
+                    if expected is None:
+                        assert actual is None
+                        continue
                     if has_placement:
                         assert actual.sharding.spec == expected.sharding.spec
                         assert actual.sharding.shard_shape(actual.shape) == expected.sharding.shard_shape(
