@@ -37,9 +37,10 @@ def runtime_profile_for_strategy(
 ) -> RuntimeProfile:
     """Return the locked dependency profile for a trainer strategy."""
     checkpoint_export = mode is RuntimeMode.CHECKPOINT_EXPORT
-    if strategy == "megatron":
-        return RuntimeProfile.MEGATRON_EXPORT if checkpoint_export else RuntimeProfile.MEGATRON
-    if strategy is None:
+    if strategy == "levanter" and not checkpoint_export:
+        # The Torch host launches a separately configured JAX interpreter.
+        return RuntimeProfile.MEGATRON
+    if strategy in (None, "megatron"):
         return RuntimeProfile.MEGATRON_EXPORT if checkpoint_export else RuntimeProfile.MEGATRON
     raise ValueError(f"Unsupported training strategy: {strategy}")
 

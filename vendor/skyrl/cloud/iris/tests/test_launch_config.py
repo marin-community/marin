@@ -173,6 +173,30 @@ def test_unsupported_cross_host_layouts_still_require_one_node(tp, pp, dp, ep):
         derive_role_plan(config)
 
 
+def test_native_policy_launch_reserves_separate_hosts_with_the_torch_runtime(tmp_path):
+    raw = raw_launch_config()
+    raw["run"]["export_hf"] = False
+    raw["iris"]["allocation"]["num_nodes"] = 2
+    trainer = raw["skyrl"]["trainer"]
+    trainer["strategy"] = "levanter"
+    trainer["placement"]["colocate_all"] = False
+    trainer["policy"] = {
+        "levanter_config": {
+            "mesh_axes": {"data": 8},
+            "python_executable": "/opt/learner/bin/python",
+        }
+    }
+    raw["skyrl"]["generator"]["weight_sync_transport"] = "expert_block"
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    config = load_launch_config(path)
+    plan = derive_role_plan(OmegaConf.to_container(config.skyrl, resolve=True))
+    assert derive_num_nodes(plan) == 2
+    assert plan.claim("policy").backend == "levanter"
+    assert plan.claim("rollout").backend == "vllm"
+
+
 def test_training_channels_require_compatible_weight_transport() -> None:
     config = get_default_config()
     config.trainer.algorithm.batch_invariant = True
