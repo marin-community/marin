@@ -11,6 +11,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import haliax as hax
 import jax
@@ -59,14 +60,18 @@ def _warmup(server: InferenceServer, capture_routes: bool) -> None:
         ctx.engine.reset()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--weights", required=True)
     parser.add_argument("--workload", required=True)
     parser.add_argument("--concurrency", type=int, default=128)
     parser.add_argument("--max-rounds", type=int, default=8)
     parser.add_argument("--capture-routes", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    for uri in (args.workload, args.weights):
+        location = urlsplit(uri)
+        if location.username is not None or location.query or location.fragment:
+            parser.error("Use credential-free locations for --workload and --weights")
     if args.concurrency < 1:
         parser.error("concurrency must be positive")
     devices = jax.devices()
@@ -143,7 +148,6 @@ def main() -> None:
                     "backend": "levanter",
                     "series": series,
                     "weights": args.weights,
-                    "workload_uri": args.workload,
                     "workload_sha256": receipt["archive_sha256"],
                     "devices": [device.device_kind for device in devices],
                     "concurrency": args.concurrency,
