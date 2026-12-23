@@ -83,7 +83,7 @@ RTS_UPSTREAM_SOURCE = f"Zhongzhi1228:{RTS_UPSTREAM}"
 RTS_UPSTREAM_LICENSE_SHA256 = "d557539df68e771cc1eedcc91d13f70fca930e508d11eedcafa4b15db49e3744"
 RTS_UPSTREAM_LICENSE_QUOTE = "Creative Commons Attribution 4.0 International"
 """The pinned release's licence document, its digest and the line that names the licence."""
-RTS_UPSTREAM_SNAPSHOT_COUNT = 97
+RTS_UPSTREAM_SNAPSHOT_COUNT = 85
 RTS_UPSTREAM_SNAPSHOT_BASIS = (
     "Shellbox snapshot_identity over the overlay-consolidated rows: distinct digest-pinned base "
     f"images at the normalized {NORMALIZED_CPUS} CPU / {NORMALIZED_MEMORY_MB} MiB / "
