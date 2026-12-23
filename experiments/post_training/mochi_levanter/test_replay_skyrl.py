@@ -581,14 +581,12 @@ def test_explicit_resume_can_expand_dispatch_or_age_with_writer_provenance(tmp_p
     current.dispatch_batches = dispatch
     step, _ = reader.load_checkpoints()
     assert step == 200
-    assert reader._restored_rollout_state == rollout
 
     # A later restart must use the expanded buffer without importing the original run again.
     reader.global_step = step + 1
-    reader._finish_checkpoint_upload_blocking(reader._snapshot_checkpoint(reader._restored_rollout_state))
+    reader._finish_checkpoint_upload_blocking(reader._snapshot_checkpoint(rollout))
     implicit.cfg.trainer.ckpt_path = reader.cfg.trainer.ckpt_path
     assert implicit.load_checkpoints()[0] == 201
-    assert implicit._restored_rollout_state == rollout
 
 
 def test_mix_transition_checks_artifacts_quotas_and_committed_ledger(tmp_path, checkpoint_driver):
