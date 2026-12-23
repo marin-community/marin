@@ -14,7 +14,9 @@ from pydantic import BaseModel, ConfigDict
 
 from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, TaskRow, source_order, text_prompt
 from taskcompendium.evaluation.spec import (
+    AgentEpisode,
     ChatGeneration,
+    ChoiceLikelihood,
     CohortOrder,
     CohortPolicy,
     ContextPolicy,
@@ -34,7 +36,46 @@ class EvaluationTokenizer(Protocol):
 
     def apply_chat_template(
         self, conversation: list[dict[str, Any]], *, tokenize: bool, add_generation_prompt: bool, **kwargs: Any
-    ) -> list[int]: ...
+    ) -> str | list[int]: ...
+
+
+def _chat_template_override(chat_template: str | None) -> dict[str, str]:
+    return {"chat_template": chat_template} if chat_template is not None else {}
+
+
+def user_turn_context(
+    tokenizer: EvaluationTokenizer,
+    text: str,
+    chat_template_kwargs: Mapping[str, bool | str],
+    chat_template: str | None = None,
+) -> str:
+    """Render ``text`` as one user message followed by the served model's generation prompt.
+
+    ``chat_template`` is the serving-side override; without one the tokenizer's own template renders.
+    """
+    rendered = tokenizer.apply_chat_template(
+        [{"role": "user", "content": text}],
+        tokenize=False,
+        add_generation_prompt=True,
+        **_chat_template_override(chat_template),
+        **chat_template_kwargs,
+    )
+    if not isinstance(rendered, str):
+        raise TypeError("The tokenizer returned token ids for an untokenized chat template")
+    return rendered
+
+
+def single_token_flags(operation: ChoiceLikelihood, tokenizer: EvaluationTokenizer | None) -> tuple[bool, ...] | None:
+    """Whether each pooled request's continuation encodes, by itself, as one token; ``None`` when nothing pools."""
+    pooled = operation.pooled_requests()
+    if not pooled:
+        return None
+    if tokenizer is None:
+        raise ValueError("Pooled choice terms require the run's pinned tokenizer")
+    return tuple(
+        index not in pooled or len(tokenizer.encode(request.continuation, add_special_tokens=False)) == 1
+        for index, request in enumerate(operation.requests)
+    )
 
 
 class SelectionStatus(StrEnum):
@@ -98,6 +139,7 @@ def prompt_tokens(
     *,
     prefix_chars: int | None = None,
     prefix_message: int = 0,
+    chat_template: str | None = None,
 ) -> int:
     operation = case.item.operation
     if isinstance(operation, TextGeneration):
@@ -115,6 +157,7 @@ def prompt_tokens(
             tokenize=True,
             add_generation_prompt=True,
             return_dict=False,
+            **_chat_template_override(chat_template),
             **protocol.sampling.chat_template_kwargs,
         )
     )
@@ -128,6 +171,8 @@ def _context_decision(
     max_tokens: int,
     tokenizer: EvaluationTokenizer | None,
     rank: int,
+    *,
+    chat_template: str | None = None,
 ) -> SelectionDecision:
     record = Selection(
         dataset=dataset_id,
@@ -144,6 +189,9 @@ def _context_decision(
     if protocol.sampling is None:
         return SelectionDecision(record, case)
     cap = min(max_tokens, protocol.sampling.max_tokens or max_tokens)
+    if isinstance(case.item.operation, AgentEpisode):
+        # The harness renders the prompts, so the episode has no prompt to admit before it starts.
+        return SelectionDecision(record.model_copy(update={"max_tokens": cap}), case)
     case = replace(case, task=prompt_variant(case, context_window, cap, tokenizer))
     if tokenizer is None:
         if protocol.context_policy is not None:
@@ -183,6 +231,7 @@ def _context_decision(
                 tokenizer,
                 prefix_chars=allowance * probe.characters_per_token,
                 prefix_message=probe.message_index,
+                chat_template=chat_template,
             )
             if prefix > allowance + probe.token_margin:
                 return SelectionDecision(
@@ -196,7 +245,7 @@ def _context_decision(
                     ),
                     None,
                 )
-    size = prompt_tokens(case, protocol, tokenizer)
+    size = prompt_tokens(case, protocol, tokenizer, chat_template=chat_template)
     if policy.output_fit is OutputFit.REQUIRE:
         if size > allowance:
             return SelectionDecision(
@@ -258,7 +307,7 @@ def _candidate_rows(rows: Sequence[TaskRow], policy: CohortPolicy, context_windo
 
 
 def select_cases(
-    root: str,
+    corpus: EvaluationCorpus,
     protocol: EvaluationProtocol,
     *,
     dataset_id: str,
@@ -267,9 +316,15 @@ def select_cases(
     limit: int | None,
     tokenizer: EvaluationTokenizer | None,
     chat_template_kwargs: Mapping[str, bool | str] | None = None,
+    chat_template: str | None = None,
+    source_rows: frozenset[str] = frozenset(),
 ) -> Iterator[SelectionDecision]:
-    """Yield a full source-order ledger with task-group ordering and the declared limit stage."""
-    corpus = EvaluationCorpus(root)
+    """Yield a full source-order ledger with task-group ordering and the declared limit stage.
+
+    ``chat_template`` is the serving-side override used when measuring prompt tokens; without one the tokenizer's own
+    template renders. Nonempty ``source_rows`` restricts the candidates to those of its rows this corpus holds; every
+    other row is excluded. Rows of other corpora are ignored, so one list can span a benchmark's partitions.
+    """
     if protocol.fingerprint != corpus.protocol.fingerprint:
         raise ValueError("Selection protocol differs from its published corpus")
     rendering = protocol
@@ -284,6 +339,9 @@ def select_cases(
     rows = corpus.rows()
     policy = protocol.cohort
     ordered = _candidate_rows(rows, policy, context_window)
+    held = frozenset(row.source_row for row in corpus.select(source_rows)) if source_rows else None
+    if held is not None:
+        ordered = [row for row in ordered if row.source_row in held]
     ranks = {row.source_row: rank for rank, row in enumerate(ordered)}
     candidates = ordered[:limit] if policy.limit_stage is LimitStage.CANDIDATES and limit is not None else ordered
     decisions: dict[str, Selection] = {}
@@ -296,7 +354,15 @@ def select_cases(
             rank = ranks[case.item.source_row]
             if policy.order is CohortOrder.SOURCE and policy.limit_stage is LimitStage.ELIGIBLE:
                 rank = len(eligible)
-            decision = _context_decision(case, rendering, dataset_id, context_window, max_tokens, tokenizer, rank)
+            decision = _context_decision(
+                case, rendering, dataset_id, context_window, max_tokens, tokenizer, rank, chat_template=chat_template
+            )
+            if (
+                protocol.context_policy is not None
+                and protocol.context_policy.overflow == "error"
+                and decision.record.status is SelectionStatus.EXCLUDED
+            ):
+                raise ValueError(f"{protocol.benchmark}: {case.item.source_row} cannot fit: {decision.record.reason}")
             decisions[case.item.source_row] = decision.record
             if decision.case is not None:
                 eligible.append(case.item.source_row)
@@ -344,7 +410,11 @@ def select_cases(
                     status=(
                         SelectionStatus.EXCLUDED if rank is None or record is not None else SelectionStatus.UNINSPECTED
                     ),
-                    reason="group_filter" if rank is None else "source_limit",
+                    reason=(
+                        "source_rows"
+                        if held is not None and row.source_row not in held
+                        else "group_filter" if rank is None else "source_limit"
+                    ),
                     rank=rank if policy.order is not CohortOrder.SOURCE else None,
                     context_window=context_window,
                     max_tokens=record.max_tokens if record is not None else None,

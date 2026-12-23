@@ -13,11 +13,12 @@ from jaxtyping import PRNGKeyArray
 import haliax as hax
 import haliax.nn as hnn
 from haliax import Axis, AxisSpec, NamedArray
-from haliax.jax_utils import maybe_rng_split, named_call, shaped_rng_split
+from haliax.jax_utils import maybe_rng_split, shaped_rng_split
 from haliax.nn.scan import BlockSeq, Stacked
 from haliax.state_dict import ModuleWithStateDictSerialization
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, HFCompatConfig
+from levanter.layers.rotary_named import RotaryEmbeddings
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
 from levanter.compat.hf_config import hf_config_from_kwargs, hf_rope_config
 from levanter.layers.normalization import RmsNormConfig
 from levanter.layers.attention import (
@@ -33,6 +34,7 @@ from levanter.models.lm_model import LmConfig, LmHeadModel, resize_embeddings_an
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.flop_utils import lm_flops_per_token
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 
 silence_transformer_nag()
@@ -105,8 +107,8 @@ class Olmo2Config(HFCompatConfig):
 
     def hf_checkpoint_converter(
         self, ref_checkpoint: Optional[str] = None
-    ) -> HFCheckpointConverter["Olmo2Config"]:  # type: ignore
-        return HFCheckpointConverter(
+    ) -> HfLmCheckpointConverter["Olmo2Config"]:  # type: ignore
+        return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=self.reference_checkpoint if ref_checkpoint is None else ref_checkpoint,
             trust_remote_code=True,
@@ -301,7 +303,7 @@ class Olmo2Attention(ModuleWithStateDictSerialization, Attention):
         q_norm = config.mk_LayerNorm((attn_config.KVHeads, attn_config.QHeadsPerGroup, attn_config.HeadSize))
         k_norm = config.mk_LayerNorm((attn_config.KVHeads, attn_config.HeadSize))
 
-        rot_embs = attn_config.rope.build(attn_config.HeadSize) if attn_config.rope is not None else None
+        rot_embs = RotaryEmbeddings(attn_config.HeadSize, attn_config.rope) if attn_config.rope is not None else None
 
         return Olmo2Attention(
             config=attn_config,

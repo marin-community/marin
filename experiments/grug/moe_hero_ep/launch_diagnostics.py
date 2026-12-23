@@ -48,6 +48,7 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
     HERO_TENSORSTORE_CACHE_BYTES,
     HERO_WATCH_INTERVAL,
     HeroThroughputResult,
+    hero_eval_seq_lens,
     hero_expert_axis_size,
     hero_grug_trainer_config,
     hero_rack_batch_size,
@@ -226,7 +227,7 @@ def build_diagnostic_run(
     if pooled and model.pooled_transport_capacity_factor is None:
         raise AssertionError("the pooled-wave hero requires a transport capacity factor")
     backend_tag = model.moe_implementation.replace("_", "-")
-    capacity_tag = f"capacity-{model.capacity_factor:g}"
+    capacity_tag = "dropless" if model.capacity_factor is None else f"capacity-{model.capacity_factor:g}"
     # Only the pooled transport has a receiver capacity of its own to report.
     transport_capacity_tags = (f"transport-capacity-{model.pooled_transport_capacity_factor:g}",) if pooled else ()
     wave_tag = f"expert-waves-{model.num_expert_waves}"
@@ -354,6 +355,7 @@ def build_diagnostic_run(
                 GrugEvalConfig(
                     steps_per_eval=eval_every,
                     eval_batch_size=batch_axes,
+                    seq_lens=hero_eval_seq_lens(model.max_seq_len),
                     eval_current=False,  # matches the ladder; see #8861
                     eval_ema=False,
                     compute_bpb=True,

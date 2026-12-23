@@ -6,30 +6,31 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import tarfile
 import tomllib
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
-from click.testing import CliRunner
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import answer_task
+from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
-    DockerBuildContext,
     EnvironmentRequirements,
     FileReward,
-    NoGrader,
+    GraderMachine,
+    PlainText,
     ResourceGroups,
     RewardFile,
     ScriptGrader,
     Source,
+    StatedFormat,
     StdoutReward,
     TaskSpec,
     VerifierArtifact,
@@ -37,7 +38,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
-from verifyit.grade import grade, read_output
+from verifyit.grade import Status, grade, read_output
 from verifyit.spec import ExactSpec, JsonSchemaSpec, MathSpec, McqSpec, PytestSpec, ScriptSpec, parse_spec, render_spec
 
 from experiments.post_training.task_curation.datasets.arc import arc
@@ -46,8 +47,6 @@ from experiments.post_training.task_curation.datasets.tasktrove import qa
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.verifyit_build import verifyit_build_context
 from experiments.post_training.task_curation.images.build import BASE_IMAGE
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
-from experiments.post_training.task_curation.sources import all_sources
-from experiments.post_training.task_curation.tasktrove.export import main
 from experiments.post_training.task_curation.tasktrove.harbor_export import UnsupportedHarborTask, harbor_record
 from experiments.post_training.task_curation.tests.conversion import converted_task, tasktrove_row
 
@@ -175,6 +174,39 @@ def test_harbor_mcqa_file_format_matches_its_grader(normalized_row, tmp_path, le
     assert grade(spec, tmp_path, tmp_path).reward == reward
 
 
+def test_harbor_pytest_scores_missing_declared_package(normalized_row, tmp_path):
+    row, original = normalized_row
+    workspace = tmp_path / "submission"
+    workspace.mkdir()
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    environment = EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_IMAGE)
+    task = workspace_task(
+        RawRow(original.id, original.source, {}),
+        instruction="Implement add in arithmetic/__init__.py.",
+        spec=PytestSpec(paths=("../tests/test_solution.py",), python=sys.executable, workspace=str(workspace)),
+        environment=environment,
+        grader_environment=environment,
+        output_paths=(str(workspace / "arithmetic" / "__init__.py"),),
+        verifier=(
+            inline_resource(
+                "test_solution.py", b"from arithmetic import add\n\ndef test_add(): assert add(2, 3) == 5\n"
+            ),
+        ),
+    )
+    record = harbor_record(
+        {**row, "task_json": task.model_dump_json()},
+        fallback_actor_image=BASE_IMAGE,
+        grader_image=GRADER_IMAGE,
+        family="fixture",
+    )
+    files = archive_files(record.task_binary)
+    (tests / "test_solution.py").write_bytes(files["tests/test_solution.py"])
+    spec = parse_spec(files["tests/taskcompendium-verifier.toml"].decode())
+    verdict = grade(spec, tests, workspace)
+    assert (verdict.status, verdict.reward) == (Status.SCORED, 0.0), verdict.detail
+
+
 def test_harbor_rejects_simulated_shell_semantics(normalized_row):
     row, task = normalized_row
     requirements = task.environment_requirements.model_copy(
@@ -206,7 +238,8 @@ def test_harbor_rejects_unbuilt_context_instead_of_substituting_fallback_image(n
     if role == "actor":
         task = converted.model_copy(update={"environment_requirements": environment})
     else:
-        task = converted.model_copy(update={"grader": converted.grader.model_copy(update={"environment": environment})})
+        grader = converted.grader.model_copy(update={"placement": GraderMachine(environment=environment)})
+        task = converted.model_copy(update={"grader": grader})
     with pytest.raises(UnsupportedHarborTask, match="Docker build contexts"):
         harbor_record(
             {**row, "task_json": task.model_dump_json()},
@@ -234,8 +267,10 @@ def test_harbor_public_staging_preserves_submitted_edits(normalized_row, tmp_pat
                 "grader": ScriptGrader(
                     argv=("bash", "/tests/test.sh"),
                     answer_path=None,
-                    environment=EnvironmentRequirements(
-                        command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_IMAGE
+                    placement=GraderMachine(
+                        environment=EnvironmentRequirements(
+                            command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_IMAGE
+                        )
                     ),
                     reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format="number"),)),
                 ),
@@ -280,6 +315,29 @@ def test_harbor_public_staging_preserves_submitted_edits(normalized_row, tmp_pat
     submitted.unlink()
     subprocess.run(command, check=True)
     assert not submitted.exists()
+
+
+def test_harbor_emits_a_stated_format_text_task_without_appending_an_instruction(normalized_row):
+    """A source that owns its answer contract exports the same text as a plain-text declaration."""
+    _, original = normalized_row
+    source = original.source.model_copy(update={"dataset": "generic"})
+
+    def exported_instruction(answer_format) -> str:
+        task = answer_task(
+            RawRow("fixture", source, {}),
+            prompt="Give the answer.",
+            spec=ExactSpec(expected=("gold",)),
+            answer_format=answer_format,
+        )
+        record = harbor_record(
+            {"task_json": task.model_dump_json(), "source_row": task.source.row, "original_path": "fixture-task"},
+            fallback_actor_image=BASE_IMAGE,
+            grader_image=GRADER_IMAGE,
+            family="fixture",
+        )
+        return archive_files(record.task_binary)["instruction.md"].decode()
+
+    assert exported_instruction(StatedFormat()) == exported_instruction(PlainText())
 
 
 @pytest.mark.parametrize(
@@ -330,53 +388,6 @@ def test_harbor_emitted_wrapper_grades_text_and_private_resources(
         verdict = json.loads((logs / "verdict.json").read_text())
         assert verdict["status"] == "scored"
         assert verdict["reward"] == expected
-
-
-def test_harbor_cli_joins_registry_metadata_and_accounts_for_unsupported_rows(normalized_row, tmp_path) -> None:
-    row, converted = normalized_row
-    source = all_sources()["Task Trove:" + row["source_row"].split("/", 1)[0]]
-    unsupported = converted.model_copy(update={"grader": NoGrader(reason="Needs source validation")})
-    input_root, output_root = tmp_path / "input", tmp_path / "output"
-    normalized = input_root / "normalize"
-    normalized.mkdir(parents=True)
-    (input_root / "manifest.json").write_text(json.dumps({"source": source.name}))
-    pq.write_table(
-        pa.Table.from_pylist([row, {**row, "task_id": "unavailable", "task_json": unsupported.model_dump_json()}]),
-        normalized / "part-00000.parquet",
-    )
-    result = CliRunner().invoke(
-        main,
-        ["--input-root", str(input_root), "--output-root", str(output_root), "--grader-image", GRADER_IMAGE],
-    )
-    assert result.exit_code == 0, result.output
-    report = json.loads((output_root / "manifest.json").read_text())
-    assert (report["input_rows"], report["exported_rows"], report["rejected_rows"]) == (2, 1, 1)
-    assert report["rejections"] == [
-        {"task_id": "unavailable", "path": row["original_path"], "reason": "Unsupported grader: none"}
-    ]
-    table = pq.read_table(output_root / "tasks.parquet")
-    # Independent 12-column contract consumed by Harbor's TaskTrove loader.
-    assert [(field.name, str(field.type)) for field in table.schema] == [
-        (name, "string")
-        for name in ("path", "source", "family", "template_id", "converter", "mode", "dockerfile_id", "language")
-    ] + [
-        ("tags", "list<element: string>"),
-        ("has_solution", "bool"),
-        ("task_binary", "binary"),
-        ("solution_binary", "binary"),
-    ]
-    assert all(field.nullable for field in table.schema)
-    exported = table.to_pylist()
-    assert len(exported) == 1
-    assert exported[0]["family"] == source.info.family
-    files = archive_files(exported[0]["task_binary"])
-    assert {"instruction.md", "task.toml", "environment/Dockerfile", "tests/test.sh"} <= files.keys()
-    assert not any(path.startswith("solution/") for path in files)
-    config = tomllib.loads(files["task.toml"].decode())
-    assert config["metadata"]["tasktrove_path"] == exported[0]["path"] == row["original_path"]
-    assert config["metadata"]["tasktrove_source"] == exported[0]["source"] == row["source_row"].split("/", 1)[0]
-    assert config["metadata"]["taskcompendium_id"] == converted.id
-    assert report["source_id"] == source.info.id
 
 
 def test_harbor_judge_receives_canonical_text_at_declared_path(tmp_path) -> None:
@@ -545,7 +556,7 @@ def test_harbor_source_image_supplies_grader_dependencies(
     environment = EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_IMAGE)
     task = original.model_copy(
         update={
-            "grader": verifyit_package(spec, environment=environment).grader,
+            "grader": verifyit_package(spec, placement=GraderMachine(environment=environment)).grader,
             "answer_type": AnswerType.FILE if isinstance(spec, PytestSpec) else AnswerType.TEXT,
             "output_paths": (f"/app/{answer_path}",),
             "resources": original.resources.model_copy(update={"verifier": resources}),
@@ -585,8 +596,10 @@ def test_harbor_stdout_failures_do_not_emit_a_reward(script, tmp_path):
             "grader": ScriptGrader(
                 argv=("python3", "/tests/grade.py"),
                 answer_path=None,
-                environment=EnvironmentRequirements(
-                    command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_IMAGE
+                placement=GraderMachine(
+                    environment=EnvironmentRequirements(
+                        command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_IMAGE
+                    )
                 ),
                 reward=StdoutReward(),
             ),
@@ -627,9 +640,11 @@ def repository_task(normalized_row) -> TaskSpec:
     grader = ScriptGrader(
         argv=("bash", "/tests/test.sh"),
         cwd="/testbed",
-        environment=environment,
+        placement=GraderMachine(
+            environment=environment,
+            artifacts=(VerifierArtifact(source="/testbed", target="/testbed", kind=ArtifactKind.DIRECTORY),),
+        ),
         answer_path=None,
-        artifacts=(VerifierArtifact(source="/testbed", target="/testbed", kind=ArtifactKind.DIRECTORY),),
         reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format="number"),)),
     )
     return task.model_copy(
@@ -769,7 +784,11 @@ print(float(answer == actor_dependency.expected))
     package = verifyit_package(
         ScriptSpec(path="check.py", workspace=str(workspace)),
         (inline_resource("check.py", checker),),
-        environment=EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_IMAGE),
+        placement=GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_IMAGE
+            )
+        ),
     )
     task = original.model_copy(
         update={

@@ -52,8 +52,8 @@ def validate_checkpoint_vocabulary(
     checkpoint_identity: str,
     tokenizer_identity: str,
     disable_fast_tokenizer: bool,
-) -> None:
-    """Require checkpoint vocabulary evidence that matches the tokenizer's token-ID mapping."""
+) -> str:
+    """Return the tokenizer's vocabulary fingerprint after checking the checkpoint's token IDs."""
     try:
         checkpoint_tokenizer = create_tokenizer(
             checkpoint_path, revision=checkpoint_revision, disable_fast_tokenizer=disable_fast_tokenizer
@@ -69,6 +69,7 @@ def validate_checkpoint_vocabulary(
         raise ValueError(
             f"Checkpoint vocabulary {checkpoint_identity!r} differs from loaded tokenizer {tokenizer_identity!r}"
         )
+    return actual
 
 
 def tokenizer_from_config(config: DictConfig, padding_side: str = "left") -> PreTrainedTokenizerBase:

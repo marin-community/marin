@@ -8,6 +8,8 @@ Prompts are LiveCodeBench's OpenAI-chat template from ``lcb_runner/prompts/code_
 ``CodeGenerationProblem.get_evaluation_sample`` does. The source stores private tests as base64
 zlib-compressed pickles of JSON text; conversion decodes them once with an unpickler that refuses
 every global, and ships the canonical cases zlib-compressed so the grader never unpickles.
+
+``livecodebench-sample`` is the same benchmark on a fixed subset of its problems; see :data:`SAMPLE_IDS`.
 """
 
 import base64
@@ -15,9 +17,12 @@ import io
 import json
 import pickle
 import zlib
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from evalrecords.records import TaskEvidence
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect, source_evidence, unsupported
 from taskcompendium.convert.code import THREAD_ENVIRONMENT
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
@@ -43,15 +48,14 @@ from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmar
 from experiments.evaluation.benchmarks.environments import LIVECODEBENCH_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.datasets.skyrl.code import SCORERS, lcb_test_cases
-from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, RowSelector
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 HARNESS_REVISION = "998c52d394b836f15fff3b9a29866191108ff81b"
 """LiveCodeBench/LiveCodeBench commit whose prompt, extraction and timeouts this benchmark follows."""
 DATASET_REVISION = "0fe84c3912ea0c4d4a78037083943e8f0c4dd505"
 RELEASE_V6_FILES = ("test.jsonl", "test2.jsonl", "test3.jsonl", "test4.jsonl", "test5.jsonl", "test6.jsonl")
 """The files ``code_generation_lite.py`` loads for ``version_tag="release_v6"``."""
-RELEASE_V6_POPULATION = 1055
 
 SYSTEM_MESSAGE = (
     "You are an expert Python programmer. You will be given a question (problem specification) and will "
@@ -78,6 +82,9 @@ GRADER_STARTUP_ALLOWANCE = 60
 """Seconds beyond the scorer deadline for interpreter startup, imports and decompression."""
 
 HERE = Path(__file__).parent
+SAMPLE_IDS = tuple(json.loads((HERE / "livecodebench_sample.json").read_text()))
+"""``release_v6`` question IDs that an early contamination scan did not find in Marin's training data. Later
+scans found contamination it missed, so this is a fixed subset, not a decontaminated one."""
 GRADE = grade_script(HERE / "livecodebench_grade.py", *shipped_files(SCORERS, "livecodebench.py"))
 CONVERSION_REVISION = "1-" + canonical_sha256({resource.path: resource.source.content_base64 for resource in GRADE})[:16]
 """Names the prepared corpus. The hash follows the grade scripts; bump the leading counter whenever this
@@ -167,21 +174,49 @@ def livecodebench_item(task: TaskSpec) -> EvaluationItem:
     return item.model_copy(update={"groups": {"difficulty": evidence["difficulty"], "platform": evidence["platform"]}})
 
 
+def listed(data: dict, context: ConversionContext, *, question_ids: tuple[str, ...]) -> bool:
+    return data["question_id"] in question_ids
+
+
 def source() -> RlDataSource[EvaluationCorpusRecipe]:
+    return _source("LiveCodeBench", "livecodebench-release-v6", "2026.11.13", variant=None, select=None)
+
+
+def sample_source() -> RlDataSource[EvaluationCorpusRecipe]:
+    return _source(
+        "LiveCodeBench-Sample",
+        "livecodebench-release-v6-sample",
+        "2026.12.01",
+        variant="sample",
+        # Bound by keyword so the corpus identity records the list itself.
+        select=partial(listed, question_ids=SAMPLE_IDS),
+    )
+
+
+def _source(
+    benchmark: str, name: str, version: str, variant: str | None, select: RowSelector | None
+) -> RlDataSource[EvaluationCorpusRecipe]:
     return RlDataSource(
         info=SourceInfo(
-            id="LiveCodeBench:release_v6",
-            title="LiveCodeBench",
-            origin="LiveCodeBench",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="release_v6",
+            upstream_name="LiveCodeBench",
+            subset=None,
+            variant=variant,
+            build_path=benchmark,
+            origin=SourceOrigin.LIVECODEBENCH,
             family="competitive-programming",
             tags=("eval", "source:livecodebench", "benchmark", "code", "single-turn"),
-            count=RELEASE_V6_POPULATION,
         ),
         config=EvaluationCorpusRecipe(
             recipe=CurationRecipe(
-                name="livecodebench-release-v6",
+                name=name,
                 source=HfSource(
-                    "livecodebench/code_generation_lite", DATASET_REVISION, RELEASE_V6_FILES, SourceFormat.JSONL
+                    "livecodebench/code_generation_lite",
+                    DATASET_REVISION,
+                    RELEASE_V6_FILES,
+                    SourceFormat.JSONL,
+                    select=select,
                 ),
                 convert=convert_livecodebench,
                 version=CONVERSION_REVISION,
@@ -189,8 +224,8 @@ def source() -> RlDataSource[EvaluationCorpusRecipe]:
                 grader=LIVECODEBENCH_GRADER,
             ),
             protocol=EvaluationProtocol(
-                benchmark="LiveCodeBench",
-                version="2026.11.13",
+                benchmark=benchmark,
+                version=version,
                 operation=OperationKind.CHAT_GENERATION,
                 sampling=Sampling(
                     temperature=None,
@@ -204,14 +239,15 @@ def source() -> RlDataSource[EvaluationCorpusRecipe]:
                 metrics=(Metrics.ACCURACY,),
                 primary_metric="accuracy",
                 summary=SummaryKind.MEAN,
-                expected_population=RELEASE_V6_POPULATION,
             ),
             item_builder=livecodebench_item,
             protocol_name="official",
+            # Each task carries up to 1 MB of compressed hidden tests; attempts keep a corpus reference instead.
+            task_evidence=TaskEvidence.REFERENCE,
         ),
         pipeline=prepare_evaluation,
     )
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
-    return fixed_benchmarks([source()])
+    return fixed_benchmarks([source(), sample_source()])

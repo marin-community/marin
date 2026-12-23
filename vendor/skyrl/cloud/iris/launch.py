@@ -17,6 +17,7 @@ from finestore.rl.run_records import (
     ExportedPolicy,
     LaunchReceipt,
     LaunchResult,
+    RunIndexIdentity,
     LaunchState,
     read_attempt,
     write_attempt,
@@ -27,14 +28,17 @@ from iris.resources.state import JobState
 from omegaconf import DictConfig, OmegaConf
 from loguru import logger
 
+from skyrl_train.hf_export_schema import ExportFailed
+
 from cloud.iris.artifacts import terminal_checkpoint_step, write_json
 from cloud.iris.launch_config import RunMode, SubmissionMode, hugging_face_models, load_launch_config
 from cloud.iris.hf_model_cache import UnsupportedHuggingFaceSnapshot, ensure_hugging_face_model_cache
 from marinskyrl.distillation import TeacherSource, compile_distillation_plan_from_config
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_path, selected_export_checkpoint
-from marinskyrl.hf_model import HuggingFaceModelCache, validate_portable_hf_model_files
+from marinskyrl.hf_model import validate_portable_hf_model_files
+from skyrlrecipe.model_staging import HuggingFaceModelCache
 from marinskyrl.packed_tasks import select_task_references
-from marinskyrl.speculative_decoding import SpeculatorModelConfig, SpeculatorModelSourceKind
+from marinskyrl.speculative_decoding import DraftModelConfig, DraftModelSourceKind
 from marinskyrl.task_sources import TaskTroveParquetSource, TaskTroveSelectionSnapshot, data_source, data_source_dict
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import launch_provenance
@@ -57,6 +61,8 @@ class LaunchOutcome:
     exit_code: int
     started_at: str | None = None
     finished_at: str | None = None
+    error: str | None = None
+    task_exit_code: int | None = None
 
 
 class LaunchBackend(Protocol):
@@ -105,13 +111,13 @@ def _prepare_model_caches(config: DictConfig) -> None:
     speculative = config.skyrl.get("generator", {}).get("speculative_decoding") or {}
     draft_mapping = speculative.get("model") if config.run.mode != RunMode.CHECKPOINT_EXPORT else None
     draft = (
-        SpeculatorModelConfig.from_mapping(
+        DraftModelConfig.from_mapping(
             OmegaConf.to_container(draft_mapping, resolve=True), context="generator.speculative_decoding.model"
         )
         if draft_mapping
         else None
     )
-    hub_draft = draft is not None and draft.source_kind is SpeculatorModelSourceKind.HUGGING_FACE
+    hub_draft = draft is not None and draft.source_kind is DraftModelSourceKind.HUGGING_FACE
     if not models and not hub_draft:
         return
     if get_job_info() is None:
@@ -167,7 +173,7 @@ def _prepare_model_caches(config: DictConfig) -> None:
                 draft.hugging_face_repo_id, draft.source_identity, uri, manifest.identity, manifest.revision
             )
             caches.append(cached)
-        config.skyrl.generator.speculative_decoding.model = asdict(SpeculatorModelConfig(cached.uri, cached.identity))
+        config.skyrl.generator.speculative_decoding.model = asdict(DraftModelConfig(cached.uri, cached.identity))
     config.inputs.hugging_face_models = caches
 
 
@@ -204,7 +210,7 @@ def _retain_terminal_checkpoints(config: DictConfig) -> None:
         return
     latest = terminal_checkpoint_step(root)
     best = best_checkpoint_step(root) if selection == "best" else None
-    selected = latest if best is None else best
+    selected = latest if best is None or best > latest else best
     kept = periodic_checkpoint_steps(root, trainer.get("checkpoint_keep_every"), latest, strict=True)
     if selected > 0:
         kept.add(selected)
@@ -216,7 +222,7 @@ def _retain_terminal_checkpoints(config: DictConfig) -> None:
     elif (newest := max(kept)) != latest:
         # Publish a retained checkpoint before deleting the former marker target.
         checkpoint_io.write_bytes_atomic(str(marker), str(newest).encode())
-    cleanup_old_checkpoints(root, 0, kept | protected)
+    cleanup_old_checkpoints(root, 0, kept | protected, latest_step=latest)
 
 
 def _result(
@@ -237,6 +243,8 @@ def _result(
         runtime_profile=str(config.runtime.profile),
         model=model,
         failure=failure,
+        iris_error=outcome.error if outcome else None,
+        iris_exit_code=outcome.task_exit_code if outcome else None,
         started_at=outcome.started_at if outcome else None,
         finished_at=outcome.finished_at if outcome else None,
     )
@@ -265,6 +273,26 @@ def _write_attempt_receipt(config: DictConfig, result: LaunchResult) -> LaunchRe
         ),
     )
     return receipt
+
+
+def _record_prepared_attempt(config: DictConfig) -> None:
+    """Store a publishable attempt and its coordinator ownership in one update."""
+    export_root = str(config.artifacts.export_root)
+    attempt_id = str(config.run.attempt_id)
+    raw_index = config.run.get("index")
+    index = RunIndexIdentity.model_validate(OmegaConf.to_container(raw_index)) if raw_index is not None else None
+    record = read_attempt(export_root, attempt_id)
+    if record is not None and record.config is not None:
+        return
+    write_attempt(
+        export_root,
+        AttemptRecord(
+            run_id=str(config.run.id),
+            attempt_id=attempt_id,
+            config=OmegaConf.to_container(config, resolve=True),
+            **({"index": index} if index is not None else {}),
+        ),
+    )
 
 
 def execute_launch(
@@ -296,18 +324,9 @@ def execute_launch(
         if config.run.submission == SubmissionMode.PREPARE:
             active_backend.validate(resolved_path)
             return _result(config, LaunchState.PREPARED)
+        _record_prepared_attempt(config)
         _prepare_model_caches(config)
         OmegaConf.save(config, resolved_file.name, resolve=False)
-        record = read_attempt(str(config.artifacts.export_root), str(config.run.attempt_id))
-        if record is None or record.config is None:
-            write_attempt(
-                str(config.artifacts.export_root),
-                AttemptRecord(
-                    run_id=str(config.run.id),
-                    attempt_id=str(config.run.attempt_id),
-                    config=OmegaConf.to_container(config, resolve=True),
-                ),
-            )
         try:
             outcome = active_backend.launch(resolved_path)
         except JobFailedError as error:
@@ -328,7 +347,7 @@ def execute_launch(
         if config.run.export_hf:
             try:
                 active_backend.export_terminal_policy(resolved_path)
-            except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            except (OSError, subprocess.CalledProcessError, ValueError, ExportFailed) as error:
                 return _record_failure(config, outcome, f"Terminal policy export failed: {error}")
 
     model = None
@@ -362,11 +381,21 @@ def create_parser() -> argparse.ArgumentParser:
     launch = iris_commands.add_parser("launch")
     launch.add_argument("--config", required=True, type=Path)
     launch.add_argument("--forward-env", action="append", default=[], metavar="NAME")
+    retain = iris_commands.add_parser("retain-checkpoints")
+    retain.add_argument("--config", required=True, type=Path)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = create_parser().parse_args(argv)
+    if args.action == "retain-checkpoints":
+        config = load_launch_config(args.config)
+        export_root, attempt_id = str(config.artifacts.export_root), str(config.run.attempt_id)
+        attempt = read_attempt(export_root, attempt_id)
+        if config.run.mode != RunMode.TRAIN or not attempt or not attempt.result or attempt.result.state != LaunchState.SUCCEEDED:
+            raise ValueError("Terminal checkpoint retention requires a successful training attempt")
+        _retain_terminal_checkpoints(config)
+        return 0
     with contextlib.redirect_stdout(sys.stderr):
         result = execute_launch(args.config, forward_env=tuple(args.forward_env))
     json.dump(result.model_dump(mode="json"), sys.stdout, sort_keys=True)

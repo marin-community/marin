@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f5ef">
+    <title>Review queue · Marin</title>
+    <link rel="stylesheet" href="./style.css">
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="masthead">
+        <div class="brand"><span class="brand-mark" aria-hidden="true">M</span><span>MARIN <span class="brand-light">/ COLLABORATION</span></span></div>
+        <a class="repo-link" href="https://github.com/marin-community/marin/pulls" target="_blank" rel="noopener noreferrer">GitHub pull requests ↗</a>
+      </header>
+
+      <section class="intro" aria-labelledby="page-title">
+        <div class="intro-copy">
+          <h1 id="page-title">Review queue<span class="title-period">.</span></h1>
+          <p class="lede">Find PRs awaiting your review and see how work is shared across reviewers.</p>
+        </div>
+        <div class="controls">
+          <div class="sync-status">
+            <span id="sync-count">Loading PRs…</span>
+            <progress id="sync-progress" value="0" max="1" aria-label="PR metadata synced" hidden></progress>
+            <span id="updated" class="updated" aria-live="polite"></span>
+          </div>
+          <button id="refresh" class="primary-button" type="button">Refresh</button>
+        </div>
+      </section>
+
+      <section class="pending-queue" aria-labelledby="pending-title">
+        <div class="section-heading">
+          <h2 id="pending-title">Personal queue</h2>
+          <form id="reviewer-form" class="filters" action="" method="get">
+            <label class="filter-label">GitHub handle
+              <input id="reviewer-handle" name="reviewer" type="text" list="reviewer-handles" placeholder="e.g. @octocat" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            </label>
+            <datalist id="reviewer-handles"></datalist>
+            <button type="submit" class="primary-button">Show queue</button>
+          </form>
+        </div>
+        <div id="pending-requests" class="pending-requests"></div>
+        <div id="snooze-feedback" class="snooze-feedback" hidden>
+          <span id="snooze-message" role="status"></span>
+          <button id="undo-snooze" class="queue-action" type="button">Undo</button>
+        </div>
+      </section>
+
+      <section class="queue" aria-labelledby="queue-title">
+        <div class="section-heading">
+          <div><h2 id="queue-title">Reviewer workload</h2><p id="history-window" class="window-note"></p></div>
+          <div class="filters">
+            <label class="filter-label">Find or star a handle <input id="search" type="search" placeholder="Search reviewers" autocomplete="off"></label>
+            <label class="filter-label mobile-sort">Sort by
+              <select id="sort"></select>
+            </label>
+            <button class="mobile-sort" id="sort-direction" type="button" aria-label="Reverse sort order">↑</button>
+          </div>
+        </div>
+        <div id="favorite-suggestion" class="favorite-suggestion" hidden></div>
+        <div id="sort-headings" class="column-headings" role="group" aria-label="Sort reviewer rows"></div>
+        <div id="reviewers" class="reviewers" aria-live="polite"><p class="empty">Loading reviewers…</p></div>
+        <details class="data-note">
+          <summary>How these numbers are calculated</summary>
+          <p>Pending lines count additions plus deletions. A plus sign means some PR sizes are still loading. Multiple reviewers can receive the same PR.</p>
+          <p>Open PRs stay with their reviewers after a review is submitted. A new head commit puts the PR back in their pending queue if they have yet to approve. Avg response measures time from request to submission. Reviewer load sums additions and deletions once per PR reviewed in the displayed period.</p>
+          <p>Approved reflects the selected reviewer's approval. A new review request puts the PR back in pending. Updated means the head commit changed since their last review. Drafts, author replies, and bot reviews are excluded.</p>
+          <p>Sync covers open PRs and all PRs updated in that period. Reviewer assignments, diff sizes, and review history fill in as PR details are synced.</p>
+        </details>
+      </section>
+
+      <section class="other-queues" aria-label="Other open pull requests">
+        <details id="team-section" hidden><summary>Team requests <span id="team-count">—</span></summary><div id="teams" class="other-list"></div></details>
+        <details id="unassigned-section"><summary>Open PRs without a known reviewer <span id="unassigned-count">—</span></summary><p class="data-note">Additional reviewers may appear as PR details are synced.</p><div id="unassigned" class="other-list"></div></details>
+      </section>
+
+      <footer>Source: GitHub. Marina shares the cached queue across viewers and fills in missing review data while the page is open.</footer>
+    </main>
+  </body>
+</html>

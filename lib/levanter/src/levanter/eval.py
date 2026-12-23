@@ -28,13 +28,8 @@ import levanter.tracker
 from levanter.callbacks import ProgressEvent, StepInfo, progress_event_scope
 from levanter.data.dataset import AsyncDataset
 from levanter.data.loader import DataLoader
-from levanter.data.text.examples import (
-    GrugLmExample,
-    LabeledLmExample,
-    LossLabelSpec,
-    named_lm_example_from_grug,
-    named_lm_example_from_labeled,
-)
+from levanter.data.text.examples import GrugLmExample, LabeledLmExample, LossLabelSpec
+from levanter.data.text.named_examples import named_lm_example_from_grug, named_lm_example_from_labeled
 from levanter.models.lm_model import LmExample, LmHeadModel
 from levanter.models.loss import next_token_ids
 from levanter.tokenizers import MarinTokenizer

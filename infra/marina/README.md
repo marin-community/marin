@@ -1,10 +1,10 @@
 # Marina
 
-Marina serves independently released applications behind IAP. Each application has a
+Marina serves independently released applications behind Cloudflare Access. Each application has a
 stable UUID, immutable frontend/Python packages, a current revision in Postgres, and
 an owned database schema. `marina release` is the application release command.
 
-A Cloud Run rollout updates Marina and its installed dependencies. It does not
+A Kubernetes rollout (`infra/marina/k8s/cw-us-east-02a.yaml`) updates Marina and its installed dependencies. It does not
 release application code, run application migrations, load datasets, or change
 current application revisions. The production image contains no application source
 or frontend bundles. A restart loads the same selected packages from Postgres.
@@ -49,6 +49,10 @@ build_command = "cd web && npm ci && npm run build"  # omit for tracked static f
 connect_src = []
 ```
 
+`marina release` sets `MARINA_PRODUCTION_RELEASE=1` for `build_command` when
+publishing. A build can use it to enforce inputs required for a published app.
+Local builds and `marina release --dry-run` run without this flag.
+
 The archive contains `applet.toml`, files below `dist/`, and application Python
 modules. Python files below tests, journeys, web, dependencies and caches are
 excluded. Only `dist/` is browser-readable. Limits are 25 MiB total, 8 MiB per file,
@@ -89,7 +93,7 @@ release builds, validates imports, uploads the package, runs its migration and
 atomically selects the new revision. A failed migration rolls back its database
 changes and leaves the previous revision current.
 
-Any user admitted by Marina's internal IAP authentication can update, change the
+Any user admitted by Marina's Cloudflare Access authentication can update, change the
 access mode, roll back or archive an existing application. Releases, mode changes
 and rollback require the inspected current revision; archive does not take a
 revision. Production releases attribute each revision to the verified caller.
@@ -115,11 +119,17 @@ hashes of the app and declared shared inputs in `dist/marina-release.json`.
 The metadata contains no publisher identity and is
 public when the app is public.
 
+`--release-branch <name>` cuts from a clean checkout landed on a declared branch
+instead: the guard verifies that origin's branch contains the checkout's commit
+(its tip or any merged commit) and the metadata records the branch beside the
+commit. Use it for integration-branch releases such as Atlas's.
+
 Use `--allow-dirty` to explicitly release from a branch or uncommitted checkout.
 It bypasses the Git and tracked-file checks and omits verified source metadata;
-`release-status` reports `unrecorded` from a clean checkout. Package validation,
-expected-revision checks and server authorization still apply. Use `--local`
-for a disposable preview that leaves production unchanged.
+`release-status` reports `unrecorded` from a clean checkout. It cannot combine
+with `--release-branch`. Package validation, expected-revision checks and server
+authorization still apply. Use `--local` for a disposable preview that leaves
+production unchanged.
 
 `release-status` compares the published source with the checkout. It reports
 `current`, `different`, `modified`, or `unrecorded` for packages without provenance.
@@ -234,7 +244,7 @@ two additional connections while busy. The generic app SQL endpoint retains up
 to four role/schema pools per worker, each with one idle connection and one overflow
 connection. It resets session settings, temporary objects and advisory locks after
 each SQL request. Eviction and shutdown dispose idle pools; active queries finish
-before their pool and Cloud SQL connector close. Evicted active pools can coexist
+before their pool closes. Evicted active pools can coexist
 with their replacements. These limits apply per engine
 and worker, so include replicas, retained backend revisions and scheduled jobs
 when budgeting against the database connection limit.
@@ -302,9 +312,9 @@ component. `MARINA_AGENT_ORIGIN` is added to that app's CSP.
 
 ## Scheduled jobs
 
-`runtime.toml` declares Cloud Run runners, schedules, capacity, available secrets,
-per-application permissions and existing job-trigger environment names. Pulumi
-builds those base-image runners independently of application source. A package
+`runtime.toml` declares scheduled runners, schedules, capacity, available secrets,
+per-application permissions and job-trigger environment names. `infra/marina/k8s/cw-us-east-02a.yaml`
+deploys those base-image Kubernetes CronJobs independently of application source. A package
 can bind a module to a permitted runner:
 
 ```toml
@@ -330,8 +340,8 @@ new revision. Jobs do not apply application migrations.
 Children retain Marina's working directory so shared libraries can find runtime
 configuration. Locate files bundled in the package relative to `__file__`.
 
-Echo's `sync.main` runs hourly; EvalDash's `ingest` runs every ten minutes.
-`ECHO_SYNC_JOB` and `EVALDASH_INGEST_JOB` still name their existing Cloud Run resources.
+Echo's `sync.main` runs hourly (`CronJob/marina-hourly`); EvalDash's `ingest` runs every
+ten minutes (`CronJob/marina-evaldash`) on CoreWeave.
 
 ## Data and lifecycle operations
 
@@ -368,17 +378,21 @@ a GET handler is free of side effects.
 ## Named app hosts
 
 Named app hosts are stored in `marina.applet_hosts` in Postgres. Every request
-resolves the hostname there, so rebinding a host reaches all serving Cloud Run
-revisions without a deployment. Each bound host serves only its assigned app
+resolves the hostname there, so rebinding a host reaches all serving Marina pods
+without a deployment. Each bound host serves only its assigned app
 behind the same authentication. Its root redirects to `/v/<current>/`; assets,
 queries, and Python APIs remain pinned to that app revision. Existing URLs on
 `MARINA_APPLET_ORIGIN` remain valid.
 Named-host files require cache revalidation because a different app can reuse
 the same `/v/<revision>/` paths after a binding changes.
 
-Pulumi's `marin-marina:applet_domains` lists only the hostnames whose DNS records
-and Cloud Run domain mappings it provisions. Provision a new hostname through
-Pulumi, then bind it with an identity listed in `MARINA_APPLET_OPERATORS`:
+Provisioned named hosts are declared in `infra/marina/k8s/cw-us-east-02a.yaml`
+(as `MARINA_APPLET_DOMAINS` and Ingress hosts/TLS SANs) and wired to Cloudflare
+DNS and Access in `infra/control-plane/cloudflare_access.py`. Authenticated applet
+hosts (such as `filer.marina.oa.dev`) route through `Ingress/marina-auth` to the
+authenticated `marina` Deployment; public applet hosts (such as `atlas.oa.dev`)
+route through `Ingress/marina-public` to `marina-public-applets`. After
+provisioning a hostname, bind it with an identity listed in `MARINA_APPLET_OPERATORS`:
 
 ```bash
 uv run marina apps hosts list
@@ -386,67 +400,96 @@ uv run marina apps hosts bind filer.marina.oa.dev 7f536ce3-0562-40f1-b209-e6110d
 uv run marina apps hosts unbind filer.marina.oa.dev
 ```
 
-The operator list is configured with `marin-marina:applet_operators`. An empty
-list disables host management through the API. The commands use
+The operator list is configured via `MARINA_APPLET_OPERATORS` on the `marina`
+Deployment. An empty list disables host management through the API. The commands use
 `/api/marina/applet-hosts` on the canonical Marina origin. Rebinding and unbinding
 do not change DNS. Unbinding retains a disabled hostname record that returns 404,
 so the hostname cannot expose Marina's control routes. Marina's canonical, shared
 app, public app, and legacy app hosts cannot be rebound through this API.
 
-Pulumi's `marin-marina:public_applet_domains` lists the hostnames that it maps to
-the public applet reader instead of the authenticated service. Bind them with the
-same commands. A public hostname serves its bound app without sign-in, with the same
+Public applet hosts serve their bound app without sign-in, with the same
 GET and HEAD routes as the app's `https://public.applets.marina.oa.dev` URL. The reader
 checks the app's stored mode on each request. If the bound app is private or archived,
 or the hostname has no binding, the hostname returns 404. Thus `apps mode UUID private`
 stops public service through the hostname without a deployment. The hostname does not
 fall back to the authenticated service. To serve a private app on that hostname, move
-the hostname to `applet_domains`. Domain mappings ignore changes to their route, so
-remove the hostname in one deployment and add it to the other list in the next.
-The mapping's Pulumi name includes its service, so a move in one deployment fails
-with a duplicate domain mapping instead of keeping the old route. A hostname cannot
-be in both lists.
+it from `Ingress/marina-public` and `marina-public-applets`'s `MARINA_APPLET_DOMAINS`
+to `Ingress/marina-auth` (and put it behind Cloudflare Access). A hostname cannot
+be served by both Ingresses.
 
-Pulumi passes the provisioned hostname list as `MARINA_APPLET_DOMAINS`, without
-app UUIDs. The authenticated service receives both lists so that operators can bind
-public hostnames; the public reader receives only `public_applet_domains`. A listed
-hostname returns 404 until it has an enabled database binding. Other hosts bypass the
-registry lookup. Binding an unprovisioned
-hostname is rejected; unbinding an unknown binding returns 404.
+The authenticated `marina` Deployment lists every provisioned applet hostname in
+`MARINA_APPLET_DOMAINS` (including public hosts such as `atlas.oa.dev`) so operators
+can bind public hostnames through `/api/marina/applet-hosts`; `marina-public-applets`
+lists only the public hostnames it serves. A listed hostname returns 404 until it has
+an enabled database binding. Other hosts bypass the registry lookup. Binding an
+unprovisioned hostname is rejected; unbinding an unknown binding returns 404.
 
 The deployment migration imports the existing Filer binding once, before the
 new service takes traffic. It leaves subsequent rebindings and deletions alone.
 Fresh databases without the production Filer app start with no bindings.
 
-## Base runtime deployment and first cutover
+## Base runtime deployment
 
-The `marin-marina` Pulumi stack owns the authenticated service, public reader,
-Cloud SQL resources, bucket and runner infrastructure. IAM stays in the global
-`marin` stack. The production source guard requires clean current main, and CI
-checks out main when a runtime deployment job starts. App source, examples and
-shared browser code select Marina tests without selecting a runtime rollout.
+On CoreWeave (`cw-us-east-02a`), `infra/marina/k8s/cw-us-east-02a.yaml` deploys the
+authenticated `marina` Deployment, the read-only `marina-public-applets` Deployment,
+the `marina-hourly` and `marina-evaldash` CronJobs, the namespace-scoped `cert-manager`
+OpenBao PKI `Issuer`/`Certificate` objects for passwordless Postgres mTLS, VSO
+`VaultStaticSecret`s, and the Traefik Ingresses. Apply the manifest with a digest-pinned
+image (or, once PR #13071 lands, use `marin-deploy marina cw-rollout --image ...`).
+The Postgres cluster lives in `infra/postgres/`, and the `marina` namespace,
+NetworkPolicies, OpenBao policies, and Cloudflare Access / DNS records live in
+`infra/control-plane/`. The legacy GCP Cloud Run Pulumi stack in `infra/marina/Pulumi.yaml`
+has its state backend disabled (`file:///dev/null/marin-iac-disabled`) and is retained only
+until post-DNS-cutover retirement. Application package releases use `marina release`.
 
 The image carries Marina, installed shared libraries, `runtime.toml` and model disk
-caches. Deployment runs `marina migrate --require-apps`; authenticated Cloud Run
-startup also checks that the required named UUIDs are registered. Neither step
-publishes packages. A first unattended rollout stops at this gate and leaves the
-previous serving revision in traffic.
+caches. Before cutting over a database, run `marina migrate --require-apps`;
+authenticated startup with `MARINA_REQUIRE_REGISTERED_APPS=true` also verifies that
+the required named UUIDs are registered. Neither step publishes packages.
 
-Perform the initial handover before the first runtime cutover. Prepare these
-prerequisites while the existing service and workers still run:
+### Administrator database provisioning (CNPG prerequisite)
 
-- The operator needs `roles/iam.serviceAccountTokenCreator` on
-  `marina@hai-gcp-models.iam.gserviceaccount.com`, plus its established Cloud SQL
-  access. The Marina stack does not grant impersonation. Arrange an approved
-  binding through the global `marin` IAM workflow before attempting bootstrap.
+CNPG creates the `marina` application role with `createrole: false`, so `marina migrate`
+cannot install `marina.provision_applet` or the Marina-owned NOLOGIN group roles
+(`marina_reader` and `marina_public_reader`). Before running `marina migrate` on a fresh
+CNPG database — or after upgrading a restored database that predates `marina_public_reader`
+— run `applet_provisioning_statements("marina")` once as the `postgres` superuser:
+
+```bash
+uv run python3 -c \
+  'from marina.database_setup import applet_provisioning_statements; print(";\n".join(applet_provisioning_statements("marina")) + ";")' \
+  | kubectl -n postgres exec -i marin-postgres-1 -- psql -v ON_ERROR_STOP=1 -U postgres -d marina
+```
+
+CNPG adds `marina_public_ro` to `marina_public_reader` (`infra/postgres/cluster.py`);
+`marina migrate` then grants registry and public-applet schema reads to
+`marina_public_reader`.
+
+### Fresh CoreWeave database setup vs. Cloud SQL restore handover
+
+- **Fresh CNPG database**: starts empty with no pre-existing Atlas or Filer packages or
+  host bindings. Run the administrator provisioning step above, run `marina migrate`,
+  bootstrap the four named applications (`echo`, `evaldash`, `tasktrove`, `zephyr`) via the
+  loopback operator kernel below, and publish/bind any additional applets separately.
+- **Cloud SQL restore handover**: restores existing application schemas (`echo`, `evaldash`,
+  `tasktrove`, `zephyr`) plus Atlas and Filer into CNPG. Verify schema and relation
+  ownership below, re-run the administrator provisioning step so `marina.provision_applet`
+  and `marina_public_reader` are current, suspend CronJobs, run `marina migrate` (which
+  installs `marina_public_reader` grants on the registry tables and every currently public
+  applet schema), adopt/verify the named registrations, roll out the manifest, and resume
+  CronJobs. Atlas and Filer keep their existing pointers throughout; no dataset load is
+  part of a restore handover.
+
+### Handover and bootstrap procedure
+
 - Copy the `user` value from `/api/marina/me` on the deployed authenticated
   service for `PUBLISHER_ID`. This records attribution for the bootstrap releases.
   After registration, any authenticated internal Marina user can update or
-  archive these apps. `applet_operators` controls initial named registration and
-  host bindings; it does not restrict updates to existing applications.
-- Inspect schema and relation ownership through an administrative SQL connection.
-  The following query must return no rows; resolve any other owners explicitly
-  before release:
+  archive these apps. `MARINA_APPLET_OPERATORS` controls initial named registration
+  and host bindings; it does not restrict updates to existing applications.
+- On a **Cloud SQL restore**, inspect schema and relation ownership through an
+  administrative SQL connection. The following query must return no rows; resolve any
+  other owners explicitly before release:
 
 ```sql
 WITH application_schemas AS (
@@ -456,54 +499,55 @@ WITH application_schemas AS (
 SELECT nspname AS schema, 'schema' AS kind, nspname AS object,
        pg_get_userbyid(nspowner) AS owner
 FROM application_schemas
-WHERE pg_get_userbyid(nspowner) <> 'marina@hai-gcp-models.iam'
+WHERE pg_get_userbyid(nspowner) <> 'marina'
 UNION ALL
 SELECT n.nspname, c.relkind::text, c.relname, pg_get_userbyid(c.relowner)
 FROM pg_class c JOIN application_schemas n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
-  AND pg_get_userbyid(c.relowner) <> 'marina@hai-gcp-models.iam';
+  AND pg_get_userbyid(c.relowner) <> 'marina';
 ```
 
 Also inspect custom functions, enum types and domains in these schemas. Automatic
 adoption covers schemas, tables, views and sequences; other application objects
 need an explicit ownership plan. A failed adoption rolls back the registration.
 
-Pause both scheduler triggers and wait for their running executions to finish.
-Do not cancel running work. Keep them paused through the handover and rollout:
+Suspend both CronJobs and wait for any running jobs to finish before running the
+handover:
 
 ```bash
-gcloud scheduler jobs pause marina-hourly-trigger --location us-central1 --project hai-gcp-models
-gcloud scheduler jobs pause marina-evaldash-trigger --location us-central1 --project hai-gcp-models
-gcloud run jobs executions list --job marina-hourly --region us-central1 --project hai-gcp-models
-gcloud run jobs executions list --job marina-evaldash --region us-central1 --project hai-gcp-models
+kubectl -n marina patch cronjob marina-hourly -p '{"spec":{"suspend":true}}'
+kubectl -n marina patch cronjob marina-evaldash -p '{"spec":{"suspend":true}}'
+kubectl -n marina get jobs
 ```
 
-Run the following commands from the repository root in a clean current-main
-checkout. The new kernel runs locally as the service account against the existing
-database. Replace the literal `PUBLISHER_ID` with the verified value collected above:
+Run the following commands from the repository root in a clean current-main checkout with
+mTLS credentials for the `marina` database role. Because `rigging/postgres_tls.py` enables
+TLS `check_hostname` whenever a CA bundle is provided and the CNPG server certificate lists
+only `marin-postgres-{rw,ro,r}` service SANs (not `127.0.0.1`), either run `marina migrate`
+inside a cluster pod/Job or port-forward `svc/marin-postgres-rw` locally and map
+`127.0.0.1 marin-postgres-rw.postgres.svc.cluster.local` in `/etc/hosts`. Replace
+`PUBLISHER_ID` with the verified value collected above:
 
 ```bash
-gcloud auth application-default login \
-  --impersonate-service-account=marina@hai-gcp-models.iam.gserviceaccount.com
-export CLOUDSQL_CONNECTION=hai-gcp-models:us-central1:marin-metadata
-export PGDATABASE=marina
-export PGUSER=marina@hai-gcp-models.iam
-export MARINA_DATA_ROOT=gs://marin-marina
+export MARINA_DATABASE_URL="postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina"
+export MARINA_DATABASE_SSLROOTCERT=/path/to/ca.crt
+export MARINA_DATABASE_SSLCERT=/path/to/marina-tls.crt
+export MARINA_DATABASE_SSLKEY=/path/to/marina-tls.key
+export MARINA_DATA_ROOT=s3://marin-us-east-02a/marin/marina-data
 uv run marina migrate
 uv run marina serve --host 127.0.0.1 --local-publisher PUBLISHER_ID
 ```
 
-The Postgres connection must use that service role, which owns the existing schemas;
-the operator's personal database login cannot adopt them. Do not run the bootstrap
-with `K_SERVICE` or `MARINA_IAP_AUDIENCE` set. `--local-publisher` is rejected with
-IAP, in Cloud Run, or on a non-loopback bind. The local kernel admits loopback
-callers only; the publisher ID records the operator's explicit attribution.
-Ownership changes wait at most five seconds for database locks. On lock contention,
-leave the old service serving, identify the holder and retry after it finishes.
+The Postgres connection must use the `marina` service role, which owns the existing
+schemas; a read-only login cannot adopt them. Do not run the bootstrap with
+`MARINA_CF_ACCESS_TEAM_DOMAIN` or `MARINA_CF_ACCESS_AUDIENCE` set: `--local-publisher`
+is rejected when Cloudflare Access is enabled or on a non-loopback bind. The local
+kernel admits loopback callers only; the publisher ID records the operator's explicit
+attribution. Ownership changes wait at most five seconds for database locks.
 
 Leave that server running. In a second terminal at the same clean checkout's root,
-release each named app through the local kernel. A separate checkout is unnecessary.
-Inspect versions first if a previous attempt completed any releases:
+release each named app through the local kernel (skip any app already registered on a
+restored database):
 
 ```bash
 uv run marina release infra/marina/apps/echo --base-version 0 --url http://127.0.0.1:8080
@@ -513,35 +557,34 @@ uv run marina release infra/marina/apps/zephyr --base-version 0 --url http://127
 ```
 
 Verify existing records, named APIs, MCP discovery and job-module imports. In the
-first terminal, stop the local kernel with Ctrl-C, then check registrations using
-its existing database environment and dispatch the main-branch runtime workflow:
+first terminal, stop the local kernel with Ctrl-C, verify registrations, and roll out the
+CoreWeave manifest with a verified digest-pinned image (never `:latest`):
 
 ```bash
 uv run marina migrate --require-apps
-gh workflow run ops-pulumi-rollout.yaml --ref main -f service=marina
+sed "s|ghcr.io/marin-community/marina:latest|ghcr.io/marin-community/marina@sha256:<digest>|g" \
+  infra/marina/k8s/cw-us-east-02a.yaml | kubectl apply -f -
 ```
 
-Verify the deployed named routes and scheduled runners. Resume both triggers
-after successful cutover, or if aborting the handover and keeping the old runtime:
+Once PR #13071 (`marin-deploy marina cw-rollout`) is available, you can apply and pin the
+manifest directly with:
 
 ```bash
-gcloud scheduler jobs resume marina-hourly-trigger --location us-central1 --project hai-gcp-models
-gcloud scheduler jobs resume marina-evaldash-trigger --location us-central1 --project hai-gcp-models
+uv run marin-deploy marina cw-rollout --image ghcr.io/marin-community/marina@sha256:<digest> --pin-manifest
 ```
 
-Atlas and Filer keep their existing pointers throughout. No dataset load is part
-of this handover.
+Verify the deployed named routes and scheduled runners, then resume both CronJobs:
+
+```bash
+kubectl -n marina patch cronjob marina-hourly -p '{"spec":{"suspend":false}}'
+kubectl -n marina patch cronjob marina-evaldash -p '{"spec":{"suspend":false}}'
+```
 
 Keep the previous service serving until the handover and runtime rollout succeed.
 Application migrations must support that overlap. Prefer an explicit app rollback
 for an application fault. A runtime downgrade must remain compatible with the
 active package format, services and installed dependencies; it must not select
 application revisions as a side effect.
-
-If Pulumi reports a lock, identify its owning rollout/process first. Once that
-owner has stopped, `uv run pulumi cancel --stack marin-marina` from `infra/marina/`
-clears its lock; then dispatch the main rollout. Never cancel a live update to
-make room. See the [Marina incident record](https://marina.oa.dev/echo/wiki/734).
 
 ## Verification
 

@@ -13,11 +13,19 @@ from pydantic import BaseModel
 from verifyit.spec import Mode
 
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import SCHEMA_VERSION, NoGrader, ScriptGrader, TaskSpec, VerifyitGrader
+from taskcompendium.models import SCHEMA_VERSION, SUBSET_LABEL, NoGrader, ScriptGrader, TaskSpec, VerifyitGrader
 from taskcompendium.pipeline.models import SourceRecipe
 
 NORMALIZATION_STAGE_REVISION = "12"
 VERIFICATION_STAGE_REVISION = "5"
+"""Bump when a verification change must reach a source whose converter did not change: a bump
+rebuilds every admitted source. A new admission check does not get one, because a bump would
+re-verify sources whose converters have not declared the format the check wants yet, and every
+row it rejects would drop out of the next build. The declaration travels in the converter's own
+``version``, which is part of this same identity, so the check reaches a source as that source's
+rows are rebuilt. Until then a cached audit and a fresh build can disagree about that source's
+rows; that window is the cheaper failure, since a stage bump would eject rows no converter can
+repair before its own release."""
 REVIEW_STAGE_REVISION = "4"
 
 
@@ -88,7 +96,7 @@ def recipe_code_identity(recipe: SourceRecipe) -> dict[str, str]:
 
 def semantic_digest(task: TaskSpec, include_reference: bool) -> str:
     """Hash public task semantics, optionally including its private reference."""
-    content = task.model_dump(mode="json", exclude={"id", "source"})
+    content = task.model_dump(mode="json", exclude={"id": True, "source": True, "labels": {SUBSET_LABEL}})
     # Oracle scripts are executable witnesses, not task semantics.
     content["resources"]["oracle"] = []
     grader = task.grader

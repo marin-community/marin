@@ -10,10 +10,10 @@ from typing import NamedTuple, TypeAlias
 
 import jax
 import jax.numpy as jnp
-from haliax.jax_utils import tree_checkpoint_name
+from levanter.layers.stacked import tree_checkpoint_name
 from jaxtyping import Array, Bool, Float, Int
 
-from haliax.nn.ragged_dot import ragged_dot
+from levanter.kernels.ragged_dot import ragged_dot
 from levanter.grug._moe.common import (
     _CHECKPOINT_DISPATCH_INPUT,
     _CHECKPOINT_DISPATCH_OUTPUT,
@@ -21,6 +21,7 @@ from levanter.grug._moe.common import (
     _assignment_validity,
     _scaled_capacity,
     CapacityDrops,
+    split_moe_w13_output,
 )
 from levanter.grug._moe.ep_common import _assignment_sources, _prefix_cap_counts
 
@@ -306,7 +307,9 @@ def _moe_mlp_ep_small_local(
         # Splitting only the selected matrix keeps unselected weights out of the projection.
         gate_weights = gate_up[0][expert]
         if len(gate_up) == 1:
-            gate_weights, up_weights = jnp.split(gate_weights, 2, axis=-1)
+            gate_weights, up_weights = split_moe_w13_output(
+                gate_weights, intermediate_dim=w_down.shape[1], interleaved=False
+            )
         else:
             up_weights = gate_up[1][expert]
         gate = jnp.dot(x[token], gate_weights, preferred_element_type=x.dtype)

@@ -6,11 +6,12 @@
 import hashlib
 import json
 from copy import deepcopy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 
 import click
 import draccus
 import yaml
+from iris.cluster.types import JobCategory
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.rl.cli import rl_build_options
@@ -18,8 +19,8 @@ from marin.rl.skyrl import (
     ArtifactDataSource,
     ArtifactHfModel,
     IrisSkyRLExecution,
+    SkyRLGenerationPlan,
     SkyRLRetentionPolicy,
-    SkyRLRolePlan,
     SkyRLRun,
     SkyRLRunConfig,
     SkyRLSpec,
@@ -33,7 +34,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import resolve_secret_spec
 from transformers import AutoTokenizer
 
-from experiments.evaluation.judge_config import JudgeConfig
+from experiments.evaluation.judge_config import MICRO210_JUDGE, JudgeConfig
 from experiments.evaluation.micro210_policy import (
     MODEL_IDENTITY_PREFIX,
     PREPARED_COMMIT,
@@ -52,6 +53,8 @@ PREPARED_INPUTS = f"hf://datasets/{PREPARED_REPO}@{PREPARED_COMMIT}"
 PREPARED_INPUTS_VERSION = "2026.11.20.1"
 
 STOP_TOKEN_CONTENT = {128001: "<|end_of_text|>", 128009: "<|eot_id|>"}
+# Plan-time stand-in for the model binding; each step binds its real model when it builds.
+_PLACEHOLDER_MODEL = Micro210Model("<skyrl-policy>", MODEL_IDENTITY_PREFIX + "0" * 64, "<skyrl-tokenizer>", "0" * 40)
 
 
 @dataclass(frozen=True)
@@ -61,13 +64,24 @@ class Micro210Run:
     canonical_launch_sha256: str
 
 
-def judge_runtime_config(config: dict, judge: JudgeConfig) -> dict:
-    """Bind all runtime judge routes from the typed policy without changing other settings."""
+def generation_config(config: dict, judge: JudgeConfig) -> dict:
+    """Prepare the frozen policy for SkyRL generation with the runtime judge."""
     config = deepcopy(config)
+    # SkyRLGenerationPlan supplies the entrypoint and placement mode.
+    del config["entrypoint"]
+    del config["trainer"]["placement"]["colocate_all"]
+    # The pinned protocol still names the retired ZIP export.
+    del config["generator"]["trajectory_retention"]
     config["environment"]["task_sessions"]["remote_judge"].update(base_url=judge.base_url, api_key_env="JUDGE_API_KEY")
     config["extra_env"]["JUDGE_BASE_URL"] = judge.base_url
     config["terminal_bench"]["installed_agent"]["judge_model"] = judge.model
     return config
+
+
+def export_identity(uri: str) -> str:
+    """Identify an HF export by the sha256 of its model manifest."""
+    manifest = (StoragePath(uri) / MODEL_MANIFEST_FILENAME).read_bytes()
+    return MODEL_IDENTITY_PREFIX + hashlib.sha256(manifest).hexdigest()
 
 
 def validate_inputs(evaluation: Micro210Evaluation, inputs: str) -> None:
@@ -76,8 +90,7 @@ def validate_inputs(evaluation: Micro210Evaluation, inputs: str) -> None:
     table = (StoragePath(inputs) / protocol["evaluation"]["data_relative_path"]).read_bytes()
     if hashlib.sha256(table).hexdigest() != protocol["prepared_rollouts_sha256"]:
         raise ValueError("Canonical Micro210 prepared task bytes changed")
-    manifest = (StoragePath(evaluation.model.uri) / MODEL_MANIFEST_FILENAME).read_bytes()
-    if MODEL_IDENTITY_PREFIX + hashlib.sha256(manifest).hexdigest() != evaluation.model.identity:
+    if export_identity(evaluation.model.uri) != evaluation.model.identity:
         raise ValueError("Micro210 model export manifest differs from the model binding")
     tokenizer = AutoTokenizer.from_pretrained(
         evaluation.model.tokenizer_uri, revision=evaluation.model.tokenizer_revision, trust_remote_code=False
@@ -89,6 +102,12 @@ def validate_inputs(evaluation: Micro210Evaluation, inputs: str) -> None:
                 raise ValueError(f"Canonical Micro210 tokenizer has incompatible stop token ID: {token_id}")
 
 
+def generation_plan(role_plan: dict) -> SkyRLGenerationPlan:
+    """Read the frozen protocol's inference geometry; its training-role fields do not apply to generation."""
+    geometry = {item.name: role_plan[item.name] for item in fields(SkyRLGenerationPlan) if item.name != "gpus_per_node"}
+    return SkyRLGenerationPlan(gpus_per_node=role_plan["policy_num_gpus_per_node"], **geometry)
+
+
 def run_micro210(config: Micro210Run) -> SkyRLRun:
     if hashlib.sha256(config.skyrl.launch_config_yaml.encode()).hexdigest() != config.canonical_launch_sha256:
         raise ValueError("Canonical Micro210 refuses modified field: launch_config_yaml")
@@ -96,27 +115,27 @@ def run_micro210(config: Micro210Run) -> SkyRLRun:
     (StoragePath(config.evaluation.output_uri) / "canonical-evaluation.json").write_text(
         json.dumps(asdict(config.evaluation.record()), indent=2)
     )
-    evaluation_policy = config.evaluation.policy()["evaluation"]
-    judge = draccus.decode(JudgeConfig, evaluation_policy["judge"])
-    api_key = resolve_secret_spec((judge.credential,)).value
+    # Pinned policies record the historical credential source. Resolve the current launcher's key.
+    api_key = resolve_secret_spec(MICRO210_JUDGE.credential).value
     return run_skyrl(config.skyrl, env_vars={"JUDGE_API_KEY": api_key, "OPENAI_API_KEY": api_key})
 
 
 def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactStep[SkyRLRun]:
     """Build the canonical evaluation graph for a model and run identity."""
-    binding = micro210_evaluation(model, run_id=f"{name}@{version}", output_uri="<resolved-at-build>")
-    frozen = binding.policy()
-    evaluation_policy = frozen["evaluation"]
     model_artifact = ArtifactStep.adopt(
         f"{name}/model", version, model.uri, kind=LevanterCheckpoint, config=asdict(model)
     )
+    source = ArtifactHfModel(model_artifact, model.tokenizer_uri, model.tokenizer_revision, relative_path="")
+    binding = micro210_evaluation(_PLACEHOLDER_MODEL, run_id=f"{name}@{version}", output_uri="<resolved-at-build>")
+    frozen = binding.policy()
+    evaluation_policy = frozen["evaluation"]
     inputs = ArtifactStep.adopt(
         "evaluation/micro210/prepared",
         PREPARED_INPUTS_VERSION,
         PREPARED_INPUTS,
         config={"sha256": frozen["prepared_rollouts_sha256"]},
     )
-    roles = draccus.decode(SkyRLRolePlan, evaluation_policy["role_plan"])
+    plan = generation_plan(evaluation_policy["role_plan"])
     execution = IrisSkyRLExecution(
         **{
             **evaluation_policy["execution"],
@@ -129,16 +148,12 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
             name=name,
             version=version,
             config_yaml=yaml.safe_dump(
-                judge_runtime_config(
-                    evaluation_policy["config"], draccus.decode(JudgeConfig, evaluation_policy["judge"])
-                )
+                generation_config(evaluation_policy["config"], draccus.decode(JudgeConfig, evaluation_policy["judge"]))
             ),
-            model=ArtifactHfModel(model_artifact, model.tokenizer_uri, model.tokenizer_revision, relative_path=""),
+            model=source,
             train_data=(),
             validation_data=(ArtifactDataSource(inputs, relative_path=evaluation_policy["data_relative_path"]),),
-            topology=SkyRLTopology(
-                roles.num_nodes, roles.policy_num_gpus_per_node, evaluation_policy["gpu_variant"], roles
-            ),
+            topology=SkyRLTopology(plan.num_nodes, plan.gpus_per_node, evaluation_policy["gpu_variant"], plan),
             retention=SkyRLRetentionPolicy(resume_checkpoint_count=1),
             seed=evaluation_policy["seed"],
         ),
@@ -151,11 +166,10 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
         run = builder(context)
         document = yaml.safe_load(run.launch_config_yaml)
         document["ray"].update(evaluation_policy["ray_timeouts"])
-        document["skyrl"]["generator"]["trajectory_retention"]["run_id"] = binding.run_id
         rendered = yaml.safe_dump(document)
         return Micro210Run(
             replace(run, launch_config_yaml=rendered),
-            replace(binding, output_uri=context.output_path),
+            replace(binding, model=model, output_uri=context.output_path),
             hashlib.sha256(rendered.encode()).hexdigest(),
         )
 
@@ -169,7 +183,7 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
 @click.option("--tokenizer-uri", required=True)
 @click.option("--tokenizer-revision", required=True)
 @click.option("--name", required=True)
-@rl_build_options
+@rl_build_options(tracking_category=JobCategory.EVALUATION)
 def main(
     model_uri: str, model_manifest_sha256: str, tokenizer_uri: str, tokenizer_revision: str, name: str
 ) -> ArtifactStep:

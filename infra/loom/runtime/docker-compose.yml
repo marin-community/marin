@@ -29,11 +29,6 @@ services:
     env_file: .env
     environment:
       RUST_BACKTRACE: "1"
-      CLAUDE_CODE_VERSION: "2.1.280"
-      CODEX_CLI_VERSION: "0.163.0"
-      CLAUDE_ACP_VERSION: "0.81.1"
-      CODEX_ACP_VERSION: "1.13.1"
-      WEAVER_CODEX_ACP_CMD: CODEX_PATH=/home/app/.local/bin/codex exec codex-acp
       LOOM_RUNNER: docker
       LOOM_SESSION_IMAGE: ${LOOM_IMAGE:?LOOM_IMAGE is required}
       LOOM_SESSION_HOME_VOLUME: *session-home-volume
@@ -41,6 +36,10 @@ services:
       LOOM_SESSION_DOCKER_GID: ${DOCKER_GID:?DOCKER_GID is required}
       LOOM_SESSION_NETWORK: *session-network
       LOOM_SESSION_API_URL: http://loom:${LOOM_PORT:?LOOM_PORT is required}
+      LOOM_SESSION_CGROUP_PARENT: ${LOOM_SESSION_SLICE}
+      LOOM_SESSION_CPU_MILLICORES: "1500"
+      LOOM_SESSION_READ_IOPS: ${LOOM_BOOT_DISK_DEVICE}:800
+      LOOM_SESSION_WRITE_IOPS: ${LOOM_BOOT_DISK_DEVICE}:1000
     command:
       - loom
       - server

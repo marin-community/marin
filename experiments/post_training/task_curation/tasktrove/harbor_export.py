@@ -10,38 +10,38 @@ import json
 import re
 import shlex
 import tarfile
-from collections import Counter
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import tomlkit
-from finestore.schema import arrow_schema
-from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import CommandSemantics
+from shellbox.requirements import DOCKER_IMAGE_PATTERN
 from taskcompendium.convert.script_grader import GRADE_ARGV
 from taskcompendium.models import (
-    DOCKER_IMAGE_PATTERN,
+    AgentMachine,
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     FileReward,
+    GraderMachine,
     MissingArtifactPolicy,
     PlainText,
     ScriptGrader,
+    StatedFormat,
     StdoutReward,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
+    grader_environment,
     verifyit_answer_file,
     verifyit_spec,
 )
 from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES
 from taskcompendium.runtime.local import RUNTIME_PACKAGES, context_paths
 from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.submission import submission_instruction
 from verifyit.modes.extract import collapse_whitespace
 from verifyit.spec import (
     DEFAULT_WORKSPACE,
@@ -71,39 +71,6 @@ from experiments.post_training.task_curation.tasktrove.source_images import ARC_
 class VerifierEnvironmentMode(StrEnum):
     SHARED = "shared"
     SEPARATE = "separate"
-
-
-TASKS_FILENAME = "tasks.parquet"
-MANIFEST_FILENAME = "manifest.json"
-
-
-@dataclass(frozen=True)
-class HarborSourceMetadata:
-    name: str
-    source_id: str
-    family: str
-
-
-@dataclass
-class VerifierPayloadIdentity:
-    """Identify emitted verifier files, recipes and dispatch configuration without building them."""
-
-    _payloads: set[str] = field(default_factory=set, init=False)
-
-    def add(self, task_binary: bytes) -> None:
-        files = []
-        with tarfile.open(fileobj=io.BytesIO(task_binary), mode="r:*") as archive:
-            for member in archive:
-                if not member.isfile() or not (member.name.startswith("tests/") or member.name == "task.toml"):
-                    continue
-                content = archive.extractfile(member)
-                assert content is not None
-                files.append((member.name, member.mode, hashlib.sha256(content.read()).hexdigest()))
-        self._payloads.add(hashlib.sha256(json.dumps(sorted(files)).encode()).hexdigest())
-
-    @property
-    def ref(self) -> str:
-        return "sha256:" + hashlib.sha256(json.dumps(sorted(self._payloads)).encode()).hexdigest()
 
 
 class UnsupportedHarborTask(ValueError):
@@ -139,7 +106,6 @@ class HarborPayload:
     solution_modes: dict[str, str]
 
 
-TASKS_SCHEMA = arrow_schema(HarborRecord)
 IN_PROCESS_FILE_MODES = frozenset({"exact", "math", "json-schema", "mcq", "ifeval", "xml-elements", "csv-columns"})
 VERIFIER_SPEC_PATH = "tests/taskcompendium-verifier.toml"
 VERIFIER_RESOURCES_PATH = "tests/taskcompendium-resources.json"
@@ -185,7 +151,7 @@ class _VerifierProgram:
     mode: str
     timeout: float
     env: dict[str, str]
-    cwd: str
+    cwd: str | None
     spec: Spec | None
 
 
@@ -200,8 +166,8 @@ def _environment_mode(task: TaskSpec) -> VerifierEnvironmentMode:
         and isinstance(grader, VerifyitGrader)
         and grader.mode == "stdio"
         and task.environment_requirements.docker_build is not None
-        and grader.environment is not None
-        and grader.environment.docker_build == task.environment_requirements.docker_build
+        and (grader_build := grader_environment(grader)) is not None
+        and grader_build.docker_build == task.environment_requirements.docker_build
     ):
         return VerifierEnvironmentMode.SHARED
     return VerifierEnvironmentMode.SEPARATE
@@ -212,6 +178,9 @@ def _validate_harbor_task(task: TaskSpec, environment_mode: VerifierEnvironmentM
     grader = task.grader
     if environment.command_semantics == CommandSemantics.SHELL_SIMULATOR:
         raise UnsupportedHarborTask("Harbor cannot preserve shell simulator semantics")
+    if isinstance(grader, ScriptGrader | VerifyitGrader) and isinstance(grader.placement, AgentMachine):
+        raise UnsupportedHarborTask("Graders placed in the agent's machine require dedicated Harbor lowering")
+    grader_build = grader_environment(grader)
     repository_state = task.answer_type == AnswerType.WORKSPACE_STATE
     if repository_state:
         if (
@@ -219,10 +188,11 @@ def _validate_harbor_task(task: TaskSpec, environment_mode: VerifierEnvironmentM
             or not isinstance(grader, ScriptGrader)
             or grader.argv != HARBOR_SCRIPT_ARGV
             or not isinstance(grader.reward, FileReward)
-            or len(grader.artifacts) != 1
+            or not isinstance(grader.placement, GraderMachine)
+            or len(grader.placement.artifacts) != 1
         ):
             raise UnsupportedHarborTask("Repository state requires git_repository and one explicit workspace artifact")
-        artifact = grader.artifacts[0]
+        artifact = grader.placement.artifacts[0]
         if (
             artifact.source != REPOSITORY_WORKSPACE
             or artifact.target != artifact.source
@@ -231,26 +201,21 @@ def _validate_harbor_task(task: TaskSpec, environment_mode: VerifierEnvironmentM
             or artifact.missing != MissingArtifactPolicy.ERROR
             or grader.answer_path is not None
             or environment.docker_build is None
-            or grader.environment is None
-            or grader.environment.docker_build is None
+            or grader_build is None
+            or grader_build.docker_build is None
         ):
             raise UnsupportedHarborTask(
                 "Only required full /testbed repository capture with declared builds is supported"
             )
     elif environment_mode == VerifierEnvironmentMode.SEPARATE and (
-        environment.docker_build is not None
-        or (
-            isinstance(grader, ScriptGrader | VerifyitGrader)
-            and grader.environment is not None
-            and grader.environment.docker_build is not None
-        )
+        environment.docker_build is not None or (grader_build is not None and grader_build.docker_build is not None)
     ):
         raise UnsupportedHarborTask("Docker build contexts require a supported shared execution contract")
     if len(task.context.events) != 1 or not isinstance(task.context.events[0], TextMessage):
         raise UnsupportedHarborTask("Only a single public text instruction is supported")
     if task.answer_type not in (AnswerType.TEXT, AnswerType.FILE, AnswerType.WORKSPACE_STATE):
         raise UnsupportedHarborTask(f"Unsupported answer type: {task.answer_type}")
-    if task.answer_type == AnswerType.TEXT and not isinstance(task.answer_format, PlainText):
+    if task.answer_type == AnswerType.TEXT and not isinstance(task.answer_format, PlainText | StatedFormat):
         raise UnsupportedHarborTask("Text extraction beyond plain text requires dedicated Harbor lowering")
     if task.final_tools:
         raise UnsupportedHarborTask("Final tool calls require dedicated Harbor lowering")
@@ -301,7 +266,10 @@ def _verifier_program(
         grader_env = {}
         grader_cwd = "/"
     elif isinstance(grader, ScriptGrader):
-        if grader.collect or (grader.artifacts and not repository_state):
+        placement = grader.placement
+        if isinstance(placement, GraderMachine) and (
+            placement.collect or (placement.artifacts and not repository_state)
+        ):
             raise UnsupportedHarborTask("Script collection hooks require dedicated Harbor lowering")
         if grader.argv == GRADE_ARGV and isinstance(grader.reward, StdoutReward):
             files.update(verifier_runtime())
@@ -330,7 +298,8 @@ def _verifier_program(
         mode, timeout, grader_env, grader_cwd = "script", grader.timeout, grader.env, grader.cwd
     else:
         raise UnsupportedHarborTask(f"Unsupported grader: {grader.kind}")
-    if grader.environment is None and environment_mode == VerifierEnvironmentMode.SEPARATE:
+    grader_build = grader_environment(grader)
+    if grader_build is None and environment_mode == VerifierEnvironmentMode.SEPARATE:
         if not isinstance(grader, VerifyitGrader) or grader.mode not in IN_PROCESS_FILE_MODES:
             raise UnsupportedHarborTask("In-process grader mode has no supported file-delivery lowering")
         if task.answer_type != AnswerType.TEXT or answer_path is None:
@@ -342,7 +311,7 @@ def _verifier_program(
             f"--answer {shlex.quote(answer_path)} --workspace {shlex.quote(DEFAULT_WORKSPACE)} "
             f"--logs-dir /logs/verifier --resources-manifest /{VERIFIER_RESOURCES_PATH}\n"
         ).encode()
-    elif grader.environment is not None and grader.environment.setup_commands:
+    elif grader_build is not None and grader_build.setup_commands:
         raise UnsupportedHarborTask("Verifier setup commands require an environment build")
     return _VerifierProgram(
         files=files,
@@ -403,6 +372,7 @@ def harbor_payload(
     _validate_harbor_task(task, environment_mode)
     environment = task.environment_requirements
     grader = task.grader
+    grader_build = grader_environment(grader)
     repository_state = task.answer_type == AnswerType.WORKSPACE_STATE
     verifier = _verifier_program(task, grader_image, environment_mode)
     assert isinstance(grader, (ScriptGrader, VerifyitGrader))
@@ -417,6 +387,8 @@ def harbor_payload(
             f"\n\nWrite your final answer to `{answer_path}`. "
             "The contents of this file are graded as your final response."
         )
+    if isinstance(task.answer_format, PlainText) and task.answer_format.instruction is not None:
+        prompt += f"\n\n{submission_instruction(task.answer_format)}"
     if leak := _reference_leak(prompt, verifier.spec):
         raise UnsupportedHarborTask(f"gold_leak: {leak}")
     files["instruction.md"] = prompt.encode()
@@ -483,7 +455,10 @@ def harbor_payload(
         if "tests/verifier.toml" in files:
             raise UnsupportedHarborTask("Repository verifier spec uses Harbor's reserved entrypoint")
         # Legacy shared execution retains the actor's installed dependencies and workspace.
-        files[TEST_SH] = f"#!/bin/bash\nset -euo pipefail\ncd {shlex.quote(verifier.cwd)}\n".encode() + files[TEST_SH]
+        if verifier.cwd is not None:
+            files[TEST_SH] = (
+                f"#!/bin/bash\nset -euo pipefail\ncd {shlex.quote(verifier.cwd)}\n".encode() + files[TEST_SH]
+            )
     if actor_build is not None:
         _validate_tasktrove_dockerfile(files)
     outputs = list(task.output_paths)
@@ -527,8 +502,8 @@ def harbor_payload(
             "timeout_sec": verifier.timeout,
             "env": verifier.env,
             "environment": {
-                "workdir": verifier.cwd,
-                "env": grader.environment.environment_variables if grader.environment is not None else {},
+                **({} if verifier.cwd is None else {"workdir": verifier.cwd}),
+                "env": grader_build.environment_variables if grader_build is not None else {},
             },
         },
         "artifacts": [{"source": path, "destination": path.removeprefix("/")} for path in dict.fromkeys(outputs)],
@@ -538,7 +513,7 @@ def harbor_payload(
         config["verifier"].pop("environment")
         config["artifacts"] = []
         config["verifier"]["env"] = {
-            **(grader.environment.environment_variables if grader.environment is not None else {}),
+            **(grader_build.environment_variables if grader_build is not None else {}),
             **verifier.env,
         }
         metadata["execution_policy"] = "tasktrove_shared"
@@ -588,78 +563,3 @@ def harbor_record(
         task_binary=archive_bytes(payload.files, payload.modes),
         solution_binary=archive_bytes(payload.solution, payload.solution_modes) if payload.solution else None,
     )
-
-
-def export_harbor(
-    input_root: StoragePath,
-    output_root: StoragePath,
-    *,
-    grader_image: str | None,
-    source: HarborSourceMetadata,
-    fallback_actor_image: str,
-    verifyit_package_root: Path,
-) -> dict[str, Any]:
-    """Write the legacy parquet view and account for normalization and lowering failures."""
-    manifest = json.loads((input_root / MANIFEST_FILENAME).read_text())
-    if manifest["source"] != source.name:
-        raise ValueError(f"Normalized source {manifest['source']!r} does not match bound export source {source.name!r}")
-    for filename in (TASKS_FILENAME, MANIFEST_FILENAME):
-        if (output_root / filename).exists():
-            raise FileExistsError(f"Harbor export already exists: {output_root / filename}")
-    # The artifact runner creates this directory for its status and provenance files.
-    output_root.mkdirs()
-    rejected = []
-    input_count, exported_count = 0, 0
-    counts: Counter[str] = Counter()
-    verifier_identity = VerifierPayloadIdentity()
-    paths = sorted((input_root / "normalize/*.parquet").glob(), key=str)
-    if not paths:
-        raise ValueError(f"No normalized parquet shards under {input_root}")
-    with (output_root / TASKS_FILENAME).open("wb") as output_file, pq.ParquetWriter(output_file, TASKS_SCHEMA) as writer:
-        for path in paths:
-            with path.open("rb") as input_file:
-                for batch in pq.ParquetFile(input_file).iter_batches(batch_size=64):
-                    converted = []
-                    for row in batch.to_pylist():
-                        input_count += 1
-                        counts.setdefault(row["source_row"].split("/", 1)[0], 0)
-                        reason = row["normalization_reason"] if row["task_json"] is None else None
-                        if row["task_json"] is not None:
-                            try:
-                                record = harbor_record(
-                                    row,
-                                    grader_image=grader_image,
-                                    family=source.family,
-                                    fallback_actor_image=fallback_actor_image,
-                                    verifyit_package_root=verifyit_package_root,
-                                )
-                            except UnsupportedHarborTask as error:
-                                reason = str(error)
-                            else:
-                                converted.append(asdict(record))
-                                verifier_identity.add(record.task_binary)
-                                counts[record.source] += 1
-                                exported_count += 1
-                        if reason is not None:
-                            rejected.append({"task_id": row["task_id"], "path": row["original_path"], "reason": reason})
-                    writer.write_table(pa.Table.from_pylist(converted, schema=TASKS_SCHEMA))
-    manifest = {
-        "input_rows": input_count,
-        "exported_rows": exported_count,
-        "rejected_rows": len(rejected),
-        "by_source": dict(counts),
-        "rejections": rejected,
-        "grader_base_image": grader_image,
-        "verifyit_package_root": str(verifyit_package_root),
-        "verify_tool_ref": verifier_identity.ref,
-        "environment_build_required": True,
-        "source": source.name,
-        "source_id": source.source_id,
-        "runtime_verified": False,
-        "limitation": (
-            "Harbor schema, builds, and execution are unverified; "
-            "base-image dependencies and source recipes have not been checked."
-        ),
-    }
-    (output_root / MANIFEST_FILENAME).write_text(json.dumps(manifest, indent=2) + "\n")
-    return manifest
