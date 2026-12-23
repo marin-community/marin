@@ -346,8 +346,8 @@ def disk_gb(environment: str | None) -> tuple[int | None, int]:
     return declared, math.ceil(applied_mb / 1024)
 
 
-def _declared_grader(row: Mapping[str, Any]) -> Grader:
-    """Use the runnable TaskSpec grader declared in the pool row's GRADER column, if any."""
+def _declared_grader(row: Mapping[str, Any]) -> tuple[Grader, tuple[TaskResource, ...]]:
+    """Use the runnable TaskSpec grader (and optional verifier resources) declared in GRADER."""
     grader_text = str(row.get("GRADER") or "").strip()
     if grader_text.startswith("{"):
         try:
@@ -355,12 +355,20 @@ def _declared_grader(row: Mapping[str, Any]) -> Grader:
         except json.JSONDecodeError:
             document = None
         if isinstance(document, dict):
+            resources: tuple[TaskResource, ...] = ()
+            if "grader" in document and isinstance(document["grader"], dict):
+                raw_resources = document.get("resources") or {}
+                if isinstance(raw_resources, dict):
+                    resources = tuple(
+                        _inline_file(path, str(payload)) for path, payload in sorted(raw_resources.items())
+                    )
+                document = document["grader"]
             kind = document.get("kind")
             if kind == "verifyit":
-                return VerifyitGrader.model_validate(document)
+                return VerifyitGrader.model_validate(document), resources
             if kind == "script":
-                return ScriptGrader.model_validate(document)
-    return NoGrader(reason=NO_GRADER_REASON, contract={"grader": grader_text})
+                return ScriptGrader.model_validate(document), resources
+    return NoGrader(reason=NO_GRADER_REASON, contract={"grader": grader_text}), ()
 
 
 def _grader_version(grader: Mapping[str, Any] | None) -> str | None:
@@ -399,6 +407,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         "mode_basis": str(row.get("MODE_BASIS") or "legacy"),
     }
     _, uploaded = setup_files(row["ENVIRONMENT_FILES"]) if shard.agentic else ({}, {})
+    grader, verifier_resources = _declared_grader(row)
     return TaskSpec(
         id=row[POOL_TASK_KEY],
         source=Source(
@@ -414,11 +423,12 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
             else EnvironmentRequirements()
         ),
         resources=ResourceGroups(
-            worker=tuple(_inline_file(path, payload) for path, payload in sorted(uploaded.items()))
+            worker=tuple(_inline_file(path, payload) for path, payload in sorted(uploaded.items())),
+            verifier=verifier_resources,
         ),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
-        grader=_declared_grader(row),
+        grader=grader,
         tags=(SEED_TASK_TAG,),
         labels=labels,
     )
