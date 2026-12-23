@@ -369,18 +369,18 @@ def validate_mcq(spec: McqSpec) -> None:
     if type(spec.options) is not int or not 1 <= spec.options <= MAX_OPTIONS:
         raise InvalidTask(f"mcq options must be 1..{MAX_OPTIONS}, got {spec.options}")
     letters = tuple(string.ascii_uppercase[: spec.options])
-    if spec.abstention is not None:
-        if not isinstance(spec.abstention, str) or spec.abstention.strip().upper() not in letters:
-            raise InvalidTask(f"mcq abstention {spec.abstention!r} is not one of {letters!r}")
-        if spec.abstention.strip().upper() == spec.expected.strip().upper():
-            raise InvalidTask("mcq abstention must be another option than the expected answer")
-        if isinstance(spec.abstention_reward, bool) or not 0.0 <= spec.abstention_reward < 1.0:
-            raise InvalidTask(f"mcq abstention reward must be in [0, 1), got {spec.abstention_reward!r}")
     if not isinstance(spec.expected, str):
         raise InvalidTask("mcq expected must be a string")
     expected = spec.expected.strip().upper()
     if expected not in letters:
         raise InvalidTask(f"mcq expected {spec.expected!r} is not one of {letters!r}")
+    if spec.abstention is not None:
+        if not isinstance(spec.abstention, str) or spec.abstention.strip().upper() not in letters:
+            raise InvalidTask(f"mcq abstention {spec.abstention!r} is not one of {letters!r}")
+        if spec.abstention.strip().upper() == expected:
+            raise InvalidTask("mcq abstention must be another option than the expected answer")
+        if isinstance(spec.abstention_reward, bool) or not 0.0 <= spec.abstention_reward < 1.0:
+            raise InvalidTask(f"mcq abstention reward must be in [0, 1), got {spec.abstention_reward!r}")
     if spec.extraction is McqExtraction.SUPERGPQA_REFERENCE:
         if spec.options > len(SUPERGPQA_LETTERS):
             raise InvalidTask(f"SuperGPQA reference extraction supports at most {len(SUPERGPQA_LETTERS)} options")
