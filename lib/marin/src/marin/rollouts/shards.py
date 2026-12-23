@@ -350,24 +350,27 @@ def _declared_grader(row: Mapping[str, Any]) -> tuple[Grader, tuple[TaskResource
     """Use the runnable TaskSpec grader (and optional verifier resources) declared in GRADER."""
     grader_text = str(row.get("GRADER") or "").strip()
     if grader_text.startswith("{"):
-        try:
-            document = json.loads(grader_text)
-        except json.JSONDecodeError:
-            document = None
-        if isinstance(document, dict):
-            resources: tuple[TaskResource, ...] = ()
-            if "grader" in document and isinstance(document["grader"], dict):
-                raw_resources = document.get("resources") or {}
-                if isinstance(raw_resources, dict):
-                    resources = tuple(
-                        _inline_file(path, str(payload)) for path, payload in sorted(raw_resources.items())
-                    )
-                document = document["grader"]
-            kind = document.get("kind")
-            if kind == "verifyit":
-                return VerifyitGrader.model_validate(document), resources
-            if kind == "script":
-                return ScriptGrader.model_validate(document), resources
+        document = json.loads(grader_text)
+        if not isinstance(document, dict):
+            raise ValueError(f"GRADER JSON must be an object, got {type(document).__name__}")
+        resources: tuple[TaskResource, ...] = ()
+        if "grader" in document:
+            raw_resources = document.get("resources")
+            if raw_resources is not None:
+                if not isinstance(raw_resources, dict):
+                    raise ValueError(f"GRADER resources must be a dict, got {type(raw_resources).__name__}")
+                resources = tuple(_inline_file(path, str(payload)) for path, payload in sorted(raw_resources.items()))
+            document = document["grader"]
+            if not isinstance(document, dict):
+                raise ValueError(f"GRADER.grader must be an object, got {type(document).__name__}")
+        kind = document.get("kind")
+        if kind == "verifyit":
+            return VerifyitGrader.model_validate(document), resources
+        if kind == "script":
+            return ScriptGrader.model_validate(document), resources
+        if kind == "none":
+            return NoGrader.model_validate(document), resources
+        raise ValueError(f"Unsupported GRADER kind: {kind!r}")
     return NoGrader(reason=NO_GRADER_REASON, contract={"grader": grader_text}), ()
 
 

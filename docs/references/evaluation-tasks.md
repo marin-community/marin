@@ -417,8 +417,10 @@ The run needs an `EVALUATION_SOLVER_ENDPOINT` and `EVALUATION_SOLVER_API_KEY` in
 `--dry-run` prints the shard's task, written and pending counts.
 
 Each agentic task keeps the environment its row declares: a digest-pinned image, or a Dockerfile and
-its setup files. The shard protocol has one trial and no judge. Seed rollouts carry `NoGrader`, so
-grading runs in a later pass; the pool's grading terms stay in the task's grader contract. Harness
+its setup files. The shard protocol has one trial. Pool rows that declare a serialized TaskSpec
+grader (`verifyit` or `script`, optionally paired with verifier `resources`) are graded inline
+(passing `EVALUATION_JUDGE_ENDPOINT` / `EVALUATION_JUDGE_API_KEY` when present for LLM-judged
+modes); ungraded rows carry `NoGrader` with the pool's grading terms in the grader contract. Harness
 `pi` is the only agent harness this path runs, and `opencode` rows need the Harbor-package path.
 
 The driver publishes the shard once as an immutable corpus under `--corpus-root`, named by a digest

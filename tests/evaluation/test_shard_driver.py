@@ -204,7 +204,7 @@ def test_a_tag_pinned_image_becomes_a_dockerfile_over_the_same_base():
     assert requirements.docker_image is None
 
 
-def test_a_large_declared_disk_is_capped_and_recorded(tmp_path):
+def test_a_large_declared_disk_is_capped_and_recorded():
     environment = json.dumps({**DOCKERFILE_ENVIRONMENT, "storage_mb": 32768, "cpus": 8, "memory_mb": 16384})
     requirements = shards.environment_requirements(environment, None, "/app")
 
