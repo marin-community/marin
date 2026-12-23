@@ -362,6 +362,12 @@ evaluator records messages. SkyRL runs the same harness through its exact-token 
 `pi_harness(options, tokenize)` from `rolloutengine.agents.pi.agent` runs Harbor's installed Pi agent in the task
 machine. The task image provides Pi, Node.js and `python3`; with `PiOptions.version` set, setup fails unless the
 image's `pi --version` matches. The task context must be one user instruction, which can start with a dash.
+`PiOptions.thinking_format` selects how Pi sends the thinking level: `CHAT_TEMPLATE` and `QWEN_CHAT_TEMPLATE` write
+`enable_thinking` into `chat_template_kwargs`, and `REASONING_EFFORT`, Pi's own `openai` format, sends the level as
+the top-level `reasoning_effort` field with no chat-template arguments at all, for a teacher whose tokenizer mode
+rejects them, such as vLLM's mistral mode. Pi's level comes from `PiOptions.thinking`, and a reasoning-effort
+provider maps Pi's `xhigh` and `max` levels to the teacher's own maximum effort, because Pi offers those levels
+only to a model that maps them; `PiThinking.MAX` is therefore how a run asks for maximum reasoning effort.
 The agent uses Harbor's provider and compaction configuration, context-budget extension, and endpoint staging.
 The harness sets Pi's `httpIdleTimeoutMs` to zero so that the rollout's model-turn deadline governs slow requests.
 Pi's output goes to `/logs/agent/pi.txt` in the task machine.
