@@ -104,7 +104,7 @@ RULES: tuple[GradeRule, ...] = (
         revision="7656a85f9dedd2338c310cf5c85f37064757f8bb",
         shape="jsonl_by_scene",
         build="tikz_figure",
-        reference_fields=("tikz", "description"),
+        reference_fields=("tikz", "description", "messages"),
     ),
     GradeRule(
         source="alea-institute/alea-web-svg",

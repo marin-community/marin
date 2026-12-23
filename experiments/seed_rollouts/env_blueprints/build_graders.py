@@ -80,9 +80,8 @@ def identity(rule: GradeRule) -> dict[str, Any]:
 
 def scene_of(task: str) -> str | None:
     """The scene a geometry task states, which is the source's own description after its marker."""
-    marker = "Scene: "
-    position = task.rfind(marker)
-    return probe_text(task[position + len(marker) :]) if position >= 0 else None
+    position = task.rfind(SCENE_MARKER)
+    return probe_text(task[position + len(SCENE_MARKER) :]) if position >= 0 else None
 
 
 def probe_text(task: str) -> str:
@@ -90,12 +89,28 @@ def probe_text(task: str) -> str:
     return " ".join(task.split())[:PROBE_CHARS]
 
 
+SCENE_MARKER = "Scene: "
+
+
 def textual_reference(row: dict[str, Any]) -> str | None:
-    """The upstream field that carries the task's own wording, when the source ships one."""
+    """The upstream field that carries the task's own wording, when the source ships one.
+
+    A chat-formatted source keeps the wording in its user turn, introduced by the scene marker; the
+    reference is the scene itself, so the marker is stripped on both sides of the join.
+    """
     for field in ("prompt", "input", "question", "description", "text"):
         value = row.get(field)
         if isinstance(value, str) and len(value.strip()) > PROBE_CHARS:
             return value
+    messages = row.get("messages")
+    if isinstance(messages, list):
+        for message in reversed(messages):
+            if isinstance(message, dict) and message.get("role") == "user":
+                content = str(message.get("content") or "")
+                position = content.rfind(SCENE_MARKER)
+                text = content[position + len(SCENE_MARKER) :] if position >= 0 else content
+                if len(text.strip()) > PROBE_CHARS:
+                    return text
     return None
 
 
