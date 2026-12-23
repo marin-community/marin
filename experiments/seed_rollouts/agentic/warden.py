@@ -25,31 +25,16 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 IDLE_THRESHOLD_MINUTES = 60
-PURGE = (
-    "uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-stale",
-    "--all",
-    "--delete",
-    "--threshold",
-    str(IDLE_THRESHOLD_MINUTES),
-)
-USAGE = (
-    "uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-usage",
-    "--all",
-    "--cpu",
-    "4",
-    "--memory-gib",
-    "8",
-    "--disk-gib",
-    "10",
-    "--json",
-)
+# The account-wide purge and the headroom reading, both Shellbox entry points the job's extras install.
+PURGE = ("shellbox-daytona-stale", "--all", "--delete", "--threshold", str(IDLE_THRESHOLD_MINUTES))
+USAGE = ("shellbox-daytona-usage", "--all", "--cpu", "4", "--memory-gib", "8", "--disk-gib", "10", "--json")
 
 
 def run(command: tuple[str, ...]) -> dict:
     """Run one Shellbox account command and keep its exit status and last lines."""
     result = subprocess.run(list(command), capture_output=True, text=True, check=False, timeout=1800)
     return {
-        "command": command[3],
+        "command": command[0],
         "exit": result.returncode,
         "stdout": result.stdout[-4000:],
         "stderr": result.stderr[-2000:],
