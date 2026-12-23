@@ -1,12 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Report the agentic shard fleet's progress from the shards' own attempt archives.
+"""Report the agentic shard fleet's progress and failure classes from the shards' own attempt archives.
 
 A shard's parquet only lands when the shard finishes, so the live signal is the attempt archive every
-shard writes as it goes. This reads each archive's attempts table and reports, per teacher, how many
-attempts started and finished, their outcomes, the mean completion length, and the throughput those
-attempts imply. It reads only attempt rows and their own columns; it never rewrites anything.
+shard writes as it goes. This reads each archive's attempts table, maps the archive back to its shard
+through the corpus it was built from, and reports per shard: attempts started and finished, their
+outcomes, the mean completion length, and every failure's exception class with one example message. It
+reads only attempt rows; it never rewrites anything.
 
     uv run --no-sync python experiments/seed_rollouts/agentic/progress.py \
       --root s3://.../rollouts-20261222-agentic
@@ -15,52 +16,79 @@ attempts imply. It reads only attempt rows and their own columns; it never rewri
 import argparse
 import json
 from collections import Counter, defaultdict
+from pathlib import PurePosixPath
 
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE
 from finestore.reader import ReadView
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
+MANIFEST_DIRECTORY = "normalize"
 
-def archives(root: str) -> list[str]:
-    """The identity directories under the root's archive prefix."""
-    path = StoragePath(f"{root}/archives")
-    if not path.exists():
-        return []
-    return sorted(str(child) for child in path.ls())
+
+def children(path: StoragePath) -> list[StoragePath]:
+    """The immediate children of a prefix, or none when it does not exist."""
+    return path.ls() if path.exists() else []
+
+
+def shard_names(root: str) -> dict[str, str]:
+    """Map each corpus identity to the shard whose corpus it holds."""
+    names = {}
+    for identity in children(StoragePath(f"{root}/corpora")):
+        for corpus in children(identity / MANIFEST_DIRECTORY):
+            names[identity.name] = PurePosixPath(str(corpus)).stem
+    return names
+
+
+def teacher_of(shard_id: str) -> str:
+    """The teacher a shard id names, or the id itself when it is not a pool shard."""
+    parts = shard_id.split("__")
+    return parts[1] if len(parts) > 1 else shard_id
 
 
 def tally(root: str) -> dict:
-    """Attempt counts and completion lengths per teacher."""
+    """Attempt counts, outcomes, completion lengths and failure classes per teacher."""
+    shards = shard_names(root)
     counts: dict[str, Counter] = defaultdict(Counter)
     lengths: dict[str, list[int]] = defaultdict(list)
-    for archive in archives(root):
+    failures: dict[str, Counter] = defaultdict(Counter)
+    examples: dict[str, dict[str, str]] = defaultdict(dict)
+    for identity in children(StoragePath(f"{root}/archives")):
+        shard = shards.get(identity.name, identity.name[:12])
+        teacher = teacher_of(shard)
         try:
-            reader = ReadView(archive)
+            reader = ReadView(str(identity))
             rows = list(reader.iter_rows(ATTEMPTS_TABLE))
         except Exception as error:
-            counts["<unreadable>"]["archives"] += 1
-            counts["<unreadable>"][type(error).__name__] += 1
+            counts[teacher][f"unreadable:{type(error).__name__}"] += 1
             continue
+        counts[teacher]["shards"] += 1
         for row in rows:
-            shard_id = row["task_id"].split(":", 1)[0] if row["task_id"] else ""
-            teacher = shard_id.split("__")[1] if "__" in shard_id else "<unknown>"
             if row["phase"] == "started":
                 counts[teacher]["started"] += 1
                 continue
             counts[teacher]["finished"] += 1
             counts[teacher][f"outcome:{row['outcome']}"] += 1
-            counts[teacher][f"stop:{row['stop_reason']}"] += 1
             if row["completion_tokens"]:
                 lengths[teacher].append(int(row["completion_tokens"]))
+            if row["outcome"] in ("infra_error", "invalid_task") and row["result_blob"]:
+                blob = reader.read_blob(row["result_blob"])
+                failure = (json.loads(blob).get("failure") or {}) if blob else {}
+                name = failure.get("exception_type") or row["outcome"]
+                failures[teacher][name] += 1
+                if name not in examples[teacher]:
+                    examples[teacher][name] = str(failure.get("message") or failure)[:300]
     report = {}
     for teacher, counter in sorted(counts.items()):
-        finished = counter["finished"]
         values = lengths.get(teacher, [])
+        finished = counter["finished"]
         report[teacher] = {
             **dict(counter),
             "finished": finished,
+            "graded_fraction": round(counter["outcome:graded"] / finished, 3) if finished else None,
             "mean_completion_tokens": round(sum(values) / len(values), 1) if values else None,
+            "failures": dict(failures[teacher].most_common(8)),
+            "failure_examples": dict(list(examples[teacher].items())[:6]),
         }
     return report
 
@@ -70,11 +98,7 @@ def main() -> None:
     parser.add_argument("--root", required=True, help="The lane's data root.")
     arguments = parser.parse_args()
     configure_coreweave_s3()
-    print(
-        json.dumps(
-            {"archives": len(archives(arguments.root)), "teachers": tally(arguments.root)}, indent=1, sort_keys=True
-        )
-    )
+    print(json.dumps({"teachers": tally(arguments.root)}, indent=1, sort_keys=True))
 
 
 if __name__ == "__main__":
