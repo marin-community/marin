@@ -29,7 +29,7 @@ from experiments.post_training.task_curation.datasets.lean.proofs import (
 )
 
 HERE = Path(__file__).resolve().parent
-LEAN_REPO = Path(__file__).resolve().parents[3] / "experiments/post_training/task_curation/datasets/lean"
+LEAN_REPO = Path(__file__).resolve().parents[3] / "post_training/task_curation/datasets/lean"
 LEAN_GRADE = LEAN_REPO / "lean_grade.py"
 LEAN_WORKSPACE_GRADE = LEAN_REPO / "lean_workspace_grade.py"
 SCORER_TIMEOUT = 480.0
