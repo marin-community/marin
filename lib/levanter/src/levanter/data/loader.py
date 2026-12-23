@@ -74,7 +74,24 @@ class DataLoader(ArrayDataLoader[Ex]):
     def _batch_template(self, example: Ex, size: int):
         batch = hax.Axis(self.batch_axis_name, size)
 
+        def token_template(array, axis="position"):
+            if array.ndim == 0:
+                return template(array)
+            axes = (batch, hax.Axis(axis, array.shape[-1]))
+            sharding = NamedSharding(self.mesh, hax.partitioning.pspec_for_axis(axes, self.axis_resources))
+            return jax.ShapeDtypeStruct((size, *array.shape), array.dtype, sharding=sharding)
+
         def template(leaf):
+            if isinstance(leaf, LmExample):
+                # The query and key segment IDs can share storage but use different logical axes.
+                result = jax.tree.map(token_template, leaf)
+                if leaf.attn_mask.segment_ids is not None:
+                    query, key = leaf.attn_mask.segment_ids
+                    segments = (token_template(query), token_template(key, "key_position"))
+                    result = dataclasses.replace(
+                        result, attn_mask=dataclasses.replace(result.attn_mask, segment_ids=segments)
+                    )
+                return result
             if not is_named_array(leaf):
                 return jax.ShapeDtypeStruct((size, *leaf.shape), leaf.dtype, sharding=self._batch_sharding)
             axes = (batch, *leaf.axes)
@@ -82,7 +99,7 @@ class DataLoader(ArrayDataLoader[Ex]):
             shape = jax.ShapeDtypeStruct((size, *leaf.array.shape), leaf.dtype, sharding=sharding)
             return hax.NamedArray(shape, axes)
 
-        return jax.tree.map(template, example, is_leaf=is_named_array)
+        return jax.tree.map(template, example, is_leaf=lambda x: is_named_array(x) or isinstance(x, LmExample))
 
 
 def _make_dummy_instance(batch, Pos):
