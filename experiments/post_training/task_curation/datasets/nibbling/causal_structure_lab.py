@@ -111,7 +111,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_dataset=UPSTREAM_DATASET,
                 upstream_name="Nibbling causal-structure-lab",
                 subset="causal-structure-lab",
-                variant=variant,
+                variant=split.variant,
                 build_path=BUILD_PATH,
                 family="causal-discovery",
                 task_format=TaskFormat.HARBOR,
@@ -125,13 +125,13 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 ),
             ),
             config=CurationRecipe(
-                name=name,
+                name=split.name,
                 version=VERSION,
-                source=HfSource(REPO, REVISION, FILES, SourceFormat.GENERATED, select=select, read=package_rows),
+                source=HfSource(REPO, REVISION, FILES, SourceFormat.GENERATED, select=split.select, read=package_rows),
                 convert=convert_package,
-                intended_use=intended_use,
+                intended_use=split.intended_use,
             ),
             pipeline=process_rows,
         )
-        for name, variant, intended_use, select in split_sources("nibbling-causal-structure-lab", is_held_out)
+        for split in split_sources("nibbling-causal-structure-lab", is_held_out)
     ]

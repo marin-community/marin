@@ -509,7 +509,7 @@ class TaskRolloutWorker:
             LoopJudgeCallback(
                 loop_judge_config,
                 projection.tokenizer,
-                judge_connection=None if judges is None else judges.connect(judges.settings.default),
+                connect=None if judges is None else partial(judges.connect, judges.settings.default),
             )
             if loop_judge_config.enabled
             else None

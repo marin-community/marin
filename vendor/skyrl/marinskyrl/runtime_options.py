@@ -18,7 +18,7 @@ class JudgeEndpoint:
     """One judge server and the environment variable that holds its key.
 
     ``base_url`` is an HTTP URL, or ``iris:///<endpoint name>`` for a server registered with the job's own cluster.
-    Workers look up an Iris name for each batch, so they follow a server that restarts at a new address.
+    Workers look up an Iris name again for each batch or loop-judge call, so they find a server that restarted.
     """
 
     base_url: str

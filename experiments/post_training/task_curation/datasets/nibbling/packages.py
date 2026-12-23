@@ -13,6 +13,7 @@ import io
 import tarfile
 import tomllib
 from collections.abc import Iterator
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -30,11 +31,21 @@ UPSTREAM_DATASET = "nibbling-environments"
 BUILD_PATH = "Nibbling environments"
 
 
-def split_sources(name: str, is_held_out: RowSelector) -> tuple[tuple[str, str | None, IntendedUse, RowSelector], ...]:
-    """The name, variant, use and row selector of an environment's training source and its held-out source."""
+@dataclass(frozen=True)
+class SourceSplit:
+    """One side of an environment's train and held-out split."""
+
+    name: str
+    variant: str | None
+    intended_use: IntendedUse
+    select: RowSelector
+
+
+def split_sources(name: str, is_held_out: RowSelector) -> tuple[SourceSplit, SourceSplit]:
+    """An environment's training source and its held-out source."""
     return (
-        (name, None, IntendedUse.TRAIN, partial(_is_training, is_held_out)),
-        (f"{name}-heldout", "heldout", IntendedUse.EVAL, is_held_out),
+        SourceSplit(name, None, IntendedUse.TRAIN, partial(_is_training, is_held_out)),
+        SourceSplit(f"{name}-heldout", "heldout", IntendedUse.EVAL, is_held_out),
     )
 
 

@@ -1,7 +1,7 @@
 """Outcome-gated loop judging before rollout buffer admission."""
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
@@ -352,11 +352,11 @@ class LoopJudgeCallback:
         self,
         config: LoopJudgeConfig,
         tokenizer: PreTrainedTokenizerBase,
-        judge_connection: JudgeConnection | None = None,
+        connect: Callable[[], JudgeConnection] | None = None,
     ):
         self.config = config
         self.tokenizer = tokenizer
-        self.judge_connection = judge_connection
+        self.connect = connect
         self.slots = asyncio.Semaphore(config.max_concurrent)
         rubric = Path(__file__).with_name("loop_judge_rubric.md").read_bytes()
         if hashlib.sha256(rubric).hexdigest() != RUBRIC_SHA256:
@@ -420,7 +420,8 @@ class LoopJudgeCallback:
             self.config.trace_root, trace.phase, str(trace.global_step), f"{uuid4().hex}.json"
         )
         await asyncio.to_thread(write_judge_trace, path, trace)
-        result = await call_loop_judge(self.spec, messages, self.judge_connection)
+        connection = None if self.connect is None else await asyncio.to_thread(self.connect)
+        result = await call_loop_judge(self.spec, messages, connection)
         flagged = result.verdict is not None and result.verdict.flagged
         penalty = -self.config.penalty if flagged and trace.phase == "train" else 0.0
         await asyncio.to_thread(write_judge_trace, path, replace(trace, result=result, penalty=penalty))

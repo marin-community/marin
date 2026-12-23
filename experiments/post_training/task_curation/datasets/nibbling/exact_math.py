@@ -117,7 +117,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_dataset=UPSTREAM_DATASET,
                 upstream_name="Nibbling exact-math",
                 subset="exact-math",
-                variant=variant,
+                variant=split.variant,
                 build_path=BUILD_PATH,
                 family="math-answer",
                 task_format=TaskFormat.HARBOR,
@@ -130,15 +130,15 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 ),
             ),
             config=CurationRecipe(
-                name=name,
+                name=split.name,
                 version=VERSION,
-                source=HfSource(REPO, REVISION, FILES, SourceFormat.GENERATED, select=select, read=package_rows),
+                source=HfSource(REPO, REVISION, FILES, SourceFormat.GENERATED, select=split.select, read=package_rows),
                 convert=convert_problem,
-                intended_use=intended_use,
+                intended_use=split.intended_use,
                 controls=Controls(golden=reference_answer),
                 grader=NIBBLING_EXACT_MATH_GRADER,
             ),
             pipeline=process_rows,
         )
-        for name, variant, intended_use, select in split_sources("nibbling-exact-math", is_held_out)
+        for split in split_sources("nibbling-exact-math", is_held_out)
     ]

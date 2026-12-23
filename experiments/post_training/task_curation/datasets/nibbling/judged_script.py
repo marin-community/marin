@@ -4,7 +4,7 @@
 """Grade one reply with a Nibbling package's own judge script.
 
 Each script calls its judge model itself. The runtime gives it a relay on the grading machine that forwards to
-the run's one judge endpoint and holds the real key, so a package needs only the relay's address, its key
+the run's endpoint for that judge model and holds the real key, so a package needs only the relay's address, its key
 variable and the endpoint's name for the model. The prompts, retries and scoring stay the package's.
 """
 
