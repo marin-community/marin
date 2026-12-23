@@ -9,10 +9,11 @@ import tarfile
 
 import pytest
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.backends.daytona.snapshot import validate_dockerfile
 from taskcompendium.models import TextMessage
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets.nibbling import exact_math
+from experiments.post_training.task_curation.datasets.nibbling import exact_math, swe_issue_fix
 from experiments.post_training.task_curation.datasets.nibbling.packages import package_rows
 from experiments.post_training.task_curation.tests.conversion import converted_task, fixture_context
 
@@ -79,3 +80,44 @@ def test_exact_math_places_a_family_in_one_split(tmp_path, family, held_out):
     selected = [source.config.source.select(row, fixture_context(source.config)) for source in exact_math.sources()]
 
     assert selected == [not held_out, held_out]
+
+
+SWE_CONFIG = """
+schema_version = "1.4"
+
+[metadata]
+repo = "owner/project"
+
+[verifier]
+environment_mode = "separate"
+
+[environment]
+network_mode = "no-network"
+workdir = "/project"
+"""
+
+
+def test_swe_rebench_images_build_where_add_is_refused(tmp_path):
+    base = "docker.io/swerebenchv2/project@sha256:" + "a" * 64
+    install = f"RUN tar -xzf {swe_issue_fix.GRADER_PYTHON_ARCHIVE} -C /opt\n"
+    row = archive_row(
+        tmp_path,
+        "owner__project-1",
+        {
+            "instruction.md": "Fix the bug.",
+            "task.toml": SWE_CONFIG,
+            "environment/Dockerfile": f"FROM {base}\n{swe_issue_fix.GRADER_PYTHON_ADD}{install}WORKDIR /project\n",
+            "tests/test.sh": "echo 1 > /logs/verifier/reward.txt",
+            "solution/solve.sh": "true",
+        },
+    )
+    source = next(source for source in swe_issue_fix.sources() if source.config.name.endswith("swe-rebench-recent"))
+
+    task = converted_task(source.config, row)
+
+    build = task.environment_requirements.docker_build
+    dockerfile = next(resource_bytes(file).decode() for file in build.files if file.path == "Dockerfile")
+    validate_dockerfile(dockerfile)
+    stage, image = dockerfile.split(f"FROM {base}\n")
+    assert swe_issue_fix.GRADER_PYTHON_URL in stage
+    assert image.index("COPY --from=grader-python") < image.index(install)
