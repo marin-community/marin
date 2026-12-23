@@ -225,7 +225,9 @@ def test_packed_snowball_scores_use_the_same_captured_expert_ids():
     attended = hax.named(jnp.asarray([[0, 1, 1, 1, 1, 1, 1, 1], [0, 0, 0, 1, 1, 1, 1, 1]]), (B, S))
     route_valid = attended.astype(bool).at[S, -1].set(False)
     # Supply recorded routes that don't follow the live router. The final targets have no predictor forward.
-    forced = hax.full((B, S, hax.Axis("layer", 2), hax.Axis("top_k", 1)), 3, dtype=jnp.int32)
+    row, position, layer = jnp.indices((B.size, S.size, cfg.num_layers))
+    expert = (row + position + 2 * layer) % cfg.num_experts
+    forced = hax.named(expert[..., None], (B, S, hax.Axis("layer", cfg.num_layers), hax.Axis("top_k", 1)))
     active = hax.ones((B, R), dtype=jnp.float32)
     with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
         model = SnowballLMHeadModel.init(hax.Axis("vocab", 32), cfg, key=jax.random.key(15))
