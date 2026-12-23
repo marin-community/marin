@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 TEST_MODEL_NAME = "tiny-random-llama"
 TEST_MAX_SEQ_LEN = 64
+GRPC_TIMEOUT = 30
 TEST_CHAT_TEMPLATE = (
     "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\n{% endfor %}"
     "{% if add_generation_prompt %}assistant: {% endif %}"
@@ -636,7 +637,7 @@ def test_grpc_generation_returns_exact_token_ids_and_scores(test_client):
             inference_pb2.GenerateRequest(
                 prompt_token_ids=prompt, max_new_tokens=2, temperature=0, seed=17, num_choices=2
             ),
-            timeout=30,
+            timeout=GRPC_TIMEOUT,
         )
         assert list(result.prompt_token_ids) == prompt
         assert len(result.choices) == 2
@@ -658,20 +659,26 @@ def test_grpc_generation_returns_exact_token_ids_and_scores(test_client):
                     inference_pb2.TokenSequence(token_ids=[stop]),
                 ],
             ),
-            timeout=30,
+            timeout=GRPC_TIMEOUT,
         )
         assert [list(choice.token_ids) for choice in stopped.choices] == [[stop], [stop]]
 
+
+def test_grpc_generation_rejects_invalid_requests(test_client):
+    _, server = test_client
+    prompt = [18, 7, 3, 18]
+    with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
+        stub = inference_pb2_grpc.InferenceStub(channel)
         with pytest.raises(grpc.RpcError) as invalid:
             stub.Generate(
                 inference_pb2.GenerateRequest(prompt_token_ids=prompt, max_new_tokens=TEST_MAX_SEQ_LEN),
-                timeout=30,
+                timeout=GRPC_TIMEOUT,
             )
         assert invalid.value.code() == grpc.StatusCode.INVALID_ARGUMENT
         with pytest.raises(grpc.RpcError) as unsupported:
             stub.Generate(
                 inference_pb2.GenerateRequest(prompt_token_ids=prompt, max_new_tokens=2, capture_router_replay=True),
-                timeout=30,
+                timeout=GRPC_TIMEOUT,
             )
         assert unsupported.value.code() == grpc.StatusCode.FAILED_PRECONDITION
 
@@ -698,7 +705,7 @@ def test_grpc_generation_returns_unwarped_policy_logprobs(inference_server_confi
             grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
         ):
             stub = inference_pb2_grpc.InferenceStub(channel)
-            response = stub.Generate(request, timeout=30)
+            response = stub.Generate(request, timeout=GRPC_TIMEOUT)
             assert response.logprob_mode == inference_pb2.LOGPROB_MODE_POLICY
             assert not response.choices[0].behavior_logprobs
             np.testing.assert_allclose(
@@ -707,7 +714,7 @@ def test_grpc_generation_returns_unwarped_policy_logprobs(inference_server_confi
 
             request.expected_logprob_mode = inference_pb2.LOGPROB_MODE_BEHAVIOR
             with pytest.raises(grpc.RpcError) as mismatch:
-                stub.Generate(request, timeout=30)
+                stub.Generate(request, timeout=GRPC_TIMEOUT)
             assert mismatch.value.code() == grpc.StatusCode.FAILED_PRECONDITION
     finally:
         server.shutdown()
@@ -731,7 +738,7 @@ def _assert_grpc_policy_fence(stub, server):
         request = inference_pb2.GenerateRequest(
             prompt_token_ids=[18, 7, 3], max_new_tokens=2, temperature=0, expected_policy_id=policy
         )
-        return stub.Generate(request, timeout=30).choices[0]
+        return stub.Generate(request, timeout=GRPC_TIMEOUT).choices[0]
 
     assert server.reload(lambda model: model, expected_version=0, policy_id="policy-a") == 1
     first = generate("policy-a")

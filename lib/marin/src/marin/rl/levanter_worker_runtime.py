@@ -42,6 +42,8 @@ from levanter.utils.mesh import MeshConfig
 from marin.rl.levanter_publication import SnowballPublication
 from marin.rl.levanter_worker_protocol import read_frame, write_frame
 
+_GRPC_ROLLOUTS = "grpc_rollouts"
+
 
 def _trainable_filter(model):
     mask = jax.tree.map(lambda _: True, model)
@@ -56,9 +58,9 @@ def _payload_fingerprint(payload: dict) -> str:
     digest = hashlib.sha256()
     for name in ("old_logprobs", "advantages", "policy_weights"):
         value = payload["arrays"].get(name)
-        if name == "old_logprobs" and payload.get("grpc_rollouts") is not None:
+        if name == "old_logprobs" and payload.get(_GRPC_ROLLOUTS) is not None:
             digest.update(name.encode())
-            for response, choice in payload["grpc_rollouts"]:
+            for response, choice in payload[_GRPC_ROLLOUTS]:
                 digest.update(hashlib.sha256(response).digest())
                 digest.update(str(choice).encode())
             continue
@@ -273,7 +275,7 @@ class NativePolicyRuntime:
             segment_ids=named("segment_ids", response=False) if "segment_ids" in source else None,
         )
 
-        grpc_rollouts = payload.get("grpc_rollouts")
+        grpc_rollouts = payload.get(_GRPC_ROLLOUTS)
         if grpc_rollouts is not None:
             rollouts = [
                 RolloutChoice(inference_pb2.GenerateResponse.FromString(response), choice)
