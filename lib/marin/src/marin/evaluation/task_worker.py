@@ -28,13 +28,19 @@ from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, pi_
 from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
+from rolloutengine.harness.conversational import (
+    CONVERSATIONAL_HARNESS,
+    DEFAULT_SIMULATOR_MAX_TOKENS,
+    ConversationalToolUseHarness,
+)
 from rolloutengine.harness.core import Harness
+from rolloutengine.harness.providers import default_tool_providers
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
-from taskcompendium.evaluation.spec import EpisodeAgent, OpencodeAgent, PiAgent
+from taskcompendium.evaluation.spec import ConversationalToolUseAgent, EpisodeAgent, OpencodeAgent, PiAgent
 from transformers import PreTrainedTokenizerBase
 from verifyit.modes.grade_judge import JudgeConnection
 
@@ -74,6 +80,7 @@ backs off between retries, and the session's model-turn timeout bounds them all.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
     {
         "shell": "2026.12.04.4",
+        CONVERSATIONAL_HARNESS: "2026.12.23.1",
         "terminus-2": "2026.12.17.1",
         PI_HARNESS: "2026.12.10.1",
         OPENCODE_HARNESS: "2026.12.22.1",
@@ -84,8 +91,14 @@ EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
 logger = logging.getLogger(__name__)
 
 
-def _shell(_agent: EpisodeAgent, _budget: EpisodeBudget) -> Harness:
-    return ShellHarness(command_timeout=None)
+def _shell_factory(client: AsyncOpenAI, model: str):
+    def shell(_agent: EpisodeAgent, _budget: EpisodeBudget) -> Harness:
+        return ShellHarness(
+            command_timeout=None,
+            tools=default_tool_providers(client=client, model=model),
+        )
+
+    return shell
 
 
 def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mapping[str, HarnessFactory]:
@@ -126,6 +139,14 @@ def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mappi
         )
         return opencode_harness(options)
 
+    def conversational(_agent: EpisodeAgent, budget: EpisodeBudget) -> Harness:
+        assert isinstance(_agent, ConversationalToolUseAgent)
+        return ConversationalToolUseHarness(
+            client=client,
+            model=config.model.name,
+            simulator_max_tokens=min(DEFAULT_SIMULATOR_MAX_TOKENS, budget.max_output_tokens),
+        )
+
     def terminus(_agent: EpisodeAgent, budget: EpisodeBudget) -> Harness:
         options = TerminusOptions(
             parser=TerminusParser.JSON,
@@ -145,7 +166,8 @@ def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mappi
         return mini_swe_harness(options, tokenizer)
 
     factories = {
-        "shell": _shell,
+        "shell": _shell_factory(client, config.model.name),
+        CONVERSATIONAL_HARNESS: conversational,
         "terminus-2": terminus,
         PI_HARNESS: pi,
         OPENCODE_HARNESS: opencode,

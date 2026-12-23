@@ -205,6 +205,12 @@ class ShellAgent(EvaluationModel):
     kind: Literal["shell"] = "shell"
 
 
+class ConversationalToolUseAgent(EvaluationModel):
+    """NeMo-Gym's simulated user, tool and judge loop for conversational tool use."""
+
+    kind: Literal["conversational-tool-use"] = "conversational-tool-use"
+
+
 class TerminusAgent(EvaluationModel):
     """Harbor's Terminus 2, driving a tmux session with its JSON response format."""
 
@@ -253,7 +259,8 @@ class MiniSweAgent(EvaluationModel):
 
 
 EpisodeAgent = Annotated[
-    ShellAgent | TerminusAgent | PiAgent | OpencodeAgent | MiniSweAgent, Field(discriminator="kind")
+    ShellAgent | ConversationalToolUseAgent | TerminusAgent | PiAgent | OpencodeAgent | MiniSweAgent,
+    Field(discriminator="kind"),
 ]
 
 

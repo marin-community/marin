@@ -57,6 +57,7 @@ from taskcompendium.evaluation.corpus import (
 from taskcompendium.evaluation.selection import EvaluationTokenizer
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
+    ConversationalToolUseAgent,
     EpisodeInputs,
     EpisodeLimits,
     EvaluationItem,
@@ -94,6 +95,7 @@ from verifyit.modes.grade_judge import JudgeConnection
 
 from marin.evaluation.task_worker import (
     EPISODE_HARNESS_REVISIONS,
+    JUDGE_API_KEY,
     JUDGE_ENDPOINT,
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
@@ -127,6 +129,7 @@ POOL_TASK_KEY = "POOL_TASK_KEY"
 TASK_SPEC_COLUMN = "task_spec"
 HARNESS_OPENCODE = "opencode"
 HARNESS_SHELL = "shell"
+HARNESS_CONVERSATIONAL = "conversational-tool-use"
 HARNESS_TERMINUS = "terminus-2"
 HARNESS_MINI_SWE = "mini-swe-agent"
 HARNESS_CHAT = "chat"
@@ -488,6 +491,8 @@ def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -
         agent = OpencodeAgent()
     elif shard.harness == HARNESS_SHELL:
         agent = ShellAgent()
+    elif shard.harness == HARNESS_CONVERSATIONAL:
+        agent = ConversationalToolUseAgent()
     elif shard.harness == HARNESS_TERMINUS:
         agent = TerminusAgent()
     elif shard.harness == HARNESS_MINI_SWE:
@@ -944,6 +949,7 @@ def execute_shard(
     config: EvaluationRunConfig,
     endpoint: str,
     api_key: str,
+    judge_connection: JudgeConnection | None = None,
 ) -> None:
     """Run the shard once against a served model; unfinished attempts retry in a later shard."""
     config = execution_config(config)
@@ -967,6 +973,7 @@ def execute_shard(
                 harnesses=episode_harnesses(config, client),
                 completion_model=CompletionModel(client, config.model.name),
                 tokenizer=tokenizer,
+                judge_connection=judge_connection,
             )
 
     asyncio.run(run())
@@ -1033,8 +1040,10 @@ def run_shard_worker(
     shards = {row.shard_id: row for row in read_shard_manifest(manifest)}
     if shard_id not in shards:
         raise KeyError(f"No shard {shard_id!r} in {manifest}")
-    if get_secret(JUDGE_ENDPOINT):
-        raise ValueError("Seed-task shard rollouts grade in a separate pass and need no judge")
+    judge_endpoint = get_secret(JUDGE_ENDPOINT)
+    judge_connection = (
+        JudgeConnection(base_url=judge_endpoint, api_key=require_secret(JUDGE_API_KEY)) if judge_endpoint else None
+    )
     config = EvaluationRunConfig.model_validate_json(StoragePath(config_path).read_text())
     execute_shard(
         shards[shard_id],
@@ -1044,6 +1053,7 @@ def run_shard_worker(
         config=config,
         endpoint=require_secret(SOLVER_ENDPOINT),
         api_key=require_secret(SOLVER_API_KEY),
+        judge_connection=judge_connection,
     )
 
 
