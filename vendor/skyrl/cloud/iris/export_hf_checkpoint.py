@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -54,7 +55,6 @@ from rigging.timing import Duration
 
 from cloud.iris.launch_config import RunMode, SubmissionMode, load_launch_config, validate_launch_config
 from cloud.iris.paths import PROJECT_ROOT
-from cloud.iris.rl_config_translation import RL_ENTRYPOINTS
 from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, IRIS_TASK_IMAGE
 from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_profile_for_strategy, task_setup_command
 from cloud.iris.submission import submission_client
@@ -89,7 +89,6 @@ from skyrl_train.hf_export_schema import (
 from skyrl_train.hf_publisher import publish_verified_hf_export
 from skyrl_train.hf_model_io import has_completed_hf_model_export, verify_hf_model_export
 from skyrl_train.io import io
-from skyrlrecipe import RLEntrypoint
 
 
 @dataclass(frozen=True)
@@ -240,11 +239,11 @@ def _learner_export_source(request: HFExportRequest) -> str:
 
 
 def build_command(spec: ExportJobSpec, *, forward_env: tuple[str, ...] = ()) -> list[str]:
-    """Return the config-native command for an export-only run."""
+    """Build the command for a native learner conversion or a SkyRL export job."""
     if native := spec.levanter:
         request = spec.request
         return [
-            "python", "-m", RL_ENTRYPOINTS[RLEntrypoint.LEVANTER_EXPORT],
+            "python", "-m", "experiments.post_training.mochi_levanter.checkpoint_export",
             "--checkpoint", _learner_export_source(request), "--destination", policy_export_path(request.export_path, request.step),
             "--step", str(request.step), "--source-revision", native.source_revision,
             "--tokenizer-uri", native.tokenizer_uri, "--tokenizer-revision", native.tokenizer_revision,
@@ -443,7 +442,11 @@ def _run_levanter_export(spec: ExportJobSpec, command: list[str]) -> None:
     _submit_cpu_job(
         spec, name=spec.job_name or f"levanter-export-{request.step}", source=request.checkpoint_path,
         entrypoint=Entrypoint.from_command(*command),
-        resources=ResourceSpec(cpu=16, memory=MOCHI_LEARNER_EXPORT_MEMORY_BYTES, disk="64GiB"),
+        resources=ResourceSpec(
+            cpu=spec.cpu if spec.cpu is not None else 16,
+            memory=spec.memory if spec.memory is not None else MOCHI_LEARNER_EXPORT_MEMORY_BYTES,
+            disk=spec.disk if spec.disk is not None else "64GiB",
+        ),
         environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}, extras=["cpu", "dedup"], sync_packages=["marin-core"]),
     )
 
@@ -533,6 +536,8 @@ def submit_requested_export(spec: ExportJobSpec, command: list[str]) -> None:
 
 def _export_job_spec(training_config: DictConfig, request: HFExportRequest) -> ExportJobSpec:
     allocation = training_config.iris.allocation
+    # Only the distributed exporter reuses the training worker geometry.
+    native = training_config.skyrl.trainer.strategy == "levanter"
     return ExportJobSpec(
         request=request,
         cluster=str(training_config.iris.cluster),
@@ -544,9 +549,9 @@ def _export_job_spec(training_config: DictConfig, request: HFExportRequest) -> E
         cluster_config=training_config.iris.cluster_config,
         target_cluster=training_config.iris.target_cluster,
         parent_cluster_config=training_config.iris.parent_cluster_config,
-        cpu=float(allocation.cpu),
-        memory=str(allocation.memory),
-        disk=str(allocation.disk),
+        cpu=None if native else float(allocation.cpu),
+        memory=None if native else str(allocation.memory),
+        disk=None if native else str(allocation.disk),
         allocation_gpus_per_node=int(allocation.gpus_per_node),
     )
 
@@ -580,7 +585,7 @@ def _pinned_tokenizer(training: DictConfig) -> tuple[str, str]:
 
 def _print_export_command(spec: ExportJobSpec, command: list[str]) -> None:
     print("[export-hf] converting checkpoint step", spec.request.step)
-    print("[export-hf]", " ".join(command))
+    print("[export-hf]", shlex.join(command))
 
 
 def export_terminal_policy(

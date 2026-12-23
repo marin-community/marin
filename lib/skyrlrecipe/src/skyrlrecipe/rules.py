@@ -15,11 +15,10 @@ class RLEntrypoint(StrEnum):
     STANDARD = "standard"
     TASKCOMPENDIUM = "taskcompendium"
     LEVANTER_TRAIN = "levanter_train"
-    LEVANTER_EXPORT = "levanter_export"
 
     @property
     def strategy(self) -> str:
-        if self in (self.LEVANTER_TRAIN, self.LEVANTER_EXPORT):
+        if self is self.LEVANTER_TRAIN:
             return "levanter"
         return "megatron"
 
