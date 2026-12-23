@@ -36,10 +36,14 @@ from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
 from verifyit.spec import MathSpec
 
+CHAT_SOURCE = "MBZUAI/medix-rl-data"
+AGENTIC_SOURCE = "math_tir"
 POOL_COLUMNS = [
     "POOL_TASK_KEY",
     "TASK",
     "SOURCE",
+    "MODE",
+    "MODE_BASIS",
     "MODEL",
     "HARNESS",
     "RESPONSE",
@@ -51,6 +55,9 @@ POOL_COLUMNS = [
     "ENVIRONMENT",
     "ENVIRONMENT_FILES",
     "WORKDIR",
+    "VERIFIER_RESOURCES",
+    "OUTPUT_PATHS",
+    "ANSWER_TYPE",
 ]
 DOCKERFILE_ENVIRONMENT = {
     "type": "dockerfile",
@@ -65,12 +72,20 @@ IMAGE_ENVIRONMENT = {
 
 
 def pool_row(
-    task_id: str, *, environment: object = "", files: object = "", harness: str = "", task_key: str | None = None
+    task_id: str,
+    *,
+    environment: object = "",
+    files: object = "",
+    harness: str = "",
+    task_key: str | None = None,
+    mode: str = "chat",
 ) -> dict:
     return {
         "POOL_TASK_KEY": task_key or task_id,
         "TASK": f"Question for {task_id}",
-        "SOURCE": "fixture/source",
+        "SOURCE": AGENTIC_SOURCE if mode == "agentic" else CHAT_SOURCE,
+        "MODE": mode,
+        "MODE_BASIS": "row_environment" if mode == "agentic" else "no_executor",
         "MODEL": "",
         "HARNESS": harness,
         "RESPONSE": "",
@@ -115,7 +130,7 @@ def shard(
         license_lineage='{"verdict": "permitted"}',
         sandbox_org="data" if agentic else None,
         pool=pool,
-        pool_revision="pool-pin",
+        pool_revision="pool-mode-pin",
     )
 
 
@@ -181,11 +196,37 @@ def test_environment_keeps_a_pinned_image_and_its_resources():
     assert requirements.docker_build is None
 
 
+def test_an_environment_document_states_its_network_workspace_and_setup():
+    requirements = shards.environment_requirements(
+        json.dumps(
+            {
+                **IMAGE_ENVIRONMENT,
+                "network": "deny",
+                "working_directory": "/work",
+                "setup_commands": ["mkdir -p /work", "printf x > /work/Main.lean"],
+                "environment_variables": {"PATH": "/tmp/lean-shims:/usr/bin"},
+            }
+        ),
+        None,
+        "/workspace",
+    )
+
+    assert requirements.network is NetworkPolicy.DENY
+    assert requirements.working_directory == "/work"
+    assert requirements.setup_commands == ("mkdir -p /work", "printf x > /work/Main.lean")
+    assert requirements.environment_variables == {"PATH": "/tmp/lean-shims:/usr/bin"}
+
+
+def test_an_environment_document_without_a_network_allows_it():
+    requirements = shards.environment_requirements(json.dumps(IMAGE_ENVIRONMENT), None, None)
+    assert requirements.network is NetworkPolicy.ALLOW
+
+
 def test_absolute_setup_files_become_machine_resources(tmp_path):
     files = json.dumps({"/workspace/brief.docx": "base64:" + "aGVsbG8=", "context.py": "print(1)\n"})
     pool = write_pool(
         tmp_path / "pool.parquet",
-        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, files=files, harness="pi")],
+        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, files=files, harness="pi", mode="agentic")],
     )
     rows = shards.read_seed_rows(pool, ["fixture:a"])
     task = shards.seed_task_spec(
@@ -231,7 +272,7 @@ def test_environment_accepts_a_raw_dockerfile_and_rejects_a_missing_one():
 def test_seed_task_carries_the_pools_provenance_and_no_grader(tmp_path):
     pool = write_pool(
         tmp_path / "pool.parquet",
-        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, harness="pi")],
+        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, harness="pi", mode="agentic")],
     )
     rows = shards.read_seed_rows(pool, ["fixture:a"])
     task = shards.seed_task_spec(
@@ -244,7 +285,7 @@ def test_seed_task_carries_the_pools_provenance_and_no_grader(tmp_path):
     assert task.labels["license_lineage"] == '{"verdict": "permitted"}'
     assert task.labels["harness"] == "pi"
     assert task.source.dataset == pool
-    assert task.source.revision == "pool-pin"
+    assert task.source.revision == "pool-mode-pin"
     assert task.source.row == "s:0"
     assert isinstance(task.grader, NoGrader)
     assert task.grader.contract == {"grader": "exact-match verifier"}
@@ -254,7 +295,7 @@ def test_seed_task_carries_the_pools_provenance_and_no_grader(tmp_path):
 def test_an_agentic_corpus_binds_its_harness_and_limits(tmp_path):
     pool = write_pool(
         tmp_path / "pool.parquet",
-        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, harness="pi")],
+        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, harness="pi", mode="agentic")],
     )
     fixture = shard(pool, ("fixture:a",), agentic=True, harness="pi")
     rows = shards.read_seed_rows(pool, fixture.task_keys)
@@ -530,6 +571,44 @@ def test_main_reports_a_dry_run(tmp_path, monkeypatch, capsys):
     shards.main()
 
     assert json.loads(capsys.readouterr().out) == {"shard": "fixture-source-1", "tasks": 1, "written": 0, "pending": 1}
+
+
+def test_a_row_carries_its_verifier_resources_output_paths_and_answer_type(tmp_path):
+    verifier = [
+        {
+            "path": "config.json",
+            "source": {"kind": "inline_file", "content_base64": "eyJhIjogMX0="},
+        }
+    ]
+    row = pool_row("fixture:lean-1", environment=IMAGE_ENVIRONMENT, harness="pi", mode="agentic")
+    row.update(
+        {
+            "VERIFIER_RESOURCES": json.dumps(verifier),
+            "OUTPUT_PATHS": json.dumps(["/work/Main.lean"]),
+            "ANSWER_TYPE": "file",
+        }
+    )
+    pool = write_pool(
+        tmp_path / "pool.parquet",
+        [
+            {
+                **row,
+                "VERIFIER_RESOURCES": json.dumps(verifier),
+                "OUTPUT_PATHS": json.dumps(["/work/Main.lean"]),
+                "ANSWER_TYPE": "file",
+            }
+        ],
+    )
+    rows = shards.read_seed_rows(pool, ["fixture:lean-1"])
+    task = shards.seed_task_spec(
+        rows["fixture:lean-1"],
+        shard=shard(pool, ("fixture:lean-1",), agentic=True, harness="pi"),
+        source_row="s:0",
+    )
+
+    assert [resource.path for resource in task.resources.verifier] == ["config.json"]
+    assert task.output_paths == ("/work/Main.lean",)
+    assert task.answer_type is AnswerType.FILE
 
 
 def test_canonical_atlas_task_spec_preserves_grader_and_context(tmp_path):

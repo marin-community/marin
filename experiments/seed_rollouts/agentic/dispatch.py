@@ -81,6 +81,10 @@ def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str, sta
         "uv",
         "run",
         "--no-sync",
+        # RDKit grades a composition-to-SMILES row in process with verifyit's smiles mode, so the
+        # runner's own environment carries it.
+        "--with",
+        "rdkit",
         "python",
         RUNNER,
         "--manifest",

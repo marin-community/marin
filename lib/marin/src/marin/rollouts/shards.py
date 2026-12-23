@@ -112,6 +112,7 @@ from marin.rollouts.evaluation import (
     HarnessFactory,
     run_evaluation,
 )
+from marin.rollouts.task_modes import TaskMode, require_task_mode
 
 logger = logging.getLogger(__name__)
 
@@ -305,12 +306,18 @@ def environment_requirements(
     files, _ = setup_files(environment_files)
     common: dict[str, Any] = {
         "command_semantics": CommandSemantics.LINUX_PROCESS,
-        "network": NetworkPolicy.ALLOW,
-        "working_directory": workdir or None,
+        "network": NetworkPolicy(document.get("network", NetworkPolicy.ALLOW)),
+        "working_directory": document.get("working_directory") or workdir or None,
     }
     for name in ("cpus", "memory_mb"):
         if document.get(name) is not None:
             common[name] = document[name]
+    if document.get("setup_commands"):
+        # A task whose toolchain needs a prepared workspace (a shim on PATH, a file written before the
+        # first turn) states the commands here; Shellbox runs them as the machine starts.
+        common["setup_commands"] = tuple(document["setup_commands"])
+    if document.get("environment_variables"):
+        common["environment_variables"] = dict(document["environment_variables"])
     if document.get("storage_mb") is not None:
         # The program applies the provider's disk cap on every deployment, so a task's applied disk
         # matches between a local calibration and a cluster run; the row records both values.
@@ -370,12 +377,17 @@ def _row_grader(raw_grader: str | None) -> Grader:
 
 
 def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) -> TaskSpec:
-    """Build the TaskSpec of one pool row.
+    """Build the TaskSpec of one pool row, keeping the pool's task text, environment and grading terms.
 
     Rows carrying a canonical Atlas ``task_spec`` JSON document are validated and preserved verbatim
     (keeping their native context, tools, environment, verifier resources, and inline grader), with
-    the shard's provenance labels and Daytona disk cap applied.
+    the shard's provenance labels, mode gate and Daytona disk cap applied.
     """
+    mode = require_task_mode(
+        row,
+        mode=TaskMode.AGENTIC if shard.agentic else TaskMode.CHAT,
+        pool_revision=shard.pool_revision,
+    )
     canonical_json = row.get(TASK_SPEC_COLUMN)
     if isinstance(canonical_json, str) and canonical_json.strip():
         canonical = TaskSpec.model_validate_json(canonical_json)
@@ -403,7 +415,10 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
                     "task_license": row["LICENSE"],
                     "license_lineage": shard.license_lineage or "",
                     "harness": shard.harness,
+                    "backend": row["BACKEND"] or "",
+                    "grader": row["GRADER"] or "",
                     "pool_task_id": row["TASK_ID"],
+                    "mode": mode.value if mode else "legacy",
                     "declared_disk_gb": "" if declared_mb is None else str(math.ceil(declared_mb / 1024)),
                     "applied_disk_gb": str(math.ceil(applied_mb / 1024)),
                 },
@@ -421,6 +436,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         "backend": row["BACKEND"] or "",
         "grader": row["GRADER"] or "",
         "pool_task_id": row["TASK_ID"],
+        "mode": mode.value if mode else "legacy",
         "declared_disk_gb": "" if declared_disk is None else str(declared_disk),
         "applied_disk_gb": str(applied_disk),
     }
@@ -440,10 +456,14 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
             else EnvironmentRequirements()
         ),
         resources=ResourceGroups(
-            worker=tuple(_inline_file(path, payload) for path, payload in sorted(uploaded.items()))
+            worker=tuple(_inline_file(path, payload) for path, payload in sorted(uploaded.items())),
+            verifier=tuple(
+                TaskResource.model_validate(resource) for resource in json.loads(row.get("VERIFIER_RESOURCES") or "[]")
+            ),
         ),
-        answer_type=AnswerType.TEXT,
+        answer_type=AnswerType(row.get("ANSWER_TYPE") or AnswerType.TEXT.value),
         answer_format=PlainText(),
+        output_paths=tuple(json.loads(row.get("OUTPUT_PATHS") or "[]")),
         grader=_row_grader(row["GRADER"]),
         tags=(SEED_TASK_TAG,),
         labels=labels,
