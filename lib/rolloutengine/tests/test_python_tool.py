@@ -27,7 +27,7 @@ from taskcompendium.models import (
 
 @pytest.mark.asyncio
 async def test_stateful_python_provider_persists_state_across_cells():
-    provider = StatefulPythonToolProvider(cell_timeout=5.0)
+    provider = StatefulPythonToolProvider()
     requirement = ProviderRequirement(action_interface=STATEFUL_PYTHON_INTERFACE, initial_state={})
     task = TaskSpec(
         id="math-tir-fixture",

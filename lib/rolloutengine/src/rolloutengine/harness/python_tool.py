@@ -16,14 +16,13 @@ from rolloutengine.harness.shell import ToolCallResult, ToolContext, ToolProvide
 
 STATEFUL_PYTHON_INTERFACE = "nemotron-agent:ns_tools_simple_agent"
 STATEFUL_PYTHON_TOOL_NAME = "stateful_python_code_exec"
-DEFAULT_CELL_TIMEOUT = 10.0
 MAX_OUTPUT_CHARS = 16_000
 
 STATEFUL_PYTHON_DEFINITION = FunctionDefinition(
     name=STATEFUL_PYTHON_TOOL_NAME,
     description=(
         "Call this function to execute Python code in a stateful Jupyter notebook environment. "
-        "Python will respond with the output of the execution or time out after 10.0 seconds."
+        "Python will respond with the output of the execution."
     ),
     parameters={
         "type": "object",
@@ -79,9 +78,8 @@ def _format_cell_output(payload: dict[str, object]) -> str:
 class _LocalStatefulPythonSession:
     """In-process async subprocess stateful Python REPL for one attempt."""
 
-    def __init__(self, process: asyncio.subprocess.Process, timeout: float):
+    def __init__(self, process: asyncio.subprocess.Process):
         self._process = process
-        self._timeout = timeout
         self._lock = asyncio.Lock()
 
     async def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallResult:
@@ -95,12 +93,7 @@ class _LocalStatefulPythonSession:
                 return ToolCallResult(content="Python kernel has exited")
             self._process.stdin.write((json.dumps({"code": code}) + "\n").encode())
             await self._process.stdin.drain()
-            try:
-                raw = await asyncio.wait_for(self._process.stdout.readline(), timeout=self._timeout)
-            except TimeoutError:
-                self._process.kill()
-                await self._process.wait()
-                return ToolCallResult(content=f"Execution timed out after {self._timeout:.1f} seconds.")
+            raw = await self._process.stdout.readline()
             if not raw:
                 return ToolCallResult(content="Python kernel exited unexpectedly.")
             return ToolCallResult(content=_format_cell_output(json.loads(raw.decode())))
@@ -114,9 +107,8 @@ class _LocalStatefulPythonSession:
 class _MachineStatefulPythonSession:
     """Execute stateful Python cells inside a Shellbox task machine by persisting cell history in /tmp."""
 
-    def __init__(self, context: ToolContext, timeout: float):
+    def __init__(self, context: ToolContext):
         self._context = context
-        self._timeout = timeout
         self._cells: list[str] = []
 
     async def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallResult:
@@ -149,11 +141,11 @@ class _MachineStatefulPythonSession:
             Command(
                 argv=("python3", "-I", "-c", runner),
                 stdin=json.dumps(candidate).encode(),
-                timeout=self._timeout,
+                timeout=None,
             )
         )
         if result.exit_code is None:
-            return ToolCallResult(content=f"Execution timed out after {self._timeout:.1f} seconds.")
+            return ToolCallResult(content="Python kernel exited without status.")
         stdout = result.stdout.decode("utf-8", "replace").strip()
         if not stdout:
             stderr = result.stderr.decode("utf-8", "replace").strip()
@@ -171,14 +163,12 @@ class _MachineStatefulPythonSession:
 class StatefulPythonToolProvider:
     """``ToolProvider`` for ``stateful_python_code_exec`` (``nemotron-agent:ns_tools_simple_agent``)."""
 
-    cell_timeout: float = DEFAULT_CELL_TIMEOUT
-
     def tools(self, requirement: ProviderRequirement) -> tuple[FunctionDefinition, ...]:
         return (STATEFUL_PYTHON_DEFINITION,)
 
     async def open(self, context: ToolContext) -> ToolProviderSession:
         if context.machine is not None:
-            return _MachineStatefulPythonSession(context, self.cell_timeout)
+            return _MachineStatefulPythonSession(context)
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-I",
@@ -189,4 +179,4 @@ class StatefulPythonToolProvider:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        return _LocalStatefulPythonSession(process, self.cell_timeout)
+        return _LocalStatefulPythonSession(process)

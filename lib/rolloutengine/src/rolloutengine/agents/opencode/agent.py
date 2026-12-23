@@ -54,7 +54,7 @@ CONFIG_RELATIVE_PATH = ".config/opencode/opencode.json"
 TITLE_AGENT = "title"
 """OpenCode's session-title agent. It asks the model for a name beside the episode's first request, which the model
 relay refuses as an overlapping request, and a run keeps no session to name, so every configuration disables it."""
-DISABLED_SUBAGENTS = (TITLE_AGENT, "explore", "general")
+DISABLED_SUBAGENTS = (TITLE_AGENT, "explore", "general", "summary")
 """OpenCode background/subagent roles that send concurrent model requests; disabled because ModelRelay serves one
 request at a time."""
 CONFIG_MARGIN_TOKENS = 1024
@@ -197,7 +197,13 @@ class OpencodeOptions:
                 PROVIDER: {
                     "npm": OPENAI_COMPATIBLE_PACKAGE,
                     "name": PROVIDER_DISPLAY_NAME,
-                    "options": {"baseURL": self.api_base, "apiKey": API_KEY},
+                    "options": {
+                        "baseURL": self.api_base,
+                        "apiKey": API_KEY,
+                        "timeout": False,
+                        "headerTimeout": False,
+                        "chunkTimeout": False,
+                    },
                     "models": {self.model: {"name": self.model, "limit": self.model_limit()}},
                 }
             },

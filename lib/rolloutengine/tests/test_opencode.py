@@ -76,13 +76,20 @@ def test_opencode_config_registers_the_relay_as_the_models_provider():
 
     provider = document["provider"]["hosted_vllm"]
     assert provider["npm"] == "@ai-sdk/openai-compatible"
-    assert provider["options"] == {"baseURL": "http://127.0.0.1:8788/v1", "apiKey": "EMPTY"}
+    assert provider["options"] == {
+        "baseURL": "http://127.0.0.1:8788/v1",
+        "apiKey": "EMPTY",
+        "timeout": False,
+        "headerTimeout": False,
+        "chunkTimeout": False,
+    }
     assert provider["models"] == {MODEL: {"name": MODEL, "limit": options.model_limit()}}
     assert document["mcp"] == {"search": {"type": "remote", "url": "http://127.0.0.1:9000/sse", "oauth": False}}
     assert document["agent"] == {
         "title": {"disable": True},
         "explore": {"disable": True},
         "general": {"disable": True},
+        "summary": {"disable": True},
     }
     assert document["permission"] == {"task": "deny"}
     assert "chat_template_kwargs" not in json.dumps(document)
