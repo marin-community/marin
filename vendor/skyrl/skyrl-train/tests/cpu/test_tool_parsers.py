@@ -46,8 +46,8 @@ def test_calls_come_from_the_text_after_the_thinking(reply, commands):
     # The client and the archive still see the thinking that came before the calls.
     content = extracted.content or ""
     assert reply.startswith(content)
-<<<<<<< HEAD
-    assert ("<|end_think|>" in content) == ("<|end_think|>" in reply)
+    for end in ("<|end_think|>", "</thinking>"):
+        assert (end in content) == (end in reply)
 
 
 @pytest.mark.parametrize(
@@ -89,9 +89,3 @@ def test_the_client_reports_a_call_that_the_parser_should_have_read(reply, unpar
     output = asyncio.run(DirectModelClient(inference).generate(request))
 
     assert output.get(UNPARSED_TOOL_CALLS_KEY, [False]) == [unparsed]
-||||||| 4f9705a433
-    assert ("<|end_think|>" in content) == ("<|end_think|>" in reply)
-=======
-    for end in ("<|end_think|>", "</thinking>"):
-        assert (end in content) == (end in reply)
->>>>>>> task/1083-tool-calls-after-thinking
