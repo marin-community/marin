@@ -3,6 +3,7 @@
 
 """The Nibbling environments' packages convert to tasks that keep the package's prompt and grading."""
 
+import base64
 import io
 import json
 import tarfile
@@ -12,8 +13,9 @@ from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.snapshot import validate_dockerfile
 from taskcompendium.models import TextMessage
 from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.stdio_mcp import StdioMcpServer
 
-from experiments.post_training.task_curation.datasets.nibbling import exact_math, swe_issue_fix
+from experiments.post_training.task_curation.datasets.nibbling import causal_structure_lab, exact_math, swe_issue_fix
 from experiments.post_training.task_curation.datasets.nibbling.packages import package_rows
 from experiments.post_training.task_curation.tests.conversion import converted_task, fixture_context
 
@@ -23,6 +25,38 @@ schema_version = "1.4"
 [metadata]
 family_id = "{family}"
 difficulty = "hard"
+"""
+
+
+CAUSAL_CONFIG = """
+schema_version = "1.4"
+artifacts = ["/workspace/answer.json", "/audit/lab_ledger.jsonl"]
+
+[metadata]
+family_id = "chain"
+
+[environment]
+network_mode = "no-network"
+workdir = "/workspace"
+
+[[environment.mcp_servers]]
+name = "task-tools"
+transport = "stdio"
+command = "python3"
+args = ["/opt/task-tools/runtime.py"]
+
+[agent]
+user = "solver"
+
+[verifier]
+environment_mode = "separate"
+
+[verifier.env]
+CSL_INSTANCE_B64 = "{instance}"
+"""
+TOOL_REGISTRY = """
+TOOLS = [{"name": "lab_sample", "description": "Draw rows.", "inputSchema": {"type": "object", "properties": {}}}]
+raise RuntimeError("Converting a task must not run its registry")
 """
 
 
@@ -80,6 +114,41 @@ def test_exact_math_places_a_family_in_one_split(tmp_path, family, held_out):
     selected = [source.config.source.select(row, fixture_context(source.config)) for source in exact_math.sources()]
 
     assert selected == [not held_out, held_out]
+
+
+def test_causal_lab_advertises_the_packages_tools_and_runs_its_server(tmp_path):
+    instance = {"names": ["a", "b"], "named_edges": [["a", "b"]], "named_confounded": None}
+    encoded = base64.b64encode(json.dumps(instance).encode()).decode()
+    base = f"FROM python:3.11@sha256:{'0' * 64}\n"
+    row = archive_row(
+        tmp_path,
+        "fixture-lab",
+        {
+            "instruction.md": "Recover the graph.\n",
+            "task.toml": CAUSAL_CONFIG.format(instance=encoded),
+            "environment/Dockerfile": base,
+            "environment/task_tools.py": TOOL_REGISTRY,
+            "tests/Dockerfile": base,
+            "tests/test.sh": "true",
+        },
+    )
+
+    task = converted_task(causal_structure_lab.sources()[0].config, row)
+
+    server = StdioMcpServer.model_validate(task.environment_requirements.tool_providers["task-tools"].initial_state)
+    assert server.command == ("python3", "/opt/task-tools/runtime.py")
+    assert [(tool.name, tool.description) for tool in server.tools] == [("lab_sample", "Draw rows.")]
+
+
+def test_graph_shape_ignores_names_but_not_structure():
+    chain = causal_structure_lab.graph_shape(3, [(0, 1), (1, 2)], [])
+
+    assert causal_structure_lab.graph_shape(3, [(2, 0), (0, 1)], []) == chain
+    assert causal_structure_lab.graph_shape(3, [(0, 1), (0, 2)], []) != chain
+    assert causal_structure_lab.graph_shape(3, [(0, 1)], [(1, 2)]) != chain
+    assert causal_structure_lab.graph_shape(3, [(0, 1)], [(2, 1)]) == causal_structure_lab.graph_shape(
+        3, [(0, 1)], [(1, 2)]
+    )
 
 
 SWE_CONFIG = """

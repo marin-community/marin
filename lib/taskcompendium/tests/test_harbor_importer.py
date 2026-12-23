@@ -591,7 +591,11 @@ def test_environments_without_services_keep_their_serialized_form():
         ),
         (
             {"task.toml": '[[environment.mcp_servers]]\nname = "search"\nurl = "http://localhost:9000/sse"\n'},
-            "MCP servers outside a Compose service group",
+            "is not served by a Compose sidecar endpoint",
+        ),
+        (
+            {"task.toml": '[[environment.mcp_servers]]\nname = "lab"\ntransport = "stdio"\ncommand = "lab-server"\n'},
+            "stdio MCP server 'lab' without a command and known tools",
         ),
         (
             {"environment/Dockerfile": "ARG BASE\nFROM ${BASE}\n"},

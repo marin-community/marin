@@ -16,6 +16,7 @@ import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -62,6 +63,7 @@ from taskcompendium.models import (
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
+    FunctionDefinition,
     Grader,
     GraderMachine,
     GraderPlacement,
@@ -99,6 +101,7 @@ PACKAGE_REWARD = FileReward(
 )
 """Harbor's reward files: ``reward.json`` first, with its other numeric keys as detail, then ``reward.txt``."""
 METADATA_LABELS = ("category", "difficulty")
+NO_STDIO_TOOLS: Mapping[str, tuple[FunctionDefinition, ...]] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -268,12 +271,14 @@ def _environment_files(config: HarborTaskConfig, directory: Path, sources: _Prim
 
 
 def _agent_environment(
-    config: HarborTaskConfig, main: LoweredSource, sources: _PrimarySources, pin: Pin
+    config: HarborTaskConfig,
+    main: LoweredSource,
+    sources: _PrimarySources,
+    pin: Pin,
+    stdio_tools: Mapping[str, tuple[FunctionDefinition, ...]],
 ) -> EnvironmentRequirements:
     environment = config.environment
     services = () if sources.compose is None else lower_sidecars(sources.compose, pin)
-    if environment.mcp_servers and sources.compose is None:
-        raise UnsupportedHarborFeature("MCP servers outside a Compose service group")
     compose_environment = {} if sources.compose is None else sources.compose.main_environment
     compose_workdir = None if sources.compose is None else sources.compose.main_working_directory
     # Only a service group has a runtime that polls readiness; a single machine polls while it is set up.
@@ -296,7 +301,7 @@ def _agent_environment(
         memory_mb=environment.memory_mb,
         storage_mb=environment.storage_mb,
         environment_variables={**environment.env, **compose_environment, **config.agent.env},
-        tool_providers=mcp_providers(environment.mcp_servers, services),
+        tool_providers=mcp_providers(environment.mcp_servers, services, stdio_tools),
         services=services,
         readiness=None if polled_at_setup else _readiness(environment.healthcheck),
     )
@@ -412,8 +417,12 @@ def lower_package(
     rule: GradingRule,
     image_digests: Mapping[str, str],
     job: JobSettings,
+    stdio_tools: Mapping[str, tuple[FunctionDefinition, ...]] = NO_STDIO_TOOLS,
 ) -> HarborTask:
     """Lower a package as ``job`` runs it; ``image_digests`` maps each :func:`image_references` entry to a digest.
+
+    ``stdio_tools`` gives the tools of each stdio MCP server by server name, because only the running server
+    lists them. Each server must keep the state that its tools share outside its own process.
 
     Raises ``UnsupportedHarborFeature`` for packages the TaskSpec cannot represent faithfully, and
     ``ValueError`` when an image reference has no resolved digest.
@@ -424,7 +433,7 @@ def lower_package(
     main = lower_source(sources.main, pin)
     if job.agent_install is not None:
         main = extend_source(main, job.agent_install)
-    agent = _agent_environment(config, main, sources, pin)
+    agent = _agent_environment(config, main, sources, pin, stdio_tools)
     grader = package_grader(config, rule, agent, _verifier_environment(config, directory, pin))
     task = TaskSpec(
         id=task_id,

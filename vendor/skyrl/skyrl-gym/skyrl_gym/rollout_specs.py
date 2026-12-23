@@ -8,11 +8,13 @@ from typing import Any
 from pydantic import BaseModel
 from rolloutengine.harness.fetch import FetchProvider
 from rolloutengine.harness.shell import ShellHarness, ToolProvider
+from rolloutengine.harness.stdio_mcp import StdioMcpProvider
 from shellbox.requirements import MachineRuntimeSpec
 from rolloutengine.models import RolloutLimits, TaskRolloutSpec, TraceMode
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.shell import ShellToolConfig
+from taskcompendium.stdio_mcp import STDIO_MCP_INTERFACE
 
 SHELLBOX_HARNESS = "shellbox"
 _SHELLBOX_PREFIX = SHELLBOX_HARNESS + ":"
@@ -54,7 +56,9 @@ def rollout_spec(
     )
 
 
-TOOL_PROVIDERS: Mapping[str, ToolProvider] = MappingProxyType({FETCH_ACTION_INTERFACE: FetchProvider()})
+TOOL_PROVIDERS: Mapping[str, ToolProvider] = MappingProxyType(
+    {FETCH_ACTION_INTERFACE: FetchProvider(), STDIO_MCP_INTERFACE: StdioMcpProvider()}
+)
 """Host tools every Shellbox harness serves, by action interface."""
 
 

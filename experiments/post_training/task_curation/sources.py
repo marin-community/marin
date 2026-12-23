@@ -45,6 +45,9 @@ from experiments.post_training.task_curation.datasets.lean import numina as lean
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
 from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
+from experiments.post_training.task_curation.datasets.nibbling import (
+    causal_structure_lab as nibbling_causal_structure_lab,
+)
 from experiments.post_training.task_curation.datasets.nibbling import exact_math as nibbling_exact_math
 from experiments.post_training.task_curation.datasets.nibbling import swe_issue_fix as nibbling_swe_issue_fix
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
@@ -139,6 +142,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *bixbench_instruction_following_fixes.sources(),
         *nemo_tool_calls.sources(),
         *campaign_releases.sources(),
+        *nibbling_causal_structure_lab.sources(),
         *nibbling_exact_math.sources(),
         *nibbling_swe_issue_fix.sources(),
         *judged_sources.sources(),

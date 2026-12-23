@@ -32,13 +32,17 @@ def package_rows(path: StoragePath, _context: ConversionContext) -> Iterator[dic
 
     Rows are recorded as JSON, which holds no bytes.
     """
-    name, archive = path.name.removesuffix(ARCHIVE_SUFFIX), path.read_bytes()
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
-        config = package.extractfile(f"tasks/{name}/{TASK_CONFIG}")
+    row = {"name": path.name.removesuffix(ARCHIVE_SUFFIX), "archive": base64.b64encode(path.read_bytes()).decode()}
+    yield {**row, "metadata": package_config(row)["metadata"]}
+
+
+def package_config(row: dict[str, Any]) -> dict[str, Any]:
+    """The parsed ``task.toml`` in a row's archive."""
+    with tarfile.open(fileobj=io.BytesIO(base64.b64decode(row["archive"])), mode="r:gz") as package:
+        config = package.extractfile(f"tasks/{row['name']}/{TASK_CONFIG}")
         if config is None:
-            raise ValueError(f"The archive of {name} holds no {TASK_CONFIG}")
-        metadata = tomllib.loads(config.read().decode())["metadata"]
-    yield {"name": name, "metadata": metadata, "archive": base64.b64encode(archive).decode()}
+            raise ValueError(f"The archive of {row['name']} holds no {TASK_CONFIG}")
+        return tomllib.loads(config.read().decode())
 
 
 def unpack(row: dict[str, Any], destination: Path) -> Path:
