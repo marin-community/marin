@@ -29,6 +29,7 @@ def call(command: str) -> str:
         (f"<|start_think|>Try {DRAFT}<|end_think|>{call('ls')}<|eot_id|>", ["ls"]),
         (f"<|start_think|>Plan.<|end_think|>{DRAFT}<|end_think|>{call('ls')}", ["ls"]),
         (f"<|start_think|>Maybe {call('rm x')}<|end_think|>{call('ls')}", ["ls"]),
+        (f"<thinking>Maybe {call('rm x')}</thinking>{call('ls')}", ["ls"]),
         (f"<|start_think|>Never closed. {call('ls')}", ["ls"]),
         (f"{call('ls')}{call('pwd')}", ["ls", "pwd"]),
         (f"<|start_think|>Plan.<|end_think|>{DRAFT}", []),
@@ -45,6 +46,7 @@ def test_calls_come_from_the_text_after_the_thinking(reply, commands):
     # The client and the archive still see the thinking that came before the calls.
     content = extracted.content or ""
     assert reply.startswith(content)
+<<<<<<< HEAD
     assert ("<|end_think|>" in content) == ("<|end_think|>" in reply)
 
 
@@ -52,6 +54,7 @@ def test_calls_come_from_the_text_after_the_thinking(reply, commands):
     ("reply", "unparsed"),
     [
         ("<|start_think|>draft <tool_call>oops<|end_think|>Done.", False),
+        ("<thinking>draft <tool_call>oops</thinking>Done.", False),
         (f"<|start_think|>Plan.<|end_think|>{DRAFT}", True),
         (f"<|start_think|>Never closed. {DRAFT}", True),
         (f"<|start_think|>Try {DRAFT}<|end_think|>{call('ls')}", False),
@@ -86,3 +89,9 @@ def test_the_client_reports_a_call_that_the_parser_should_have_read(reply, unpar
     output = asyncio.run(DirectModelClient(inference).generate(request))
 
     assert output.get(UNPARSED_TOOL_CALLS_KEY, [False]) == [unparsed]
+||||||| 4f9705a433
+    assert ("<|end_think|>" in content) == ("<|end_think|>" in reply)
+=======
+    for end in ("<|end_think|>", "</thinking>"):
+        assert (end in content) == (end in reply)
+>>>>>>> task/1083-tool-calls-after-thinking

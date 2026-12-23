@@ -381,6 +381,7 @@ async def test_a_stated_format_task_sends_only_the_source_turn():
     ("content", "requests", "invalid"),
     [
         ("<think>draft <tool_call>oops</think>Done.", 1, 0),
+        ("<thinking>draft <tool_call>oops</thinking>Done.", 1, 0),
         ("<think>Plan.</think><tool_call>oops", 2, 1),
         ("<think>Never closed. <tool_call>oops", 2, 1),
     ],

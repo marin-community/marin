@@ -9,9 +9,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from verifyit.adapters.completion import final_text
 from verifyit.compat import StrEnum
 from verifyit.json_objects import unique_object
+from verifyit.reasoning_markup import text_after_reasoning
 
 TOOL_OPEN = "<tool_call>"
 TOOL_CLOSE = "</tool_call>"
@@ -101,7 +101,7 @@ def tool_call_regions(text: str, *, initial_thinking: bool) -> tuple[ToolCallReg
 
 def has_unparsed_tool_call(text: str, message: Mapping[str, Any]) -> bool:
     """Whether a reply's text opens a tool call after its reasoning, but its parsed chat message holds none."""
-    return not message.get("tool_calls") and TOOL_OPEN in final_text(text)
+    return not message.get("tool_calls") and TOOL_OPEN in text_after_reasoning(text)
 
 
 def classify_tool_call_continuation(text: str) -> ToolCallStatus:
