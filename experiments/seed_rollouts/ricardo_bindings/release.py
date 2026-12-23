@@ -58,11 +58,10 @@ def _read(fs: AbstractFileSystem, path: str) -> list[dict[str, Any]]:
 def _graded_proof_keys(fs: AbstractFileSystem, runs_prefix: str) -> dict[str, list[dict[str, Any]]]:
     """Proof rows per split that wrote a real grade (non-null numeric grade and a graded outcome)."""
     found: dict[str, list[dict[str, Any]]] = {}
+    all_paths = [path for path, _ in fs.find(runs_prefix).items() if path.endswith(".parquet")]
     for split in sorted(TARGET_SPLITS):
-        paths: list[str] = []
-        for path, _ in fs.find(f"{runs_prefix}/{split}").items():
-            if path.endswith(f"pilot-ricardo-stage3-{split}.parquet"):
-                paths.append(path)
+        filename = f"pilot-ricardo-stage3-{split}.parquet"
+        paths = [path for path in all_paths if path.endswith(filename)]
         rows: list[dict[str, Any]] = []
         for path in sorted(paths):
             with fs.open(path, "rb") as stream:
