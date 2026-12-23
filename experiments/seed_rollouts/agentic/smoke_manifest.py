@@ -67,7 +67,7 @@ def main() -> None:
     configure_coreweave_s3()
     identities = teachers()
     held = held_keys(HELD)
-    shards = parquet_rows(StoragePath(SHARDS))
+    shards = list(parquet_rows(StoragePath(SHARDS)))
     chosen = []
     for harness, teacher in SMOKE_PAIRS:
         rows = [
