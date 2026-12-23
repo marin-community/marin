@@ -55,6 +55,7 @@ from levanter.grug.grug_moe import (
     OverlapParamGather,
     moe_mlp,
 )
+from levanter.grug._moe.common import MoeImplementation, resolve_moe_implementation
 from levanter.grug.loss import BlockSizes, fused_linear_softmax_cross_entropy_loss
 from levanter.grug.mxfp8 import ExpertMxfp8, mx_dense
 from levanter.grug.sharding import unshard
@@ -3953,8 +3954,9 @@ def _run_expert_bank(
             num_expert_waves=em.num_expert_waves,
             fp8_dispatch=em.fp8_dispatch,
             expert_mxfp8_sim=cfg.fp8_recipe == Fp8Recipe.MXFP8_SIM,
-            ragged_expert_mxfp8=_ragged_expert_mxfp8(cfg),
-            ragged_expert_mxfp8_dispatch=cfg.moe_mxfp8_dispatch,
+            ragged_expert_mxfp8=_ragged_expert_mxfp8(cfg, em.implementation),
+            ragged_expert_mxfp8_dispatch=cfg.moe_mxfp8_dispatch
+            and _ragged_expert_mxfp8(cfg, em.implementation) != ExpertMxfp8.NONE,
             expert_remat=em.expert_remat,
             overlap=overlap,
             overlap_param_gather=cfg.moe_overlap_param_gather,
@@ -3973,8 +3975,9 @@ def _run_expert_bank(
         overlap=overlap,
         overlap_param_gather=cfg.moe_overlap_param_gather,
         report_assignment_keep=cfg.moe_drop_renorm,
-        ragged_expert_mxfp8=_ragged_expert_mxfp8(cfg),
-        ragged_expert_mxfp8_dispatch=cfg.moe_mxfp8_dispatch,
+        ragged_expert_mxfp8=_ragged_expert_mxfp8(cfg, em.implementation),
+        ragged_expert_mxfp8_dispatch=cfg.moe_mxfp8_dispatch
+        and _ragged_expert_mxfp8(cfg, em.implementation) != ExpertMxfp8.NONE,
     )
 
 
@@ -4048,8 +4051,11 @@ def _drop_renorm_factor(
     return factor, stats
 
 
-def _ragged_expert_mxfp8(cfg: "GrugModelConfig") -> ExpertMxfp8:
+def _ragged_expert_mxfp8(cfg: "GrugModelConfig", implementation: MoeImplementation) -> ExpertMxfp8:
+    """MXFP8 experts run only on the ragged EP kernel; the dropless local backends (evals) stay bf16."""
     if cfg.fp8_recipe not in (Fp8Recipe.MXFP8_EXPERTS, Fp8Recipe.MXFP8):
+        return ExpertMxfp8.NONE
+    if resolve_moe_implementation(implementation) != "ragged_all_to_all":
         return ExpertMxfp8.NONE
     return ExpertMxfp8.ALL if cfg.mxfp8_expert_wgrad else ExpertMxfp8.ACTIVATIONS
 

@@ -99,7 +99,7 @@ def recipe_args() -> list[str]:
     args += ["--train-data", launch.TrainData.HARRIER_MAIN_COOLDOWN.value, "--num-steps", str(NUM_STEPS)]
     args += ["--eval-every", str(EVAL_EVERY), "--save-checkpoints", "--checkpoint-keep", str(CHECKPOINT_EVERY)]
     args += ["--resume-save-minutes", "60", "--ragged-transport", "device", "--pipeline-depth", "1"]
-    args += ["--max-retries", "3", "--job-env", f"XLA_FLAGS={xla_flags}"]
+    args += ["--max-retries", "100", "--job-env", f"XLA_FLAGS={xla_flags}"]
     args += ["--job-env", f"XLA_PYTHON_CLIENT_MEM_FRACTION={MEM_FRACTION}"]
     for setting in MODEL_SETTINGS:
         args += ["--model-set", setting]
