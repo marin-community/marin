@@ -21,7 +21,7 @@ guards against drift.
 
 import dataclasses
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple, Optional, Type, cast
+from typing import Any, Literal, NamedTuple, Optional, Type, cast, get_args
 
 import equinox as eqx
 import jax
@@ -147,6 +147,8 @@ _GATED_NORM_RANK = 128
 _LONG_ATTENTION_INTERVAL = 4
 _ROUTING_RENORM_SUM = 2.5
 _QK_RMS_NORM_EPS = 1e-6  # q/k rms_norm uses the function default 1e-6, NOT layer_norm_eps
+ProjectionImplementation = Literal["native", "fixed_schedule"]
+_FIXED_SCHEDULE: ProjectionImplementation = "fixed_schedule"
 # June 67B qk_mult (YaRN mscale 1.3*(0.1*ln(65536/8192)+1)); used as the field default and the
 # from_hf_config fallback so the two never drift. Real grug_moe exports always carry qk_mult.
 _DEFAULT_QK_MULT = 1.5703274004183786
@@ -226,7 +228,7 @@ class SnowballConfig(HFCompatConfig):
     qk_mult: float = _DEFAULT_QK_MULT
     rope: RotaryConfig = dataclasses.field(default_factory=RotaryConfig)
     attention_implementation: Optional[GrugAttentionImplementation] = None
-    projection_implementation: Literal["native", "fixed_schedule"] = dataclasses.field(
+    projection_implementation: ProjectionImplementation = dataclasses.field(
         default="native", metadata={"fingerprint_omit_value": "native"}
     )
     """Use fixed per-row dense projections in both learner and serving paths on TPUv4."""
@@ -252,7 +254,7 @@ class SnowballConfig(HFCompatConfig):
     tokenizer: Optional[str] = None
 
     def __post_init__(self) -> None:
-        if self.projection_implementation not in ("native", "fixed_schedule"):
+        if self.projection_implementation not in get_args(ProjectionImplementation):
             raise ValueError(f"Unknown Snowball projection implementation: {self.projection_implementation!r}")
         if self.num_heads % self.num_kv_heads != 0:
             raise ValueError("num_heads must be divisible by num_kv_heads for grouped-query attention")
@@ -455,7 +457,7 @@ class GatedNorm(eqx.Module):
     w_down: jax.Array
     w_up: jax.Array
     fp32_activations: bool = eqx.field(static=True, default=False)
-    projection_implementation: Literal["native", "fixed_schedule"] = eqx.field(static=True, default="native")
+    projection_implementation: ProjectionImplementation = eqx.field(static=True, default="native")
 
     @staticmethod
     def init(
@@ -464,7 +466,7 @@ class GatedNorm(eqx.Module):
         *,
         key: PRNGKeyArray,
         fp32_activations: bool = False,
-        projection_implementation: Literal["native", "fixed_schedule"] = "native",
+        projection_implementation: ProjectionImplementation = "native",
     ) -> "GatedNorm":
         k_down, k_up = random.split(key)
         return GatedNorm(
@@ -477,7 +479,7 @@ class GatedNorm(eqx.Module):
     @named_call
     def __call__(self, x: Float[Array, "... D"]) -> Float[Array, "... D"]:
         silu, sigmoid = (silu_fp32, sigmoid_fp32) if self.fp32_activations else (jax.nn.silu, jax.nn.sigmoid)
-        if self.projection_implementation == "fixed_schedule":
+        if self.projection_implementation == _FIXED_SCHEDULE:
             gate = sigmoid(_fixed_projection(silu(_fixed_projection(x, self.w_down)), self.w_up))
             return x * _partition_match(gate.astype(x.dtype), x)
         gate_hidden = jnp.einsum("...d,dr->...r", x, self.w_down)
@@ -541,7 +543,7 @@ class SnowballAttention(eqx.Module):
         head_dim = self.cfg.inferred_head_dim
 
         def project(weight):
-            if self.cfg.projection_implementation == "fixed_schedule":
+            if self.cfg.projection_implementation == _FIXED_SCHEDULE:
                 return _fixed_projection(x, weight)
             return jnp.einsum("bsh,hd->bsd", x, weight)
 
@@ -575,7 +577,7 @@ class SnowballAttention(eqx.Module):
         attn_out = attn_out - (dot / (v_norm_sq + 1e-6)) * aligned_v
         # Headwise gating: 2 * sigmoid(x @ attn_gate), one scalar per head.
         sigmoid = sigmoid_fp32 if self.cfg.fp32_activations else jax.nn.sigmoid
-        if self.cfg.projection_implementation == "fixed_schedule":
+        if self.cfg.projection_implementation == _FIXED_SCHEDULE:
             gate_logits = _fixed_projection(x, self.attn_gate)
             gate = _partition_match((2 * sigmoid(gate_logits))[..., None], attn_out)
         else:
@@ -586,7 +588,7 @@ class SnowballAttention(eqx.Module):
             (*attn_out.shape[:-2], attn_out.shape[-2] * attn_out.shape[-1]),
             out_sharding=_activation_spec("model"),
         )
-        if self.cfg.projection_implementation == "fixed_schedule":
+        if self.cfg.projection_implementation == _FIXED_SCHEDULE:
             return _partition_match(_fixed_projection(attn_out, self.w_o), x)
         return jnp.einsum("bsh,hd->bsd", attn_out, self.w_o, out_sharding=_activation_spec())
 
@@ -639,7 +641,7 @@ class DenseMLP(eqx.Module):
     w_up: jax.Array
     w_down: jax.Array
     fp32_activations: bool = eqx.field(static=True, default=False)
-    projection_implementation: Literal["native", "fixed_schedule"] = eqx.field(static=True, default="native")
+    projection_implementation: ProjectionImplementation = eqx.field(static=True, default="native")
 
     @staticmethod
     def init(
@@ -649,7 +651,7 @@ class DenseMLP(eqx.Module):
         *,
         key: PRNGKeyArray,
         fp32_activations: bool = False,
-        projection_implementation: Literal["native", "fixed_schedule"] = "native",
+        projection_implementation: ProjectionImplementation = "native",
     ) -> "DenseMLP":
         k_gate, k_up, k_down = random.split(key, 3)
         return DenseMLP(
@@ -663,7 +665,7 @@ class DenseMLP(eqx.Module):
     @named_call
     def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
         silu = silu_fp32 if self.fp32_activations else jax.nn.silu
-        if self.projection_implementation == "fixed_schedule":
+        if self.projection_implementation == _FIXED_SCHEDULE:
             gate = _fixed_projection(x, self.w_gate)
             up = _fixed_projection(x, self.w_up)
             return _partition_match(_fixed_projection(silu(gate) * up, self.w_down), x)
@@ -1174,7 +1176,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         }
 
     def project_logits(self, activations: NamedArray) -> NamedArray:
-        if self.config.projection_implementation == "native":
+        if self.config.projection_implementation != _FIXED_SCHEDULE:
             return super().project_logits(activations)
         logits = _fixed_projection(activations.array, self.transformer.output_proj)
         return hax.named(logits, (*activations.axes[:-1], self.Vocab))
@@ -1190,7 +1192,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         loss_dtype: Optional[jnp.dtype] = jnp.float32,
         logit_soft_cap: Optional[float] = None,
     ) -> jnp.ndarray | NamedArray:
-        if self.config.projection_implementation == "native":
+        if self.config.projection_implementation != _FIXED_SCHEDULE:
             return super()._loss_from_activations(
                 example,
                 activations,
@@ -1277,7 +1279,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
         hidden, cache_pages = jax.lax.scan(layer_step, hidden, (stacked, cache_pages, long_schedule))
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
-        if self.config.projection_implementation == "fixed_schedule":
+        if self.config.projection_implementation == _FIXED_SCHEDULE:
             logits = _fixed_projection(hidden, self.transformer.output_proj)
         else:
             logits = jnp.einsum(

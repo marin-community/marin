@@ -275,7 +275,7 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
         return self.project_logits(x)
 
     def project_logits(self, activations: NamedArray) -> NamedArray:
-        """Project the hidden state to vocabulary logits."""
+        """Use the same vocabulary projection for evaluation and next-token scoring."""
         return hax.dot(activations, self.get_lm_head(), axis=self.Embed)
 
     @abc.abstractmethod
