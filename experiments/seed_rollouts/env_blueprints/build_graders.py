@@ -18,6 +18,7 @@ import argparse
 import collections
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -42,7 +43,7 @@ COLUMNS = (
     "TASK",
     "UNGRADEABLE_REASON",
 )
-PROBE_CHARS = 60
+PROBE_CHARS = 24
 
 
 def pool_rows(pool: str, sources: frozenset[str]) -> dict[str, list[dict[str, Any]]]:
@@ -85,9 +86,17 @@ def textual_reference(row: dict[str, Any]) -> str | None:
     return None
 
 
-def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, Any]) -> list[dict[str, Any]]:
-    """One grader row per pool task of ``rule``'s source."""
+def stated_composition(task: str) -> str | None:
+    """The heavy-atom composition a composition task asks for, as the pool's own text states it."""
+    found = re.search(r"composition:\s*(\S+)", task)
+    return found.group(1) if found else None
+
+
+def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, Any]) -> tuple[list[dict[str, Any]], dict]:
+    """One grader row per pool task of ``rule``'s source, with what the join and the reference imply."""
     out = []
+    agree = 0
+    stated = 0
     for pool_row in rows:
         suffix = pool_row["TASK_ID"].split(":", 1)[1]
         if rule.shape.endswith("by_index"):
@@ -124,6 +133,19 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
             )
             continue
         grader, repaired = built
+        if rule.build == "smiles":
+            formula = str(grader["parameters"]["heavy_atom_formula"])
+            asked = stated_composition(pool_row["TASK"])
+            if asked is not None:
+                stated += 1
+                agree += int(asked == formula)
+            # The pool's own regex missed elements outside its alphabet, so the row states the composition
+            # RDKit reads from the same reference SMILES whenever the two disagree.
+            repaired = (
+                None
+                if asked == formula
+                else f"Generate a valid canonical SMILES string matching the heavy-atom composition: {formula}"
+            )
         out.append(
             {
                 "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
@@ -134,7 +156,12 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
                 "UNGRADEABLE_REASON": None,
             }
         )
-    return out
+    stats = {"stated_compositions": stated, "agreeing_compositions": agree}
+    if stated and rule.build == "smiles" and agree * 2 < stated:
+        raise ValueError(
+            f"{rule.source}: only {agree} of {stated} pool tasks state the composition its own reference SMILES has"
+        )
+    return out, stats
 
 
 def main() -> None:
@@ -156,7 +183,7 @@ def main() -> None:
     for rule in rules:
         logger.info("%s: reading its upstream dataset", rule.source)
         table = identity(rule)
-        built = graded_rows(rule, pool[rule.source], table)
+        built, stats = graded_rows(rule, pool[rule.source], table)
         rows.extend(built)
         graded = sum(1 for row in built if row["GRADER"] is not None)
         repaired = sum(1 for row in built if row["TASK"] is not None)
@@ -167,6 +194,7 @@ def main() -> None:
             "repaired_task_text": repaired,
             "ungradeable": len(built) - graded,
             "build": rule.build,
+            **stats,
         }
         logger.info("%s: %d graded, %d ungradeable", rule.source, graded, len(built) - graded)
     table_out = pa.Table.from_pylist(rows, schema=pa.schema([(name, pa.string()) for name in COLUMNS]))
