@@ -416,10 +416,12 @@ uv run --package marin-core --group test python -m marin.rollouts.shards \
 The run needs an `EVALUATION_SOLVER_ENDPOINT` and `EVALUATION_SOLVER_API_KEY` in its Iris secrets.
 `--dry-run` prints the shard's task, written and pending counts.
 
-Each agentic task keeps the environment its row declares: a digest-pinned image, or a Dockerfile and
-its setup files. The shard protocol has one trial and no judge. Seed rollouts carry `NoGrader`, so
-grading runs in a later pass; the pool's grading terms stay in the task's grader contract. Harness
-`pi` is the only agent harness this path runs, and `opencode` rows need the Harbor-package path.
+Each agentic task keeps the environment its row declares: a digest-pinned image, a tag image rebuilt
+from its base, a Dockerfile and its setup files, or a canonical Atlas `task_spec` JSON document kept
+verbatim with its native context, tools, environment, verifier resources, and inline grader. When a
+row has no `task_spec`, the fallback carries `NoGrader` and keeps the pool's grading terms in its
+grader contract. The driver runs any standard `AgentEpisode` harness (`pi`, `opencode`, `shell`,
+`terminus-2`, `mini-swe-agent`).
 
 The driver publishes the shard once as an immutable corpus under `--corpus-root`, named by a digest
 of the shard's tasks, protocol, model and rollout settings, and a rerun reuses it. Each pass runs into

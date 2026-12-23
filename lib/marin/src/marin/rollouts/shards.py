@@ -32,7 +32,7 @@ from iris.client.client import IrisClient, Job
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from levanter.compat.hf_checkpoints import load_tokenizer
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret, require_secret
 from rigging.timing import Duration
@@ -63,9 +63,13 @@ from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     Metric,
     MetricKind,
+    MiniSweAgent,
+    OpencodeAgent,
     PiAgent,
     Sampling,
+    ShellAgent,
     SummaryKind,
+    TerminusAgent,
     TextGeneration,
     TrialPolicy,
 )
@@ -75,6 +79,7 @@ from taskcompendium.models import (
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
+    Grader,
     NoGrader,
     PlainText,
     ResourceGroups,
@@ -85,8 +90,10 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
 from taskcompendium.pipeline.evaluation import ITEM_SCHEMA
+from verifyit.modes.grade_judge import JudgeConnection
 
 from marin.evaluation.task_worker import (
+    EPISODE_HARNESS_REVISIONS,
     JUDGE_ENDPOINT,
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
@@ -113,13 +120,18 @@ CONVERSION_FILENAME = "manifest.json"
 TASK_FILENAME = "tasks.parquet"
 ITEM_FILENAME = "items.parquet"
 # Bump when a seed row's TaskSpec or item changes meaning, so every shard's corpus and archive get new identities.
-SEED_CONVERSION_REVISION = "2026.12.22.1"
+SEED_CONVERSION_REVISION = "2026.12.23.1"
 SEED_TASK_TAG = "eval"
 NO_GRADER_REASON = "Seed-task grading runs as a separate pass after generation"
 HARNESS_PI = "pi"
 POOL_TASK_KEY = "POOL_TASK_KEY"
+TASK_SPEC_COLUMN = "task_spec"
 HARNESS_OPENCODE = "opencode"
+HARNESS_SHELL = "shell"
+HARNESS_TERMINUS = "terminus-2"
+HARNESS_MINI_SWE = "mini-swe-agent"
 HARNESS_CHAT = "chat"
+AGENTIC_HARNESSES = frozenset(EPISODE_HARNESS_REVISIONS)
 # Outcomes that retry in a later shard instead of counting as a written task.
 RETRYABLE_OUTCOMES = frozenset({Outcome.INFRA_ERROR.value, Outcome.UNAVAILABLE.value})
 # Metric the shard protocol declares; the separate grading pass fills the parquet's grade column.
@@ -193,7 +205,7 @@ class ShardRow(BaseModel):
             raise ValueError(f"Shard {self.shard_id} needs one task key per task id")
         if len(set(self.task_keys)) != len(self.task_keys):
             raise ValueError(f"Shard {self.shard_id} repeats a task key")
-        harnesses = {HARNESS_PI, HARNESS_OPENCODE} if self.agentic else {HARNESS_CHAT}
+        harnesses = AGENTIC_HARNESSES if self.agentic else {HARNESS_CHAT}
         if self.harness not in harnesses:
             raise ValueError(f"Shard {self.shard_id} has harness {self.harness!r}, not one of {sorted(harnesses)}")
         return self
@@ -341,13 +353,69 @@ def disk_gb(environment: str | None) -> tuple[int | None, int]:
     return declared, math.ceil(applied_mb / 1024)
 
 
+_GRADER_ADAPTER: TypeAdapter[Grader] = TypeAdapter(Grader)
+
+
+def _row_grader(raw_grader: str | None) -> Grader:
+    """Deserialize a serialized ``TaskSpec`` grader from ``GRADER``; fall back to ``NoGrader`` for legacy prose."""
+    text = (raw_grader or "").strip()
+    if text.startswith("{"):
+        try:
+            return _GRADER_ADAPTER.validate_json(text)
+        except ValidationError:
+            pass
+    return NoGrader(reason=NO_GRADER_REASON, contract={"grader": raw_grader or ""})
+
+
 def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) -> TaskSpec:
-    """Build the TaskSpec of one pool row, keeping the pool's task text, environment and grading terms."""
+    """Build the TaskSpec of one pool row, keeping the pool's task text, environment and grading terms.
+
+    Rows carrying a canonical Atlas ``task_spec`` JSON document are validated and preserved verbatim
+    (keeping their native context, tools, environment, verifier resources, and inline grader), with
+    the shard's provenance labels, mode gate and Daytona disk cap applied.
+    """
     mode = require_task_mode(
         row,
         mode=TaskMode.AGENTIC if shard.agentic else TaskMode.CHAT,
         pool_revision=shard.pool_revision,
     )
+    canonical_json = row.get(TASK_SPEC_COLUMN)
+    if isinstance(canonical_json, str) and canonical_json.strip():
+        canonical = TaskSpec.model_validate_json(canonical_json)
+        env = canonical.environment_requirements
+        declared_mb = env.storage_mb
+        applied_mb = min(declared_mb or DAYTONA_MAX_SANDBOX_DISK_MB, DAYTONA_MAX_SANDBOX_DISK_MB)
+        if env.storage_mb is not None and env.storage_mb > DAYTONA_MAX_SANDBOX_DISK_MB:
+            env = env.model_copy(update={"storage_mb": DAYTONA_MAX_SANDBOX_DISK_MB})
+        tags = canonical.tags if SEED_TASK_TAG in canonical.tags else (*canonical.tags, SEED_TASK_TAG)
+        return canonical.model_copy(
+            update={
+                "id": row[POOL_TASK_KEY],
+                "source": Source(
+                    dataset=shard.pool,
+                    revision=shard.pool_revision,
+                    row=source_row,
+                    importer_revision=SEED_CONVERSION_REVISION,
+                ),
+                "environment_requirements": env,
+                "tags": tags,
+                "labels": {
+                    **canonical.labels,
+                    "source": row["SOURCE"],
+                    "atlas_source_id": shard.atlas_source_id or "",
+                    "task_license": row["LICENSE"],
+                    "license_lineage": shard.license_lineage or "",
+                    "harness": shard.harness,
+                    "backend": row["BACKEND"] or "",
+                    "grader": row["GRADER"] or "",
+                    "pool_task_id": row["TASK_ID"],
+                    "mode": mode.value if mode else "legacy",
+                    "declared_disk_gb": "" if declared_mb is None else str(math.ceil(declared_mb / 1024)),
+                    "applied_disk_gb": str(math.ceil(applied_mb / 1024)),
+                },
+            }
+        )
+
     environment = row["ENVIRONMENT"] if shard.agentic else ""
     declared_disk, applied_disk = disk_gb(environment)
     labels = {
@@ -383,7 +451,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         ),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
-        grader=NoGrader(reason=NO_GRADER_REASON, contract={"grader": row["GRADER"] or ""}),
+        grader=_row_grader(row["GRADER"]),
         tags=(SEED_TASK_TAG,),
         labels=labels,
     )
@@ -422,14 +490,21 @@ def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -
         return EvaluationCase(
             task=task, item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=TextGeneration())
         )
-    if shard.harness != HARNESS_PI:
+    if shard.harness == HARNESS_PI:
+        if config.pi_thinking_format is None:
+            raise ValueError("Pi episodes require the model's pi_thinking_format")
+        agent = PiAgent(kind=HARNESS_PI, thinking=None, compaction_reserve_tokens=None, setup_timeout=None)
+    elif shard.harness == HARNESS_OPENCODE:
+        agent = OpencodeAgent()
+    elif shard.harness == HARNESS_SHELL:
+        agent = ShellAgent()
+    elif shard.harness == HARNESS_TERMINUS:
+        agent = TerminusAgent()
+    elif shard.harness == HARNESS_MINI_SWE:
+        agent = MiniSweAgent()
+    else:
         raise ValueError(f"Shard {shard.shard_id} needs the {shard.harness} harness, which this path cannot run")
-    if config.pi_thinking_format is None:
-        raise ValueError("Pi episodes require the model's pi_thinking_format")
-    operation = AgentEpisode(
-        harness=PiAgent(kind=HARNESS_PI, thinking=None, compaction_reserve_tokens=None, setup_timeout=None),
-        limits=agent_limits(config.limits),
-    )
+    operation = AgentEpisode(harness=agent, limits=agent_limits(config.limits))
     return EvaluationCase(
         task=task,
         item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=operation, episode=EpisodeInputs()),
@@ -809,6 +884,7 @@ async def run_shard(
     harnesses: Mapping[str, HarnessFactory] = NO_HARNESSES,
     completion_model: Model | None = None,
     tokenizer: EvaluationTokenizer | None = None,
+    judge_connection: JudgeConnection | None = None,
 ) -> None:
     """Run the shard's unwritten tasks and rewrite its parquet from the archive.
 
@@ -841,6 +917,7 @@ async def run_shard(
             machines=machines,
             harnesses=harnesses,
             tokenizer=tokenizer,
+            judge_connection=judge_connection,
             completion_model=completion_model,
             final_pass=True,
             max_infra_failure_fraction=1.0,

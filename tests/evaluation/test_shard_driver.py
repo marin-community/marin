@@ -19,10 +19,22 @@ from shellbox.context import ShellboxContext
 from shellbox.image import DOCKERFILE, DockerBuildContext
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.evaluation.corpus import EvaluationCorpus
-from taskcompendium.models import NoGrader
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    NoGrader,
+    PlainText,
+    Source,
+    TaskSpec,
+    TextMessage,
+    VerifyitGrader,
+)
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
+from verifyit.spec import MathSpec
 
 CHAT_SOURCE = "MBZUAI/medix-rl-data"
 AGENTIC_SOURCE = "math_tir"
@@ -530,6 +542,55 @@ def test_main_reports_a_dry_run(tmp_path, monkeypatch, capsys):
     shards.main()
 
     assert json.loads(capsys.readouterr().out) == {"shard": "fixture-source-1", "tasks": 1, "written": 0, "pending": 1}
+
+
+def test_canonical_atlas_task_spec_preserves_grader_and_context(tmp_path):
+    pkg = verifyit_package(MathSpec(expected="42"))
+    canonical = TaskSpec(
+        id="atlas-math-1",
+        source=Source(dataset="open-athena/math-tir", revision="rev1", row="0", importer_revision="1"),
+        context=ConversationInput(
+            events=(
+                TextMessage(role="system", content="Use Python to verify."),
+                TextMessage(role="user", content="Compute 6 * 7."),
+            )
+        ),
+        environment_requirements=EnvironmentRequirements(storage_mb=20 * 1024),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=pkg.grader,
+    )
+    row = {**pool_row("fixture:atlas-1"), "task_spec": canonical.model_dump_json()}
+    fixture = shard(str(tmp_path / "pool.parquet"), ("fixture:atlas-1",), agentic=True, harness="shell")
+
+    built = shards.seed_task_spec(row, shard=fixture, source_row="fixture-source-1:0")
+
+    assert isinstance(built.grader, VerifyitGrader)
+    assert built.grader.mode == "math"
+    assert [e.role for e in built.context.events] == ["system", "user"]
+    assert built.environment_requirements.storage_mb == 10 * 1024
+    case = shards.seed_case(built, shard=fixture, config=run_config())
+    assert case.item.operation.harness.kind == "shell"
+    corpus_root = str(tmp_path / "atlas-corpus")
+    shards.publish_shard_corpus(corpus_root, [case], shards.shard_protocol(fixture), shard=fixture)
+    loaded = EvaluationCorpus(corpus_root).rows()
+    assert len(loaded) == 1
+    assert loaded[0].task_id == "fixture:atlas-1"
+    loaded_cases = list(EvaluationCorpus(corpus_root).cases())
+    assert len(loaded_cases) == 1
+    assert loaded_cases[0].task.id == "fixture:atlas-1"
+
+
+def test_serialized_grader_column_is_deserialized_inline(tmp_path):
+    pkg = verifyit_package(MathSpec(expected="42"))
+    row = {**pool_row("fixture:graded-1"), "GRADER": pkg.grader.model_dump_json()}
+    fixture = shard(str(tmp_path / "pool.parquet"), ("fixture:graded-1",))
+
+    built = shards.seed_task_spec(row, shard=fixture, source_row="fixture-source-1:0")
+
+    assert isinstance(built.grader, VerifyitGrader)
+    assert built.grader.mode == "math"
+    assert built.grader.parameters["expected"] == "42"
 
 
 def custom_code_tokenizer(root: Path) -> tuple[Path, Path]:

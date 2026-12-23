@@ -1,0 +1,30 @@
+{
+  "agent_extra_body": {
+    "reasoning_effort": "max"
+  },
+  "chat_template_kwargs": {},
+  "context_window": 262144,
+  "endpoints": {
+    "cw-rno2a": [
+      "/serve/teacher-kimi"
+    ],
+    "cw-us-west-01a": [
+      "/serve/teacher-kimi-w1",
+      "/serve/teacher-kimi-w2",
+      "/serve/teacher-kimi-w3",
+      "/serve/teacher-kimi-w4"
+    ]
+  },
+  "extra_gen_kwargs": {
+    "reasoning_effort": "max"
+  },
+  "interleaved_thinking": true,
+  "label": "kimi-k3.1-pro-reap50-h100",
+  "license": "kimi-k3.1-pro-license",
+  "repo": "penfever/Kimi-K3.1-Pro-REAP50",
+  "revision": "5bab385893e7480668371cf8ac2e6b4b92fe4b9e",
+  "served_model": "teacher-kimi-k3.1-pro-reap50-h100",
+  "thinking_format": "chat-template",
+  "thinking_off_template_kwargs": {},
+  "trust_remote_code": true
+}

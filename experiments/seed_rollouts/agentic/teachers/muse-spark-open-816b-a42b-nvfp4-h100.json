@@ -1,0 +1,28 @@
+{
+  "agent_extra_body": {},
+  "chat_template_kwargs": {
+    "reasoning_effort": "xhigh"
+  },
+  "context_window": 131072,
+  "endpoints": {
+    "cw-us-east-02a": [
+      "/serve/teacher-muse"
+    ],
+    "cw-us-west-01a": [
+      "/serve/teacher-muse-w1",
+      "/serve/teacher-muse-w2",
+      "/serve/teacher-muse-w3"
+    ]
+  },
+  "extra_gen_kwargs": {},
+  "interleaved_thinking": true,
+  "label": "muse-spark-open-816b-a42b-nvfp4-h100",
+  "license": "muse-model-license",
+  "repo": "unsloth/Muse-Spark-Open-816B-A42B-NVFP4",
+  "revision": "fc6908f53c6882d4ec48fca5ba144e41d21e1f92",
+  "served_model": "teacher-muse-spark-open-816b-a42b-nvfp4-h100",
+  "thinking_format": "chat-template",
+  "thinking_off_template_kwargs": {
+    "reasoning_effort": "low"
+  }
+}
