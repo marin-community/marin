@@ -421,8 +421,8 @@ class PrefillWork(eqx.Module):
     prompt_tokens: ht.i32[NamedArray, "seq position"]  # type: ignore[name-defined]
     prompt_lengths: ht.i32[NamedArray, "seq"]  # type: ignore[name-defined]
     seq_params: SeqDecodingParams
+    prompt_rows: ht.i32[NamedArray, "seq"]  # type: ignore[name-defined]
     cached_pages: NamedArray | None = None
-    prompt_rows: NamedArray | None = None
 
 
 def _compute_sample_indices(pos_ids, slot_ids, seq_lens, max_sample_indices):
@@ -644,7 +644,7 @@ def _apply_prefill_work(gen_state: GenState, work: PrefillWork) -> tuple[GenStat
                 decode_state = dataclasses.replace(
                     decode_state, page_table=dataclasses.replace(table, page_ref_counts=refs)
                 )
-            prompt_row = i if work.prompt_rows is None else work.prompt_rows.array[i]
+            prompt_row = work.prompt_rows.array[i]
             decode_state = decode_state.assign_seq(
                 local_slot_id=slot,
                 tokens=work.prompt_tokens["seq", prompt_row],
@@ -1692,6 +1692,7 @@ class InferenceEngine:
                 clone_targets=hax.zeros({"seq": max_slots}, dtype=jnp.int32),
                 prompt_tokens=hax.zeros({"seq": max_slots, "position": max_len}, dtype=jnp.int32),
                 prompt_lengths=hax.zeros({"seq": max_slots}, dtype=jnp.int32),
+                prompt_rows=hax.named(jnp.arange(max_slots, dtype=jnp.int32), axis="seq"),
                 seq_params=SeqDecodingParams(
                     max_num_tokens=jnp.zeros(max_slots, dtype=jnp.int32),
                     stop_tokens=None,
