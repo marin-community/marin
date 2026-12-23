@@ -421,6 +421,9 @@ def main() -> None:
             out_root=arguments.out_root,
             endpoint=endpoint,
             backend=arguments.backend,
+            judge_base_url=arguments.judge_base_url,
+            judge_api_key=judge_api_key,
+            judge_model=judge_model,
         )
         if entry["state"] != "complete":
             pending.append(queue_row)
