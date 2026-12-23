@@ -32,13 +32,12 @@ archive (for example, a Dockerfile that only writes `/app/answer.txt`) when the
 underlying task is pure text or lightweight Python.
 
 1. **In-process `VerifyitGrader` (`placement=None`, no `grader=` on `CurationRecipe`).**
-   Use whenever a stock in-process mode fits:
-   `exact`, `numeric`, `mcq` (use `extraction=McqExtraction.FINAL_CHOICE` when
-   the prompt asks for a boxed, labeled, or `Answer: X` choice after reasoning),
-   `math`, `ifeval` (use `partial_credit=True` when the source rewards the
-   fraction of satisfied constraints), `json-schema`, `xml-elements`,
-   `csv-columns`, `structured_exact`, `structure_closure`, `reasoning_markup`,
-   `predicted_action`, `litmus`.
+   Check `verifyit.candidate.supports_in_process(mode)` in the target checkout
+   before choosing this tier. For example, use `McqExtraction.FINAL_CHOICE`
+   for a boxed or labeled choice after reasoning.
+   - For fractional IFEval rewards, check that `IfevalSpec` accepts
+     `partial_credit=True`. For Litmus, check that `litmus` has a candidate
+     grader. Keep the source grader if the checkout lacks the required behavior.
    - Never wrap an in-process `verifyit` mode in a `ScriptGrader` or attach
      `GraderMachine(environment=...)` / `grader=GRADER_PACKAGES`.
    - If a small, general option on a `verifyit` spec eliminates a custom
@@ -53,9 +52,10 @@ underlying task is pure text or lightweight Python.
    only POSIX shell builtins, Python stdlib, and packages available in
    ShellSim's WASI wheel catalog (for example `pytest`, `numpy`, `scipy`,
    `sympy`).
-   - `taskcompendium.runtime` stages pure-Python `verifyit` onto `PackageSpec`
-     machines automatically, so `VerifyitGrader` (`stdio`, `pytest`, `script`)
-     works on ShellSim without shipping a `verifyit` wheel.
+   - Before using `VerifyitGrader` on ShellSim, verify that the target
+     `taskcompendium.runtime` stages the verifier and its dependencies on
+     `PackageSpec` machines. If it lacks runtime staging, use a grader
+     environment that includes the verifier.
    - Check that any custom grader script avoids WASI-unsupported primitives
      (`multiprocessing` with `fork`, `signal.alarm`, `resource.setrlimit`,
      native compilers, raw sockets).
