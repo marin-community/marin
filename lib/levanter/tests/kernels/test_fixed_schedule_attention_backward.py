@@ -1,6 +1,8 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+from typing import NamedTuple
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -34,7 +36,14 @@ def _config() -> SnowballConfig:
     )
 
 
-def _fixture(dtype: jnp.dtype) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+class AttentionInputs(NamedTuple):
+    query: jax.Array
+    key: jax.Array
+    value: jax.Array
+    cotangent: jax.Array
+
+
+def _fixture(dtype: jnp.dtype) -> AttentionInputs:
     rng = np.random.default_rng(51109)
     q = jnp.asarray(rng.normal(0, 0.7, (4, 256, 2, 128)), dtype=dtype)
     k = jnp.asarray(rng.normal(0, 0.7, (4, 256, 1, 128)), dtype=dtype)
@@ -42,7 +51,7 @@ def _fixture(dtype: jnp.dtype) -> tuple[jax.Array, jax.Array, jax.Array, jax.Arr
     cotangent = np.zeros(q.shape, dtype=np.float32)
     # Distinct head/feature weights avoid cancellation, including both sides of a page boundary.
     cotangent[:, [0, 1, 127, 128, 255]] = rng.normal(size=(4, 5, 2, 128))
-    return q, k, v, jnp.asarray(cotangent)
+    return AttentionInputs(q, k, v, jnp.asarray(cotangent))
 
 
 def _oracle(q: jax.Array, k: jax.Array, v: jax.Array, sliding_window: int | None = None) -> jax.Array:

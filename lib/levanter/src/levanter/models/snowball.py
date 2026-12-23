@@ -600,42 +600,43 @@ def _fixed_shared_attention(
     return _fixed_shared_attention_with_vjp(q, k, v, mask, cfg)
 
 
+def _fixed_attention_spec(cfg: SnowballConfig, window: int | None) -> FixedScheduleSpec:
+    _validate_fixed_shared_attention_config(cfg)
+    return FixedScheduleSpec(
+        num_q_heads=cfg.num_heads,
+        num_kv_heads=cfg.num_kv_heads,
+        head_dim=cfg.inferred_head_dim,
+        sliding_window=None if window is None else min(window, cfg.max_seq_len),
+    )
+
+
+def _fixed_grid_attention(q, pages, page_indices, valid, spec: FixedScheduleSpec) -> jax.Array:
+    # Both paths use the same full grid. The validity mask selects the live query rows.
+    positions = jnp.broadcast_to(jnp.arange(spec.max_kv_len, dtype=jnp.int32), (spec.max_num_seqs, spec.max_kv_len))
+    lengths = jnp.full((spec.max_num_seqs,), spec.max_kv_len, dtype=jnp.int32)
+    return fixed_schedule_attention(q, pages, lengths, page_indices, lengths, positions, valid, spec=spec)
+
+
 def _fixed_shared_attention_forward(
     q: jax.Array, k: jax.Array, v: jax.Array, mask: AttentionMask, *, cfg: SnowballConfig
 ) -> jax.Array:
     """Run the bounded four-slot fixed forward for a causal layer schedule."""
-    _validate_fixed_shared_attention_config(cfg)
-    if q.shape != (4, 256, cfg.num_heads, cfg.inferred_head_dim):
+    spec = _fixed_attention_spec(cfg, mask.sliding_window)
+    if q.shape != (spec.max_num_seqs, spec.max_kv_len, spec.num_q_heads, spec.head_dim):
         raise ValueError("Snowball fixed shared attention requires q shape [4, 256, Q, 128]")
-    expected_kv_shape = (4, 256, cfg.num_kv_heads, cfg.inferred_head_dim)
+    expected_kv_shape = (spec.max_num_seqs, spec.max_kv_len, spec.num_kv_heads, spec.head_dim)
     if k.shape != expected_kv_shape or v.shape != expected_kv_shape:
         raise ValueError("Snowball fixed shared attention requires K/V shape [4, 256, KV, 128]")
-    spec = FixedScheduleSpec(
-        num_q_heads=cfg.num_heads,
-        num_kv_heads=cfg.num_kv_heads,
-        head_dim=cfg.inferred_head_dim,
-        sliding_window=None if mask.sliding_window is None else min(mask.sliding_window, 256),
-    )
     page_indices = jnp.arange(spec.num_physical_pages, dtype=jnp.int32).reshape(spec.max_num_seqs, spec.pages_per_seq)
     pages = materialize_contiguous_kv(k, v, page_indices, spec=spec)
-    positions = jnp.broadcast_to(jnp.arange(spec.max_kv_len, dtype=jnp.int32), (spec.max_num_seqs, spec.max_kv_len))
     valid = jnp.ones((spec.max_num_seqs, spec.max_kv_len), dtype=jnp.bool_)
-    return fixed_schedule_attention(
-        q.astype(jnp.float32),
-        pages,
-        jnp.full((spec.max_num_seqs,), spec.max_kv_len, dtype=jnp.int32),
-        page_indices,
-        jnp.full((spec.max_num_seqs,), spec.max_kv_len, dtype=jnp.int32),
-        positions,
-        valid,
-        spec=spec,
-    )
+    return _fixed_grid_attention(q.astype(jnp.float32), pages, page_indices, valid, spec)
 
 
 def _fixed_shared_attention_reference(
     q: jax.Array, k: jax.Array, v: jax.Array, sliding_window: int | None
 ) -> jax.Array:
-    """Evaluate the cast-aware contiguous grouped-query attention used by the VJP."""
+    """Evaluate contiguous grouped-query attention with the forward kernel’s cast order."""
     if not get_abstract_mesh().empty:
         # Training can annotate the singleton expert axis on sequence. Q and K
         # form independent sequence dimensions, so contract with batch-only sharding.
@@ -703,6 +704,27 @@ def _fixed_shared_attention_with_vjp_bwd(
 _fixed_shared_attention_with_vjp.defvjp(_fixed_shared_attention_with_vjp_fwd, _fixed_shared_attention_with_vjp_bwd)
 
 
+def _validate_fixed_decode_layout(
+    batch_info: PageBatchInfo, pos_ids: jax.Array, rows: int, spec: FixedScheduleSpec
+) -> None:
+    if batch_info.page_indices.array.shape != (
+        spec.max_num_seqs,
+        spec.pages_per_seq,
+    ) or batch_info.slot_ids.array.shape != (spec.max_num_seqs,):
+        raise ValueError("Snowball fixed shared decode requires four slots and two pages per slot")
+    if batch_info.page_size != spec.page_size:
+        raise ValueError("Snowball fixed shared decode requires page_size=128")
+    metadata = (batch_info.page_indices, batch_info.slot_ids, batch_info.seq_lens, batch_info.cu_q_lens)
+    if any(value.array.dtype != jnp.int32 for value in metadata):
+        raise ValueError("Snowball fixed shared decode requires int32 page and sequence metadata")
+    if batch_info.seq_lens.array.shape != (spec.max_num_seqs,) or batch_info.cu_q_lens.array.shape != (
+        spec.max_num_seqs + 1,
+    ):
+        raise ValueError("Snowball fixed shared decode requires four sequence lengths")
+    if pos_ids.shape != (rows,) or pos_ids.dtype != jnp.int32:
+        raise ValueError("Snowball fixed shared decode positions must be int32")
+
+
 def _fixed_shared_attention_decode(
     q: jax.Array,
     cache: KvPageCache,
@@ -713,33 +735,19 @@ def _fixed_shared_attention_decode(
     cfg: SnowballConfig,
 ) -> jax.Array:
     """Run fixed shared attention over the bounded cached four-slot layout."""
-    _validate_fixed_shared_attention_config(cfg)
-    spec = FixedScheduleSpec(
-        num_q_heads=cfg.num_heads,
-        num_kv_heads=cfg.num_kv_heads,
-        head_dim=cfg.inferred_head_dim,
-        sliding_window=None if use_long else min(cfg.sliding_window, 256),
-    )
-    if batch_info.page_indices.array.shape != (4, 2) or batch_info.slot_ids.array.shape != (4,):
-        raise ValueError("Snowball fixed shared decode requires four slots and two pages per slot")
-    if batch_info.page_size != spec.page_size:
-        raise ValueError("Snowball fixed shared decode requires page_size=128")
-    metadata = (batch_info.page_indices, batch_info.slot_ids, batch_info.seq_lens, batch_info.cu_q_lens)
-    if any(value.array.dtype != jnp.int32 for value in metadata):
-        raise ValueError("Snowball fixed shared decode requires int32 page and sequence metadata")
-    if batch_info.seq_lens.array.shape != (4,) or batch_info.cu_q_lens.array.shape != (5,):
-        raise ValueError("Snowball fixed shared decode requires four sequence lengths")
-    if pos_ids.shape != (q.shape[0],) or pos_ids.dtype != jnp.int32:
-        raise ValueError("Snowball fixed shared decode positions must be int32")
+    spec = _fixed_attention_spec(cfg, None if use_long else cfg.sliding_window)
+    _validate_fixed_decode_layout(batch_info, pos_ids, q.shape[0], spec)
     token_rows = jnp.arange(q.shape[0], dtype=jnp.int32)
     starts = batch_info.cu_q_lens.array[:-1]
     used = jnp.arange(spec.max_num_seqs, dtype=jnp.int32) < batch_info.num_seqs
-    sequences = jnp.clip(jnp.sum((token_rows[:, None] >= starts[None, :]) & used[None, :], axis=1) - 1, 0, 3)
+    sequences = jnp.clip(
+        jnp.sum((token_rows[:, None] >= starts[None, :]) & used[None, :], axis=1) - 1, 0, spec.max_num_seqs - 1
+    )
     safe_positions = jnp.clip(pos_ids, 0, spec.max_kv_len - 1)
     position_valid = (pos_ids >= 0) & (pos_ids < spec.max_kv_len)
     active = token_rows < batch_info.num_new_tokens
-    grid = jnp.zeros((4, 256, cfg.num_heads, cfg.inferred_head_dim), dtype=jnp.float32)
-    valid = jnp.zeros((4, 256), dtype=jnp.bool_)
+    grid = jnp.zeros((spec.max_num_seqs, spec.max_kv_len, cfg.num_heads, cfg.inferred_head_dim), dtype=jnp.float32)
+    valid = jnp.zeros((spec.max_num_seqs, spec.max_kv_len), dtype=jnp.bool_)
     q_update = q[:, 0].astype(jnp.float32)
     q_sharding = jax.typeof(q_update).sharding if isinstance(q_update, core.Tracer) else q_update.sharding
     if not isinstance(q_sharding, NamedSharding):
@@ -753,7 +761,11 @@ def _fixed_shared_attention_decode(
     write_positions = jnp.where(active & position_valid, pos_ids, spec.max_kv_len)
     grid = grid.at[sequences, write_positions].set(q_update, mode="drop", out_sharding=grid_sharding)
     valid = valid.at[sequences, write_positions].set(True, mode="drop")
-    counts = jnp.zeros((4, 256), dtype=jnp.int32).at[sequences, write_positions].add(1, mode="drop")
+    counts = (
+        jnp.zeros((spec.max_num_seqs, spec.max_kv_len), dtype=jnp.int32)
+        .at[sequences, write_positions]
+        .add(1, mode="drop")
+    )
     slots = batch_info.slot_ids.array
     pages = batch_info.page_indices.array
     needed = jnp.arange(spec.pages_per_seq)[None, :] * spec.page_size < batch_info.seq_lens.array[:, None]
@@ -775,25 +787,20 @@ def _fixed_shared_attention_decode(
                 & (batch_info.cu_q_lens.array[1:] <= q.shape[0])
             )
         )
-        & jnp.all(~used | ((batch_info.seq_lens.array >= 0) & (batch_info.seq_lens.array <= 256)))
-        & jnp.all(~used | ((slots >= 0) & (slots < 4)))
-        & jnp.all((slots[:, None] != slots[None, :]) | ~used[:, None] | ~used[None, :] | jnp.eye(4, dtype=jnp.bool_))
+        & jnp.all(~used | ((batch_info.seq_lens.array >= 0) & (batch_info.seq_lens.array <= spec.max_kv_len)))
+        & jnp.all(~used | ((slots >= 0) & (slots < spec.max_num_seqs)))
+        & jnp.all(
+            (slots[:, None] != slots[None, :])
+            | ~used[:, None]
+            | ~used[None, :]
+            | jnp.eye(spec.max_num_seqs, dtype=jnp.bool_)
+        )
         & visible_pages_valid
         & jnp.all(~active | position_valid)
-        & jnp.all(~active | (pos_ids < batch_info.seq_lens.array[jnp.clip(sequences, 0, 3)]))
+        & jnp.all(~active | (pos_ids < batch_info.seq_lens.array[jnp.clip(sequences, 0, spec.max_num_seqs - 1)]))
         & jnp.all(counts <= 1)
     )
-    positions = jnp.broadcast_to(jnp.arange(256, dtype=jnp.int32), (4, 256))
-    out = fixed_schedule_attention(
-        grid,
-        cache.kv_pages.array,
-        jnp.full((4,), 256, dtype=jnp.int32),
-        safe_pages,
-        jnp.full((4,), 256, dtype=jnp.int32),
-        positions,
-        valid,
-        spec=spec,
-    )
+    out = _fixed_grid_attention(grid, cache.kv_pages.array, safe_pages, valid, spec)
     out_sharding = NamedSharding(q_sharding.mesh, P(q_spec[0], q_spec[1], q_spec[2]))
     out = out.at[sequences, safe_positions].get(out_sharding=out_sharding)[:, None, ...]
     return jnp.where(metadata_valid, jnp.where(active[:, None, None, None], out, 0), jnp.nan)
