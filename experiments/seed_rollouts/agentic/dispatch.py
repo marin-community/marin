@@ -97,6 +97,23 @@ def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str) -> 
     ]
 
 
+def running_roots() -> set[str]:
+    """The job names Iris reports as running for this lane."""
+    result = subprocess.run(
+        ["uv", "run", "iris", "--cluster", CLUSTER, "job", "list", "--prefix", "/benfeuer/seed-agentic-teacher"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    running = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[0].startswith("/benfeuer/seed-agentic-teacher-") and fields[1] == "running":
+            running.add(fields[0].rsplit("/", 1)[-1])
+    return running
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--teacher", action="append", help="Only these teachers; default every one.")
@@ -110,13 +127,21 @@ def main() -> None:
     parser.add_argument("--manifest", default=MANIFEST, help="Dispatchable manifest parquet.")
     parser.add_argument("--out-root", default=OUT_ROOT, help="Root for rollouts, archives and the ledger.")
     parser.add_argument("--dry-run", action="store_true", help="Print the submissions without running them.")
+    parser.add_argument(
+        "--only-missing",
+        action="store_true",
+        help="Submit only streams whose root job is not running, so a lost stream is healed without touching the rest.",
+    )
     arguments = parser.parse_args()
+    running = running_roots() if arguments.only_missing else None
     submitted = []
     for teacher, placement in placements().items():
         if arguments.teacher and teacher not in arguments.teacher:
             continue
         for slot in placement.slots:
             if f"{teacher}:{slot.stream}" in arguments.skip:
+                continue
+            if running is not None and job_name(teacher, slot) in running:
                 continue
             command = submit_arguments(teacher, slot, arguments.manifest, arguments.out_root)
             if arguments.dry_run:
