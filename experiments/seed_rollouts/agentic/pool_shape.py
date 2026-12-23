@@ -24,6 +24,8 @@ COLUMNS = ("POOL_TASK_KEY", "SOURCE", "TASK_ID", "HARNESS", "ENVIRONMENT", "ENVI
 MAX_CPU = 4
 MAX_MEMORY_MB = 8192
 MAX_DISK_MB = 10 * 1024
+# A FROM line's base image: the keyword, optional platform flags, then one image reference.
+IMAGE_LINE = re.compile(r"(?i)^\s*FROM\s+(?:--\S+\s+)*([A-Za-z0-9][A-Za-z0-9._/:@-]*)\s*$")
 
 
 def machine_shape(environment: str | None) -> dict:
@@ -63,9 +65,16 @@ def _from_references(dockerfile: str) -> list[str]:
     """Every base image a Dockerfile names in a FROM line, ignoring build-stage aliases."""
     found = []
     for line in dockerfile.splitlines():
-        match = re.match(r"\s*FROM\s+(?:--\S+\s+)?(\S+)", line, re.IGNORECASE)
-        if match and match.group(1).lower() != "scratch" and not match.group(1).startswith("$"):
-            found.append(match.group(1))
+        match = IMAGE_LINE.match(line)
+        if not match:
+            continue
+        reference = match.group(1)
+        # A build-stage alias names an earlier stage, not a registry; a Python import line is not a FROM.
+        if reference.lower() == "scratch" or reference.startswith("$"):
+            continue
+        if "/" not in reference and ":" not in reference:
+            continue
+        found.append(reference)
     return found
 
 
