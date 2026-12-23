@@ -1,6 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import base64
 import dataclasses
 import json
@@ -219,8 +220,9 @@ def test_endpoints_exist(test_client):
     assert "/v1/chat/completions" in routes
 
 
-def test_shutdown_waits_for_active_generation(
-    monkeypatch, trainer_config, inference_server_config, generated_model_and_tokenizer
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_active_generation(
+    trainer_config, inference_server_config, generated_model_and_tokenizer
 ):
     model, tokenizer = generated_model_and_tokenizer
     with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
@@ -229,44 +231,41 @@ def test_shutdown_waits_for_active_generation(
     ctx = server.inference_context
     started = threading.Event()
     unblock = threading.Event()
-    shutdown_started = threading.Event()
-    wait_timeout = 15
-    original_execute = ctx._execute_batch
+    wait_timeout = 20
+    streamed = []
 
-    def blocked_execute(requests, poll):
+    def on_tokens(choice, tokens):
+        streamed.extend(tokens)
         started.set()
         assert unblock.wait(timeout=wait_timeout)
-        original_execute(requests, poll)
 
-    def shutdown():
-        shutdown_started.set()
-        server.shutdown()
-
-    monkeypatch.setattr(ctx, "_execute_batch", blocked_execute)
     try:
-        with TestClient(server.app) as client, ThreadPoolExecutor(max_workers=2) as executor:
-            result = executor.submit(
-                client.post,
-                "/v1/chat/completions",
-                json={
-                    "model": TEST_MODEL_NAME,
-                    "messages": [{"role": "user", "content": "Hello"}],
-                    "max_tokens": 2,
-                    "seed": 483,
-                },
-            )
+        result = asyncio.get_running_loop().create_future()
+        ctx.submit_request(
+            prompt_tokens=[18, 7, 3],
+            max_tokens=2,
+            temperature=0,
+            top_p=None,
+            stop_tokens=None,
+            seed=483,
+            future=result,
+            on_tokens=on_tokens,
+        )
+        with ThreadPoolExecutor(max_workers=1) as executor:
             try:
                 assert started.wait(timeout=wait_timeout)
-                stopping = executor.submit(shutdown)
-                assert shutdown_started.wait(timeout=wait_timeout)
+                stopping = executor.submit(server.shutdown)
+                assert ctx.shutdown_event.wait(timeout=wait_timeout)
+                # The old shutdown returned after two one-second joins, even during generation.
                 with pytest.raises(TimeoutError):
                     stopping.result(timeout=2.5)
             finally:
                 unblock.set()
-
             stopping.result(timeout=wait_timeout)
-            assert result.result(timeout=wait_timeout).status_code == 200
+        (response,) = await asyncio.wait_for(result, timeout=wait_timeout)
+        assert response.tokens == streamed
     finally:
+        unblock.set()
         server.shutdown()
 
 
