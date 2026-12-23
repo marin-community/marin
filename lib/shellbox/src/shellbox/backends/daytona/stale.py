@@ -63,8 +63,9 @@ def select_idle_sandboxes(
 
     Use the freshest timezone-aware activity or update timestamp. Creation time does not establish
     inactivity. Sandboxes already being deleted or destroyed are skipped regardless of their timestamps.
-    ``job_monitor`` decides a sandbox with an ``owning_job`` label: the provider refreshes a live runner's
-    activity, so only its job ending makes the sandbox stale, and an undecided job falls back to the idle rule.
+    ``job_monitor`` decides a sandbox with an ``owning_job`` label: one whose job ended is stale whatever its
+    activity says, because the provider keeps a live runner's timestamps fresh; a job still running, or one
+    the monitor cannot decide, leaves the sandbox to the idle rule.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must include a timezone")

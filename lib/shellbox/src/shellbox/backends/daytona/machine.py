@@ -201,7 +201,8 @@ async def _create_sandbox(
         await sleep(delay)
 
     async def wait_out_throttling(error: DaytonaError) -> None:
-        # The provider's reset instant wins over the local backoff, as it does for its explicit 429.
+        # Wait at least until the provider's reset instant, and longer if the local backoff asks, as the
+        # explicit 429 path does.
         reset = daytona_rate_limit_delay(response_headers(error))
         delay = max(reset or 0.0, backoff.next_interval())
         logger.warning("Retrying throttled Daytona creation: delay=%.3f", delay)
@@ -1131,7 +1132,7 @@ class DaytonaMachineFactory(MachineFactory):
         self.auto_stop_interval = auto_stop_interval
         self.labels = {"owner": "shellbox", **(labels or {})}
         if (job := owning_job_label()) is not None:
-            # A killed runner's sandbox is reclaimed by its owning job ending, not by its idle activity.
+            # A killed runner's sandbox is also reclaimed once its owning job ends, not only by idling out.
             self.labels[OWNING_JOB_LABEL] = job
         self.create_timeout = create_timeout
         self.output_collection_timeout = output_collection_timeout

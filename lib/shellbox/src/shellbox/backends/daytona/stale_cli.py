@@ -226,10 +226,12 @@ def main() -> None:
     parser.add_argument("--ledger", type=Path, help="Append-only JSONL ledger; required with --delete.")
     controller = parser.add_mutually_exclusive_group()
     controller.add_argument(
-        "--iris-cluster", help="Reclaim sandboxes whose owning job ended, reading this Iris cluster."
+        "--iris-cluster",
+        help="Reclaim sandboxes whose owning job ended; name the hub that submitted those jobs.",
     )
     controller.add_argument(
-        "--iris-controller", help="Reclaim sandboxes whose owning job ended, reading this controller URL."
+        "--iris-controller",
+        help="Reclaim sandboxes whose owning job ended; name the controller that submitted those jobs.",
     )
     arguments = parser.parse_args()
     if not math.isfinite(arguments.threshold) or arguments.threshold <= 0:
