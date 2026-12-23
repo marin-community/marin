@@ -109,7 +109,7 @@ class NativePolicyRuntime:
         self.learner = None
         self.publisher = None
         self.version = 0
-        self.policy_id: str | None = None
+        self.restored_policy_id: str | None = None
         self.source_identity = None
 
     def initialize(self, config: dict) -> dict:
@@ -313,7 +313,7 @@ class NativePolicyRuntime:
         if _router_bias_fingerprint(self.state.model) != self.frozen_router_bias:
             raise RuntimeError("Policy update mutated frozen QB router biases")
         self.version = int(payload["global_step"])
-        self.policy_id = f"{self.settings['run_id']}:{self.version}"
+        self.restored_policy_id = None
         return {
             "policy_loss": float(result.loss),
             "policy_lr": self.settings["optimizer"]["lr"],
@@ -327,7 +327,7 @@ class NativePolicyRuntime:
     def checkpoint(self, method: str, payload: dict) -> dict:
         path = payload["ckpt_dir"]
         if method == "save_checkpoint":
-            policy_id = self.policy_id if self.policy_id is not None else f"{self.settings['run_id']}:{self.version}"
+            policy_id = self.restored_policy_id or f"{self.settings['run_id']}:{self.version}"
             save_checkpoint(
                 self.state,
                 int(self.state.step),
@@ -350,7 +350,7 @@ class NativePolicyRuntime:
             )
             if _router_bias_fingerprint(restored.model) != self.frozen_router_bias:
                 raise ValueError("Policy checkpoint changed the initializer's frozen QB router biases")
-            self.state, self.version, self.policy_id = restored, version, policy_id
+            self.state, self.version, self.restored_policy_id = restored, version, policy_id
         receipt = {
             "step": int(self.state.step),
             "version": self.version,

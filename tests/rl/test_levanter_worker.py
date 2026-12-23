@@ -268,7 +268,7 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
 
 @pytest.mark.timeout(180)
 @use_cpu_devices(1)
-def test_served_snowball_rollout_updates_and_publishes_in_learner_worker(tmp_path):
+def test_served_snowball_rollout_updates_learner_and_republishes_checkpoint(tmp_path):
     initializer = tmp_path / "initializer"
     initializer.mkdir()
     model = _hf_initializer(initializer)
