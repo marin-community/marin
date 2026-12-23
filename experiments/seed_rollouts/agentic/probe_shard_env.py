@@ -48,11 +48,12 @@ def shard_row(manifest: str, shard_id: str) -> shard_driver.ShardRow:
 def environments(shard: shard_driver.ShardRow, limit: int) -> list[dict]:
     """The distinct environments of the shard's first tasks, with the task that declares each."""
     wanted = set(shard.task_keys[: max(limit * 4, 8)])
-    seen: dict[str, str] = {}
-    for row in parquet_rows(StoragePath(POOL), columns=("POOL_TASK_KEY", "ENVIRONMENT")):
+    seen: dict[str, dict] = {}
+    columns = ("POOL_TASK_KEY", "ENVIRONMENT", "ENVIRONMENT_FILES", "WORKDIR")
+    for row in parquet_rows(StoragePath(POOL), columns=columns):
         if row["POOL_TASK_KEY"] in wanted and row["ENVIRONMENT"] not in seen:
-            seen[row["ENVIRONMENT"]] = row["POOL_TASK_KEY"]
-    return [{"task": task, "environment": environment} for environment, task in list(seen.items())[:limit]]
+            seen[row["ENVIRONMENT"]] = row
+    return list(seen.values())[:limit]
 
 
 def describe(error: BaseException) -> dict:
@@ -65,9 +66,9 @@ def describe(error: BaseException) -> dict:
     return chain
 
 
-async def create(environment: str, *, org: str, mode: str) -> dict:
-    """Create one machine from a pool environment and report the provider's answer."""
-    requirements = shard_driver.environment_requirements(environment, None, None)
+async def create(row: dict, *, org: str, mode: str) -> dict:
+    """Create one machine from a pool row exactly as the shard driver stages it, and report what happened."""
+    requirements = shard_driver.environment_requirements(row["ENVIRONMENT"], row["ENVIRONMENT_FILES"], row["WORKDIR"])
     runtime = MachineRuntimeSpec(
         network=NetworkPolicy.ALLOW,
         cpus=4,
