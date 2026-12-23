@@ -1,5 +1,5 @@
 {
-  "note": "Agentic shard placement (home endpoints only, 2026-12-23). One stream per teacher on its home endpoint, RL Daytona account (204 sandboxes / 816 vCPU total across all 8 teachers, capped to avoid Daytona prepare timeouts and RL-org contention).",
+  "note": "Agentic shard placement (7 home endpoints; Kimi removed per 2026-12-23 user ruling). One stream per teacher on its home endpoint, RL Daytona account (172 sandboxes / 688 vCPU total across all 7 teachers).",
   "teachers": {
     "deepseek-v4.1-flash-1214": [
       {
@@ -32,17 +32,6 @@
           "/serve/teacher-mistral"
         ],
         "concurrency": 24
-      }
-    ],
-    "kimi-k3.1-pro-reap50-h100": [
-      {
-        "region": "cw-rno2a",
-        "org": "rl",
-        "streams": 1,
-        "endpoints": [
-          "/serve/teacher-kimi"
-        ],
-        "concurrency": 32
       }
     ],
     "muse-spark-open-816b-a42b-nvfp4-h100": [
