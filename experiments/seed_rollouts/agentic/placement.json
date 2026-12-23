@@ -1,15 +1,15 @@
 {
-  "note": "Agentic shard placement, 2026-12-23 04:45 UTC. 'streams' is a region's share of that teacher's replicas; a region with more streams than endpoints cycles through them. 'concurrency' is sandboxes in flight per stream, sized to the measured wall clock per task so fast teachers carry the most. The DATA account holds 368 sandboxes (three quarters of its 4 vCPU / 8 GiB / 10 GiB ceiling) and the RL account 488 (its half, beside the 195 another run charges). Muse and Inkling keep both their replicas busy: their 02a home replicas serve too, on the RL account's overflow.",
+  "note": "Agentic shard placement, 2026-12-23 06:45 UTC. 'streams' is a region's share of that teacher's replicas; a region with more streams than endpoints cycles through them. 'concurrency' is sandboxes in flight per stream, sized to the measured wall clock per task so fast teachers carry the most. The DATA account has no free vCPU (505 sandboxes, 1,983 of its 2,000 ceiling, most of them orphaned by killed runners and only reclaimed by the provider's six-hour TTL), so every stream runs on the RL account for now: 752 sandboxes, 3,008 vCPU, our half of its 6,000. Streams move back to DATA as its orphans expire, which one dispatch does.",
   "teachers": {
     "deepseek-v4.1-flash-1214": [
       {
         "region": "cw-rno2a",
-        "org": "data",
+        "org": "rl",
         "streams": 1,
         "endpoints": [
           "/serve/teacher-deepseek"
         ],
-        "concurrency": 32
+        "concurrency": 28
       },
       {
         "region": "cw-us-west-01a",
@@ -18,13 +18,13 @@
         "endpoints": [
           "/serve/teacher-deepseek-west"
         ],
-        "concurrency": 32
+        "concurrency": 28
       }
     ],
     "amazon-ergo-1.0": [
       {
         "region": "cw-rno2a",
-        "org": "data",
+        "org": "rl",
         "streams": 1,
         "endpoints": [
           "/serve/teacher-ergo"
@@ -46,7 +46,7 @@
     "mistral-5-flash-preview": [
       {
         "region": "cw-rno2a",
-        "org": "data",
+        "org": "rl",
         "streams": 1,
         "endpoints": [
           "/serve/teacher-mistral"
@@ -66,12 +66,12 @@
     "kimi-k3.1-pro-reap50-h100": [
       {
         "region": "cw-rno2a",
-        "org": "data",
+        "org": "rl",
         "streams": 1,
         "endpoints": [
           "/serve/teacher-kimi"
         ],
-        "concurrency": 56
+        "concurrency": 48
       },
       {
         "region": "cw-us-west-01a",
@@ -83,7 +83,7 @@
           "/serve/teacher-kimi-w3",
           "/serve/teacher-kimi-w4"
         ],
-        "concurrency": 64
+        "concurrency": 48
       }
     ],
     "muse-spark-open-816b-a42b-nvfp4-h100": [
@@ -94,11 +94,11 @@
         "endpoints": [
           "/serve/teacher-muse"
         ],
-        "concurrency": 32
+        "concurrency": 24
       },
       {
         "region": "cw-us-west-01a",
-        "org": "data",
+        "org": "rl",
         "streams": 1,
         "endpoints": [
           "/serve/teacher-muse-w1"
@@ -124,38 +124,38 @@
         "endpoints": [
           "/serve/teacher-inkling"
         ],
-        "concurrency": 48
+        "concurrency": 36
       },
       {
         "region": "cw-us-west-01a",
-        "org": "data",
+        "org": "rl",
         "streams": 1,
         "endpoints": [
           "/serve/teacher-inkling-west"
         ],
-        "concurrency": 40
+        "concurrency": 36
       }
     ],
     "glm-5.3-awq-int4": [
       {
         "region": "cw-us-west-01a",
-        "org": "data",
+        "org": "rl",
         "streams": 1,
         "endpoints": [
           "/serve/teacher-glm"
         ],
-        "concurrency": 88
+        "concurrency": 64
       }
     ],
     "hy4-nvfp4-h100": [
       {
         "region": "cw-us-west-01a",
-        "org": "data",
+        "org": "rl",
         "streams": 1,
         "endpoints": [
           "/serve/teacher-hy4"
         ],
-        "concurrency": 72
+        "concurrency": 56
       }
     ]
   }
