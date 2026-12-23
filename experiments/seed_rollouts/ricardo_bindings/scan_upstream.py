@@ -124,101 +124,129 @@ def _full_text(messages: Any) -> str:
     return "\n".join(parts)
 
 
+def _split_offsets(fs: Any) -> dict[str, tuple[int, int]]:
+    """Each split's start offset and upstream row count in the pool builder's sorted scan."""
+    with fs.open(f"{PREFIX}/mode_audit/measure.json", "rb") as stream:
+        measure = json.loads(stream.read().decode("utf-8"))
+    splits = measure["ricardo"]["splits"]
+    offsets: dict[str, tuple[int, int]] = {}
+    offset = 0
+    for split in sorted(splits):
+        count = int(splits[split]["upstream_rows"])
+        offsets[split] = (offset, count)
+        offset += count
+    return offsets
+
+
 def scan_upstream(
-    pool: dict[int, dict[str, Any]],
+    pool: dict[int, dict[str, Any]], fs: Any
 ) -> tuple[dict[tuple[str, str], UpstreamTask], list[dict[str, Any]], dict[str, Any]]:
     token = get_secret("HF_TOKEN")
     api = HfApi()
-    files = sorted(
+    offsets = _split_offsets(fs)
+    all_files = sorted(
         name
         for name in api.list_repo_files(RICARDO_REPO, repo_type="dataset", revision=RICARDO_REVISION)
         if name.endswith(".parquet")
     )
-    log.info("Ricardo Stage 3: %d parquet files", len(files))
+    files_by_split: dict[str, list[str]] = collections.defaultdict(list)
+    for name in all_files:
+        parts = name.split("/")
+        if len(parts) >= 2 and parts[0] == "data":
+            files_by_split[parts[1]].append(name)
 
     tasks: dict[tuple[str, str], UpstreamTask] = {}
     kept_rows: list[dict[str, Any]] = []
     split_rows: collections.Counter[str] = collections.Counter()
     split_unique_ids: dict[str, set[str]] = collections.defaultdict(set)
     verified = 0
-    seen = 0
-    for file_index, name in enumerate(files):
-        local = hf_hub_download(RICARDO_REPO, name, repo_type="dataset", revision=RICARDO_REVISION, token=token)
-        parquet = pq.ParquetFile(local)
-        schema_names = parquet.schema_arrow.names
-        prompt_column = next((column for column in PROMPT_COLUMNS if column in schema_names), None)
-        if prompt_column is None:
-            raise ValueError(f"{name} has no prompt column: {schema_names}")
-        optional = [
-            column
-            for column in ("benchmark", "id", "task_id", "trace_id", "record_type")
-            if column in schema_names
-        ]
-        columns = list(dict.fromkeys([prompt_column, *optional]))
-        for batch in parquet.iter_batches(batch_size=4096, columns=columns):
-            for row in batch.to_pylist():
-                text = _user_text(row.get(prompt_column))
-                if len(text) < 10:
-                    continue
-                benchmark = str(row.get("benchmark") or "none")
-                seen += 1
-                if benchmark not in TARGET_SPLITS:
-                    continue
-                split_rows[benchmark] += 1
-                upstream_task_id = str(row.get("task_id") or row.get("id") or "").strip()
-                split_unique_ids[benchmark].add(upstream_task_id)
-                pool_row = pool.get(seen - 1)
-                if pool_row is None:
-                    continue
-                if benchmark != str(pool_row["BENCHMARK"]):
-                    raise ValueError(
-                        f"upstream benchmark {benchmark} != pool split {pool_row['BENCHMARK']} at row {seen - 1}"
+    scanned_target_rows = 0
+    for split in sorted(TARGET_SPLITS):
+        base_offset, expected_rows = offsets[split]
+        files = files_by_split.get(split, [])
+        local_seen = 0
+        for file_index, name in enumerate(files):
+            local = hf_hub_download(RICARDO_REPO, name, repo_type="dataset", revision=RICARDO_REVISION, token=token)
+            parquet = pq.ParquetFile(local)
+            schema_names = parquet.schema_arrow.names
+            prompt_column = next((column for column in PROMPT_COLUMNS if column in schema_names), None)
+            if prompt_column is None:
+                raise ValueError(f"{name} has no prompt column: {schema_names}")
+            optional = [
+                column
+                for column in ("benchmark", "id", "task_id", "trace_id", "record_type")
+                if column in schema_names
+            ]
+            columns = list(dict.fromkeys([prompt_column, *optional]))
+            for batch in parquet.iter_batches(batch_size=4096, columns=columns):
+                for row in batch.to_pylist():
+                    text = _user_text(row.get(prompt_column))
+                    if len(text) < 10:
+                        continue
+                    local_seen += 1
+                    global_index = base_offset + local_seen - 1
+                    benchmark = str(row.get("benchmark") or split)
+                    split_rows[split] += 1
+                    upstream_task_id = str(row.get("task_id") or row.get("id") or "").strip()
+                    split_unique_ids[split].add(upstream_task_id)
+                    pool_row = pool.get(global_index)
+                    if pool_row is None:
+                        continue
+                    if benchmark != str(pool_row["BENCHMARK"]):
+                        raise ValueError(
+                            f"upstream benchmark {benchmark} != pool split {pool_row['BENCHMARK']} at row {global_index}"
+                        )
+                    if text != str(pool_row["TASK"]):
+                        raise ValueError(
+                            f"upstream row {global_index} ({pool_row['POOL_TASK_KEY']}) does not match the pool text"
+                        )
+                    verified += 1
+                    key = (split, upstream_task_id)
+                    task = tasks.get(key)
+                    if task is None:
+                        task = UpstreamTask(split=split, upstream_task_id=upstream_task_id)
+                        tasks[key] = task
+                    messages = row.get("messages")
+                    task.observe(
+                        row_id=str(row.get("id") or ""),
+                        trace_id=str(row.get("trace_id") or ""),
+                        record_type=str(row.get("record_type") or ""),
+                        user_text=text,
+                        full_text=_full_text(messages) if isinstance(messages, list) else str(messages or ""),
+                        kept=True,
                     )
-                if text != str(pool_row["TASK"]):
-                    raise ValueError(f"upstream row {seen - 1} ({pool_row['POOL_TASK_KEY']}) does not match the pool text")
-                verified += 1
-                key = (benchmark, upstream_task_id)
-                task = tasks.get(key)
-                if task is None:
-                    task = UpstreamTask(split=benchmark, upstream_task_id=upstream_task_id)
-                    tasks[key] = task
-                messages = row.get("messages")
-                task.observe(
-                    row_id=str(row.get("id") or ""),
-                    trace_id=str(row.get("trace_id") or ""),
-                    record_type=str(row.get("record_type") or ""),
-                    user_text=text,
-                    full_text=_full_text(messages) if isinstance(messages, list) else str(messages or ""),
-                    kept=True,
-                )
-                kept_rows.append(
-                    {
-                        "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
-                        "POOL_TASK_ID": pool_row["TASK_ID"],
-                        "SPLIT": benchmark,
-                        "ORIG_IDX": seen - 1,
-                        "UPSTREAM_TASK_ID": upstream_task_id,
-                        "RECORD_TYPE": str(row.get("record_type") or ""),
-                        "TRACE_ID": str(row.get("trace_id") or ""),
-                        "TASK_TEXT_SHA256": hashlib.sha256(text.encode()).hexdigest(),
-                    }
-                )
-        log.info(
-            "scanned %d/%d %s: seen=%d kept=%d",
-            file_index + 1,
-            len(files),
-            name,
-            seen,
-            verified,
-        )
-        try:
-            os.unlink(local)
-        except OSError:
-            pass
+                    kept_rows.append(
+                        {
+                            "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
+                            "POOL_TASK_ID": pool_row["TASK_ID"],
+                            "SPLIT": split,
+                            "ORIG_IDX": global_index,
+                            "UPSTREAM_TASK_ID": upstream_task_id,
+                            "RECORD_TYPE": str(row.get("record_type") or ""),
+                            "TRACE_ID": str(row.get("trace_id") or ""),
+                            "TASK_TEXT_SHA256": hashlib.sha256(text.encode()).hexdigest(),
+                        }
+                    )
+            log.info(
+                "scanned %s %d/%d %s: local_seen=%d kept=%d",
+                split,
+                file_index + 1,
+                len(files),
+                name,
+                local_seen,
+                verified,
+            )
+            try:
+                os.unlink(local)
+            except OSError:
+                pass
+        if local_seen != expected_rows:
+            raise ValueError(f"{split}: scanned {local_seen} rows, expected {expected_rows}")
+        scanned_target_rows += local_seen
     if verified != len(pool):
         raise ValueError(f"verified {verified} kept rows but the pool holds {len(pool)} Ricardo rows")
     report = {
-        "scanned_rows": seen,
+        "scanned_rows": scanned_target_rows,
         "verified_kept_rows": verified,
         "upstream_rows_by_split": dict(sorted(split_rows.items())),
         "upstream_unique_tasks_by_split": {k: len(v) for k, v in sorted(split_unique_ids.items())},
@@ -235,7 +263,7 @@ def main() -> None:
 
     fs, _ = filesystem_for(PREFIX)
     pool, split_counts = pool_kept_rows(fs)
-    tasks, kept_rows, scan_report = scan_upstream(pool)
+    tasks, kept_rows, scan_report = scan_upstream(pool, fs)
 
     corpora = load_corpora()
     indexes = build_indexes(corpora)

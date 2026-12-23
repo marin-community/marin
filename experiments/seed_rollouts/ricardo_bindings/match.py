@@ -73,24 +73,26 @@ class CorpusIndex:
     corpus: str
     tasks: list[CorpusTask]
     exact_prompt: dict[str, list[CorpusTask]] = field(default_factory=dict)
-    prefix_prompt: dict[str, list[CorpusTask]] = field(default_factory=dict)
     by_repo: dict[str, list[CorpusTask]] = field(default_factory=dict)
     by_alias: dict[str, list[CorpusTask]] = field(default_factory=dict)
     tokens: dict[int, frozenset[str]] = field(default_factory=dict)
     inverted: dict[str, set[int]] = field(default_factory=dict)
+    norms: list[str] = field(default_factory=list)
 
     def build(self) -> "CorpusIndex":
+        self.norms = [normalized_text(task.prompt) for task in self.tasks]
         for position, task in enumerate(self.tasks):
-            norm = normalized_text(task.prompt)
+            norm = self.norms[position]
             self.exact_prompt.setdefault(norm, []).append(task)
-            if len(norm) >= 100:
-                self.prefix_prompt.setdefault(norm[:160], []).append(task)
             for key in task.repo_keys:
                 self.by_repo.setdefault(key.lower(), []).append(task)
             for alias in (task.task_spec_id, *task.aliases):
-                if alias:
-                    self.by_alias.setdefault(alias.lower(), []).append(task)
-                    self.by_alias.setdefault(alias.lower().rsplit("/", 1)[-1], []).append(task)
+                if not alias:
+                    continue
+                self.by_alias.setdefault(alias.lower(), []).append(task)
+                basename = alias.lower().rsplit("/", 1)[-1]
+                if basename != alias.lower() and not basename.isdigit():
+                    self.by_alias.setdefault(basename, []).append(task)
             tokens = word_tokens(task.prompt)
             self.tokens[position] = tokens
             for token in tokens:
@@ -105,11 +107,15 @@ class CorpusIndex:
         exact = self.exact_prompt.get(norm)
         if exact:
             return {"kind": "exact", "score": 1.0, "tasks": exact}
-        # A long shared prefix or containment is a close copy: the upstream task may only
-        # add a short environment notice around the corpus instruction.
-        for corpus_prefix, tasks in self.prefix_prompt.items():
-            if len(corpus_prefix) >= 100 and (corpus_prefix in norm or norm[:160] in corpus_prefix):
-                return {"kind": "contains", "score": 0.95, "tasks": tasks}
+        # A full-instruction containment only counts when the shorter prompt is a substantial
+        # fraction of the longer one: shared boilerplate prefixes alone are not a match.
+        for position, task in enumerate(self.tasks):
+            other = self.norms[position]
+            if len(other) < 300:
+                continue
+            shorter, longer = (norm, other) if len(norm) <= len(other) else (other, norm)
+            if len(shorter) >= 300 and len(shorter) >= 0.5 * len(longer) and shorter in longer:
+                return {"kind": "contains", "score": 0.95, "tasks": [task]}
         tokens = word_tokens(text)
         if not tokens:
             return {"kind": "none", "score": 0.0}
@@ -138,19 +144,11 @@ class CorpusIndex:
         seen: set[str] = set()
         candidates = set(identifiers)
         candidates.add(task_id.lower())
-        for candidate in list(candidates):
+        for candidate in sorted(candidates):
             for task in self.by_alias.get(candidate, []):
                 if task.task_spec_id not in seen:
                     seen.add(task.task_spec_id)
                     hits.append(task)
-        for task in self.tasks:
-            spec = task.task_spec_id.lower()
-            for candidate in candidates:
-                if len(candidate) >= 8 and (candidate in spec or spec in candidate):
-                    if task.task_spec_id not in seen:
-                        seen.add(task.task_spec_id)
-                        hits.append(task)
-                    break
         return hits
 
     def match_repos(self, repo_keys: tuple[str, ...]) -> list[CorpusTask]:
@@ -177,6 +175,7 @@ class UpstreamTask:
     record_types: Counter[str] = field(default_factory=Counter)
     prompt_samples: dict[str, str] = field(default_factory=dict)
     identifiers: set[str] = field(default_factory=set)
+    structured_identifiers: set[str] = field(default_factory=set)
     repos: set[str] = field(default_factory=set)
     commits: set[str] = field(default_factory=set)
     task_tokens: set[str] = field(default_factory=set)
@@ -200,18 +199,21 @@ class UpstreamTask:
         key = "trace" if record_type == "trace" else (record_type or "other")
         if key not in self.prompt_samples or len(user_text) > len(self.prompt_samples[key]):
             self.prompt_samples[key] = user_text
-        self.identifiers.update(extract_identifiers(row_id))
-        self.identifiers.update(extract_identifiers(trace_id))
-        self.identifiers.update(parse_task_repos(self.upstream_task_id))
+        structured = extract_identifiers(row_id) | extract_identifiers(trace_id) | set(parse_task_repos(self.upstream_task_id))
+        self.structured_identifiers.update(structured)
+        self.identifiers.update(structured)
         if full_text:
-            self.identifiers.update(extract_identifiers(full_text))
             for owner, repo in GITHUB_URL.findall(full_text):
                 repo = repo.removesuffix(".git").strip(".,;:)'\"")
-                self.repos.add(f"{owner}/{repo}".lower())
+                key = f"{owner}/{repo}".lower()
+                self.repos.add(key)
                 self.repos.add(f"{owner}__{repo}".lower())
+                self.identifiers.add(key)
             for owner, repo in OWNER_REPO.findall(full_text):
-                self.repos.add(f"{owner}/{repo}".lower())
+                key = f"{owner}/{repo}".lower()
+                self.repos.add(key)
                 self.repos.add(f"{owner}__{repo}".lower())
+                self.identifiers.add(key)
             self.commits.update(m.lower() for m in re.findall(r"\b[0-9a-f]{40}\b", full_text))
         self.task_tokens.update(word_tokens(user_text))
         # Keep the prompt data compact: the matcher recomputes tokens from samples.
@@ -234,7 +236,7 @@ def match_upstream_task(
     }
     for name in corpus_names:
         index = indexes[name]
-        alias_hits = index.match_alias(task.identifiers, task.upstream_task_id)
+        alias_hits = index.match_alias(task.structured_identifiers, task.upstream_task_id)
         prompt_match = index.match_prompt(prompt)
         repo_hits = index.match_repos(repo_keys)
         matched_tasks = []
