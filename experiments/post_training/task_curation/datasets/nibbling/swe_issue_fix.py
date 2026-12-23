@@ -27,16 +27,47 @@ from experiments.post_training.task_curation.datasets.nibbling.packages import (
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-VERSION = "1"
+VERSION = "2"
 REGISTRY_HOSTS = ("public.ecr.aws",)
 """The registry of the only base images the packages do not pin by digest."""
 RESOURCE_BUDGET_BYTES = 4_000_000
 """Room for the largest package, whose hidden tests and build files hold 2.8 MB."""
 
 
+GRADER_PYTHON_URL = (
+    "https://github.com/astral-sh/python-build-standalone/releases/download/20241016/"
+    "cpython-3.12.7+20241016-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+)
+GRADER_PYTHON_ARCHIVE = "/tmp/harbor-grader.tgz"
+GRADER_PYTHON_ADD = f"ADD {GRADER_PYTHON_URL} {GRADER_PYTHON_ARCHIVE}\n"
+DOWNLOAD_IMAGE = (
+    "public.ecr.aws/docker/library/python:3.12-slim"
+    "@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
+)
+DOWNLOAD_STAGE = f"""\
+FROM {DOWNLOAD_IMAGE} AS grader-python
+RUN python3 -c "import urllib.request; urllib.request.urlretrieve('{GRADER_PYTHON_URL}', '{GRADER_PYTHON_ARCHIVE}')"
+
+"""
+
+
+def download_in_a_stage(dockerfile: str) -> str:
+    """Fetch the grader's Python in a build stage, because Daytona refuses Dockerfiles that use ``ADD``.
+
+    Every swe-rebench-recent Dockerfile adds this one archive and then checks its hash.
+    """
+    if GRADER_PYTHON_ADD not in dockerfile:
+        return dockerfile
+    copy = f"COPY --from=grader-python {GRADER_PYTHON_ARCHIVE} {GRADER_PYTHON_ARCHIVE}\n"
+    return DOWNLOAD_STAGE + dockerfile.replace(GRADER_PYTHON_ADD, copy)
+
+
 def convert_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     with TemporaryDirectory(prefix="nibbling-swe-") as root:
-        return lower_directory(unpack(row.data, Path(root)), row)
+        package = unpack(row.data, Path(root))
+        dockerfile = package / "environment" / "Dockerfile"
+        dockerfile.write_text(download_in_a_stage(dockerfile.read_text()))
+        return lower_directory(package, row)
 
 
 def _collection(name: str, license_tag: str, snapshots: int, notes: str) -> RlDataSource[CurationRecipe]:
