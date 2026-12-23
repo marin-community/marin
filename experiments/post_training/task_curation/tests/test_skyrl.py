@@ -414,6 +414,13 @@ def test_nemotron_task_gives_verifyit_the_ifeval_instructions_without_null_argum
     ]
 
 
+def test_nemotron_if_sends_its_prompt_without_a_plain_text_instruction():
+    task = converted_task(RECIPES["nemotron_if"], ROWS["nemotron_if"])
+    assert task_prompt(task, None, ()).messages == tuple(
+        {"role": event.role, "content": event.content} for event in task.context.events
+    )
+
+
 @pytest.mark.parametrize("name", sorted(PREFERENCE_SOURCES))
 def test_preference_task_hides_candidates_and_has_no_grader(name):
     task = converted_task(RECIPES[name], ROWS[name])
