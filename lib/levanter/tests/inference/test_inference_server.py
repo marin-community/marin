@@ -1,10 +1,12 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import base64
 import dataclasses
 import json
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import equinox as eqx
@@ -216,6 +218,55 @@ def test_endpoints_exist(test_client):
     assert "/v1/models" in routes
     assert "/v1/completions" in routes
     assert "/v1/chat/completions" in routes
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_active_generation(
+    trainer_config, inference_server_config, generated_model_and_tokenizer
+):
+    model, tokenizer = generated_model_and_tokenizer
+    with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
+        server = InferenceServer.create(inference_server_config, model, tokenizer)
+
+    ctx = server.inference_context
+    started = threading.Event()
+    unblock = threading.Event()
+    wait_timeout = 20
+    streamed = []
+
+    def on_tokens(_, tokens):
+        streamed.extend(tokens)
+        started.set()
+        assert unblock.wait(timeout=wait_timeout)
+
+    try:
+        result = asyncio.get_running_loop().create_future()
+        ctx.submit_request(
+            prompt_tokens=[18, 7, 3],
+            max_tokens=2,
+            temperature=0,
+            top_p=None,
+            stop_tokens=None,
+            seed=483,
+            future=result,
+            on_tokens=on_tokens,
+        )
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            try:
+                assert started.wait(timeout=wait_timeout)
+                stopping = executor.submit(server.shutdown)
+                assert ctx.shutdown_event.wait(timeout=wait_timeout)
+                # The old shutdown returned after two one-second joins, even during generation.
+                with pytest.raises(TimeoutError):
+                    stopping.result(timeout=2.5)
+            finally:
+                unblock.set()
+            stopping.result(timeout=wait_timeout)
+        (response,) = await asyncio.wait_for(result, timeout=wait_timeout)
+        assert response.tokens == streamed
+    finally:
+        unblock.set()
+        server.shutdown()
 
 
 def test_models_endpoint_reports_the_configured_model(test_client):
