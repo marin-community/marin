@@ -12,8 +12,6 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE
-from finestore.reader import ReadView
 from marin.rollouts import shards
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
 from rolloutengine.models import ModelTurn, RolloutLimits
@@ -391,13 +389,23 @@ async def test_a_text_shard_writes_its_parquet_and_skips_written_ids(tmp_path):
     assert {row["stop_reason"] for row in rows} == {"stop"}
     assert all(row["harness"] == "chat" for row in rows)
 
-    archives = list((tmp_path / "archive").iterdir())
-    assert len(archives) == 1
-    attempts_before = len(list(ReadView(str(archives[0])).iter_rows(ATTEMPTS_TABLE)))
+    evidence = shards.evidence_path(str(tmp_path / "archive"), fixture)
+    packed = pq.read_table(evidence).to_pylist()
+    assert [(row["pool_task_key"], row["task_id"], row["outcome"]) for row in packed] == [
+        ("fixture:a", "fixture:a", "graded"),
+        ("fixture:b", "fixture:b", "graded"),
+    ]
+    assert all({"conversations", "grade", "task"} <= set(json.loads(row["evidence"])) for row in packed)
+    # The packed object replaces the per-attempt archive, so a shard leaves one evidence file behind.
+    assert [path.name for path in (tmp_path / "archive").iterdir()] == ["fixture-source-1"]
 
+    extended = shard(
+        write_pool(tmp_path / "pool.parquet", [pool_row("fixture:a"), pool_row("fixture:b"), pool_row("fixture:c")]),
+        ("fixture:a", "fixture:b", "fixture:c"),
+    )
     async with ShellboxContext(()) as machines:
         await shards.run_shard(
-            fixture,
+            extended,
             corpus_root=str(tmp_path / "corpus"),
             archive_root=str(tmp_path / "archive"),
             rollout_parquet=output,
@@ -407,8 +415,13 @@ async def test_a_text_shard_writes_its_parquet_and_skips_written_ids(tmp_path):
             completion_model=constant_reply,
         )
 
-    assert len(list(ReadView(str(archives[0])).iter_rows(ATTEMPTS_TABLE))) == attempts_before
-    assert len(pq.read_table(output).to_pylist()) == 2
+    assert len(pq.read_table(output).to_pylist()) == 3
+    assert [row["pool_task_key"] for row in pq.read_table(evidence).to_pylist()] == [
+        "fixture:a",
+        "fixture:b",
+        "fixture:c",
+    ]
+    assert [path.name for path in (tmp_path / "archive").iterdir()] == ["fixture-source-1"]
 
 
 @pytest.mark.asyncio
