@@ -780,7 +780,12 @@ def _assert_grpc_policy_fence(stub, server):
         )
         return stub.Generate(request, timeout=30).choices[0]
 
+    engine = server.inference_context.engine
+    page_buffers = jax.tree.leaves(engine.gen_state.cache)
+    previous_storage = [buffer.addressable_data(0).unsafe_buffer_pointer() for buffer in page_buffers]
     assert server.reload(lambda model: model, expected_version=0, policy_id="policy-a") == 1
+    new_buffers = jax.tree.leaves(server.inference_context.engine.gen_state.cache)
+    assert [buffer.addressable_data(0).unsafe_buffer_pointer() for buffer in new_buffers] == previous_storage
     first = generate("policy-a")
     assert (first.policy_id, first.model_version) == ("policy-a", 1)
 
@@ -801,6 +806,13 @@ def _assert_grpc_policy_fence(stub, server):
     assert stale.value.code() == grpc.StatusCode.FAILED_PRECONDITION
     second = generate("policy-b")
     assert (second.policy_id, second.model_version) == ("policy-b", 2)
+
+    model = server.inference_context.model
+    server.unload()
+    assert server.reload(lambda _: model, expected_version=2, policy_id="policy-c") == 3
+    restored = generate("policy-c")
+    assert (restored.policy_id, restored.model_version) == ("policy-c", 3)
+    assert restored.token_ids == second.token_ids
 
 
 def test_grpc_snowball_generation_replays_exact_expert_routes(local_gpt2_tokenizer):

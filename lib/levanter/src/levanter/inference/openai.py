@@ -240,7 +240,7 @@ class InferenceContext:
     def reload(
         self, weight_callback: WeightSource, *, expected_version: int | None = None, policy_id: str | None = None
     ) -> int:
-        """Install new weights and return the serving version after resetting the cache."""
+        """Install new weights with empty KV state and return the new serving version."""
         with self._publication_lock:
             self._publication_pending.set()
             try:
@@ -257,12 +257,17 @@ class InferenceContext:
                         hax.axis_mapping(self.config.trainer.compute_axis_mapping),
                     ):
                         model = weight_callback(self.model)
-                        engine = InferenceEngine.from_model_with_config(
-                            model=model,
-                            tokenizer=self.tokenizer,
-                            config=self.config.service,
-                            axis_resources=self.config.trainer.compute_axis_mapping,
-                        )
+                        engine = self.engine
+                        if engine is not None and engine.can_reuse_cache(model):
+                            engine.reset()
+                            engine.model = model
+                        else:
+                            engine = InferenceEngine.from_model_with_config(
+                                model=model,
+                                tokenizer=self.tokenizer,
+                                config=self.config.service,
+                                axis_resources=self.config.trainer.compute_axis_mapping,
+                            )
                     self.model, self.engine = model, engine
                     self._model_version += 1
                     self._policy_id = policy_id
