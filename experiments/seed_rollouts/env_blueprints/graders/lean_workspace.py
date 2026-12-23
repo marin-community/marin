@@ -138,12 +138,15 @@ def lean_workspace_row(source: str, task: str) -> dict[str, Any] | None:
         "cwd": "/",
         "placement": {
             "kind": "grader_machine",
+            # A placement's environment is an EnvironmentRequirements record, not a pool environment
+            # document: the runtime validates the serialized grader against it.
             "environment": {
-                "type": "image",
-                "image": LEAN_KERNEL_IMAGE,
+                "docker_image": LEAN_KERNEL_IMAGE,
+                "command_semantics": "linux_process",
                 "network": "deny",
                 "cpus": 4,
                 "memory_mb": GRADER_MEMORY_MB,
+                "working_directory": "/work",
             },
         },
         "answer_path": None,
