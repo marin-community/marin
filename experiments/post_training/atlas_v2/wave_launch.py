@@ -13,6 +13,7 @@ from iris.client.client import IrisClient
 from iris.cluster.types import Entrypoint, EnvironmentSpec
 from iris.rpc import job_pb2
 from rigging.secrets import SecretBehavior
+from shellbox.deployment import DAYTONA_EGRESS
 
 DEFAULT_IRIS_CLUSTER = "marin"
 DEFAULT_TARGET_CLUSTER = "cw-us-east-02a"
@@ -25,6 +26,7 @@ ATLAS_WAVE_SECRET_REFS: tuple[str, ...] = (
     "secret/tasks/users/me/evals",
 )
 ATLAS_WAVE_EGRESS_ALLOWLIST: tuple[str, ...] = (
+    *DAYTONA_EGRESS,
     "api.daytona.io:443",
     "*.daytona.io:443",
     "app.daytona.io:443",
