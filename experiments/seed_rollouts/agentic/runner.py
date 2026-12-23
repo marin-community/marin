@@ -147,7 +147,7 @@ def run_config(teacher: Teacher, *, org: str, concurrency: int) -> EvaluationRun
             options={Backend.DAYTONA: {"api_key_env": SANDBOX_ORG_KEYS[org], "image_build": "declarative"}},
         ),
         task_machine=MachineRuntimeSpec(
-            network=NetworkPolicy.DENY,
+            network=NetworkPolicy.ALLOW,
             cpus=SANDBOX_CPUS,
             memory_mb=SANDBOX_MEMORY_MB,
             storage_mb=SANDBOX_DISK_MB,

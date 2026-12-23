@@ -480,6 +480,14 @@ def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -
         return EvaluationCase(
             task=task, item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=TextGeneration())
         )
+    environment = task.environment_requirements
+    if environment.network is None and environment.required_backend is None:
+        if environment.setup_commands:
+            # Match RL's online_setup_families: allow network for setup_commands, then cut network before turn 0.
+            updated_env = environment.model_copy(update={"network": NetworkPolicy.ALLOW, "offline_after_setup": True})
+        else:
+            updated_env = environment.model_copy(update={"network": NetworkPolicy.DENY})
+        task = task.model_copy(update={"environment_requirements": updated_env})
     if shard.harness == HARNESS_PI:
         if config.pi_thinking_format is None:
             raise ValueError("Pi episodes require the model's pi_thinking_format")
