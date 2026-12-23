@@ -15,10 +15,14 @@ work=$(mktemp -d)
 uv run --no-sync fsutil cp "$bundle" "$work/mochi-agentx.tar.gz"
 tar -xzf "$work/mochi-agentx.tar.gz" -C "$work"
 mkdir -p artifacts/mochi-agentx
-uv run --no-project --python 3.12 --with agentx-harness==1.0.12 --with transformers==5.20.2 \
+uv run --no-project --python 3.12 --exclude-newer 2026-11-26 --with agentx-harness==1.0.12 --with transformers==5.20.2 \
   python -m experiments.evaluation.serve.mochi_agentx.prepare \
   "$work/mochi-agentx/synthetic/mixed" artifacts/mochi-agentx/cohort.json.gz
 ```
+
+The cutoff limits dependency drift in the preparation environment. The cohort
+digest checks the generated inputs. Each speculative worker verifies its draft
+manifest and stages the pinned files locally before starting vLLM.
 
 Set a fresh job name and an output prefix you can write. Use `ep16` for the one-rack control, `ep8-dspark-cutlass` for the fastest measured
 rollout, or `ep8-dspark` for the faster measured cold launch.
@@ -52,4 +56,5 @@ weight loading, compilation, and teardown.
 
 Use `ep64` for the initial single-server topology or `ep16-dspark` for the
 four-replica speculative configuration. Use `--cohort` to load the same
-compressed cohort from another location.
+compressed cohort from another location. Use paths without credentials, query
+strings, or fragments. The run records the cohort digest.

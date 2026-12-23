@@ -11,7 +11,9 @@ import logging
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
-from urllib.parse import quote
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import quote, urlsplit
 
 import httpx
 from iris.client.client import iris_ctx
@@ -30,11 +32,13 @@ from marin.inference.iris_vllm import (
 from marin.inference.vllm_backend import VllmBackend
 from marin.inference.vllm_release_schema import VllmGpuRelease, VllmGpuWheel, gpu_release_url_prefix
 from marin.inference.vllm_server import VllmEnvironment
+from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import Duration, ExponentialBackoff
 
 from experiments.evaluation.serve.mochi_agentx.inputs import COHORT_SHA256, CONTEXT_WINDOW, MODEL_CATALOG
 from experiments.evaluation.serve.mochi_agentx.replay import Cohort, ReplayResult, replay
+from vendor.skyrl.marinskyrl.model_manifest import MODEL_MANIFEST_FILENAME, ModelManifest, sha256_file
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +102,21 @@ _PRESETS = {
 }
 
 
-def _serving_configs(geometry: ServingGeometry, preset: Preset) -> tuple[ModelSpec, VllmEngineConfig]:
+def _stage_draft(source: str, identity: str, destination: Path) -> None:
+    """Stage the pinned SkyRL export so vLLM reads exactly the verified files."""
+    fs, root = filesystem_for(source)
+    manifest = ModelManifest.model_validate_json(fs.cat_file(f"{root}/{MODEL_MANIFEST_FILENAME}"))
+    if manifest.identity != identity:
+        raise ValueError("Mochi draft manifest differs from the benchmark pin")
+    for entry in manifest.files:
+        target = destination / entry.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fs.get_file(f"{root}/{entry.path}", str(target))
+        if target.stat().st_size != entry.size or sha256_file(target) != entry.sha256:
+            raise ValueError(f"Mochi draft file differs from the manifest: {entry.path}")
+
+
+def _serving_configs(geometry: ServingGeometry, preset: Preset, stack: ExitStack) -> tuple[ModelSpec, VllmEngineConfig]:
     model = load_model_config(MODEL_CATALOG)
     serve = replace(
         model.serve,
@@ -121,9 +139,11 @@ def _serving_configs(geometry: ServingGeometry, preset: Preset) -> tuple[ModelSp
     extra_args = preset.expert_args
     if preset.proposals:
         release = _DSPARK_RELEASE
+        draft = stack.enter_context(TemporaryDirectory(prefix="mochi-draft-"))
+        _stage_draft(_DRAFT_URI, _DRAFT_IDENTITY, Path(draft))
         speculation = {
             "method": "dspark",
-            "model": _DRAFT_URI,
+            "model": draft,
             "draft_load_config": {"load_format": "runai_streamer"},
             "num_speculative_tokens": preset.proposals,
             "draft_sample_method": "probabilistic",
@@ -231,8 +251,6 @@ def _serve_rack(preset_name: str, cohort_path: StoragePath, output: StoragePath)
         raise ValueError("Launch the benchmark as one 16-task single-rack Iris gang")
 
     rack = IrisGangCoordinator("mochi-benchmark", info.task_index, info.num_tasks)
-    spec, engine = _serving_configs(geometry, preset)
-    backend = VllmBackend(engine, host=info.advertise_host)
     cohort = Cohort.load(cohort_path, COHORT_SHA256) if rack.task_index == 0 else None
 
     with (
@@ -240,6 +258,8 @@ def _serve_rack(preset_name: str, cohort_path: StoragePath, output: StoragePath)
         iris_vllm_launch(geometry, replicas=replicas) as launch,
         ExitStack() as stack,
     ):
+        spec, engine = _serving_configs(geometry, preset, stack)
+        backend = VllmBackend(engine, host=info.advertise_host)
         server = stack.enter_context(
             backend.start(
                 spec,
@@ -271,7 +291,6 @@ def _serve_rack(preset_name: str, cohort_path: StoragePath, output: StoragePath)
                 "checkpoint": spec.weights,
                 "model": spec.api_model,
                 "tokenizer_revision": spec.tokenizer_revision,
-                "cohort": str(cohort_path),
                 "cohort_sha256": cohort.sha256,
                 "draft_identity": _DRAFT_IDENTITY if preset.proposals else None,
                 "vllm_release": engine.release.release_tag if engine.release else None,
@@ -282,13 +301,17 @@ def _serve_rack(preset_name: str, cohort_path: StoragePath, output: StoragePath)
     result.validate()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     """Run one measured preset and publish the request timings and server metrics."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preset", choices=tuple(_PRESETS), required=True)
     parser.add_argument("--cohort", required=True, help="Location of the pinned cohort")
     parser.add_argument("--output", required=True, help="Unique output directory for the trial")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    for uri in (args.cohort, args.output):
+        location = urlsplit(uri)
+        if location.username is not None or location.query or location.fragment:
+            parser.error("Use credential-free locations for --cohort and --output")
     logging.basicConfig(level=logging.INFO)
     _serve_rack(args.preset, StoragePath(args.cohort), StoragePath(args.output))
 

@@ -8,6 +8,13 @@ import httpx
 import pytest
 
 from experiments.evaluation.serve.mochi_agentx.replay import Cohort, Session, Turn, replay
+from experiments.evaluation.serve.mochi_agentx.run import _stage_draft, main
+from vendor.skyrl.marinskyrl.model_manifest import (
+    MODEL_MANIFEST_FILENAME,
+    ModelManifestFile,
+    build_model_manifest,
+    sha256_file,
+)
 
 
 def test_fixed_replay_keeps_order_across_retries_and_rejects_short_generation():
@@ -46,3 +53,35 @@ def test_fixed_replay_keeps_order_across_retries_and_rejects_short_generation():
     assert [(error.session, error.turn) for error in result.failed_requests] == [("s2", 1)]
     with pytest.raises(RuntimeError):
         result.validate()
+
+
+def test_draft_staging_uses_only_pinned_files_and_rejects_replacement(tmp_path):
+    source = tmp_path / "export"
+    source.mkdir()
+    entries = []
+    for name in ("config.json", "model.safetensors.index.json", "model.safetensors"):
+        path = source / name
+        path.write_bytes(b"original")
+        entries.append(ModelManifestFile(path=name, size=path.stat().st_size, sha256=sha256_file(path)))
+    manifest = build_model_manifest(tuple(entries), None, None, tokenizer_mode="policy")
+    (source / MODEL_MANIFEST_FILENAME).write_text(manifest.model_dump_json())
+    (source / "other.bin").write_bytes(b"unlisted")
+
+    staged = tmp_path / "staged"
+    _stage_draft(str(source), manifest.identity, staged)
+    assert {p.name for p in staged.iterdir()} == {e.path for e in entries}
+    with pytest.raises(ValueError, match="benchmark pin"):
+        _stage_draft(str(source), "sha256:" + "0" * 64, tmp_path / "wrong-pin")
+    (source / "model.safetensors").write_bytes(b"replaced")
+    with pytest.raises(ValueError, match=r"model\.safetensors"):
+        _stage_draft(str(source), manifest.identity, tmp_path / "replaced")
+    assert (staged / "model.safetensors").read_bytes() == b"original"
+
+
+def test_replay_rejects_signed_cohort_before_launch(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--preset", "ep16", "--cohort", "https://store.invalid/cohort?key=canary", "--output", "trial"])
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "credential-free" in error
+    assert "canary" not in error
