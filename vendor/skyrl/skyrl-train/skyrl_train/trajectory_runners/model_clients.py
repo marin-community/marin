@@ -22,6 +22,7 @@ from verifyit.reasoning_markup import (
     reasoning_span_violation,
     reasoning_closer_from_prompt,
 )
+from verifyit.tool_call_markup import has_unparsed_tool_call
 from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation, compile_structure, localize_sampled_tokens
 from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 
@@ -58,6 +59,7 @@ _CHAT_SAMPLING_EXCLUSIONS = frozenset({*_SAMPLING_OUTPUT_LIMIT_KEYS, "logprobs",
 
 
 REASONING_VIOLATIONS_KEY = "reasoning_violations"
+UNPARSED_TOOL_CALLS_KEY = "unparsed_tool_calls"
 REASONING_VIOLATION_TOKENS_KEY = "reasoning_violation_tokens"
 
 # vLLM's Hermes parser serializes tool-call arguments with ensure_ascii=False, so a JSON \u escape for half of
@@ -153,6 +155,7 @@ class _ChatResult:
     reasoning_violation: ReasoningViolation | None = None
     reasoning_violation_token: int | None = None
     closure_violations: tuple[StructuralViolation, ...] = ()
+    unparsed_tool_call: bool = False
 
 
 def _ends_turn(tokenizer: PreTrainedTokenizerBase, response_ids: list[int], stop_reason: str) -> bool:
@@ -208,6 +211,8 @@ def _assemble_chat_results(results: list[_ChatResult]) -> ModelClientOutput:
     if any(result.reasoning_violation is not None for result in results):
         output[REASONING_VIOLATIONS_KEY] = [result.reasoning_violation for result in results]
         output[REASONING_VIOLATION_TOKENS_KEY] = [result.reasoning_violation_token for result in results]
+    if any(result.unparsed_tool_call for result in results):
+        output[UNPARSED_TOOL_CALLS_KEY] = [result.unparsed_tool_call for result in results]
     if any(result.closure_violations for result in results):
         output[CLOSURE_VIOLATIONS_KEY] = [
             [asdict(error) for error in result.closure_violations] for result in results
@@ -582,6 +587,7 @@ class DirectModelClient:
                 reasoning_violation,
                 reasoning_violation_token,
                 closure_violations,
+                unparsed_tool_call=has_unparsed_tool_call(decoded, message),
             )
 
         results = await asyncio.gather(

@@ -438,6 +438,32 @@ async def test_shell_rejects_invalid_arguments_and_grades_repaired_file(argument
     assert json.loads(observation["content"]) == {"error": error}
 
 
+@pytest.mark.parametrize(
+    ("retries", "invalid_replies", "reward"),
+    [(0, 1, 0.0), (1, 1, 1.0), (1, 2, 0.0), (2, 2, 1.0)],
+)
+async def test_unreadable_tool_calls_get_an_error_until_the_retries_run_out(retries, invalid_replies, reward):
+    unreadable = {"role": "assistant", "content": '<tool_call>\n{"name": "shell", "arguments": {"command": "echo'}
+    model = ReplayModel(
+        [
+            *[unreadable] * invalid_replies,
+            shell_call("echo 12 > /workspace/answer"),
+            {"role": "assistant", "content": "Done"},
+        ],
+        unparsed_replies=invalid_replies,
+    )
+    record = await engine(
+        model, {"local": RecordingShellSimFactory()}, harnesses=shell_harnesses(invalid_tool_call_retries=retries)
+    ).run_task(rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime()))
+
+    assert record.grade.reward == reward
+    conversation = record.rollout.conversations[-1]
+    errors = [message for message in conversation.messages[1:] if "could not be read" in str(message.get("content"))]
+    assert len(errors) == min(retries, invalid_replies)
+    invalid_steps = [step for step in conversation.steps if step.transition.metrics.get("invalid_tool_call")]
+    assert len(invalid_steps) == min(retries + 1, invalid_replies)
+
+
 async def test_shell_harness_cuts_each_command_output_at_its_limit():
     model = ReplayModel(
         [shell_call("seq 1 1000; echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done"}]

@@ -55,12 +55,21 @@ SENT_FIELDS = ("command", "user", "cwd", "env", "timeout", "upload", "content")
 class ReplayModel:
     messages: list[dict]
     requests: list[ModelRequest] = field(default_factory=list)
+    unparsed_replies: int = 0
+    """How many replies, from the first, hold a tool call that the server could not parse."""
 
     async def complete(self, request: ModelRequest) -> ModelTurn:
         self.requests.append(request)
         index = len(self.requests) - 1
         prompt = (*request.continuation.served_token_ids, 90, 91) if request.continuation is not None else (10, 11)
-        return ModelTurn(self.messages[index], prompt, (20 + index,), (-0.5,), "stop")
+        return ModelTurn(
+            self.messages[index],
+            prompt,
+            (20 + index,),
+            (-0.5,),
+            "stop",
+            unparsed_tool_call=index < self.unparsed_replies,
+        )
 
 
 def arithmetic_task(**update) -> TaskSpec:

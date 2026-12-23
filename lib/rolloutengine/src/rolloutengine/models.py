@@ -163,6 +163,8 @@ class ModelTurn:
     """Token counts that the transport reports. The token budget counts them instead of the token IDs."""
     reasoning_violation: ReasoningViolation | None = None
     """The malformed reasoning span that the transport found in the reply, if any."""
+    unparsed_tool_call: bool = False
+    """Whether the reply opens a tool call after its reasoning, but the message holds no parsed call."""
 
     @property
     def request_tokens(self) -> int:
