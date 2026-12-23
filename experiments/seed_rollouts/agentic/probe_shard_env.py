@@ -112,9 +112,19 @@ async def main() -> None:
     configure_coreweave_s3()
     shard = shard_row(arguments.manifest, arguments.shard)
     for entry in environments(shard, arguments.limit):
-        report = await create(entry["environment"], org=arguments.org, mode=arguments.mode)
+        report = await create(entry, org=arguments.org, mode=arguments.mode)
+        staged = entry["ENVIRONMENT_FILES"] or ""
         print(
-            json.dumps({"task": entry["task"], "environment": entry["environment"][:700], **report}, sort_keys=True),
+            json.dumps(
+                {
+                    "task": entry["POOL_TASK_KEY"],
+                    "environment_files_bytes": len(staged),
+                    "environment_files": staged[:400],
+                    "environment": entry["ENVIRONMENT"][:500],
+                    **report,
+                },
+                sort_keys=True,
+            ),
             flush=True,
         )
 
