@@ -75,6 +75,17 @@ RULES: tuple[GradeRule, ...] = (
         reference_fields=("id", "family", "meta"),
     ),
     GradeRule(
+        source="crawlshark/text-to-svg",
+        repo="crawlshark/text-to-svg",
+        revision="83cc50128306547b9cd57db5cf962f427dcb553b",
+        # Its 1,233 parquet shards each carry a preview PNG that a pool grader never needs, so the
+        # identifier, prompt and reference SVG come from the dataset server, which serves the image as a
+        # URL and the SVG as text.
+        shape="server_by_id",
+        build="svg_drawing",
+        reference_fields=("id", "prompt", "svg"),
+    ),
+    GradeRule(
         source="vinod-anbalagan/chart-reasoning-verified",
         repo="vinod-anbalagan/chart-reasoning-verified",
         revision="05eaa0153e41abcdcc76879bbcc1f6b0db3e2f27",
