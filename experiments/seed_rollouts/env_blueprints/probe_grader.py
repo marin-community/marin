@@ -95,7 +95,7 @@ async def probe(environment: dict[str, Any], grader: dict[str, Any], answer: str
             report["build_seconds"] = round(time.monotonic() - started, 1)
             context = await machine.run(Command(argv=("sh", "-lc", CONTEXT), user="root", timeout=120))
             report["context"] = context.stdout.decode(errors="replace").strip()
-            answer_path = grader["answer_path"]
+            answer_path = grader["answer_path"] or json.loads(grader["env"]["VERIFY_TASK_CONFIG"])["answer_path"]
             staged_answer = Path(tempfile.mkstemp(prefix="probe-answer-")[1])
             staged_answer.write_text(answer)
             await machine.upload(staged_answer, answer_path)
