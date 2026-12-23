@@ -17,6 +17,7 @@ import base64
 import dataclasses
 import json
 import logging
+import math
 import re
 import uuid
 from collections.abc import Collection, Mapping, Sequence
@@ -119,6 +120,8 @@ HARNESS_CHAT = "chat"
 RETRYABLE_OUTCOMES = frozenset({Outcome.INFRA_ERROR.value, Outcome.UNAVAILABLE.value})
 # Metric the shard protocol declares; the separate grading pass fills the parquet's grade column.
 SHARD_METRIC = "score"
+# The program caps an agentic sandbox's disk here, because the provider rejects a larger request.
+SANDBOX_DISK_CAP_MB = 10 * 1024
 # The rollout table's columns, in the plan's order.
 ROLLOUT_COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
     ("task_id", pa.string()),
@@ -145,6 +148,8 @@ ROLLOUT_COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
     ("shard_id", pa.string()),
     ("run_id", pa.string()),
     ("outcome", pa.string()),
+    ("declared_disk_gb", pa.int64()),
+    ("applied_disk_gb", pa.int64()),
 )
 ROLLOUT_SCHEMA = pa.schema(ROLLOUT_COLUMNS)
 ROLLOUT_COLUMN_NAMES = tuple(name for name, _ in ROLLOUT_COLUMNS)
@@ -287,9 +292,11 @@ def environment_requirements(
         "network": NetworkPolicy.ALLOW,
         "working_directory": workdir or None,
     }
-    for name in ("cpus", "memory_mb", "storage_mb"):
+    for name in ("cpus", "memory_mb"):
         if document.get(name) is not None:
             common[name] = document[name]
+    if document.get("storage_mb") is not None:
+        common["storage_mb"] = min(document["storage_mb"], SANDBOX_DISK_CAP_MB)
     if kind == "image":
         image = document.get("image")
         if not image:
@@ -322,9 +329,18 @@ def _build_context(dockerfile: str, files: dict[str, str]) -> DockerBuildContext
     )
 
 
+def disk_gb(environment: str | None) -> tuple[int | None, int]:
+    """The disk a row declares and the disk the program applies, both in whole GB."""
+    declared_mb = None if not environment else _environment_document(environment).get("storage_mb")
+    applied_mb = min(declared_mb or SANDBOX_DISK_CAP_MB, SANDBOX_DISK_CAP_MB)
+    declared = None if declared_mb is None else math.ceil(declared_mb / 1024)
+    return declared, math.ceil(applied_mb / 1024)
+
+
 def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) -> TaskSpec:
     """Build the TaskSpec of one pool row, keeping the pool's task text, environment and grading terms."""
     environment = row["ENVIRONMENT"] if shard.agentic else ""
+    declared_disk, applied_disk = disk_gb(environment)
     labels = {
         "source": row["SOURCE"],
         "atlas_source_id": shard.atlas_source_id or "",
@@ -334,6 +350,8 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         "backend": row["BACKEND"] or "",
         "grader": row["GRADER"] or "",
         "pool_task_id": row["TASK_ID"],
+        "declared_disk_gb": "" if declared_disk is None else str(declared_disk),
+        "applied_disk_gb": str(applied_disk),
     }
     _, uploaded = setup_files(row["ENVIRONMENT_FILES"]) if shard.agentic else ({}, {})
     return TaskSpec(
@@ -523,6 +541,10 @@ def shard_corpus(
     return root
 
 
+def _row_int(value: str | None) -> int | None:
+    return int(value) if value not in (None, "") else None
+
+
 def _transcript(raw: Mapping[str, Any]) -> str:
     conversations = raw.get("conversations") or ()
     if not conversations:
@@ -539,6 +561,7 @@ def rollout_row(
     run_id: str,
 ) -> dict[str, Any]:
     """One rollout table row from a finished attempt, its evidence blob and the pool row it ran."""
+    labels = (raw.get("task") or {}).get("labels") or {}
     grade = raw.get("grade") or {}
     failure = raw.get("failure") or {}
     metrics = raw.get("rollout_metrics") or {}
@@ -571,6 +594,8 @@ def rollout_row(
         "shard_id": shard.shard_id,
         "run_id": run_id,
         "outcome": outcome,
+        "declared_disk_gb": _row_int(labels.get("declared_disk_gb")),
+        "applied_disk_gb": _row_int(labels.get("applied_disk_gb")),
     }
 
 

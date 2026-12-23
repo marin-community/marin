@@ -156,7 +156,7 @@ def test_environment_keeps_a_pinned_image_and_its_resources():
     )
 
     assert requirements.docker_image == IMAGE_ENVIRONMENT["image"]
-    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (4, 8192, 16384)
+    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (4, 8192, 10240)
     assert requirements.docker_build is None
 
 
@@ -187,6 +187,15 @@ def test_a_tag_pinned_image_becomes_a_dockerfile_over_the_same_base():
     dockerfile = next(resource for resource in build.files if resource.path == DOCKERFILE)
     assert base64.b64decode(dockerfile.source.content_base64) == b"FROM python:3.12-slim\n"
     assert requirements.docker_image is None
+
+
+def test_a_large_declared_disk_is_capped_and_recorded(tmp_path):
+    environment = json.dumps({**DOCKERFILE_ENVIRONMENT, "storage_mb": 32768, "cpus": 8, "memory_mb": 16384})
+    requirements = shards.environment_requirements(environment, None, "/app")
+
+    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (8, 16384, 10240)
+    assert shards.disk_gb(environment) == (32, 10)
+    assert shards.disk_gb(json.dumps(DOCKERFILE_ENVIRONMENT)) == (None, 10)
 
 
 def test_environment_accepts_a_raw_dockerfile_and_rejects_a_missing_one():
@@ -298,6 +307,7 @@ def test_a_rollout_row_measures_the_attempt(tmp_path):
         "stop_reason": "stop",
     }
     raw = {
+        "task": {"labels": {"declared_disk_gb": "32", "applied_disk_gb": "10"}},
         "conversations": [
             {
                 "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}],
@@ -315,6 +325,7 @@ def test_a_rollout_row_measures_the_attempt(tmp_path):
     assert (row["prompt_tokens"], row["completion_tokens"], row["turns"]) == (120, 340, 2)
     assert row["wall_seconds"] == 12.5
     assert (row["error_class"], row["outcome"]) == (None, "graded")
+    assert (row["declared_disk_gb"], row["applied_disk_gb"]) == (32, 10)
     assert json.loads(row["transcript"])[1] == {"role": "assistant", "content": "hello"}
     assert row["task_id"] == "fixture:a"
     assert row["pool_task_key"] == "fixture:a"
