@@ -21,7 +21,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 
-MANIFEST_NAMES = ("manifest.json", "export-manifest.json")
+MANIFEST_NAMES = ("manifest.json", "export-manifest.json", ".marinskyrl-model-manifest.json")
 REQUIRED_CARD_TEXT = (
     "Research artifact. This model has not been properly tested or evaluated and is not necessarily secure. "
     "Use at your own risk in production settings."
@@ -60,8 +60,7 @@ def manifest_records(root: StoragePath) -> dict[str, tuple[int, str]]:
         if candidate.exists():
             payload = json.loads(candidate.read_text())
             return {
-                entry["path"]: (int(entry.get("size", 0)), entry.get("sha256", ""))
-                for entry in payload.get("files", [])
+                entry["path"]: (int(entry.get("size", 0)), entry.get("sha256", "")) for entry in payload.get("files", [])
             }
     return {}
 
