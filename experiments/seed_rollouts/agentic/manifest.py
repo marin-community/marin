@@ -28,10 +28,12 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import parquet_rows
 
 from experiments.seed_rollouts.agentic.placement import Slot, placements
+from experiments.seed_rollouts.agentic.setup_paths import stages_its_context
 from experiments.seed_rollouts.agentic.teachers import teachers
 
 SHARDS = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/shards.parquet"
 HELD = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_inline_unresolved.parquet"
+POOL = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.v2.parquet"
 HARNESS = "pi"
 RUNNER = "shard"
 SHARD_FIELDS = (
@@ -54,6 +56,18 @@ SHARD_FIELDS = (
 def held_keys(path: str) -> frozenset[str]:
     """The task keys whose setup files stay external, which the driver cannot stage."""
     return frozenset(row["pool_task_key"] for row in parquet_rows(StoragePath(path), columns=("pool_task_key",)))
+
+
+def unstageable_keys(pool: str, wanted: frozenset[str]) -> frozenset[str]:
+    """Task keys whose setup files do not land where their Dockerfile copies from, so their build always fails."""
+    keys = set()
+    columns = ("POOL_TASK_KEY", "ENVIRONMENT", "ENVIRONMENT_FILES")
+    for row in parquet_rows(StoragePath(pool), columns=columns):
+        if row["POOL_TASK_KEY"] not in wanted:
+            continue
+        if not stages_its_context(row["ENVIRONMENT"], row["ENVIRONMENT_FILES"]):
+            keys.add(row["POOL_TASK_KEY"])
+    return frozenset(keys)
 
 
 def dispatchable(shards_path: str, held: frozenset[str]) -> list[dict]:
@@ -130,10 +144,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shards", default=SHARDS, help="Pool shard manifest parquet.")
     parser.add_argument("--held", default=HELD, help="Task keys the pool held back.")
+    parser.add_argument("--pool", default=POOL, help="The filtered pool the manifest's shards read.")
     parser.add_argument("--out", required=True, help="Where to publish the dispatchable manifest.")
     arguments = parser.parse_args()
     configure_coreweave_s3()
-    held = held_keys(arguments.held)
+    rows = dispatchable(arguments.shards, held_keys(arguments.held))
+    wanted = frozenset(key for row in rows for key in row["task_keys"])
+    unstageable = unstageable_keys(arguments.pool, wanted)
+    held = held_keys(arguments.held) | unstageable
     placed = place(dispatchable(arguments.shards, held))
     destination = StoragePath(arguments.out)
     destination.parent.mkdirs()
