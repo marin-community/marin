@@ -17,12 +17,15 @@ from rigging.filesystem.storage_path import prefix_join
 
 from experiments.datakit.store.metadata import (
     DEFAULT_EMBEDDING_READ_BYTES,
+    EMBEDDING_NOT_REQUESTED,
     METADATA_SCHEMA,
     ShardManifest,
     export_metadata_shard,
+    write_metadata_bucket,
 )
 from experiments.datakit.store.upstream_locators import SourceManifest, validate_locator_mapping
 
+_SOURCE_CATALOG = "sources.json"
 SOURCE_ROW_TYPE = pa.struct(
     [
         pa.field("source_ref", pa.string(), nullable=False),
@@ -62,7 +65,7 @@ def _check_public_reference(value: str) -> None:
 
 def _public_embedding_report(coverage: dict) -> dict:
     provenance = coverage["provenance"]
-    if coverage["status"] == "not_requested":
+    if coverage["status"] == EMBEDDING_NOT_REQUESTED:
         return {**coverage, "provenance": None}
     _check_public_reference(provenance["model_name"])
     _check_public_reference(provenance["model_revision"])
@@ -77,6 +80,46 @@ def _public_embedding_report(coverage: dict) -> dict:
             "quantization_range": provenance["quantization_range"],
         },
     }
+
+
+def _attach_source_rows(
+    selected: dict[tuple[str, int], dict], upstream_rows: str, source_manifests: dict[str, SourceManifest]
+) -> dict:
+    """Join every selected occurrence to its ordered locators and return the referenced catalog."""
+    matched = set()
+    referenced = set()
+    fs, path = filesystem_for(upstream_rows)
+    with fs.open(path, "rb") as stream:
+        parquet = pq.ParquetFile(stream)
+        for batch in parquet.iter_batches(columns=["id", "normalized_row", "source_rows"]):
+            for mapping in batch.to_pylist():
+                key = (mapping["id"], mapping["normalized_row"])
+                if key not in selected:
+                    continue
+                if key in matched:
+                    raise ValueError(f"Ambiguous upstream mapping for selected row {key}")
+                locators = mapping["source_rows"]
+                if not locators:
+                    raise ValueError(f"No upstream rows for selected row {key}")
+                for locator in locators:
+                    if not locator or locator.get("source_ref") not in source_manifests:
+                        raise ValueError(f"Missing or unknown upstream source reference for {key}")
+                    validate_locator_mapping(source_manifests[locator["source_ref"]], locator)
+                    referenced.add(locator["source_ref"])
+                selected[key]["source_rows"] = locators
+                matched.add(key)
+    if missing := selected.keys() - matched:
+        raise ValueError(f"Missing upstream coordinates for {len(missing)} selected occurrences")
+    catalog = {}
+    for key in sorted(referenced):
+        source = source_manifests[key]
+        ref = source.source_ref
+        for value in (ref.dataset, ref.config, ref.split, ref.revision):
+            _check_public_reference(value)
+        for file in source.files:
+            _check_public_reference(file.path)
+        catalog[key] = source.public_record()
+    return catalog
 
 
 def export_release_metadata_shard(
@@ -119,48 +162,12 @@ def export_release_metadata_shard(
                 if not re.fullmatch("[0-9a-f]{32}", row["id"]):
                     raise ValueError("Expected a normalized document hash in public metadata")
                 selected[(row["id"], row["normalized_row"])] = row
-        matched = set()
-        referenced = set()
-        fs, path = filesystem_for(upstream_rows)
-        with fs.open(path, "rb") as stream:
-            parquet = pq.ParquetFile(stream)
-            for batch in parquet.iter_batches(columns=["id", "normalized_row", "source_rows"]):
-                for mapping in batch.to_pylist():
-                    key = (mapping["id"], mapping["normalized_row"])
-                    if key not in selected:
-                        continue
-                    if key in matched:
-                        raise ValueError(f"Ambiguous upstream mapping for selected row {key}")
-                    locators = mapping["source_rows"]
-                    if not locators:
-                        raise ValueError(f"No upstream rows for selected row {key}")
-                    for locator in locators:
-                        if not locator or locator.get("source_ref") not in source_manifests:
-                            raise ValueError(f"Missing or unknown upstream source reference for {key}")
-                        validate_locator_mapping(source_manifests[locator["source_ref"]], locator)
-                        referenced.add(locator["source_ref"])
-                    selected[key]["source_rows"] = locators
-                    matched.add(key)
-        if missing := selected.keys() - matched:
-            raise ValueError(f"Missing upstream coordinates for {len(missing)} selected occurrences")
-        catalog = {}
-        for key in sorted(referenced):
-            source = source_manifests[key]
-            ref = source.source_ref
-            for value in (ref.dataset, ref.config, ref.split, ref.revision):
-                _check_public_reference(value)
-            for file in source.files:
-                _check_public_reference(file.path)
-            catalog[key] = source.public_record()
-
+        catalog = _attach_source_rows(selected, upstream_rows, source_manifests)
         # No public files are written until the whole selected sample passes.
         outputs = []
         for original, rows in buckets:
             relative = str(Path(original["path"]).relative_to(temporary))
-            target = prefix_join(destination, relative)
-            destination_fs.makedirs(str(Path(target).parent), exist_ok=True)
-            with destination_fs.open(target, "wb") as stream:
-                pq.write_table(pa.Table.from_pylist(rows, schema=RELEASE_SCHEMA), stream, compression="zstd")
+            write_metadata_bucket(prefix_join(output_dir, relative), rows, RELEASE_SCHEMA)
             outputs.append({**original, "path": relative})
         report = {
             "status": "passed",
@@ -168,16 +175,16 @@ def export_release_metadata_shard(
             "harrier_embedding": embedding,
             "outputs": outputs,
             "source_manifests": sorted(catalog),
-            "source_catalog": "sources.json",
+            "source_catalog": _SOURCE_CATALOG,
             "validation": "coordinates checked; independent upstream transform replay required",
         }
         destination_fs.makedirs(destination, exist_ok=True)
-        with destination_fs.open(prefix_join(destination, "sources.json"), "w") as stream:
+        with destination_fs.open(prefix_join(destination, _SOURCE_CATALOG), "w") as stream:
             json.dump(catalog, stream, indent=2)
         with destination_fs.open(prefix_join(destination, "_complete.json"), "w") as stream:
             json.dump(report, stream, indent=2)
         return {
             **report,
             "outputs": [{**item, "path": prefix_join(output_dir, item["path"])} for item in outputs],
-            "source_catalog": prefix_join(output_dir, "sources.json"),
+            "source_catalog": prefix_join(output_dir, _SOURCE_CATALOG),
         }

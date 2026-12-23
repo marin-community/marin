@@ -13,6 +13,15 @@ from experiments.datakit.store.datakit_store import _FilterStats, _iter_survivin
 from experiments.datakit.store.metadata import ShardManifest, export_metadata_shard
 
 
+def _write_tables(tmp_path, tables):
+    paths = {}
+    for name, data in tables.items():
+        path = str(tmp_path / f"{name}.parquet")
+        pq.write_table(pa.table(data), path)
+        paths[name] = path
+    return paths
+
+
 @pytest.mark.parametrize(
     "fuzzy_exempt,provider_ids",
     [
@@ -41,11 +50,7 @@ def test_metadata_export_matches_token_store_and_preserves_occurrences(tmp_path,
             "input_ids": [[0], [0], [1], [2], [3], [4], [5]],
         },
     }
-    paths = {}
-    for name, data in tables.items():
-        path = str(tmp_path / f"{name}.parquet")
-        pq.write_table(pa.table(data), path)
-        paths[name] = path
+    paths = _write_tables(tmp_path, tables)
     if fuzzy_exempt:
         paths["dedup"] = ""
     manifest = ShardManifest(
@@ -81,7 +86,6 @@ def test_metadata_export_matches_token_store_and_preserves_occurrences(tmp_path,
     prefix = export_metadata_shard(manifest, str(tmp_path / "prefix"), cluster_view=2, max_rows=1, batch_size=1)
     assert prefix["examined_rows"] == 1 and prefix["truncated"]
     assert sum(output["rows"] for output in prefix["outputs"]) == 1
-    # Equal lengths with a different dense row order must never silently select wrong documents.
     tables["quality"]["id"] = ["wrong", *ids[1:]]
     pq.write_table(pa.table(tables["quality"]), paths["quality"])
     with pytest.raises(RuntimeError, match="dense id/order mismatch"):
@@ -103,11 +107,7 @@ def test_metadata_export_uses_frozen_store_calibration_and_default_fallback(tmp_
         "quality": {"id": ids, "score": scores},
         "content_type": {"id": ids, "content_type": types},
     }
-    paths = {}
-    for name, data in tables.items():
-        path = str(tmp_path / f"{name}.parquet")
-        pq.write_table(pa.table(data), path)
-        paths[name] = path
+    paths = _write_tables(tmp_path, tables)
     if not with_content_types:
         paths["content_type"] = ""
     manifest = ShardManifest(
@@ -143,11 +143,7 @@ def embedding_inputs(tmp_path):
         "cluster": {"id": ids, "cluster_2": [0, 1, 1, 0, 0]},
         "quality": {"id": ids, "quality_bucket": [2] * 5, "score": [0.5] * 5},
     }
-    paths = {}
-    for name, data in tables.items():
-        path = str(tmp_path / f"{name}.parquet")
-        pq.write_table(pa.table(data), path)
-        paths[name] = path
+    paths = _write_tables(tmp_path, tables)
     path = str(tmp_path / "embedding.parquet")
     schema = pa.schema([("id", pa.string()), ("embedding", pa.list_(pa.int8(), 1024))])
     vectors = {"a": list(range(-127, 128)) * 4 + [0, 1, 2, 3], "c": [17] * 1024}

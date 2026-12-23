@@ -18,12 +18,21 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.buckets import filesystem_for
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.datakit.embeddings.harrier.pipeline import HARRIER_DIM
 from experiments.datakit.store.datakit_store import _FilterStats, _keep_document
 
 DEFAULT_EMBEDDING_READ_BYTES = 64 * 1024 * 1024
+_FALLBACK_TYPE = "default"
+EMBEDDING_NOT_REQUESTED = "not_requested"
+
+
+@dataclasses.dataclass
+class _EmbeddingScan:
+    projected_bytes: int = 0
+    budget_exhausted: bool = False
+    scanned_row_groups: int = 0
 
 
 class HarrierEmbeddingProvenance(TypedDict):
@@ -104,9 +113,9 @@ def _selected_harrier_embeddings(
     selected_ids: set[str],
     batch_size: int,
     max_bytes: int,
-) -> tuple[dict[str, list[int]], dict]:
+) -> tuple[dict[str, list[int]], _EmbeddingScan]:
     """Read sparse quantized vectors by ID without assuming dense row alignment."""
-    scan = {"projected_bytes": 0, "budget_exhausted": False, "scanned_row_groups": 0}
+    scan = _EmbeddingScan()
     if not manifest.harrier_embedding:
         return {}, scan
     provenance = manifest.harrier_embedding_provenance
@@ -144,11 +153,11 @@ def _selected_harrier_embeddings(
                 for i in range(group.num_columns)
                 if group.column(i).path_in_schema.split(".")[0] in {"id", "embedding"}
             )
-            if scan["projected_bytes"] + size > max_bytes:
-                scan["budget_exhausted"] = True
+            if scan.projected_bytes + size > max_bytes:
+                scan.budget_exhausted = True
                 break
-            scan["projected_bytes"] += size
-            scan["scanned_row_groups"] += 1
+            scan.projected_bytes += size
+            scan.scanned_row_groups += 1
             for batch in parquet.iter_batches(
                 columns=["id", "embedding"], row_groups=[group_index], batch_size=batch_size
             ):
@@ -163,6 +172,14 @@ def _selected_harrier_embeddings(
                         raise ValueError(f"Conflicting Harrier vectors for selected ID {doc_id!r}")
                     vectors[doc_id] = vector
     return vectors, scan
+
+
+def write_metadata_bucket(path: str, rows: list[dict], schema: pa.Schema) -> None:
+    """Write a Parquet bucket through the credentials and endpoint declared for its backend."""
+    fs, resolved = filesystem_for(path)
+    fs.makedirs(str(StoragePath(resolved).parent), exist_ok=True)
+    with fs.open(resolved, "wb") as stream:
+        pq.write_table(pa.Table.from_pylist(rows, schema=schema), stream, compression="zstd")
 
 
 def export_metadata_shard(
@@ -180,8 +197,8 @@ def export_metadata_shard(
     frozen per-type cutpoints, with default cutpoints for unknown types.
     Provider IDs are JSON-encoded to preserve numeric and structured values.
 
-    Each call needs a separate output directory. Memory is bounded by
-    ``max_rows`` plus one batch. Sparse embeddings join by ID within a compressed
+    Each call needs a separate output directory. Memory scales with
+    ``max_rows`` plus one batch per active dense table. Sparse embeddings join by ID within a compressed
     byte budget that excludes footers and filesystem read-ahead. Output vectors
     contain exactly 1024 int8 coordinates when present.
     """
@@ -194,7 +211,7 @@ def export_metadata_shard(
             if not len(edges) or not np.all(np.isfinite(edges)) or not np.all(np.diff(edges) > 0):
                 raise ValueError(f"Invalid calibration edges for {name!r}")
             edges_by_type[name] = edges
-        if "default" not in edges_by_type or len({len(edges) for edges in edges_by_type.values()}) != 1:
+        if _FALLBACK_TYPE not in edges_by_type or len({len(edges) for edges in edges_by_type.values()}) != 1:
             raise ValueError("Calibration requires default and equal numbers of cutpoints for every type")
     cluster_column = f"cluster_{cluster_view}"
     with ExitStack() as stack:
@@ -242,8 +259,8 @@ def export_metadata_shard(
             score = attrs["quality"]["score"]
             content_type = attrs["content_type"]["content_type"] if manifest.content_type else None
             if edges_by_type:
-                key = content_type if manifest.content_type else "default"
-                edges = edges_by_type.get(key, edges_by_type["default"])
+                key = content_type if manifest.content_type else _FALLBACK_TYPE
+                edges = edges_by_type.get(key, edges_by_type[_FALLBACK_TYPE])
                 quality = int(np.digitize(np.float64(score), edges))
                 content_type_rows[key] = content_type_rows.get(key, 0) + 1
                 uncalibrated += key not in edges_by_type
@@ -288,19 +305,19 @@ def export_metadata_shard(
                 embedded_occurrences += row["harrier_embedding"] is not None
         null_occurrences = stats.records_out - embedded_occurrences
         unmatched_occurrences = null_occurrences if manifest.harrier_embedding else 0
-        embedding_status = "not_requested"
+        embedding_status = EMBEDDING_NOT_REQUESTED
         if manifest.harrier_embedding:
-            embedding_status = "incomplete" if null_occurrences or embedding_scan["budget_exhausted"] else "complete"
+            embedding_status = "incomplete" if null_occurrences or embedding_scan.budget_exhausted else "complete"
         embedding_report = {
             "status": embedding_status,
             "selected_occurrences": stats.records_out,
             "embedded_occurrences": embedded_occurrences,
             "null_occurrences": null_occurrences,
             "unmatched_occurrences": unmatched_occurrences,
-            "missing_occurrences": None if embedding_scan["budget_exhausted"] else unmatched_occurrences,
-            "unresolved_occurrences": unmatched_occurrences if embedding_scan["budget_exhausted"] else 0,
+            "missing_occurrences": None if embedding_scan.budget_exhausted else unmatched_occurrences,
+            "unresolved_occurrences": unmatched_occurrences if embedding_scan.budget_exhausted else 0,
             "unmatched_distinct_ids": len(selected_ids - embeddings.keys()) if manifest.harrier_embedding else 0,
-            **embedding_scan,
+            **dataclasses.asdict(embedding_scan),
             "provenance": manifest.harrier_embedding_provenance,
             "dimension": HARRIER_DIM,
             "dtype": "int8",
@@ -309,10 +326,7 @@ def export_metadata_shard(
         outputs = []
         for (cluster, quality), rows in sorted(bucket_rows.items()):
             path = prefix_join(output_dir, f"cluster={cluster}/quality={quality}/metadata.parquet")
-            fs, resolved = filesystem_for(path)
-            fs.makedirs(resolved.rsplit("/", 1)[0], exist_ok=True)
-            with fs.open(resolved, "wb") as stream:
-                pq.write_table(pa.Table.from_pylist(rows, schema=METADATA_SCHEMA), stream, compression="zstd")
+            write_metadata_bucket(path, rows, METADATA_SCHEMA)
             outputs.append({"cluster_id": cluster, "quality_bucket": quality, "rows": len(rows), "path": path})
         return {
             "manifest": dataclasses.asdict(manifest),
