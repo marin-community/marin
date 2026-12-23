@@ -35,7 +35,7 @@ for line in sys.stdin:
         if arguments.get("reject"):
             print(json.dumps({"id": request["id"], "error": {"code": -32603, "message": "bad call"}}))
             continue
-        text = request["params"]["name"] + " " + str(arguments["n"])
+        text = request["params"]["name"] + " " + str(arguments["n"]) + "x" * arguments.get("rows", 0)
         result = {"content": [{"type": "text", "text": text}], "isError": arguments["n"] < 0}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """
@@ -63,6 +63,11 @@ class SubprocessMachine:
     [
         pytest.param({"n": 3}, "sample 3", id="text"),
         pytest.param({"n": -1}, json.dumps({"error": "sample -1"}), id="tool_error"),
+        pytest.param(
+            {"n": 3, "rows": 2_000_000},
+            f"sample 3{'x' * 19_992}\n[Truncated: showing 20000 of 2000008 characters.]",
+            id="long_text",
+        ),
         pytest.param({"reject": True}, json.dumps({"error": "bad call"}), id="protocol_error"),
         pytest.param(
             {"crash": True},
