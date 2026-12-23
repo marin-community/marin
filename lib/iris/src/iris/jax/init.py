@@ -25,7 +25,6 @@ from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import JobInfo, get_job_info
 from iris.cluster.runtime.env import port_env_var
 from iris.jax.compile_cache import configure_jax_compilation_cache
-from iris.jax.compile_guard import install_gpu_compile_guard
 from iris.jax.multigpu import (
     IRIS_MULTIGPU_LOCAL_DEVICE_IDS_ENV,
     IRIS_MULTIGPU_PROCESS_COUNT_ENV,
@@ -305,8 +304,8 @@ def initialize_jax(
             poll_interval=poll_interval,
             heartbeat_timeout=heartbeat_timeout,
         )
-        if int(os.environ[IRIS_MULTIGPU_PROCESS_COUNT_ENV]) > 1 and jax.distributed.is_initialized():
-            install_gpu_compile_guard()
+        # The Belay GB200 stack's jax computes per-process compile cache keys for identical programs (mvb-d2048 run 3:
+        # every rank's broadcast psum differed), so the guard would reject every multi-process compile here.
         return
 
     if job_info is None:
@@ -343,5 +342,4 @@ def initialize_jax(
         heartbeat_timeout_seconds=heartbeat_timeout,
         shutdown_timeout_seconds=_JAX_DIST_SHUTDOWN_TIMEOUT,
     )
-    if jax.distributed.is_initialized():
-        install_gpu_compile_guard()
+    # No compile guard on this branch; see _initialize_supervised_jax's caller above.
