@@ -94,14 +94,6 @@ RULES: tuple[GradeRule, ...] = (
         reference_fields=("tikz", "description"),
     ),
     GradeRule(
-        source="crawlshark/text-to-svg",
-        repo="crawlshark/text-to-svg",
-        revision="83cc50128306547b9cd57db5cf962f427dcb553b",
-        shape="parquet_by_id",
-        build="svg_drawing",
-        reference_fields=("id", "prompt", "svg"),
-    ),
-    GradeRule(
         source="alea-institute/alea-web-svg",
         repo="alea-institute/alea-web-svg",
         revision="f09291b2fc865ffaab910faa1ca96d64dbd18d4d",
