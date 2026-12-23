@@ -193,7 +193,7 @@ def merge(path: str, rows: list[dict[str, Any]]) -> None:
         pq.write_table(pa.Table.from_pylist(rows, schema=schema), stream)
     combined = destination.parent.parent / StoragePath(COMBINED).name
     everything: list[dict[str, Any]] = []
-    for part in sorted(destination.parent.ls())[:100]:
+    for part in sorted(destination.parent.ls(), key=str)[:100]:
         with StoragePath(part).open("rb") as stream:
             everything.extend(pq.read_table(stream).to_pylist())
     with combined.open("wb") as stream:
