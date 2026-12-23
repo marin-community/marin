@@ -52,9 +52,17 @@ MANIFEST: dict[str, object] = {
 def write_artifact(root: Path, manifest: dict[str, object] = MANIFEST) -> str:
     """Write a snapshot shaped like the verified artifact and return its duplicate-map digest."""
     root.mkdir(parents=True, exist_ok=True)
-    # A one-column parquet stands in for the member table; the command verifies the bytes it hashes.
-    member_table = pa.Table.from_pylist([{"cluster_id": "c1"}, {"cluster_id": "c1"}])
-    pq.write_table(member_table, root / "duplicate_map.parquet")
+    # Member rows name the canonical owner of each duplicate task; the command verifies the bytes it hashes.
+    member_rows = [
+        {
+            "cluster_id": f"c{index}",
+            "canonical_source_id": owner,
+            "member_source_id": member,
+            "is_canonical": False,
+        }
+        for index, (member, owner) in enumerate([("Marin:b", "Marin:a")] * 100)
+    ]
+    pq.write_table(pa.Table.from_pylist(member_rows), root / "duplicate_map.parquet")
     digest = hashlib.sha256((root / "duplicate_map.parquet").read_bytes()).hexdigest()
     pq.write_table(pa.Table.from_pylist(list(SOURCE_STATS)), root / "source_stats.parquet")
     (root / "manifest.json").write_text(json.dumps({**manifest, "duplicate_map_sha256": digest}))
@@ -85,6 +93,8 @@ def test_the_command_loads_a_verified_snapshot_into_a_local_catalog_copy(tmp_pat
     assert status.dedup_map_uri == MANIFEST["duplicate_map_uri"]
     assert per_source["Marin:a"].unique_task_count == 900
     assert per_source["Marin:b"].duplicate_task_count == 100
+    # A fifth of Marin:b is duplicated, well under the fold threshold, so nothing collapses.
+    assert (summary["collapsed_sources"], summary["duplicate_groups"]) == (0, 0)
 
 
 def test_the_command_refuses_a_map_that_does_not_match_the_expected_digest(tmp_path: Path) -> None:

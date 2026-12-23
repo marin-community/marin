@@ -3,6 +3,8 @@
 
 """Versioned source identity and advisory overlap records for catalog ingestion."""
 
+import re
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import Literal
 
@@ -181,6 +183,163 @@ class DuplicateGroup(BaseModel):
     canonical_source_id: str
     members: list[DuplicateGroupMember]
     advisory: Literal[True] = True
+
+
+CONTAINMENT_COLLAPSE_THRESHOLD = 0.95
+"""Share of a source's tasks its canonical parent must already hold before the source folds under it."""
+
+DUPLICATE_GROUP_PREFIX = "overlap:"
+"""Prefix of the duplicate-group ids the catalog's collapsed rows carry."""
+
+RELATION_CANONICAL_PARENT = "canonical_parent"
+"""Duplicate-group relation of the canonical parent a member folds under."""
+
+RELATION_CROSS_SOURCE_OVERLAP = "cross_source_overlap"
+"""Duplicate-group relation of a member whose tasks the canonical parent already holds."""
+
+
+def duplicate_group_id(canonical_source_id: str) -> str:
+    """The stable duplicate-group id for one canonical parent."""
+    return DUPLICATE_GROUP_PREFIX + re.sub(r"[^a-zA-Z0-9._-]+", "-", canonical_source_id).strip("-").lower()
+
+
+class SourceContainment(BaseModel):
+    """One source's corpus size and the canonical source that already holds each duplicate task."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str
+    raw_task_count: int = Field(ge=0)
+    duplicate_owner_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class CollapseRule(StrEnum):
+    """Why a source folded under its parent, in the terms the collapse report prints."""
+
+    CONTAINMENT = "containment_share>=0.95"
+    CONTAINMENT_CHAIN = "containment_share>=0.95-chain"
+
+
+class CollapsedSource(BaseModel):
+    """A source that stops being a top-level row because its parent already holds its tasks."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str
+    parent_source_id: str
+    raw_task_count: int
+    duplicate_task_count: int
+    containment_share: float = Field(ge=0, le=1)
+    rule: CollapseRule
+
+    @property
+    def duplicate_share(self) -> float:
+        """Share of the source's own tasks the duplicate map attributed to any canonical copy."""
+        return self.duplicate_task_count / self.raw_task_count if self.raw_task_count else 0.0
+
+
+def _dominant_owner(
+    row: SourceContainment,
+    rows: dict[str, SourceContainment],
+) -> tuple[str, int] | None:
+    """The canonical source holding most of ``row``'s duplicate tasks, by count then corpus size then id."""
+    owners = {
+        owner: count
+        for owner, count in row.duplicate_owner_counts.items()
+        if owner != row.source_id and count > 0 and owner in rows
+    }
+    if not owners:
+        return None
+    owner = min(owners, key=lambda candidate: (-owners[candidate], -rows[candidate].raw_task_count, candidate))
+    return owner, owners[owner]
+
+
+def collapse_contained_sources(
+    containments: Sequence[SourceContainment],
+    *,
+    threshold: float = CONTAINMENT_COLLAPSE_THRESHOLD,
+) -> tuple[CollapsedSource, ...]:
+    """Collapse every source whose tasks a canonical parent already holds into that parent.
+
+    The catalog's duplicate groups elect the largest source of an overlapping component as the
+    canonical parent and fold the other members under it. This applies the same election to the
+    cross-source duplicate map: a source joins its parent's group when the parent holds at least
+    ``threshold`` of the source's tasks, so full subsets and near-subsets collapse by code.
+
+    A member whose dominant parent is itself collapsed still attaches to the component's canonical
+    parent, because the catalog renders one level of nesting and a group has one canonical source.
+
+    Args:
+        containments: Every source's corpus size and the canonical source behind each duplicate task.
+        threshold: Share of a source's tasks the parent must hold for the source to fold.
+
+    Returns:
+        The collapsed sources in source-id order.
+
+    Raises:
+        ValueError: ``threshold`` is outside ``(0, 1]`` or a source appears twice.
+    """
+    if not 0.0 < threshold <= 1.0:
+        raise ValueError(f"Containment threshold must be in (0, 1]: {threshold}")
+    rows = {row.source_id: row for row in containments}
+    if len(rows) != len(containments):
+        raise ValueError("Duplicate source containment rows")
+
+    parent_of: dict[str, str] = {}
+    owner_count: dict[str, int] = {}
+    for source_id, row in rows.items():
+        if row.raw_task_count <= 0:
+            continue
+        dominant = _dominant_owner(row, rows)
+        if dominant is None:
+            continue
+        owner, count = dominant
+        if count / row.raw_task_count >= threshold:
+            parent_of[source_id] = owner
+            owner_count[source_id] = count
+
+    # Connected components over the containment edges, then the largest member becomes the canonical
+    # parent, choosing the lexicographically smallest id among equal corpora.
+    neighbours: dict[str, set[str]] = {source_id: set() for source_id in parent_of}
+    for source_id, owner in parent_of.items():
+        neighbours[source_id].add(owner)
+        neighbours.setdefault(owner, set()).add(source_id)
+    canonical_of: dict[str, str] = {}
+    seen: set[str] = set()
+    for source_id in sorted(neighbours):
+        if source_id in seen:
+            continue
+        component: list[str] = []
+        stack = [source_id]
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            component.append(current)
+            stack.extend(neighbours[current] - seen)
+        canonical = min(component, key=lambda member: (-rows[member].raw_task_count, member))
+        for member in component:
+            canonical_of[member] = canonical
+
+    collapsed = []
+    for source_id, owner in parent_of.items():
+        canonical = canonical_of[source_id]
+        if canonical == source_id:
+            continue
+        collapsed.append(
+            CollapsedSource(
+                source_id=source_id,
+                parent_source_id=canonical,
+                raw_task_count=rows[source_id].raw_task_count,
+                duplicate_task_count=sum(
+                    count for other, count in rows[source_id].duplicate_owner_counts.items() if other != source_id
+                ),
+                containment_share=min(1.0, owner_count[source_id] / rows[source_id].raw_task_count),
+                rule=CollapseRule.CONTAINMENT if owner == canonical else CollapseRule.CONTAINMENT_CHAIN,
+            )
+        )
+    return tuple(sorted(collapsed, key=lambda source: source.source_id))
 
 
 class DuplicateJudgeRun(BaseModel):

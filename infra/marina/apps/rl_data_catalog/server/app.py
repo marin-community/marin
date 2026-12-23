@@ -13,6 +13,7 @@ from marina.applets import AppletServices
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from .collapse import apply_collapse_schema, collapse_counts, collapse_groups
 from .curriculum import register_curriculum_routes, source_coverage
 from .dedup import (
     DEDUP_STATUS_FIELDS,
@@ -28,6 +29,7 @@ def migrate(connection: Connection) -> None:
         if statement.strip():
             connection.execute(text(statement))
     apply_dedup_schema(connection)
+    apply_collapse_schema(connection)
     connection.execute(text("DROP TABLE IF EXISTS curation_catalog"))
     connection.execute(
         text(
@@ -112,6 +114,11 @@ def cohort_summaries(connection: Connection, load_id: str, pipeline_key: str) ->
     )
 
 
+def is_folded(groups: dict[str, dict[str, Any]], source_id: str) -> bool:
+    group = groups.get(source_id)
+    return group is not None and group["canonical_source_id"] != source_id
+
+
 def create_api(services: AppletServices) -> FastAPI:
     api = FastAPI()
     engine = services.engine()
@@ -123,6 +130,8 @@ def create_api(services: AppletServices) -> FastAPI:
             metadata = loaded_catalog(connection)
             coverage = source_coverage(connection)
             dedup_counts = dedup_source_counts(connection, metadata["load_id"])
+            groups = collapse_groups(connection)
+            folded = collapse_counts(connection)
             rows = connection.execute(
                 text(
                     """
@@ -153,6 +162,8 @@ def create_api(services: AppletServices) -> FastAPI:
                         "task_count": row["task_count"],
                         "unique_task_count": counts.unique_task_count if counts is not None else None,
                         "duplicate_task_count": counts.duplicate_task_count if counts is not None else None,
+                        # A folded source keeps its own row for provenance and names the parent that covers it.
+                        "duplicate_group": groups.get(row["id"]),
                         "curation": row["curation"],
                         "coverage": coverage.get(row["id"]),
                         "assessment": {
@@ -169,6 +180,16 @@ def create_api(services: AppletServices) -> FastAPI:
                 )
         return {
             "sources": inventory,
+            # A folded source is not counted as its own top-level row; its parent covers it.
+            "counts": {
+                "sources": len(inventory),
+                "available": sum(
+                    1
+                    for source in inventory
+                    if source.get("status") == "Available" and not is_folded(groups, source["id"])
+                ),
+                **folded,
+            },
             "snapshot_id": metadata["snapshot_id"],
             "created_at": metadata["created_at"],
             "synced_at": metadata["loaded_at"],
@@ -180,6 +201,7 @@ def create_api(services: AppletServices) -> FastAPI:
         with engine.connect() as connection:
             metadata = loaded_catalog(connection)
             dedup = dedup_status_fields(connection, metadata["load_id"])
+            counts = collapse_counts(connection)
         return {
             "load_id": metadata["load_id"],
             "snapshot_id": metadata["snapshot_id"],
@@ -187,6 +209,8 @@ def create_api(services: AppletServices) -> FastAPI:
             "synced_at": metadata["loaded_at"],
             # A load synced before cross-source dedup has no totals; report them as unknown.
             **(dedup.to_json() if dedup is not None else dict.fromkeys(DEDUP_STATUS_FIELDS)),
+            "collapsed_sources": counts["collapsed"],
+            "duplicate_groups": counts["groups"],
         }
 
     @api.get("/assessment")
