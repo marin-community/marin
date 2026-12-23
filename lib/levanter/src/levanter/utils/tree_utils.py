@@ -186,16 +186,15 @@ def leaf_key_paths(
         out = tuple(rec(v, str(i)) for i, v in enumerate(pytree))
     elif isinstance(pytree, eqx.Module):
         rec_values = []
+        state_dict_keys = getattr(pytree, "_state_dict_key_map", None) if use_state_dict_keys else None
+        key_map = state_dict_keys() if state_dict_keys is not None else {}
         for field in dataclasses.fields(pytree):
             if field.metadata.get("static", False):
                 continue
             field_name = field.name
             field_value = getattr(pytree, field_name)
 
-            if use_state_dict_keys and hasattr(pytree, "_state_dict_key_map"):
-                field_name = pytree._state_dict_key_map().get(field_name, field_name)
-
-            rec_value = rec(field_value, field_name)
+            rec_value = rec(field_value, key_map.get(field_name, field_name))
             rec_values.append(rec_value)
 
         _, tree_def = eqx.tree_flatten_one_level(pytree)
@@ -207,7 +206,6 @@ def leaf_key_paths(
         elif len(leaves) == 1:
             out = jax.tree_util.tree_unflatten(treedef, [f"{prefix}"])
         else:
-            # new behavior: use registered keys
             leaves_with_keys, treedef = tree_flatten_one_level_with_keys(pytree)
             out_leaves = []
             for key, leaf in leaves_with_keys:

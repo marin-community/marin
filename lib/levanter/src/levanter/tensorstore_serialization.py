@@ -47,6 +47,7 @@ from levanter.utils.byte_budget import HostByteBudget
 logger = logging.getLogger(__name__)
 
 ARRAY_DRIVER = "zarr3"
+_ZARR_METADATA_SUFFIX = "/zarr.json"
 FileIoLocking = Literal["os", "lockfile", "none"]
 KVSTORE_DRIVER = "ocdbt"
 _FILE_KVSTORE_DRIVER = "file"
@@ -1564,19 +1565,15 @@ def restore_sharding(leaf, mesh: Mesh | None) -> Sharding | None:
     if leaf is None:
         return None
 
-    def _concretize_sharding(sharding: jax.sharding.Sharding) -> jax.sharding.Sharding:
-        # `eqx.filter_eval_shape` can produce `NamedSharding(mesh=AbstractMesh(...))`, but JAX array
-        # deserialization requires a concrete device assignment (i.e., a concrete Mesh).
-        if isinstance(sharding, jax.sharding.NamedSharding) and isinstance(sharding.mesh, jax.sharding.AbstractMesh):
-            concrete_mesh = mesh or get_concrete_mesh()
-            if concrete_mesh is not None and not concrete_mesh.empty:
-                # Preserve memory_kind: an offloaded run's leaves carry `pinned_host`, and dropping it
-                # here would silently reload the state into device memory.
-                return jax.sharding.NamedSharding(concrete_mesh, sharding.spec, memory_kind=sharding.memory_kind)
+    sharding = getattr(leaf, "sharding", None)
+    if isinstance(sharding, NamedSharding) and isinstance(sharding.mesh, jax.sharding.AbstractMesh):
+        # eval_shape can leave a logical partition spec without a device assignment.
+        concrete_mesh = mesh or get_concrete_mesh()
+        if concrete_mesh.empty:
+            raise ValueError("A concrete mesh is required to restore an abstract sharding")
+        return NamedSharding(concrete_mesh, sharding.spec, memory_kind=sharding.memory_kind)
+    if sharding is not None:
         return sharding
-
-    if getattr(leaf, "sharding", None) is not None:
-        return _concretize_sharding(leaf.sharding)
     if equinox.is_array_like(leaf) or isinstance(leaf, jax.ShapeDtypeStruct):
         concrete_mesh = mesh or get_concrete_mesh()
         if concrete_mesh.empty:
@@ -1844,6 +1841,73 @@ def _deserialize_leaves(requests: list[_CheckpointRead], config: TensorStoreRead
     return result.leaves
 
 
+def _checkpoint_root(path: str) -> str:
+    """A subtree restore can start below the root containing the OCDBT manifest."""
+    current = path
+    while current and current != os.path.dirname(current):
+        if StoragePath(prefix_join(current, "metadata.json")).exists():
+            return current
+        current = os.path.dirname(current)
+    return path
+
+
+def _checkpoint_reads(
+    checkpoint_dir: str,
+    paths: list[str],
+    leaves: list[Any],
+    shardings: Sequence[Sharding | None],
+    *,
+    allow_missing: bool,
+) -> list[_CheckpointRead]:
+    checkpoint_root = _checkpoint_root(checkpoint_dir)
+    manifest = read_manifest(checkpoint_root)
+    if manifest is not None:
+        if manifest.array_driver != ARRAY_DRIVER:
+            raise ValueError(
+                f"Checkpoint {checkpoint_root} stores arrays with the {manifest.array_driver!r} driver, "
+                f"but this build of levanter reads {ARRAY_DRIVER!r}."
+            )
+        is_ocdbt_checkpoint = manifest.kvstore_driver == KVSTORE_DRIVER
+    else:
+        # A manifest-less checkpoint predates the manifest. Sniff the OCDBT database itself.
+        is_ocdbt_checkpoint = StoragePath(prefix_join(checkpoint_root, "manifest.ocdbt")).exists()
+
+    if is_ocdbt_checkpoint:
+        subpath = pathlib.Path(os.path.relpath(checkpoint_dir, start=checkpoint_root)).as_posix()
+        if subpath != ".":
+            paths = [prefix_join(subpath, path) if path else subpath for path in paths]
+        if manifest is not None:
+            present = manifest.array_paths
+        else:
+            keys = asyncio.run(_list_ocdbt_keys(checkpoint_root))
+            present = {key.removesuffix(_ZARR_METADATA_SUFFIX) for key in keys if key.endswith(_ZARR_METADATA_SUFFIX)}
+    else:
+        paths = [prefix_join(checkpoint_dir, path) for path in paths]
+        present = None
+
+    requests = []
+    missing_paths = []
+    for i, (path, sharding) in enumerate(zip(paths, shardings, strict=True)):
+        if sharding is None:
+            continue
+        exists = path in present if present is not None else StoragePath(path).exists()
+        if not exists:
+            missing_paths.append(path)
+            continue
+        spec = (
+            _create_ocdbt_spec(checkpoint_root, path) if is_ocdbt_checkpoint else array_ser.get_tensorstore_spec(path)
+        )
+        requests.append(_CheckpointRead(i, path, np.shape(leaves[i]), sharding, spec))
+
+    if missing_paths:
+        message = f"Missing {len(missing_paths)} arrays in checkpoint {checkpoint_root}: {missing_paths}"
+        if not allow_missing:
+            raise FileNotFoundError(message)
+        logger.warning(message)
+
+    return requests
+
+
 def tree_deserialize_leaves_tensorstore(
     checkpoint_dir,
     pytree,
@@ -1874,64 +1938,7 @@ def tree_deserialize_leaves_tensorstore(
     # Pre-charge the cross-region budget before reading the checkpoint.
     record_transfer(sum(_estimate_array_nbytes(leaf) for leaf in out_leaves), checkpoint_dir)
 
-    # The checkpoint code has munged our paths to add the subpath in explicitly to the `checkpoint_dir`.
-    # For OCDBT, we need to determine the actual root and then adjust the requests tensor paths accordingly.
-    def find_checkpoint_root(path):
-        """Find the checkpoint root by looking for metadata.json"""
-        current = path
-        while current and current != os.path.dirname(current):
-            metadata_path = prefix_join(current, "metadata.json")
-            if StoragePath(metadata_path).exists():
-                return current
-            current = os.path.dirname(current)
-        return path  # fallback to original path
-
-    checkpoint_root = find_checkpoint_root(checkpoint_dir)
-    manifest = read_manifest(checkpoint_root)
-    if manifest is not None:
-        if manifest.array_driver != ARRAY_DRIVER:
-            raise ValueError(
-                f"Checkpoint {checkpoint_root} stores arrays with the {manifest.array_driver!r} driver, "
-                f"but this build of levanter reads {ARRAY_DRIVER!r}."
-            )
-        is_ocdbt_checkpoint = manifest.kvstore_driver == KVSTORE_DRIVER
-    else:
-        # A manifest-less checkpoint predates the manifest. Sniff the OCDBT database itself.
-        is_ocdbt_checkpoint = StoragePath(prefix_join(checkpoint_root, "manifest.ocdbt")).exists()
-
-    if is_ocdbt_checkpoint:
-        subpath = os.path.relpath(checkpoint_dir, start=checkpoint_root)
-        if subpath != ".":
-            paths = [os.path.join(subpath, path) for path in paths]
-        if manifest is not None:
-            present = manifest.array_paths
-        else:
-            keys = asyncio.run(_list_ocdbt_keys(checkpoint_root))
-            present = {key.removesuffix("/zarr.json") for key in keys if key.endswith("/zarr.json")}
-    else:
-        paths = [prefix_join(checkpoint_dir, path) for path in paths]
-        present = None
-
-    requests = []
-    missing_paths = []
-    for i, (path, sharding) in enumerate(zip(paths, shardings_leaves, strict=True)):
-        if sharding is None:
-            continue
-        exists = path in present if present is not None else StoragePath(path).exists()
-        if not exists:
-            missing_paths.append(path)
-            continue
-        spec = (
-            _create_ocdbt_spec(checkpoint_root, path) if is_ocdbt_checkpoint else array_ser.get_tensorstore_spec(path)
-        )
-        requests.append(_CheckpointRead(i, path, np.shape(out_leaves[i]), sharding, spec))
-
-    if missing_paths:
-        message = f"Missing {len(missing_paths)} arrays in checkpoint {checkpoint_root}: {missing_paths}"
-        if not allow_missing:
-            raise FileNotFoundError(message)
-        logger.warning(message)
-
+    requests = _checkpoint_reads(checkpoint_dir, paths, out_leaves, shardings_leaves, allow_missing=allow_missing)
     restored = _deserialize_leaves(requests, read_config)
     for request, array in zip(requests, restored, strict=True):
         out_leaves[request.index] = array
