@@ -1,19 +1,23 @@
 {
-  "note": "Agentic shard placement, 2026-12-23 04:30 UTC. 'streams' is a region's share of that teacher's replicas; a region with more streams than endpoints cycles through them. 'concurrency' is sandboxes in flight per stream, sized to the measured wall clock per task so the fast teachers carry the most and the accounts stay inside their quotas: the DATA account holds 368 sandboxes (three quarters of its 4 vCPU / 8 GiB / 10 GiB ceiling), the RL account 408 (its half, beside the 195 another run charges). Muse and Inkling run on west-01a against their off-home replicas while 02a's sandbox path is repaired.",
+  "note": "Agentic shard placement, 2026-12-23 04:45 UTC. 'streams' is a region's share of that teacher's replicas; a region with more streams than endpoints cycles through them. 'concurrency' is sandboxes in flight per stream, sized to the measured wall clock per task so fast teachers carry the most. The DATA account holds 368 sandboxes (three quarters of its 4 vCPU / 8 GiB / 10 GiB ceiling) and the RL account 488 (its half, beside the 195 another run charges). Muse and Inkling keep both their replicas busy: their 02a home replicas serve too, on the RL account's overflow.",
   "teachers": {
     "deepseek-v4.1-flash-1214": [
       {
         "region": "cw-rno2a",
         "org": "data",
         "streams": 1,
-        "endpoints": ["/serve/teacher-deepseek"],
+        "endpoints": [
+          "/serve/teacher-deepseek"
+        ],
         "concurrency": 32
       },
       {
         "region": "cw-us-west-01a",
         "org": "rl",
         "streams": 1,
-        "endpoints": ["/serve/teacher-deepseek-west"],
+        "endpoints": [
+          "/serve/teacher-deepseek-west"
+        ],
         "concurrency": 32
       }
     ],
@@ -22,7 +26,9 @@
         "region": "cw-rno2a",
         "org": "data",
         "streams": 1,
-        "endpoints": ["/serve/teacher-ergo"],
+        "endpoints": [
+          "/serve/teacher-ergo"
+        ],
         "concurrency": 24
       },
       {
@@ -42,14 +48,18 @@
         "region": "cw-rno2a",
         "org": "data",
         "streams": 1,
-        "endpoints": ["/serve/teacher-mistral"],
+        "endpoints": [
+          "/serve/teacher-mistral"
+        ],
         "concurrency": 24
       },
       {
         "region": "cw-us-west-01a",
         "org": "rl",
         "streams": 2,
-        "endpoints": ["/serve/teacher-mistral-west"],
+        "endpoints": [
+          "/serve/teacher-mistral-west"
+        ],
         "concurrency": 24
       }
     ],
@@ -58,7 +68,9 @@
         "region": "cw-rno2a",
         "org": "data",
         "streams": 1,
-        "endpoints": ["/serve/teacher-kimi"],
+        "endpoints": [
+          "/serve/teacher-kimi"
+        ],
         "concurrency": 64
       },
       {
@@ -76,26 +88,51 @@
     ],
     "muse-spark-open-816b-a42b-nvfp4-h100": [
       {
+        "region": "cw-us-east-02a",
+        "org": "rl",
+        "streams": 1,
+        "endpoints": [
+          "/serve/teacher-muse"
+        ],
+        "concurrency": 32
+      },
+      {
         "region": "cw-us-west-01a",
         "org": "data",
         "streams": 1,
-        "endpoints": ["/serve/teacher-muse-w1"],
+        "endpoints": [
+          "/serve/teacher-muse-w1"
+        ],
         "concurrency": 24
       },
       {
         "region": "cw-us-west-01a",
         "org": "rl",
         "streams": 2,
-        "endpoints": ["/serve/teacher-muse-w2", "/serve/teacher-muse-w3"],
+        "endpoints": [
+          "/serve/teacher-muse-w2",
+          "/serve/teacher-muse-w3"
+        ],
         "concurrency": 24
       }
     ],
     "inkling-2-small-h100": [
       {
+        "region": "cw-us-east-02a",
+        "org": "rl",
+        "streams": 1,
+        "endpoints": [
+          "/serve/teacher-inkling"
+        ],
+        "concurrency": 48
+      },
+      {
         "region": "cw-us-west-01a",
         "org": "data",
         "streams": 1,
-        "endpoints": ["/serve/teacher-inkling-west"],
+        "endpoints": [
+          "/serve/teacher-inkling-west"
+        ],
         "concurrency": 48
       }
     ],
@@ -104,7 +141,9 @@
         "region": "cw-us-west-01a",
         "org": "data",
         "streams": 1,
-        "endpoints": ["/serve/teacher-glm"],
+        "endpoints": [
+          "/serve/teacher-glm"
+        ],
         "concurrency": 96
       }
     ],
@@ -113,7 +152,9 @@
         "region": "cw-us-west-01a",
         "org": "data",
         "streams": 1,
-        "endpoints": ["/serve/teacher-hy4"],
+        "endpoints": [
+          "/serve/teacher-hy4"
+        ],
         "concurrency": 80
       }
     ]
