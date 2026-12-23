@@ -4,14 +4,15 @@
 """Planted-copy check of stage 1 and stage 2.
 
 A Zephyr job over the item table plants copies of sampled items, in several forms, into real
-record text, and checks stage 1 on each: does the planted record hold the item's key 1, read as
-stage 1 reads records, and does it hold key 1 or key 2? Copies with small edits (``edited_forms``)
+record text, and checks stage 1 on each using the production :class:`marin.datakit.decon_keys.ScanIndex`
+and :func:`marin.datakit.decon_keys.record_pairs`. Copies with small edits (``edited_forms``)
 are checked by stage 1 only. It also writes, for a subset of items, the planted positives and planted
 negatives (a changed or missing choice, a changed number or sign, choices far from the question)
 as candidate pairs, which ``score.py`` scores with the frozen classifier.
 """
 
 import argparse
+import functools
 import json
 import logging
 import random
@@ -22,12 +23,22 @@ from typing import Any
 
 import pyarrow as pa
 from fray.types import ResourceConfig
-from marin.datakit.decon_keys import WINDOW, readings, text_stream, window_hashes
+from marin.datakit.decon import KEY_SETS_FILENAME, LOCATORS_FILENAME
+from marin.datakit.decon_keys import (
+    WINDOW,
+    KeyStream,
+    ScanIndex,
+    readings,
+    record_pairs,
+    text_stream,
+    window_hashes,
+)
 from marin.datakit.decon_tables import parquet_files, read_frame, read_table, write_table
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset, ShardInfo
+from zephyr.runners import InlineRunner
 
 logger = logging.getLogger(__name__)
 LABELS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ" * 4
@@ -135,7 +146,7 @@ def negative_forms(item: dict[str, Any], other_choice: str, far_text: str) -> di
 
 
 def reading_with_key(record: str, keys: set[int], width: int = WINDOW) -> str | None:
-    """The first reading of *record* that holds any of *keys*, as ``pairs.extract`` cuts its excerpt from it."""
+    """The first reading of *record* that holds any of *keys*."""
     return next((r for r in readings(record) if keys & set(window_hashes(text_stream(r), width).tolist())), None)
 
 
@@ -143,71 +154,88 @@ def holds_key(record: str, keys: set[int], width: int = WINDOW) -> bool:
     return reading_with_key(record, keys, width) is not None
 
 
+def _plant_eval(
+    path: str,
+    index: ScanIndex,
+    indexed_items: frozenset[str],
+    hosts: list[str],
+    per_eval: int,
+    scored_per_eval: int,
+    rng: random.Random,
+    output: str,
+) -> dict[str, Any]:
+    items = read_table(path, ["id", "eval", "question", "choices", "answer", "passage", "reason"]).to_pylist()
+    items = [item for item in items if not item["reason"] and item["question"]]
+    sampled = random.Random(0).sample(items, min(per_eval, len(items)))
+    counts: Counter = Counter()
+    misses, pairs = [], []
+    for number, item in enumerate(sampled):
+        item_id = item["id"]
+        if item_id not in indexed_items:
+            counts["not_indexable"] += 1
+            continue
+        other = rng.choice(sampled)
+        other_choice = (list(other["choices"]) or [other["question"][:80]])[0]
+        host = rng.choice(hosts)
+        before, after = host[:CONTEXT], host[CONTEXT : 2 * CONTEXT]
+        for form, text in positive_forms(item, other_choice, rng).items():
+            record = f"{before}\n{text}\n{after}"
+            hit = next((pair for pair in record_pairs(item_id, record, index) if pair.item == item_id), None)
+            found_stage1 = hit is not None
+            found_key1 = hit is not None and hit.kind != KeyStream.SPREAD
+            counts[f"{form}|planted"] += 1
+            counts[f"{form}|found"] += found_stage1
+            counts[f"{form}|found_key1"] += found_key1
+            if not found_stage1:
+                misses.append({"id": item_id, "eval": item["eval"], "form": form})
+            if number < scored_per_eval:
+                pairs.append(
+                    {**_pair(item, hit.right if hit is not None else record), "form": form, "planted": "positive"}
+                )
+        # Edited copies: stage 1 only, counted apart from the layout forms.
+        for form, text in edited_forms(item, rng).items():
+            record = f"{before}\n{text}\n{after}"
+            hit = next((pair for pair in record_pairs(item_id, record, index) if pair.item == item_id), None)
+            found_stage1 = hit is not None
+            found_key1 = hit is not None and hit.kind != KeyStream.SPREAD
+            counts[f"edited/{form}|planted"] += 1
+            counts[f"edited/{form}|found"] += found_stage1
+            counts[f"edited/{form}|found_key1"] += found_key1
+        if number < scored_per_eval:
+            far = host[2 * CONTEXT : 2 * CONTEXT + FAR]
+            for form, text in negative_forms(item, other_choice, far).items():
+                pairs.append({**_pair(item, f"{before}\n{text}\n{after}"), "form": form, "planted": "negative"})
+    name = StoragePath(path).name.removesuffix(".parquet")
+    stats = {"eval": name, "items": len(sampled), "counts": dict(counts), "misses": misses}
+    StoragePath(prefix_join(output, f"stats/{name}.json")).write_text(json.dumps(stats))
+    if pairs:
+        write_table(pa.Table.from_pylist(pairs), prefix_join(output, f"pairs/{name}.parquet"))
+    return {"eval": name, "items": len(sampled), "misses": len(misses)}
+
+
+@functools.lru_cache(maxsize=1)
+def _cached_scan_index(keys_dir: str, include_key_sets: bool) -> tuple[ScanIndex, frozenset[str]]:
+    locators = read_table(prefix_join(keys_dir, LOCATORS_FILENAME))
+    key_sets = read_table(prefix_join(keys_dir, KEY_SETS_FILENAME)) if include_key_sets else None
+    index = ScanIndex(locators, key_sets)
+    return index, frozenset(index.items)
+
+
 def make_plant(
-    output: str, keys_path: str, hosts_path: str, per_eval: int, scored_per_eval: int, width: int = WINDOW
+    output: str,
+    keys_dir: str,
+    hosts_path: str,
+    per_eval: int,
+    scored_per_eval: int,
+    *,
+    include_key_sets: bool = True,
 ) -> Callable:
     def plant(paths: Iterator[str], shard: ShardInfo) -> Iterator[dict]:
-        keys = read_frame(keys_path, ["id", "key1_hash", "key2_hash", "key2_count"])
-        key_of: dict[str, set[int]] = {}
-        # Key 1 and, where no reference record holds it, key 2 (the guard of the extra key streams).
-        either_of: dict[str, set[int]] = {}
-        columns = (
-            keys["id"],
-            keys["key1_hash"].to_numpy(dtype="uint64").tolist(),
-            keys["key2_hash"].to_numpy(dtype="uint64").tolist(),
-            keys["key2_count"].tolist(),
-        )
-        for item_id, key1, key2, key2_count in zip(*columns, strict=True):
-            if key1:
-                key_of.setdefault(item_id, set()).add(key1)
-                either_of.setdefault(item_id, set()).add(key1)
-            if key1 and key2 and key2_count == 0:
-                either_of[item_id].add(key2)
+        index, indexed_items = _cached_scan_index(keys_dir, include_key_sets)
         hosts = [text for text in read_frame(hosts_path, ["text"])["text"] if text and len(text) >= MIN_HOST]
         rng = random.Random(shard.shard_idx)
         for path in paths:
-            items = read_table(path, ["id", "eval", "question", "choices", "answer", "passage", "reason"]).to_pylist()
-            items = [item for item in items if not item["reason"] and item["question"]]
-            sampled = random.Random(0).sample(items, min(per_eval, len(items)))
-            counts: Counter = Counter()
-            misses, pairs = [], []
-            for number, item in enumerate(sampled):
-                key = key_of.get(item["id"], set())
-                if not key:
-                    counts["not_indexable"] += 1
-                    continue
-                other = rng.choice(sampled)
-                other_choice = (list(other["choices"]) or [other["question"][:80]])[0]
-                host = rng.choice(hosts)
-                before, after = host[:CONTEXT], host[CONTEXT : 2 * CONTEXT]
-                either = either_of[item["id"]]
-                for form, text in positive_forms(item, other_choice, rng).items():
-                    record = f"{before}\n{text}\n{after}"
-                    reading = reading_with_key(record, key, width)
-                    found = reading is not None
-                    counts[f"{form}|planted"] += 1
-                    counts[f"{form}|found"] += found
-                    counts[f"{form}|found_either"] += found or holds_key(record, either, width)
-                    if not found:
-                        misses.append({"id": item["id"], "eval": item["eval"], "form": form})
-                    if number < scored_per_eval:
-                        pairs.append({**_pair(item, reading or record), "form": form, "planted": "positive"})
-                # Edited copies: stage 1 only, counted apart from the layout forms.
-                for form, text in edited_forms(item, rng).items():
-                    record = f"{before}\n{text}\n{after}"
-                    counts[f"edited/{form}|planted"] += 1
-                    counts[f"edited/{form}|found"] += holds_key(record, key, width)
-                    counts[f"edited/{form}|found_either"] += holds_key(record, either, width)
-                if number < scored_per_eval:
-                    far = host[2 * CONTEXT : 2 * CONTEXT + FAR]
-                    for form, text in negative_forms(item, other_choice, far).items():
-                        pairs.append({**_pair(item, f"{before}\n{text}\n{after}"), "form": form, "planted": "negative"})
-            name = StoragePath(path).name.removesuffix(".parquet")
-            stats = {"eval": name, "items": len(sampled), "counts": dict(counts), "misses": misses}
-            StoragePath(prefix_join(output, f"stats/{name}.json")).write_text(json.dumps(stats))
-            if pairs:
-                write_table(pa.Table.from_pylist(pairs), prefix_join(output, f"pairs/{name}.parquet"))
-            yield {"eval": name, "items": len(sampled), "misses": len(misses)}
+            yield _plant_eval(path, index, indexed_items, hosts, per_eval, scored_per_eval, rng, output)
 
     return plant
 
@@ -228,17 +256,24 @@ def main() -> None:
     configure_logging(logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--items", required=True, help="the item table directory (items/*.parquet)")
-    parser.add_argument("--keys", required=True, help="the frozen stage-1 keys.parquet")
+    parser.add_argument("--keys", required=True, help="decon-keys output directory (locators.parquet, key_sets.parquet)")
+    parser.add_argument("--no-key-sets", action="store_true", help="evaluate key 1 only without spread key sets")
     parser.add_argument("--hosts", required=True, help="parquet with a text column: real records to plant into")
     parser.add_argument("--output", required=True)
     parser.add_argument("--per-eval", type=int, default=50, help="items checked per eval")
     parser.add_argument("--scored-per-eval", type=int, default=10, help="items per eval written as pairs for stage 2")
-    parser.add_argument("--width", type=int, default=WINDOW, help="key window width of the stage-1 keys")
     args = parser.parse_args()
     files = parquet_files(args.items)
-    resources = ResourceConfig(cpu=1, ram="8g")
-    context = ZephyrContext(name="decon-encoder-planted", resources=resources, max_workers=min(100, len(files)))
-    plant = make_plant(args.output, args.keys, args.hosts, args.per_eval, args.scored_per_eval, args.width)
+    resources = ResourceConfig(cpu=1, ram="16g")
+    context = ZephyrContext(
+        name="decon-encoder-planted",
+        resources=resources,
+        max_workers=min(100, len(files)),
+        stage_runner_factory=InlineRunner,
+    )
+    plant = make_plant(
+        args.output, args.keys, args.hosts, args.per_eval, args.scored_per_eval, include_key_sets=not args.no_key_sets
+    )
     outcome = context.execute(Dataset.from_list(files).map_shard(plant), map_task_resources=resources)
     logger.info("planted: %d evals, %d misses", len(outcome.results), sum(r["misses"] for r in outcome.results))
 
