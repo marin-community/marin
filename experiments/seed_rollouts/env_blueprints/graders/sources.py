@@ -17,6 +17,7 @@ The job that applies these is ``env_blueprints/build_graders.py``.
 
 import inspect
 import json
+import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -24,7 +25,7 @@ from typing import Any
 import pyarrow.parquet as pq
 from huggingface_hub import HfApi, hf_hub_download
 
-from experiments.seed_rollouts.env_blueprints.graders import latex_figure
+from experiments.seed_rollouts.env_blueprints.graders import cadquery_solid, latex_figure
 from experiments.seed_rollouts.env_blueprints.graders import svg_figure as svg_grading
 from experiments.seed_rollouts.env_blueprints.graders.svg_figure import canvas as svg_canvas
 
@@ -60,6 +61,14 @@ RULES: tuple[GradeRule, ...] = (
         shape="parquet_by_index",
         build="smiles",
         reference_fields=("smiles",),
+    ),
+    GradeRule(
+        source="dattasid/draftforge-cad-engineering-drawings",
+        repo="dattasid/draftforge-cad-engineering-drawings",
+        revision="c9bd71eaf44075f8a589f38297d5b4312cd9dafa",
+        shape="server_by_id",
+        build="cadquery",
+        reference_fields=("id", "family", "meta"),
     ),
     GradeRule(
         source="vinod-anbalagan/chart-reasoning-verified",
@@ -220,6 +229,33 @@ def alea_grader(row: dict[str, Any]) -> tuple[dict[str, Any], None] | None:
     return verifyit_grader("numeric", parameters), None
 
 
+def cadquery_grader(row: dict[str, Any]) -> tuple[dict[str, Any], str | None] | None:
+    """A part script graded by the geometry the source's own reference script measures.
+
+    The pool's text for this source is its reference script, so the task the model is asked for is
+    rebuilt from the row's own parameter table: the part family and the named dimensions the reference
+    script reads. The grader's reference is the row's ``check`` block, never the script.
+    """
+    try:
+        meta = json.loads(row.get("meta") or "{}")
+    except json.JSONDecodeError:
+        return None
+    part = meta.get("part") or {}
+    variables = meta.get("variables") or {}
+    check = meta.get("check") or {}
+    if not part.get("family") or not variables or not check.get("bbox_mm"):
+        return None
+    dimensions = "\n".join(f"- {name} = {value}" for name, value in sorted(variables.items()))
+    prompt = (
+        f"Write a CadQuery script that builds one {part['family']} from these dimensions in millimetres:\n"
+        f"{dimensions}\n\n"
+        "Bind the result to `result`, so the part can be measured. Use only cadquery and the Python "
+        "standard library, and check the part's volume and bounding box before you answer."
+    )
+    config = {"check": {"volume_mm3": check["volume_mm3"], "bbox_mm": check["bbox_mm"]}}
+    return script_grader(cadquery_solid, config), prompt
+
+
 BUILDERS = {
     "smiles": smiles_grader,
     "exact": exact_grader,
@@ -227,6 +263,7 @@ BUILDERS = {
     "tikz_figure": tikz_grader,
     "svg_drawing": svg_grader,
     "alea_gold": alea_grader,
+    "cadquery": cadquery_grader,
 }
 
 
@@ -235,8 +272,37 @@ def grader_for(rule: GradeRule, row: dict[str, Any]) -> tuple[dict[str, Any], st
     return BUILDERS[rule.build](row)
 
 
+SERVER = "https://datasets-server.huggingface.co"
+SERVER_PAGE = 100
+
+
+def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
+    """Rows of a source whose parquet files are too heavy to download, read from the dataset server.
+
+    A row's image column comes back as a URL, so this reads the identifier and the reference's own
+    measurement for every row of every per-family configuration without moving the drawings.
+    """
+    splits = json.loads(urllib.request.urlopen(f"{SERVER}/splits?dataset={rule.repo}", timeout=60).read())
+    configs = sorted({entry["config"] for entry in splits["splits"]} - {"all", "default"})
+    for config in configs:
+        for split in sorted({entry["split"] for entry in splits["splits"] if entry["config"] == config}):
+            offset = 0
+            while True:
+                query = f"dataset={rule.repo}&config={config}&split={split}&offset={offset}&length={SERVER_PAGE}"
+                url = f"{SERVER}/rows?{query}"
+                page = json.loads(urllib.request.urlopen(url, timeout=120).read())
+                for entry in page["rows"]:
+                    yield {field: entry["row"].get(field) for field in rule.reference_fields}
+                if len(page["rows"]) < SERVER_PAGE:
+                    break
+                offset += SERVER_PAGE
+
+
 def upstream_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
     """The upstream rows this rule needs, in the order the source stores them."""
+    if rule.shape.startswith("server"):
+        yield from server_rows(rule)
+        return
     suffix = ".parquet" if rule.shape.startswith("parquet") else ".jsonl"
     files = sorted(
         name
