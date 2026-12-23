@@ -298,10 +298,21 @@ export default function (pi) {
 
 
 class PiThinkingFormat(StrEnum):
-    """How Pi turns thinking on and off: the ``enable_thinking`` chat-template argument of the served model."""
+    """How Pi sends the served model's thinking level: the field its template reads.
+
+    A model whose template reads ``enable_thinking`` takes it as a chat-template argument. A teacher served with a
+    tokenizer mode that rejects chat-template arguments takes the top-level ``reasoning_effort`` field instead,
+    which Pi writes under its own name for that behavior, ``openai``.
+    """
 
     CHAT_TEMPLATE = "chat-template"
     QWEN_CHAT_TEMPLATE = "qwen-chat-template"
+    REASONING_EFFORT = "openai"
+
+
+REASONING_EFFORT_LEVELS: dict[str, str] = {"xhigh": "max", "max": "max"}
+"""Pi's extension thinking levels for a reasoning-effort endpoint: the provider's own maximum effort, which Pi
+sends in place of the level name. Pi only offers ``xhigh`` and ``max`` to a model that maps them."""
 
 
 class PiThinking(StrEnum):
@@ -313,6 +324,7 @@ class PiThinking(StrEnum):
     MEDIUM = "medium"
     HIGH = "high"
     XHIGH = "xhigh"
+    MAX = "max"
 
 
 @dataclass(frozen=True)
@@ -378,6 +390,29 @@ class PiOptions:
             + "\n"
         )
 
+    def provider_compat(self) -> dict[str, Any]:
+        """Pi's compatibility settings for the served endpoint, by thinking format.
+
+        The chat-template formats write ``enable_thinking`` into ``chat_template_kwargs``, and such an endpoint
+        requires the reasoning field on a replayed assistant message. The reasoning-effort format sends the level
+        as the top-level ``reasoning_effort`` field and no chat-template arguments at all, and replays each
+        assistant message as the model sent it.
+        """
+        if self.thinking_format is PiThinkingFormat.REASONING_EFFORT:
+            return {
+                "supportsDeveloperRole": False,
+                "supportsReasoningEffort": True,
+                "requiresReasoningContentOnAssistantMessages": False,
+                "thinkingFormat": self.thinking_format.value,
+            }
+        return {
+            "supportsDeveloperRole": False,
+            "supportsReasoningEffort": False,
+            "requiresReasoningContentOnAssistantMessages": True,
+            "thinkingFormat": self.thinking_format.value,
+            "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}},
+        }
+
     def provider_document(self) -> dict[str, Any]:
         return {
             "providers": {
@@ -385,13 +420,7 @@ class PiOptions:
                     "baseUrl": "",
                     "api": "openai-completions",
                     "apiKey": API_KEY_ENV,
-                    "compat": {
-                        "supportsDeveloperRole": False,
-                        "supportsReasoningEffort": False,
-                        "requiresReasoningContentOnAssistantMessages": True,
-                        "thinkingFormat": self.thinking_format.value,
-                        "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}},
-                    },
+                    "compat": self.provider_compat(),
                     "models": [
                         {
                             "id": self.model,
@@ -401,6 +430,11 @@ class PiOptions:
                             "contextWindow": self.max_input_tokens,
                             "maxTokens": self.max_output_tokens,
                             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                            **(
+                                {"thinkingLevelMap": REASONING_EFFORT_LEVELS}
+                                if self.thinking_format is PiThinkingFormat.REASONING_EFFORT
+                                else {}
+                            ),
                         }
                     ],
                 }
