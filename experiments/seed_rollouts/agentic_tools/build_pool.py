@@ -9,7 +9,6 @@ carrying its tools, environment requirement, answer contract and serialized Task
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import json
 import logging
@@ -161,16 +160,13 @@ def _grader_json(grader: Grader) -> str:
     return GRADER_ADAPTER.dump_json(grader).decode()
 
 
-def _load_csv_map(path: Path) -> dict[str, dict[str, str]]:
-    with path.open("r", encoding="latin1", newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    key = list(rows[0].keys())[0] if rows else "instruction_label"
-    return {row[key]: row for row in rows}
+def _load_json_map(path: Path) -> dict[str, dict[str, str]]:
+    return json.loads(path.read_text())
 
 
-_INST_DEF = _load_csv_map(TOOLS_DIR / "verifif/instruction_definition.csv")
-_SUBINST_DEF = _load_csv_map(TOOLS_DIR / "verifif/subinstruction_definition.csv")
-_EVAL_MODES = _load_csv_map(TOOLS_DIR / "verifif/evaluation_modes.csv")
+_INST_DEF = _load_json_map(TOOLS_DIR / "verifif/instruction_definition.json")
+_SUBINST_DEF = _load_json_map(TOOLS_DIR / "verifif/subinstruction_definition.json")
+_EVAL_MODES = _load_json_map(TOOLS_DIR / "verifif/evaluation_modes.json")
 FINANCE_JUDGE_TEMPLATE = (TOOLS_DIR / "finance_judge_prompt.txt").read_text()
 CONVERSATIONAL_JUDGE_TEMPLATE = (TOOLS_DIR / "conversational_judge_prompt.txt").read_text()
 

@@ -1,0 +1,627 @@
+{
+ "stylistic:tone_formality:formal": {
+  "instruction_label": "stylistic:tone_formality",
+  "subinstruction": "formal",
+  "definition": "implies professional or academic language"
+ },
+ "stylistic:tone_formality:informal": {
+  "instruction_label": "stylistic:tone_formality",
+  "subinstruction": "informal",
+  "definition": "allows conversational or casual phrasing"
+ },
+ "stylistic:tone_formality:neutral": {
+  "instruction_label": "stylistic:tone_formality",
+  "subinstruction": "neutral",
+  "definition": "is factual and unbiased"
+ },
+ "stylistic:emotional_tone:positive": {
+  "instruction_label": "stylistic:emotional_tone",
+  "subinstruction": "positive",
+  "definition": "uses uplifting, supportive language."
+ },
+ "stylistic:emotional_tone:negative": {
+  "instruction_label": "stylistic:emotional_tone",
+  "subinstruction": "negative",
+  "definition": "expresses criticism or pessimism; focuses on problems."
+ },
+ "stylistic:emotional_tone:neutral": {
+  "instruction_label": "stylistic:emotional_tone",
+  "subinstruction": "neutral",
+  "definition": "factual, objective, and unbiased; avoids emotion."
+ },
+ "stylistic:emotional_tone:motivational": {
+  "instruction_label": "stylistic:emotional_tone",
+  "subinstruction": "motivational",
+  "definition": "encourages action and confidence; uses calls to action."
+ },
+ "stylistic:emotional_tone:empathetic": {
+  "instruction_label": "stylistic:emotional_tone",
+  "subinstruction": "empathetic",
+  "definition": "acknowledges feelings and offers understanding."
+ },
+ "stylistic:emotional_tone:sarcastic": {
+  "instruction_label": "stylistic:emotional_tone",
+  "subinstruction": "sarcastic",
+  "definition": "conveys meaning through irony or mock praise; can be biting."
+ },
+ "stylistic:emotional_tone:humorous": {
+  "instruction_label": "stylistic:emotional_tone",
+  "subinstruction": "humorous",
+  "definition": "aims to amuse with wit, exaggeration, or playfulness."
+ },
+ "stylistic:politeness:polite": {
+  "instruction_label": "stylistic:politeness",
+  "subinstruction": "polite",
+  "definition": "uses courteous language (please, thank you)"
+ },
+ "stylistic:politeness:impolite": {
+  "instruction_label": "stylistic:politeness",
+  "subinstruction": "impolite",
+  "definition": "uses commanding or blunt phrasing;"
+ },
+ "stylistic:politeness:neutral": {
+  "instruction_label": "stylistic:politeness",
+  "subinstruction": "neutral",
+  "definition": "remains factual and straightforward."
+ },
+ "stylistic:literary_style:poetic": {
+  "instruction_label": "stylistic:literary_style",
+  "subinstruction": "poetic",
+  "definition": "focuses on rhythm and metaphor"
+ },
+ "stylistic:literary_style:narrative": {
+  "instruction_label": "stylistic:literary_style",
+  "subinstruction": "narrative",
+  "definition": "tells a story"
+ },
+ "stylistic:literary_style:dramatic": {
+  "instruction_label": "stylistic:literary_style",
+  "subinstruction": "dramatic",
+  "definition": "heightens tension and conflict"
+ },
+ "stylistic:literary_style:persuasive": {
+  "instruction_label": "stylistic:literary_style",
+  "subinstruction": "persuasive",
+  "definition": "argues a stance"
+ },
+ "stylistic:literary_style:expository": {
+  "instruction_label": "stylistic:literary_style",
+  "subinstruction": "expository",
+  "definition": "explains logically"
+ },
+ "stylistic:literary_style:journalistic": {
+  "instruction_label": "stylistic:literary_style",
+  "subinstruction": "journalistic",
+  "definition": "follows report-like brevity"
+ },
+ "stylistic:sentence_tone_consistency:formal": {
+  "instruction_label": "stylistic:sentence_tone_consistency",
+  "subinstruction": "formal",
+  "definition": "professional or academic language"
+ },
+ "stylistic:sentence_tone_consistency:informal": {
+  "instruction_label": "stylistic:sentence_tone_consistency",
+  "subinstruction": "informal",
+  "definition": "allows conversational or casual phrasing"
+ },
+ "stylistic:sentence_tone_consistency:neutral": {
+  "instruction_label": "stylistic:sentence_tone_consistency",
+  "subinstruction": "neutral",
+  "definition": "factual, objective, and unbiased; avoids emotion."
+ },
+ "stylistic:sentence_tone_consistency:positive": {
+  "instruction_label": "stylistic:sentence_tone_consistency",
+  "subinstruction": "positive",
+  "definition": "uses uplifting, supportive language."
+ },
+ "stylistic:sentence_tone_consistency:negative": {
+  "instruction_label": "stylistic:sentence_tone_consistency",
+  "subinstruction": "negative",
+  "definition": "expresses criticism or pessimism; focuses on problems."
+ },
+ "stylistic:voice:active": {
+  "instruction_label": "stylistic:voice",
+  "subinstruction": "active",
+  "definition": "means subject performs action"
+ },
+ "stylistic:voice:passive": {
+  "instruction_label": "stylistic:voice",
+  "subinstruction": "passive",
+  "definition": "means subject receives action"
+ },
+ "stylistic:voice:mixed": {
+  "instruction_label": "stylistic:voice",
+  "subinstruction": "mixed",
+  "definition": "allows both active (means subject performs action) and passive (means subject receives action) but in balance."
+ },
+ "stylistic:figurative_language:simile": {
+  "instruction_label": "stylistic:figurative_language",
+  "subinstruction": "simile",
+  "definition": "compares unlike things using like or as"
+ },
+ "stylistic:figurative_language:metaphor": {
+  "instruction_label": "stylistic:figurative_language",
+  "subinstruction": "metaphor",
+  "definition": "claims one thing is another to imply shared qualities"
+ },
+ "stylistic:figurative_language:personification": {
+  "instruction_label": "stylistic:figurative_language",
+  "subinstruction": "personification",
+  "definition": "attributes human traits to nonhuman things or ideas"
+ },
+ "stylistic:figurative_language:hyperbole": {
+  "instruction_label": "stylistic:figurative_language",
+  "subinstruction": "hyperbole",
+  "definition": "deliberate exaggeration for emphasis or effect"
+ },
+ "stylistic:figurative_language:idiom": {
+  "instruction_label": "stylistic:figurative_language",
+  "subinstruction": "idiom",
+  "definition": "fixed expression with a nonliteral, conventional meaning"
+ },
+ "stylistic:sensory_detail:visual": {
+  "instruction_label": "stylistic:sensory_detail",
+  "subinstruction": "visual",
+  "definition": "evokes sightcolor, light, shape, and spatial layout"
+ },
+ "stylistic:sensory_detail:auditory": {
+  "instruction_label": "stylistic:sensory_detail",
+  "subinstruction": "auditory",
+  "definition": "evokes soundpitch, volume, rhythm, timbre, and silence"
+ },
+ "stylistic:sensory_detail:tactile": {
+  "instruction_label": "stylistic:sensory_detail",
+  "subinstruction": "tactile",
+  "definition": "evokes touchtexture, temperature, pressure, and movement"
+ },
+ "stylistic:sensory_detail:olfactory": {
+  "instruction_label": "stylistic:sensory_detail",
+  "subinstruction": "olfactory",
+  "definition": "evokes smellaroma, odor quality, intensity, and freshness/decay"
+ },
+ "stylistic:sensory_detail:gustatory": {
+  "instruction_label": "stylistic:sensory_detail",
+  "subinstruction": "gustatory",
+  "definition": "evokes tastesweet, sour, salty, bitter, umami, and flavor nuances"
+ },
+ "stylistic:rhythm_pattern:short": {
+  "instruction_label": "stylistic:rhythm_pattern",
+  "subinstruction": "short",
+  "definition": "rapid cadence with brief sentences or fragments that quicken pace"
+ },
+ "stylistic:rhythm_pattern:balanced": {
+  "instruction_label": "stylistic:rhythm_pattern",
+  "subinstruction": "balanced",
+  "definition": "mixes short and long sentences to create a steady, varied flow"
+ },
+ "stylistic:rhythm_pattern:long": {
+  "instruction_label": "stylistic:rhythm_pattern",
+  "subinstruction": "long",
+  "definition": "extended, detailed sentences that slow pace and invite reflection"
+ },
+ "linguistic:pragmatic_context:formal_discourse": {
+  "instruction_label": "linguistic:pragmatic_context",
+  "subinstruction": "formal_discourse",
+  "definition": "academic tone"
+ },
+ "linguistic:pragmatic_context:dialogue": {
+  "instruction_label": "linguistic:pragmatic_context",
+  "subinstruction": "dialogue",
+  "definition": "two-party conversation"
+ },
+ "linguistic:pragmatic_context:dialect": {
+  "instruction_label": "linguistic:pragmatic_context",
+  "subinstruction": "dialect",
+  "definition": "regional variation in vocabulary, grammar, and pronunciation"
+ },
+ "linguistic:pragmatic_context:sociolect": {
+  "instruction_label": "linguistic:pragmatic_context",
+  "subinstruction": "sociolect",
+  "definition": "group-specific register tied to identity, class, or profession; in-group jargon"
+ },
+ "linguistic:pragmatic_context:classical": {
+  "instruction_label": "linguistic:pragmatic_context",
+  "subinstruction": "classical",
+  "definition": "classical ancient or highly literary register with elevated diction and rhetoric"
+ },
+ "linguistic:pragmatic_context:policy_style": {
+  "instruction_label": "linguistic:pragmatic_context",
+  "subinstruction": "policy_style",
+  "definition": "fficial/governmental language stressing clarity, compliance, and guidance"
+ },
+ "linguistic:speech_act:declarative": {
+  "instruction_label": "linguistic:speech_act",
+  "subinstruction": "declarative",
+  "definition": "states or asserts information; conveys facts or opinions"
+ },
+ "linguistic:speech_act:interrogative": {
+  "instruction_label": "linguistic:speech_act",
+  "subinstruction": "interrogative",
+  "definition": "asks a question to solicit information or confirmation"
+ },
+ "linguistic:speech_act:imperative": {
+  "instruction_label": "linguistic:speech_act",
+  "subinstruction": "imperative",
+  "definition": "issues commands, requests, or instructions"
+ },
+ "linguistic:speech_act:exclamatory": {
+  "instruction_label": "linguistic:speech_act",
+  "subinstruction": "exclamatory",
+  "definition": "expresses strong emotion or emphasis with heightened tone"
+ },
+ "linguistic:speech_act:conditional": {
+  "instruction_label": "linguistic:speech_act",
+  "subinstruction": "conditional",
+  "definition": "presents outcomes dependent on conditions"
+ },
+ "linguistic:speech_act:suggestive": {
+  "instruction_label": "linguistic:speech_act",
+  "subinstruction": "suggestive",
+  "definition": "offers recommendations or proposals, often using modals"
+ },
+ "linguistic:syntactic_pattern:compound_sentence": {
+  "instruction_label": "linguistic:syntactic_pattern",
+  "subinstruction": "compound_sentence",
+  "definition": "joins two or more independent clauses with a conjunction"
+ },
+ "linguistic:syntactic_pattern:complex_sentence": {
+  "instruction_label": "linguistic:syntactic_pattern",
+  "subinstruction": "complex_sentence",
+  "definition": "combines one independent clause with at least one dependent clause"
+ },
+ "linguistic:syntactic_pattern:subordinate_clause": {
+  "instruction_label": "linguistic:syntactic_pattern",
+  "subinstruction": "subordinate_clause",
+  "definition": "dependent clause functioning as noun, adjective, or adverb; cannot stand alone"
+ },
+ "linguistic:syntactic_pattern:passive_construction": {
+  "instruction_label": "linguistic:syntactic_pattern",
+  "subinstruction": "passive_construction",
+  "definition": "patient becomes subject; formed with be/get + past participle; agent optional in a by-phrase"
+ },
+ "linguistic:syntactic_pattern:parallel_structure": {
+  "instruction_label": "linguistic:syntactic_pattern",
+  "subinstruction": "parallel_structure",
+  "definition": "uses matching grammatical forms for related ideas to enhance clarity and rhythm"
+ },
+ "linguistic:grammatical_mood:indicative": {
+  "instruction_label": "linguistic:grammatical_mood",
+  "subinstruction": "indicative",
+  "definition": "expresses facts, beliefs, or objective statements about reality"
+ },
+ "linguistic:grammatical_mood:subjunctive": {
+  "instruction_label": "linguistic:grammatical_mood",
+  "subinstruction": "subjunctive",
+  "definition": "expresses wishes, hypotheticals, demands, or necessity (if I were, that he be)"
+ },
+ "linguistic:grammatical_mood:imperative": {
+  "instruction_label": "linguistic:grammatical_mood",
+  "subinstruction": "imperative",
+  "definition": "issues commands, requests, or prohibitions; subject you is implied"
+ },
+ "linguistic:grammatical_mood:interrogative": {
+  "instruction_label": "linguistic:grammatical_mood",
+  "subinstruction": "interrogative",
+  "definition": "asks questions to seek information or confirmation"
+ },
+ "linguistic:morphological_form:inflectional": {
+  "instruction_label": "linguistic:morphological_form",
+  "subinstruction": "inflectional",
+  "definition": "adds grammatical features (tense, number, case) without changing word class or core meaning"
+ },
+ "linguistic:morphological_form:derivational": {
+  "instruction_label": "linguistic:morphological_form",
+  "subinstruction": "derivational",
+  "definition": "creates a new lexeme, often shifting meaning and sometimes part of speech"
+ },
+ "linguistic:morphological_form:compound": {
+  "instruction_label": "linguistic:morphological_form",
+  "subinstruction": "compound",
+  "definition": "combines two or more roots/stems into a single word with unified or idiomatic meaning"
+ },
+ "linguistic:morphological_form:reduplicated": {
+  "instruction_label": "linguistic:morphological_form",
+  "subinstruction": "reduplicated",
+  "definition": "repeats all or part of a base to mark intensity, plurality, aspect, or other nuance"
+ },
+ "linguistic:phonological_pattern:alliteration": {
+  "instruction_label": "linguistic:phonological_pattern",
+  "subinstruction": "alliteration",
+  "definition": "repetition of initial consonant sounds in nearby words"
+ },
+ "linguistic:phonological_pattern:rhyme": {
+  "instruction_label": "linguistic:phonological_pattern",
+  "subinstruction": "rhyme",
+  "definition": "matching soundstypically stressed vowel plus following consonantsoften at line ends"
+ },
+ "linguistic:phonological_pattern:rhythm": {
+  "instruction_label": "linguistic:phonological_pattern",
+  "subinstruction": "rhythm",
+  "definition": "patterned arrangement of stresses, beats, and pauses that governs flow"
+ },
+ "linguistic:phonological_pattern:assonance": {
+  "instruction_label": "linguistic:phonological_pattern",
+  "subinstruction": "assonance",
+  "definition": "repetition of vowel sounds in nearby (often stressed) syllables"
+ },
+ "linguistic:phonological_pattern:consonance": {
+  "instruction_label": "linguistic:phonological_pattern",
+  "subinstruction": "consonance",
+  "definition": "repetition of consonant sounds within or at the ends of words"
+ },
+ "situation:perspective:first_person": {
+  "instruction_label": "situation:perspective",
+  "subinstruction": "first_person",
+  "definition": "narrator is I/we; direct access to the narrators thoughts and perceptions"
+ },
+ "situation:perspective:second_person": {
+  "instruction_label": "situation:perspective",
+  "subinstruction": "second_person",
+  "definition": "addresses you; casts the reader as participant or protagonist"
+ },
+ "situation:perspective:third_person": {
+  "instruction_label": "situation:perspective",
+  "subinstruction": "third_person",
+  "definition": "external narrator uses he/she/they; can be limited or omniscient"
+ },
+ "situation:perspective:mixed": {
+  "instruction_label": "situation:perspective",
+  "subinstruction": "mixed",
+  "definition": "alternates perspectives (e.g., first/third) across scenes or characters for contrast"
+ },
+ "situation:temporal_context:past": {
+  "instruction_label": "situation:temporal_context",
+  "subinstruction": "past",
+  "definition": "narrates events that have already occurred; often uses past tenses and retrospection"
+ },
+ "situation:temporal_context:present": {
+  "instruction_label": "situation:temporal_context",
+  "subinstruction": "present",
+  "definition": "unfolds in real time; uses present tense for immediacy and immersion"
+ },
+ "situation:temporal_context:future": {
+  "instruction_label": "situation:temporal_context",
+  "subinstruction": "future",
+  "definition": "anticipates events yet to happen; uses future or modal constructions; speculative tone"
+ },
+ "situation:temporal_context:mixed": {
+  "instruction_label": "situation:temporal_context",
+  "subinstruction": "mixed",
+  "definition": "shifts among past, present, and future for contrast."
+ },
+ "situation:task_specific:consultation": {
+  "instruction_label": "situation:task_specific",
+  "subinstruction": "consultation",
+  "definition": "collaborative Q&A to elicit goals and constraints, then tailor guidance"
+ },
+ "situation:task_specific:recommendation": {
+  "instruction_label": "situation:task_specific",
+  "subinstruction": "recommendation",
+  "definition": "proposes options prioritized with rationale, trade-offs, and next steps"
+ },
+ "situation:task_specific:instruction": {
+  "instruction_label": "situation:task_specific",
+  "subinstruction": "instruction",
+  "definition": "step-by-step procedure with prerequisites, cautions, and expected outcomes"
+ },
+ "situation:task_specific:analysis": {
+  "instruction_label": "situation:task_specific",
+  "subinstruction": "analysis",
+  "definition": "examines evidence to derive patterns, insights, and implications"
+ },
+ "situation:task_specific:diagnosis": {
+  "instruction_label": "situation:task_specific",
+  "subinstruction": "diagnosis",
+  "definition": "infers root cause from symptoms/evidence; proposes tests and remedies"
+ },
+ "situation:task_specific:debate": {
+  "instruction_label": "situation:task_specific",
+  "subinstruction": "debate",
+  "definition": "presents opposing arguments with evidence, rebuttals, and conclusions"
+ },
+ "situation:task_specific:summary": {
+  "instruction_label": "situation:task_specific",
+  "subinstruction": "summary",
+  "definition": "condenses key points, conclusions, and action items"
+ },
+ "situation:task_specific:explanation": {
+  "instruction_label": "situation:task_specific",
+  "subinstruction": "explanation",
+  "definition": "clarifies how/why using concepts, mechanisms, and examples"
+ },
+ "situation:task_specific:critique": {
+  "instruction_label": "situation:task_specific",
+  "subinstruction": "critique",
+  "definition": "evaluates strengths and weaknesses against criteria; suggests improvements"
+ },
+ "situation:task_specific:comparison": {
+  "instruction_label": "situation:task_specific",
+  "subinstruction": "comparison",
+  "definition": "contrasts alternatives on defined criteria; highlights similarities and differences"
+ },
+ "situation:audience_alignment:children": {
+  "instruction_label": "situation:audience_alignment",
+  "subinstruction": "children",
+  "definition": "simple vocabulary, concrete examples, playful/encouraging tone, short sentences"
+ },
+ "situation:audience_alignment:students": {
+  "instruction_label": "situation:audience_alignment",
+  "subinstruction": "students",
+  "definition": "learning-oriented with objectives, scaffolded steps, examples, and checks for understanding"
+ },
+ "situation:audience_alignment:experts": {
+  "instruction_label": "situation:audience_alignment",
+  "subinstruction": "experts",
+  "definition": "assumes domain knowledge; precise terminology, depth, and evidence; focuses on nuance"
+ },
+ "situation:audience_alignment:general_public": {
+  "instruction_label": "situation:audience_alignment",
+  "subinstruction": "general_public",
+  "definition": "plain language, relatable analogies, minimal jargon, clear context and relevance"
+ },
+ "situation:audience_alignment:policymakers": {
+  "instruction_label": "situation:audience_alignment",
+  "subinstruction": "policymakers",
+  "definition": "concise and outcome-focused; presents options, impacts, trade-offs, and clear recommendations"
+ },
+ "situation:audience_alignment:professionals": {
+  "instruction_label": "situation:audience_alignment",
+  "subinstruction": "professionals",
+  "definition": "industry-focused with best practices, workflows, and actionable takeaways"
+ },
+ "situation:audience_alignment:elderly": {
+  "instruction_label": "situation:audience_alignment",
+  "subinstruction": "elderly",
+  "definition": "clear and respectful; familiar references; low cognitive load; explicit, stepwise guidance"
+ },
+ "situation:audience_alignment:beginners": {
+  "instruction_label": "situation:audience_alignment",
+  "subinstruction": "beginners",
+  "definition": "assumes no prior knowledge; defines terms; step-by-step instructions with simple examples"
+ },
+ "situation:contextual_scenario:business_meeting": {
+  "instruction_label": "situation:contextual_scenario",
+  "subinstruction": "business_meeting",
+  "definition": "agenda-driven discussion to make decisions, assign owners, and set timelines"
+ },
+ "situation:contextual_scenario:academic_lecture": {
+  "instruction_label": "situation:contextual_scenario",
+  "subinstruction": "academic_lecture",
+  "definition": "instructor-centered explanation of concepts with evidence, examples, and citations; Q&A often follows"
+ },
+ "situation:contextual_scenario:courtroom": {
+  "instruction_label": "situation:contextual_scenario",
+  "subinstruction": "courtroom",
+  "definition": "formal legal proceeding with arguments, testimony, evidence, and strict procedural rules"
+ },
+ "situation:contextual_scenario:therapy_session": {
+  "instruction_label": "situation:contextual_scenario",
+  "subinstruction": "therapy_session",
+  "definition": "confidential, empathetic dialogue using reflective listening and guided strategies for well-being"
+ },
+ "situation:contextual_scenario:news_report": {
+  "instruction_label": "situation:contextual_scenario",
+  "subinstruction": "news_report",
+  "definition": "objective, concise account answering who/what/when/where/why/how with verified sources"
+ },
+ "situation:contextual_scenario:press_conference": {
+  "instruction_label": "situation:contextual_scenario",
+  "subinstruction": "press_conference",
+  "definition": "prepared statements plus live Q&A from a spokesperson; controlled messaging and soundbites"
+ },
+ "situation:contextual_scenario:classroom": {
+  "instruction_label": "situation:contextual_scenario",
+  "subinstruction": "classroom",
+  "definition": "interactive instruction with activities, checks for understanding, and clear learning objectives"
+ },
+ "situation:contextual_scenario:emergency_briefing": {
+  "instruction_label": "situation:contextual_scenario",
+  "subinstruction": "emergency_briefing",
+  "definition": "urgent, plain-language updates with concrete directives and safety actions"
+ },
+ "situation:emotional_alignment:sympathetic": {
+  "instruction_label": "situation:emotional_alignment",
+  "subinstruction": "sympathetic",
+  "definition": "acknowledges feelings, validates experience, and offers gentle support"
+ },
+ "situation:emotional_alignment:neutral": {
+  "instruction_label": "situation:emotional_alignment",
+  "subinstruction": "neutral",
+  "definition": "objective and even-toned; avoids judgment or emotive language"
+ },
+ "situation:emotional_alignment:optimistic": {
+  "instruction_label": "situation:emotional_alignment",
+  "subinstruction": "optimistic",
+  "definition": "hopeful and solution-oriented; highlights possibilities and progress"
+ },
+ "situation:emotional_alignment:serious": {
+  "instruction_label": "situation:emotional_alignment",
+  "subinstruction": "serious",
+  "definition": "sober and direct; minimal humor; emphasizes gravity and importance"
+ },
+ "situation:emotional_alignment:cautious": {
+  "instruction_label": "situation:emotional_alignment",
+  "subinstruction": "cautious",
+  "definition": "measured claims with caveats; risk-aware and avoids overpromising"
+ },
+ "situation:emotional_alignment:motivational": {
+  "instruction_label": "situation:emotional_alignment",
+  "subinstruction": "motivational",
+  "definition": "energizing and encouraging; uses calls to action and growth mindset cues"
+ },
+ "situation:emotional_alignment:respectful": {
+  "instruction_label": "situation:emotional_alignment",
+  "subinstruction": "respectful",
+  "definition": "polite and considerate; honors autonomy, boundaries, and diverse perspectives"
+ },
+ "situation:environment_setting:urban": {
+  "instruction_label": "situation:environment_setting",
+  "subinstruction": "urban",
+  "definition": "dense built environment; diverse populations; fast pace; transit, noise, and infrastructure constraints"
+ },
+ "situation:environment_setting:rural": {
+  "instruction_label": "situation:environment_setting",
+  "subinstruction": "rural",
+  "definition": "low population density; agricultural or open land; close-knit communities; longer distances to services"
+ },
+ "situation:environment_setting:digital": {
+  "instruction_label": "situation:environment_setting",
+  "subinstruction": "digital",
+  "definition": "virtual/online context with platforms and interfaces; remote, asynchronous or real-time communication"
+ },
+ "situation:environment_setting:natural": {
+  "instruction_label": "situation:environment_setting",
+  "subinstruction": "natural",
+  "definition": "outdoor landscapes (forest, ocean, desert); weather, terrain, and wildlife shape interaction"
+ },
+ "situation:environment_setting:professional": {
+  "instruction_label": "situation:environment_setting",
+  "subinstruction": "professional",
+  "definition": "workplace norms and etiquette; goal- and outcome-oriented; roles, timelines, and stakeholders"
+ },
+ "situation:environment_setting:academic": {
+  "instruction_label": "situation:environment_setting",
+  "subinstruction": "academic",
+  "definition": "educational or research context; learning objectives, citations, peer review, and specialized jargon"
+ },
+ "situation:environment_setting:cultural": {
+  "instruction_label": "situation:environment_setting",
+  "subinstruction": "cultural",
+  "definition": "arts/heritage settings (museums, festivals, rituals); symbolic meaning and etiquette sensitivity"
+ },
+ "situation:cultural_context:western": {
+  "instruction_label": "situation:cultural_context",
+  "subinstruction": "western",
+  "definition": "references norms and conventions common to Europe/North America; align examples, calendars, and etiquette accordingly while avoiding stereotypes"
+ },
+ "situation:cultural_context:eastern": {
+  "instruction_label": "situation:cultural_context",
+  "subinstruction": "eastern",
+  "definition": "references traditions and conventions from Asia (e.g., East, South, Southeast) and adjacent regions; adapt formality, symbols, and holidays with sensitivity to diversity"
+ },
+ "situation:cultural_context:global": {
+  "instruction_label": "situation:cultural_context",
+  "subinstruction": "global",
+  "definition": "aims for cross-cultural accessibility; minimize idioms, use inclusive examples, and standardize formats (dates, units, names)"
+ },
+ "situation:cultural_context:local": {
+  "instruction_label": "situation:cultural_context",
+  "subinstruction": "local",
+  "definition": "anchors to a specific communitys customs, slang, and constraints; uses locally meaningful references and practices"
+ },
+ "situation:cultural_context:specific_region": {
+  "instruction_label": "situation:cultural_context",
+  "subinstruction": "specific_region",
+  "definition": "tailors content to a named region (e.g., West Africa, Andes, Nordics); reflects regional norms, regulations, and references"
+ },
+ "situation:cultural_context:implicit": {
+  "instruction_label": "situation:cultural_context",
+  "subinstruction": "implicit",
+  "definition": "subtle tailoring of tone, examples, and etiquette to cultural expectations without calling them out; avoids stereotypes"
+ },
+ "situation:cultural_context:explicit": {
+  "instruction_label": "situation:cultural_context",
+  "subinstruction": "explicit",
+  "definition": "overt localization that names norms and context; translates idioms, adjusts formats (dates/units), and uses region-specific references"
+ }
+}
