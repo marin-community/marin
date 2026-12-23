@@ -8,8 +8,9 @@ uses only the standard library so its source can accompany standalone guests.
 Raw subprocess pipes do not use this encoding.
 """
 
+# Embedded into Daytona bridge; must run on Python 3.6+ guest containers (no PEP 585 generics).
 import base64
-from typing import Iterator, Tuple
+from typing import Iterator, Tuple  # noqa: UP035
 
 CHUNK_BYTES = 65536
 FRAME_BYTES = 1 + 4 * ((CHUNK_BYTES + 2) // 3)
@@ -25,7 +26,7 @@ def encode_frame(kind: bytes, data: bytes) -> bytes:
     return kind + base64.b64encode(data) + b"\n"
 
 
-def decode_frame(frame: bytes) -> Tuple[bytes, bytes]:
+def decode_frame(frame: bytes) -> Tuple[bytes, bytes]:  # noqa: UP006
     if not frame or len(frame) > FRAME_BYTES:
         raise ValueError("Process frame exceeds its limits")
     data = base64.b64decode(frame[1:], validate=True)

@@ -32,7 +32,6 @@ import pyarrow.parquet as pq
 from iris.client.client import iris_ctx
 from levanter.compat.hf_checkpoints import load_tokenizer
 from marin.evaluation.task_worker import MODEL_REQUEST_RETRIES, execution_config
-from openai import AsyncOpenAI
 from marin.rollouts import shards
 from marin.rollouts.evaluation import (
     EpisodeBudget,
@@ -42,6 +41,7 @@ from marin.rollouts.evaluation import (
     JudgeIdentity,
     ModelIdentity,
 )
+from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
@@ -55,11 +55,11 @@ from rolloutengine.harness.conversational import CONVERSATIONAL_HARNESS, Convers
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.providers import default_tool_providers
 from rolloutengine.harness.shell import ShellHarness
-from taskcompendium.runtime.shell import ShellToolConfig
 from rolloutengine.models import RolloutLimits
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
+from taskcompendium.runtime.shell import ShellToolConfig
 from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.seed_rollouts.agentic.teachers import Teacher, teachers

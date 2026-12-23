@@ -57,7 +57,16 @@ def submit_arguments(
 ) -> list[str]:
     """The detached submission of one slot's runner."""
     if backend == "local":
-        profile = ["--container-profile", "container_profile_userns", "--cpu", str(WORKER_CPU), "--memory", "64GB", "--disk", "80GB"]
+        profile = [
+            "--container-profile",
+            "container_profile_userns",
+            "--cpu",
+            str(WORKER_CPU),
+            "--memory",
+            "64GB",
+            "--disk",
+            "80GB",
+        ]
         concurrency = 1
         extra_runner = ["--backend", "local"]
         secret_refs = LEAN_SECRET_REFS

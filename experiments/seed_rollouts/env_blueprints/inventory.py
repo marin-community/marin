@@ -24,6 +24,8 @@ import pyarrow.parquet as pq
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.seed_rollouts.modes import SOURCE_MODES
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("blueprint-inventory")
 
@@ -35,8 +37,6 @@ TEXT_CHARS = 1500
 
 def wanted_sources() -> list[str]:
     """The sources a blueprint is proposed for, which are the ones this job reports on."""
-    from experiments.seed_rollouts.modes import SOURCE_MODES
-
     return sorted(source for source, decision in SOURCE_MODES.items() if decision.blueprint is not None)
 
 

@@ -5,10 +5,11 @@
 
 from typing import Any
 
+from taskcompendium.openresearcher import OPENRESEARCHER_ACTION_INTERFACE
+
 from rolloutengine.harness.finance import FINANCE_SEC_SEARCH_INTERFACE, FinanceSecSearchToolProvider
 from rolloutengine.harness.openresearcher import OpenResearcherProvider
 from rolloutengine.harness.shell import ToolProvider
-from taskcompendium.openresearcher import OPENRESEARCHER_ACTION_INTERFACE
 
 
 def default_tool_providers(*, client: Any | None = None, model: str | None = None) -> dict[str, ToolProvider]:
