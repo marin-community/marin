@@ -9,11 +9,14 @@ matcher can compare a record with the item as the eval holds it.
 
 lm-eval tasks follow one rule, with no per-task field names:
 
-- question: the rendered prompt (``doc_to_text``) without its passage. The
-  passage is a field that the corpus names as a passage, or a value that two docs
-  of the task share, that the prompt shows and that is at least as long as every
-  other field the prompt shows. A minimal-pair item without a prompt uses the
-  sentence that the eval scores as right.
+- question: the rendered prompt (``doc_to_text``) without its passage, which the
+  prompt may show without its edge whitespace. The passage is a field that the
+  corpus names as a passage, or a value that two docs of the task share, that the
+  prompt shows and that is at least as long as every other field the prompt shows.
+  A minimal-pair item without a prompt uses the sentence that the eval scores as
+  right. When ``doc_to_text`` returns an index, lm-eval scores each choice as a
+  context for the shared continuation ``doc_to_target``; the question is the
+  indexed choice followed by the continuation, and the answer is that choice.
 - choices: ``doc_to_choice(doc)`` for a multiple-choice task. When those are only
   labels ("A".."D"), the option texts come from a list field with one entry per
   label, fields named like the labels, numbered fields ("option1"..), or the
@@ -216,10 +219,15 @@ def _structured_target(target: Any, doc: Any) -> Any:
     return target
 
 
+class LmTaskConfig(Protocol):
+    target_delimiter: str
+
+
 class LmTask(Protocol):
     """The part of an lm-eval task that the item table reads."""
 
     OUTPUT_TYPE: str
+    config: LmTaskConfig
 
     def doc_to_text(self, doc: Any) -> Any: ...
 
@@ -319,7 +327,9 @@ def lmh_item(leaf: str, record_id: str, task: LmTask, doc: Any, shared: set[str]
         letters, parsed = _parsed_options(prompt)
         if parsed and (not labels or len(parsed) == len(labels)):
             labels, choices, mode = letters, parsed, "parsed"
-    question = prompt.replace(passage, " ").strip() if passage else prompt.strip()
+    # A template that strips the field ("{{document_str.strip()}}") shows the passage without its edge whitespace.
+    shown = passage if passage in prompt else passage.strip()
+    question = prompt.replace(shown, " ").strip() if passage else prompt.strip()
     try:
         target = task.doc_to_target(doc)
     except Exception as error:
@@ -328,7 +338,12 @@ def lmh_item(leaf: str, record_id: str, task: LmTask, doc: Any, shared: set[str]
     target = _target_text(_structured_target(target, doc))
     if isinstance(target, list):
         target = _target_text(target[0]) if target else ""
-    if isinstance(target, int) and 0 <= target < len(choices):
+    if isinstance(rendered, int) and 0 <= rendered < len(choices):
+        # lm-eval's multiple-input form (Winogrande): the eval scores the indexed choice, the target
+        # delimiter and the continuation as one text.
+        answer = choices[rendered]
+        question = f"{answer}{task.config.target_delimiter}{target}"
+    elif isinstance(target, int) and 0 <= target < len(choices):
         answer = choices[target]
     elif isinstance(target, str) and target.strip().strip("()") in labels and len(choices) == len(labels):
         answer = choices[labels.index(target.strip().strip("()"))]
