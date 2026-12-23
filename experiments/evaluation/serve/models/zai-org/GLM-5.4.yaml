@@ -45,8 +45,6 @@ serve:
   - FLASHINFER_MLA_SPARSE
   - --kv-cache-dtype
   - nvfp4_ds_mla
-  - --kernel-config
-  - '{"sparse_indexer_topk_backend":"flashinfer_gvr2"}'
   - --default-chat-template-kwargs
   - '{"reasoning_effort":"max"}'
 agent:
