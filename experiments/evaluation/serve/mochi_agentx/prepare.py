@@ -12,6 +12,7 @@ import logging
 import shlex
 import tempfile
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -31,6 +32,13 @@ from experiments.evaluation.serve.mochi_agentx.inputs import COHORT_SHA256, CONT
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class _PreparationModel:
+    name: str
+    tokenizer: str
+    tokenizer_revision: str
+
+
 class _PreparationManager(DatasetManager):
     """Run the harness's dataset step without the profile's message bus."""
 
@@ -42,7 +50,7 @@ class _PreparationManager(DatasetManager):
         pass
 
 
-async def _native_cache(profile: Path, working: Path, model: dict) -> Path:
+async def _native_cache(profile: Path, working: Path, model: _PreparationModel) -> Path:
     arguments = shlex.split(
         "profile --scenario agentx --unsafe-override --url http://127.0.0.1:38197 "
         "--custom-dataset-type weka_trace --concurrency 48 --benchmark-duration 1200 "
@@ -51,11 +59,11 @@ async def _native_cache(profile: Path, working: Path, model: dict) -> Path:
     arguments.extend(
         [
             "--model",
-            model["name"],
+            model.name,
             "--tokenizer",
-            model["tokenizer"],
+            model.tokenizer,
             "--tokenizer-revision",
-            model["tokenizer_revision"],
+            model.tokenizer_revision,
             "--max-context-length",
             str(CONTEXT_WINDOW),
         ]
@@ -88,14 +96,14 @@ async def _native_cache(profile: Path, working: Path, model: dict) -> Path:
         return cache.entry_dir
 
 
-def _freeze(cache: Path, output: Path, model: dict) -> None:
+def _freeze(cache: Path, output: Path, model: _PreparationModel) -> None:
     index_bytes = (cache / "index.dat").read_bytes()
     index = json.loads(index_bytes)
     payload = (cache / "dataset.dat").read_bytes()
     if index["format"] != "conversation" or index["total_size"] != len(payload):
         raise ValueError("Expected the AgentX conversation mmap format")
 
-    tokenizer = AutoTokenizer.from_pretrained(model["tokenizer"], revision=model["tokenizer_revision"])
+    tokenizer = AutoTokenizer.from_pretrained(model.tokenizer, revision=model.tokenizer_revision)
     sessions = []
     for name in index["conversation_ids"]:
         entry = index["offsets"][name]
@@ -139,7 +147,8 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    model = yaml.safe_load(MODEL_CATALOG.read_text())
+    catalog = yaml.safe_load(MODEL_CATALOG.read_text())
+    model = _PreparationModel(catalog["name"], catalog["tokenizer"], catalog["tokenizer_revision"])
 
     with tempfile.TemporaryDirectory(prefix="mochi-agentx-") as working:
         cache = asyncio.run(_native_cache(args.profile.resolve(), Path(working), model))

@@ -24,8 +24,9 @@ The cutoff limits dependency drift in the preparation environment. The cohort
 digest checks the generated inputs. Each speculative worker verifies its draft
 manifest and stages the pinned files locally before starting vLLM.
 
-Set a fresh job name and an output prefix you can write. Use `ep16` for the one-rack control, `ep8-dspark-cutlass` for the fastest measured
-rollout, or `ep8-dspark` for the faster measured cold launch.
+Set a fresh job name and a writable output prefix. Use `ep16` for the one-rack
+control. The `ep8-dspark-cutlass` and `ep8-dspark` presets use eight speculative
+replicas with different expert kernels.
 
 ```bash
 job=mochi-agentx-ep8-cutlass

@@ -33,7 +33,7 @@ from marin.inference.vllm_backend import VllmBackend
 from marin.inference.vllm_release_schema import VllmGpuRelease, VllmGpuWheel, gpu_release_url_prefix
 from marin.inference.vllm_server import VllmEnvironment
 from rigging.filesystem.buckets import filesystem_for
-from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.timing import Duration, ExponentialBackoff
 
 from experiments.evaluation.serve.mochi_agentx.inputs import COHORT_SHA256, CONTEXT_WINDOW, MODEL_CATALOG
@@ -104,14 +104,15 @@ _PRESETS = {
 
 def _stage_draft(source: str, identity: str, destination: Path) -> None:
     """Stage the pinned SkyRL export so vLLM reads exactly the verified files."""
+    # The CoreWeave bucket needs its configured endpoint and virtual-host addressing.
     fs, root = filesystem_for(source)
-    manifest = ModelManifest.model_validate_json(fs.cat_file(f"{root}/{MODEL_MANIFEST_FILENAME}"))
+    manifest = ModelManifest.model_validate_json(fs.cat_file(prefix_join(root, MODEL_MANIFEST_FILENAME)))
     if manifest.identity != identity:
         raise ValueError("Mochi draft manifest differs from the benchmark pin")
     for entry in manifest.files:
         target = destination / entry.path
         target.parent.mkdir(parents=True, exist_ok=True)
-        fs.get_file(f"{root}/{entry.path}", str(target))
+        fs.get_file(prefix_join(root, entry.path), str(target))
         if target.stat().st_size != entry.size or sha256_file(target) != entry.sha256:
             raise ValueError(f"Mochi draft file differs from the manifest: {entry.path}")
 

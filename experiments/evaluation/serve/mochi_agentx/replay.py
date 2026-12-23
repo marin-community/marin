@@ -16,6 +16,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 logger = logging.getLogger(__name__)
 _MAX_ATTEMPTS = 3
+_ERROR_DETAIL_LIMIT = 400
 _RETRYABLE_STATUS = frozenset({408, 429, 502, 503, 504})
 _RETRYABLE_TRANSPORT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadError)
 
@@ -119,7 +120,7 @@ async def _completion(
     try:
         async with client.stream("POST", url, headers=headers, content=body) as response:
             if response.is_error:
-                detail = (await response.aread()).decode(errors="replace")[:400]
+                detail = (await response.aread()).decode(errors="replace")[:_ERROR_DETAIL_LIMIT]
                 raise RequestFailure(
                     f"HTTP {response.status_code}: {detail}", retryable=response.status_code in _RETRYABLE_STATUS
                 )
@@ -135,7 +136,7 @@ async def _completion(
                 except json.JSONDecodeError as exc:
                     raise RequestFailure("Invalid completion event JSON") from exc
                 if "error" in event:
-                    raise RequestFailure(str(event["error"])[:400])
+                    raise RequestFailure(str(event["error"])[:_ERROR_DETAIL_LIMIT])
                 if event.get("usage"):
                     usage = event["usage"]
                 if first_token is None and any(choice.get("text") for choice in event.get("choices", ())):
@@ -171,7 +172,10 @@ async def _completion_with_retries(
 async def replay(
     cohort: Cohort, endpoints: list[str], ranks_per_replica: int, model: str, client: httpx.AsyncClient
 ) -> ReplayResult:
-    """Admit sessions in source order and send each turn after its predecessor and think time."""
+    """Run sessions in source order and return partial results when requests fail.
+
+    Call ``ReplayResult.validate()`` before using the measured makespan.
+    """
     result = ReplayResult(
         cohort.sha256,
         [session.name for session in cohort.sessions],
