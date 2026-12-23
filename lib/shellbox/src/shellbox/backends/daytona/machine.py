@@ -667,11 +667,15 @@ class DaytonaMachine(ProcessMachine):
         pidfile, completed = shlex.quote(pidfile), shlex.quote(completed)
         # The exit trap writes the exit code before it removes the pidfile. A pidfile that names a dead
         # process next to an empty exit code means the command shell was killed, so no exit code will come.
+        # If neither completed nor pidfile exists after several probes, the wrapper never wrote a pidfile
+        # or the sandbox lost its /tmp state, so fail instead of polling until the episode deadline.
         probe = (
             f"if [ -s {completed} ]; then printf '{EXIT_PREFIX}%s\\n' \"$(cat {completed})\"; "
-            f'elif {{ read -r pid < {pidfile}; }} 2>/dev/null && ! kill -0 "$pid" 2>/dev/null '
-            f"&& [ ! -s {completed} ]; then echo {GONE_MARKER}; fi"
+            f"elif {{ read -r pid < {pidfile}; }} 2>/dev/null; then "
+            f'if ! kill -0 "$pid" 2>/dev/null && [ ! -s {completed} ]; then echo {GONE_MARKER}; fi; '
+            f"else echo MISSING_PIDFILE; fi"
         )
+        missing_pid_probes = 0
         while True:
             status = (await self._control(probe)).result or ""
             match = re.search(rf"(?m)^{EXIT_PREFIX}([0-9]+)$", status)
@@ -679,6 +683,12 @@ class DaytonaMachine(ProcessMachine):
                 return int(match.group(1)), ""
             if re.search(rf"(?m)^{GONE_MARKER}$", status):
                 raise RuntimeError("Daytona command ended without an exit code after its request was lost")
+            if re.search(r"(?m)^MISSING_PIDFILE$", status):
+                missing_pid_probes += 1
+                if missing_pid_probes >= 10:
+                    raise RuntimeError("Daytona command lost its pidfile and exit status after its request was lost")
+            else:
+                missing_pid_probes = 0
             await sleep(backoff.next_interval())
 
     async def _stop_command(self, pidfile: str, completed_path: str) -> None:

@@ -1,6 +1,8 @@
 {
   "agent_extra_body": {
-    "reasoning_effort": "max"
+    "reasoning_effort": "max",
+    "temperature": 1.0,
+    "top_p": 0.95
   },
   "chat_template_kwargs": {},
   "context_window": 262144,
