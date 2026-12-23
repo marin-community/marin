@@ -80,8 +80,7 @@ def identity(rule: GradeRule) -> dict[str, Any]:
 
 def scene_of(task: str) -> str | None:
     """The scene a geometry task states, which is the source's own description after its marker."""
-    position = task.rfind(SCENE_MARKER)
-    return probe_text(task[position + len(SCENE_MARKER) :]) if position >= 0 else None
+    return scene_after_marker(task)
 
 
 def probe_text(task: str) -> str:
@@ -89,7 +88,15 @@ def probe_text(task: str) -> str:
     return " ".join(task.split())[:PROBE_CHARS]
 
 
-SCENE_MARKER = "Scene: "
+SCENE_MARKER = "Scene:"
+
+
+def scene_after_marker(text: str) -> str | None:
+    """The scene a geometry task states: its own wording after the marker the renderer introduces it with."""
+    position = text.rfind(SCENE_MARKER)
+    if position < 0:
+        return None
+    return probe_text(text[position + len(SCENE_MARKER) :].lstrip(": \n\t"))
 
 
 def textual_reference(row: dict[str, Any]) -> str | None:
@@ -107,8 +114,7 @@ def textual_reference(row: dict[str, Any]) -> str | None:
         for message in reversed(messages):
             if isinstance(message, dict) and message.get("role") == "user":
                 content = str(message.get("content") or "")
-                position = content.rfind(SCENE_MARKER)
-                text = content[position + len(SCENE_MARKER) :] if position >= 0 else content
+                text = scene_after_marker(content) or content
                 if len(text.strip()) > PROBE_CHARS:
                     return text
     return None
