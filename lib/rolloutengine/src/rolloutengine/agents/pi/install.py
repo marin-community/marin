@@ -86,11 +86,13 @@ def _build(install: PiInstall) -> Path:
     root = Path(tempfile.mkdtemp(prefix=f"marin-pi-{install.key}-"))
     node_archive = root / "node.tar.xz"
     _download(install.node_url, install.node_sha256, node_archive)
-    node = root / _NODE_EXTRACT_DIR
+    extracted = root / _NODE_EXTRACT_DIR
     with tarfile.open(node_archive, "r:xz") as archive:
         if any(member.name.startswith("/") or ".." in Path(member.name).parts for member in archive.getmembers()):
             raise ValueError("Pi's Node distribution escapes its extraction directory")
-        archive.extractall(node, filter="data")
+        archive.extractall(extracted, filter="data")
+    # The distribution wraps its tree in one directory named after the release.
+    (node,) = [path for path in extracted.iterdir() if path.is_dir()]
     prefix = root / BUNDLE_DIR
     prefix.mkdir()
     environment = {**os.environ, "PATH": f"{node / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"}
