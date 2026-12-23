@@ -13,8 +13,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from marin.rollouts import shards
-from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
-from rolloutengine.models import ModelTurn, RolloutLimits
+from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, agent_extra_body_turn
+from rolloutengine.models import ModelRequest, ModelTurn, RolloutLimits, TokenUsage
 from shellbox.context import ShellboxContext
 from shellbox.image import DOCKERFILE, DockerBuildContext
 from shellbox.machine import CommandSemantics, NetworkPolicy
@@ -579,6 +579,37 @@ def test_serialized_grader_column_is_deserialized_inline(tmp_path):
     assert isinstance(built.grader, VerifyitGrader)
     assert built.grader.mode == "math"
     assert built.grader.parameters["expected"] == "42"
+
+
+@pytest.mark.asyncio
+async def test_agent_extra_body_turn_injects_defaults_without_overriding_harness_fields():
+    seen: list[ModelRequest] = []
+
+    async def capture(request: ModelRequest) -> ModelTurn:
+        seen.append(request)
+        return ModelTurn({"role": "assistant", "content": "ok"}, (), (), None, "stop", usage=TokenUsage(1, 1))
+
+    await agent_extra_body_turn(
+        ModelRequest(messages=({"role": "user", "content": "hi"},), options={"max_tokens": 1024}),
+        model=capture,
+        extra_body={"reasoning_effort": "max", "chat_template_kwargs": {"enable_thinking": True}},
+    )
+    assert seen[-1].options["max_tokens"] == 1024
+    assert seen[-1].options["extra_body"] == {
+        "reasoning_effort": "max",
+        "chat_template_kwargs": {"enable_thinking": True},
+    }
+
+    await agent_extra_body_turn(
+        ModelRequest(
+            messages=({"role": "user", "content": "hi"},),
+            options={"reasoning_effort": "low", "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
+        ),
+        model=capture,
+        extra_body={"reasoning_effort": "max", "chat_template_kwargs": {"enable_thinking": True}},
+    )
+    assert seen[-1].options["reasoning_effort"] == "low"
+    assert seen[-1].options["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
 
 
 def custom_code_tokenizer(root: Path) -> tuple[Path, Path]:

@@ -118,7 +118,7 @@ def run_config(teacher: Teacher, *, org: str, concurrency: int) -> EvaluationRun
             context_window=teacher.context_window,
             serving={"max_model_len": str(teacher.context_window)},
         ),
-        max_tokens=min(DEFAULT_MAX_TOKENS, max(1024, teacher.context_window // 8)),
+        max_tokens=DEFAULT_MAX_TOKENS,
         generation_extra_body=dict(teacher.extra_gen_kwargs),
         chat_template_kwargs=dict(teacher.chat_template_kwargs),
         thinking_off_template_kwargs=dict(teacher.thinking_off_template_kwargs),

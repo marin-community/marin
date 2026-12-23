@@ -636,6 +636,13 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     return await model(dataclasses.replace(request, options=merged))
 
 
+async def agent_extra_body_turn(request: ModelRequest, *, model: Model, extra_body: Mapping[str, Any]) -> ModelTurn:
+    """Merge default ``extra_body`` keys into a request without overriding keys the request already set."""
+    merged_extra = {**extra_body, **request.options.get("extra_body", {})}
+    merged_extra = {key: value for key, value in merged_extra.items() if key not in request.options}
+    return await model(dataclasses.replace(request, options={**request.options, "extra_body": merged_extra}))
+
+
 def episode_runtime(
     runtime: MachineRuntimeSpec, inputs: EpisodeInputs, requirements: EnvironmentRequirements
 ) -> MachineRuntimeSpec:
@@ -1000,13 +1007,19 @@ async def _score_rollout(
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
         limits = episode_limits(config, operation, case.item.episode)
         # Pi, OpenCode and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as
-        # they do under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
+        # they do under Harbor. OpenCode has no thinking-effort switch of its own, so model-required agent_extra_body
+        # defaults (such as reasoning_effort) still apply. Other agents also send the protocol's sampling and body.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
-        policy_model = (
-            model
-            if isinstance(operation.harness, OpencodeAgent | PiAgent | MiniSweAgent)
-            else partial(episode_turn, model=model, options=agent_options)
-        )
+        if isinstance(operation.harness, OpencodeAgent):
+            policy_model = (
+                partial(agent_extra_body_turn, model=model, extra_body=config.agent_extra_body)
+                if config.agent_extra_body
+                else model
+            )
+        elif isinstance(operation.harness, PiAgent | MiniSweAgent):
+            policy_model = model
+        else:
+            policy_model = partial(episode_turn, model=model, options=agent_options)
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
         harness = EXACT_CHAT_HARNESS
