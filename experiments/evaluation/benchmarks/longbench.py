@@ -5,6 +5,7 @@
 
 from functools import partial
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     CohortOrder,
     CohortPolicy,
@@ -18,10 +19,10 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.importers.evalchemy.grader import scorer_revision
+from taskcompendium.importers.evalchemy.long_context import OFFICIAL_TOKENIZER_HOST
 from taskcompendium.importers.longbench_v2 import (
     LONGBENCH_V2_LENGTH_LABEL,
     LONGBENCH_V2_LENGTHS,
-    LONGBENCH_V2_POPULATION,
     LONGBENCH_V2_TOKEN_BUDGETS,
     convert_longbench_v2,
     longbench_v2_item,
@@ -34,7 +35,7 @@ from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmar
 from experiments.evaluation.benchmarks.environments import BASIC_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 LONGBENCH_V2_REVISION = "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9"
 # The longest item's full prompt and truncated copies.
@@ -69,12 +70,14 @@ THINKING = Sampling(
 def longbench_source(protocol_name: str, sampling: Sampling, seed: int | None) -> RlDataSource[EvaluationCorpusRecipe]:
     return RlDataSource(
         info=SourceInfo(
-            id="LongBenchV2:" + protocol_name,
-            title="LongBench v2",
-            origin="THUDM/LongBench",
+            data_restriction=DataRestriction.OPEN,
+            origin=SourceOrigin.LM_EVAL,
+            upstream_dataset="LongBench-v2",
+            upstream_name="LongBench-v2",
+            variant=protocol_name,
+            build_path="Checkpoint",
             family="long-context",
             tags=("eval", "source:longbench-v2", "benchmark", "long-context", "multiple-choice"),
-            count=LONGBENCH_V2_POPULATION,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -91,6 +94,7 @@ def longbench_source(protocol_name: str, sampling: Sampling, seed: int | None) -
                 intended_use=IntendedUse.EVAL,
                 resource_budget_bytes=LONGBENCH_V2_RESOURCE_BYTES,
                 grader=BASIC_GRADER,
+                web_hosts=(OFFICIAL_TOKENIZER_HOST,),
             ),
             EvaluationProtocol(
                 benchmark="LongBenchV2",
@@ -101,7 +105,6 @@ def longbench_source(protocol_name: str, sampling: Sampling, seed: int | None) -
                 metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
                 primary_metric="accuracy",
                 summary=SummaryKind.MEAN,
-                expected_population=LONGBENCH_V2_POPULATION,
                 cohort=LONGBENCH_V2_COHORT,
             ),
             partial(longbench_v2_item, budgets=LONGBENCH_V2_TOKEN_BUDGETS),

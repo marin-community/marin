@@ -3,25 +3,51 @@
 Maintained source for the private [RL progress dashboard](https://applets.marina.oa.dev/a/6c971887-1e22-45b1-9dcb-dd775829df57/).
 The stable UUID is declared in `applet.toml`. Preserve it when releasing updates.
 
-Each run has one row with its attempts in a dropdown, latest first. Failed attempts
-are marked. The selected attempt supplies the run's details.
-The row shows the gate report's objectives (control → run, change and noise),
-guards and invariants, then verdict and effect. Replicate counts identify aggregate
-results. Attempts without report details remain descriptive; unknown measurements are explicit.
-A run-only link (`#run=<run_id>`) selects its latest attempt. Add
-`&attempt=<attempt_id>` to select a particular attempt. W&B links use the recorded
-run URL; the Grafana link uses the recorded native execution window. The Model column can filter by
-the recorded model. The issue number links to GitHub, and the opt-out is shown in the attempt details.
-Linked EvalDash evaluations open the recorded run IDs. The detail view includes per-step family, AAII-category and difficulty means and scored/attempted answer counts.
+The tracker defaults to models with recorded main controls. In **Runs**, choose **All models**
+to see other experiments. Filter by kind, status, user, preset or name, issue number,
+or whether the attempt started in the past 7 or 30 days. The URL hash keeps the
+table filters when you share the page.
+
+**Overview** offers registered presets with recorded runs, followed by main controls and their
+nightly results. It selects Big Mochi when that preset has records.
+The weekly compute panel loads when it enters the viewport. Reservations are
+split across UTC weeks, and failures count in the week the attempt ended.
+
+**Presets** aligns result, speed, compute and measured inference idle on one timeline.
+Use **Step** on Overview to compare curves for the three newest runs. The legend names each run
+and its segments. Use the **Runs** picker to change the selection and select a chart point to open
+the run. **Run order** and **Date** show attempt history. Version marks open the settings
+difference. Score tooltips show step-0 gain, evaluation truncation and
+comparison with the latest five eligible controls when all five carry comparable
+measurements. The scatter uses recorded reserved or training H100-equivalent hours.
+The tracker counts 2.5 H100-hours for each GB200-hour based on peak dense BF16 throughput.
+
+**Runs** starts with 25 matching runs. Sort using a numeric column header or click
+**Show more**. Select a row or press Enter to open its attempt drawer. A run-only link
+(`#run=<run_id>`) opens the latest attempt. Add `&attempt=<attempt_id>` for an exact attempt.
+
+The drawer summarizes one attempt. **Open run page** follows checkpoint links across stops and
+resumes. Use **Step**, **Training time** or **H100-h** to see evaluation scores. Select a step
+to inspect its benchmark scores, coverage and truncation. A benchmark
+score links to its EvalDash record when available. Open marks identify incomplete checkpoints,
+and a change in evaluation comparability starts a new line. Use **Compare** to read two attempts
+and their configuration differences.
+
+**Hublot** opens the attempt in Marina. **Rollouts** opens its saved rollouts when an archive
+has recorded rows. **Live Hublot** is available while the run is active and its Iris sidecar has
+registered. Nightly control health publishes the descriptions from the progress preset registry.
 
 Malformed records are skipped individually and named in a visible note.
 
 ## Data contract
 
 The app's release migration creates its `rl_runs` table in the application schema.
-Each native `(run_id, attempt_id)` identifies one updatable JSON record. Repeat
-publication refreshes that attempt's record; null model, issue, EvalDash links, gate and gate-result values
-preserve their stored values. Other attempts remain separate.
+Each `(run_id, attempt_id)` identifies one updatable JSON record. The index groups native
+attempts of the same model, preset, user and composed comparison configuration. Repeat
+publication refreshes that attempt's record. Null provenance fields, issue, gate, gate result and
+grader report fields preserve their stored values.
+The app uses format 1. A terminal record takes precedence over a running update
+for the same attempt.
 
 Native failures and failed training or evaluation invariants set `status: failed` and name `failed_facts`.
 Training grader errors are reported in rollout metrics; they do not fail an ungated run's status.
@@ -32,13 +58,22 @@ The gate result contains the report's objectives, guards, invariants, verdict an
 train-long have no gate verdict. Update counts use stored metrics and checkpoint parents.
 Lineage duration sums those native jobs' stored windows. Missing lineage records leave both
 measurements unknown; a missing window leaves elapsed time unknown with a timing note.
+Terminal publications also store their own reserved and training GPU-hours and
+cumulative measured step compute in `compute`. The tracker uses those native
+values or derives historical values from an archived Iris allocation and time
+window. The compute display uses each attempt's own window.
 
 `POST /api/runs` validates each submitted record with the shared
-`finestore.rl.rl_progress.AttemptSummary`, upserts its native key and returns the stored
-record. `GET /api/runs` returns stored records and lists malformed historical rows
-in `skipped_records`. See the
+`finestore.rl.rl_progress.AttemptSummary`, upserts its index and attempt key and returns the stored
+record. `GET /api/runs` returns stored summaries. The tracker uses
+`GET /api/runs?tracker=true` for its table and history values. The list includes
+`has_launch_config` and `has_grader_report` and reports records that fail list
+validation in `skipped_records`. The detail view opens a single attempt through
+`GET /api/attempt`, which validates the detailed record. The configuration link
+uses `GET /api/configuration` with the same run and attempt IDs. `GET /api/evals` loads
+checkpoint scores for the attempt and its checkpoint ancestors. See the
 [Snowball publication rules](../../../../docs/recipes/rl-experiments.md#dashboard-publication)
-for record semantics, retries and publishing pinned controls.
+for record semantics and publication retries.
 
 ## Validate and release
 
@@ -52,15 +87,17 @@ uv run marina release infra/marina/apps/rl_progress --local --json
 ```
 
 Check cold-loaded run and attempt hash links, refresh after repeat publication,
-and the detail dialog's scrolling body, close control, Escape,
-and backdrop dismissal. Stop the local stack with Ctrl-C.
+and the drawer at wide and narrow widths. Check the close control, Escape and narrow backdrop dismissal. Stop the local stack with Ctrl-C.
 
-The `Marin - Release RL Progress` workflow runs manually from main, with inspection as its default. The `rl-progress` CI job runs the packaged API and `marina journey rl_progress` browser owner.
+Run `marina journey rl_progress` locally to exercise the packaged app in Chromium.
 
-Deploy a Marina runtime containing `finestore.rl.rl_progress` before releasing the app package.
+Release the shared runtime and history app together. The applet identity
+is declared in `applet.toml`. EvalDash uses its deployed URL for attempt
+backlinks. Republishing an indexed attempt records its native ID for
+backlinks from older evaluations.
 
 For production, follow [Marina's release procedure](../../README.md). Inspect the
-current private revision, then release with its exact `--base-version`. Merging
-source does not publish it. Verify the deployed assets, selected revision and all
+current private revision, then release with its exact `--base-version`. Verify
+the deployed assets, selected revision and all
 stored records after release. Do not change access mode or rewrite historical
 results as part of a frontend update.

@@ -13,8 +13,16 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.convert.answers import math_answer_task, numeric_answer_task, source_defect, unsupported
+from taskcompendium.convert.answers import (
+    BOXED_ANSWER_FORMAT,
+    PROOF_DEMAND,
+    math_answer_task,
+    numeric_answer_task,
+    source_defect,
+    unsupported,
+)
 from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
@@ -22,12 +30,11 @@ from taskcompendium.pipeline.models import Controls, Converter, ImportRejection,
 from verifyit.modes.extract import extract_boxed
 
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, UrlSource, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 MATH_CONTROLS = Controls(golden=reference_reply)
 SOLUTION_FIELDS = ("solution", "answer_type", "extracted_answer", "source")
 ASDIV_REVISION = "883f90a9a65bf00304ba8f37423910fe743abc47"
-NUMINA_PROOF_REQUEST = re.compile(r"\b(?:prove|show)\s+that\b", re.IGNORECASE)
 NUMINA_INEQUALITY = re.compile(r"[<>≤≥]|\\(?:leqslant|geqslant|leq|geq|le|ge|lt|gt)\b")
 ASDIV_UNITS = re.compile(r"\s*\([^)]*\)\s*$")
 HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
@@ -197,9 +204,78 @@ def convert_dapo_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     return _message_math_task(row, messages, str(reward["ground_truth"]), evidence)
 
 
+def _problem_key(problem: str) -> str:
+    """The casefolded problem text without whitespace; fix tables and lookups share it."""
+    return re.sub(r"\s+", "", problem).casefold()
+
+
+DEEPSCALER_REFERENCE_FIXES: dict[str, str] = {
+    _problem_key(problem): answer
+    for problem, answer in {
+        # "3510" is not the closest multiple of 15 to 3500 (3495 is 5 away; 3510 is 10 away).
+        "What multiple of 15 is closest to 3500?": "3495",
+        # For these points on a unit regular tetrahedron, PQ^2 = 5/9. The shipped label is 2/3.
+        (
+            "Given a regular tetrahedron with vertices $A, B, C$, and $D$ and edge length 1, where point $P$ "
+            "lies on edge $AC$ one third of the way from vertex $A$ to vertex $C$, and point $Q$ lies on edge "
+            "$BD$ one third of the way from vertex $B$ to vertex $D$, calculate the least possible distance "
+            "between points $P$ and $Q$."
+        ): r"\frac{\sqrt{5}}{3}",
+        # The upstream release carries this problem twice with labels 1000 and 2000; counting
+        # b1 <= 3000 with b1 < b2, b3, b4 gives 1000 (exactly the b1 = 1 mod 3 class).
+        (
+            "Let $b_1, b_2, \\ldots$ be a sequence determined by the rule $b_n= \\frac{b_{n-1}}{3}$ if $b_{n-1}$ "
+            "is divisible by 3, and $b_n = 2b_{n-1} + 2$ if $b_{n-1}$ is not divisible by 3. Determine how many "
+            "positive integers $b_1 \\le 3000$ are such that $b_1$ is less than each of $b_2$, $b_3$, and $b_4$."
+        ): "1000",
+        # Same problem shipped with labels -3/4 and -4/3; the expression is identically -4/3 under the
+        # constraint (p - q)(r - s)/((q - r)(s - p)) = 3/7.
+        (
+            "Let $p,$ $q,$ $r,$ $s$ be real numbers such that \\[\\frac{(p - q)(r - s)}{(q - r)(s - p)} = "
+            "\\frac{3}{7}.\\]Find the sum of all possible values of \\[\\frac{(p - r)(q - s)}{(p - q)(r - s)}.\\]"
+        ): r"-\frac{4}{3}",
+        # 10!/(2^6 * 3^3) = 2100; the release also ships this problem labelled 1050 and 350.
+        "Find $n$ such that $2^6 \\cdot 3^3 \\cdot n = 10!$.": "2100",
+        # Residues mod 5: 20 + 20 from classes {1} and {2}, plus one element of class 0 = 41; the
+        # release also ships 40 and 60.
+        (
+            "Let $T$ be a subset of $\\{1,2,3,...,100\\}$ such that no pair of distinct elements in $T$ has a "
+            "sum divisible by $5$. What is the maximum number of elements in $T$?"
+        ): "41",
+    }.items()
+}
+"""Hand-verified label corrections for DeepScaleR rows (#12728): the key is the whitespace-stripped,
+casefolded problem and the value is the corrected reference."""
+
+DEEPSCALER_REJECTED_PROBLEMS: frozenset[str] = frozenset(
+    _problem_key(problem)
+    for problem in (
+        # cos A + cos B cos C = sin B sin C < 1 on nondegenerate triangles, so no maximum exists; the
+        # release ships this problem with two different labels (5/2 is impossible, 1/sqrt(2) is not the
+        # supremum), so the reference is unusable rather than fixable.
+        ("Among all triangles $ABC,$ find the maximum value of $\\cos A + \\cos B \\cos C.$"),
+    )
+)
+
+
 def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    problem, reference = row.data.get("problem"), row.data.get("answer")
+    if not isinstance(problem, str):
+        return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
+    key = _problem_key(problem)
+    if key in DEEPSCALER_REJECTED_PROBLEMS:
+        return source_defect(
+            "ill_posed_reference", "ill-posed problem: no maximum exists and the shipped labels disagree"
+        )
+    corrected = DEEPSCALER_REFERENCE_FIXES.get(key)
+    if corrected is None or corrected == reference:
+        return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
+    # A hand-verified wrong label: grade against the corrected value and keep the shipped label as evidence.
     return math_answer_task(
-        row, prompt=row.data.get("problem"), answer=row.data.get("answer"), evidence=_fields(row, SOLUTION_FIELDS)
+        row,
+        prompt=problem,
+        answer=corrected,
+        evidence={**_fields(row, SOLUTION_FIELDS), "shipped_reference": reference},
     )
 
 
@@ -238,7 +314,13 @@ def convert_hendrycks_math(row: RawRow, _context: ConversionContext) -> TaskSpec
     solution = row.data.get("solution")
     if isinstance(solution, str) and r"\boxed" not in solution:
         return unsupported("missing_final_answer", "A boxed final answer is required in solution")
-    return math_answer_task(row, prompt=row.data.get("problem"), answer=solution, evidence=_fields(row, SOLUTION_FIELDS))
+    return math_answer_task(
+        row,
+        prompt=row.data.get("problem"),
+        answer=solution,
+        evidence=_fields(row, SOLUTION_FIELDS),
+        answer_format=BOXED_ANSWER_FORMAT,
+    )
 
 
 def convert_math500(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -257,7 +339,7 @@ def convert_numina_math(row: RawRow, _context: ConversionContext) -> TaskSpec | 
     expected = extract_boxed(solution)
     if not expected:
         return unsupported("missing_final_answer", "Solution lacks a boxed conclusion")
-    if NUMINA_PROOF_REQUEST.search(problem) and NUMINA_INEQUALITY.search(expected):
+    if PROOF_DEMAND.search(problem) and NUMINA_INEQUALITY.search(expected):
         # A boxed inequality concludes a requested proof; the answer comparator cannot check the derivation.
         return unsupported(
             "unsupported_proof_contract", "The requested inequality proof is outside the answer comparator"
@@ -289,7 +371,7 @@ def convert_svamp(row: RawRow, _context: ConversionContext) -> TaskSpec | Import
 
 @dataclass(frozen=True)
 class MathSource:
-    ("One SkyRL math source; ``controls=None`` for numeric answers the structural checks " "cover.")
+    """One SkyRL math source; ``controls=None`` for numeric answers the structural checks cover."""
 
     name: str
     source: HfSource | UrlSource
@@ -298,6 +380,8 @@ class MathSource:
     rubric: str
     controls: Controls | None = MATH_CONTROLS
     info: SourceInfo = field(kw_only=True)
+    version: str = "1"
+    """Recipe version; bumped when a source's conversion is repaired so its variant re-mints."""
 
 
 SOURCES = (
@@ -314,9 +398,12 @@ SOURCES = (
         AIME24_RUBRIC,
         controls=None,
         info=SourceInfo(
-            id="MarinSkyRL:aime24",
-            title="HuggingFaceH4/aime_2024",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="aime24",
+            upstream_name="HuggingFaceH4/aime_2024",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.HUGGINGFACEH4,
             family="math-answer",
             tags=("rlvr", "single-turn", "benchmark", "gym/aime"),
         ),
@@ -333,9 +420,12 @@ SOURCES = (
         IntendedUse.EVAL,
         AIME_1983_2024_RUBRIC,
         info=SourceInfo(
-            id="MarinSkyRL:aime_1983_2024",
-            title="di-zhang-fdu/AIME_1983_2024",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="aime_1983_2024",
+            upstream_name="di-zhang-fdu/AIME_1983_2024",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.DI_ZHANG_FDU,
             family="math-answer",
             tags=("rlvr", "single-turn", "benchmark", "license:mit", "gym/aime"),
         ),
@@ -353,9 +443,12 @@ SOURCES = (
         IntendedUse.TRAIN,
         ASDIV_RUBRIC,
         info=SourceInfo(
-            id="MarinSkyRL:asdiv",
-            title="chaochun/nlu-asdiv-dataset",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="asdiv",
+            upstream_name="chaochun/nlu-asdiv-dataset",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.ASDIV,
             family="math-answer",
             tags=("rlvr", "single-turn", "gym/aime"),
         ),
@@ -372,9 +465,12 @@ SOURCES = (
         IntendedUse.TRAIN,
         DAPO_MATH_RUBRIC,
         info=SourceInfo(
-            id="MarinSkyRL:dapo_math",
-            title="BytedTsinghua-SIA/DAPO-Math-17k",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="dapo_math",
+            upstream_name="BytedTsinghua-SIA/DAPO-Math-17k",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.BYTEDTSINGHUA_SIA,
             family="math-answer",
             tags=("rlvr", "single-turn", "license:apache-2.0", "gym/aime"),
         ),
@@ -390,10 +486,14 @@ SOURCES = (
         convert_deepscaler,
         IntendedUse.TRAIN,
         DEEPSCALER_RUBRIC,
+        version="2",
         info=SourceInfo(
-            id="MarinSkyRL:deepscaler",
-            title="agentica-org/DeepScaleR-Preview-Dataset",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="deepscaler",
+            upstream_name="agentica-org/DeepScaleR-Preview-Dataset",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.AGENTICA_ORG,
             family="math-answer",
             tags=("rlvr", "single-turn", "license:mit", "gym/aime"),
         ),
@@ -410,9 +510,12 @@ SOURCES = (
         IntendedUse.TRAIN,
         GSM8K_RUBRIC,
         info=SourceInfo(
-            id="MarinSkyRL:gsm8k",
-            title="openai/gsm8k",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="gsm8k",
+            upstream_name="openai/gsm8k",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.OPENAI,
             family="math-answer",
             tags=("rlvr", "single-turn", "benchmark", "license:mit", "gym/gsm8k"),
         ),
@@ -429,9 +532,12 @@ SOURCES = (
         IntendedUse.TRAIN,
         HARDMATH_RUBRIC,
         info=SourceInfo(
-            id="MarinSkyRL:hardmath",
-            title="pafitis/HARDMath_processed_training",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="hardmath",
+            upstream_name="pafitis/HARDMath_processed_training",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.PAFITIS,
             family="math-answer",
             tags=("rlvr", "single-turn", "gym/aime"),
         ),
@@ -447,10 +553,15 @@ SOURCES = (
         convert_hendrycks_math,
         IntendedUse.TRAIN,
         HENDRYCKS_MATH_RUBRIC,
+        # The tasks ask for a boxed answer and keep the whole reply for the comparator to extract.
+        version="3",
         info=SourceInfo(
-            id="MarinSkyRL:hendrycks_math",
-            title="EleutherAI/hendrycks_math",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="hendrycks_math",
+            upstream_name="EleutherAI/hendrycks_math",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.ELEUTHERAI,
             family="math-answer",
             tags=("rlvr", "single-turn", "license:mit", "gym/aime"),
         ),
@@ -464,9 +575,12 @@ SOURCES = (
         IntendedUse.EVAL,
         MATH500_RUBRIC,
         info=SourceInfo(
-            id="MarinSkyRL:math500",
-            title="HuggingFaceH4/MATH-500",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="math500",
+            upstream_name="HuggingFaceH4/MATH-500",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.HUGGINGFACEH4,
             family="math-answer",
             tags=("rlvr", "single-turn", "benchmark", "gym/aime"),
         ),
@@ -483,9 +597,12 @@ SOURCES = (
         IntendedUse.TRAIN,
         NUMINA_MATH_RUBRIC,
         info=SourceInfo(
-            id="MarinSkyRL:numina_math",
-            title="AI-MO/NuminaMath-CoT",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="numina_math",
+            upstream_name="AI-MO/NuminaMath-CoT",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.AI_MO,
             family="math-answer",
             tags=("rlvr", "single-turn", "license:apache-2.0", "gym/aime"),
         ),
@@ -502,9 +619,12 @@ SOURCES = (
         IntendedUse.TRAIN,
         RLVR_MATH_RUBRIC,
         info=SourceInfo(
-            id="MarinSkyRL:rlvr_math",
-            title="allenai/RLVR-MATH",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="rlvr_math",
+            upstream_name="allenai/RLVR-MATH",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.ALLENAI,
             family="math-answer",
             tags=("rlvr", "single-turn", "gym/aime"),
         ),
@@ -519,9 +639,12 @@ SOURCES = (
         SVAMP_RUBRIC,
         controls=None,
         info=SourceInfo(
-            id="MarinSkyRL:svamp",
-            title="ChilleD/SVAMP",
-            origin="MarinSkyRL",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="svamp",
+            upstream_name="ChilleD/SVAMP",
+            subset=None,
+            build_path="MarinSkyRL",
+            origin=SourceOrigin.CHILLED,
             family="math-answer",
             tags=("rlvr", "single-turn", "license:mit", "gym/aime"),
         ),
@@ -537,7 +660,7 @@ def math_source(source: MathSource) -> RlDataSource[CurationRecipe]:
             name=source.name,
             source=source.source,
             convert=source.convert,
-            version="1",
+            version=source.version,
             intended_use=source.intended_use,
             rubric=source.rubric,
             controls=source.controls,

@@ -10,11 +10,12 @@ from pathlib import Path
 
 import pytest
 from shellbox.backends.local.machine import LocalMachineFactory, SandboxUnavailable
-from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineFactory, MachineSpec
+from shellbox.machine import Backend, CommandSemantics, Machine, MachineSpec
+from shellbox.task import MachineFactory
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.evalchemy.code import convert_python
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, ResourceGroups, ScriptGrader, Source
+from taskcompendium.models import EnvironmentRequirements, GraderMachine, ResourceGroups, ScriptGrader, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -35,15 +36,15 @@ print(float(numeric_literal(Path('/app/answer.txt').read_text()) == 12))
 
 
 @dataclass(frozen=True)
-class DelegatingLocalFactory:
+class DelegatingLocalFactory(MachineFactory):
     base: MachineFactory
 
     @property
     def backend(self) -> Backend:
         return Backend.LOCAL
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        self.base.check_environment(requirements, spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return self.base.matches(spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
         return await self.base.create(replace(spec, env={**spec.env, "WRAPPER_MARKER": "wrapped"}))
@@ -89,12 +90,12 @@ async def test_rollout_grades_answer_in_lock_environment(
     local_grading_factory, lock_environment, grader_kind, answer, reward
 ):
     if grader_kind == "script":
-        grader = ScriptGrader(environment=lock_environment, argv=("python3", "/tests/grade.py"))
+        grader = ScriptGrader(placement=GraderMachine(environment=lock_environment), argv=("python3", "/tests/grade.py"))
         resources = ResourceGroups(verifier=(inline_resource("grade.py", SCRIPT),))
         task = arithmetic_task(grader=grader, resources=resources)
     elif grader_kind == "verifyit":
         package = verifyit_package(TWELVE)
-        grader = package.grader.model_copy(update={"environment": lock_environment})
+        grader = package.grader.model_copy(update={"placement": GraderMachine(environment=lock_environment)})
         resources = ResourceGroups(verifier=package.resources)
         task = arithmetic_task(grader=grader, resources=resources)
     else:
@@ -124,7 +125,7 @@ async def test_rollout_grades_answer_in_lock_environment(
 
 @pytest.mark.timeout(180)
 async def test_wrapped_local_factory_grades_lock_environment(local_grading_factory, lock_environment):
-    grader = ScriptGrader(environment=lock_environment, argv=("python3", "/tests/grade.py"))
+    grader = ScriptGrader(placement=GraderMachine(environment=lock_environment), argv=("python3", "/tests/grade.py"))
     script = b"import os\nassert os.environ['WRAPPER_MARKER'] == 'wrapped'\n" + SCRIPT
     task = arithmetic_task(grader=grader, resources=ResourceGroups(verifier=(inline_resource("grade.py", script),)))
     model = ReplayModel([{"role": "assistant", "content": "12"}])

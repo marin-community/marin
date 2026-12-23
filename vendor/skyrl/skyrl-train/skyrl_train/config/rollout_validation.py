@@ -10,6 +10,7 @@ from marinskyrl.runtime_options import WeightSyncTransport
 
 GROUPS_PER_FAMILY_KEY = "trainer.rollout_buffer.groups_per_family"
 FAMILY_COLUMN = "family"
+SPARE_PROMPTS_PER_POOL = 1
 
 
 class BatchPolicy(StrEnum):
@@ -19,9 +20,36 @@ class BatchPolicy(StrEnum):
     ROLLING = "rolling"
 
 
+class RolloutWorkerPlacement(StrEnum):
+    """Where Ray schedules the rollout worker pool."""
+
+    DRIVER = "driver"
+    SPREAD = "spread"
+
+
+class Refill(StrEnum):
+    """When generation capacity becomes available for another prompt."""
+
+    GROUP = "group"
+    COMPLETION = "completion"
+
+
 class EntrypointOperation(StrEnum):
     TRAIN = "train"
     GENERATE = "generate"
+
+
+def dispatch_window(max_staleness_steps: int, dispatch_batches: int | None) -> int:
+    """How many batches can have outstanding groups, counting the batch being trained."""
+    if dispatch_batches is None:
+        return max_staleness_steps + 1
+    if (
+        isinstance(dispatch_batches, bool)
+        or not isinstance(dispatch_batches, int)
+        or not 1 <= dispatch_batches <= max_staleness_steps + 1
+    ):
+        raise ValueError("trainer.rollout_buffer.dispatch_batches must be between 1 and max_staleness_steps + 1")
+    return dispatch_batches
 
 
 def validate_groups_per_family(cfg: DictConfig) -> dict[str, int]:
@@ -33,8 +61,6 @@ def validate_groups_per_family(cfg: DictConfig) -> dict[str, int]:
     ):
         raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires family names and positive integer counts")
     if groups_per_family:
-        if cfg.trainer.rollout_buffer.batch_policy != BatchPolicy.FULL_BATCH:
-            raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires batch_policy={BatchPolicy.FULL_BATCH}")
         batch_size = cfg.trainer.train_batch_size
         if sum(groups_per_family.values()) != batch_size:
             raise ValueError(
@@ -46,15 +72,15 @@ def validate_groups_per_family(cfg: DictConfig) -> dict[str, int]:
     return dict(groups_per_family)
 
 
-def minimum_family_pool_sizes(groups_per_family: Mapping[str, int], max_staleness_steps: int) -> dict[str, int]:
-    """Return the number of distinct prompts each family needs across its open batches."""
-    return {family: (max_staleness_steps + 1) * count for family, count in groups_per_family.items()}
+def minimum_family_pool_sizes(groups_per_family: Mapping[str, int], batches: int) -> dict[str, int]:
+    """Return the minimum distinct prompt count for each family, including one spare."""
+    return {family: batches * count + SPARE_PROMPTS_PER_POOL for family, count in groups_per_family.items()}
 
 
 def validate_family_pools(
-    groups_per_family: Mapping[str, int], family_counts: Mapping[str | None, int], max_staleness_steps: int
+    groups_per_family: Mapping[str, int], family_counts: Mapping[str | None, int], batches: int
 ) -> None:
-    """Check that every family can supply its full window of distinct groups."""
+    """Check that every family can fill its open batches and keep one spare."""
     if family_counts.get(None, 0) or family_counts.get("", 0):
         raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires a family on every training row")
     if family_counts.keys() != groups_per_family.keys():
@@ -62,10 +88,13 @@ def validate_family_pools(
             f"{GROUPS_PER_FAMILY_KEY} names {sorted(groups_per_family)}, "
             f"but training rows have families {sorted(map(str, family_counts))}"
         )
-    for family, needed in minimum_family_pool_sizes(groups_per_family, max_staleness_steps).items():
+    for family, needed in minimum_family_pool_sizes(groups_per_family, batches).items():
         available = family_counts[family]
         if available < needed:
-            raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires {needed} rows for family {family!r}, found {available}")
+            raise ValueError(
+                f"{GROUPS_PER_FAMILY_KEY} requires {needed} distinct prompts for family {family!r} "
+                f"to fill its open batches and keep one spare, found {available}"
+            )
 
 
 def validate_rollout_launch(
@@ -73,6 +102,8 @@ def validate_rollout_launch(
     operation: EntrypointOperation = EntrypointOperation.TRAIN,
 ) -> None:
     """Validate exact-token transport and training-only distillation requirements."""
+    if cfg.trainer.overlap_eval_with_rollouts and cfg.trainer.placement.colocate_all:
+        raise ValueError("Overlapping evaluation with rollouts requires disaggregated inference")
     if cfg.generator.backend != "vllm":
         raise ValueError("Task rollouts require generator.backend=vllm for exact structured-chat transport")
     if (

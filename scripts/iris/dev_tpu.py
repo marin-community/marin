@@ -31,7 +31,7 @@ from iris.cluster.composer import provider_bundle
 from iris.cluster.config import IrisClusterConfig, load_config
 from iris.cluster.constraints import zone_constraint
 from iris.cluster.redaction import redact_submit_argv
-from iris.cluster.types import Entrypoint, JobName, ResourceSpec, tpu_device
+from iris.cluster.types import Entrypoint, JobCategory, JobName, ResourceSpec, tpu_device
 from iris.resources.state import TERMINAL_JOB_STATES, JobState, TaskState
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_value
@@ -701,7 +701,7 @@ def cli(ctx, config: str | None, tpu_name: str | None, verbose: bool) -> None:
     "--priority",
     type=click.Choice(PRIORITY_BAND_NAMES, case_sensitive=False),
     default=None,
-    help="Iris priority band for the holder job (default: interactive).",
+    help="Iris priority band for the holder job (default: interactive, or your max band if it is lower).",
 )
 @click.option(
     "--system-reason",
@@ -772,6 +772,7 @@ def allocate(
                 constraints=constraints or None,
                 priority_band=priority_band,
                 submit_argv=redact_submit_argv(list(sys.argv)),
+                tags=job_pb2.JobTags(category=JobCategory.DEVELOPMENT),
             )
         except JobAlreadyExists as exc:
             raise click.ClickException(f"Job already exists for session '{session_name}': {exc}") from exc

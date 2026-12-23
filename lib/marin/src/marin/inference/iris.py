@@ -5,6 +5,7 @@
 
 import argparse
 import contextlib
+import functools
 import logging
 import math
 import threading
@@ -41,6 +42,7 @@ from marin.inference.backend import OPENAI_API_SUFFIX, ModelSpec
 from marin.inference.broker import InferenceBroker
 from marin.inference.chat_template_protocol import protocol_for_chat_template
 from marin.inference.config import (
+    INFERENCE_JOB_TAGS,
     VLLM_DATA_PARALLEL_SIZE_FLAGS,
     BrokerConfig,
     EffectiveServing,
@@ -50,6 +52,7 @@ from marin.inference.config import (
     RemoteInferenceConfig,
     ServedModelConfig,
     VllmEngineConfig,
+    levanter_data_parallel_size,
     uses_native_vllm_group,
 )
 from marin.inference.dashboard_server import (
@@ -59,11 +62,13 @@ from marin.inference.dashboard_server import (
     build_dashboard_app,
     serve_app_background,
 )
-from marin.inference.iris_tpu_vllm import RAY_PORTS, tpu_ray_gang
+from marin.inference.iris_tpu_vllm import RAY_PORTS, TpuRayGang, tpu_ray_gang
 from marin.inference.iris_vllm import (
     iris_vllm_followers,
     iris_vllm_launch,
     notify_iris_vllm_stopped,
+    restore_iris_vllm_compilation_cache,
+    share_iris_vllm_compilation_cache,
     wait_for_iris_vllm_shutdown,
 )
 from marin.inference.model_cache import ModelPreparationError, prepare_hf_models
@@ -79,6 +84,7 @@ from marin.inference.types import (
     OpenAIEndpoint,
     RunningModel,
 )
+from marin.inference.vllm_cache import VllmCompilationCache
 from marin.inference.web_search import PARALLEL_API_KEY_SECRET, parallel_web_search_from_secret
 from marin.inference.worker import InferenceWorker, run_inference_worker
 
@@ -87,16 +93,20 @@ _WORKER_LIFECYCLE_POLL_FAILURES = telemetry.counter("marin_inference_worker_life
 
 _TIMEOUT_POLL_SECONDS = 30
 _ENDPOINT_READY_POLL_SECONDS = 2.0
+# TPU followers poll the leader at most this often, so they notice shutdown quickly.
+_TPU_FOLLOWER_MAX_POLL_SECONDS = 1.0
 # Bound on time spent queued (pending/building) before the server job is placed.
 # Distinct from the readiness timeout, which budgets server startup and only
 # counts while the job is actually running.
-_ENDPOINT_PLACEMENT_TIMEOUT_SECONDS = 4 * 3600.0
+_SECONDS_PER_HOUR = Duration.from_hours(1).to_seconds()
+_ENDPOINT_PLACEMENT_TIMEOUT_SECONDS = 4 * _SECONDS_PER_HOUR
 _ENDPOINT_PROBE_TIMEOUT_SECONDS = 5.0
 _METADATA_MODEL = "model"
 _METADATA_KIND = "kind"
 _METADATA_BACKEND = "backend"
 _METADATA_TENSOR_PARALLEL_SIZE = "tensor_parallel_size"
 _METADATA_DATA_PARALLEL_SIZE = "data_parallel_size"
+_METADATA_EXPERT_PARALLEL_SIZE = "expert_parallel_size"
 _METADATA_PIPELINE_PARALLEL_SIZE = "pipeline_parallel_size"
 _METADATA_TASK_COUNT = "task_count"
 _METADATA_MAX_MODEL_LEN = "max_model_len"
@@ -229,7 +239,8 @@ class IrisServiceConfig:
     endpoint_name: str
     instances: int = 1
     broker: BrokerConfig | None = None
-    timeout_hours: float = 24.0
+    # None removes the wall-clock deadline; the server still stops if its health check fails.
+    timeout_hours: float | None = 24.0
     # Covers both the Iris proxy and dashboard upstream client for long generations.
     controller_proxy_timeout_seconds: float = 12 * 60 * 60
     port_name: str | None = "http"
@@ -254,9 +265,12 @@ def _broker_config(instances: int, broker: BrokerConfig | None) -> BrokerConfig 
     return None
 
 
-def _resolved_model(model: ServedModelConfig, iris: IrisConfig) -> tuple[ServedModelConfig, int]:
+def _resolved_model(
+    model: ServedModelConfig, iris: IrisConfig, *, expert_parallel_size: int | None = None
+) -> tuple[ServedModelConfig, int]:
     # Resolve serving geometry inside accelerator workers.
     from marin.inference.model_preparation import (  # noqa: PLC0415
+        levanter_tensor_parallel_limit,
         read_attention_heads,
         resolve_model_path,
         select_tensor_parallel_size,
@@ -271,6 +285,9 @@ def _resolved_model(model: ServedModelConfig, iris: IrisConfig) -> tuple[ServedM
     if isinstance(iris.worker_resources.device, TpuConfig):
         num_chips *= iris.worker_resources.device.vm_count()
     geometry = iris.serving_geometry
+    tp_limit = (
+        num_chips if expert_parallel_size is None else levanter_tensor_parallel_limit(num_chips, expert_parallel_size)
+    )
     tensor_parallel_size = geometry.tensor_parallel_size if geometry is not None else model.tensor_parallel_size
     if tensor_parallel_size is None and isinstance(iris.worker_resources.device, TpuConfig):
         if iris.worker_resources.device.vm_count() > 1:
@@ -280,7 +297,7 @@ def _resolved_model(model: ServedModelConfig, iris: IrisConfig) -> tuple[ServedM
     tokenizer_revision = model.effective_tokenizer_revision
     if tensor_parallel_size is None:
         num_attention_heads, num_key_value_heads = read_attention_heads(weights, revision)
-        tensor_parallel_size = select_tensor_parallel_size(num_attention_heads, num_chips, num_key_value_heads)
+        tensor_parallel_size = select_tensor_parallel_size(num_attention_heads, tp_limit, num_key_value_heads)
     return (
         replace(
             model,
@@ -322,7 +339,8 @@ def _prepared_local_inference(
     engine: VllmEngineConfig | LevanterEngineConfig,
     iris: IrisConfig,
 ) -> Iterator[LocalInferenceSession]:
-    resolved_model, num_chips = _resolved_model(model, iris)
+    expert_parallel_size = engine.expert_parallel_size if isinstance(engine, LevanterEngineConfig) else None
+    resolved_model, num_chips = _resolved_model(model, iris, expert_parallel_size=expert_parallel_size)
     resolved_engine = _resolved_engine(engine, iris)
     geometry = iris.serving_geometry
     if geometry is not None and isinstance(resolved_engine, VllmEngineConfig):
@@ -388,6 +406,8 @@ def _endpoint_metadata(
             }
         )
         metadata[_METADATA_TENSOR_PARALLEL_SIZE] = str(effective_serving.tensor_parallel_size)
+        if effective_serving.expert_parallel_size is not None:
+            metadata[_METADATA_EXPERT_PARALLEL_SIZE] = str(effective_serving.expert_parallel_size)
     return metadata
 
 
@@ -398,18 +418,31 @@ def _effective_serving(
     tensor_parallel_size: int,
     instances: int = 1,
 ) -> EffectiveServing:
+    task_count = iris.worker_resources.replicas * instances
+    if isinstance(engine, LevanterEngineConfig):
+        return EffectiveServing(
+            tensor_parallel_size=tensor_parallel_size,
+            data_parallel_size=levanter_data_parallel_size(
+                iris.worker_resources.device.chip_count(), tensor_parallel_size, engine.expert_parallel_size
+            ),
+            pipeline_parallel_size=1,
+            task_count=task_count,
+            max_model_len=model.max_model_len,
+            expert_parallel_size=engine.expert_parallel_size,
+        )
+
     geometry = iris.serving_geometry
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--tensor-parallel-size", type=int, default=tensor_parallel_size)
     parser.add_argument(*VLLM_DATA_PARALLEL_SIZE_FLAGS, type=int, default=geometry.data_parallel_size if geometry else 1)
     parser.add_argument("--max-model-len", default=model.max_model_len)
-    options, _ = parser.parse_known_args(engine.extra_args if isinstance(engine, VllmEngineConfig) else ())
+    options, _ = parser.parse_known_args(engine.extra_args)
     context = options.max_model_len
     return EffectiveServing(
         tensor_parallel_size=options.tensor_parallel_size,
         data_parallel_size=options.data_parallel_size,
         pipeline_parallel_size=geometry.pipeline_parallel_size if geometry else 1,
-        task_count=iris.worker_resources.replicas * instances,
+        task_count=task_count,
         max_model_len=int(context) if context is not None and str(context).isdigit() else None,
     )
 
@@ -468,9 +501,6 @@ def _register_dashboard(
     if job_info is None:
         raise RuntimeError("Iris service must run inside an Iris job")
     ctx = iris_ctx()
-    port = ctx.get_port(service.port_name) if service.port_name is not None else 0
-    serving_socket = bind_serving_socket(job_info.advertise_host, port)
-    serving_port = serving_socket.getsockname()[1]
     has_chat_template = service.model.chat_template_content is not None or _detect_chat_support(model)
     info = ServingInfo(
         model=model.endpoint.model,
@@ -492,8 +522,9 @@ def _register_dashboard(
         web_search=parallel_web_search_from_secret(),
         feedback_prefix=model_feedback_prefix(),
     )
-    with serve_app_background(app, serving_socket):
-        address = f"http://{job_info.advertise_host}:{serving_port}"
+    port = job_info.ports[service.port_name.lower()] if service.port_name is not None else 0
+    with bind_serving_socket(job_info.advertise_host, port) as serving_socket, serve_app_background(app, serving_socket):
+        address = f"http://{job_info.advertise_host}:{serving_socket.getsockname()[1]}"
         metadata = _endpoint_metadata(
             model=model.endpoint.model,
             backend=backend_name,
@@ -517,8 +548,8 @@ def _register_dashboard(
             yield
 
 
-def _block_until_timeout(check_alive: Callable[[], None], timeout_hours: float) -> None:
-    deadline = time.monotonic() + timeout_hours * 3600
+def _block_until_timeout(check_alive: Callable[[], None], timeout_hours: float | None) -> None:
+    deadline = math.inf if timeout_hours is None else time.monotonic() + timeout_hours * _SECONDS_PER_HOUR
     while time.monotonic() < deadline:
         check_alive()
         time.sleep(_TIMEOUT_POLL_SECONDS)
@@ -612,7 +643,7 @@ def _ready_vllm_dashboard(service, model, environment, *, tensor_parallel_size, 
 
 
 def _run_tpu_service(service: IrisServiceConfig) -> None:
-    from marin.inference.vllm_backend import VllmBackend, vllm_launcher  # noqa: PLC0415
+    from marin.inference.vllm_backend import vllm_launcher  # noqa: PLC0415
     from marin.inference.vllm_server import IsolatedTpuVllm  # noqa: PLC0415
 
     assert isinstance(service.engine, VllmEngineConfig)
@@ -620,40 +651,60 @@ def _run_tpu_service(service: IrisServiceConfig) -> None:
     assert isinstance(device, TpuConfig)
     launcher = vllm_launcher(service.engine)
     assert isinstance(launcher, IsolatedTpuVllm)
-    with tpu_ray_gang(
-        launcher,
-        # Ray's --num-cpus is an integer: round the Iris request down, minimum 1.
-        cpus_per_host=max(1, math.floor(service.iris.worker_resources.cpu)),
-        chips_per_host=device.chip_count(),
-        timeout_seconds=service.engine.startup_timeout_seconds,
-    ) as gang:
-        if gang.leader:
-            with iris_vllm_followers(gang.identity):
-                model, num_chips = _resolved_model(service.model, service.iris)
-                backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
-                with _staged_model(model) as model:
-                    spec = _vllm_model_spec(model, num_chips, model.tensor_parallel_size)
-                    with backend.start(
-                        spec, extra_args=("--distributed-executor-backend", "ray"), subprocess_env=gang.subprocess_env
-                    ) as environment:
-                        with _ready_vllm_dashboard(
-                            service,
-                            model,
-                            environment,
-                            tensor_parallel_size=cast(int, model.tensor_parallel_size),
-                            backend_name=backend.name,
-                        ):
-
-                            def check_alive() -> None:
-                                gang.check_alive()
-                                environment.check_alive()
-
-                            _block_until_timeout(check_alive, service.timeout_hours)
-
-        else:
-            wait_for_iris_vllm_shutdown(gang.identity, gang.check_alive, maximum_poll_seconds=1.0)
+    follower_cache: VllmCompilationCache | None = None
+    try:
+        with tpu_ray_gang(
+            launcher,
+            # Ray's --num-cpus is an integer: round the Iris request down, minimum 1.
+            cpus_per_host=max(1, math.floor(service.iris.worker_resources.cpu)),
+            chips_per_host=device.chip_count(),
+            timeout_seconds=service.engine.startup_timeout_seconds,
+        ) as gang:
+            if gang.leader:
+                _serve_tpu_leader(service, gang)
+            else:
+                # Ray workers on this host compile into the leader's deterministic cache path.
+                follower_cache = restore_iris_vllm_compilation_cache(
+                    gang.identity, gang.check_alive, maximum_poll_seconds=_TPU_FOLLOWER_MAX_POLL_SECONDS
+                )
+                wait_for_iris_vllm_shutdown(
+                    gang.identity, gang.check_alive, maximum_poll_seconds=_TPU_FOLLOWER_MAX_POLL_SECONDS
+                )
+    finally:
+        # Remove the follower cache only after the gang stopped this host's Ray workers.
+        if follower_cache is not None:
+            follower_cache.close()
     if not gang.leader:
         notify_iris_vllm_stopped(gang.identity)
+
+
+def _serve_tpu_leader(service: IrisServiceConfig, gang: TpuRayGang) -> None:
+    from marin.inference.vllm_backend import VllmBackend  # noqa: PLC0415
+
+    with iris_vllm_followers(gang.identity):
+        model, num_chips = _resolved_model(service.model, service.iris)
+        backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
+        with _staged_model(model) as model:
+            spec = _vllm_model_spec(model, num_chips, model.tensor_parallel_size)
+            with backend.start(
+                spec,
+                extra_args=("--distributed-executor-backend", "ray"),
+                subprocess_env=gang.subprocess_env,
+                on_compilation_cache_ready=functools.partial(share_iris_vllm_compilation_cache, gang.identity),
+            ) as environment:
+                with _ready_vllm_dashboard(
+                    service,
+                    model,
+                    environment,
+                    tensor_parallel_size=cast(int, model.tensor_parallel_size),
+                    backend_name=backend.name,
+                ):
+
+                    def check_alive() -> None:
+                        gang.check_alive()
+                        environment.check_alive()
+
+                    _block_until_timeout(check_alive, service.timeout_hours)
 
 
 def _run_native_gpu_service(service: IrisServiceConfig) -> None:
@@ -663,9 +714,11 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
     assert geometry is not None
     assert isinstance(service.engine, VllmEngineConfig)
     model, num_chips = _resolved_model(service.model, service.iris)
-    spec = _vllm_model_spec(model, num_chips, None)
     backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
-    with iris_vllm_launch(geometry) as launch:
+    # Followers that finish staging before the leader wait for its coordinator. The leader's
+    # vLLM startup waits for any followers still staging.
+    with _staged_model(model) as model, iris_vllm_launch(geometry) as launch:
+        spec = _vllm_model_spec(model, num_chips, None)
         with backend.start(spec, extra_args=launch.extra_cli_args, subprocess_env=launch.subprocess_env) as environment:
             if launch.is_leader:
                 with iris_vllm_followers(launch):
@@ -679,6 +732,7 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
                         _block_until_timeout(environment.check_alive, service.timeout_hours)
             else:
                 wait_for_iris_vllm_shutdown(launch, environment.check_alive)
+                environment.publish_compilation_cache()
         if not launch.is_leader:
             notify_iris_vllm_stopped(launch)
 
@@ -767,6 +821,7 @@ def prepare_inference(config: RemoteInferenceConfig) -> PreparedInference:
         setup_scripts=[default_setup_script(packages=["marin-core"])],
         env_vars=dict(config.iris.worker_environment.env_vars),
         secrets=dict(config.iris.worker_environment.secrets),
+        secret_refs=list(config.iris.worker_environment.secret_refs),
         secret_behavior=config.iris.worker_environment.secret_behavior,
     )
     try:
@@ -816,7 +871,7 @@ def _start_direct_inference(
         engine=config.engine,
         iris=iris,
         endpoint_name=endpoint_name,
-        timeout_hours=24 * 365,
+        timeout_hours=iris.task_timeout.to_seconds() / _SECONDS_PER_HOUR if iris.task_timeout is not None else None,
         port_name=None,
     )
     device = iris.worker_resources.device
@@ -824,6 +879,7 @@ def _start_direct_inference(
     job = current_client().submit(
         JobRequest(
             name=f"inference-{run_id}",
+            timeout=iris.task_timeout,
             entrypoint=Entrypoint.from_callable(run_iris_service, args=(service,)),
             ports=ports,
             resources=iris.worker_resources,
@@ -832,6 +888,7 @@ def _start_direct_inference(
             max_retries_preemption=iris.max_retries_preemption,
             max_task_failures=iris.max_retries_failure,
             priority=iris.priority,
+            tags=INFERENCE_JOB_TAGS,
         )
     )
     try:
@@ -843,12 +900,14 @@ def _start_direct_inference(
             )
             tensor_parallel_size = int(metadata[_METADATA_TENSOR_PARALLEL_SIZE])
             backend_name = metadata[_METADATA_BACKEND]
+            expert_parallel_size = metadata.get(_METADATA_EXPERT_PARALLEL_SIZE)
             effective_serving = EffectiveServing(
                 tensor_parallel_size=tensor_parallel_size,
                 data_parallel_size=int(metadata[_METADATA_DATA_PARALLEL_SIZE]),
                 pipeline_parallel_size=int(metadata[_METADATA_PIPELINE_PARALLEL_SIZE]),
                 task_count=int(metadata[_METADATA_TASK_COUNT]),
                 max_model_len=int(metadata[_METADATA_MAX_MODEL_LEN]) if metadata[_METADATA_MAX_MODEL_LEN] else None,
+                expert_parallel_size=int(expert_parallel_size) if expert_parallel_size is not None else None,
             )
         except Exception as exc:
             raise RemoteInferenceStartupError(
@@ -934,8 +993,11 @@ def _run_broker_worker(
 def _child_worker_environment(environment: EnvironmentConfig) -> EnvironmentConfig:
     """Return the environment for an inference job submitted from this task.
 
-    Inherited secrets become an explicit map without ``PARALLEL_API_KEY``, because the child job runs
-    model code that may come from the model repository. A dashboard in that child job has no web search.
+    Inherited plaintext secrets become an explicit map without ``PARALLEL_API_KEY``,
+    and ``secret_behavior`` is forced to ``ISOLATE`` so model-serving workers never
+    inherit ambient OpenBao refs (such as a parent's web-search credentials). Explicit
+    ``environment.secret_refs`` (for example an ``HF_TOKEN`` ref for gated weights)
+    are preserved.
     """
     if environment.secret_behavior is SecretBehavior.ISOLATE:
         return environment
@@ -963,6 +1025,7 @@ def _submit_broker_workers(
             job = client.submit(
                 JobRequest(
                     name=worker_id,
+                    timeout=iris.task_timeout,
                     entrypoint=Entrypoint.from_callable(
                         _run_broker_worker,
                         args=(worker_id, config.model, config.engine, iris, broker, request_provider),
@@ -973,6 +1036,7 @@ def _submit_broker_workers(
                     max_retries_preemption=broker.max_retries_preemption,
                     max_task_failures=broker.max_retries_failure,
                     priority=iris.priority,
+                    tags=INFERENCE_JOB_TAGS,
                 )
             )
             cleanup.callback(_terminate_job, job)
@@ -1089,6 +1153,7 @@ def _start_brokered_inference(
                 max_concurrency=_BROKER_ACTOR_MAX_CONCURRENCY,
                 max_task_retries=0,
                 priority=iris.priority,
+                tags=INFERENCE_JOB_TAGS,
             ),
         )
         broker_handle = broker_group.wait_ready(count=1, timeout=broker.broker_ready_timeout_seconds)[0]

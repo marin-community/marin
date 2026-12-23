@@ -3,20 +3,35 @@
 
 """Pinned grader dependencies and source data archives."""
 
-from experiments.post_training.task_curation.datasets.environments import PUNKT_TAB
+from taskcompendium.importers.pdbthink import PDBTHINK_REVISION
+
+from experiments.post_training.task_curation.datasets.environments import MATH_SCORERS, PUNKT_TAB
 from experiments.post_training.task_curation.environment import Archive, Environment
 
 BASIC_GRADER = Environment(requirements=("tomli-w==1.2.0",))
 PYTHON_GRADER = Environment(requirements=("numpy==2.3.5",))
 # The vendored LiveCodeBench scorer preloads NumPy and pandas for every submission.
 LIVECODEBENCH_GRADER = Environment(requirements=(*PYTHON_GRADER.requirements, "pandas==2.2.2"))
+TESTLIB_REVISION = "68f9f300b6abebec82d2a68d8ca04394f2664fb6"
+"""MikeMirzayanov/testlib 0.9.41 (MIT), the header the LiveCodeBench Pro judge compiles checkers against."""
+# Compiles replies and testlib checkers with the worker image's g++; testlib.h is installed at /srv/testlib.
+LIVECODEBENCH_PRO_GRADER = Environment(
+    apt=("build-essential",),
+    files={
+        "/srv/testlib/testlib.h": Archive(
+            f"https://github.com/MikeMirzayanov/testlib/archive/{TESTLIB_REVISION}.zip",
+            "017b7922992524abc86092d403562b45b1ae03bfcbcb5a3403f27f530a065505",
+            f"testlib-{TESTLIB_REVISION}/testlib.h",
+        )
+    },
+)
 # Harness Unicode normalization uses NumPy's fixed-width string operations.
 ALIAS_GRADER = Environment(requirements=(*BASIC_GRADER.requirements, "numpy==2.3.5"))
-MATH_GRADER = Environment(
-    requirements=("tomli-w==1.2.0", "math-verify==0.9.0", "sympy==1.13.3", "antlr4-python3-runtime==4.11.0")
-)
+MATH_GRADER = Environment(requirements=("tomli-w==1.2.0", *MATH_SCORERS))
 MATH_JUDGE_GRADER = Environment(requirements=(*MATH_GRADER.requirements, "openai==2.24.0"))
 JUDGE_GRADER = Environment(requirements=(*BASIC_GRADER.requirements, "openai==2.24.0"))
+# The ARC-AGI-2 grid grader uses verifyit's JSON Schema mode.
+ARC_GRADER = Environment(requirements=(*BASIC_GRADER.requirements, "jsonschema==4.25.1", "pyyaml==6.0.3"))
 
 NLTK_DATA_REVISION = "550b6625bcef1f2abff2ff770a5a0d272c9c6b2a"
 NLTK_DATA_ROOT = "/srv/nltk_data"
@@ -44,3 +59,24 @@ IFBENCH_GRADER = Environment(
     env={"NLTK_DATA": NLTK_DATA_ROOT},
 )
 INSTRUCTION_ENVIRONMENTS = (IFEVAL_GRADER, IFBENCH_GRADER)
+PDBTHINK_GRADER = Environment(
+    requirements=(
+        *BASIC_GRADER.requirements,
+        f"pdbthink @ https://github.com/Open-Athena/pdbthink/archive/{PDBTHINK_REVISION}.tar.gz",
+    )
+)
+EVAL_MINI_GRADER_RECIPE = Environment(
+    requirements=tuple(
+        dict.fromkeys(
+            (
+                *LIVECODEBENCH_GRADER.requirements,
+                *IFBENCH_GRADER.requirements,
+                *JUDGE_GRADER.requirements,
+                *PDBTHINK_GRADER.requirements,
+            )
+        )
+    ),
+    files=dict(IFBENCH_GRADER.files),
+    env=dict(IFBENCH_GRADER.env),
+)
+"""Combined sandbox image recipe for the five mini_2026_11_30 script and code graders."""

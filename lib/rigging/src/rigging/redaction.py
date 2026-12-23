@@ -4,7 +4,6 @@
 """Shared secret redaction helpers."""
 
 import itertools
-import json
 import math
 import re
 
@@ -13,17 +12,30 @@ REDACTED_VALUE = "[REDACTED]"
 _MIN_KEY_ENTROPY = 3.5
 _KEY_CHARS_RE = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
 KEY_LIKE_RE = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_=-])")
+# Provider formats: https://github.com/gitleaks/gitleaks/blob/v8.28.0/config/gitleaks.toml
+_CLASSIC_GITHUB_PAT_RE = re.compile(r"(?<![A-Za-z0-9_-])ghp_[A-Za-z0-9]{36,}(?![A-Za-z0-9_-])")
 PREFIXED_SECRET_RE = re.compile(
-    r"-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]+?-----END [A-Z ]+PRIVATE KEY-----"
+    _CLASSIC_GITHUB_PAT_RE.pattern + r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----"
+    r"|(?<![A-Za-z0-9_.-])[sbr]\.[A-Za-z0-9]{24,}(?![A-Za-z0-9_-])"
     r"|(?<![A-Za-z0-9_-])(?:"
     r"sk-[A-Za-z0-9_-]{20,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|ASIA[0-9A-Z]{16}"
-    r"|gh[pousr]_[A-Za-z0-9]{36,}"
+    r"|gh[ousr]_[A-Za-z0-9]{36,}"
+    r"|github_pat_[A-Za-z0-9_]{82}"
     r"|hf_[A-Za-z0-9]{20,}"
+    r"|api_org_[A-Za-z]{34}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,}"
     r"|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    r"|hv[sbr]\.[A-Za-z0-9._-]{16,}"
     r")(?![A-Za-z0-9_-])"
+)
+_GITHUB_CREDENTIAL_NAMES = frozenset({"GH_TOKEN", "GITHUB_TOKEN", "GH_PAT", "GITHUB_PAT"})
+_CREDENTIAL_ENV_NAME = re.compile(
+    r"(?:^|_)(?:API_KEY|API_TOKEN|AUTH_TOKEN|ACCESS_TOKEN|SESSION_TOKEN|CLIENT_SECRET|SECRET_KEY|"
+    r"SECRET_ACCESS_KEY|KEY_SECRET|PRIVATE_KEY|PASSWORD)$"
+    r"|^(?:HF_TOKEN|HF_HUB_TOKEN|HUGGING_FACE_HUB_TOKEN|GLM_BULK_TOKEN|AWS_ACCESS_KEY_ID|CW_KEY_ID)$",
+    re.IGNORECASE,
 )
 # Words that mark a key as secret-bearing, matched against the key's words
 # rather than as raw substrings. A substring match is wrong in both directions
@@ -116,6 +128,20 @@ SAFE_KEY_RE = re.compile(
 )
 
 
+def contains_classic_github_pat(name: str, value: str) -> bool:
+    """Recognize prefixed classic PATs in any value and legacy hex PATs in GitHub credential fields."""
+    if name.upper() in _GITHUB_CREDENTIAL_NAMES and re.fullmatch(r"[a-fA-F0-9]{40}", value.strip()):
+        return True
+    return _CLASSIC_GITHUB_PAT_RE.search(value) is not None
+
+
+def is_credential_env_var(name: str, value: str) -> bool:
+    """Recognize credential values and conventional credential slots in a task environment."""
+    if name.upper() in _GITHUB_CREDENTIAL_NAMES or _CREDENTIAL_ENV_NAME.search(name):
+        return bool(value)
+    return PREFIXED_SECRET_RE.search(value) is not None
+
+
 def shannon_entropy(value: str) -> float:
     if not value:
         return 0.0
@@ -177,16 +203,14 @@ def _redact_key_like_match(match: re.Match[str]) -> str:
 
 
 def redact_string(value: str) -> str:
-    redacted = PREFIXED_SECRET_RE.sub(REDACTED_VALUE, value)
+    redacted = redact_prefixed_secrets(value)
     return KEY_LIKE_RE.sub(_redact_key_like_match, redacted)
 
 
-def _redact_string_prefix_only(value: str) -> str:
-    """Strip prefixed secrets only; skip the entropy heuristic.
+def redact_prefixed_secrets(value: str) -> str:
+    """Apply prefix-based redaction to diagnostics and safe identifier values.
 
-    Used for string values under safe identifier keys, where the entropy
-    heuristic produces false positives on legitimate identifiers (job paths,
-    hostnames, etc.).
+    The entropy heuristic can mistake long paths, hostnames, or URLs for secrets.
     """
     return PREFIXED_SECRET_RE.sub(REDACTED_VALUE, value)
 
@@ -201,7 +225,7 @@ def _redact_under_safe_key(value: object) -> object:
     payload, not to arbitrary nested structures.
     """
     if isinstance(value, str):
-        return _redact_string_prefix_only(value)
+        return redact_prefixed_secrets(value)
     if isinstance(value, list):
         return [_redact_under_safe_key(child) for child in value]
     if isinstance(value, tuple):
@@ -231,18 +255,3 @@ def redact_value(value: object) -> object:
             return REDACTED_VALUE
         return redact_string(value)
     return value
-
-
-def redact_json_text(rendered: str) -> str:
-    """Parse *rendered* as JSON, redact the structure, and re-emit a compact JSON string.
-
-    Falls back to :func:`redact_string` when the input is not valid JSON, so callers
-    never lose protection on malformed previews. An empty string is returned as-is.
-    """
-    if not rendered:
-        return rendered
-    try:
-        tree = json.loads(rendered)
-    except (ValueError, TypeError):
-        return redact_string(rendered)
-    return json.dumps(redact_value(tree), separators=(",", ":"))

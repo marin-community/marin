@@ -13,7 +13,7 @@ from typing import Any, Protocol, runtime_checkable
 import jax
 import jax.numpy as jnp
 import jmp
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, RepoRef, load_tokenizer
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef, load_tokenizer
 from levanter.inference.engine import InferenceEngineConfig
 from levanter.inference.openai import InferenceServer, InferenceServerConfig
 from levanter.inference.snowball_loading import load_snowball_serving_model
@@ -24,9 +24,18 @@ from levanter.utils.mesh import MeshConfig
 from transformers import PreTrainedTokenizerBase
 
 from marin.inference.backend import ModelSpec
-from marin.inference.config import DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE, LevanterEngineConfig
+from marin.inference.config import (
+    DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
+    LevanterEngineConfig,
+    levanter_data_parallel_size,
+)
 from marin.inference.dashboard_server import BackgroundServer, bind_serving_socket, serve_app_background
-from marin.inference.model_preparation import read_attention_heads, select_tensor_parallel_size, tool_chat_template
+from marin.inference.model_preparation import (
+    levanter_tensor_parallel_limit,
+    read_attention_heads,
+    select_tensor_parallel_size,
+    tool_chat_template,
+)
 from marin.inference.vllm_server import (
     JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECONDS,
     JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES,
@@ -47,17 +56,11 @@ LEVANTER_DTYPES = ("bfloat16", "float16", "float32")
 
 @runtime_checkable
 class SupportsPagedGeneration(Protocol):
-    """A Levanter model the paged-decode inference engine can drive.
-
-    :meth:`LevanterBackend.serve` builds an ``InferenceEngine`` that calls ``initial_cache`` and
-    ``decode``. A model that implements only the full-forward ``LmHeadModel`` interface -- e.g.
-    Snowball, which has no paged decode for grug attention yet -- cannot be served through it, so
-    ``serve`` rejects it up front rather than after the (large) weight load.
-    """
+    """Model with a paged KV cache and support for projecting selected input rows."""
 
     def initial_cache(self, spec, *, dtype): ...
 
-    def decode(self, tokens, cache, binfo, pos_ids): ...
+    def decode(self, tokens, cache, binfo, pos_ids, *, logit_positions=None): ...
 
 
 @dataclass(frozen=True)
@@ -98,7 +101,7 @@ class LoadedLevanterModel:
 class LevanterBackend:
     """Serve the model with Levanter's inference engine, in-process on the slice's chips.
 
-    Weights load through :class:`~levanter.compat.hf_checkpoints.HFCheckpointConverter`, which
+    Weights load through :class:`~levanter.compat.hf_checkpoints.HfLmCheckpointConverter`, which
     infers the Levanter model class from the checkpoint's HF architecture and reads config and
     weights over fsspec, so an HF repo id and an object-store HF-format snapshot both work. A
     native Levanter checkpoint tree (not an HF export) is not servable this way.
@@ -112,14 +115,9 @@ class LevanterBackend:
     def _resolved_spec(self, spec: ModelSpec) -> ModelSpec:
         num_chips = spec.num_chips or jax.device_count()
         tensor_parallel_size = spec.tensor_parallel_size
-        expert_parallel_size = self.config.expert_parallel_size
-        chips_per_expert_shard, remainder = divmod(num_chips, expert_parallel_size)
-        if remainder or not chips_per_expert_shard:
-            raise ValueError(f"expert_parallel_size={expert_parallel_size} does not divide the {num_chips}-chip slice.")
+        tp_limit = levanter_tensor_parallel_limit(num_chips, self.config.expert_parallel_size)
         if tensor_parallel_size is None:
             attention_heads, key_value_heads = read_attention_heads(spec.weights, spec.revision)
-            # Only powers of two that divide the remaining slice are valid candidates.
-            tp_limit = chips_per_expert_shard & -chips_per_expert_shard
             tensor_parallel_size = select_tensor_parallel_size(attention_heads, tp_limit, key_value_heads)
         return replace(spec, num_chips=num_chips, tensor_parallel_size=tensor_parallel_size)
 
@@ -149,7 +147,12 @@ class LevanterBackend:
         dtype = validate_levanter_dtype(spec.dtype)
         checkpoint_ref = RepoRef(spec.weights, spec.revision)
         # Resolve the model class first: whether the mesh needs explicit axes is a model property.
-        converter = HFCheckpointConverter.from_hf(checkpoint_ref)
+        # Give the converter the named tokenizer when there is one: from_hf otherwise loads a
+        # tokenizer from the weights directory, which tokenizer-free exports do not ship.
+        converter = HfLmCheckpointConverter.from_hf(
+            checkpoint_ref,
+            tokenizer=RepoRef(spec.tokenizer, spec.tokenizer_revision) if spec.tokenizer else None,
+        )
         model_config = converter.default_config
         if config_overrides:
             model_config = dataclasses.replace(model_config, **dict(config_overrides))
@@ -208,7 +211,10 @@ class LevanterBackend:
         # load_model has no such requirement.)
         checkpoint_ref = RepoRef(spec.weights, spec.revision)
         tokenizer_ref = str(RepoRef(spec.tokenizer_source, spec.tokenizer_revision))
-        model_type = HFCheckpointConverter.from_hf(checkpoint_ref).default_config.model_type
+        model_type = HfLmCheckpointConverter.from_hf(
+            checkpoint_ref,
+            tokenizer=RepoRef(spec.tokenizer, spec.tokenizer_revision) if spec.tokenizer else None,
+        ).default_config.model_type
         if not issubclass(model_type, SupportsPagedGeneration):
             raise NotImplementedError(
                 f"{model_type.__name__} implements only the full-forward LmHeadModel interface (no "
@@ -239,9 +245,9 @@ class LevanterBackend:
 
         # Levanter's own InferenceServer.serve() owns a uvicorn it never signals to stop, so serve
         # its app under the same helper the dashboard uses and keep teardown in our hands.
-        sock = bind_serving_socket(self.host, self.port)
-        port = sock.getsockname()[1]
-        try:
+        with server.shutdown_on_exit():
+            sock = bind_serving_socket(self.host, self.port)
+            port = sock.getsockname()[1]
             with serve_app_background(server.app, sock, name="levanter-inference") as background:
                 yield LevanterServedModel(
                     base_url=f"http://{self.host}:{port}",
@@ -249,21 +255,13 @@ class LevanterBackend:
                     chat_template_content=chat_template_content,
                     uvicorn=background,
                 )
-        finally:
-            server.shutdown()
 
 
 def inference_mesh(
     num_chips: int, tensor_parallel_size: int, expert_parallel_size: int = DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE
 ) -> MeshConfig:
     """Assign the serving slice to tensor, expert, and data axes."""
-    if min(num_chips, tensor_parallel_size, expert_parallel_size) < 1:
-        raise ValueError("Serving mesh dimensions must be positive")
-    data, remainder = divmod(num_chips, tensor_parallel_size * expert_parallel_size)
-    if remainder:
-        raise ValueError(
-            f"The serving mesh {tensor_parallel_size} x {expert_parallel_size} does not divide {num_chips} chips."
-        )
+    data = levanter_data_parallel_size(num_chips, tensor_parallel_size, expert_parallel_size)
     if data > 1:
         logger.warning("The serving mesh uses %d model replicas across %d chips.", data, num_chips)
     return MeshConfig(

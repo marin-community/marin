@@ -81,7 +81,7 @@ def without_module(task: TaskSpec, module: str) -> TaskSpec:
 def test_archive_grader_passes_its_golden(machines, name, fixture):
     controls = RECIPES[name].controls
     assert controls is not None
-    report = run_controls(fixture_task(name, fixture), controls=controls, machines=machines)
+    report = run_controls(fixture_task(name, fixture), controls=controls, machines=machines.context())
     statuses = {check.check: check.status for check in report.checks}
     assert statuses == {"golden": CheckStatus.PASS}, report
 
@@ -93,7 +93,7 @@ def test_archive_grader_passes_its_golden(machines, name, fixture):
 )
 def test_archive_grader_reports_an_unimportable_dependency_as_a_grading_failure(machines, name, fixture, module):
     task = without_module(fixture_task(name, fixture), module)
-    result = grade(task, answer_reply(task, "__incorrect_answer__"), machines, GRADING_MEMORY_MB)
+    result = grade(task, answer_reply(task, "[]"), machines, GRADING_MEMORY_MB)
     assert (result.status, result.failure) == (Outcome.INFRA_ERROR, GradingFailure.MISSING_REWARD), result
 
 

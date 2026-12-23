@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import json
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,15 +16,26 @@ import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from rigging.auth import (
+    CF_ACCESS_CLIENT_ID_ENV,
+    CF_ACCESS_CLIENT_ID_HEADER,
+    CF_ACCESS_CLIENT_SECRET_ENV,
+    CF_ACCESS_CLIENT_SECRET_HEADER,
+    CF_ACCESS_TOKEN_HEADER,
+    FINELOG_JWT_AUDIENCE,
     BearerTokenInjector,
+    CfAccessLoginRequired,
+    CfAccessServiceTokenInjector,
+    CfAccessTokenInjector,
+    CfAccessTokenProvider,
     GcpAccessTokenProvider,
     IapCredentialsUnavailable,
     IapLoginRequired,
     IapRefreshTokenProvider,
     IapServiceAccountTokenProvider,
     RefreshingTokenProvider,
-    read_desktop_client,
+    finelog_token_provider,
 )
+from rigging.token_authority import JwksVerifier, JwtSigner, generate_ed25519_keypair, signing_key_from_private_pem
 
 
 class FakeProvider:
@@ -226,7 +237,7 @@ def test_iap_id_token_provider_mints_from_wif_external_account_adc(monkeypatch):
             "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
             "token_url": "https://sts.googleapis.com/v1/token",
             "service_account_impersonation_url": (
-                "https://iamcredentials.googleapis.com/v1/" f"projects/-/serviceAccounts/{sa_email}:generateAccessToken"
+                f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{sa_email}:generateAccessToken"
             ),
             "credential_source": {"file": "/tmp/oidc-token.txt"},
         }
@@ -322,14 +333,6 @@ def test_iap_refresh_token_provider_raises_login_required_when_refresh_fails(mon
         provider.get_token()
 
 
-def test_read_desktop_client_rejects_web_client_secret(tmp_path):
-    secret_file = tmp_path / "web_secret.json"
-    secret_file.write_text(json.dumps({"web": {"client_id": "cid", "client_secret": "secret"}}))
-
-    with pytest.raises(ValueError, match="desktop"):
-        read_desktop_client(str(secret_file))
-
-
 @pytest.fixture
 def renewal_tokens():
     def mint(expiry):
@@ -413,3 +416,126 @@ def test_refreshing_token_renews_without_application_requests(renewal_tokens):
     provider = RefreshingTokenProvider(renewal_tokens(1200), exchange, now=lambda: 1000)
     provider.run(stop)
     assert provider.get_token() == renewed
+
+
+def test_cf_access_token_provider_caches_until_refresh_margin_and_attaches_header(monkeypatch, renewal_tokens):
+    now_wall = [1000.0]
+    now_mono = [500.0]
+    tokens = iter([renewal_tokens(2000), renewal_tokens(4000)])
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout=next(tokens) + "\n", stderr="")
+
+    monkeypatch.setattr("rigging.auth.subprocess.run", fake_run)
+    monkeypatch.setattr("rigging.auth.time.time", lambda: now_wall[0])
+    monkeypatch.setattr("rigging.auth.time.monotonic", lambda: now_mono[0])
+
+    provider = CfAccessTokenProvider("https://iris-hub.oa.dev", refresh_margin=300)
+    first = provider.get_token()
+    # Still within cache window (exp=2000, margin=300 -> cached until mono=1200).
+    now_mono[0] = 1100.0
+    assert provider.get_token() == first
+    assert len(calls) == 1
+    assert calls[0] == ["cloudflared", "access", "token", "-app=https://iris-hub.oa.dev"]
+
+    # Attach via CfAccessTokenInjector (no Bearer prefix).
+    headers: dict[str, str] = {}
+    ctx = MagicMock()
+    ctx.request_headers.return_value = headers
+    CfAccessTokenInjector(provider).on_start_sync(ctx)
+    assert headers == {CF_ACCESS_TOKEN_HEADER: first}
+
+    # Past refresh margin -> re-fetches via cloudflared.
+    now_wall[0] = 1800.0
+    now_mono[0] = 1300.0
+    second = provider.get_token()
+    assert second != first
+    assert len(calls) == 2
+
+
+def test_cf_access_token_provider_raises_login_required_when_missing_or_expired(monkeypatch, renewal_tokens):
+    url = "https://iris-hub.oa.dev"
+    monkeypatch.setattr(
+        "rigging.auth.subprocess.run",
+        lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 1, stdout="", stderr="no token"),
+    )
+    provider = CfAccessTokenProvider(url)
+    with pytest.raises(CfAccessLoginRequired, match=f"cloudflared access login {url}"):
+        provider.get_token()
+
+    expired = renewal_tokens(1)
+    monkeypatch.setattr(
+        "rigging.auth.subprocess.run",
+        lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0, stdout=expired, stderr=""),
+    )
+    with pytest.raises(CfAccessLoginRequired, match=f"cloudflared access login {url}"):
+        provider.get_token()
+
+
+def test_cf_access_service_token_injector_attaches_headers_from_secrets(monkeypatch):
+    monkeypatch.setenv(CF_ACCESS_CLIENT_ID_ENV, "svc-id")
+    monkeypatch.setenv(CF_ACCESS_CLIENT_SECRET_ENV, "svc-secret")
+    headers: dict[str, str] = {}
+    ctx = MagicMock()
+    ctx.request_headers.return_value = headers
+    CfAccessServiceTokenInjector().on_start_sync(ctx)
+    assert headers == {
+        CF_ACCESS_CLIENT_ID_HEADER: "svc-id",
+        CF_ACCESS_CLIENT_SECRET_HEADER: "svc-secret",
+    }
+
+
+def test_finelog_token_provider_mints_caches_and_refreshes_ed25519_jwt(monkeypatch):
+    keypair = generate_ed25519_keypair()
+    signer = JwtSigner(signing_key_from_private_pem(keypair.private_pem), issuer="marina")
+
+    with pytest.raises(ValueError, match="subject"):
+        finelog_token_provider(signer, "")
+
+    now = [1_700_000_000.0]
+    monkeypatch.setattr("rigging.token_authority.time.time", lambda: now[0])
+
+    provider = finelog_token_provider(signer, "marina-sub", ttl_seconds=300, refresh_margin=60, now=lambda: now[0])
+    first = provider.get_token()
+    now[0] += 100.0
+    assert provider.get_token() == first
+
+    header = jwt.get_unverified_header(first)
+    assert header["alg"] == "EdDSA"
+    assert header["kid"] == keypair.kid
+    claims = jwt.decode(
+        first,
+        keypair.public_pem,
+        algorithms=["EdDSA"],
+        audience=FINELOG_JWT_AUDIENCE,
+        options={"verify_exp": False},
+    )
+    assert claims["iss"] == "marina"
+    assert claims["sub"] == "marina-sub"
+    assert claims["aud"] == FINELOG_JWT_AUDIENCE
+
+    now[0] += 150.0  # t + 250s >= exp (t + 300s) - margin (60s)
+    second = provider.get_token()
+    assert second != first
+    second_claims = jwt.decode(
+        second,
+        keypair.public_pem,
+        algorithms=["EdDSA"],
+        audience=FINELOG_JWT_AUDIENCE,
+        options={"verify_exp": False},
+    )
+    assert second_claims["exp"] > claims["exp"]
+
+    # Real wall-clock verification via JwksVerifier.
+    monkeypatch.undo()
+    live_provider = finelog_token_provider(signer, "marina-live")
+    verifier = JwksVerifier(
+        issuers={"marina": [keypair.public_pem]},
+        expected_audiences=frozenset({FINELOG_JWT_AUDIENCE}),
+    )
+    verified = verifier.verify(live_provider.get_token())
+    assert verified.iss == "marina"
+    assert verified.sub == "marina-live"
+    assert verified.aud == FINELOG_JWT_AUDIENCE

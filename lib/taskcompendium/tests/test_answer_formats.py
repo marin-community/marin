@@ -34,6 +34,7 @@ from taskcompendium.models import (
     JsonValueAnswer,
     PlainText,
     Source,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     ToolResult,
@@ -161,24 +162,44 @@ def test_json_answer_rejects_numeric_answer_on_text_task(specification):
 
 
 @pytest.mark.parametrize(
-    "answer_format,response,reward",
+    "answer_format,reference,reply,reward",
     [
-        (Boxed(), r"The answer is \boxed{\frac{1}{2}}.", 1.0),
-        (Boxed(), r"Not \boxed{1}; finally \boxed{\frac{1}{2}}", 1.0),
-        (Boxed(), r"\frac{1}{2}", 1.0),
-        (Boxed(), r"The answer is \boxed{\frac{1}{3}}.", 0.0),
-        (PlainText(), r"The answer is \boxed{\frac{1}{2}}.", 0.0),
+        (Boxed(), r"\frac{1}{2}", r"The answer is \boxed{\frac{1}{2}}.", 1.0),
+        (Boxed(), r"\frac{1}{2}", r"Not \boxed{1}; finally \boxed{\frac{1}{2}}", 1.0),
+        (Boxed(), r"\frac{1}{2}", r"\frac{1}{2}", 1.0),
+        (Boxed(), r"\frac{1}{2}", r"The answer is \boxed{\frac{1}{3}}.", 0.0),
+        (PlainText(), r"\frac{1}{2}", r"The answer is \boxed{\frac{1}{2}}.", 0.0),
+        (Boxed(), "parallelogram", r"$$\boxed{\text{parallelogram}}$$", 1.0),
+        (Boxed(), "parallelogram", r"\boxed{\text{rectangle}}", 0.0),
+        (Boxed(), "parallelogram", r"\boxed{\text{parallelogram}\text{ or rectangle}}", 0.0),
+        (Boxed(), r"\text{parallelogram}", r"\boxed{\text{parallelogram}}", 1.0),
+        (PlainText(), "parallelogram", r"\text{parallelogram}", 0.0),
     ],
 )
-def test_boxed_format_grades_the_last_balanced_box_or_the_whole_message(specification, answer_format, response, reward):
+def test_exact_grades_the_declared_answer_format(specification, answer_format, reference, reply, reward):
     task = _revised(
         specification,
         answer_type=AnswerType.TEXT,
         answer_format=answer_format,
-        grader=verifyit_package(ExactSpec(expected=(r"\frac{1}{2}",))).grader,
+        grader=verifyit_package(ExactSpec(expected=(reference,))).grader,
     )
-    result = grade_answer(task, _attempt(task, _reply(response)))
+    result = grade_answer(task, _attempt(task, _reply(reply)))
     assert (result.status, result.reward) == (Outcome.GRADED, reward)
+
+
+def test_stated_format_appends_no_instruction_and_reads_the_whole_message(specification):
+    task = _revised(
+        specification,
+        context=ConversationInput(events=(TextMessage(role="user", content="Answer in the stated format: Final: 12"),)),
+        answer_type=AnswerType.TEXT,
+        answer_format=StatedFormat(),
+        grader=verifyit_package(ExactSpec(expected=("Final: 12",))).grader,
+    )
+    request = chat_request(task)
+    assert [message["role"] for message in request["messages"]] == ["user"]
+    assert request["messages"][0]["content"] == "Answer in the stated format: Final: 12"
+    result = grade_answer(task, _attempt(task, _reply("Final: 12")))
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
 
 
 def test_plain_text_rejects_tool_call_evidence(specification):

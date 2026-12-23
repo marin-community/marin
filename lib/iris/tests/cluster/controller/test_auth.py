@@ -4,30 +4,38 @@
 """Tests for auth: session cookies, CSRF, default-deny middleware, stateless JWT,
 controller auth setup, and null-auth mode."""
 
+import json
+import time
 from unittest.mock import Mock
+from urllib.parse import quote
 
 import jwt
 import pytest
 import uvicorn
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from cryptography.hazmat.primitives.asymmetric import rsa
 from iris.cluster.bundle import BundleStore
-from iris.cluster.config import AuthConfig, IapAuthConfig, PeerConfig
+from iris.cluster.config import AuthConfig, CfAccessAuthConfig, CfAccessServiceTokenConfig, IapAuthConfig, PeerConfig
 from iris.cluster.controller.auth import (
     _LEGACY_ISSUER,
     CONTROL_PLANE_AUDIENCES,
     FEDERATION_AUDIENCE,
     FEDERATION_PEER_ROLE,
+    FINELOG_AUDIENCE,
     SESSION_TOKEN_TTL_SECONDS,
+    VERIFIED_IDENTITY_HEADER,
     WORKER_TOKEN_TTL_SECONDS,
     WORKER_USER,
     ControllerAuth,
     FederationTokenVerifier,
     JwtTokenManager,
+    NativeProxyIdentityAuthenticator,
     RolePolicy,
     _build_jwt_token_manager,
     _ControlPlaneOrFederationVerifier,
     create_controller_auth,
+    native_proxy_auth_policy,
     request_auth_policy,
     require_persistent_signing_key,
 )
@@ -48,6 +56,10 @@ from iris.testing.controller import worker_backend_descriptor
 from iris.testing.controller_state import ControllerTestState
 from rigging.auth import BearerTokenInjector
 from rigging.server_auth import (
+    ANONYMOUS_ADMIN,
+    CF_ACCESS_ASSERTION_HEADER,
+    AuthDecision,
+    AuthRequest,
     PolicyAuthInterceptor,
     RequestAuthPolicy,
     RouteAuthMiddleware,
@@ -392,6 +404,22 @@ def test_legacy_issuer_still_requires_this_controllers_key():
     named = _build_jwt_token_manager(cluster_name="named", signing_key_pem=_SIGNING_KEY, previous_public_keys=())
     with pytest.raises(ValueError, match="signature"):
         named.verify(forged)
+
+
+def test_unnamed_cluster_finelog_token_uses_legacy_issuer_subject():
+    """Unnamed clusters (cluster_name='') fall back to the signer's legacy issuer for Finelog JWTs."""
+    auth = create_controller_auth(None, cluster_name="", signing_key_pem=_SIGNING_KEY)
+    assert auth.finelog_token_provider is not None
+    token = auth.finelog_token_provider.get_token()
+    assert token is not None
+    claims = jwt.decode(
+        token,
+        _PUBLIC_KEY,
+        algorithms=["EdDSA"],
+        audience=FINELOG_AUDIENCE,
+        issuer=_LEGACY_ISSUER,
+    )
+    assert claims["sub"] == _LEGACY_ISSUER
 
 
 def test_composite_verifier_routes_each_plane_to_its_verifier():
@@ -920,3 +948,179 @@ def test_worker_renews_credential_before_endpoint_discovery(db, log_client, tmp_
         assert worker_token_provider(address, bootstrap, tmp_path).get_token() == renewed
     finally:
         threads.stop()
+
+
+def test_auth_config_parses_cf_access_and_rejects_both_iap_and_cf_access():
+    cfg = AuthConfig.model_validate(
+        {
+            "cf_access": {
+                "url": "https://iris-hub.oa.dev",
+                "team_domain": "openathena.cloudflareaccess.com",
+                "audience": "aud-123",
+                "allowed_domains": ["openathena.ai"],
+                "domain_role": "user",
+                "service_tokens": {
+                    "b0e517057fc3832af4f804ee2c1e0c2f.access": {"user_id": "iris-ci", "role": "admin"},
+                },
+            },
+            "admin_users": ["admin@openathena.ai"],
+        }
+    )
+    assert cfg.provider_kind() == "cf_access"
+    assert cfg.cf_access == CfAccessAuthConfig(
+        url="https://iris-hub.oa.dev",
+        team_domain="openathena.cloudflareaccess.com",
+        audience="aud-123",
+        allowed_domains=["openathena.ai"],
+        domain_role="user",
+        service_tokens={
+            "b0e517057fc3832af4f804ee2c1e0c2f.access": CfAccessServiceTokenConfig(user_id="iris-ci", role="admin")
+        },
+        unprovisioned_role=None,
+    )
+
+    with pytest.raises(ValueError, match="at most one"):
+        AuthConfig.model_validate(
+            {
+                "iap": {"url": "https://iap.example"},
+                "cf_access": {"url": "https://cf.example"},
+            }
+        )
+
+
+def test_create_controller_auth_cf_access_enforces_fail_closed_policy(monkeypatch):
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_jwk = jwt.PyJWK.from_dict(
+        {**jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key(), as_dict=True), "kid": "k1", "alg": "RS256"}
+    )
+    monkeypatch.setattr(jwt.PyJWKClient, "get_signing_key_from_jwt", lambda self, token: public_jwk)
+
+    def sign(claims: dict) -> str:
+        now = int(time.time())
+        return jwt.encode(
+            {
+                "iss": "https://openathena.cloudflareaccess.com",
+                "aud": ["aud-123"],
+                "iat": now - 10,
+                "exp": now + 600,
+                **claims,
+            },
+            private_key,
+            algorithm="RS256",
+            headers={"kid": "k1"},
+        )
+
+    auth = create_controller_auth(
+        AuthConfig(
+            cf_access=CfAccessAuthConfig(
+                url="https://iris-hub.oa.dev",
+                team_domain="openathena.cloudflareaccess.com",
+                audience="aud-123",
+                allowed_domains=["openathena.ai"],
+                domain_role="user",
+                service_tokens={
+                    "b0e517057fc3832af4f804ee2c1e0c2f.access": CfAccessServiceTokenConfig(
+                        user_id="iris-ci", role="admin"
+                    )
+                },
+            ),
+            admin_users=["boss@openathena.ai"],
+            user_roles={"guest@partner.org": "dashboard"},
+        ),
+        cluster_name=_CLUSTER,
+        signing_key_pem=_SIGNING_KEY,
+    )
+    assert auth.provider == "cf_access"
+    assert auth.cf_access_assertion_verifier is not None
+    assert auth.role_policy is not None and auth.role_policy.default_role is None
+    policy = request_auth_policy(auth)
+
+    assert policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"email": "boss@openathena.ai"})}) == (
+        VerifiedIdentity(user_id="boss@openathena.ai", role="admin")
+    )
+    assert policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"email": "guest@partner.org"})}) == (
+        VerifiedIdentity(user_id="guest@partner.org", role="dashboard")
+    )
+    assert policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"email": "dev@openathena.ai"})}) == (
+        VerifiedIdentity(user_id="dev@openathena.ai", role="user")
+    )
+    assert policy.resolve(
+        None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"common_name": "b0e517057fc3832af4f804ee2c1e0c2f.access"})}
+    ) == VerifiedIdentity(user_id="iris-ci", role="admin")
+    with pytest.raises(ValueError, match="caller not authorized"):
+        policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"email": "intruder@evil.com"})})
+    with pytest.raises(ValueError, match="service token not authorized"):
+        policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"common_name": "unknown-bot"})})
+
+
+def test_worker_token_ttl_is_24_hours():
+    auth = create_controller_auth(
+        AuthConfig(trusted_cidrs=["10.0.0.0/8"]), cluster_name=_CLUSTER, signing_key_pem=_SIGNING_KEY
+    )
+    claims = jwt.decode(auth.worker_token, options={"verify_signature": False})
+    assert claims["exp"] - claims["iat"] == 86400 == WORKER_TOKEN_TTL_SECONDS
+
+
+def test_native_proxy_identity_authenticator_fails_closed_when_header_missing(service, verifier):
+    """A missing verified-identity header must never fall back to ANONYMOUS_ADMIN.
+
+    When auth is disabled, the native listener stamps an explicit anonymous
+    identity header; an omitted header means unauthenticated and must be
+    rejected on protected RPCs while public routes remain accessible.
+    """
+    authenticator = NativeProxyIdentityAuthenticator()
+    missing = authenticator.authenticate(AuthRequest(token=None, headers={}))
+    assert missing.decision is AuthDecision.ABSENT
+    assert missing.identity is None
+
+    explicit_anonymous = quote(json.dumps({"user_id": "anonymous", "role": "admin", "audience": None}))
+    anonymous = authenticator.authenticate(
+        AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: explicit_anonymous})
+    )
+    assert anonymous.decision is AuthDecision.AUTHENTICATED
+    assert anonymous.identity == ANONYMOUS_ADMIN
+
+    malformed = authenticator.authenticate(AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: "not-json"}))
+    assert malformed.decision is AuthDecision.REJECTED
+
+    external_policy = RequestAuthPolicy.enforcing(verifier=verifier)
+    proxy_policy = native_proxy_auth_policy(external_policy)
+    with pytest.raises(ValueError, match="Missing authentication"):
+        proxy_policy.resolve(None, headers={})
+
+    dashboard = ControllerDashboard(
+        service,
+        auth_provider="iap",
+        auth_policy=proxy_policy,
+        reported_auth_policy=external_policy,
+    )
+    client = TestClient(dashboard.app)
+
+    # Protected RPCs fail closed when x-iris-verified-identity is absent.
+    for path in (
+        "/iris.cluster.ControllerService/ListJobs",
+        "/%69ris.cluster.ControllerService/ListJobs",
+        "/iris.cluster.EndpointService/ListEndpoints",
+    ):
+        resp = client.post(path, json={}, headers={"Content-Type": "application/json"})
+        assert resp.status_code == 401, f"expected 401 for {path}"
+
+    # An explicit anonymous identity header (stamped by the proxy when auth is
+    # disabled or loopback-trusted) authenticates as ANONYMOUS_ADMIN.
+    ok_resp = client.post(
+        "/iris.cluster.ControllerService/ListJobs",
+        json={},
+        headers={"Content-Type": "application/json", VERIFIED_IDENTITY_HEADER: explicit_anonymous},
+    )
+    assert ok_resp.status_code == 200
+
+    # Public routes remain accessible without the verified-identity header.
+    assert client.get("/").status_code == 200
+    assert client.get("/health").status_code == 200
+    assert client.get("/.well-known/jwks.json").status_code == 200
+    auth_cfg = client.get("/auth/config")
+    assert auth_cfg.status_code == 200
+    assert auth_cfg.json()["authenticated"] is False
+    assert client.get("/static/nonexistent.js").status_code != 401
+    session_resp = client.post("/auth/session", json={"token": _TEST_TOKEN}, headers=CSRF_HEADERS)
+    assert session_resp.status_code == 200
