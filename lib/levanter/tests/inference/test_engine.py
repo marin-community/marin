@@ -1,6 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import gzip
 from dataclasses import replace
 
 import equinox as eqx
@@ -116,6 +117,28 @@ def test_generate_decodes_through_short_context_limit(max_rounds):
     assert result.tokens == [[3] * 9]
 
 
+def test_trace_prefill_with_more_packed_tokens_than_one_sequence(tmp_path):
+    mesh = create_mesh_from_axis_specs(ici_axes={"model": jax.device_count()}, dcn_axes={})
+    with hax.partitioning.set_mesh(mesh):
+        engine = InferenceEngine.from_model_with_config(
+            model=DummyModel(vocab_size=10),  # type: ignore
+            tokenizer=None,
+            config=InferenceEngineConfig(
+                max_seq_len=8,
+                page_size=4,
+                max_pages=8,
+                max_seqs=4,
+                max_seqs_in_prefill=2,
+                max_prefill_size=12,
+                max_queued_tokens=8,
+            ),
+        )
+        engine.write_kernel_jaxprs(str(tmp_path), log_artifacts=False)
+
+    with gzip.open(tmp_path / "run_prefill.hlo.txt.gz", "rt") as stream:
+        assert "tensor<2x8xi32>" in stream.read()
+
+
 def test_generate_admits_waiting_requests_with_reused_pages():
     output_lengths = (1, 5, 2, 4, 3)
     mesh = create_mesh_from_axis_specs(ici_axes={"model": jax.device_count()}, dcn_axes={})
@@ -206,7 +229,7 @@ def test_decode_buckets_preserve_generations_and_bound_kernel_token_shapes(monke
     run_decode = engine_module._run_generation_loop
 
     def record_prefill(state, model, sampler, work, *args):
-        prefill_sizes.append((work.queue.queued_tokens.size, work.prompt_tokens.axis_size("seq")))
+        prefill_sizes.append(work.queue.queued_tokens.size)
         return run_prefill(state, model, sampler, work, *args)
 
     def record_decode(state, model, sampler, capacity, *args):
@@ -240,5 +263,5 @@ def test_decode_buckets_preserve_generations_and_bound_kernel_token_shapes(monke
         result = engine.generate(requests)
 
     assert result.tokens == [[3, 3, 3], [3]]
-    assert prefill_sizes == [(4, 2)]
+    assert prefill_sizes == [4]
     assert decode_sizes == [1, 1]
