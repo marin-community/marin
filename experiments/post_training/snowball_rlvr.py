@@ -77,10 +77,11 @@ _RLVR_PILOT = replace(
     allow_remote_judge=True,
     recipe=replace(
         _TRAIN_MEDIUM_AGENTIC.recipe,
+        layout=replace(_TRAIN_MEDIUM_AGENTIC.recipe.layout, priority="interactive"),
         config=_TRAIN_MEDIUM_AGENTIC.recipe.config.merge(SNOWBALL_RLVR_PATCH),
     ),
     temporary_output=True,
-    budget="88 H100s (cw-rno2a); 10-step multi-domain RLVR pilot + #115 closure compiler",
+    budget="88 H100s (cw-rno2a, interactive); 10-step multi-domain RLVR pilot + #115 closure compiler",
 )
 
 _RLVR_LONG = replace(
@@ -92,10 +93,11 @@ _RLVR_LONG = replace(
     allow_remote_judge=True,
     recipe=replace(
         _TRAIN_LONG_AGENTIC.recipe,
+        layout=replace(_TRAIN_LONG_AGENTIC.recipe.layout, priority="interactive"),
         config=_TRAIN_LONG_AGENTIC.recipe.config.merge(SNOWBALL_RLVR_PATCH),
     ),
     temporary_output=False,
-    budget="256 H100s (cw-rno2a); multi-domain RLVR + #115 closure compiler",
+    budget="256 H100s (cw-rno2a, interactive); multi-domain RLVR + #115 closure compiler",
 )
 
 SNOWBALL_RLVR = ModelPresets(
@@ -141,6 +143,9 @@ def _extract_args(argv: list[str]) -> tuple[str | None, str | None, str, bool, l
     return checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining
 
 
+_ALLOWED_PRIORITIES = frozenset({"interactive", "batch"})
+
+
 def _run_in_iris(
     preset_name: str,
     init: ArtifactHfModel | None,
@@ -150,7 +155,13 @@ def _run_in_iris(
 ) -> int:
     preset = SNOWBALL_RLVR.by_name[preset_name]
     if priority is not None:
-        preset = replace(preset, recipe=replace(preset.recipe, layout=replace(preset.recipe.layout, priority=priority)))
+        if priority.lower() not in _ALLOWED_PRIORITIES:
+            raise ValueError(
+                f"Priority {priority!r} is disallowed for #134 jobs; use one of {sorted(_ALLOWED_PRIORITIES)}"
+            )
+        preset = replace(
+            preset, recipe=replace(preset.recipe, layout=replace(preset.recipe.layout, priority=priority.lower()))
+        )
     tasks = selection_artifact(tasks_ref) if tasks_ref is not None else None
     built = rl.build_experiment(preset, table=SNOWBALL_RLVR, tasks=tasks, init=init, validate_plan=True)
     run_artifacts(*built.runs)

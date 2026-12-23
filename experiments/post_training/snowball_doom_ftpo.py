@@ -500,11 +500,20 @@ def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, s
     return checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining
 
 
+_ALLOWED_PRIORITIES = frozenset({"interactive", "batch"})
+
+
 def _run_in_iris(preset_name: str, init: ArtifactHfModel | None, *, priority: str | None = None) -> int:
     """Build and execute one preset graph directly inside an already-running Iris root job."""
     preset = SNOWBALL_DOOM.by_name[preset_name]
     if priority is not None:
-        preset = replace(preset, recipe=replace(preset.recipe, layout=replace(preset.recipe.layout, priority=priority)))
+        if priority.lower() not in _ALLOWED_PRIORITIES:
+            raise ValueError(
+                f"Priority {priority!r} is disallowed for #134 jobs; use one of {sorted(_ALLOWED_PRIORITIES)}"
+            )
+        preset = replace(
+            preset, recipe=replace(preset.recipe, layout=replace(preset.recipe.layout, priority=priority.lower()))
+        )
     built = rl.build_experiment(preset, table=SNOWBALL_DOOM, init=init, validate_plan=True)
     run_artifacts(*built.runs)
     return 0
