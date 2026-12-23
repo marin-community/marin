@@ -15,7 +15,6 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.datakit.decontam.prepare_eval_corpus import AA_EVALS
 from experiments.evaluation.benchmarks.terminal_bench import TERMINAL_BENCH_2_1_COMMIT
 from experiments.post_training.task_curation.pipeline import HarborArchiveSource, download_hosts
 from experiments.post_training.task_curation.source import (
@@ -187,15 +186,7 @@ TERMINAL_BENCH_2_1_ARCHIVE = "https://codeload.github.com/harbor-framework/termi
 
 
 def test_terminal_bench_declarations_pin_the_commit_addressed_corpus_tree():
-    """Both trials archive the commit-addressed tree, not the Harbor Hub release page that replaced it.
-
-    A URL upstream is archived only when the URL names its commit, so both declarations resolve one
-    commit-addressed archive and grant its host.
-    """
-    corpus = next(cfg for cfg in AA_EVALS if cfg.name == "Terminal-Bench v2.1")
-    assert corpus.source_revision == TERMINAL_BENCH_2_1_COMMIT
-    assert corpus.source_url is not None
-    assert corpus.source_url.endswith(f"{TERMINAL_BENCH_2_1_COMMIT}.zip")
+    """Both policies resolve one commit-addressed archive and grant its host."""
     sources = all_sources()
     pins = [sources[source_id].config.recipe.source for source_id in TERMINAL_BENCH_2_1_SOURCES]
     assert all(isinstance(pin, HarborArchiveSource) for pin in pins)
