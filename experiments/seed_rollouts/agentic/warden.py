@@ -5,11 +5,11 @@
 
 The program's rule is a one-hour idle purge over every sandbox in the accounts the lanes may use, and
 the sandbox fleet only stays inside its quotas if that runs whether or not capacity looks short. This
-loops: one full purge and one headroom reading every interval, each written to the lane's status object
-so a check-in can read what the account looked like without opening a job.
+loops: one purge per account and one headroom reading every interval, each written to the lane's status
+object so a check-in can read what the accounts looked like without opening a job.
 
-The purge itself is Shellbox's own account-wide command, which re-reads each sandbox's activity before
-deleting it and skips any it cannot classify.
+The purge is Shellbox's own account command, which re-reads each sandbox's activity by exact ID before
+deleting it, skips any it cannot classify, and appends every decision to its ledger.
 
     uv run --no-sync python experiments/seed_rollouts/agentic/warden.py \
       --out s3://.../rollouts-20261222-agentic/warden.json
@@ -26,19 +26,25 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 IDLE_THRESHOLD_MINUTES = 60
-# The purge's own append-only record of what it deleted, read back into the status object below.
+# The accounts this lane may use, each purged through its own named credential.
+ACCOUNT_KEYS = ("DAYTONA_DATA_API_KEY", "DAYTONA_RL_API_KEY")
+# The purge's own append-only record of every decision it made.
 PURGE_LEDGER = "/tmp/daytona-stale-deletions.jsonl"
-# The account-wide purge and the headroom reading, both Shellbox entry points the job's extras install.
-PURGE = (
-    "shellbox-daytona-stale",
-    "--all",
-    "--delete",
-    "--threshold",
-    str(IDLE_THRESHOLD_MINUTES),
-    "--ledger",
-    PURGE_LEDGER,
-)
 USAGE = ("shellbox-daytona-usage", "--all", "--cpu", "4", "--memory-gib", "8", "--disk-gib", "10", "--json")
+
+
+def purge_command(key_env: str) -> tuple[str, ...]:
+    """The account-wide idle purge of one account, recorded in the shared deletion ledger."""
+    return (
+        "shellbox-daytona-stale",
+        "--api-key-env",
+        key_env,
+        "--delete",
+        "--threshold",
+        str(IDLE_THRESHOLD_MINUTES),
+        "--ledger",
+        PURGE_LEDGER,
+    )
 
 
 def run(command: tuple[str, ...]) -> dict:
@@ -67,15 +73,23 @@ def main() -> None:
     configure_coreweave_s3()
     rounds = 0
     while True:
+        purges = [run(purge_command(key_env)) for key_env in ACCOUNT_KEYS]
         entry = {
             "observed_at": datetime.now(UTC).isoformat(),
-            "purge": run(PURGE),
+            "purge": purges,
             "purged_records": purge_records(),
             "usage": run(USAGE),
         }
         StoragePath(arguments.out).write_text(json.dumps(entry, indent=1, sort_keys=True))
         print(
-            json.dumps({"at": entry["observed_at"], "purge": entry["purge"]["exit"], "usage": entry["usage"]["exit"]}),
+            json.dumps(
+                {
+                    "at": entry["observed_at"],
+                    "purge": [account["exit"] for account in purges],
+                    "records": entry["purged_records"],
+                    "usage": entry["usage"]["exit"],
+                }
+            ),
             flush=True,
         )
         rounds += 1
