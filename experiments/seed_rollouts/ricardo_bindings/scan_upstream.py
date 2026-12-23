@@ -36,6 +36,7 @@ from experiments.seed_rollouts.ricardo_bindings.config import (
     KEPT_ROWS,
     POOL,
     PREFIX,
+    RICARDO_SOURCE,
     SCAN_REPORT,
     SCAN_TASKS,
     SPLIT_CORPORA,
@@ -53,7 +54,7 @@ from experiments.seed_rollouts.ricardo_bindings.match import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("ricardo-scan")
 
-RICARDO = "Ricardo Stage 3"
+RICARDO = RICARDO_SOURCE
 RICARDO_REPO = "ricdomolm/deepseek-synthetic"
 RICARDO_REVISION = "68135eb233746d430197a9cc2da295a4e4409857"
 PROMPT_COLUMNS = ("prompt", "instruction", "question", "messages", "input", "text")
@@ -70,11 +71,27 @@ class ScanState:
     verified: int = 0
 
 
+@dataclass(frozen=True)
+class UpstreamReport:
+    scanned_rows: int
+    verified_kept_rows: int
+    upstream_rows_by_split: dict[str, int]
+    upstream_unique_tasks_by_split: dict[str, int]
+
+
 @dataclass
 class ScanResult:
     tasks: dict[tuple[str, str], UpstreamTask]
     kept_rows: list[dict[str, Any]]
-    report: dict[str, Any]
+    report: UpstreamReport
+
+
+@dataclass
+class CorpusStats:
+    alias_hit_tasks: int = 0
+    repo_hit_tasks: int = 0
+    prompt_hit_tasks: int = 0
+    fuzzy_tasks: int = 0
 
 
 @dataclass
@@ -272,58 +289,108 @@ def scan_upstream(pool: dict[int, dict[str, Any]], fs: AbstractFileSystem, split
         raise ValueError(f"verified {state.verified} kept rows but the 7 target splits hold {expected_target}")
     if len(state.kept_rows) != expected_target:
         raise ValueError(f"recorded {len(state.kept_rows)} kept rows but the 7 target splits hold {expected_target}")
-    report = {
-        "scanned_rows": sum(state.split_rows.values()),
-        "verified_kept_rows": state.verified,
-        "upstream_rows_by_split": dict(sorted(state.split_rows.items())),
-        "upstream_unique_tasks_by_split": {key: len(value) for key, value in sorted(state.split_unique_ids.items())},
-    }
+    report = UpstreamReport(
+        scanned_rows=sum(state.split_rows.values()),
+        verified_kept_rows=state.verified,
+        upstream_rows_by_split=dict(sorted(state.split_rows.items())),
+        upstream_unique_tasks_by_split={key: len(value) for key, value in sorted(state.split_unique_ids.items())},
+    )
     return ScanResult(tasks=state.tasks, kept_rows=state.kept_rows, report=report)
 
 
-def _corpus_stats(match: TaskMatch, name: str, stats: dict[str, Any]) -> None:
+def _accumulate_corpus_stats(match: TaskMatch, name: str, stats: CorpusStats) -> None:
     entry = match.corpora[name]
-    if entry.alias_hits:
-        stats["alias_hit_tasks"] += 1
-    if entry.repo_hits:
-        stats["repo_hit_tasks"] += 1
-    if entry.prompt_kind != "none":
-        stats["prompt_hit_tasks"] += 1
-    if entry.prompt_kind == "fuzzy":
-        stats["fuzzy_tasks"] += 1
+    stats.alias_hit_tasks += int(bool(entry.alias_hits))
+    stats.repo_hit_tasks += int(bool(entry.repo_hits))
+    stats.prompt_hit_tasks += int(entry.prompt_kind != "none")
+    stats.fuzzy_tasks += int(entry.prompt_kind == "fuzzy")
+
+
+def _matched_corpus_task(result: TaskMatch, corpus_tasks: dict[str, dict[str, CorpusTask]]) -> CorpusTask | None:
+    if not result.bound_tasks or result.bound_corpus is None:
+        return None
+    return corpus_tasks.get(result.bound_corpus, {}).get(result.bound_tasks[0])
+
+
+def _task_row(task: UpstreamTask, result: TaskMatch, split: str, corpus_task: CorpusTask | None) -> dict[str, Any]:
+    prompt = task.best_prompt()
+    return {
+        "SPLIT": split,
+        "UPSTREAM_TASK_ID": task.upstream_task_id,
+        "KEPT_ROW_COUNT": task.row_count,
+        "BOUND": result.bound,
+        "BOUND_CORPUS": result.bound_corpus,
+        "BOUND_TASK_SPEC_ID": result.bound_tasks[0] if result.bound_tasks else None,
+        "TASK_SPEC_IMAGE": corpus_task.image if corpus_task else None,
+        "TASK_SPEC_IMAGE_DIGEST": corpus_task.image_digest if corpus_task else None,
+        "TASK_SPEC_GRADER": corpus_task.grader if corpus_task else None,
+        "MATCH_KIND": result.match_kind,
+        "MATCH_SCORE": result.match_score,
+        "MATCH_DETAIL_JSON": json.dumps(dataclasses.asdict(result), sort_keys=True),
+        "REPOS_JSON": json.dumps(sorted(task.repos), sort_keys=True),
+        "COMMITS_JSON": json.dumps(sorted(task.commits), sort_keys=True),
+        "IDENTIFIERS_JSON": json.dumps(sorted(task.identifiers), sort_keys=True),
+        "RECORD_TYPES_JSON": json.dumps(dict(sorted(task.record_types.items())), sort_keys=True),
+        "PROMPT_CHARS": len(prompt),
+        "PROMPT_SAMPLE": normalized_text(prompt)[:500],
+        "PROMPT_SHA256": hashlib.sha256(normalized_text(prompt).encode()).hexdigest(),
+    }
+
+
+def _split_summary(
+    split: str,
+    split_tasks: list[UpstreamTask],
+    corpus_stats: dict[str, CorpusStats],
+    examples: list[dict[str, Any]],
+    matched_tasks: int,
+    matched_rows: int,
+    repo_hit_rows: int,
+    max_prompt_score: float,
+    split_counts: dict[str, int],
+    report: UpstreamReport,
+) -> dict[str, Any]:
+    kept_total = split_counts.get(split, 0)
+    return {
+        "kept_rows": kept_total,
+        "upstream_rows": report.upstream_rows_by_split.get(split, 0),
+        "upstream_unique_tasks": report.upstream_unique_tasks_by_split.get(split, 0),
+        "kept_unique_tasks": len(split_tasks),
+        "matched_kept_tasks": matched_tasks,
+        "matched_kept_rows": matched_rows,
+        "match_rate_rows": matched_rows / kept_total if kept_total else None,
+        "match_rate_tasks": matched_tasks / len(split_tasks) if split_tasks else None,
+        "repo_hit_rows": repo_hit_rows,
+        "max_prompt_similarity": round(max_prompt_score, 4),
+        "corpora": {name: dataclasses.asdict(stats) for name, stats in corpus_stats.items()},
+        "examples": examples,
+    }
 
 
 def _match_kept_tasks(
     tasks: dict[tuple[str, str], UpstreamTask],
     corpora: dict[str, list[CorpusTask]],
     split_counts: dict[str, int],
-    scan_report: dict[str, Any],
+    report: UpstreamReport,
 ) -> MatchReport:
     indexes = build_indexes(corpora)
+    corpus_tasks = {name: {task.task_spec_id: task for task in corpus_tasks_} for name, corpus_tasks_ in corpora.items()}
     task_rows: list[dict[str, Any]] = []
     summary: dict[str, Any] = {}
     for split in sorted(TARGET_SPLITS):
         split_tasks = [task for (task_split, _), task in tasks.items() if task_split == split]
         corpus_names = list(SPLIT_CORPORA[split])
-        matched_tasks = 0
-        matched_rows = 0
-        repo_hit_rows = 0
+        matched_tasks = matched_rows = repo_hit_rows = 0
         max_prompt_score = 0.0
-        corpus_stats: dict[str, dict[str, int]] = {
-            name: {"alias_hit_tasks": 0, "repo_hit_tasks": 0, "prompt_hit_tasks": 0, "fuzzy_tasks": 0}
-            for name in corpus_names
-        }
-        examples = []
+        corpus_stats = {name: CorpusStats() for name in corpus_names}
+        examples: list[dict[str, Any]] = []
         for task in sorted(split_tasks, key=lambda item: item.upstream_task_id):
             result = match_upstream_task(task, indexes, corpus_names)
-            if result.bound:
-                matched_tasks += 1
-                matched_rows += task.row_count
+            matched_tasks += int(result.bound)
+            matched_rows += task.row_count if result.bound else 0
             for name in corpus_names:
-                entry = result.corpora[name]
-                _corpus_stats(result, name, corpus_stats[name])
-                max_prompt_score = max(max_prompt_score, entry.prompt_score)
-                if entry.repo_hits:
+                _accumulate_corpus_stats(result, name, corpus_stats[name])
+                max_prompt_score = max(max_prompt_score, result.corpora[name].prompt_score)
+                if result.corpora[name].repo_hits:
                     repo_hit_rows += task.row_count
             if result.bound and len(examples) < 20:
                 examples.append(
@@ -333,42 +400,19 @@ def _match_kept_tasks(
                         "match_kind": result.match_kind,
                     }
                 )
-            prompt = task.best_prompt()
-            task_rows.append(
-                {
-                    "SPLIT": split,
-                    "UPSTREAM_TASK_ID": task.upstream_task_id,
-                    "KEPT_ROW_COUNT": task.row_count,
-                    "BOUND": result.bound,
-                    "BOUND_CORPUS": result.bound_corpus,
-                    "BOUND_TASK_SPEC_ID": result.bound_tasks[0] if result.bound_tasks else None,
-                    "MATCH_KIND": result.match_kind,
-                    "MATCH_SCORE": result.match_score,
-                    "MATCH_DETAIL_JSON": json.dumps(dataclasses.asdict(result), sort_keys=True),
-                    "REPOS_JSON": json.dumps(sorted(task.repos), sort_keys=True),
-                    "COMMITS_JSON": json.dumps(sorted(task.commits), sort_keys=True),
-                    "IDENTIFIERS_JSON": json.dumps(sorted(task.identifiers), sort_keys=True),
-                    "RECORD_TYPES_JSON": json.dumps(dict(sorted(task.record_types.items())), sort_keys=True),
-                    "PROMPT_CHARS": len(prompt),
-                    "PROMPT_SAMPLE": normalized_text(prompt)[:500],
-                    "PROMPT_SHA256": hashlib.sha256(normalized_text(prompt).encode()).hexdigest(),
-                }
-            )
-        kept_total = split_counts.get(split, 0)
-        summary[split] = {
-            "kept_rows": kept_total,
-            "upstream_rows": scan_report["upstream_rows_by_split"].get(split, 0),
-            "upstream_unique_tasks": scan_report["upstream_unique_tasks_by_split"].get(split, 0),
-            "kept_unique_tasks": len(split_tasks),
-            "matched_kept_tasks": matched_tasks,
-            "matched_kept_rows": matched_rows,
-            "match_rate_rows": matched_rows / kept_total if kept_total else None,
-            "match_rate_tasks": matched_tasks / len(split_tasks) if split_tasks else None,
-            "repo_hit_rows": repo_hit_rows,
-            "max_prompt_similarity": round(max_prompt_score, 4),
-            "corpora": corpus_stats,
-            "examples": examples,
-        }
+            task_rows.append(_task_row(task, result, split, _matched_corpus_task(result, corpus_tasks)))
+        summary[split] = _split_summary(
+            split,
+            split_tasks,
+            corpus_stats,
+            examples,
+            matched_tasks,
+            matched_rows,
+            repo_hit_rows,
+            max_prompt_score,
+            split_counts,
+            report,
+        )
     return MatchReport(
         task_rows=task_rows,
         splits=summary,
@@ -389,6 +433,9 @@ def _write_outputs(
                 ("BOUND", pa.bool_()),
                 ("BOUND_CORPUS", pa.string()),
                 ("BOUND_TASK_SPEC_ID", pa.string()),
+                ("TASK_SPEC_IMAGE", pa.string()),
+                ("TASK_SPEC_IMAGE_DIGEST", pa.string()),
+                ("TASK_SPEC_GRADER", pa.string()),
                 ("MATCH_KIND", pa.string()),
                 ("MATCH_SCORE", pa.float64()),
                 ("MATCH_DETAIL_JSON", pa.string()),
@@ -405,7 +452,11 @@ def _write_outputs(
     kept_table = pa.Table.from_pylist(scan_result.kept_rows)
     report = {
         "pool": POOL,
-        "upstream": {"repo": RICARDO_REPO, "revision": RICARDO_REVISION, **scan_result.report},
+        "upstream": {
+            "repo": RICARDO_REPO,
+            "revision": RICARDO_REVISION,
+            **dataclasses.asdict(scan_result.report),
+        },
         "corpora_sizes": match_report.corpora_sizes,
         "splits": match_report.splits,
     }

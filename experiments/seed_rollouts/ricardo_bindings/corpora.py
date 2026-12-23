@@ -151,10 +151,18 @@ def _atlas_repo_keys(corpus: str, harbor_path: str, manifest: dict[str, Any] | N
     return tuple(sorted(keys))
 
 
-def _parse_atlas_task(row: dict[str, Any], corpus: str, manifest: dict[str, Any] | None = None) -> CorpusTask:
-    task_json = _decode_task_json(row["task_json"])
-    labels = task_json.get("labels") or {}
-    harbor_path = str(labels.get("harbor_path") or row["task_id"])
+def _atlas_harbor_path(task_json: dict[str, Any], task_id: Any) -> str:
+    return str((task_json.get("labels") or {}).get("harbor_path") or task_id)
+
+
+def _parse_atlas_task(
+    row: dict[str, Any],
+    corpus: str,
+    source_key: str,
+    task_json: dict[str, Any],
+    harbor_path: str,
+    manifest: dict[str, Any] | None = None,
+) -> CorpusTask:
     prompt = clean_prompt(row.get("prompt") or "")
     if not prompt:
         events = (task_json.get("context") or {}).get("events") or []
@@ -166,7 +174,7 @@ def _parse_atlas_task(row: dict[str, Any], corpus: str, manifest: dict[str, Any]
         corpus=corpus,
         task_spec_id=harbor_path,
         prompt=prompt,
-        repo_keys=_atlas_repo_keys(corpus, harbor_path, manifest),
+        repo_keys=_atlas_repo_keys(source_key, harbor_path, manifest),
         aliases=tuple(sorted({harbor_path, str(row["task_id"])})),
         image=image,
         image_digest=digest,
@@ -187,8 +195,8 @@ def _load_atlas_corpus(corpus: str, url: str, source_key: str) -> list[CorpusTas
     tasks = []
     for row in table.to_pylist():
         task_json = _decode_task_json(row["task_json"])
-        harbor_path = str((task_json.get("labels") or {}).get("harbor_path") or row["task_id"])
-        tasks.append(_parse_atlas_task(row, corpus, manifests.get(harbor_path)))
+        harbor_path = _atlas_harbor_path(task_json, row["task_id"])
+        tasks.append(_parse_atlas_task(row, corpus, source_key, task_json, harbor_path, manifests.get(harbor_path)))
     log.info("loaded %d tasks for %s", len(tasks), corpus)
     return tasks
 

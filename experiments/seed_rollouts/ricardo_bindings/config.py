@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+RICARDO_SOURCE = "Ricardo Stage 3"
 PREFIX = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222"
 POOL = f"{PREFIX}/seed_tasks.filtered.mode.parquet"
 SCAN_DIR = f"{PREFIX}/ricardo_bindings"

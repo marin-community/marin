@@ -27,10 +27,10 @@ from experiments.seed_rollouts.ricardo_bindings.config import (
     KEPT_ROWS,
     NO_CORPUS,
     PREFIX,
+    RICARDO_SOURCE,
     SCAN_TASKS,
     SPLIT_TARGETS,
 )
-from experiments.seed_rollouts.ricardo_bindings.corpora import CorpusTask, load_corpora
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("ricardo-bind")
@@ -70,44 +70,32 @@ def _reason(split: str, scan: dict[str, Any] | None) -> str | None:
     return f"synthetic task targeting {SPLIT_TARGETS.get(split, split)}; no corpus TaskSpec match"
 
 
-def _corpus_tasks(scan_rows: list[dict[str, Any]]) -> dict[str, dict[str, CorpusTask]]:
-    if not any(row["BOUND"] for row in scan_rows):
-        return {}
-    return {name: {task.task_spec_id: task for task in tasks} for name, tasks in load_corpora().items()}
-
-
 def _binding_rows(
     kept_rows: list[dict[str, Any]],
     scans: dict[tuple[str, str], dict[str, Any]],
-    corpora: dict[str, dict[str, CorpusTask]],
 ) -> list[dict[str, Any]]:
     rows = []
     for kept in kept_rows:
         split = kept["SPLIT"]
         scan = scans.get((split, kept["UPSTREAM_TASK_ID"]))
         bound = bool(scan and scan["BOUND"])
-        task_spec_id = image = digest = grader = corpus_name = None
-        if bound:
-            corpus_name = scan.get("BOUND_CORPUS")
-            task_spec_id = scan.get("BOUND_TASK_SPEC_ID")
-            task = corpora.get(corpus_name or "", {}).get(task_spec_id or "")
-            if task is not None:
-                image, digest, grader = task.image, task.image_digest, task.grader
+        if bound and not (scan and scan.get("BOUND_TASK_SPEC_ID")):
+            raise ValueError(f"bound scan row for {kept['UPSTREAM_TASK_ID']} has no TaskSpec id")
         rows.append(
             {
                 "POOL_TASK_KEY": kept["POOL_TASK_KEY"],
                 "POOL_TASK_ID": kept["POOL_TASK_ID"],
-                "SOURCE": "Ricardo Stage 3",
+                "SOURCE": RICARDO_SOURCE,
                 "SPLIT": split,
                 "ORIG_IDX": int(kept["ORIG_IDX"]),
                 "UPSTREAM_TASK_ID": kept["UPSTREAM_TASK_ID"],
                 "UPSTREAM_RECORD_TYPE": kept["RECORD_TYPE"],
                 "BOUND": bound,
-                "BOUND_CORPUS": corpus_name,
-                "TASK_SPEC_ID": task_spec_id,
-                "TASK_SPEC_IMAGE": image,
-                "TASK_SPEC_IMAGE_DIGEST": digest,
-                "TASK_SPEC_GRADER": grader,
+                "BOUND_CORPUS": scan.get("BOUND_CORPUS") if scan else None,
+                "TASK_SPEC_ID": scan.get("BOUND_TASK_SPEC_ID") if scan else None,
+                "TASK_SPEC_IMAGE": scan.get("TASK_SPEC_IMAGE") if scan else None,
+                "TASK_SPEC_IMAGE_DIGEST": scan.get("TASK_SPEC_IMAGE_DIGEST") if scan else None,
+                "TASK_SPEC_GRADER": scan.get("TASK_SPEC_GRADER") if scan else None,
                 "MATCH_KIND": scan.get("MATCH_KIND") if scan else None,
                 "MATCH_SCORE": scan.get("MATCH_SCORE") if scan else None,
                 "REASON": None if bound else _reason(split, scan),
@@ -131,7 +119,7 @@ def main() -> None:
     scan_rows = _read(fs, args.scan_tasks)
     kept_rows = _read(fs, args.kept_rows)
     scans = {(row["SPLIT"], row["UPSTREAM_TASK_ID"]): row for row in scan_rows}
-    rows = _binding_rows(kept_rows, scans, _corpus_tasks(scan_rows))
+    rows = _binding_rows(kept_rows, scans)
     rows_by_split: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for row in rows:
         rows_by_split[row["SPLIT"]].append(row)
@@ -140,7 +128,7 @@ def main() -> None:
     report_splits: dict[str, Any] = {}
     for split in sorted(rows_by_split):
         split_rows = rows_by_split[split]
-        path = f"{args.out_dir}/{split}.parquet"
+        path = f"{args.out_dir.rstrip('/')}/{split}.parquet"
         with fs.open(path, "wb") as stream:
             pq.write_table(pa.Table.from_pylist(split_rows, schema=schema), stream)
         bound_rows = sum(1 for row in split_rows if row["BOUND"])
