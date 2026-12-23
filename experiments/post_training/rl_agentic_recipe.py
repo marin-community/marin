@@ -98,7 +98,7 @@ ROLLOUT_DEFAULT_LIMITS = RecipePatch(
                     "tool_turn_timeout": None,
                     "total_turn_timeout": None,
                     "command_timeout": None,
-                    "verifier_timeout": VERIFIER_TIMEOUT,
+                    "verifier_timeout": None,
                 },
                 "task_machine": {
                     "startup_timeout": SWESMITH_MACHINE.startup_timeout,
