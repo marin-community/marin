@@ -402,12 +402,13 @@ def _big_mochi_preset() -> Preset:
 _BIG_MOCHI = _big_mochi_preset()
 
 # Big Mochi under the rollout timeout default.
+_RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"
 _RL_ABLATIONS_MOCHI_DEFAULT_LIMITS = ROLLOUT_DEFAULT_LIMITS.merge(
     RecipePatch(environment=sections.Environment(task_sessions={"task_spec": {"task_machine": {"memory_mb": 4096}}}))
 )
 _RL_ABLATIONS_MOCHI_DEFAULT_BASE = agentic_preset(
     _BIG_MOCHI_CORE,
-    name="rl-ablations-mochi-default",
+    name=_RL_ABLATIONS_MOCHI_DEFAULT_NAME,
     limits=_RL_ABLATIONS_MOCHI_DEFAULT_LIMITS,
 )
 _RL_ABLATIONS_MOCHI_TURN_LIMIT = _RL_ABLATIONS_MOCHI_DEFAULT_BASE.recipe.config.context_budget.max_turns
@@ -436,7 +437,7 @@ _RL_ABLATIONS_MOCHI_DEFAULT_CONFIG = _RL_ABLATIONS_MOCHI_DEFAULT_BASE.recipe.con
 )
 _RL_ABLATIONS_MOCHI_DEFAULT = replace(
     _BIG_MOCHI,
-    name="rl-ablations-mochi-default",
+    name=_RL_ABLATIONS_MOCHI_DEFAULT_NAME,
     recipe=replace(_BIG_MOCHI.recipe, config=_RL_ABLATIONS_MOCHI_DEFAULT_CONFIG),
     rack_recipes={
         racks: replace(recipe, config=_RL_ABLATIONS_MOCHI_DEFAULT_CONFIG)

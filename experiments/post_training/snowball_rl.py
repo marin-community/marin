@@ -424,7 +424,7 @@ _TRAIN_LONG_AGENTIC = agentic_preset(
     ).merge(_AGENTIC_PATCH),
 )
 
-# 112 H100: ten trainer nodes and four DP8/EP8 engines (marin#11969, closing comment 7092229159).
+# 112 H100: ten trainer nodes and four DP8/EP8 engines.
 _ABLATION_PLAN = replace(_AGENTIC_PLAN, num_inference_engines=4)
 _ABLATION_LAYOUT = replace(
     _AGENTIC_LAYOUT,

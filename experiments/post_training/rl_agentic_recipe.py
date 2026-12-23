@@ -84,14 +84,16 @@ def agentic_limits(
 
 
 # The rollout timeout default: no deadline on a turn, tool call, or command; one 30-minute attempt.
+ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT = 1800
+ROLLOUT_DEFAULT_STALL_TIMEOUT = 3600
 _SWESMITH_TASK_MACHINE = SWESMITH_MACHINE.model_dump(include={"network", "cpus", "storage_mb", "gpus"}, mode="json")
 ROLLOUT_DEFAULT_LIMITS = RecipePatch(
     environment=sections.Environment(
         task_sessions={
-            "daytona": {"ttl_minutes": 30},
+            "daytona": {"ttl_minutes": (ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT + 59) // 60},
             "task_spec": {
                 "session": {
-                    "attempt_timeout": 1800,
+                    "attempt_timeout": ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT,
                     "model_turn_timeout": None,
                     "tool_turn_timeout": None,
                     "total_turn_timeout": None,
@@ -107,7 +109,11 @@ ROLLOUT_DEFAULT_LIMITS = RecipePatch(
             },
         }
     ),
-    trainer=sections.Trainer(algorithm=sections.Algorithm(group_admission=sections.GroupAdmission(stall_timeout=3600))),
+    trainer=sections.Trainer(
+        algorithm=sections.Algorithm(
+            group_admission=sections.GroupAdmission(stall_timeout=ROLLOUT_DEFAULT_STALL_TIMEOUT)
+        )
+    ),
 )
 
 
