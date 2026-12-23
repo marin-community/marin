@@ -4,6 +4,7 @@
 """The retained research cohort and the image-local retrieval runtime agree on one contract."""
 
 import json
+from pathlib import Path
 
 import pytest
 from shellbox.machine import CommandSemantics
@@ -73,6 +74,8 @@ PUBLISHED_TOOLS = [
 """The tools the same published row advertises."""
 
 STATE = OpenResearcherState.model_validate(PUBLISHED_STATE)
+ROOT = Path("/opt/openresearcher")
+"""The image root the runtime reads; every retrieval test injects a fake index instead."""
 
 
 def requirement(state: dict = PUBLISHED_STATE | {"index_manifest_sha256": "a" * 64}) -> ProviderRequirement:
@@ -140,7 +143,19 @@ def test_a_row_whose_state_or_tools_drifted_from_the_contract_is_rejected(drift)
         openresearcher_retained.retrieval_task(drifted.model_dump_json())
 
 
-class FakeDocument:
+class FakeJavaDocument:
+    """A hit's stored fields, which the JVM exposes through ``get`` rather than ``raw``."""
+
+    def __init__(self, contents: str):
+        self.contents = contents
+
+    def get(self, _field: str) -> str:
+        return json.dumps({"contents": self.contents})
+
+
+class FakeStoredDocument:
+    """A document fetched by docid, which Pyserini wraps with ``raw``."""
+
     def __init__(self, contents: str):
         self.contents = contents
 
@@ -150,7 +165,7 @@ class FakeDocument:
 
 class FakeHit:
     def __init__(self, docid: str, score: float, contents: str):
-        self.docid, self.score, self.lucene_document = docid, score, FakeDocument(contents)
+        self.docid, self.score, self.lucene_document = docid, score, FakeJavaDocument(contents)
 
 
 class FakeIndex:
@@ -163,8 +178,8 @@ class FakeIndex:
         self.queries.append(query)
         return [FakeHit(docid, 1.0 - index / 10, text) for index, (docid, text) in enumerate(self.documents.items())][:k]
 
-    def doc(self, docid: str) -> FakeDocument | None:
-        return None if (text := self.documents.get(docid)) is None else FakeDocument(text)
+    def doc(self, docid: str) -> FakeStoredDocument | None:
+        return None if (text := self.documents.get(docid)) is None else FakeStoredDocument(text)
 
     def close(self) -> None:
         self.closed = True
@@ -188,40 +203,38 @@ def index(monkeypatch):
     return searcher
 
 
-def test_search_truncates_each_snippet_to_the_states_budget_and_closes_the_index(index, tmp_path):
+def test_search_truncates_each_snippet_to_the_states_budget_and_closes_the_index(index):
     state = PUBLISHED_STATE | {"snippet_max_tokens": 3}
-    hits = retrieval.retrieve({"name": "search", "arguments": {"query": "anything"}, "state": state}, state, tmp_path)
+    hits = retrieval.retrieve({"name": "search", "arguments": {"query": "anything"}, "state": state}, state, ROOT)
     assert [hit["docid"] for hit in hits] == ["first", "second"]
     assert hits[0]["snippet"] == "w0 w1 w2"
     assert hits[1]["snippet"] == "short"
     assert index.queries == ["anything"] and index.closed
 
 
-def test_a_snippet_within_budget_is_the_document_body_unchanged(index, tmp_path):
+def test_a_snippet_within_budget_is_the_document_body_unchanged():
     text = "one two"
     assert retrieval.snippet(text, WordTokenizer(), 2) == text
 
 
-def test_get_document_returns_the_complete_body_and_closes_the_index(index, tmp_path):
+def test_get_document_returns_the_complete_body_and_closes_the_index(index):
     state = PUBLISHED_STATE
     assert retrieval.retrieve(
-        {"name": "get_document", "arguments": {"docid": "first"}, "state": state}, state, tmp_path
+        {"name": "get_document", "arguments": {"docid": "first"}, "state": state}, state, ROOT
     ) == {"docid": "first", "text": "one two three four five"}
     assert index.closed
 
 
-def test_an_unknown_docid_is_absent_rather_than_empty(index, tmp_path):
+def test_an_unknown_docid_is_absent_rather_than_empty(index):
     state = PUBLISHED_STATE
     assert (
-        retrieval.retrieve({"name": "get_document", "arguments": {"docid": "missing"}, "state": state}, state, tmp_path)
+        retrieval.retrieve({"name": "get_document", "arguments": {"docid": "missing"}, "state": state}, state, ROOT)
         is None
     )
 
 
-def test_a_tool_outside_the_pinned_contract_never_reaches_the_index(index, tmp_path):
+def test_a_tool_outside_the_pinned_contract_never_reaches_the_index(index):
     state = PUBLISHED_STATE
     with pytest.raises(ValueError, match="not enabled"):
-        retrieval.retrieve(
-            {"name": "browse", "arguments": {"url": "https://example.com"}, "state": state}, state, tmp_path
-        )
+        retrieval.retrieve({"name": "browse", "arguments": {"url": "https://example.com"}, "state": state}, state, ROOT)
     assert index.queries == [] and index.closed

@@ -32,7 +32,7 @@ import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 
-from experiments.post_training.task_curation.datasets.openresearcher.retrieval import INDEX_DIRECTORY
+from experiments.post_training.task_curation.datasets.openresearcher.retrieval import INDEX_SUBDIRECTORY
 
 DEFAULT_INDEX_ROOT = "s3://marin-us-east-02a/marin/rl-data/openresearcher/bm25-index/2026.11.15.1"
 DEFAULT_DOCUMENTS = 14_878_084
@@ -131,7 +131,7 @@ def build(corpus_root: str, output: str, workdir: Path, expected_documents: int,
     for path in sorted(index.rglob("*")):
         if not path.is_file():
             continue
-        destination = target / INDEX_DIRECTORY / path.relative_to(index).as_posix()
+        destination = target / INDEX_SUBDIRECTORY / path.relative_to(index).as_posix()
         with path.open("rb") as reader, destination.open("wb", auto_mkdir=True) as writer:
             shutil.copyfileobj(reader, writer, length=8 * 1024 * 1024)
         if file_sha256(destination) != file_sha256(StoragePath(str(path))):
@@ -148,18 +148,24 @@ def build(corpus_root: str, output: str, workdir: Path, expected_documents: int,
     return result
 
 
-def verify(index: Path, manifest: str, expected_documents: int) -> dict[str, object]:
-    """Check a downloaded index against its sealed manifest and its document count."""
+def verify_files(index: Path, manifest: str) -> str:
+    """Require every index file to match its sealed digest, and return the manifest's own digest."""
     files = json.loads(StoragePath(manifest).read_bytes())
     mismatched = [
         entry["path"] for entry in files if file_sha256(StoragePath(str(index / entry["path"]))) != entry["sha256"]
     ]
     if mismatched:
         raise ValueError(f"Index files differ from their manifest: {mismatched}")
+    return manifest_sha256(files)
+
+
+def verify(index: Path, manifest: str, expected_documents: int) -> dict[str, object]:
+    """Check a downloaded index against its sealed manifest and its document count."""
+    digest = verify_files(index, manifest)
     count = documents(index)
     if count != expected_documents:
         raise ValueError(f"Index contains {count} documents; its manifest records {expected_documents}")
-    return {"documents": count, "index_manifest_sha256": manifest_sha256(files)}
+    return {"documents": count, "index_manifest_sha256": digest}
 
 
 def main() -> None:
