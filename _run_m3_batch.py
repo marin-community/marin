@@ -160,7 +160,10 @@ def s3_upload_bytes(uri: str, data: bytes, *, attempts: int = 4) -> None:
     """
     for attempt in range(1, attempts + 1):
         try:
-            fs, path = fsspec.core.url_to_fs(uri)
+            # A cached S3FileSystem keeps the first botocore session; a wave that runs past the
+            # pod credential's lifetime (code-contests ran 17 min) then dies with NoCredentialsError
+            # even though the credential-refresh sidecar has already minted a fresh file.
+            fs, path = fsspec.core.url_to_fs(uri, skip_instance_cache=True)
             with fs.open(path, "wb") as f:
                 f.write(data)
             return
