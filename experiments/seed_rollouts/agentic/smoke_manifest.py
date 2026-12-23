@@ -63,6 +63,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, help="Where to publish the smoke manifest.")
     parser.add_argument("--tasks", type=int, default=3, help="Tasks per smoked shard.")
+    parser.add_argument(
+        "--region",
+        default=None,
+        help="Run every smoked shard in this region's slot of its teacher, when that region has one.",
+    )
     arguments = parser.parse_args()
     configure_coreweave_s3()
     identities = teachers()
@@ -88,7 +93,11 @@ def main() -> None:
             raise KeyError(f"No {harness} shard for {teacher} had {arguments.tasks} stageable tasks")
     placed = []
     for shard_row, kept in chosen:
-        slot = placements()[shard_row["teacher"]].slot_for(0)
+        placement = placements()[shard_row["teacher"]]
+        slots = [slot for slot in placement.slots if arguments.region in (None, slot.region)]
+        if not slots:
+            raise KeyError(f"{shard_row['teacher']} has no slot in {arguments.region}")
+        slot = slots[0]
         teacher = identities[shard_row["teacher"]]
         if shard_row["teacher_revision"] != teacher.revision:
             raise ValueError(f"Shard {shard_row['shard_id']} carries a different {teacher.label} revision")
