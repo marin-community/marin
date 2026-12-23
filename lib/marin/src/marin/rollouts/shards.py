@@ -92,6 +92,7 @@ from taskcompendium.pipeline.evaluation import ITEM_SCHEMA
 from verifyit.modes.grade_judge import JudgeConnection
 
 from marin.evaluation.task_worker import (
+    EPISODE_HARNESS_REVISIONS,
     JUDGE_ENDPOINT,
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
@@ -128,7 +129,7 @@ HARNESS_SHELL = "shell"
 HARNESS_TERMINUS = "terminus-2"
 HARNESS_MINI_SWE = "mini-swe-agent"
 HARNESS_CHAT = "chat"
-AGENTIC_HARNESSES = frozenset({HARNESS_PI, HARNESS_OPENCODE, HARNESS_SHELL, HARNESS_TERMINUS, HARNESS_MINI_SWE})
+AGENTIC_HARNESSES = frozenset(EPISODE_HARNESS_REVISIONS)
 # Outcomes that retry in a later shard instead of counting as a written task.
 RETRYABLE_OUTCOMES = frozenset({Outcome.INFRA_ERROR.value, Outcome.UNAVAILABLE.value})
 # Metric the shard protocol declares; the separate grading pass fills the parquet's grade column.

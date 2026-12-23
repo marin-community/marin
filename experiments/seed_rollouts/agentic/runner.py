@@ -36,6 +36,7 @@ from marin.rollouts.evaluation import (
     EpisodeBudget,
     EvaluationInfrastructureError,
     EvaluationRunConfig,
+    HarnessFactory,
     JudgeIdentity,
     ModelIdentity,
 )
@@ -156,8 +157,8 @@ def run_config(teacher: Teacher, *, org: str, concurrency: int) -> EvaluationRun
     )
 
 
-def harnesses(config: EvaluationRunConfig, client, thinking: str | None) -> dict[str, Any]:
-    """Both pool harnesses with their pinned installs, which a pool image never provides itself."""
+def harnesses(config: EvaluationRunConfig, client, thinking: str | None) -> dict[str, HarnessFactory]:
+    """Standard agentic harnesses (pi, opencode, shell) with pinned installs for pool images."""
     tokenizer = VllmTokenizer(client, config.model.name)
     assert config.pi_thinking_format is not None
     options = PiOptions(
