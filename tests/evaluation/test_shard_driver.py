@@ -388,6 +388,35 @@ async def test_a_text_shard_writes_its_parquet_and_skips_written_ids(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_shard_records_finished_tasks_when_one_fails(tmp_path):
+    pool = write_pool(tmp_path / "pool.parquet", [pool_row("fixture:a"), pool_row("fixture:b")])
+    fixture = shard(pool, ("fixture:a", "fixture:b"))
+    output = str(tmp_path / "rollouts" / "fixture-source-1.parquet")
+
+    async def model(request):
+        if "fixture:b" in request.messages[-1]["content"]:
+            raise RuntimeError("provider broke")
+        return await constant_reply(request)
+
+    async with ShellboxContext(()) as machines:
+        with pytest.raises(shards.EvaluationInfrastructureError):
+            await shards.run_shard(
+                fixture,
+                corpus_root=str(tmp_path / "corpus"),
+                archive_root=str(tmp_path / "archive"),
+                rollout_parquet=output,
+                config=run_config(),
+                model=model,
+                machines=machines,
+                completion_model=model,
+            )
+
+    rows = pq.read_table(output).to_pylist()
+    assert [(row["task_id"], row["outcome"]) for row in rows] == [("fixture:a", "graded"), ("fixture:b", "infra_error")]
+    assert shards.written_task_ids(output) == {"fixture:a"}
+
+
+@pytest.mark.asyncio
 async def test_a_shard_for_another_teacher_is_rejected(tmp_path):
     pool = write_pool(tmp_path / "pool.parquet", [pool_row("fixture:a")])
     fixture = shard(pool, ("fixture:a",))

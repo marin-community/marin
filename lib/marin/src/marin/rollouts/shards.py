@@ -97,6 +97,7 @@ from marin.evaluation.task_worker import (
 )
 from marin.rollouts.evaluation import (
     NO_HARNESSES,
+    EvaluationInfrastructureError,
     EvaluationRunConfig,
     HarnessFactory,
     run_evaluation,
@@ -733,22 +734,28 @@ async def run_shard(
     identity = shard_identity(shard, pending, protocol, config)
     corpus = shard_corpus(str(StoragePath(corpus_root) / identity), cases, protocol, shard=shard)
     archive = str(StoragePath(archive_root) / identity)
-    await run_evaluation(
-        (corpus,),
-        archive,
-        config,
-        model,
-        machines=machines,
-        harnesses=harnesses,
-        tokenizer=tokenizer,
-        completion_model=completion_model,
-        # A shard seals what it finished: an attempt that failed keeps its class and retries in a later shard.
-        final_pass=True,
-        max_infra_failure_fraction=1.0,
-    )
+    failure: EvaluationInfrastructureError | None = None
+    try:
+        await run_evaluation(
+            (corpus,),
+            archive,
+            config,
+            model,
+            machines=machines,
+            harnesses=harnesses,
+            tokenizer=tokenizer,
+            completion_model=completion_model,
+            final_pass=True,
+            max_infra_failure_fraction=1.0,
+        )
+    except EvaluationInfrastructureError as error:
+        # A pass with failures still records what finished; the failed tasks stay pending for a later shard.
+        failure = error
     rows = collect_rollout_rows(archive, shard=shard, seed_rows=seed_rows, run_id=identity)
     write_rollout_parquet(rollout_parquet, merge_rollout_rows(rollout_parquet, rows))
     logger.info("Shard %s wrote %d of %d tasks: %s", shard.shard_id, len(rows), len(pending), rollout_summary(rows))
+    if failure is not None:
+        raise failure
 
 
 def execute_shard(
