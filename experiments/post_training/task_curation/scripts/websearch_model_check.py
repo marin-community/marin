@@ -4,30 +4,30 @@
 """Measure whether the offline corpus helps a served model answer the web-search MCQA tasks.
 
 One sample of the pinned population is answered under up to three conditions: closed book, with the
-snippets the served crawl retrieves, and with the snippets a candidate corpus retrieves. The
-conditions differ only in the evidence block, so a difference between them is attributable to the
-retrieved documents rather than to a change of prompt.
+snippets the served crawl retrieves, and with the snippets a candidate corpus retrieves. Every
+condition shows the question with its options and the abstention option, and every reply is scored by
+the grader the tasks carry, so the reward a condition earns is the reward a rollout would earn.
 
     python -m experiments.post_training.task_curation.scripts.websearch_model_check \
         --tasks hf://datasets/nvidia/Nemotron-RL-knowledge-web_search-mcqa@<rev>/mcqa_search.jsonl \
         --candidate /tmp/candidate --baseline /tmp/baseline \
-        --runtime /tmp/runtime --base-url http://teacher:8000/v1 --model served-teacher \
+        --runtime /tmp/runtime --base-url /serve/teacher-inkling \
         --out s3://.../model-check.json
 
-A retrieval root is staged the way the coverage job stages one: the sealed index under ``index/`` and
-the ``state.json`` the search server repeats.
+A retrieval root is staged the way the coverage job stages one: the sealed index under ``index/``, its
+verification file, and the ``state.json`` the search server repeats.
 """
 
 import argparse
 import concurrent.futures
 import json
 import random
-import re
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from rigging.filesystem.storage_path import StoragePath
+from verifyit.modes.grade_mcq import grade_mcq_candidate
 
 from experiments.post_training.task_curation.datasets import nemotron_websearch_mcqa as declaration
 from experiments.post_training.task_curation.scripts.nemotron_websearch_corpus import (
@@ -37,9 +37,6 @@ from experiments.post_training.task_curation.scripts.nemotron_websearch_corpus i
     start_server,
 )
 
-BOXED = re.compile(r"\\boxed\{\s*\(?([A-Z])\)?\s*\}")
-"""The graded letter, which the source's own instruction asks for."""
-BARE_LETTER = re.compile(r"(?<![A-Za-z])([A-Z])(?![A-Za-z])")
 CLOSED_BOOK = "closed-book"
 SERVED_CRAWL = "served-crawl"
 CANDIDATE = "candidate"
@@ -54,8 +51,19 @@ Retrieved documents from the offline corpus:
 
 
 @dataclass(frozen=True)
+class Request:
+    """One prompt to answer: a task under one condition, with the converted contract it carries."""
+
+    task_id: str
+    condition: str
+    contract: declaration.McqaContract
+    prompt: str
+    bucket: str
+
+
+@dataclass(frozen=True)
 class Completion:
-    """One chat completion: its final answer, its reasoning, and why it stopped."""
+    """One chat completion: its final answer and why it stopped."""
 
     reply: str
     finish_reason: str
@@ -67,37 +75,23 @@ class Answer:
     condition: str
     expected: str
     letter: str | None
+    reward: float
     reply: str
     finish_reason: str
     abstention: str
-    abstention_reward: float
     bucket: str
-
-    @property
-    def correct(self) -> bool:
-        return self.letter == self.expected
 
     @property
     def abstained(self) -> bool:
         return self.letter == self.abstention
 
     @property
-    def reward(self) -> float:
-        """The row's reward: full for the key, the row's share for abstention, nothing for a distractor."""
-        if self.abstained:
-            return self.abstention_reward
-        return 1.0 if self.correct else 0.0
+    def correct(self) -> bool:
+        return self.reward == 1.0
 
     @property
     def truncated(self) -> bool:
         return self.finish_reason == "length"
-
-
-def question_block(contract: declaration.McqaContract) -> tuple[str, str, float]:
-    """The question with its options and the abstention option, the last letter, and its share."""
-    abstention = declaration.abstention_letter(len(contract.options))
-    lines = [contract.question, f"{abstention}: {declaration.ABSTENTION_OPTION}"]
-    return "\n".join(lines), abstention, round(1 / len(contract.options), 6)
 
 
 def evidence_block(hits: list[dict]) -> str:
@@ -105,18 +99,9 @@ def evidence_block(hits: list[dict]) -> str:
     return "\n\n".join(f"[{position}] {hit['snippet']}" for position, hit in enumerate(hits, start=1))
 
 
-def prompt(question: str, last: str, evidence: str | None) -> str:
-    text = INSTRUCTION.format(last=last, question=question)
+def prompt(question: str, abstention: str, evidence: str | None) -> str:
+    text = INSTRUCTION.format(last=abstention, question=question)
     return text if evidence is None else text + EVIDENCE.format(evidence=evidence)
-
-
-def extract_letter(reply: str) -> str | None:
-    """The boxed letter the reply states, or the last standalone capital letter it states."""
-    boxed = BOXED.findall(reply)
-    if boxed:
-        return boxed[-1]
-    bare = BARE_LETTER.findall(reply)
-    return bare[-1] if bare else None
 
 
 def endpoint_base(base_url: str) -> str:
@@ -172,37 +157,48 @@ def retrieve(root: Path, runtime: Path, queries: list[str]) -> list[list[dict]]:
         server.wait(timeout=120)
 
 
-def requests_for(sample, evidence: dict[str, list[list[dict]]]) -> list[tuple[str, str, str, str]]:
-    """One (task id, condition, expected letter, prompt) for every condition that can run."""
-    pending = []
+def requests_for(sample, evidence: dict[str, list[list[dict]]]) -> list[Request]:
+    """One request per task and condition that can run, each carrying the row's own abstention letter."""
+    requests = []
     for position, staged in enumerate(sample):
-        question = declaration.question_stem(staged.contract.question)
-        last = staged.contract.options[-1][0]
+        question = declaration.question_with_abstention(staged.contract)
+        abstention = declaration.abstention_letter(len(staged.contract.options))
+        bucket = declaration.row_support_bucket(staged.row, staged.contract)
         for condition in (CLOSED_BOOK, *evidence):
             hits = evidence.get(condition)
             block = evidence_block(hits[position]) if hits is not None else None
-            pending.append((staged.task_id, condition, staged.contract.expected, prompt(question, last, block)))
-    return pending
+            requests.append(
+                Request(
+                    task_id=staged.task_id,
+                    condition=condition,
+                    contract=staged.contract,
+                    prompt=prompt(question, abstention, block),
+                    bucket=bucket,
+                )
+            )
+    return requests
 
 
-def summarize(answers: list[Answer]) -> dict[str, object]:
-    """Per condition, and per condition within each retrieval bucket, what the replies earned."""
-    summary: dict[str, object] = {"answers": len(answers)}
-    for condition in CONDITIONS:
-        given = [answer for answer in answers if answer.condition == condition]
-        if not given:
-            continue
-        summary[condition] = score(given)
-        by_bucket: dict[str, object] = {}
-        for bucket in (declaration.SUPPORTED, declaration.UNSUPPORTED_KEY, declaration.NO_DISTINCTIVE_TERM):
-            rows = [answer for answer in given if answer.bucket == bucket]
-            if rows:
-                by_bucket[bucket] = score(rows)
-        summary[condition]["by_bucket"] = by_bucket
-    return summary
+def ask(base_url: str, model: str, request: Request, timeout: int) -> Answer:
+    """Answer one request and score it with the grader the converted task carries."""
+    completion = complete(base_url, model, request.prompt, timeout)
+    spec = declaration.mcq_spec(request.contract)
+    graded = grade_mcq_candidate(spec, completion.reply)
+    return Answer(
+        task_id=request.task_id,
+        condition=request.condition,
+        expected=request.contract.expected,
+        letter=graded.detail.get("extracted"),
+        reward=graded.reward,
+        reply=completion.reply,
+        finish_reason=completion.finish_reason,
+        abstention=spec.abstention or "",
+        bucket=request.bucket,
+    )
 
 
 def score(answers: list[Answer]) -> dict[str, object]:
+    """What a condition earned on its tasks."""
     return {
         "tasks": len(answers),
         "correct": sum(answer.correct for answer in answers),
@@ -213,6 +209,23 @@ def score(answers: list[Answer]) -> dict[str, object]:
         "abstention_rate": round(sum(answer.abstained for answer in answers) / len(answers), 4),
         "mean_reward": round(sum(answer.reward for answer in answers) / len(answers), 4),
     }
+
+
+def summarize(answers: list[Answer]) -> dict[str, object]:
+    """Per condition, and per condition within each support bucket, what the replies earned."""
+    summary: dict[str, object] = {"answers": len(answers)}
+    for condition in CONDITIONS:
+        given = [answer for answer in answers if answer.condition == condition]
+        if not given:
+            continue
+        summary[condition] = score(given)
+        by_bucket: dict[str, object] = {}
+        for bucket in (declaration.SUPPORTED, declaration.UNSUPPORTED_KEY, declaration.NO_DISTINCTIVE_TERM):
+            rows_in_bucket = [answer for answer in given if answer.bucket == bucket]
+            if rows_in_bucket:
+                by_bucket[bucket] = score(rows_in_bucket)
+        summary[condition]["by_bucket"] = by_bucket
+    return summary
 
 
 def main() -> None:
@@ -239,26 +252,11 @@ def main() -> None:
     evidence = {CANDIDATE: retrieve(args.candidate, args.runtime, queries)}
     if args.baseline is not None:
         evidence[SERVED_CRAWL] = retrieve(args.baseline, args.runtime, queries)
-    pending = requests_for(sample, evidence)
-    print(f"tasks {len(sample)} of {len(staged)}, prompts {len(pending)}, rejected {dict(rejected)}", flush=True)
-
-    def answer(item: tuple[str, str, str, str, str, float, str]) -> Answer:
-        task_id, condition, expected, text, abstention, share, bucket = item
-        completion = complete(base_url, model, text, args.timeout)
-        return Answer(
-            task_id,
-            condition,
-            expected,
-            extract_letter(completion.reply),
-            completion.reply,
-            completion.finish_reason,
-            abstention,
-            share,
-            bucket,
-        )
+    requests = requests_for(sample, evidence)
+    print(f"tasks {len(sample)} of {len(staged)}, prompts {len(requests)}, rejected {dict(rejected)}", flush=True)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        answers = list(pool.map(answer, pending))
+        answers = list(pool.map(lambda request: ask(base_url, model, request, args.timeout), requests))
     summary = summarize(answers)
     StoragePath(args.out).write_text(
         json.dumps(

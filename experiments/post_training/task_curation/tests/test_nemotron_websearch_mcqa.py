@@ -118,7 +118,7 @@ def test_a_task_whose_retrieved_documents_miss_the_key_is_bucketed_unsupported(m
     )
     contract = declaration.mcqa_contract(ROWS[1])
     assert isinstance(contract, declaration.McqaContract)
-    assert declaration.support_bucket(f"{declaration.FILE}:1", contract) == declaration.UNSUPPORTED_KEY
+    assert declaration.row_support_bucket(f"{declaration.FILE}:1", contract) == declaration.UNSUPPORTED_KEY
 
 
 @pytest.mark.parametrize("index", range(len(ROWS)))

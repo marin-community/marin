@@ -132,22 +132,27 @@ def distinctive_terms(option: str) -> frozenset[str]:
     return frozenset(word for word in words if len(word) >= DISTINCTIVE_TERM_LENGTH and word not in STOPWORDS)
 
 
-def support_bucket(row: str, contract: "McqaContract") -> str:
-    """How well the served corpus carries one row's keyed option.
+def support_bucket(keyed_terms: int, keyed_support: float) -> str:
+    """How well the served corpus carries one row, from the measurement's own two numbers.
 
-    ``supported`` is a keyed option that clears the measurement's threshold, ``unsupported-key`` one
-    whose retrieved documents do not carry it, and ``no-distinctive-term`` one whose options hold no
-    content word at all, where the measurement has nothing to count.
+    ``no-distinctive-term`` is a keyed option with no content word at all, where the measurement has
+    nothing to count; ``unsupported-key`` one whose retrieved documents do not reach the threshold;
+    ``supported`` one that does.
     """
-    keyed = dict(contract.options)[contract.expected]
-    if not distinctive_terms(keyed):
+    if keyed_terms == 0:
         return NO_DISTINCTIVE_TERM
+    if keyed_support < SUPPORT_THRESHOLD:
+        return UNSUPPORTED_KEY
+    return SUPPORTED
+
+
+def row_support_bucket(row: str, contract: "McqaContract") -> str:
+    """The bucket of one source row, read from the pinned snapshot of the corpus it searches."""
+    keyed = dict(contract.options)[contract.expected]
     record = support_records().get(row)
     if record is None:
         raise ValueError(f"{row}: the pinned support snapshot has no record for this row")
-    if record["support"][contract.expected] < SUPPORT_THRESHOLD:
-        return UNSUPPORTED_KEY
-    return SUPPORTED
+    return support_bucket(len(distinctive_terms(keyed)), record["support"][contract.expected])
 
 
 @lru_cache(maxsize=1)
@@ -207,8 +212,30 @@ def research_environment() -> EnvironmentRequirements:
 
 
 def abstention_letter(options: int) -> str:
-    """The letter of the option that follows the source's own, which states the evidence is enough of no answer."""
+    """The letter of the option that follows the source's own, which states the evidence is not enough."""
     return chr(ord("A") + options)
+
+
+def abstention_share(options: int) -> float:
+    """The share a reply that selects the abstention option earns: the chance rate of the source's options."""
+    return round(1 / options, 6)
+
+
+def question_with_abstention(contract: "McqaContract") -> str:
+    """The question with its options and the abstention option, as the task shows it."""
+    return f"{contract.question}\n{abstention_letter(len(contract.options))}: {ABSTENTION_OPTION}"
+
+
+def mcq_spec(contract: "McqaContract") -> McqSpec:
+    """The graded contract of one converted row: the source's options plus the abstention option."""
+    return McqSpec(
+        contract.expected,
+        options=len(contract.options) + 1,
+        extraction=McqExtraction.FINAL_CHOICE,
+        option_texts=tuple(text for _, text in contract.options) + (ABSTENTION_OPTION,),
+        abstention=abstention_letter(len(contract.options)),
+        abstention_reward=abstention_share(len(contract.options)),
+    )
 
 
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -216,25 +243,17 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
     contract = mcqa_contract(row.data)
     if isinstance(contract, ImportRejection):
         return contract
-    abstention = abstention_letter(len(contract.options))
     # The abstention option joins the source's options, so a reply can say the retrieved evidence does
     # not decide the question instead of guessing. It earns the chance rate of the source's own options.
-    question = f"{contract.question}\n{abstention}: {ABSTENTION_OPTION}"
     # The source states its answer as one option letter; the final-choice extraction reads that
     # letter from a reasoning reply instead of requiring the reply to be the letter alone.
+    spec = mcq_spec(contract)
     task = answer_task(
         row,
-        prompt=SEARCH_INSTRUCTION.format(question=question, last=abstention),
-        spec=McqSpec(
-            contract.expected,
-            options=len(contract.options) + 1,
-            extraction=McqExtraction.FINAL_CHOICE,
-            option_texts=tuple(text for _, text in contract.options) + (ABSTENTION_OPTION,),
-            abstention=abstention,
-            abstention_reward=round(1 / len(contract.options), 6),
-        ),
+        prompt=SEARCH_INSTRUCTION.format(question=question_with_abstention(contract), last=spec.abstention),
+        spec=spec,
     )
-    bucket = support_bucket(row.source.row, contract)
+    bucket = row_support_bucket(row.source.row, contract)
     bound = task.model_copy(
         update={
             "environment_requirements": research_environment(),
@@ -244,7 +263,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
                 "retrieval_corpus": RETRIEVAL.corpus_revision,
                 "retrieval_index": RETRIEVAL.index_manifest_sha256,
                 "retrieval_support": bucket,
-                "abstention_reward": str(round(1 / len(contract.options), 6)),
+                "abstention_reward": str(abstention_share(len(contract.options))),
             },
         }
     )

@@ -205,19 +205,15 @@ corpus's retrieved documents do not name the keyed option."""
 def unsupported_tasks(records: Sequence[RetrievalRecord]) -> list[UnsupportedTask]:
     """The tasks the corpus cannot support, each with the reason the measurement reports.
 
-    A task whose every option has no distinctive term cannot be measured at all, because the support
-    of an empty term set is zero for every option. A task whose keyed option falls below the support
-    threshold retrieves documents that do not carry it, and no reading of those documents would
-    distinguish it. A converted task carries the same bucket as a label, which is what lets abstention
-    be read per bucket; this list is the measurement behind those labels.
+    The bucket comes from the same rule a converted task carries as its label, so the two cannot
+    disagree: a keyed option with no content word is unmeasurable, one below the support threshold is
+    carried by no retrieved document, and one above it is supported. This list is the record behind
+    those labels, not a filter applied to the population.
     """
     unsupported = []
     for record in records:
-        if record.keyed_terms == 0 and record.support[record.expected] == 0.0:
-            reason = NO_DISTINCTIVE_TERM
-        elif not record.supported:
-            reason = UNSUPPORTED_KEY
-        else:
+        reason = declaration.support_bucket(record.keyed_terms, record.support[record.expected])
+        if reason == declaration.SUPPORTED:
             continue
         unsupported.append(
             UnsupportedTask(
