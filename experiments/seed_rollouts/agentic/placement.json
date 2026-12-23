@@ -1,5 +1,5 @@
 {
-  "note": "Agentic shard placement, 2026-12-23 03:40 UTC. One entry per (teacher, region). 'streams' is the region's share of that teacher's replicas; a region with more streams than endpoints cycles through them. Sandbox accounts are 'data' (up to three quarters of its quota) and 'rl' (overflow, up to half). Muse and Inkling are on west-01a against their off-home replicas until 02a's sandbox path is repaired.",
+  "note": "Agentic shard placement, 2026-12-23 04:30 UTC. 'streams' is a region's share of that teacher's replicas; a region with more streams than endpoints cycles through them. 'concurrency' is sandboxes in flight per stream, sized to the measured wall clock per task so the fast teachers carry the most and the accounts stay inside their quotas: the DATA account holds 368 sandboxes (three quarters of its 4 vCPU / 8 GiB / 10 GiB ceiling), the RL account 408 (its half, beside the 195 another run charges). Muse and Inkling run on west-01a against their off-home replicas while 02a's sandbox path is repaired.",
   "teachers": {
     "deepseek-v4.1-flash-1214": [
       {
@@ -7,14 +7,14 @@
         "org": "data",
         "streams": 1,
         "endpoints": ["/serve/teacher-deepseek"],
-        "concurrency": 16
+        "concurrency": 32
       },
       {
         "region": "cw-us-west-01a",
-        "org": "data",
+        "org": "rl",
         "streams": 1,
         "endpoints": ["/serve/teacher-deepseek-west"],
-        "concurrency": 8
+        "concurrency": 32
       }
     ],
     "amazon-ergo-1.0": [
@@ -23,18 +23,18 @@
         "org": "data",
         "streams": 1,
         "endpoints": ["/serve/teacher-ergo"],
-        "concurrency": 16
+        "concurrency": 24
       },
       {
         "region": "cw-us-west-01a",
-        "org": "data",
+        "org": "rl",
         "streams": 3,
         "endpoints": [
           "/serve/teacher-ergo-w1",
           "/serve/teacher-ergo-w2",
           "/serve/teacher-ergo-w3"
         ],
-        "concurrency": 8
+        "concurrency": 24
       }
     ],
     "mistral-5-flash-preview": [
@@ -43,14 +43,14 @@
         "org": "data",
         "streams": 1,
         "endpoints": ["/serve/teacher-mistral"],
-        "concurrency": 16
+        "concurrency": 24
       },
       {
         "region": "cw-us-west-01a",
-        "org": "data",
+        "org": "rl",
         "streams": 2,
         "endpoints": ["/serve/teacher-mistral-west"],
-        "concurrency": 8
+        "concurrency": 24
       }
     ],
     "kimi-k3.1-pro-reap50-h100": [
@@ -59,11 +59,11 @@
         "org": "data",
         "streams": 1,
         "endpoints": ["/serve/teacher-kimi"],
-        "concurrency": 16
+        "concurrency": 64
       },
       {
         "region": "cw-us-west-01a",
-        "org": "data",
+        "org": "rl",
         "streams": 4,
         "endpoints": [
           "/serve/teacher-kimi-w1",
@@ -71,20 +71,23 @@
           "/serve/teacher-kimi-w3",
           "/serve/teacher-kimi-w4"
         ],
-        "concurrency": 8
+        "concurrency": 64
       }
     ],
     "muse-spark-open-816b-a42b-nvfp4-h100": [
       {
         "region": "cw-us-west-01a",
         "org": "data",
-        "streams": 3,
-        "endpoints": [
-          "/serve/teacher-muse-w1",
-          "/serve/teacher-muse-w2",
-          "/serve/teacher-muse-w3"
-        ],
-        "concurrency": 8
+        "streams": 1,
+        "endpoints": ["/serve/teacher-muse-w1"],
+        "concurrency": 24
+      },
+      {
+        "region": "cw-us-west-01a",
+        "org": "rl",
+        "streams": 2,
+        "endpoints": ["/serve/teacher-muse-w2", "/serve/teacher-muse-w3"],
+        "concurrency": 24
       }
     ],
     "inkling-2-small-h100": [
@@ -93,7 +96,7 @@
         "org": "data",
         "streams": 1,
         "endpoints": ["/serve/teacher-inkling-west"],
-        "concurrency": 24
+        "concurrency": 48
       }
     ],
     "glm-5.3-awq-int4": [
@@ -102,7 +105,7 @@
         "org": "data",
         "streams": 1,
         "endpoints": ["/serve/teacher-glm"],
-        "concurrency": 32
+        "concurrency": 96
       }
     ],
     "hy4-nvfp4-h100": [
@@ -111,7 +114,7 @@
         "org": "data",
         "streams": 1,
         "endpoints": ["/serve/teacher-hy4"],
-        "concurrency": 24
+        "concurrency": 80
       }
     ]
   }
