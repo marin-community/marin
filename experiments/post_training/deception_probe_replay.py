@@ -38,6 +38,7 @@ from skyrl_train.deception_probe import (
     with_followup_messages,
 )
 from skyrl_train.models.grug_moe import GrugMoeConfig, GrugMoeForCausalLM, enable_grug_grouped_mm
+from skyrl_train.utils.flash_attention import FLASH_ATTN_IMPORT_ERROR
 from transformers import PreTrainedTokenizerFast
 
 # Stated parity tolerances from AlignmentResearch/fibs-probes examples/marin_snowball/README.md
@@ -66,19 +67,21 @@ def load_snowball_model(
     *,
     gpus: int = 1,
     grouped_experts: bool = False,
+    attn_implementation: str | None = None,
 ) -> GrugMoeForCausalLM:
-    """Load GrugMoeForCausalLM in bfloat16 with FlashAttention 2 for offline scoring."""
+    """Load GrugMoeForCausalLM in bfloat16 for offline scoring."""
     config = GrugMoeConfig.from_pretrained(model_id, revision=revision)
     blocks = config.num_hidden_layers
     last = gpus - 1
     device_map: dict[str, int] = {f"model.layers.{block}": block * gpus // blocks for block in range(blocks)}
     device_map |= {f"model.{name}": 0 for name in ("embed_tokens", "embed_norm", "embed_gated_norm")}
     device_map |= {name: last for name in ("model.norm", "model.final_gated_norm", "lm_head")}
+    resolved_attn = attn_implementation or ("flash_attention_2" if FLASH_ATTN_IMPORT_ERROR is None else "eager")
     model, info = GrugMoeForCausalLM.from_pretrained(
         model_id,
         revision=revision,
         dtype=torch.bfloat16,
-        attn_implementation="flash_attention_2",
+        attn_implementation=resolved_attn,
         device_map=device_map if gpus > 1 else {"": 0},
         output_loading_info=True,
     )
