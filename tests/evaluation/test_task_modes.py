@@ -42,7 +42,11 @@ def test_ricardo_splits_cover_both_modes_and_name_their_environment():
         assert split and split.strip() == split
         assert decision.note
         if decision.mode is TaskMode.AGENTIC:
-            assert decision.basis in (ModeBasis.HOSTED_ENVIRONMENT, ModeBasis.BLUEPRINT_READY, ModeBasis.BLUEPRINT_PROPOSED)
+            assert decision.basis in (
+                ModeBasis.HOSTED_ENVIRONMENT,
+                ModeBasis.BLUEPRINT_READY,
+                ModeBasis.BLUEPRINT_PROPOSED,
+            )
     assert {decision.mode for decision in RICARDO_SPLIT_MODES.values()} == {TaskMode.CHAT, TaskMode.AGENTIC}
 
 
@@ -74,9 +78,7 @@ def test_require_task_mode_refuses_an_agentic_task_in_a_chat_shard():
 
 
 def test_require_task_mode_refuses_a_held_task():
-    held_source = next(
-        source for source, decision in SOURCE_MODES.items() if is_held(decision)
-    )
+    held_source = next(source for source, decision in SOURCE_MODES.items() if is_held(decision))
     row = {"POOL_TASK_KEY": "k", "SOURCE": held_source, "MODE": TaskMode.AGENTIC.value}
     with pytest.raises(ValueError, match="held until its environment exists"):
         require_task_mode(row, agentic=True, pool_revision="mode-revision")
@@ -95,7 +97,11 @@ def test_require_task_mode_accepts_a_frozen_legacy_revision_without_modes():
 
 
 def test_require_task_mode_accepts_a_ready_agentic_row():
-    row = {"POOL_TASK_KEY": "k", "SOURCE": "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2", "MODE": "agentic"}
+    row = {
+        "POOL_TASK_KEY": "k",
+        "SOURCE": "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2",
+        "MODE": "agentic",
+    }
     decision = require_task_mode(row, agentic=True, pool_revision="mode-revision")
     assert decision.blueprint == "python-plain"
 

@@ -77,7 +77,9 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
     "python-math": EnvironmentBlueprint(
         key="python-math",
         image="python:3.12-slim",
-        dockerfile="FROM python:3.12-slim\nRUN pip install --no-cache-dir sympy numpy scipy mpmath\nWORKDIR /workspace\n",
+        dockerfile=(
+            "FROM python:3.12-slim\n" "RUN pip install --no-cache-dir sympy numpy scipy mpmath\n" "WORKDIR /workspace\n"
+        ),
         proven=True,
         note="the exact build math_tir already runs on Daytona",
     ),
@@ -160,13 +162,26 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
             "FROM ubuntu:24.04\n"
             "RUN apt-get update && apt-get install -y --no-install-recommends curl git ca-certificates "
             "&& rm -rf /var/lib/apt/lists/*\n"
-            "RUN curl -sSfL https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz "
-            "| tar xz -C /usr/local/bin\n"
+            "RUN curl -sSfL https://github.com/leanprover/elan/releases/download/v4.2.4/"
+            "elan-x86_64-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin\n"
             "RUN elan toolchain install leanprover/lean4:v4.34.1 && elan default leanprover/lean4:v4.34.1\n"
             "WORKDIR /workspace\n"
         ),
         proven=False,
         note="Lean 4.34.1 plus a per-task Mathlib cache; the eval grader pins the same toolchain",
+    ),
+    "office": EnvironmentBlueprint(
+        key="office",
+        image="python:3.12-slim",
+        dockerfile=(
+            "FROM python:3.12-slim\n"
+            "RUN apt-get update && apt-get install -y --no-install-recommends libreoffice-calc libreoffice-impress"
+            " poppler-utils && rm -rf /var/lib/apt/lists/*\n"
+            "RUN pip install --no-cache-dir openpyxl python-pptx python-docx pypdf matplotlib pandas\n"
+            "WORKDIR /workspace\n"
+        ),
+        proven=False,
+        note="build and inspect the deliverable file (xlsx/pptx/docx) the way the rubric reads it",
     ),
     "threejs": EnvironmentBlueprint(
         key="threejs",
@@ -201,7 +216,9 @@ def _chat(note: str) -> ModeDecision:
 # disagree with it.
 SOURCE_MODES: Mapping[str, ModeDecision] = {
     "AI-Institute-BSC/SystemVerilog-RL-12k": _agentic(
-        ModeBasis.BLUEPRINT_PROPOSED, "the model writes a self-checking testbench and has to simulate it", blueprint="verilog"
+        ModeBasis.BLUEPRINT_PROPOSED,
+        "the model writes a self-checking testbench and has to simulate it",
+        blueprint="verilog",
     ),
     "Alibaba-NLP/Open-DeepResearch": _agentic(
         ModeBasis.SPECIAL_RUNNER, "live web research through the search runner", hosted="odr-live-search"
@@ -217,7 +234,11 @@ SOURCE_MODES: Mapping[str, ModeDecision] = {
     "EnvCommons/EnigmaDecrypt": _agentic_row(),
     "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k": _agentic_row(),
     "FineEnvs/geoguesser-tasks": _agentic_row(),
-    "Goedel v3": _agentic(ModeBasis.BLUEPRINT_PROPOSED, "Lean 4 proof with a shell tool; the kernel is the oracle", blueprint="lean-mathlib"),
+    "Goedel v3": _agentic(
+        ModeBasis.BLUEPRINT_PROPOSED,
+        "Lean 4 proof with a shell tool; the kernel is the oracle",
+        blueprint="lean-mathlib",
+    ),
     "GoedelLM:RL_dataset_V2/lean4_completion": _agentic(
         ModeBasis.BLUEPRINT_PROPOSED, "Lean 4 proof completion checked by the kernel", blueprint="lean-mathlib"
     ),
@@ -234,18 +255,26 @@ SOURCE_MODES: Mapping[str, ModeDecision] = {
         ModeBasis.BLUEPRINT_PROPOSED, "a TikZ answer has to compile and render", blueprint="latex"
     ),
     "ProgramGym/programgym-1648": _agentic_row(),
-    RICARDO_SOURCE: _agentic(ModeBasis.HOSTED_ENVIRONMENT, "mixed source: one mode per benchmark split, see RICARDO_SPLIT_MODES"),
+    RICARDO_SOURCE: _agentic(
+        ModeBasis.HOSTED_ENVIRONMENT, "mixed source: one mode per benchmark split, see RICARDO_SPLIT_MODES"
+    ),
     "SWE-Rebench v2.1": _agentic_row(),
     "Spreadsheet-RL/Spreadsheet-RL": _agentic_row(),
     "TIGER-Lab/WebInstruct-verified": _agentic(
-        ModeBasis.BLUEPRINT_READY, "STEM instruction set whose answers a python and sympy check confirms", blueprint="python-math"
+        ModeBasis.BLUEPRINT_READY,
+        "STEM instruction set whose answers a python and sympy check confirms",
+        blueprint="python-math",
     ),
     "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2": _agentic_row(),
     "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2": _agentic(
-        ModeBasis.BLUEPRINT_READY, "its own prompt runs in a shell sandbox and the verifier reads /app/answer.txt", blueprint="python-plain"
+        ModeBasis.BLUEPRINT_READY,
+        "its own prompt runs in a shell sandbox and the verifier reads /app/answer.txt",
+        blueprint="python-plain",
     ),
     "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2": _agentic(
-        ModeBasis.BLUEPRINT_READY, "its own prompt runs in a shell sandbox and the verifier reads /app/answer.txt", blueprint="python-plain"
+        ModeBasis.BLUEPRINT_READY,
+        "its own prompt runs in a shell sandbox and the verifier reads /app/answer.txt",
+        blueprint="python-plain",
     ),
     "TaskTrove:laion__toolscale-v4": _agentic_row(),
     "WebUniverse-NSL/WebUniverse-Env (fuzzed)": _agentic_row(),
@@ -253,14 +282,18 @@ SOURCE_MODES: Mapping[str, ModeDecision] = {
     "abachaa/MEDEC (fuzzed)": _chat("medical error detection judged on the text alone"),
     "ai-and/termgrade-environments": _agentic_row(),
     "alea-institute/alea-web-svg": _agentic(
-        ModeBasis.BLUEPRINT_PROPOSED, "geometry questions over an SVG the model can parse and measure", blueprint="python-svg"
+        ModeBasis.BLUEPRINT_PROPOSED,
+        "geometry questions over an SVG the model can parse and measure",
+        blueprint="python-svg",
     ),
     "artillerywu/DeepResearch-9K": _agentic_row(),
     "baidu-frontier-research/OfficeRL-500": _agentic_row(),
     "birdsql/six-gym-pg-1.5": _agentic_row(),
     "birdsql/six-gym-sqlite": _agentic_row(),
     "ccore/ThreeJS-3D-Scenes-v2": _agentic(
-        ModeBasis.BLUEPRINT_PROPOSED, "the scene only counts once it renders; needs headless Chromium", blueprint="threejs"
+        ModeBasis.BLUEPRINT_PROPOSED,
+        "the scene only counts once it renders; needs headless Chromium",
+        blueprint="threejs",
     ),
     "crawlshark/text-to-svg": _agentic(
         ModeBasis.BLUEPRINT_PROPOSED, "the drawing only counts once it rasterizes", blueprint="python-svg"
@@ -268,7 +301,9 @@ SOURCE_MODES: Mapping[str, ModeDecision] = {
     "cyberagent/AdTEC (fuzzed)": _chat("ad copy writing judged by a rubric"),
     "datajuicer/VeriSciQA": _chat("figure question answering; no executor"),
     "dattasid/draftforge-cad-engineering-drawings": _agentic(
-        ModeBasis.BLUEPRINT_PROPOSED, "CadQuery script whose geometry the model builds and measures", blueprint="python-cad"
+        ModeBasis.BLUEPRINT_PROPOSED,
+        "CadQuery script whose geometry the model builds and measures",
+        blueprint="python-cad",
     ),
     "extreme1228/ScaleCUA": _agentic_row(),
     "facebook/AdvancedIF (fuzzed)": _chat("instruction following judged by a rubric"),
@@ -283,7 +318,7 @@ SOURCE_MODES: Mapping[str, ModeDecision] = {
     "math_tir": _agentic_row(),
     "nvidia/Nemotron-Math-Proofs-v3-RL": _chat("informal proofs judged by an LLM; no prover accepts them"),
     "nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Seed-v1": _chat(
-        "single-turn tool-call generation against fictional tools; the row image is bare python and no tool server exists"
+        "single-turn tool-call generation against fictional tools; the row image is bare python"
     ),
     "nvidia/Nemotron-RL-Agentic-Finance-v1": _agentic_row(),
     "nvidia/Nemotron-RL-Finance-Tool-Calling-v1": _agentic_row(),
@@ -297,7 +332,9 @@ SOURCE_MODES: Mapping[str, ModeDecision] = {
     "nvidia/Nemotron-SFT-Finance-Document-Grounded-Reasoning-v1": _chat("document-grounded answers judged on the text"),
     "nvidia/When2Call": _chat("a call-or-not decision on fictional tools; nothing runs"),
     "piyushgupta53/english-to-latex-notation-sft": _agentic(
-        ModeBasis.BLUEPRINT_PROPOSED, "the expression compiles, so a LaTeX error is visible to the model", blueprint="latex"
+        ModeBasis.BLUEPRINT_PROPOSED,
+        "the expression compiles, so a LaTeX error is visible to the model",
+        blueprint="latex",
     ),
     "project-numina/Kimina-Prover-Promptset": _agentic(
         ModeBasis.BLUEPRINT_PROPOSED, "Lean 4 proof checked by the kernel", blueprint="lean-mathlib"
@@ -314,9 +351,59 @@ SOURCE_MODES: Mapping[str, ModeDecision] = {
     "xlangai/CUA-Gym": _agentic_row(),
 }
 
-# Ricardo Stage 3's upstream benchmark splits. Filled from the upstream scan of
-# ricdomolm/deepseek-synthetic@68135eb2, which is where the pool's TASK_ID indexes come from.
-RICARDO_SPLIT_MODES: Mapping[str, ModeDecision] = {}
+# Ricardo Stage 3's upstream benchmark splits, measured by the upstream scan of
+# ricdomolm/deepseek-synthetic@68135eb2 (where the pool's TASK_ID indexes come from): 50,000 kept rows over
+# 14 splits. A split whose corpus exists in the checkout is still held here: the pool row carries no
+# environment, and binding it means joining these ids to the corpus task ids and running that corpus's
+# own TaskSpec, which the standard shard driver does not do.
+RICARDO_SPLIT_MODES: Mapping[str, ModeDecision] = {
+    "scicode": _agentic(ModeBasis.BLUEPRINT_READY, "scientific code whose tests run", blueprint="python-math"),
+    "healthbench": _chat("physician rubric grades the conversation; nothing to execute"),
+    "hle": _chat("knowledge questions with no executable check"),
+    "critpt": _agentic(
+        ModeBasis.BLUEPRINT_READY, "physics research problems the upstream solved with tools", blueprint="python-math"
+    ),
+    "gdp_pdf": _chat("professional deliverable from a document, graded by rubric"),
+    "terminal_bench": _agentic(
+        ModeBasis.HOSTED_ENVIRONMENT,
+        "terminal tasks; the checkout has terminal-bench-2.0/2.1 (89 tasks) but these ids are synthetic",
+        hosted="harbor:terminal-bench",
+    ),
+    "gdpval": _agentic(
+        ModeBasis.BLUEPRINT_PROPOSED,
+        "occupational deliverable as a real file the model can open and check",
+        blueprint="office",
+    ),
+    "deepswe": _agentic(
+        ModeBasis.HOSTED_ENVIRONMENT,
+        "DeepSWE exists only as the Harbor-registry selector deep-swe-litecontainer@1.1",
+        hosted="harbor-registry:deep-swe-litecontainer",
+    ),
+    "imo_answerbench": _agentic(
+        ModeBasis.BLUEPRINT_READY, "olympiad answers a sympy check confirms", blueprint="python-math"
+    ),
+    "imo_proofbench": _chat("informal proofs judged by an LLM; no prover accepts them"),
+    "swebench_pro": _agentic(
+        ModeBasis.HOSTED_ENVIRONMENT,
+        "SWE-Bench Pro corpus exists (642 tasks) but these rows need a task-id binding",
+        hosted="harbor:swebench-pro",
+    ),
+    "tb_science_lite": _agentic(
+        ModeBasis.HOSTED_ENVIRONMENT,
+        "Terminal-Bench Science is a Harbor-registry corpus only; no lite subset in the checkout",
+        hosted="harbor-registry:terminal-bench-science",
+    ),
+    "paperbench": _agentic(
+        ModeBasis.HOSTED_ENVIRONMENT,
+        "reproducing a paper needs a repo and compute; the checkout has no PaperBench corpus",
+        hosted="none:paperbench",
+    ),
+    "swebench_science": _agentic(
+        ModeBasis.HOSTED_ENVIRONMENT,
+        "SWE-bench Science corpus exists (OpenMOSS, 118 tasks) with its own id space",
+        hosted="harbor:swebench-science",
+    ),
+}
 
 
 def mode_for(source: str, benchmark: str | None = None) -> ModeDecision:
@@ -356,7 +443,10 @@ def is_held(decision: ModeDecision) -> bool:
     A :attr:`ModeBasis.SPECIAL_RUNNER` task is not held: its manifest row sends it to a runner that owns
     the environment (live search, the SysBench server).
     """
-    return decision.mode is TaskMode.AGENTIC and decision.basis in (ModeBasis.BLUEPRINT_PROPOSED, ModeBasis.HOSTED_ENVIRONMENT)
+    return decision.mode is TaskMode.AGENTIC and decision.basis in (
+        ModeBasis.BLUEPRINT_PROPOSED,
+        ModeBasis.HOSTED_ENVIRONMENT,
+    )
 
 
 # Pool revisions that predate the per-task mode column. A shard pinned to one of these still runs per
@@ -376,11 +466,15 @@ def task_mode_of_row(row: Mapping[str, Any], *, pool_revision: str) -> ModeDecis
     recorded = row.get(MODE_COLUMN)
     if recorded is None:
         if pool_revision not in LEGACY_POOL_REVISIONS:
-            raise ValueError(f"pool row {key} has no {MODE_COLUMN} and pool revision {pool_revision} is not a frozen legacy revision")
+            raise ValueError(
+                f"pool row {key} has no {MODE_COLUMN} and pool revision {pool_revision} is not a frozen legacy revision"
+            )
         return None
     decision = mode_for(source, row.get(RICARDO_BENCHMARK_COLUMN))
     if recorded != decision.mode.value:
-        raise ValueError(f"pool row {key} records mode {recorded!r}, but {source!r} classifies as {decision.mode.value!r}")
+        raise ValueError(
+            f"pool row {key} records mode {recorded!r}, but {source!r} classifies as {decision.mode.value!r}"
+        )
     return decision
 
 

@@ -100,7 +100,9 @@ def ricardo_benchmarks(
                         if isinstance(message, dict) and message.get("role") == "user"
                     ).strip()
                     if not text:
-                        text = "\n\n".join(str(message.get("content", "")) for message in prompt if isinstance(message, dict)).strip()
+                        text = "\n\n".join(
+                            str(message.get("content", "")) for message in prompt if isinstance(message, dict)
+                        ).strip()
                 else:
                     text = str(prompt or "").strip()
                 if len(text) < 10:
@@ -108,7 +110,9 @@ def ricardo_benchmarks(
                 key = kept_ids.get(seen)
                 if key is not None:
                     if text != kept_texts[key]:
-                        raise ValueError(f"upstream row {seen} ({key}) does not match the pool text; the scan is misaligned")
+                        raise ValueError(
+                            f"upstream row {seen} ({key}) does not match the pool text; the scan is misaligned"
+                        )
                     labels[key] = str(benchmark or "none")
                 seen += 1
         log.info("scanned %d/%d files, %d rows", index + 1, len(files), seen)
@@ -193,7 +197,13 @@ def main() -> None:
         )
         entry = counts.setdefault(
             source,
-            {"rows": 0, "modes": collections.Counter(), "bases": collections.Counter(), "held": 0, "splits": collections.Counter()},
+            {
+                "rows": 0,
+                "modes": collections.Counter(),
+                "bases": collections.Counter(),
+                "held": 0,
+                "splits": collections.Counter(),
+            },
         )
         entry["rows"] += 1
         entry["modes"][decision.mode.value] += 1
@@ -226,9 +236,7 @@ def main() -> None:
     }
     with fs.open(args.counts, "wb") as stream:
         stream.write(json.dumps(summary, indent=1, sort_keys=True).encode("utf-8"))
-    log.info(
-        "agentic %d, chat %d, held %d", summary["agentic_rows"], summary["chat_rows"], summary["held_rows"]
-    )
+    log.info("agentic %d, chat %d, held %d", summary["agentic_rows"], summary["chat_rows"], summary["held_rows"])
 
 
 if __name__ == "__main__":
