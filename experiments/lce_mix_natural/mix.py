@@ -75,12 +75,15 @@ CROSSREPO_CACHE = "s3://marin-us-east-02a/marin/lcemix/caches/crossrepo/prod_v1_
 # only, so it adds supply exactly where the first B2 cache was thin. It is a second cache rather
 # than a re-tokenization of the first, so no context already in CROSSREPO_CACHE is re-read.
 CROSSREPO_BAND_TOPUP_CACHE = "s3://marin-us-east-02a/marin/lcemix/caches/crossrepo/prod_v1_band_topup@2026.12.22"
+# The second #161 top-up (v5) is measured entirely inside (131,072, 262,144], so it adds supply to
+# the 128k and 256k stages only. It is a third cache, disjoint from both earlier ones.
+CROSSREPO_BAND_TOPUP_V5_CACHE = "s3://marin-us-east-02a/marin/lcemix/caches/crossrepo/prod_v1_band_topup_v5@2026.12.22"
 SYNTH_ROOT = "s3://marin-us-east-02a/marin/experiments/lcsynth/component-c-2026.12.22"
 SYNTH_CACHE_ROOT = "s3://marin-us-east-02a/marin/lcemix/caches/synth/component-c-2026.12.22"
 SYNTH_FAMILIES = ("instance_recall", "state_tracking", "aggregation", "doc_qa", "structure_queries")
 SYNTH_BUCKETS = ("32k", "64k", "128k", "256k")
 
-DEFAULT_OUTPUT_PREFIX = "s3://marin-us-east-02a/marin/lcemix/mix/2026.12.22-r2"
+DEFAULT_OUTPUT_PREFIX = "s3://marin-us-east-02a/marin/lcemix/mix/2026.12.22-r3"
 BAND_CACHE_ROOT = "s3://marin-us-east-02a/marin/lcemix/caches"
 BAND_CACHE_VERSION = "2026.12.22"
 DEFAULT_SAMPLED_STATS = "s3://marin-us-east-02a/marin/lcemix/inventory/2026.12.19/sources/sources.json"
@@ -338,6 +341,20 @@ def cuts(
         Cut("crossrepo_band_topup__32k", crossrepo_band_topup, "B2", (0,), BAND_LOWER_BOUNDS[0], BAND_LOWER_BOUNDS[1]),
         Cut("crossrepo_band_topup__128k", crossrepo_band_topup, "B2", (2,), BAND_LOWER_BOUNDS[2], BAND_LOWER_BOUNDS[3]),
         Cut("crossrepo_band_topup__256k", crossrepo_band_topup, "B2", (3,), BAND_LOWER_BOUNDS[2], None),
+    ]
+    # The v5 top-up measured entirely inside (131,072, 262,144], so it feeds the same two stages
+    # as the first top-up's long band and leaves the 32k and 64k stages untouched.
+    crossrepo_band_topup_v5 = prefix_join(CROSSREPO_BAND_TOPUP_V5_CACHE, "train")
+    result += [
+        Cut(
+            "crossrepo_band_topup_v5__128k",
+            crossrepo_band_topup_v5,
+            "B2",
+            (2,),
+            BAND_LOWER_BOUNDS[2],
+            BAND_LOWER_BOUNDS[3],
+        ),
+        Cut("crossrepo_band_topup_v5__256k", crossrepo_band_topup_v5, "B2", (3,), BAND_LOWER_BOUNDS[2], None),
     ]
     for family in SYNTH_FAMILIES:
         for band, bucket in enumerate(SYNTH_BUCKETS):

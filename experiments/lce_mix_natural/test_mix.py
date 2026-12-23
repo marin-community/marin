@@ -54,6 +54,12 @@ def _row(total: int, above: dict[int, int]) -> DocumentLengthStats:
     )
 
 
+def _bands(short: int, s0: int, s1: int, s2: int, s3: int) -> DocumentLengthStats:
+    """Length statistics with an exact token count in each of the four bands."""
+    total = short + s0 + s1 + s2 + s3
+    return _row(total, {32768: s0 + s1 + s2 + s3, 65536: s1 + s2 + s3, 131072: s2 + s3, 262144: s3})
+
+
 def _stats(rows: dict[str, DocumentLengthStats]) -> BucketLengthStats:
     return BucketLengthStats(chunk_rows=1, buckets=rows)
 
@@ -193,38 +199,75 @@ def test_plan_skips_a_bands_the_longmino_buckets_already_cover():
 def test_band_topup_supplies_b2_in_the_bands_it_was_built_for():
     """The 2026-12-22 band top-up is fresh supply in (32k, 64k] and (128k, 256k] only.
 
-    Before it, B2's 32k stage re-read its 0.87B of short contexts 6.90 times and its 128k stage
-    ran 1.47 passes; adding the top-up as extra cuts makes both bands one pass or less without
-    re-reading a context that the first cache already holds.
+    Before it, B2's 32k stage re-read its 0.87B of short contexts 6.90 times; adding the top-up as
+    extra cuts makes that band one pass or less without re-reading a context the first cache holds.
     """
     topup_cuts = [cut for cut in _fixture_cuts() if cut.key.startswith("crossrepo_band_topup__")]
     assert {cut.stages for cut in topup_cuts} == {(0,), (2,), (3,)}
 
-    def bands(short: int, s0: int, s1: int, s2: int, s3: int) -> DocumentLengthStats:
-        total = short + s0 + s1 + s2 + s3
-        return _row(total, {32768: s0 + s1 + s2 + s3, 65536: s1 + s2 + s3, 131072: s2 + s3, 262144: s3})
-
     cut_list = _fixture_cuts()
     rows = {
-        cut.key: bands(10_000_000_000, 100_000_000_000, 100_000_000_000, 100_000_000_000, 100_000_000_000)
+        cut.key: _bands(10_000_000_000, 100_000_000_000, 100_000_000_000, 100_000_000_000, 100_000_000_000)
         for cut in cut_list
     }
     for cut in cut_list:
         if cut.key.startswith("crossrepo_prod_v1_topup__"):
-            rows[cut.key] = bands(0, 870_000_000, 16_510_000_000, 6_810_000_000, 50_000_000)
+            rows[cut.key] = _bands(0, 870_000_000, 16_510_000_000, 6_810_000_000, 50_000_000)
         elif cut.key.startswith("crossrepo_band_topup__"):
-            rows[cut.key] = bands(0, 7_190_000_000, 0, 3_500_000_000, 0)
+            rows[cut.key] = _bands(0, 7_190_000_000, 0, 3_500_000_000, 0)
+        elif cut.key.startswith("crossrepo_band_topup_v5__"):
+            rows[cut.key] = _bands(0, 0, 0, 1_156_000_000, 0)
 
     rows_by_stage = defaultdict(list)
     for row in parity_rows(_stats(rows), cut_list):
-        if row["component"] == "B2" and row["stage"] in ("32k", "128k", "256k"):
+        if row["component"] == "B2" and row["stage"] in ("32k", "64k"):
             rows_by_stage[row["stage"]].append(row)
-    for stage in ("32k", "128k", "256k"):
+    for stage in ("32k", "64k"):
         measured = rows_by_stage[stage]
         target = BAND_TARGETS_TOKENS["B2"][BAND_NAMES.index(stage)]
         assert sum(row["planned_tokens"] for row in measured) == pytest.approx(target)
         assert all(row["passes"] <= 1.0 for row in measured), stage
-        assert len(measured) == 2
+    # Two caches hold (32k, 64k] contexts; only the first top-up reaches the 64k band.
+    assert len(rows_by_stage["32k"]) == 2
+    assert len(rows_by_stage["64k"]) == 1
+
+
+def test_second_band_topup_closes_b2_128k_to_one_pass():
+    """The v5 top-up measured 1.156B entirely inside (131,072, 262,144].
+
+    r2 left the 128k stage at 1.07 passes: 9.33B of supply (6.81B prod_v1 + 2.52B first top-up)
+    against a 10.0B target. v5 adds supply to that stage and to the 256k stage only, so the target
+    splits three ways and no B2 cut is read more than once.
+    """
+    cut_list = _fixture_cuts()
+    v5_cuts = [cut for cut in cut_list if cut.key.startswith("crossrepo_band_topup_v5__")]
+    assert {cut.stages for cut in v5_cuts} == {(2,), (3,)}
+
+    rows = {
+        cut.key: _bands(10_000_000_000, 100_000_000_000, 100_000_000_000, 100_000_000_000, 100_000_000_000)
+        for cut in cut_list
+    }
+    for cut in cut_list:
+        if cut.key.startswith("crossrepo_prod_v1_topup__"):
+            rows[cut.key] = _bands(0, 870_000_000, 16_510_000_000, 6_810_000_000, 0)
+        elif cut.key.startswith("crossrepo_band_topup__"):
+            rows[cut.key] = _bands(0, 7_190_000_000, 0, 2_520_000_000, 0)
+        elif cut.key.startswith("crossrepo_band_topup_v5__"):
+            rows[cut.key] = _bands(0, 0, 0, 1_156_000_000, 0)
+
+    rows_by_stage = defaultdict(list)
+    for row in parity_rows(_stats(rows), cut_list):
+        if row["component"] == "B2" and row["stage"] in ("128k", "256k"):
+            rows_by_stage[row["stage"]].append(row)
+    for stage in ("128k", "256k"):
+        measured = rows_by_stage[stage]
+        target = BAND_TARGETS_TOKENS["B2"][BAND_NAMES.index(stage)]
+        assert sum(row["planned_tokens"] for row in measured) == pytest.approx(target)
+        assert len(measured) == 3
+        assert all(row["passes"] <= 1.0 for row in measured), stage
+    supply_128k = sum(row["supply_tokens"] for row in rows_by_stage["128k"])
+    assert supply_128k / 1e9 == pytest.approx(10.486, abs=1e-3)
+    assert max(row["passes"] for row in rows_by_stage["128k"]) == pytest.approx(10.0 / 10.486, abs=1e-3)
 
 
 def test_collapsed_weights_average_the_curriculum(tmp_path):
