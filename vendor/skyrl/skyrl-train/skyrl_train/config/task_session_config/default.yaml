@@ -2,7 +2,9 @@
 factory_order: null # Defaults to ShellSim and Docker. List other backends here to enable them.
 local: {}
 max_verifier_workers: 32 # verifier threads in each rollout worker
-remote_judge: null # Set base_url and api_key_env to grade judge tasks on the rollout host.
+# Set base_url and api_key_env to grade judge tasks on the rollout host. base_url can name a server in the job's own
+# cluster as iris:///<endpoint name>. by_model gives a judge model its own base_url and api_key_env.
+remote_judge: null
 # Set api_key_env, ttl_minutes, and image_build for Daytona tasks. Evaluation can override
 # backend options under evaluation_backend_options to use separate credentials and provisioning.
 daytona: {}

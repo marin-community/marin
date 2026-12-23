@@ -165,6 +165,24 @@ def test_batch_mix_refuses_published_family_with_no_training_rows(selection):
         rl_compose.run_spec(preset, name="mix-test", tasks=selection)
 
 
+def test_judged_tasks_train_only_in_a_preset_that_admits_them_and_names_a_judge(selection):
+    path = Path(selection.path()) / "summary.json"
+    summary = json.loads(path.read_text())
+    summary["grader_kind_counts"]["train"]["remote_judge"] = 1
+    path.write_text(json.dumps(summary))
+    preset = SNOWBALL.by_name["train-medium-agentic"]
+    judge = "environment.task_sessions.remote_judge"
+    settings = (f"{judge}.base_url=https://judge.example/v1", f"{judge}.api_key_env=JUDGE_TEST_API_KEY")
+    admitting = replace(preset, judged_tasks=True)
+
+    with pytest.raises(click.BadParameter, match="must contain no AI-judge"):
+        rl.build_experiment(preset, table=SNOWBALL, tasks=selection, settings=settings)
+    with pytest.raises(click.BadParameter, match="graded tasks require"):
+        rl.build_experiment(admitting, table=SNOWBALL, tasks=selection)
+    (step,) = rl.build_experiment(admitting, table=SNOWBALL, tasks=selection, settings=settings).runs
+    assert "JUDGE_TEST_API_KEY" in skyrl_execution(step).required_env_vars
+
+
 @pytest.mark.parametrize(
     ("table", "name", "settings", "version", "error"),
     [

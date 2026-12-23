@@ -605,12 +605,11 @@ def config_task_settings(config: DictConfig) -> TaskSettings:
     credential_names = (*training.credentials(), *evaluation.credentials())
     domains = [*training.egress(), *evaluation.egress()]
     if judge_config := task_sessions.get("remote_judge"):
-        judge = RemoteJudgeSettings(**judge_config)
-        credential_names += (judge.api_key_env,)
-        host = urlparse(judge.base_url).hostname
-        if host is None:
-            raise ValueError("Remote judge base_url must contain a hostname")
-        domains.append(host)
+        for judge in RemoteJudgeSettings.from_config(judge_config).endpoints:
+            credential_names += (judge.api_key_env,)
+            # Jobs can always reach servers in their own cluster.
+            if judge.external_host is not None:
+                domains.append(judge.external_host)
     secrets = {}
     for name in credential_names:
         value = get_secret(name)

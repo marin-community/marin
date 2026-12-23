@@ -449,6 +449,8 @@ class Preset:
     budget: str = "hours to days"
     best_window: int = 1
     training_holdout: TrainingHoldout | None = None
+    judged_tasks: bool = False
+    """Admit tasks that a remote AI judge grades. The recipe must then name ``task_sessions.remote_judge``."""
     rack_recipes: Mapping[int, Recipe] = field(default_factory=dict)
 
     def __post_init__(self) -> None:

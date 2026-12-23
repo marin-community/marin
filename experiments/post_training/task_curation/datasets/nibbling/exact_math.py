@@ -21,7 +21,7 @@ from taskcompendium.importers.harbor.sources import directory_resources
 from taskcompendium.models import GraderMachine, ScriptGrader, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
-from taskcompendium.pipeline.models import Controls, IntendedUse, RawRow, Reply
+from taskcompendium.pipeline.models import Controls, RawRow, Reply
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.spec import DEFAULT_OUTPUT
 
@@ -32,6 +32,7 @@ from experiments.post_training.task_curation.datasets.nibbling.packages import (
     REVISION,
     UPSTREAM_DATASET,
     package_rows,
+    split_sources,
     unpack,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
@@ -64,10 +65,6 @@ card does not name its held-out tasks, so this split is inferred, not confirmed.
 
 def is_held_out(row: dict[str, Any], _context: ConversionContext) -> bool:
     return row["metadata"]["family_id"] in HELD_OUT_FAMILIES
-
-
-def is_training(row: dict[str, Any], context: ConversionContext) -> bool:
-    return not is_held_out(row, context)
 
 
 def convert_problem(row: RawRow, context: ConversionContext) -> TaskSpec:
@@ -120,7 +117,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_dataset=UPSTREAM_DATASET,
                 upstream_name="Nibbling exact-math",
                 subset="exact-math",
-                variant=variant,
+                variant=split.variant,
                 build_path=BUILD_PATH,
                 family="math-answer",
                 task_format=TaskFormat.HARBOR,
@@ -133,18 +130,15 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 ),
             ),
             config=CurationRecipe(
-                name=name,
+                name=split.name,
                 version=VERSION,
-                source=HfSource(REPO, REVISION, FILES, SourceFormat.GENERATED, select=select, read=package_rows),
+                source=HfSource(REPO, REVISION, FILES, SourceFormat.GENERATED, select=split.select, read=package_rows),
                 convert=convert_problem,
-                intended_use=intended_use,
+                intended_use=split.intended_use,
                 controls=Controls(golden=reference_answer),
                 grader=NIBBLING_EXACT_MATH_GRADER,
             ),
             pipeline=process_rows,
         )
-        for name, variant, intended_use, select in (
-            ("nibbling-exact-math", None, IntendedUse.TRAIN, is_training),
-            ("nibbling-exact-math-heldout", "heldout", IntendedUse.EVAL, is_held_out),
-        )
+        for split in split_sources("nibbling-exact-math", is_held_out)
     ]

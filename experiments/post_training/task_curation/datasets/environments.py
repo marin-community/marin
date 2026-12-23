@@ -156,6 +156,8 @@ CURRICULUM_EASY_GRADER_PACKAGES = replace(
 
 NIBBLING_EXACT_MATH_GRADER = Environment(requirements=("sympy==1.14.0",))
 """The only dependency of the Nibbling exact-math verifier, at the version its package pins."""
+NIBBLING_JUDGED_GRADER = Environment(requirements=("py3langid==0.3.0",))
+"""The language detector of the Nibbling structured-authoring verifier; the multichallenge one needs only Python."""
 
 BUILDABLE_ENVIRONMENTS = (
     GRADER_PACKAGES,
@@ -164,5 +166,6 @@ BUILDABLE_ENVIRONMENTS = (
     LEAN_KERNEL_GRADER_PACKAGES,
     CURRICULUM_EASY_GRADER_PACKAGES,
     NIBBLING_EXACT_MATH_GRADER,
+    NIBBLING_JUDGED_GRADER,
 )
 """Explicit environment registrations for the images build CLI."""

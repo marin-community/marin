@@ -19,7 +19,7 @@ from typing import Any
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.models import FunctionDefinition, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets.harbor_cohorts import lower_directory
 from experiments.post_training.task_curation.datasets.nibbling.packages import (
@@ -29,6 +29,7 @@ from experiments.post_training.task_curation.datasets.nibbling.packages import (
     UPSTREAM_DATASET,
     package_config,
     package_rows,
+    split_sources,
     unpack,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
@@ -81,10 +82,6 @@ def is_held_out(row: dict[str, Any], _context: ConversionContext) -> bool:
     return int(graph_shape(len(index), directed, confounded), 16) % HELD_OUT_SHARE == 0
 
 
-def is_training(row: dict[str, Any], context: ConversionContext) -> bool:
-    return not is_held_out(row, context)
-
-
 def registry_tools(registry: str) -> tuple[FunctionDefinition, ...]:
     """The tools that a package's registry module lists in its literal ``TOOLS``."""
     (tools,) = [
@@ -114,7 +111,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_dataset=UPSTREAM_DATASET,
                 upstream_name="Nibbling causal-structure-lab",
                 subset="causal-structure-lab",
-                variant=variant,
+                variant=split.variant,
                 build_path=BUILD_PATH,
                 family="causal-discovery",
                 task_format=TaskFormat.HARBOR,
@@ -128,16 +125,13 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 ),
             ),
             config=CurationRecipe(
-                name=name,
+                name=split.name,
                 version=VERSION,
-                source=HfSource(REPO, REVISION, FILES, SourceFormat.GENERATED, select=select, read=package_rows),
+                source=HfSource(REPO, REVISION, FILES, SourceFormat.GENERATED, select=split.select, read=package_rows),
                 convert=convert_package,
-                intended_use=intended_use,
+                intended_use=split.intended_use,
             ),
             pipeline=process_rows,
         )
-        for name, variant, intended_use, select in (
-            ("nibbling-causal-structure-lab", None, IntendedUse.TRAIN, is_training),
-            ("nibbling-causal-structure-lab-heldout", "heldout", IntendedUse.EVAL, is_held_out),
-        )
+        for split in split_sources("nibbling-causal-structure-lab", is_held_out)
     ]

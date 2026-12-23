@@ -19,7 +19,6 @@ from finestore.rl.task_health import AttemptReceipt
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
-from rigging.secrets import require_secret
 from rigging.task_errors import (
     AGENT_SETUP_TIMEOUT_ERROR,
     AGENT_TIMEOUT_ERROR,
@@ -41,7 +40,6 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import CommandOutputLost, MachineCancelled, MachineOperationFailed, MachineTerminated, MachineUnavailable
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
-from verifyit.modes.grade_judge import JudgeConnection
 from rolloutengine.agents.model_relay import PromptTokenizationError
 from rolloutengine.harness.core import Harness
 from rolloutengine.machines import MachineSetupError
@@ -73,6 +71,7 @@ from skyrl_train.inference_engines.inference_engine_client import InferenceEngin
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.rollouts.activity import ResponseActivity
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
+from skyrl_train.rollouts.remote_judges import RemoteJudges
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
 from skyrl_train.rollouts.workers import WorkerShard, detached_config
@@ -481,14 +480,14 @@ class TaskRolloutWorker:
         evaluation_machines: ShellboxContext | None = None,
         concurrent_training_machine_tasks: int | None = None,
         agents: TaskAgentHarnesses | None = None,
-        judge_connection: JudgeConnection | None = None,
+        judges: RemoteJudges | None = None,
         task_health_export: str | None = None,
         archive: RolloutArchive | None = None,
         dataset_overrides: Mapping[str, Mapping[str, int | float]] | None = None,
     ):
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
-        self.judge_connection = judge_connection
+        self.judges = judges
         self.training_machines = machines
         self.evaluation_machines = machines if evaluation_machines is None else evaluation_machines
         self.activity = ResponseActivity(machine_limit=concurrent_training_machine_tasks, task_limit=concurrent_tasks)
@@ -507,7 +506,11 @@ class TaskRolloutWorker:
         self.projection = replace(projection, error_handling=self.error_handling)
         loop_judge_config = LoopJudgeConfig.from_mapping(trajectory_runner_cfg.get("loop_judge", {}))
         self.loop_judge = (
-            LoopJudgeCallback(loop_judge_config, projection.tokenizer, judge_connection=judge_connection)
+            LoopJudgeCallback(
+                loop_judge_config,
+                projection.tokenizer,
+                connect=None if judges is None else partial(judges.connect, judges.settings.default),
+            )
             if loop_judge_config.enabled
             else None
         )
@@ -557,9 +560,9 @@ class TaskRolloutWorker:
         group: _CompletedGroup,
         finish_response: Callable[[int], Awaitable[None]] | None = None,
     ) -> list[TrainingRollout]:
-        lowered_tasks = [
-            row.spec.model_copy(update={"judge_connection": self.judge_connection}) for row in request.rows
-        ]
+        lowered_tasks = [row.spec for row in request.rows]
+        if self.judges is not None:
+            lowered_tasks = await self.judges.attach(lowered_tasks)
         group_graders = [row.group_grader for row in request.rows]
         phase = group.metadata.training_phase
         sampling = group.sampling
@@ -874,12 +877,12 @@ class TaskRolloutWorkerSpec:
     def build(self, tokenizer, shard: WorkerShard) -> TaskRolloutWorker:
         task_sessions = self.config.environment.task_sessions
         judge_config = task_sessions.get("remote_judge")
-        judge = None
+        judges = None
         if judge_config is not None:
-            settings = RemoteJudgeSettings(**dict(judge_config))
-            judge = JudgeConnection(settings.base_url, require_secret(settings.api_key_env))
+            settings = OmegaConf.to_container(judge_config, resolve=True)
+            judges = RemoteJudges.from_environment(RemoteJudgeSettings.from_config(settings))
         runner_config = self.config.generator
-        if bool(runner_config.get("loop_judge", {}).get("enabled", False)) and judge is None:
+        if bool(runner_config.get("loop_judge", {}).get("enabled", False)) and judges is None:
             raise ValueError(
                 "generator.loop_judge.enabled=true requires environment.task_sessions.remote_judge "
                 "with base_url and api_key_env; the judge endpoint must not be discovered only at "
@@ -927,7 +930,7 @@ class TaskRolloutWorkerSpec:
             if machine_task_limit is None
             else max(1, machine_task_limit // shard.count),
             agents=agents,
-            judge_connection=judge,
+            judges=judges,
             task_health_export=export_path if agents is not None else None,
             archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
             dataset_overrides=OmegaConf.select(self.config, DATASET_ROLLOUT_OVERRIDES, default={}),

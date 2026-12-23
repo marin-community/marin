@@ -542,9 +542,14 @@ def _training_config(
     return config
 
 
-def _refuse_judged(summary: dict, filename: str) -> None:
-    if summary["grader_kind_counts"][filename].get(GraderKind.REMOTE_JUDGE, 0):
+def _check_judged(summary: dict, filename: str, preset: presets.Preset, config: RecipePatch) -> None:
+    """Refuse AI-judge-graded tasks unless the preset admits them and names the judge endpoint."""
+    if not summary["grader_kind_counts"][filename].get(GraderKind.REMOTE_JUDGE, 0):
+        return
+    if not preset.judged_tasks:
         raise click.BadParameter("task selections must contain no AI-judge-graded tasks")
+    if get_path(config.to_skyrl(), "environment.task_sessions.remote_judge") is MISSING:
+        raise click.BadParameter("AI-judge-graded tasks require environment.task_sessions.remote_judge")
 
 
 def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) -> ArtifactStep:
@@ -630,7 +635,7 @@ def run_spec(
     config = config.merge(RecipePatch.from_document({"trainer": derived}))
     default, selection = task_selections(preset, tasks)
     summary = selection_summary(selection)
-    _refuse_judged(summary, "train")
+    _check_judged(summary, "train", preset, config)
     training_selection = _training_selection(selection, summary, authored)
     holdout = preset.training_holdout
     if holdout is not None:
@@ -661,9 +666,9 @@ def run_spec(
         evaluation_tasks = evaluation_source(
             evaluation, selection if holdout is None else training_selection, default, preset.held_out_tasks
         )
-        # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
+        # A holdout publishes at run time from the training rows checked above; its summary does not exist yet.
         if holdout is None:
-            _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
+            _check_judged(selection_summary(evaluation_tasks), evaluation.file, preset, config)
         tasks_for_evaluation = evaluation_tasks
         if evaluation.sample is not None:
             tasks_for_evaluation = sampled_tasks_step(

@@ -12,10 +12,18 @@ import pytest
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.snapshot import validate_dockerfile
 from taskcompendium.models import TextMessage
+from taskcompendium.runtime.grading import JUDGE_RELAY_URL
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.stdio_mcp import StdioMcpServer
+from verifyit.modes.grade_judge import API_KEY_ENV
 
-from experiments.post_training.task_curation.datasets.nibbling import causal_structure_lab, exact_math, swe_issue_fix
+from experiments.post_training.task_curation.datasets.nibbling import (
+    causal_structure_lab,
+    exact_math,
+    multichallenge,
+    structured_authoring,
+    swe_issue_fix,
+)
 from experiments.post_training.task_curation.datasets.nibbling.packages import package_rows
 from experiments.post_training.task_curation.tests.conversion import converted_task, fixture_context
 
@@ -72,6 +80,10 @@ def archive_row(path, name, files):
     return row
 
 
+def verifier_file(task, path):
+    return resource_bytes(next(file for file in task.resources.verifier if file.path == path))
+
+
 def exact_math_row(path, *, family="ieee_rounding_trap"):
     return archive_row(
         path,
@@ -98,8 +110,7 @@ def test_exact_math_shows_the_solver_only_the_instruction(tmp_path):
     assert not task.resources.worker and not task.resources.all
     assert {file.path for file in task.resources.verifier} == {"verify.py", "grading.py", "question.json"}
     assert exact_math.reference_answer(task).event.content == "2/3"
-    question = next(file for file in task.resources.verifier if file.path == "question.json")
-    assert json.loads(resource_bytes(question)) == {"reference_answer": "2/3"}
+    assert json.loads(verifier_file(task, "question.json")) == {"reference_answer": "2/3"}
 
 
 def test_package_rows_can_be_recorded_as_json(tmp_path):
@@ -149,6 +160,75 @@ def test_graph_shape_ignores_names_but_not_structure():
     assert causal_structure_lab.graph_shape(3, [(0, 1)], [(2, 1)]) == causal_structure_lab.graph_shape(
         3, [(0, 1)], [(1, 2)]
     )
+
+
+def test_structured_authoring_judges_claims_through_the_run_endpoint(tmp_path):
+    claims = {
+        "model": "moonshotai/Kimi-K3",
+        "base_url": "https://judge.example/v1",
+        "key_env": "PACKAGE_KEY",
+        "draws": 3,
+    }
+    row = archive_row(
+        tmp_path,
+        "fixture-authoring",
+        {
+            "instruction.md": "Write a quiz.\n",
+            "task.toml": '[metadata]\narticle_pageid = 8\nsyntax_family = "xml-like"\noutput_type = "quiz"\n',
+            "tests/verify.py": "verify",
+            "tests/rulebook.json": json.dumps({"asks": ["one"], "claims": claims}),
+        },
+    )
+
+    task = converted_task(structured_authoring.sources()[1].config, row)
+
+    rulebook = json.loads(verifier_file(task, "rulebook.json"))
+    assert rulebook["asks"] == ["one"] and rulebook["claims"]["draws"] == 3
+    assert rulebook["claims"]["base_url"] == JUDGE_RELAY_URL
+    assert rulebook["claims"]["key_env"] == API_KEY_ENV
+    assert rulebook["claims"]["model"] == task.grader.judge.model
+
+
+MULTICHALLENGE_GRADER = """
+JUDGE_MODEL = "gpt-6-luna"
+key = os.environ['OPENAI_API_KEY']
+url = "https://api.openai.com/v1/responses"
+"""
+
+
+def multichallenge_row(path, grader):
+    steps = [{"source": "user", "message": "Call me Sam."}, {"source": "agent", "message": "Hello Sam."}]
+    return archive_row(
+        path,
+        "fixture-conversation",
+        {
+            "instruction.md": "Who am I?",
+            "task.toml": '[metadata]\nquestion_id = "q1"\naxis = "INFERENCE_MEMORY"\n',
+            "trajectory.json": json.dumps({"steps": steps}),
+            "tests/grade.py": grader,
+            "tests/item.json": json.dumps({"target_question": "Does the response say Sam?"}),
+        },
+    )
+
+
+def test_multichallenge_continues_the_packaged_conversation(tmp_path):
+    task = converted_task(multichallenge.sources()[0].config, multichallenge_row(tmp_path, MULTICHALLENGE_GRADER))
+
+    assert [(event.role, event.content) for event in task.context.events] == [
+        ("user", "Call me Sam."),
+        ("assistant", "Hello Sam."),
+        ("user", "Who am I?"),
+    ]
+    script = verifier_file(task, "grade.py").decode()
+    assert f'"{JUDGE_RELAY_URL}/responses"' in script and f"['{API_KEY_ENV}']" in script
+    assert f'"{task.grader.judge.model}"' in script
+
+
+def test_multichallenge_refuses_a_grader_whose_endpoint_it_cannot_redirect(tmp_path):
+    row = multichallenge_row(tmp_path, MULTICHALLENGE_GRADER.replace("api.openai.com", "other.example"))
+
+    with pytest.raises(ValueError, match="exactly once"):
+        converted_task(multichallenge.sources()[0].config, row)
 
 
 SWE_CONFIG = """
