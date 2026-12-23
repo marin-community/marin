@@ -984,6 +984,23 @@ class _PageReservation:
     shared_pages: np.ndarray
 
 
+@dataclass
+class _PageBudget:
+    """Free pages after private reservations and one charge per distinct shared page."""
+
+    remaining: int
+    shared: np.ndarray
+
+    def try_reserve(self, reservation: _PageReservation) -> bool:
+        pages = reservation.shared_pages
+        needed = reservation.private_pages + int(np.count_nonzero(~self.shared[pages]))
+        if needed > self.remaining:
+            return False
+        self.shared[pages] = True
+        self.remaining -= needed
+        return True
+
+
 def _window_working_set_pages(
     config: InferenceEngineConfig, table: PageTable, window: int, sequence_count: int
 ) -> int:
@@ -1086,13 +1103,8 @@ class InferenceEngine:
         if window_capacity is not None:
             if not isinstance(model, SnowballLMHeadModel):
                 raise ValueError("A compact window cache requires a Snowball model")
-            page_size = table.page_size
             window = model.config.sliding_window
-            prefill_size = config.max_prefill_size or table.max_len_per_seq
-            # Pin one tail per active request and budget all writes during the largest prefill.
-            tail_pages = (window + page_size - 1) // page_size + 1
-            prefill_pages = (prefill_size + page_size - 1) // page_size + config.max_seqs_in_prefill
-            min_pages = config.max_seqs * tail_pages + prefill_pages
+            min_pages = _window_working_set_pages(config, table, window, config.max_seqs)
             if not min_pages <= window_capacity < table.num_pages:
                 raise ValueError(f"Compact window cache capacity must be in [{min_pages}, {table.num_pages})")
             window_pages = WindowPageMap.init(table.num_pages, window_capacity, window)
@@ -1149,13 +1161,13 @@ class InferenceEngine:
             np.add.at(refs, cached.pages, 1)
         return refs
 
-    def _reserved_page_usage(self, table: PageTable) -> tuple[int, np.ndarray]:
+    def _page_budget(self, table: PageTable) -> _PageBudget:
         shared = np.zeros(table.num_pages, dtype=bool)
         private = 0
         for reservation in self._page_reservations.values():
             private += reservation.private_pages
             shared[reservation.shared_pages] = True
-        return private + int(np.count_nonzero(shared)), shared
+        return _PageBudget(table.num_pages - private - int(np.count_nonzero(shared)), shared)
 
     def _retain_batch_prompts(
         self,
@@ -1187,8 +1199,8 @@ class InferenceEngine:
         state = self.gen_state.decode_state
         table = state.page_table
         after = self._retained_page_refs(table)
-        reserved, shared = self._reserved_page_usage(table)
-        available = table.num_pages - reserved
+        budget = self._page_budget(table)
+        available, shared = budget.remaining, budget.shared
         retained = np.count_nonzero((after > 0) & ~shared)
         while retained > available or len(self._cached_prompts) > self.config.max_retained_prompts:
             evict = 0
@@ -1317,8 +1329,7 @@ class InferenceEngine:
         table = decode_state.page_table
         if self.config.max_retained_prompts:
             prefix_pages = np.full((max_slots, table.pages_per_seq), INVALID, dtype=np.int32)
-            reserved, shared = self._reserved_page_usage(table)
-            pages_left = table.num_pages - reserved
+            budget = self._page_budget(table)
         window_pages = self.gen_state.window_pages
         residency = (
             None
@@ -1371,22 +1382,19 @@ class InferenceEngine:
                     this_tokens, residency, require_routes=route_chunks is not None
                 )
                 reused = len(pages) * self.config.page_size
-                private = self._request_pages(request) - len(pages)
-                needed = private + int(np.count_nonzero(~shared[pages]))
-                if needed > pages_left:
-                    break
             end = offset + len(seq_tokens) - reused
             if end > max_prefill_size:
                 break
 
-            slot_id = int(self.free_slots.pop())
             if prefix_pages is not None:
-                self._page_reservations[request.request_id] = _PageReservation(private, pages)
-                shared[pages] = True
-                pages_left -= needed
+                reservation = _PageReservation(self._request_pages(request) - len(pages), pages)
+                if not budget.try_reserve(reservation):
+                    break
+                self._page_reservations[request.request_id] = reservation
                 prefix_pages[total_new, : len(pages)] = pages
                 if route_chunks is not None and reused_routes is not None:
                     route_chunks[request.request_id, 0] = _route_prefix(reused_routes, reused)
+            slot_id = int(self.free_slots.pop())
             queue_tokens[offset:end] = this_tokens[reused:]
             queue_slot_ids[offset:end] = slot_id
             queue_pos_ids[offset:end] = np.arange(reused, len(seq_tokens), dtype=np.int32)
