@@ -51,7 +51,10 @@ from shellbox.backends.daytona.errors import (
     DAYTONA_DELETE_OPERATION,
     daytona_error_identity,
     daytona_operation_failure,
+    daytona_rate_limit_delay,
+    daytona_rate_limited,
     machine_errors,
+    response_headers,
 )
 from shellbox.backends.daytona.process import DaytonaProcessSession
 from shellbox.backends.daytona.snapshot import (
@@ -61,6 +64,7 @@ from shellbox.backends.daytona.snapshot import (
     validate_dockerfile,
     validate_source,
 )
+from shellbox.backends.daytona.stale import OWNING_JOB_LABEL
 from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DOCKERFILE, DockerBuildContext, DockerfileSource, RegistryImage, TaskResource, stage_image
@@ -196,6 +200,13 @@ async def _create_sandbox(
         logger.warning("Retrying Daytona creation after %s: delay=%.3f", type(error).__name__, delay)
         await sleep(delay)
 
+    async def wait_out_throttling(error: DaytonaError) -> None:
+        # The provider's reset instant wins over the local backoff, as it does for its explicit 429.
+        reset = daytona_rate_limit_delay(response_headers(error))
+        delay = max(reset or 0.0, backoff.next_interval())
+        logger.warning("Retrying throttled Daytona creation: delay=%.3f", delay)
+        await sleep(delay)
+
     while True:
         try:
             try:
@@ -207,17 +218,7 @@ async def _create_sandbox(
         except DaytonaNotFoundError as error:
             raise MachineUnavailable(f"Daytona removed sandbox {params.name} before it started") from error
         except DaytonaRateLimitError as error:
-            retry_after = max(
-                (
-                    int(value)
-                    for name, value in (error.headers or {}).items()
-                    if name.lower().startswith("retry-after") and str(value).isdecimal()
-                ),
-                default=0,
-            )
-            delay = max(retry_after, backoff.next_interval())
-            logger.warning("Retrying throttled Daytona creation: delay=%.3f", delay)
-            await sleep(delay)
+            await wait_out_throttling(error)
         except (DaytonaConnectionError, DaytonaTimeoutError) as error:
             # A connection that cannot succeed, such as one whose TLS certificate fails verification, is permanent.
             if (
@@ -233,6 +234,10 @@ async def _create_sandbox(
                 if failure is not None:
                     raise MachineTerminated(f"Daytona sandbox {params.name} {failure}: {error}") from error
                 raise
+            # The create limit answers with a 400 and the provider's x-ratelimit headers.
+            if error.status_code == HTTPStatus.BAD_REQUEST and daytona_rate_limited(error):
+                await wait_out_throttling(error)
+                continue
             # The API's own refusal, such as of an invalid sandbox spec, is the provider's verdict.
             if error.status_code < HTTPStatus.INTERNAL_SERVER_ERROR and _json_error_response(error):
                 raise
@@ -1088,6 +1093,20 @@ async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpe
     return spec
 
 
+def owning_job_label() -> str | None:
+    """The wire id of the Iris job this process runs in, when it runs in one.
+
+    Iris is an optional shellbox dependency, so a process outside Iris, such as a local calibration, labels
+    no owning job and keeps the idle purge as its only reclaim.
+    """
+    try:
+        from iris.cluster.client.job_info import get_job_info  # noqa: PLC0415
+    except ImportError:
+        return None
+    job = get_job_info()
+    return None if job is None else job.job_id.to_wire()
+
+
 class DaytonaMachineFactory(MachineFactory):
     """Create a Daytona sandbox from a registry image or Docker build context."""
 
@@ -1111,6 +1130,9 @@ class DaytonaMachineFactory(MachineFactory):
         self.ttl_minutes = ttl_minutes
         self.auto_stop_interval = auto_stop_interval
         self.labels = {"owner": "shellbox", **(labels or {})}
+        if (job := owning_job_label()) is not None:
+            # A killed runner's sandbox is reclaimed by its owning job ending, not by its idle activity.
+            self.labels[OWNING_JOB_LABEL] = job
         self.create_timeout = create_timeout
         self.output_collection_timeout = output_collection_timeout
         self._online_network = {"network_block_all": False} if network_policy is None else network_policy.parameters()

@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from http import HTTPStatus
 from typing import Any, NotRequired, TypedDict
 
 from daytona import AsyncSandbox, DaytonaConflictError, DaytonaConnectionError, DaytonaError, SandboxState
@@ -62,6 +63,9 @@ def daytona_error_identity(error: Exception, *, operation: str) -> ErrorIdentity
     """Classify SDK failures and eligible deletion conflicts."""
     identity = exception_identity(error, operation=operation, categories=ERROR_CATEGORIES)
     if identity.retry_disposition is RetryDisposition.PERMANENT:
+        # Daytona answers its create rate limit with HTTP 400 and the x-ratelimit headers, not a 429.
+        if identity.provider_status_code == HTTPStatus.BAD_REQUEST and daytona_rate_limited(error):
+            return identity.model_copy(update={"retry_disposition": RetryDisposition.TRANSIENT})
         return identity
     if (isinstance(error, DaytonaConnectionError) and identity.provider_status_code is None) or (
         isinstance(error, DaytonaConflictError)
@@ -99,6 +103,10 @@ DAYTONA_REQUEST_ID_HEADERS = ("x-request-id", "x-amz-cf-id")
 """Response headers that identify a request, in order of preference. Daytona's API answers through CloudFront,
 which sets ``x-amz-cf-id``; the toolbox proxy sets neither."""
 
+# A rate-limit reset above this is an epoch timestamp rather than a relative wait in seconds.
+_EPOCH_TIMESTAMP_FLOOR = 1_000_000_000
+_RATE_LIMIT_PREFIXES = ("x-ratelimit-", "retry-after")
+
 _ERROR_CODE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:=-]{1,128}")
 
@@ -108,6 +116,47 @@ class DaytonaErrorDiagnostics(TypedDict):
     provider_error_code: NotRequired[str]
     provider_rate_limits: NotRequired[dict[str, int]]
     provider_request_id: NotRequired[str]
+
+
+def response_headers(error: BaseException) -> Mapping[str, Any]:
+    """The response headers of an error or the outermost wrapped cause that carried some."""
+    seen = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        headers = getattr(current, "headers", None)
+        if isinstance(headers, Mapping) and headers:
+            return headers
+        current = current.__cause__ or current.__context__
+    return {}
+
+
+def daytona_rate_limited(error: BaseException) -> bool:
+    """Whether an error is the provider's rate limit, which its create limit answers with HTTP 400."""
+    return any(str(name).lower().startswith(_RATE_LIMIT_PREFIXES) for name in response_headers(error))
+
+
+def daytona_rate_limit_delay(headers: Mapping[str, Any], *, now: float | None = None) -> float | None:
+    """Seconds to wait for a rate limit to lift, from ``retry-after`` or the provider's ``x-ratelimit-reset``.
+
+    ``x-ratelimit-reset`` carries the instant the window resets, as an epoch timestamp; a small value is
+    treated as a relative wait in seconds so both answers back off the same way.
+    """
+    values = {
+        str(name).lower(): float(value)
+        for name, value in headers.items()
+        if isinstance(value, str) and value.replace(".", "", 1).isdecimal()
+    }
+    for name, value in values.items():
+        if name.startswith("retry-after"):
+            return value
+    reset = next((value for name, value in values.items() if name.startswith("x-ratelimit-reset")), None)
+    if reset is None:
+        return None
+    if reset > _EPOCH_TIMESTAMP_FLOOR:
+        current = time.time() if now is None else now
+        return max(0.0, reset - current)
+    return reset
 
 
 def _request_id(headers: Mapping[str, Any]) -> str | None:
