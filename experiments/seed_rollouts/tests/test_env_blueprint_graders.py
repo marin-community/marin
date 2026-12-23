@@ -7,8 +7,11 @@ import base64
 import json
 
 import pytest
+from pydantic import TypeAdapter
+from taskcompendium.models import Grader
 
 from experiments.seed_rollouts.env_blueprints.graders import latex_figure, sources, svg_figure
+from experiments.seed_rollouts.env_blueprints.graders.lean_workspace import lean_workspace_row
 
 
 def test_extract_takes_the_last_code_block():
@@ -98,11 +101,6 @@ def test_the_alea_grader_only_grades_the_task_types_whose_gold_is_one_number():
 
 
 def test_a_lean_row_serializes_a_grader_the_runtime_accepts():
-    from pydantic import TypeAdapter
-    from taskcompendium.models import Grader
-
-    from experiments.seed_rollouts.env_blueprints.graders.lean_workspace import lean_workspace_row
-
     task = "## Lean 4 Statement\n```lean4\nimport Mathlib\n\ntheorem demo (n : Nat) : n + 0 = n := by sorry\n```"
     row = lean_workspace_row("project-numina/Kimina-Prover-Promptset", task)
     assert row is not None
