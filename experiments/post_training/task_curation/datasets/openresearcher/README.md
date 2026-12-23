@@ -78,8 +78,9 @@ raises keyed distinctive-term support from 1215 of 2929 tasks (41.5%) to 1712 (5
 support from 0.4968 to 0.5976, in a 29.4 GB index instead of 61.5 GB. It does not move discrimination:
 the keyed option is the best-supported option in 440 tasks instead of 429, because half of a keyed
 option's distinctive terms also occur in its own distractors, so a corpus that carries the key's
-vocabulary carries a distractor's too. The same job proposes the 1217 tasks the corpus cannot support,
-with a reason per task, in `evidence/proposed-drops.jsonl`.
+vocabulary carries a distractor's too. The same job records which tasks the corpus cannot support, with
+a reason per task, in `evidence/unsupported.jsonl`; a converted task carries that bucket as a
+`retrieval_support` label so abstention on its final option can be read per bucket.
 
 ## Rebuilding
 

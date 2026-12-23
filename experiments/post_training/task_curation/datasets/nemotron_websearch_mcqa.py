@@ -289,10 +289,11 @@ def source() -> RlDataSource[CurationRecipe]:
             f"{CORPUS_ROOT}/corpus/2026.12.23.2, index bm25-index/2026.12.23.1) raises that support to 1712 of "
             "2929 and 0.5976 against an alternative's 0.5916, in a 29.4 GB index instead of 61.5 GB; it does "
             "not change discrimination, because half of a keyed option's distinctive terms also occur in its "
-            "own distractors. The measurement also proposes 1217 tasks to drop with per-task reasons "
-            "(154 with no distinctive term in any option, 1063 whose keyed option the corpus does not carry); "
-            "see evidence/proposed-drops.jsonl. Selecting or replacing the served corpus is a separate decision "
-            "from this repair, and needs an actor image that carries the new index."
+            "own distractors. Every task therefore offers a final abstention option, paid the chance rate of "
+            "the source's options (1/n), and carries the corpus's bucket for it as a label: 1712 supported, "
+            "1063 unsupported-key, 154 no-distinctive-term on the served crawl. The per-task measurement "
+            "behind those labels is evidence/unsupported.jsonl. Selecting or replacing the served corpus is a "
+            "separate decision from this repair, and needs an actor image that carries the new index."
         ),
     )
     return RlDataSource(

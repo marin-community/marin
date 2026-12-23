@@ -184,8 +184,8 @@ def retrieval_record(
 
 
 @dataclass(frozen=True)
-class ProposedDrop:
-    """One task the corpus does not carry, with the measurement that says so."""
+class UnsupportedTask:
+    """One task whose keyed option the corpus does not carry, with the measurement that says so."""
 
     task_id: str
     row: str
@@ -202,15 +202,16 @@ UNSUPPORTED_KEY = declaration.UNSUPPORTED_KEY
 corpus's retrieved documents do not name the keyed option."""
 
 
-def proposed_drops(records: Sequence[RetrievalRecord]) -> list[ProposedDrop]:
+def unsupported_tasks(records: Sequence[RetrievalRecord]) -> list[UnsupportedTask]:
     """The tasks the corpus cannot support, each with the reason the measurement reports.
 
     A task whose every option has no distinctive term cannot be measured at all, because the support
     of an empty term set is zero for every option. A task whose keyed option falls below the support
     threshold retrieves documents that do not carry it, and no reading of those documents would
-    distinguish it. This is a proposal beside the population, not a filter applied to it.
+    distinguish it. A converted task carries the same bucket as a label, which is what lets abstention
+    be read per bucket; this list is the measurement behind those labels.
     """
-    drops = []
+    unsupported = []
     for record in records:
         if record.keyed_terms == 0 and record.support[record.expected] == 0.0:
             reason = NO_DISTINCTIVE_TERM
@@ -218,8 +219,8 @@ def proposed_drops(records: Sequence[RetrievalRecord]) -> list[ProposedDrop]:
             reason = UNSUPPORTED_KEY
         else:
             continue
-        drops.append(
-            ProposedDrop(
+        unsupported.append(
+            UnsupportedTask(
                 task_id=record.task_id,
                 row=record.row,
                 reason=reason,
@@ -229,7 +230,7 @@ def proposed_drops(records: Sequence[RetrievalRecord]) -> list[ProposedDrop]:
                 best_support=record.best_support,
             )
         )
-    return drops
+    return unsupported
 
 
 def coverage(records: Sequence[RetrievalRecord]) -> dict[str, Any]:
@@ -446,14 +447,14 @@ def snapshot_files(
 ) -> tuple[dict[str, bytes], dict[str, Any]]:
     """The pinned rows, their retrieval records and the manifest, sealed over what is written."""
     measured = coverage(records)
-    drops = proposed_drops(records)
+    unsupported = unsupported_tasks(records)
     files = {
         f"source/{declaration.FILE}": source,
         "evidence/tasks.jsonl": b"".join(
             json.dumps(asdict(record), ensure_ascii=False, sort_keys=True).encode() + b"\n" for record in records
         ),
-        "evidence/proposed-drops.jsonl": b"".join(
-            json.dumps(asdict(drop), ensure_ascii=False, sort_keys=True).encode() + b"\n" for drop in drops
+        "evidence/unsupported.jsonl": b"".join(
+            json.dumps(asdict(task), ensure_ascii=False, sort_keys=True).encode() + b"\n" for task in unsupported
         ),
     }
     inventory = [{"path": path, "sha256": bytes_sha256(data), "bytes": len(data)} for path, data in files.items()]
@@ -472,11 +473,11 @@ def snapshot_files(
             "rejected": dict(sorted(rejected.items())),
             "option_counts": dict(sorted(Counter(str(record.options) for record in records).items())),
         },
-        "screening": {
-            "proposal": "evidence/proposed-drops.jsonl",
-            "proposed_drops": len(drops),
-            "by_reason": dict(sorted(Counter(drop.reason for drop in drops).items())),
-            "kept": len(records) - len(drops),
+        "support": {
+            "record": "evidence/unsupported.jsonl",
+            "supported": len(records) - len(unsupported),
+            "unsupported": len(unsupported),
+            "by_reason": dict(sorted(Counter(task.reason for task in unsupported).items())),
         },
         "retrieval": {
             "action_interface": OPENRESEARCHER_ACTION_INTERFACE,
@@ -522,9 +523,9 @@ def report(files: dict[str, bytes], manifest: dict[str, Any], output: str) -> No
         f"mean margin {retrieval['mean_margin']}",
         flush=True,
     )
-    screening = manifest["screening"]
+    support = manifest["support"]
     print(
-        f"proposed drops {screening['proposed_drops']} {screening['by_reason']}; kept {screening['kept']}",
+        f"supported {support['supported']} / unsupported {support['unsupported']} {support['by_reason']}",
         flush=True,
     )
     for path, data in files.items():

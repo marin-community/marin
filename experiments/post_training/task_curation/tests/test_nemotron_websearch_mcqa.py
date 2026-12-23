@@ -321,7 +321,7 @@ def test_the_snapshot_seals_every_convertible_task_and_its_measurement() -> None
     assert [item["path"] for item in inventory] == [
         f"source/{declaration.FILE}",
         "evidence/tasks.jsonl",
-        "evidence/proposed-drops.jsonl",
+        "evidence/unsupported.jsonl",
     ]
     for item in inventory:
         assert item["sha256"] == corpus.bytes_sha256(files[item["path"]])
@@ -332,7 +332,7 @@ def test_the_snapshot_seals_every_convertible_task_and_its_measurement() -> None
     assert written[0]["probe"] == declaration.question_stem(ROWS[0]["responses_create_params"]["input"])
 
 
-def test_a_task_whose_options_carry_no_distinctive_term_is_proposed_for_dropping() -> None:
+def test_a_task_whose_options_carry_no_distinctive_term_is_recorded_unsupported() -> None:
     """An option of short words is unmeasurable: every option's support is zero, so no reading decides it."""
     contract = declaration.mcqa_contract(
         {
@@ -341,12 +341,12 @@ def test_a_task_whose_options_carry_no_distinctive_term_is_proposed_for_dropping
         }
     )
     assert isinstance(contract, declaration.McqaContract)
-    drops = corpus.proposed_drops([corpus.retrieval_record("task", "row:0", "digest", contract, [])])
-    assert [drop.reason for drop in drops] == [corpus.NO_DISTINCTIVE_TERM]
-    assert drops[0].keyed_terms == 0
+    unsupported = corpus.unsupported_tasks([corpus.retrieval_record("task", "row:0", "digest", contract, [])])
+    assert [task.reason for task in unsupported] == [corpus.NO_DISTINCTIVE_TERM]
+    assert unsupported[0].keyed_terms == 0
 
 
-def test_a_task_whose_retrieved_documents_miss_the_keyed_option_is_proposed_for_dropping() -> None:
+def test_a_task_whose_retrieved_documents_miss_the_keyed_option_is_recorded_unsupported() -> None:
     contract = declaration.mcqa_contract(
         {
             "responses_create_params": {
@@ -362,7 +362,7 @@ def test_a_task_whose_retrieved_documents_miss_the_keyed_option_is_proposed_for_
     hits = [{"docid": "d1", "score": 1.0, "snippet": "unrelated text about a different organ"}]
     record = corpus.retrieval_record("task", "row:0", "digest", contract, hits)
     assert not record.supported
-    assert [drop.reason for drop in corpus.proposed_drops([record])] == [corpus.UNSUPPORTED_KEY]
+    assert [task.reason for task in corpus.unsupported_tasks([record])] == [corpus.UNSUPPORTED_KEY]
 
 
 def test_an_unconvertible_row_is_reported_instead_of_counted_as_measured() -> None:
