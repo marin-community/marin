@@ -62,19 +62,10 @@ PINNED_SOURCE_SHA256 = "a2709c01ca6ef854cb9ecc5a3c888758f6dd60e789ef2a65ae5b719d
 """SHA-256 of the pinned ``mcqa_search.jsonl`` bytes this snapshot is built from."""
 
 TOKENIZER_FILES = ("config.json", "merges.txt", "tokenizer.json", "tokenizer_config.json", "vocab.json")
-SUPPORT_THRESHOLD = 0.6
+SUPPORT_THRESHOLD = declaration.SUPPORT_THRESHOLD
 SUPPORT_THRESHOLDS = (0.4, 0.6, 0.8)
 QUERY_BATCH = 64
-DISTINCTIVE_TERM_LENGTH = 5
-"""The shortest term an option's support counts; shorter words carry no discriminating content."""
-STOPWORDS = frozenset(
-    """
-    about above after again against along among another because before being below between both cannot could
-    during either every their there these they this those through under until where which while with would
-    without other should still such than that them then when what whose will your
-    """.split()
-)
-NON_WORD = re.compile(r"[^a-z0-9]+")
+DISTINCTIVE_TERM_LENGTH = declaration.DISTINCTIVE_TERM_LENGTH
 DATASETS_ROOT = Path(__file__).resolve().parents[1] / "datasets"
 """The package root the retrieval runtime imports ``openresearcher`` from, as the image does."""
 
@@ -134,17 +125,9 @@ def bytes_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def normalize(text: str) -> str:
-    """Lowercase words, space separated, so a term is found as a word rather than a substring."""
-    return " " + NON_WORD.sub(" ", text.lower()).strip() + " "
-
-
-def distinctive_terms(option: str) -> frozenset[str]:
-    """An option's content words, which are what a supporting document must mention."""
-    words = normalize(option).split()
-    return frozenset(word for word in words if len(word) >= DISTINCTIVE_TERM_LENGTH and word not in STOPWORDS)
-
-
+normalize = declaration.normalize
+distinctive_terms = declaration.distinctive_terms
+STOPWORDS = declaration.STOPWORDS
 def distinctive_phrases(option: str) -> frozenset[str]:
     """An option's adjacent content-word pairs, which a document that states it carries verbatim."""
     words = [word for word in normalize(option).split() if word not in STOPWORDS]
@@ -213,8 +196,8 @@ class ProposedDrop:
     best_support: float
 
 
-NO_DISTINCTIVE_TERM = "no-distinctive-term"
-UNSUPPORTED_KEY = "unsupported-key"
+NO_DISTINCTIVE_TERM = declaration.NO_DISTINCTIVE_TERM
+UNSUPPORTED_KEY = declaration.UNSUPPORTED_KEY
 """The two ways a task stays unsupportable: its options carry nothing a document could name, or the
 corpus's retrieved documents do not name the keyed option."""
 

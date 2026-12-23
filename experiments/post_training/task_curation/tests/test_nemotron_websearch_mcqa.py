@@ -35,6 +35,19 @@ STATE = declaration.RETRIEVAL.model_dump(mode="json")
 ROWS: list[dict] = json.loads(FIXTURE.read_text())
 
 
+@pytest.fixture(autouse=True)
+def supported_rows(monkeypatch):
+    """The pinned support snapshot read from S3, replaced by the fixture rows' own measurement."""
+    monkeypatch.setattr(
+        declaration,
+        "support_records",
+        lambda: {
+            f"{declaration.FILE}:{index}": {"row": f"{declaration.FILE}:{index}", "support": {row["expected_answer"]: 0.9}, "expected": row["expected_answer"]}
+            for index, row in enumerate(ROWS)
+        },
+    )
+
+
 def raw_row(index: int, data: dict) -> RawRow:
     """A row shaped the way the pipeline supplies it: pinned provenance and its own identity."""
     source = Source(
@@ -69,11 +82,12 @@ def test_every_fixture_row_converts_to_a_letter_task_on_the_pinned_corpus(index:
     spec = verifyit_spec(grader)
     assert isinstance(spec, McqSpec)
     assert spec.expected == data["expected_answer"].strip().upper()
-    assert spec.options == len(declaration.labeled_choices(data["responses_create_params"]["input"]))
+    options = declaration.labeled_choices(data["responses_create_params"]["input"])
+    assert spec.options == len(options) + 1
     assert spec.extraction is McqExtraction.FINAL_CHOICE
-    assert spec.option_texts == tuple(
-        text for _, text in declaration.labeled_choices(data["responses_create_params"]["input"])
-    )
+    assert spec.option_texts == tuple(text for _, text in options) + (declaration.ABSTENTION_OPTION,)
+    assert spec.abstention == chr(ord("A") + len(options))
+    assert spec.abstention_reward == round(1 / len(options), 6)
     requirements = task.environment_requirements
     assert requirements.capabilities == ()
     assert requirements.command_semantics is CommandSemantics.LINUX_PROCESS
@@ -85,19 +99,40 @@ def test_every_fixture_row_converts_to_a_letter_task_on_the_pinned_corpus(index:
     assert task.interaction_tools == openresearcher_tools(declaration.RETRIEVAL)
     prompt = task.context.events[0].content
     assert data["responses_create_params"]["input"].strip() in prompt
-    assert f"one option letter from A through {chr(64 + spec.options)} inside \\boxed{{}}" in prompt
+    assert f"{spec.abstention}: {declaration.ABSTENTION_OPTION}" in prompt
+    assert f"one option letter from A through {spec.abstention} inside \\boxed{{}}" in prompt
     assert "search" in prompt and "get_document" in prompt
+    keyed = dict(options)[spec.expected]
+    assert task.labels["retrieval_support"] == (
+        declaration.NO_DISTINCTIVE_TERM if not declaration.distinctive_terms(keyed) else declaration.SUPPORTED
+    )
+    assert task.labels["abstention_reward"] == str(spec.abstention_reward)
+
+
+def test_a_task_whose_retrieved_documents_miss_the_key_is_bucketed_unsupported(monkeypatch) -> None:
+    """The bucket follows the pinned snapshot: below the support threshold the key is unsupported."""
+    monkeypatch.setattr(
+        declaration,
+        "support_records",
+        lambda: {f"{declaration.FILE}:1": {"support": {"C": 0.2}, "expected": "C"}},
+    )
+    contract = declaration.mcqa_contract(ROWS[1])
+    assert isinstance(contract, declaration.McqaContract)
+    assert declaration.support_bucket(f"{declaration.FILE}:1", contract) == declaration.UNSUPPORTED_KEY
 
 
 @pytest.mark.parametrize("index", range(len(ROWS)))
-def test_the_spec_scores_the_keyed_letter_and_no_other(index: int) -> None:
-    """The converted spec's key is the source's key, and every other listed letter scores zero."""
+def test_the_spec_scores_the_keyed_letter_and_pays_only_abstention_beside_it(index: int) -> None:
+    """The converted spec keeps the source's key at full credit, pays the abstention share, and zero
+    for every distractor."""
     spec = verifyit_spec(converted(index, data=ROWS[index]).grader)
     assert isinstance(spec, McqSpec)
     assert grade_mcq_candidate(spec, spec.expected).reward == 1.0
-    for letter in "ABCDEFGHIJ"[: spec.options]:
-        if letter != spec.expected:
-            assert grade_mcq_candidate(spec, letter).reward == 0.0
+    for letter in "ABCDEFGHIJK"[: spec.options]:
+        if letter == spec.expected:
+            continue
+        expected = spec.abstention_reward if letter == spec.abstention else 0.0
+        assert grade_mcq_candidate(spec, letter).reward == expected
 
 
 @pytest.mark.parametrize("index", range(len(ROWS)))

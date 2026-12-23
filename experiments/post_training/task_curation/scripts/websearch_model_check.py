@@ -69,14 +69,35 @@ class Answer:
     letter: str | None
     reply: str
     finish_reason: str
+    abstention: str
+    abstention_reward: float
+    bucket: str
 
     @property
     def correct(self) -> bool:
         return self.letter == self.expected
 
     @property
+    def abstained(self) -> bool:
+        return self.letter == self.abstention
+
+    @property
+    def reward(self) -> float:
+        """The row's reward: full for the key, the row's share for abstention, nothing for a distractor."""
+        if self.abstained:
+            return self.abstention_reward
+        return 1.0 if self.correct else 0.0
+
+    @property
     def truncated(self) -> bool:
         return self.finish_reason == "length"
+
+
+def question_block(contract: declaration.McqaContract) -> tuple[str, str, float]:
+    """The question with its options and the abstention option, the last letter, and its share."""
+    abstention = declaration.abstention_letter(len(contract.options))
+    lines = [contract.question, f"{abstention}: {declaration.ABSTENTION_OPTION}"]
+    return "\n".join(lines), abstention, round(1 / len(contract.options), 6)
 
 
 def evidence_block(hits: list[dict]) -> str:
@@ -165,19 +186,33 @@ def requests_for(sample, evidence: dict[str, list[list[dict]]]) -> list[tuple[st
 
 
 def summarize(answers: list[Answer]) -> dict[str, object]:
+    """Per condition, and per condition within each retrieval bucket, what the replies earned."""
     summary: dict[str, object] = {"answers": len(answers)}
     for condition in CONDITIONS:
         given = [answer for answer in answers if answer.condition == condition]
         if not given:
             continue
-        summary[condition] = {
-            "tasks": len(given),
-            "correct": sum(answer.correct for answer in given),
-            "letters": sum(answer.letter is not None for answer in given),
-            "truncated": sum(answer.truncated for answer in given),
-            "accuracy": round(sum(answer.correct for answer in given) / len(given), 4),
-        }
+        summary[condition] = score(given)
+        by_bucket: dict[str, object] = {}
+        for bucket in (declaration.SUPPORTED, declaration.UNSUPPORTED_KEY, declaration.NO_DISTINCTIVE_TERM):
+            rows = [answer for answer in given if answer.bucket == bucket]
+            if rows:
+                by_bucket[bucket] = score(rows)
+        summary[condition]["by_bucket"] = by_bucket
     return summary
+
+
+def score(answers: list[Answer]) -> dict[str, object]:
+    return {
+        "tasks": len(answers),
+        "correct": sum(answer.correct for answer in answers),
+        "abstained": sum(answer.abstained for answer in answers),
+        "letters": sum(answer.letter is not None for answer in answers),
+        "truncated": sum(answer.truncated for answer in answers),
+        "accuracy": round(sum(answer.correct for answer in answers) / len(answers), 4),
+        "abstention_rate": round(sum(answer.abstained for answer in answers) / len(answers), 4),
+        "mean_reward": round(sum(answer.reward for answer in answers) / len(answers), 4),
+    }
 
 
 def main() -> None:
@@ -207,11 +242,19 @@ def main() -> None:
     pending = requests_for(sample, evidence)
     print(f"tasks {len(sample)} of {len(staged)}, prompts {len(pending)}, rejected {dict(rejected)}", flush=True)
 
-    def answer(item: tuple[str, str, str, str]) -> Answer:
-        task_id, condition, expected, text = item
+    def answer(item: tuple[str, str, str, str, str, float, str]) -> Answer:
+        task_id, condition, expected, text, abstention, share, bucket = item
         completion = complete(base_url, model, text, args.timeout)
         return Answer(
-            task_id, condition, expected, extract_letter(completion.reply), completion.reply, completion.finish_reason
+            task_id,
+            condition,
+            expected,
+            extract_letter(completion.reply),
+            completion.reply,
+            completion.finish_reason,
+            abstention,
+            share,
+            bucket,
         )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
