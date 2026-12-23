@@ -1,13 +1,10 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import Protocol, Self, runtime_checkable
 
 import optax
-
-from levanter.optim.config import AdamConfig, OptimizerConfig
 
 
 @runtime_checkable
@@ -15,40 +12,33 @@ class SupportsTokenUpdateScale(Protocol):
     """An update tree that can scale updates for selected vocabulary IDs.
 
     Scale each parameter once: a model with tied input and output embeddings must scale its shared
-    matrix a single time, or those rows receive ``multiplier`` squared.
+    matrix a single time, or those rows receive the multiplier squared.
     """
 
-    def scale_token_updates(self, token_ids: Sequence[int], multiplier: float) -> Self: ...
+    def scale_token_updates(self, multipliers: Mapping[int, float]) -> Self: ...
 
 
-@OptimizerConfig.register_subclass("adam_special_token_scaled")
-@dataclass(frozen=True, kw_only=True)
-class SpecialTokenScaledAdamConfig(AdamConfig):
-    """Multiply selected embedding and LM-head updates after the Adam step.
+def with_token_lr_multipliers(
+    optimizer: optax.GradientTransformation, multipliers: Mapping[int, float]
+) -> optax.GradientTransformation:
+    """Multiply the final updates of selected vocabulary IDs by their multipliers; other IDs keep 1.0.
 
-    The multiplier applies to Adam's normalized step, before weight decay and update clipping. Weight
-    decay is therefore the same for every row, and ``update_rms_clipping`` or ``clip_update_norm``
-    sees the scaled rows.
+    The scale applies after the whole optimizer, so it multiplies the step the optimizer would take,
+    including any weight decay or update clipping inside it. It is stateless: the optimizer state is
+    ``optimizer``'s own, so checkpoints and learning-rate logging are unchanged. An empty mapping returns
+    ``optimizer`` itself.
     """
+    if not multipliers:
+        return optimizer
+    if any(multiplier <= 0 for multiplier in multipliers.values()):
+        raise ValueError(f"token learning-rate multipliers must be positive, got {dict(multipliers)}")
 
-    token_ids: tuple[int, ...]
-    multiplier: float
+    inner = optax.with_extra_args_support(optimizer)
 
-    def __post_init__(self):
-        super().__post_init__()
-        if not self.token_ids or len(set(self.token_ids)) != len(self.token_ids):
-            raise ValueError("token_ids must be nonempty and unique")
-        if self.multiplier <= 0:
-            raise ValueError(f"multiplier must be positive, got {self.multiplier}")
+    def update(updates, state, params=None, **extra_args):
+        updates, state = inner.update(updates, state, params, **extra_args)
+        if not isinstance(updates, SupportsTokenUpdateScale):
+            raise ValueError(f"{type(updates).__name__} does not support token learning-rate multipliers")
+        return updates.scale_token_updates(multipliers), state
 
-    def _preconditioner(self) -> optax.GradientTransformation:
-        adam = super()._preconditioner()
-
-        def update(updates, state, params=None):
-            updates, state = adam.update(updates, state, params)
-            if not isinstance(updates, SupportsTokenUpdateScale):
-                raise ValueError(f"{type(updates).__name__} does not support special-token update scaling")
-            return updates.scale_token_updates(self.token_ids, self.multiplier), state
-
-        # Reusing Adam's init keeps the optimizer state identical to plain Adam's.
-        return optax.GradientTransformation(adam.init, update)
+    return optax.GradientTransformationExtraArgs(inner.init, update)
