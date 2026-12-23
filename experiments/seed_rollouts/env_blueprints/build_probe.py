@@ -68,7 +68,11 @@ async def probe(
     """Build one blueprint's environment (or pull a pinned image), run its toolcheck, and report what happened."""
     blueprint = BLUEPRINTS.get(key)
     if blueprint is None and image and check:
-        environment = json.dumps({"type": "image", "image": image})
+        document = {"type": "image", "image": image}
+        if backend == "local":
+            # The local bwrap backend advertises isolated loopback, not general egress.
+            document["network"] = "deny"
+        environment = json.dumps(document)
         key = image
     else:
         assert blueprint is not None

@@ -193,6 +193,32 @@ def test_environment_keeps_a_pinned_image_and_its_resources():
     assert requirements.docker_build is None
 
 
+def test_an_environment_document_states_its_network_workspace_and_setup():
+    requirements = shards.environment_requirements(
+        json.dumps(
+            {
+                **IMAGE_ENVIRONMENT,
+                "network": "deny",
+                "working_directory": "/work",
+                "setup_commands": ["mkdir -p /work", "printf x > /work/Main.lean"],
+                "environment_variables": {"PATH": "/tmp/lean-shims:/usr/bin"},
+            }
+        ),
+        None,
+        "/workspace",
+    )
+
+    assert requirements.network is NetworkPolicy.DENY
+    assert requirements.working_directory == "/work"
+    assert requirements.setup_commands == ("mkdir -p /work", "printf x > /work/Main.lean")
+    assert requirements.environment_variables == {"PATH": "/tmp/lean-shims:/usr/bin"}
+
+
+def test_an_environment_document_without_a_network_allows_it():
+    requirements = shards.environment_requirements(json.dumps(IMAGE_ENVIRONMENT), None, None)
+    assert requirements.network is NetworkPolicy.ALLOW
+
+
 def test_absolute_setup_files_become_machine_resources(tmp_path):
     files = json.dumps({"/workspace/brief.docx": "base64:" + "aGVsbG8=", "context.py": "print(1)\n"})
     pool = write_pool(

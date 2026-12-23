@@ -303,12 +303,18 @@ def environment_requirements(
     files, _ = setup_files(environment_files)
     common: dict[str, Any] = {
         "command_semantics": CommandSemantics.LINUX_PROCESS,
-        "network": NetworkPolicy.ALLOW,
-        "working_directory": workdir or None,
+        "network": NetworkPolicy(document.get("network", NetworkPolicy.ALLOW)),
+        "working_directory": document.get("working_directory") or workdir or None,
     }
     for name in ("cpus", "memory_mb"):
         if document.get(name) is not None:
             common[name] = document[name]
+    if document.get("setup_commands"):
+        # A task whose toolchain needs a prepared workspace (a shim on PATH, a file written before the
+        # first turn) states the commands here; Shellbox runs them as the machine starts.
+        common["setup_commands"] = tuple(document["setup_commands"])
+    if document.get("environment_variables"):
+        common["environment_variables"] = dict(document["environment_variables"])
     if document.get("storage_mb") is not None:
         # The program applies the provider's disk cap on every deployment, so a task's applied disk
         # matches between a local calibration and a cluster run; the row records both values.
