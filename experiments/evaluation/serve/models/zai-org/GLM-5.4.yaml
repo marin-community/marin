@@ -4,9 +4,10 @@
 # 282 shards, E4M3 weights with 1x32 UE8M0 scales), which exceeds one 4x GB200 node (744 GiB HBM3e)
 # and is served across two 4x GB200 nodes (8x GB200, 1,488 GiB HBM3e) at TP4 x PP2 with
 # pipeline_layer_partition [54, 52] (cutting cleanly at the cycle-0 / cycle-1 boundary per vLLM's
-# GLM-5.4 pipeline guide) using FlashInfer sparse MLA and NVFP4 KV cache (nvfp4_ds_mla). Served
-# text-only with glm47 reasoning and tool-call parsers on Marin's prerelease aarch64 SM100 wheel
-# built from vllm-project/vllm#77220 (marin-community/vllm@benfeuer/glm-5.4, 2f98c38c50).
+# GLM-5.4 pipeline guide) using precompiled FlashMLA sparse attention and FP8 MLA KV cache
+# (the SM100 default, avoiding FlashInfer CuTe-DSL JIT startup overhead). Served text-only with
+# glm47 reasoning and tool-call parsers on Marin's prerelease aarch64 SM100 wheel built from
+# vllm-project/vllm#77220 (marin-community/vllm@benfeuer/glm-5.4, 2f98c38c50).
 # Reasoning effort (source: zai-org/GLM-5.4@e123c583d8cea643b7fec941d9b4b925a4ca4c2b
 # chat_template.jinja L2-3): accepts low, high, and max (default max); thinking is always on.
 # Configured to maximum (max) via --default-chat-template-kwargs and generation.chat_template_kwargs;
@@ -42,9 +43,7 @@ serve:
   vllm_extra_args:
   - --enable-prefix-caching
   - --attention-backend
-  - FLASHINFER_MLA_SPARSE
-  - --kv-cache-dtype
-  - nvfp4_ds_mla
+  - FLASHMLA_SPARSE
   - --default-chat-template-kwargs
   - '{"reasoning_effort":"max"}'
 agent:
