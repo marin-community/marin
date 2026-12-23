@@ -27,10 +27,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import pyarrow.parquet as pq
 from iris.client.client import iris_ctx
 from levanter.compat.hf_checkpoints import load_tokenizer
-from marin.evaluation.task_worker import execution_config, model_client
+from marin.evaluation.task_worker import MODEL_REQUEST_RETRIES, execution_config
+from openai import AsyncOpenAI
 from marin.rollouts import shards
 from marin.rollouts.evaluation import (
     EpisodeBudget,
@@ -219,6 +221,67 @@ def harnesses(config: EvaluationRunConfig, client, thinking: str | None) -> dict
     }
 
 
+class EndpointRefreshingTransport(httpx.AsyncHTTPTransport):
+    """Resolve an Iris endpoint dynamically so teacher pod restarts do not pin the runner to a dead IP."""
+
+    def __init__(self, endpoint_name: str, *, wait_seconds: float = 300.0, refresh_interval: float = 30.0) -> None:
+        super().__init__()
+        self._endpoint_name = endpoint_name
+        self._wait_seconds = wait_seconds
+        self._refresh_interval = refresh_interval
+        self._instances: list[str] = []
+        self._last_refresh: float = 0.0
+        self._index: int = 0
+        self._lock = asyncio.Lock()
+
+    async def _pick_base(self, *, force_refresh: bool = False) -> httpx.URL:
+        now = time.monotonic()
+        if force_refresh or not self._instances or (now - self._last_refresh) >= self._refresh_interval:
+            async with self._lock:
+                now = time.monotonic()
+                if force_refresh or not self._instances or (now - self._last_refresh) >= self._refresh_interval:
+                    deadline = now + self._wait_seconds
+                    while True:
+                        raw = await asyncio.to_thread(iris_ctx().client.list_endpoint_instances, self._endpoint_name)
+                        addrs = sorted({inst.address.rstrip("/") for inst in raw if getattr(inst, "address", None)})
+                        if addrs:
+                            self._instances = addrs
+                            self._last_refresh = time.monotonic()
+                            break
+                        if time.monotonic() > deadline:
+                            raise TimeoutError(f"Endpoint {self._endpoint_name} has no live instances")
+                        await asyncio.sleep(5.0)
+        addr = self._instances[self._index % len(self._instances)]
+        self._index += 1
+        return httpx.URL(addr)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        last_error: Exception | None = None
+        for attempt in range(3):
+            base = await self._pick_base(force_refresh=(attempt > 0))
+            rewritten = request.url.copy_with(scheme=base.scheme, host=base.host, port=base.port)
+            new_req = httpx.Request(
+                method=request.method,
+                url=rewritten,
+                headers=request.headers,
+                stream=request.stream,
+                extensions=request.extensions,
+            )
+            try:
+                return await super().handle_async_request(new_req)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as err:
+                last_error = err
+                logger.warning(
+                    "Endpoint %s connection error to %s (attempt %d/3), refreshing instances: %s",
+                    self._endpoint_name,
+                    base,
+                    attempt + 1,
+                    err,
+                )
+        assert last_error is not None
+        raise last_error
+
+
 def resolve_endpoint(name: str, wait: float) -> str:
     """The OpenAI base URL of a registered endpoint in this cluster, waiting for it to answer."""
     client = iris_ctx().client
@@ -292,7 +355,18 @@ def run_one(
             )
         )
         deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
-        async with model_client(endpoint, "unused", config.limits.model_turn_timeout) as client, deployment as machines:
+        http_client = httpx.AsyncClient(
+            transport=EndpointRefreshingTransport(endpoint_name),
+            timeout=config.limits.model_turn_timeout,
+        )
+        client = AsyncOpenAI(
+            base_url=endpoint,
+            api_key="unused",
+            max_retries=MODEL_REQUEST_RETRIES,
+            timeout=config.limits.model_turn_timeout,
+            http_client=http_client,
+        )
+        async with client, deployment as machines:
             await shards.run_shard(
                 shard,
                 corpus_root=corpus_root,
@@ -319,7 +393,8 @@ def run_one(
         failure = error
     rows = written_rows(rollout_parquet)
     summary = shards.rollout_summary(rows)
-    complete = len(rows) == len(shard.task_keys) and failure is None
+    completed_rows = sum(1 for row in rows if row.get("outcome") not in shards.RETRYABLE_OUTCOMES)
+    complete = completed_rows == len(shard.task_keys) and failure is None
     return {
         "shard_id": shard.shard_id,
         "teacher": shard.teacher,

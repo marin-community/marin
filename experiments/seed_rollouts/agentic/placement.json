@@ -1,5 +1,5 @@
 {
-  "note": "Agentic shard placement (home endpoints only, 2026-12-23 15:10 EST). One stream per teacher on its home endpoint, RL Daytona account (304 sandboxes / 1,216 vCPU total across all 8 teachers).",
+  "note": "Agentic shard placement (home endpoints only, 2026-12-23). One stream per teacher on its home endpoint, RL Daytona account (204 sandboxes / 816 vCPU total across all 8 teachers, capped to avoid Daytona prepare timeouts and RL-org contention).",
   "teachers": {
     "deepseek-v4.1-flash-1214": [
       {
@@ -42,7 +42,7 @@
         "endpoints": [
           "/serve/teacher-kimi"
         ],
-        "concurrency": 48
+        "concurrency": 32
       }
     ],
     "muse-spark-open-816b-a42b-nvfp4-h100": [
@@ -64,7 +64,7 @@
         "endpoints": [
           "/serve/teacher-inkling"
         ],
-        "concurrency": 36
+        "concurrency": 28
       }
     ],
     "glm-5.3-awq-int4": [
@@ -75,7 +75,7 @@
         "endpoints": [
           "/serve/teacher-glm"
         ],
-        "concurrency": 64
+        "concurrency": 32
       }
     ],
     "hy4-nvfp4-h100": [
@@ -86,7 +86,7 @@
         "endpoints": [
           "/serve/teacher-hy4"
         ],
-        "concurrency": 56
+        "concurrency": 24
       }
     ]
   }
