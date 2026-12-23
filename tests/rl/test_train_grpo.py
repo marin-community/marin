@@ -92,7 +92,9 @@ def test_offline_grpo_optimizer_update_preserves_objective_across_microbatches(t
         with _trainer(tmp_path, microbatch) as trainer:
             state = trainer.initial_state(jax.random.PRNGKey(17), model=_model())
             scored = score_grpo_batch(trainer, state.model, batch, block_size=8)
-            assert not np.allclose(scored.old_logprobs.array, _rollout().old_logprobs)
+            active_scores = np.asarray(scored.old_logprobs.array)[_rollout().response_mask.astype(bool)]
+            assert np.all(np.isfinite(active_scores) & (active_scores < 0))
+            assert not np.allclose(active_scores, -9.0)
             result = trainer.train_step(state, scored)
             outcomes.append((float(result.loss), _arrays(result.state.model), _arrays(result.state.opt_state)))
     assert any(not np.array_equal(a, b) for a, b in zip(initial, outcomes[0][1], strict=True))

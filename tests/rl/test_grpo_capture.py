@@ -59,3 +59,13 @@ def test_capture_writer_owns_schema_and_reader_rejects_replaced_batch(tmp_path):
     write_captured_rollout(str(path), capture, {"step": 2})
     with pytest.raises(ValueError, match="capture changed"):
         read_captured_rollout(str(path), expected_sha256=original)
+
+
+def test_capture_cannot_overwrite_a_batch_with_pickled_arrays(tmp_path):
+    path = str(tmp_path / "batch.npz")
+    original = _capture()
+    write_captured_rollout(path, original, {})
+    with pytest.raises(ValueError, match="pickle"):
+        write_captured_rollout(path, dataclasses.replace(original, rewards=original.rewards.astype(object)), {})
+    restored, _ = read_captured_rollout(path)
+    np.testing.assert_array_equal(restored.rewards, original.rewards)

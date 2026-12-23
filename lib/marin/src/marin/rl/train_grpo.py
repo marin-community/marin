@@ -38,10 +38,13 @@ from marin.rl.grpo_capture import CapturedRollout, read_captured_rollout
 logger = logging.getLogger(__name__)
 # The source host reads the entire rollout stream before comparing the contract.
 _CONTRACT_TIMEOUT = 3600.0
+_BATCH_AXIS = "batch"
 
 
 @dataclass
 class OfflineGrpoConfig:
+    """Save every completed batch for exact continuation, independent of timed checkpoint policies."""
+
     captures: list[str]
     initial_model: str
     tokenizer: str
@@ -86,7 +89,7 @@ def prepare_grpo_example(rollout: CapturedRollout, *, normalize_by_std: bool) ->
     if np.any(rollout.response_mask > attention[:, -response_width - 1 : -1]):
         raise ValueError("Each response token must have an attended predecessor")
     Batch, Position, Response = (
-        hax.Axis("batch", batch_size),
+        hax.Axis(_BATCH_AXIS, batch_size),
         hax.Axis("position", sequence_width),
         hax.Axis("response", response_width),
     )
@@ -134,14 +137,14 @@ def _score_microbatch(model, microbatch, *, mp, block_size):
 def _slice_scoring_batch(value, *, start: int, size: int):
     if not isinstance(value, hax.NamedArray):
         return value
-    Batch = value.resolve_axis("batch")
+    Batch = value.resolve_axis(_BATCH_AXIS)
     array = jax.lax.slice_in_dim(value.array, start, start + size, axis=value.axis_indices(Batch))
     return hax.named(array, tuple(axis.resize(size) if axis == Batch else axis for axis in value.axes))
 
 
 def score_grpo_batch(trainer: Trainer, model: LmHeadModel, batch: GrpoExample, *, block_size: int) -> GrpoExample:
     """Recompute raw old-policy scores at the same execution shape as training."""
-    Batch = batch.tokens.resolve_axis("batch")
+    Batch = batch.tokens.resolve_axis(_BATCH_AXIS)
     microbatch_size = trainer.config.microbatch_size or Batch.size
     if Batch.size % microbatch_size:
         raise ValueError("Complete rollout batch must divide evenly into execution microbatches")
@@ -203,7 +206,7 @@ def _validate_config(config: OfflineGrpoConfig) -> None:
         raise ValueError("Offline GRPO requires complete checkpoint restoration")
     if config.trainer.initialize_from or config.trainer.load_checkpoint_path:
         raise ValueError("Resume offline runs using the same checkpointer base path and run id")
-    if config.trainer.batch_axis_name != "batch":
+    if config.trainer.batch_axis_name != _BATCH_AXIS:
         raise ValueError("Offline GRPO uses the batch axis named 'batch'")
     if config.trainer.num_train_steps != len(config.captures) or not config.captures:
         raise ValueError("num_train_steps must equal the number of ordered capture batches")
@@ -231,31 +234,34 @@ def _continuation_contract(config: OfflineGrpoConfig, microbatch_size: int) -> _
     )
 
 
-def _validate_or_write_continuation_contract(
-    trainer: Trainer, config: OfflineGrpoConfig, microbatch_size: int
-) -> list[str]:
+def _validate_or_write_continuation_contract(trainer: Trainer, contract: _ContinuationContract) -> None:
+    contract_path = StoragePath(trainer.checkpoint_path) / "offline-grpo.json"
+    payload = dataclasses.asdict(contract)
+    has_checkpoint = any(is_checkpoint_path(path) for path in trainer.checkpoint_search_paths)
+    if has_checkpoint and trainer.config.load_checkpoint is False:
+        raise ValueError("Existing offline checkpoints require restoration; use a fresh run id to restart")
+    if contract_path.exists():
+        with contract_path.open("r") as source:
+            if json.load(source) != payload:
+                raise ValueError("Offline continuation requires the same capture stream and training recipe")
+    elif has_checkpoint:
+        raise ValueError("Existing checkpoints need their offline capture-stream contract")
+    else:
+        contract_path.parent.mkdirs()
+        with contract_path.open("wt") as output:
+            json.dump(payload, output, indent=2)
+
+
+def _validated_capture_digests(trainer: Trainer, config: OfflineGrpoConfig, microbatch_size: int) -> list[str]:
+    """Broadcast the ordered capture SHA-256 digests after validating the continuation contract."""
     digests: list[str] = []
     error: Exception | None = None
     error_message: str | None = None
     if jax.process_index() == 0:
         try:
-            contract_path = StoragePath(trainer.checkpoint_path) / "offline-grpo.json"
             contract = _continuation_contract(config, microbatch_size)
+            _validate_or_write_continuation_contract(trainer, contract)
             digests = [capture.sha256 for capture in contract.captures]
-            payload = dataclasses.asdict(contract)
-            has_checkpoint = any(is_checkpoint_path(path) for path in trainer.checkpoint_search_paths)
-            if has_checkpoint and trainer.config.load_checkpoint is False:
-                raise ValueError("Existing offline checkpoints require restoration; use a fresh run id to restart")
-            if contract_path.exists():
-                with contract_path.open("r") as source:
-                    if json.load(source) != payload:
-                        raise ValueError("Offline continuation requires the same capture stream and training recipe")
-            elif has_checkpoint:
-                raise ValueError("Existing checkpoints need their offline capture-stream contract")
-            else:
-                contract_path.parent.mkdirs()
-                with contract_path.open("wt") as output:
-                    json.dump(payload, output, indent=2)
         except Exception as exc:
             # Every host must reach the collective before propagating a source-host
             # failure, or peers would hang while initializing the trainer state.
@@ -293,12 +299,12 @@ def _train_captures(trainer: Trainer, state, config: OfflineGrpoConfig, tokenize
     while int(state.step) < end_step:
         uri = config.captures[int(state.step)]
         rollout, manifest = read_captured_rollout(uri, expected_sha256=digests[int(state.step)])
-        if manifest["tokenizer"] != config.tokenizer:
+        if manifest.get("tokenizer") != config.tokenizer:
             raise ValueError("Capture tokenizer does not match the policy tokenizer")
         if rollout.sequences.min() < 0 or rollout.sequences.max() >= len(tokenizer):
             raise ValueError("Capture contains token IDs outside the policy vocabulary")
         batch = prepare_grpo_example(rollout, normalize_by_std=config.normalize_by_std)
-        if batch.tokens.axis_size("batch") != trainer.TrainBatch.size:
+        if batch.tokens.axis_size(_BATCH_AXIS) != trainer.TrainBatch.size:
             raise ValueError("Each capture must contain exactly one full trainer batch")
         if config.grpo.kl_loss_coef and batch.reference_logprobs is None:
             raise ValueError("KL requires fixed reference logprobs in the capture")
@@ -335,7 +341,7 @@ def main(config: OfflineGrpoConfig):
     with Trainer(
         config.trainer, config.optimizer.build(config.trainer.num_train_steps), loss, add_default_hooks=False
     ) as trainer:
-        digests = _validate_or_write_continuation_contract(trainer, config, microbatch_size)
+        digests = _validated_capture_digests(trainer, config, microbatch_size)
         state = _initial_state(trainer, config, context, tokenizer)
         state = _train_captures(trainer, state, config, tokenizer, digests)
         if int(state.step) == config.trainer.num_train_steps:

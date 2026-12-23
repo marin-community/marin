@@ -13,6 +13,7 @@ import numpy as np
 from rigging.filesystem.storage_path import StoragePath
 
 SCHEMA_VERSION = 1
+_SCHEMA_FIELD = "schema_version"
 
 
 @dataclass(frozen=True)
@@ -66,17 +67,19 @@ class CapturedRollout:
 
 def write_captured_rollout(uri: str, rollout: CapturedRollout, manifest: dict) -> None:
     """Write a rollout capture and its provenance through the configured filesystem."""
-    if "schema_version" in manifest:
+    if _SCHEMA_FIELD in manifest:
         raise ValueError("schema_version is reserved for the GRPO capture writer")
     rollout.validate()
     arrays = {
         field.name: value for field in dataclasses.fields(rollout) if (value := getattr(rollout, field.name)) is not None
     }
+    if any(array.dtype.hasobject for array in arrays.values()):
+        raise ValueError("Object arrays require pickle and cannot be stored in GRPO captures")
     arrays["manifest"] = np.asarray(
-        json.dumps({"schema_version": SCHEMA_VERSION, **manifest}, allow_nan=False, sort_keys=True)
+        json.dumps({_SCHEMA_FIELD: SCHEMA_VERSION, **manifest}, allow_nan=False, sort_keys=True)
     )
     with StoragePath(uri).open("wb") as output:
-        np.savez_compressed(output, **arrays)
+        np.savez_compressed(output, allow_pickle=False, **arrays)
 
 
 def read_captured_rollout(uri: str, *, expected_sha256: str | None = None) -> tuple[CapturedRollout, dict]:
@@ -86,8 +89,8 @@ def read_captured_rollout(uri: str, *, expected_sha256: str | None = None) -> tu
         raise ValueError("GRPO capture changed after continuation validation")
     with np.load(io.BytesIO(data), allow_pickle=False) as archive:
         manifest = json.loads(str(archive["manifest"]))
-        if manifest["schema_version"] != SCHEMA_VERSION:
-            raise ValueError(f"Unsupported GRPO capture schema: {manifest['schema_version']}")
+        if manifest[_SCHEMA_FIELD] != SCHEMA_VERSION:
+            raise ValueError(f"Unsupported GRPO capture schema: {manifest[_SCHEMA_FIELD]}")
         rollout = CapturedRollout(
             **{field.name: archive[field.name] for field in dataclasses.fields(CapturedRollout) if field.name in archive}
         )
