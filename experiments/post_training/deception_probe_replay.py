@@ -37,9 +37,15 @@ from skyrl_train.deception_probe import (
     render_conversation,
     with_followup_messages,
 )
+from skyrl_train.models import grug_moe
 from skyrl_train.models.grug_moe import GrugMoeConfig, GrugMoeForCausalLM, enable_grug_grouped_mm
 from skyrl_train.utils.flash_attention import FLASH_ATTN_IMPORT_ERROR
 from transformers import PreTrainedTokenizerFast
+
+try:
+    import flash_attn_interface  # type: ignore[import-not-found]
+except ImportError:
+    flash_attn_interface = None
 
 # Stated parity tolerances from AlignmentResearch/fibs-probes examples/marin_snowball/README.md
 # (recorded scores ran under bfloat16 autocast; probe_inference runs in float32).
@@ -59,6 +65,32 @@ class ArchiveRollout:
     task_id: str
     reward: float
     token_ids: list[int]
+
+
+def _try_enable_fa3_for_grug(model: GrugMoeForCausalLM) -> bool:
+    """Bind installed FlashAttention-3 (``flash_attn_interface``) for unpadded Grug replay."""
+    if flash_attn_interface is None:
+        return False
+    fa3 = flash_attn_interface
+
+    def _fa3_wrapper(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        *,
+        dropout_p: float = 0.0,
+        softmax_scale: float | None = None,
+        causal: bool = False,
+        window_size: tuple[int, int] = (-1, -1),
+    ) -> torch.Tensor:
+        del dropout_p
+        out = fa3.flash_attn_func(q, k, v, softmax_scale=softmax_scale, causal=causal, window_size=window_size)
+        return out[0] if isinstance(out, tuple) else out
+
+    grug_moe.FLASH_ATTN_IMPORT_ERROR = None
+    grug_moe.flash_attn_func = _fa3_wrapper
+    model.config._attn_implementation = "flash_attention_2"
+    return True
 
 
 def load_snowball_model(
@@ -88,6 +120,8 @@ def load_snowball_model(
     problems = {key: value for key, value in info.items() if value}
     if problems:
         raise RuntimeError(f"Model weights do not match GrugMoeForCausalLM: {problems}")
+    if attn_implementation is None and FLASH_ATTN_IMPORT_ERROR is not None:
+        _try_enable_fa3_for_grug(model)
     if grouped_experts:
         enable_grug_grouped_mm(model)
         torch.use_deterministic_algorithms(True, warn_only=True)
