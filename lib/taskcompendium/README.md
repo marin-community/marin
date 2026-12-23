@@ -420,6 +420,7 @@ A grader scores one acquired answer. Comparative scoring across several attempts
 | Format | `kind` | Extracts | Answer types |
 | --- | --- | --- | --- |
 | `PlainText` | `plain_text` | The whole final message | `text`, `number` |
+| `StatedFormat` | `stated_format` | The whole final message; the task's own text sets the answer format, so no instruction is appended | `text`, `number` |
 | `Boxed` | `boxed` | The content of the last `\boxed{...}`, else the whole final message | `text`, `number` |
 | `JsonAnswer` | `json_answer` | The nonempty string `answer` field of a JSON object, or a JSON number for a `number` task | `text`, `number` |
 | `JsonValueAnswer` | `json_value` | The whole final message as one JSON value | `json` |

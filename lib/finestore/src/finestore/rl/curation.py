@@ -165,6 +165,7 @@ class SourceOrigin(StrEnum):
     GRETEL = "Gretel"
     HARBOR = "Harbor"
     HARBOR_HUB = "Harbor Hub"
+    HUGGINGFACEBIO = "HuggingFaceBio"
     HUGGINGFACEH4 = "HuggingFaceH4"
     IMOBENCH = "IMOBench"
     LEGO_X = "Lego-X"
@@ -184,6 +185,7 @@ class SourceOrigin(StrEnum):
     POLARIS_PROJECT = "POLARIS-Project"
     PRIME_RL = "PRIME-RL"
     PRIME_INTELLECT = "PrimeIntellect"
+    PRINCETON_NLP = "princeton-nlp"
     PRINCETON_PLI = "PrincetonPLI"
     PROJECT_NUMINA = "project-numina"
     REASONING_GYM = "Reasoning Gym"
@@ -193,6 +195,7 @@ class SourceOrigin(StrEnum):
     SYNTHLABS = "SynthLabs"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
+    TIMODONNELL = "timodonnell"
     TEVATRON = "Tevatron"
     TRISHULLAB = "trishullab"
     TERMINALWORLD = "TerminalWorld"
@@ -209,6 +212,8 @@ class SourceOrigin(StrEnum):
     OPENGCUA = "OpenGCUA"
     PAFITIS = "pafitis"
     DLAB_SPP = "dlab-spp"
+    SCIENCE_ONE = "ScienceOne"
+    YATIN = "Yatin"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
