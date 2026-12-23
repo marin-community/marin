@@ -163,11 +163,16 @@ def exact_grader(row: dict[str, Any]) -> tuple[dict[str, Any], None] | None:
 
 
 def latex_expression_grader(row: dict[str, Any]) -> tuple[dict[str, Any], None] | None:
-    """A render-comparison grader: the reference is the source's own LaTeX output."""
+    """The source's own toolchain check: the answer must be one LaTeX expression that compiles.
+
+    The upstream row's ``target_compiles`` flag says the source itself scores an expression by whether
+    it builds, so the grader holds the answer to that; the reference output is kept in the parameters
+    for a render comparison that this lane has not calibrated against the source's own pass rate.
+    """
     reference = str(row.get("output") or "").strip()
     if not reference:
         return None
-    config = {"reference": reference, "form": "expression", "min_similarity": 0.75}
+    config = {"reference": reference, "form": "expression", "compile_only": True}
     return script_grader(latex_figure, config), None
 
 

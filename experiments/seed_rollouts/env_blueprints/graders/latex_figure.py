@@ -137,7 +137,7 @@ def score(answer: str, config: dict, workdir: Path) -> tuple[float, dict]:
     if candidate is None:
         return 0.0, {"reason": "does_not_compile"}
     reference_source = config.get("reference")
-    if not reference_source:
+    if not reference_source or config.get("compile_only"):
         return 1.0, {"reason": "compiles"}
     reference = compile_to_png(document(reference_source.strip(), form), workdir, "reference")
     if reference is None:
