@@ -10,6 +10,7 @@ from click.testing import CliRunner
 from iris.cluster.types import JobName
 from iris.rpc import job_pb2
 from rigging.secrets import SecretBehavior
+from shellbox.deployment import DAYTONA_EGRESS
 
 from experiments.post_training.atlas_v2 import cli as cli_module
 from experiments.post_training.atlas_v2 import wave_launch
@@ -23,11 +24,13 @@ from experiments.post_training.atlas_v2.wave_launch import (
 )
 
 REQUIRED_EGRESS = (
+    *DAYTONA_EGRESS,
     "api.daytona.io:443",
     "*.daytona.io:443",
     "app.daytona.io:443",
     "proxy.app.daytona.io:443",
     "*.app.daytona.io:443",
+    "s3.us-east-1.amazonaws.com:443",
     "huggingface.co:443",
     "*.huggingface.co:443",
     "hf.co:443",
