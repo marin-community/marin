@@ -72,16 +72,17 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
         dockerfile=(
             "FROM python:3.12-slim\n"
             "RUN apt-get update && apt-get install -y --no-install-recommends texlive-latex-base "
-            "texlive-pictures texlive-latex-recommended texlive-fonts-recommended poppler-utils "
+            "texlive-pictures texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended poppler-utils "
             "&& rm -rf /var/lib/apt/lists/*\n"
             "RUN pip install --no-cache-dir pillow\n"
             "WORKDIR /workspace\n"
         ),
         check=(
             "mkdir -p /tmp/check && cd /tmp/check && printf '%s\\n' "
-            "'\\documentclass{article}' '\\pagestyle{empty}' '\\usepackage{tikz}' "
+            "'\\documentclass{article}' '\\pagestyle{empty}' '\\usepackage{tikz}' '\\usepackage{tkz-euclide}' "
             "'\\usetikzlibrary{arrows.meta,positioning,calc,intersections,through}' '\\begin{document}' "
-            "'\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}' '\\end{document}' > check.tex "
+            "'\\begin{tikzpicture}\\tkzDefPoint(0,0){A}\\tkzDefPoint(1,1){B}\\tkzDrawSegment(A,B)\\end{tikzpicture}' "
+            "'\\end{document}' > check.tex "
             "&& pdflatex -interaction=nonstopmode -halt-on-error check.tex >/dev/null "
             "&& pdftoppm -r 72 -gray -png -singlefile check.pdf page && ls page.png "
             "&& python -c 'from PIL import Image; print(Image.open(\"page.png\").size)'"

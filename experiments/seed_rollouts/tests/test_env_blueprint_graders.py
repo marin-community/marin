@@ -26,6 +26,7 @@ def test_document_rewraps_a_standalone_reference_under_the_environment_preamble(
     )
     document = latex_figure.document(reference, "figure")
     assert document.startswith("\\documentclass{article}\n\\pagestyle{empty}\n")
+    assert "\\usepackage{tkz-euclide}" in document
     assert "\\begin{tikzpicture}\\draw (0,0)--(1,1);\\end{tikzpicture}" in document
     assert "standalone" not in document
 

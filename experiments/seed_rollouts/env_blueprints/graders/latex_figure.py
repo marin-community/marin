@@ -34,6 +34,7 @@ PREAMBLE = (
     "\\documentclass{article}\n"
     "\\pagestyle{empty}\n"
     "\\usepackage{tikz}\n"
+    "\\usepackage{tkz-euclide}\n"
     "\\usetikzlibrary{arrows.meta,positioning,calc,intersections,through}\n"
     "\\usepackage{amsmath,amssymb,bm}\n"
 )
