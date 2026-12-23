@@ -169,7 +169,7 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
         image="ubuntu:24.04",
         dockerfile=(
             "FROM ubuntu:24.04\n"
-            "RUN apt-get update && apt-get install -y --no-install-recommends curl git ca-certificates xz-utils "
+            "RUN apt-get update && apt-get install -y --no-install-recommends curl git ca-certificates xz-utils python3 "
             "&& rm -rf /var/lib/apt/lists/*\n"
             "ENV ELAN_HOME=/opt/elan\n"
             "ENV PATH=/opt/elan/bin:/opt/mathlib/.lake/build/bin:$PATH\n"
@@ -220,8 +220,8 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
         image="node:20-slim",
         dockerfile=(
             "FROM node:20-slim\n"
-            "RUN apt-get update && apt-get install -y --no-install-recommends chromium "
-            "&& rm -rf /var/lib/apt/lists/*\n"
+            "RUN apt-get update && apt-get install -y --no-install-recommends chromium python3 curl xz-utils "
+            "ca-certificates && rm -rf /var/lib/apt/lists/*\n"
             "RUN npm install --no-audit --no-fund --prefix /opt/scene three@0.160.0 puppeteer-core@23.11.1\n"
             "WORKDIR /workspace\n"
         ),
@@ -231,7 +231,7 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
             "const scene = new THREE.Scene();"
             "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()));"
             "console.log(THREE.REVISION, scene.children.length)' "
-            "&& chromium --version"
+            "&& chromium --version && python3 -V"
         ),
         proven=False,
         note="headless Chromium with three.js so a scene renders and a screenshot can be checked",
