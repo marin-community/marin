@@ -252,6 +252,8 @@ class SnowballConfig(HFCompatConfig):
     tokenizer: Optional[str] = None
 
     def __post_init__(self) -> None:
+        if self.projection_implementation not in ("native", "fixed_schedule"):
+            raise ValueError(f"Unknown Snowball projection implementation: {self.projection_implementation!r}")
         if self.num_heads % self.num_kv_heads != 0:
             raise ValueError("num_heads must be divisible by num_kv_heads for grouped-query attention")
         if self.num_experts_per_token > self.num_experts:
