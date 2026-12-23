@@ -5,6 +5,7 @@ import dataclasses
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import equinox as eqx
 import haliax as hax
@@ -24,11 +25,12 @@ from levanter.testing.model_configs import llama_test_config
 from levanter.trainer import TrainerConfig
 
 try:
+    import grpc
     from fastapi import HTTPException
     from fastapi.testclient import TestClient
     from openai.types import Completion
 
-    from levanter.inference.binary import GENERATE_PATH, MEDIA_TYPE, choice_expert_routes, decode_frame, encode_frame
+    from levanter.inference import inference_pb2, inference_pb2_grpc
     from levanter.inference.engine import (
         InferenceEngineConfig,
         score_token_sequence_logprobs,
@@ -40,6 +42,7 @@ try:
         _compute_tokens,
     )
     from levanter.inference.openai_protocol import ChatMessage
+    from levanter.inference.router_replay import read_router_replay
 
 except ImportError:
     pytest.skip("Serving imports not installed, use --extra=serve", allow_module_level=True)
@@ -48,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 TEST_MODEL_NAME = "tiny-random-llama"
 TEST_MAX_SEQ_LEN = 64
+_GRPC_TEST_TIMEOUT = 30
 TEST_CHAT_TEMPLATE = (
     "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\n{% endfor %}"
     "{% if add_generation_prompt %}assistant: {% endif %}"
@@ -70,6 +74,8 @@ def inference_server_config():
             hbm_utilization=0.1,
         ),
         model_name=TEST_MODEL_NAME,
+        host="127.0.0.1",
+        grpc_port=0,
         temperature=0.7,
         seed=42,
     )
@@ -87,6 +93,10 @@ def llama_model_config(local_gpt2_tokenizer_path):
 
 @pytest.fixture(scope="module")
 def generated_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer):
+    return _init_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer)
+
+
+def _init_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer):
     tokenizer = local_gpt2_tokenizer.with_chat_template(TEST_CHAT_TEMPLATE)
 
     with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
@@ -375,6 +385,7 @@ class _DeterministicCompletionScoringModel(eqx.Module):
 class _FakeCompletionContext:
     def __init__(self, max_seq_len: int = 4096):
         self.config = InferenceServerConfig(service=InferenceEngineConfig(max_seq_len=max_seq_len))
+        self.engine = SimpleNamespace(config=self.config.service)
         self.model = _DeterministicCompletionScoringModel()
         self.tokenizer = _OpenAITestTokenizer()
         self.submitted_requests = 0
@@ -385,7 +396,7 @@ class _FakeCompletionContext:
         max_tokens: int,
         temperature: float,
         top_p: float | None,
-        stop_tokens: list[int] | None,
+        stop_tokens: list[list[int]] | None,
         seed: int | None,
         future,
         n_generations: int = 1,
@@ -663,27 +674,56 @@ def test_tokens_endpoint(test_client):
     print(f"Tokenization results: {result['results']}")
 
 
-def test_binary_generation_returns_exact_token_ids_and_scores(test_client):
-    client, _ = test_client
-    prompt = np.array([18, 7, 3, 18], dtype=np.int32)
-    body = encode_frame({"max_tokens": 2, "temperature": 0, "seed": 17}, {"prompt_token_ids": prompt})
-    response = client.post(GENERATE_PATH, content=body, headers={"content-type": MEDIA_TYPE})
-    assert response.status_code == 200, response.text
-    metadata, tensors = decode_frame(response.content)
+def test_grpc_generation_returns_exact_token_ids_and_scores(test_client):
+    _, server = test_client
+    prompt = [18, 7, 3, 18]
+    with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
+        stub = inference_pb2_grpc.InferenceStub(channel)
+        result = stub.Generate(
+            inference_pb2.GenerateRequest(
+                prompt_token_ids=prompt, max_new_tokens=2, temperature=0, seed=17, num_choices=2
+            ),
+            timeout=_GRPC_TEST_TIMEOUT,
+        )
+        assert list(result.prompt_token_ids) == prompt
+        assert len(result.choices) == 2
+        for choice in result.choices:
+            assert len(choice.token_ids) == len(choice.behavior_logprobs) == 2
+            assert np.isfinite(choice.behavior_logprobs).all()
 
-    np.testing.assert_array_equal(tensors["prompt_token_ids"], prompt)
-    assert metadata["choices"][0]["completion_tokens"] == 2
-    assert tensors["choice.0.token_ids"].shape == (2,)
-    assert tensors["choice.0.token_ids"].dtype == np.int32
-    assert tensors["choice.0.behavior_logprobs"].shape == (2,)
-    assert np.isfinite(tensors["choice.0.behavior_logprobs"]).all()
+        stop = result.choices[0].token_ids[0]
+        other = (stop + 1) % server.inference_context.model.Vocab.size
+        stopped = stub.Generate(
+            inference_pb2.GenerateRequest(
+                prompt_token_ids=prompt,
+                max_new_tokens=2,
+                temperature=0,
+                seed=17,
+                num_choices=2,
+                stop_sequences=[
+                    inference_pb2.TokenSequence(token_ids=[other, other]),
+                    inference_pb2.TokenSequence(token_ids=[stop]),
+                ],
+            ),
+            timeout=_GRPC_TEST_TIMEOUT,
+        )
+        assert [list(choice.token_ids) for choice in stopped.choices] == [[stop], [stop]]
 
-    wrong_dtype = encode_frame({"max_tokens": 2}, {"prompt_token_ids": prompt.astype(np.float32)})
-    response = client.post(GENERATE_PATH, content=wrong_dtype, headers={"content-type": MEDIA_TYPE})
-    assert response.status_code == 400
+        with pytest.raises(grpc.RpcError) as invalid:
+            stub.Generate(
+                inference_pb2.GenerateRequest(prompt_token_ids=prompt, max_new_tokens=TEST_MAX_SEQ_LEN),
+                timeout=_GRPC_TEST_TIMEOUT,
+            )
+        assert invalid.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+        with pytest.raises(grpc.RpcError) as unsupported:
+            stub.Generate(
+                inference_pb2.GenerateRequest(prompt_token_ids=prompt, max_new_tokens=2, capture_router_replay=True),
+                timeout=30,
+            )
+        assert unsupported.value.code() == grpc.StatusCode.FAILED_PRECONDITION
 
 
-def test_binary_generation_returns_unwarped_policy_logprobs(inference_server_config, generated_model_and_tokenizer):
+def test_grpc_generation_returns_unwarped_policy_logprobs(inference_server_config, generated_model_and_tokenizer):
     model, tokenizer = generated_model_and_tokenizer
     config = dataclasses.replace(
         inference_server_config,
@@ -691,76 +731,79 @@ def test_binary_generation_returns_unwarped_policy_logprobs(inference_server_con
     )
     model = jax.tree.map(jnp.zeros_like, model)
     server = InferenceServer.create(config, model, tokenizer)
-    prompt = np.array([18, 7, 3, 18], dtype=np.int32)
-    fields = {"max_tokens": 1, "temperature": 0.7, "top_p": 0.05, "seed": 17}
+    request = inference_pb2.GenerateRequest(
+        prompt_token_ids=[18, 7, 3, 18],
+        max_new_tokens=1,
+        temperature=0.7,
+        top_p=0.05,
+        seed=17,
+        expected_logprob_mode=inference_pb2.LOGPROB_MODE_POLICY,
+    )
     try:
-        with TestClient(server.app) as client:
-            response = client.post(
-                GENERATE_PATH,
-                content=encode_frame(fields | {"expected_logprob_mode": "policy"}, {"prompt_token_ids": prompt}),
-                headers={"content-type": MEDIA_TYPE},
+        with (
+            TestClient(server.app),
+            grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
+        ):
+            stub = inference_pb2_grpc.InferenceStub(channel)
+            response = stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT)
+            assert response.logprob_mode == inference_pb2.LOGPROB_MODE_POLICY
+            assert not response.choices[0].behavior_logprobs
+            np.testing.assert_allclose(
+                response.choices[0].policy_logprobs, [-np.log(model.Vocab.size)], atol=1e-5, rtol=0
             )
-            assert response.status_code == 200, response.text
-            metadata, tensors = decode_frame(response.content)
-            assert metadata["logprob_mode"] == "policy"
-            assert "choice.0.behavior_logprobs" not in tensors
-            expected = -np.log(model.Vocab.size)
-            np.testing.assert_allclose(tensors["choice.0.policy_logprobs"], [expected], atol=1e-5, rtol=0)
 
-            mismatch = client.post(
-                GENERATE_PATH,
-                content=encode_frame(fields | {"expected_logprob_mode": "behavior"}, {"prompt_token_ids": prompt}),
-                headers={"content-type": MEDIA_TYPE},
-            )
-            assert mismatch.status_code == 400
+            request.expected_logprob_mode = inference_pb2.LOGPROB_MODE_BEHAVIOR
+            with pytest.raises(grpc.RpcError) as mismatch:
+                stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT)
+            assert mismatch.value.code() == grpc.StatusCode.FAILED_PRECONDITION
     finally:
         server.shutdown()
 
 
-def test_binary_generation_fences_rollouts_by_installed_policy(inference_server_config, generated_model_and_tokenizer):
+def test_grpc_generation_fences_rollouts_by_installed_policy(inference_server_config, generated_model_and_tokenizer):
     model, tokenizer = generated_model_and_tokenizer
     server = InferenceServer.create(inference_server_config, model, tokenizer)
     try:
-        with TestClient(server.app) as client:
-            _assert_binary_policy_fence(client, server)
+        with (
+            TestClient(server.app),
+            grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
+        ):
+            _assert_grpc_policy_fence(inference_pb2_grpc.InferenceStub(channel), server)
     finally:
         server.shutdown()
 
 
-def _assert_binary_policy_fence(client, server):
-    prompt = np.array([18, 7, 3], dtype=np.int32)
-
+def _assert_grpc_policy_fence(stub, server):
     def generate(policy):
-        return client.post(
-            GENERATE_PATH,
-            content=encode_frame(
-                {"max_tokens": 2, "temperature": 0, "expected_policy_id": policy}, {"prompt_token_ids": prompt}
-            ),
-            headers={"content-type": MEDIA_TYPE},
+        request = inference_pb2.GenerateRequest(
+            prompt_token_ids=[18, 7, 3], max_new_tokens=2, temperature=0, expected_policy_id=policy
         )
+        return stub.Generate(request, timeout=30).choices[0]
 
     assert server.reload(lambda model: model, expected_version=0, policy_id="policy-a") == 1
-    first_metadata, first_tensors = decode_frame(generate("policy-a").content)
-    assert first_metadata["choices"][0] == {"completion_tokens": 2, "model_version": 1, "policy_id": "policy-a"}
+    first = generate("policy-a")
+    assert (first.policy_id, first.model_version) == ("policy-a", 1)
 
     def fail_load(model):
         raise RuntimeError("invalid replacement")
 
-    with pytest.raises(RuntimeError, match="invalid replacement"):
+    with pytest.raises(RuntimeError):
         server.reload(fail_load, expected_version=1, policy_id="policy-b")
-    still_first, still_first_tensors = decode_frame(generate("policy-a").content)
-    assert still_first == first_metadata
-    np.testing.assert_array_equal(still_first_tensors["choice.0.token_ids"], first_tensors["choice.0.token_ids"])
+    assert generate("policy-a") == first
 
     assert server.reload(lambda model: model, expected_version=1, policy_id="policy-b") == 2
     with pytest.raises(ValueError):
+        server.reload(lambda model: model, expected_version=2, policy_id="policy-a")
+    with pytest.raises(ValueError):
         server.reload(lambda model: model, expected_version=1, policy_id="policy-c")
-    assert generate("policy-a").status_code == 409
-    second_metadata, _ = decode_frame(generate("policy-b").content)
-    assert second_metadata["choices"][0] == {"completion_tokens": 2, "model_version": 2, "policy_id": "policy-b"}
+    with pytest.raises(grpc.RpcError) as stale:
+        generate("policy-a")
+    assert stale.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    second = generate("policy-b")
+    assert (second.policy_id, second.model_version) == ("policy-b", 2)
 
 
-def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_tokenizer):
+def test_grpc_snowball_generation_replays_exact_expert_routes(local_gpt2_tokenizer):
     cfg = SnowballConfig(
         vocab_size=48,
         hidden_dim=16,
@@ -777,6 +820,8 @@ def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_token
         attention_implementation="reference",
     )
     server_config = InferenceServerConfig(
+        host="127.0.0.1",
+        grpc_port=0,
         service=InferenceEngineConfig(
             max_seq_len=16,
             max_pages=16,
@@ -796,19 +841,26 @@ def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_token
             model = SnowballLMHeadModel.init(hax.Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(19))
             server = InferenceServer.create(server_config, model, local_gpt2_tokenizer, mesh=mesh)
             try:
-                with TestClient(server.app) as client:
-                    body = encode_frame(
-                        {"max_tokens": 4, "temperature": 0, "return_route_captures": True},
-                        {"prompt_token_ids": prompt},
+                with (
+                    TestClient(server.app),
+                    grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
+                ):
+                    stub = inference_pb2_grpc.InferenceStub(channel)
+                    request = inference_pb2.GenerateRequest(
+                        prompt_token_ids=prompt.tolist(), max_new_tokens=4, temperature=0, capture_router_replay=True
                     )
-                    response = client.post(GENERATE_PATH, content=body, headers={"content-type": MEDIA_TYPE})
-                    assert response.status_code == 200, response.text
-                    _, tensors = decode_frame(response.content)
+                    response = stub.Generate(request, timeout=60)
+                    request.capture_router_replay = False
+                    plain = stub.Generate(request, timeout=60)
             finally:
                 server.inference_context.shutdown()
 
-            inputs = np.concatenate((prompt, tensors["choice.0.token_ids"]))
-            experts, valid = choice_expert_routes(tensors, 0, inputs)
+            choice = response.choices[0]
+            assert list(choice.token_ids) == list(plain.choices[0].token_ids)
+            assert not plain.choices[0].HasField("router_replay")
+            inputs = np.concatenate((prompt, choice.token_ids)).astype(np.int32)
+            experts, valid = read_router_replay(response, 0, inputs)
+            assert valid[:-1].all()
             tokens = hax.named(jnp.asarray(inputs[None]), ("batch", "position"))
             replay = model.prepare_route_replay(jnp.asarray(experts[:, None]), hax.named(valid[None], tokens.axes))
             learner_loss, _ = model.next_token_loss_and_metrics(
@@ -816,9 +868,69 @@ def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_token
             )
 
     np.testing.assert_allclose(
-        tensors["choice.0.behavior_logprobs"], -learner_loss.array[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0
+        choice.behavior_logprobs, -learner_loss.array[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0
     )
     wrong_inputs = inputs.copy()
     wrong_inputs[0] += 1
     with pytest.raises(ValueError):
-        choice_expert_routes(tensors, 0, wrong_inputs)
+        read_router_replay(response, 0, wrong_inputs)
+
+
+def test_openai_rejects_stop_sequences_that_exceed_engine_capacity(test_client):
+    client, server = test_client
+    stops = ["A"] * (server.config.service.max_stop_seqs + 1)
+    response = client.post(
+        "/v1/completions",
+        json={"model": TEST_MODEL_NAME, "prompt": "A", "max_tokens": 1, "stop": stops},
+    )
+    assert response.status_code == 400
+
+
+def test_oversized_choices_do_not_interrupt_grpc_generation(
+    inference_server_config, trainer_config, llama_model_config, local_gpt2_tokenizer
+):
+    # CPU mesh tests can reset JAX's backend while the module-scoped model is still cached.
+    model, tokenizer = _init_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer)
+    service = dataclasses.replace(inference_server_config.service, max_pages=3)
+    server = InferenceServer.create(dataclasses.replace(inference_server_config, service=service), model, tokenizer)
+    try:
+        with (
+            TestClient(server.app) as client,
+            grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
+        ):
+            stub = inference_pb2_grpc.InferenceStub(channel)
+            # A partial prompt page is private to each choice. Two choices need four pages.
+            request = inference_pb2.GenerateRequest(prompt_token_ids=[18, 7, 3], max_new_tokens=6, temperature=0)
+            active = stub.Generate.future(request, timeout=_GRPC_TEST_TIMEOUT)
+            response = client.post(
+                "/v1/completions",
+                json={"model": TEST_MODEL_NAME, "prompt": "A", "max_tokens": 8, "n": 2},
+            )
+            assert response.status_code == 400
+            request = inference_pb2.GenerateRequest(prompt_token_ids=[18, 7, 3], max_new_tokens=6, num_choices=2)
+            with pytest.raises(grpc.RpcError) as rejected:
+                stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT)
+            assert rejected.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+            assert len(active.result().choices[0].token_ids) == 6
+    finally:
+        server.shutdown()
+
+
+def test_invalid_openai_prompt_does_not_fail_grpc_generation(test_client):
+    client, server = test_client
+    prompt = [18, 7, 3]
+    with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
+        stub = inference_pb2_grpc.InferenceStub(channel)
+        generation = stub.Generate.future(
+            inference_pb2.GenerateRequest(prompt_token_ids=prompt, max_new_tokens=1, temperature=0),
+            timeout=_GRPC_TEST_TIMEOUT,
+        )
+        response = client.post(
+            "/v1/completions",
+            json={"model": TEST_MODEL_NAME, "prompt": "", "max_tokens": 1},
+        )
+        result = generation.result()
+
+    assert response.status_code == 400
+    assert list(result.prompt_token_ids) == prompt
+    assert len(result.choices[0].token_ids) == 1
