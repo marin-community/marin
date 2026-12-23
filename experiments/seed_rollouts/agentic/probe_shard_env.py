@@ -81,7 +81,8 @@ async def create(environment: str, *, org: str, mode: str) -> dict:
         order=(Backend.DAYTONA,),
         options={Backend.DAYTONA: {"api_key_env": ORG_KEYS[org], "image_build": mode}},
     )
-    report: dict = {"org": org, "mode": mode, "source": type(requirements.docker_build or requirements.docker_image)}
+    source = requirements.docker_build or requirements.docker_image
+    report: dict = {"org": org, "mode": mode, "source": type(source).__name__}
     started = time.monotonic()
     try:
         async with config.context(cleanup_timeout=60) as machines:
