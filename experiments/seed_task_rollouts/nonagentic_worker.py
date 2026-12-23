@@ -139,6 +139,7 @@ def run_slot(
         previous = read_json(state_path) if StoragePath(state_path).exists() else {}
         document = {
             "shard_id": shard_id,
+            "slot": slot,
             "teacher": shard.teacher,
             "region": slot_queue["region"],
             "root": job_id,
