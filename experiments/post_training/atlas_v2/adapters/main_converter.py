@@ -50,7 +50,14 @@ from taskcompendium.pipeline.models import (
     Reply,
 )
 from taskcompendium.pipeline.source_verification import REJECTING_CHECK_STATUSES
-from taskcompendium.runtime.local import LOCK_FILE
+from taskcompendium.runtime.local import (
+    ENVIRONMENT_MANIFEST,
+    FILES_ARCHIVE,
+    FILES_DIRECTORY,
+    LOCK_FILE,
+    EnvironmentManifest,
+    dump_manifest,
+)
 from taskcompendium.runtime.task_grading import grade_answer
 from verifyit.modes.grade_judge import JudgeConnection
 
@@ -64,7 +71,12 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, ControlRunResult
-from experiments.post_training.task_curation.images.build import compile_lock, runtime_requirements
+from experiments.post_training.task_curation.images.build import (
+    compile_lock,
+    files_archive,
+    materialize,
+    runtime_requirements,
+)
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     Environment,
@@ -103,16 +115,40 @@ def _classify_grader_type(tc_spec: TaskCompendiumSpec) -> GraderType:
 
 
 def _ensure_lock_materialized(grader: Environment, lock_url: str) -> None:
-    """Compile and upload ``requirements.lock`` once when a uv-lock grader artifact is not yet built."""
+    """Materialize a uv-lock grader environment's lock, placed files and manifest when absent."""
     fs, path = fsspec.core.url_to_fs(lock_url)
-    if fs.exists(path):
+    parent = PurePosixPath(path).parent
+    lock_path = str(parent / LOCK_FILE)
+    files_path = str(parent / FILES_ARCHIVE)
+    manifest_path = str(parent / ENVIRONMENT_MANIFEST)
+    needs_lock = not fs.exists(lock_path)
+    needs_files = bool(grader.files) and not fs.exists(files_path)
+    needs_manifest = bool(grader.files or grader.env) and not fs.exists(manifest_path)
+    if not (needs_lock or needs_files or needs_manifest):
         return
     with TemporaryDirectory(prefix="atlas-grader-lock-") as td:
-        lock_file = Path(td) / LOCK_FILE
-        compile_lock(tuple(sorted({*grader.requirements, *runtime_requirements()})), lock_file)
-        fs.makedirs(str(PurePosixPath(path).parent), exist_ok=True)
-        with fs.open(path, "wb") as dst:
-            dst.write(lock_file.read_bytes())
+        root = Path(td)
+        lock_file = root / LOCK_FILE
+        if needs_lock:
+            compile_lock(tuple(sorted({*grader.requirements, *runtime_requirements()})), lock_file)
+        files = None
+        if grader.files and (needs_files or needs_manifest):
+            files_dir = root / FILES_DIRECTORY
+            for target, archive in grader.files.items():
+                materialize(archive, files_dir / target.removeprefix("/"))
+            files = files_archive(files_dir)
+        fs.makedirs(str(parent), exist_ok=True)
+        if needs_lock:
+            with fs.open(lock_path, "wb") as dst:
+                dst.write(lock_file.read_bytes())
+        if needs_files and files is not None:
+            with fs.open(files_path, "wb") as dst:
+                dst.write(files)
+        if needs_manifest:
+            files_sha256 = hashlib.sha256(files).hexdigest() if files is not None else None
+            manifest = EnvironmentManifest(tuple(grader.files), files_sha256, grader.env)
+            with fs.open(manifest_path, "wb") as dst:
+                dst.write(dump_manifest(manifest).encode("utf-8"))
 
 
 _PREBUILT_DOCKERFILE_IMAGES: dict[str, str] = {
