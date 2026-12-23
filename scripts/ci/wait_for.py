@@ -184,6 +184,11 @@ def _spread(delay: float) -> float:
     return delay + random.uniform(0.0, delay * _RATE_LIMIT_JITTER)
 
 
+def next_rate_limit_delay(previous: float, retry_after: float, *, factor: float) -> float:
+    """The next wait after a rejection: the advertised delay, or the previous wait grown by ``factor``."""
+    return _clamp_delay(max(retry_after, previous * factor))
+
+
 def _gh_failure(args: list[str], *, returncode: int, stderr: str) -> GhError:
     """The error a failed `gh` call raises: rate limits are transient, the rest are not."""
     command = f"`gh {' '.join(args)}`"
@@ -346,7 +351,7 @@ _VIEWER_QUERY = "query { viewer { login } }"
 
 
 def authenticated_user() -> str:
-    """Return the login behind the current credential, over GraphQL."""
+    """Return the login behind the current credential."""
     login = _gh(["api", "graphql", "-f", f"query={_VIEWER_QUERY}", "--jq", ".data.viewer.login"]).strip()
     if not login:
         raise GhError("`gh api graphql` returned no viewer login")
@@ -978,10 +983,9 @@ def select_loop(sources: list[Source], *, deadline: float | None, backoff: Backo
             # Every waiter shares one identity and one quota, so a rejection says
             # nothing about this source. Back off, spread out from the other lanes,
             # and stay armed instead of burning the source-error budget.
-            delay = exc.retry_after
-            if next_arm.rate_limit_delay:
-                delay = max(delay, next_arm.rate_limit_delay * backoff.factor)
-            next_arm.rate_limit_delay = _clamp_delay(delay)
+            next_arm.rate_limit_delay = next_rate_limit_delay(
+                next_arm.rate_limit_delay, exc.retry_after, factor=backoff.factor
+            )
             click.echo(
                 f"[wait_for] {next_arm.source.label}: rate limited, retrying in {next_arm.rate_limit_delay:.0f}s: {exc}",
                 err=True,
@@ -1036,7 +1040,7 @@ def retry_rate_limited[T](call: Callable[[], T], *, backoff: BackoffConfig, dead
         try:
             return call()
         except GhRateLimited as exc:
-            delay = _clamp_delay(max(exc.retry_after, delay * backoff.factor))
+            delay = next_rate_limit_delay(delay, exc.retry_after, factor=backoff.factor)
             wait = _spread(delay)
             if deadline is not None and time.monotonic() + wait >= deadline:
                 raise

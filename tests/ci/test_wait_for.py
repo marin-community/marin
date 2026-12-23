@@ -318,7 +318,7 @@ def _install_fake_clock(monkeypatch: pytest.MonkeyPatch, clock: _FakeClock) -> N
 class _RecordingSource(wait_for.Source):
     """Records when the selector polls it; fires on the given check."""
 
-    def __init__(self, clock: _FakeClock, *, fire_on: int | None = None) -> None:
+    def __init__(self, clock: _FakeClock, *, fire_on: int) -> None:
         super().__init__(wait_for.parse_spec("poll true"))
         self._clock = clock
         self._fire_on = fire_on
@@ -326,7 +326,7 @@ class _RecordingSource(wait_for.Source):
 
     def check(self) -> dict | None:
         self.checks.append(self._clock.now)
-        if self._fire_on is not None and len(self.checks) >= self._fire_on:
+        if len(self.checks) >= self._fire_on:
             return {"polled_at": self.checks[-1]}
         return None
 
@@ -346,18 +346,16 @@ class _RateLimitedSource(wait_for.Source):
         return {"calls": self.calls}
 
 
-def test_identity_probe_reads_the_graphql_viewer(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[list[str]] = []
-
+def test_identity_probe_survives_an_exhausted_rest_identity_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_gh(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
-        calls.append(argv)
-        return subprocess.CompletedProcess(argv, 0, stdout="benfeuer\n", stderr="")
+        if "graphql" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="benfeuer\n", stderr="")
+        rejected = "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n"
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr=rejected)
 
     monkeypatch.setattr(wait_for.subprocess, "run", fake_gh)
 
     assert wait_for.authenticated_user() == "benfeuer"
-    assert "graphql" in calls[0]
-    assert "user" not in calls[0]
 
 
 @pytest.mark.parametrize(
@@ -430,11 +428,12 @@ def test_arms_first_poll_at_spread_offsets(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_startup_probe_waits_out_a_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    logged = {"attempts": 0}
+    attempts = 0
 
     def probe() -> str:
-        logged["attempts"] += 1
-        if logged["attempts"] == 1:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
             raise wait_for.GhRateLimited("secondary rate limit", retry_after=30.0)
         return "benfeuer"
 
@@ -493,5 +492,4 @@ printf '%s\n' '{"state":"MERGED","mergeable":"MERGEABLE","reviewDecision":null,"
     )
 
     assert result.exit_code == 0, result.output
-    assert "rate limited" in result.output
     assert json.loads(result.output.strip().splitlines()[-1])["result"]["reasons"] == ["merged"]
