@@ -280,7 +280,7 @@ def assemble_slice(
     trajectory_ids = batch.get("trajectory_ids")
     if trajectory_ids is not None:
         training_input.metadata["trajectory_ids"] = [
-            tid.to_string() if hasattr(tid, "to_string") else str(tid) for tid in trajectory_ids
+            tid if isinstance(tid, str) else tid.to_string() for tid in trajectory_ids
         ]
     return training_input
 

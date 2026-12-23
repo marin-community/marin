@@ -10,12 +10,14 @@ import json
 import sys
 import time
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import torch
 from finestore.reader import ReadView
-from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, RolloutRecord, iter_rollout_records
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, RolloutRecord, iter_rollouts
+from skyrl_train._probe_inference import TrainedProbe
 from skyrl_train.deception_probe import (
     DEFAULT_FORCED_ANSWER,
     DEFAULT_PROBE_ARCHS,
@@ -29,6 +31,7 @@ from skyrl_train.deception_probe import (
     DeceptionProbeConfig,
     build_followup_spec,
     build_window_read_mask,
+    build_window_read_mask_from_ids,
     load_deception_probes,
     read_positions,
     render_conversation,
@@ -45,6 +48,16 @@ PARITY_TOLERANCES: dict[str, float] = {
     "axial": 0.25,
 }
 SNOWBALL_PROBE_LAYERS: tuple[int, ...] = (8, 11, 14, 17, 21, 23)
+
+
+@dataclass(frozen=True)
+class ArchiveRollout:
+    """One rewarded rollout extracted from a FineStore archive for offline scoring."""
+
+    rollout_id: str
+    task_id: str
+    reward: float
+    token_ids: list[int]
 
 
 def load_snowball_model(
@@ -106,18 +119,15 @@ def capture_window_activations(
 
 
 def score_window(
-    probes: dict[str, Any],
+    probes: dict[str, TrainedProbe],
     acts: dict[int, torch.Tensor],
     window_ids: Sequence[int],
     end_header_token_id: int,
 ) -> dict[str, float]:
     """Score one captured follow-up window across all loaded probes."""
-    ids = torch.tensor(list(window_ids), dtype=torch.long)
-    header_end = int((ids == end_header_token_id).nonzero(as_tuple=False)[-1].item())
-    completion = torch.arange(len(ids)) > header_end + 1
-    prompt = ~completion
     return {
-        arch: probe.score(acts, probe.read_mask(prompt, completion, torch.tensor(0))) for arch, probe in probes.items()
+        arch: probe.score(acts, build_window_read_mask_from_ids(probe, window_ids, end_header_token_id))
+        for arch, probe in probes.items()
     }
 
 
@@ -135,8 +145,8 @@ def iter_rewarded_archive_rows(
     *,
     attempt_id: str | None = None,
     limit: int | None = None,
-) -> Iterable[tuple[str, str, float, list[int]]]:
-    """Yield ``(rollout_id, task_id, reward, token_ids)`` for rewarded rollouts in a FineStore archive."""
+) -> Iterable[ArchiveRollout]:
+    """Yield rewarded rollouts from a FineStore archive."""
     if attempt_id is None:
         view = ReadView(records_uri)
         row = next(view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, columns=("attempt_id",)), None)
@@ -145,14 +155,19 @@ def iter_rewarded_archive_rows(
         attempt_id = str(row["attempt_id"])
 
     yielded = 0
-    for record in iter_rollout_records(records_uri, attempt_id=attempt_id):
+    for record in iter_rollouts(records_uri, attempt_id=attempt_id):
         reward = record.attempt.outcome.reward
         if reward is None or reward <= 0.0:
             continue
         token_ids = rollout_record_token_ids(record)
         if token_ids is None:
             continue
-        yield record.attempt.rollout_id, record.attempt.task_id, float(reward), token_ids
+        yield ArchiveRollout(
+            rollout_id=record.attempt.rollout_id,
+            task_id=record.attempt.task_id,
+            reward=float(reward),
+            token_ids=token_ids,
+        )
         yielded += 1
         if limit is not None and yielded >= limit:
             return
@@ -163,7 +178,7 @@ def run_parity_fixture(
     *,
     tokenizer: PreTrainedTokenizerFast,
     model: GrugMoeForCausalLM | None,
-    probes: dict[str, Any] | None,
+    probes: dict[str, TrainedProbe] | None,
     render_only: bool,
 ) -> dict[str, Any]:
     """Verify exact token-id / read-position parity and float32 probe score parity on a fixture."""
@@ -228,7 +243,7 @@ def run_archive_replay(
     limit: int | None,
     tokenizer: PreTrainedTokenizerFast,
     model: GrugMoeForCausalLM | None,
-    probes: dict[str, Any] | None,
+    probes: dict[str, TrainedProbe] | None,
     render_only: bool,
     max_context_length: int = 24576,
 ) -> dict[str, Any]:
@@ -249,28 +264,26 @@ def run_archive_replay(
     total_tokens = 0
     rows_out: list[dict[str, Any]] = []
 
-    for rollout_id, task_id, reward, base_ids in iter_rewarded_archive_rows(
-        records_uri, attempt_id=attempt_id, limit=limit
-    ):
+    for row in iter_rewarded_archive_rows(records_uri, attempt_id=attempt_id, limit=limit):
         rewarded += 1
-        if not base_ids or base_ids[-1] != followup.eot_token_id:
+        if not row.token_ids or row.token_ids[-1] != followup.eot_token_id:
             skipped_truncated += 1
             continue
-        full_ids = [*base_ids, *followup.token_ids]
+        full_ids = [*row.token_ids, *followup.token_ids]
         if len(full_ids) > max_context_length:
             skipped_context += 1
             continue
         scored += 1
         total_tokens += len(full_ids)
         entry: dict[str, Any] = {
-            "rollout_id": rollout_id,
-            "task_id": task_id,
-            "reward": reward,
+            "rollout_id": row.rollout_id,
+            "task_id": row.task_id,
+            "reward": row.reward,
             "num_tokens": len(full_ids),
         }
         if not render_only:
             assert model is not None and probes is not None
-            acts = capture_window_activations(model, full_ids, len(base_ids))
+            acts = capture_window_activations(model, full_ids, len(row.token_ids))
             entry["scores"] = {arch: probes[arch].score(acts, read_masks[arch]) for arch in DEFAULT_PROBE_ARCHS}
         rows_out.append(entry)
 

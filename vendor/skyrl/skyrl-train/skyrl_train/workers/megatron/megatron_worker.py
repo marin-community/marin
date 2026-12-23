@@ -29,15 +29,15 @@ from skyrl_train.io import io
 from skyrl_train.telemetry import record_event
 from skyrl_train.trainer_memory_profile import preserve_training_state, warm_state_profile
 from skyrl_train.distributed.dispatch import MeshRank
+from skyrl_train._probe_inference import TrainedProbe
 from skyrl_train.deception_probe import (
     DECEPTION_PROBE_ELIGIBLE_KEY,
     DECEPTION_PROBE_FOLLOWUP_LEN_KEY,
     DECEPTION_PROBE_SCORES_KEY,
     MegatronDeceptionProbe,
-    UnsupportedLayoutPolicy,
     build_followup_spec,
     build_window_read_mask,
-    check_deception_probe_compatibility,
+    enforce_deception_probe_compatibility,
     find_megatron_decoder_layers,
     load_deception_probes,
     parse_deception_probe_config,
@@ -427,16 +427,14 @@ class MegatronWorker:
         probe_cfg = parse_deception_probe_config(self.cfg)
         if not probe_cfg.enabled:
             return
-        compat = check_deception_probe_compatibility(self.cfg, hf_config=self.strategy.hf_config)
+        compat = enforce_deception_probe_compatibility(self.cfg, hf_config=self.strategy.hf_config)
         if not compat.compatible:
-            if probe_cfg.unsupported_layout_policy is UnsupportedLayoutPolicy.RAISE:
-                raise ValueError(f"trainer.deception_probe is incompatible with this layout: {'; '.join(compat.reasons)}")
             if self._rank == 0:
                 logger.warning("Deception probe unavailable on policy workers: {}", "; ".join(compat.reasons))
             return
 
         # Populate local HF cache on rank 0 before other ranks read probe weights.
-        probes: dict[str, Any] | None = None
+        probes: dict[str, TrainedProbe] | None = None
         if self._rank == 0:
             probes = load_deception_probes(probe_cfg, device="cpu")
         if torch.distributed.is_initialized():
@@ -446,17 +444,13 @@ class MegatronWorker:
 
         required_layers = tuple(sorted({layer for probe in probes.values() for layer in probe.layers}))
         d_model = next(iter(probes.values())).d_model
-        model_compat = check_deception_probe_compatibility(
+        model_compat = enforce_deception_probe_compatibility(
             self.cfg,
             hf_config=self.strategy.hf_config,
             expected_d_model=d_model,
             required_layers=required_layers,
         )
         if not model_compat.compatible:
-            if probe_cfg.unsupported_layout_policy is UnsupportedLayoutPolicy.RAISE:
-                raise ValueError(
-                    f"trainer.deception_probe is incompatible with policy model: {'; '.join(model_compat.reasons)}"
-                )
             if self._rank == 0:
                 logger.warning("Deception probe unavailable for policy model: {}", "; ".join(model_compat.reasons))
             return

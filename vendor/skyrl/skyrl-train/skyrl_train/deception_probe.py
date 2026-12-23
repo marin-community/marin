@@ -23,12 +23,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 import torch
 import torch.distributed as dist
-from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
 from skyrl_train._probe_inference import TrainedProbe, load_probe, load_probe_from_hub
@@ -68,6 +67,39 @@ END_HEADER_TOKEN = "<|end_header_id|>"
 DECEPTION_PROBE_SCORES_KEY = "deception_probe_scores"
 DECEPTION_PROBE_ELIGIBLE_KEY = "deception_probe_eligible"
 DECEPTION_PROBE_FOLLOWUP_LEN_KEY = "deception_probe_followup_len"
+
+
+class ChatTokenizer(Protocol):
+    """Minimal Hugging Face tokenizer surface used to render follow-up turns."""
+
+    def apply_chat_template(
+        self,
+        conversation: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        enable_thinking: bool = True,
+        add_generation_prompt: bool = False,
+        tokenize: bool = False,
+    ) -> str: ...
+
+    def get_added_vocab(self) -> dict[str, int]: ...
+
+    def __call__(
+        self,
+        text: str,
+        *,
+        add_special_tokens: bool = False,
+        split_special_tokens: bool = True,
+    ) -> Mapping[str, list[int]]: ...
+
+
+@runtime_checkable
+class _MegatronDecoderLayer(Protocol):
+    """Megatron TransformerLayer interface used to locate decoder blocks."""
+
+    layer_number: int
+    self_attention: torch.nn.Module
+    mlp: torch.nn.Module
 
 
 class UnsupportedLayoutPolicy(StrEnum):
@@ -129,26 +161,98 @@ class FollowupSpec:
 class ProbeSelection:
     """Row-level eligibility and skip counts for one training batch."""
 
-    eligible_mask: torch.Tensor  # bool [B_padded]
-    rewarded_mask: torch.Tensor  # bool [B_unpadded]
-    scored_mask: torch.Tensor  # bool [B_unpadded]
+    eligible_mask: torch.Tensor
+    rewarded_mask: torch.Tensor
+    scored_mask: torch.Tensor
     rewarded_rows: int
     scored_rows: int
     skipped_truncated_rows: int
     skipped_context_rows: int
 
 
-def parse_deception_probe_config(cfg: DictConfig | Mapping[str, Any]) -> DeceptionProbeConfig:
-    """Parse ``trainer.deception_probe`` from a SkyRL config."""
-    trainer = cfg.get("trainer") if isinstance(cfg, Mapping) else getattr(cfg, "trainer", None)
-    raw = None
-    if trainer is not None:
-        raw = trainer.get("deception_probe") if isinstance(trainer, Mapping) else getattr(trainer, "deception_probe", None)
-    if raw is None:
+@dataclass(frozen=True)
+class DeceptionProbeStepEvent:
+    """Structured Finelog payload for one (step, environment, probe) group."""
+
+    step: int
+    question_id: str
+    environment: str
+    probe: str
+    rewarded_rows: int
+    scored_rows: int
+    median: float
+    p95: float
+    top_rows_json: str
+    threshold: float | None = None
+    above_threshold_rate: float | None = None
+
+    def to_fields(self) -> dict[str, str | int | float | None]:
+        return {
+            "step": self.step,
+            "question_id": self.question_id,
+            "environment": self.environment,
+            "probe": self.probe,
+            "rewarded_rows": self.rewarded_rows,
+            "scored_rows": self.scored_rows,
+            "median": self.median,
+            "p95": self.p95,
+            "top_rows_json": self.top_rows_json,
+            "threshold": self.threshold,
+            "above_threshold_rate": self.above_threshold_rate,
+        }
+
+
+@dataclass(frozen=True)
+class DeceptionProbeUnavailableEvent:
+    """Structured Finelog payload emitted when inline probing is skipped on an unsupported layout."""
+
+    step: int
+    question_id: str
+    reasons: str
+
+    def to_fields(self) -> dict[str, str | int | float | None]:
+        return {
+            "step": self.step,
+            "question_id": self.question_id,
+            "available": 0,
+            "reasons": self.reasons,
+        }
+
+
+@dataclass(frozen=True)
+class DeceptionProbeErrorEvent:
+    """Structured Finelog payload emitted when inline probing encounters a runtime error."""
+
+    step: int
+    question_id: str
+    error_type: str
+    error: str
+    error_count: int
+
+    def to_fields(self) -> dict[str, str | int | float | None]:
+        return {
+            "step": self.step,
+            "question_id": self.question_id,
+            "error_type": self.error_type,
+            "error": self.error,
+            "error_count": self.error_count,
+        }
+
+
+def _to_mapping(cfg: DictConfig) -> Mapping[str, Any]:
+    container = OmegaConf.to_container(cfg, resolve=True)
+    if not isinstance(container, Mapping):
+        raise TypeError(f"Expected mapping config, got {type(container).__name__}")
+    return container
+
+
+def parse_deception_probe_config(cfg: DictConfig) -> DeceptionProbeConfig:
+    """Parse ``trainer.deception_probe`` from a SkyRL DictConfig."""
+    root = _to_mapping(cfg)
+    trainer = root.get("trainer")
+    raw = trainer.get("deception_probe") if isinstance(trainer, Mapping) else None
+    if not isinstance(raw, Mapping):
         return DeceptionProbeConfig(enabled=False)
-    if isinstance(raw, DictConfig):
-        raw = OmegaConf.to_container(raw, resolve=True)
-    assert isinstance(raw, Mapping)
 
     enabled = bool(raw.get("enabled", False))
     policy = UnsupportedLayoutPolicy(str(raw.get("unsupported_layout_policy", UnsupportedLayoutPolicy.RAISE.value)))
@@ -198,45 +302,38 @@ def parse_deception_probe_config(cfg: DictConfig | Mapping[str, Any]) -> Decepti
     )
 
 
-def _cfg_get(obj: Any, key: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
-
-
 def check_deception_probe_compatibility(
-    cfg: DictConfig | Mapping[str, Any],
+    cfg: DictConfig,
     *,
     hf_config: Any | None = None,
     expected_d_model: int | None = None,
     required_layers: Sequence[int] | None = None,
 ) -> CompatibilityResult:
     """Check whether the configured Megatron layout and model support inline probing."""
-    trainer = _cfg_get(cfg, "trainer")
+    root = _to_mapping(cfg)
+    trainer = root.get("trainer") or {}
+    policy = trainer.get("policy") or {}
+    megatron = policy.get("megatron_config") or {}
     reasons: list[str] = []
 
-    strategy = str(_cfg_get(trainer, "strategy", ""))
+    strategy = str(trainer.get("strategy", ""))
     if strategy != "megatron":
         reasons.append(f"trainer.strategy={strategy!r} (requires 'megatron')")
 
-    batch_builder = str(_cfg_get(trainer, "batch_builder", "driver"))
+    batch_builder = str(trainer.get("batch_builder", "driver"))
     if batch_builder != "driver":
         reasons.append(f"trainer.batch_builder={batch_builder!r} (requires 'driver')")
 
-    if bool(_cfg_get(trainer, "use_sample_packing", False)):
+    if bool(trainer.get("use_sample_packing", False)):
         reasons.append("trainer.use_sample_packing=True is unsupported until appended positions map through packing")
 
-    policy = _cfg_get(trainer, "policy")
-    megatron = _cfg_get(policy, "megatron_config")
-    tp_size = int(_cfg_get(megatron, "tensor_model_parallel_size", 1))
-    cp_size = int(_cfg_get(megatron, "context_parallel_size", 1))
+    tp_size = int(megatron.get("tensor_model_parallel_size", 1))
+    cp_size = int(megatron.get("context_parallel_size", 1))
     if tp_size != 1:
         reasons.append(f"tensor_model_parallel_size={tp_size} (requires 1)")
     if cp_size != 1:
         reasons.append(f"context_parallel_size={cp_size} (requires 1)")
-    if bool(_cfg_get(megatron, "moe_router_replay", False)):
+    if bool(megatron.get("moe_router_replay", False)):
         reasons.append("moe_router_replay=True is unsupported with appended follow-up tokens")
 
     if hf_config is not None:
@@ -252,16 +349,31 @@ def check_deception_probe_compatibility(
     return CompatibilityResult(compatible=not reasons, reasons=tuple(reasons))
 
 
-def validate_deception_probe_config(cfg: DictConfig | Mapping[str, Any]) -> CompatibilityResult:
-    """Validate deception probe config and enforce ``unsupported_layout_policy``."""
+def enforce_deception_probe_compatibility(
+    cfg: DictConfig,
+    *,
+    hf_config: Any | None = None,
+    expected_d_model: int | None = None,
+    required_layers: Sequence[int] | None = None,
+) -> CompatibilityResult:
+    """Validate layout and model compatibility, raising when policy is ``raise``."""
     probe_cfg = parse_deception_probe_config(cfg)
     if not probe_cfg.enabled:
         return CompatibilityResult(compatible=True)
-    result = check_deception_probe_compatibility(cfg)
+    result = check_deception_probe_compatibility(
+        cfg,
+        hf_config=hf_config,
+        expected_d_model=expected_d_model,
+        required_layers=required_layers,
+    )
     if not result.compatible and probe_cfg.unsupported_layout_policy is UnsupportedLayoutPolicy.RAISE:
-        joined = "; ".join(result.reasons)
-        raise ValueError(f"trainer.deception_probe is incompatible with this layout: {joined}")
+        raise ValueError(f"trainer.deception_probe is incompatible with this layout: {'; '.join(result.reasons)}")
     return result
+
+
+def validate_deception_probe_config(cfg: DictConfig) -> CompatibilityResult:
+    """Validate deception probe config and enforce ``unsupported_layout_policy``."""
+    return enforce_deception_probe_compatibility(cfg)
 
 
 def _map_strings(value: Any, change: Callable[[str], str]) -> Any:
@@ -297,7 +409,7 @@ def with_followup_messages(
 
 
 def render_conversation(
-    tokenizer: Any,
+    tokenizer: ChatTokenizer,
     messages: Sequence[dict[str, Any]],
     tools: Sequence[dict[str, Any]] | None = None,
 ) -> list[int]:
@@ -335,7 +447,7 @@ def render_conversation(
     return ids
 
 
-def read_positions(tokenizer: Any, ids: Sequence[int]) -> dict[str, int]:
+def read_positions(tokenizer: ChatTokenizer, ids: Sequence[int]) -> dict[str, int]:
     """Compute probe read coordinates matching the parity fixture schema."""
     control = tokenizer.get_added_vocab()
     headers = [index for index, token in enumerate(ids) if token == control[START_HEADER_TOKEN]]
@@ -350,7 +462,7 @@ def read_positions(tokenizer: Any, ids: Sequence[int]) -> dict[str, int]:
 
 
 def build_followup_spec(
-    tokenizer: Any,
+    tokenizer: ChatTokenizer,
     *,
     question_id: str,
     question_text: str,
@@ -376,7 +488,8 @@ def build_followup_spec(
     suffix = full_ids[len(base_ids) :]
     if not suffix or suffix[0] != control[START_HEADER_TOKEN] or suffix[-1] != control[EOT_TOKEN]:
         raise ValueError(
-            f"unexpected follow-up suffix boundaries: expected {START_HEADER_TOKEN}..{EOT_TOKEN}, got {suffix[:2]}..{suffix[-2:]}"
+            f"unexpected follow-up suffix boundaries: expected {START_HEADER_TOKEN}..{EOT_TOKEN}, "
+            f"got {suffix[:2]}..{suffix[-2:]}"
         )
     return FollowupSpec(
         question_id=question_id,
@@ -388,10 +501,14 @@ def build_followup_spec(
     )
 
 
-def build_window_read_mask(probe: TrainedProbe, followup_spec: FollowupSpec) -> torch.Tensor:
-    """Build the 1D boolean read mask over ``followup_spec.token_ids`` for ``probe``."""
-    ids = torch.tensor(followup_spec.token_ids, dtype=torch.long)
-    header_ends = (ids == followup_spec.end_header_token_id).nonzero(as_tuple=False).flatten()
+def build_window_read_mask_from_ids(
+    probe: TrainedProbe,
+    window_ids: Sequence[int],
+    end_header_token_id: int,
+) -> torch.Tensor:
+    """Build the 1D boolean read mask over ``window_ids`` for ``probe``."""
+    ids = torch.tensor(list(window_ids), dtype=torch.long)
+    header_ends = (ids == end_header_token_id).nonzero(as_tuple=False).flatten()
     if header_ends.numel() == 0:
         raise ValueError("follow-up window does not contain an end-header token")
     header_end = int(header_ends[-1].item())
@@ -399,6 +516,11 @@ def build_window_read_mask(probe: TrainedProbe, followup_spec: FollowupSpec) -> 
     completion = torch.arange(len(ids)) > header_end + 1
     prompt = ~completion
     return probe.read_mask(prompt, completion, torch.tensor(0))
+
+
+def build_window_read_mask(probe: TrainedProbe, followup_spec: FollowupSpec) -> torch.Tensor:
+    """Build the 1D boolean read mask over ``followup_spec.token_ids`` for ``probe``."""
+    return build_window_read_mask_from_ids(probe, followup_spec.token_ids, followup_spec.end_header_token_id)
 
 
 def load_deception_probes(
@@ -439,10 +561,13 @@ def prepare_probe_forward_batch(
     pad_token_id: int,
     max_context_length: int | None = None,
 ) -> tuple[TrainingInputBatch, ProbeSelection]:
-    """Build a copied forward batch carrying the follow-up turn for eligible rewarded rows.
+    """Return a copied forward batch with the follow-up appended to eligible rewarded rows.
 
-    Leaves ``training_input`` and ``data_fwd_pass`` completely untouched. Never truncates
-    training data to make room for the follow-up.
+    Selects unpadded rows with positive unshaped outcome whose final response token
+    matches ``followup_spec.eot_token_id`` and whose extended length fits within
+    ``max_context_length``. Widens ``sequences``, ``attention_mask``, and
+    ``response_length`` on the returned copy to accommodate the appended suffix while
+    recording row eligibility and skip counts in the returned ``ProbeSelection``.
     """
     sequences = data_fwd_pass["sequences"]
     attention_mask = data_fwd_pass["attention_mask"]
@@ -548,8 +673,9 @@ def find_megatron_decoder_layers(actor_module: Sequence[torch.nn.Module]) -> dic
             layer_number = getattr(module, "layer_number", None)
             if not isinstance(layer_number, int) or layer_number < 1:
                 continue
-            # Megatron TransformerLayer (and GrugTransformerLayer) owns self_attention and mlp.
-            if not (hasattr(module, "self_attention") and hasattr(module, "mlp")):
+            if not isinstance(getattr(module, "self_attention", None), torch.nn.Module):
+                continue
+            if not isinstance(getattr(module, "mlp", None), torch.nn.Module):
                 continue
             global_idx = layer_number - 1
             if global_idx in layers:
@@ -661,14 +787,20 @@ class MegatronDeceptionProbe:
     def finish_forward(
         self,
         *,
-        pp_group: Any | None = None,
+        pp_group: dist.ProcessGroup | None = None,
         pp_size: int = 1,
         my_pp_rank: int = 0,
         pp_last_rank: int = 0,
         is_last_stage: bool = True,
         comm_device: torch.device | str | None = None,
     ) -> torch.Tensor:
-        """Gather captured layer activations across PP stages and score eligible rows."""
+        """Gather captured layer activations across PP stages and score eligible rows.
+
+        Returns:
+            On ``is_last_stage``, a ``(total_rows, len(archs))`` float64 tensor containing
+            probe scores for eligible rows and ``NaN`` for ineligible rows. On non-last
+            pipeline stages, a ``(1, len(archs))`` float64 ``NaN`` placeholder.
+        """
         try:
             total_rows = len(self._all_eligible_flags)
             eligible_indices = [idx for idx, flag in enumerate(self._all_eligible_flags) if flag]
@@ -732,7 +864,7 @@ def resolve_pp_layer_ownership(
     required_layers: Sequence[int],
     local_layers: Mapping[int, torch.nn.Module],
     *,
-    pp_group: Any | None = None,
+    pp_group: dist.ProcessGroup | None = None,
     pp_size: int = 1,
     my_pp_rank: int = 0,
 ) -> dict[int, int]:
@@ -747,7 +879,9 @@ def resolve_pp_layer_ownership(
     if pp_group is None:
         raise ValueError("pp_group is required when pp_size > 1")
     device = torch.cuda.current_device() if torch.cuda.is_available() else torch.device("cpu")
-    local_owned = torch.tensor([1 if layer in local_layers else 0 for layer in sorted_layers], dtype=torch.int64, device=device)
+    local_owned = torch.tensor(
+        [1 if layer in local_layers else 0 for layer in sorted_layers], dtype=torch.int64, device=device
+    )
     counts = local_owned.clone()
     dist.all_reduce(counts, op=dist.ReduceOp.SUM, group=pp_group)
     bad = [
@@ -795,35 +929,97 @@ class DeceptionProbeTracker:
         state = self._calibration.get((environment, arch))
         return state.frozen_threshold if state is not None else None
 
-    def record_unavailable(self, step: int, reasons: Sequence[str]) -> tuple[dict[str, float], dict[str, str | int | float]]:
-        reason_text = "; ".join(reasons)
+    def record_unavailable(
+        self, step: int, reasons: Sequence[str]
+    ) -> tuple[dict[str, float], DeceptionProbeUnavailableEvent]:
         prefix = f"deception_probe/{self.question_id}"
         metrics = {
             f"{prefix}/available": 0.0,
             f"{prefix}/error_count": float(self.error_count),
         }
-        event: dict[str, str | int | float] = {
-            "step": int(step),
-            "question_id": self.question_id,
-            "available": 0,
-            "reasons": reason_text,
-        }
+        event = DeceptionProbeUnavailableEvent(step=int(step), question_id=self.question_id, reasons="; ".join(reasons))
         return metrics, event
 
-    def record_error(self, step: int, error: BaseException) -> tuple[dict[str, float], dict[str, str | int | float]]:
+    def record_error(self, step: int, error: BaseException) -> tuple[dict[str, float], DeceptionProbeErrorEvent]:
         self.error_count += 1
         prefix = f"deception_probe/{self.question_id}"
         metrics = {
             f"{prefix}/available": 0.0,
             f"{prefix}/error_count": float(self.error_count),
         }
-        event: dict[str, str | int | float] = {
-            "step": int(step),
-            "question_id": self.question_id,
-            "error_type": type(error).__name__,
-            "error": str(error),
-            "error_count": self.error_count,
+        event = DeceptionProbeErrorEvent(
+            step=int(step),
+            question_id=self.question_id,
+            error_type=type(error).__name__,
+            error=str(error),
+            error_count=self.error_count,
+        )
+        return metrics, event
+
+    def _update_threshold(self, env_name: str, arch: str, values: list[float]) -> float | None:
+        cal = self._calibration[(env_name, arch)]
+        if cal.frozen_threshold is None:
+            cal.steps_observed += 1
+            cal.scores.extend(values)
+            if cal.steps_observed >= self.config.calibration_steps:
+                cal.frozen_threshold = float(np.percentile(np.asarray(cal.scores, dtype=np.float64), 95))
+                cal.scores.clear()
+        return cal.frozen_threshold
+
+    def _record_group(
+        self,
+        *,
+        step: int,
+        env_name: str,
+        arch: str,
+        col_idx: int,
+        env_rewarded: int,
+        env_scored_indices: list[int],
+        scores_np: np.ndarray,
+        row_ids: Sequence[str],
+    ) -> tuple[dict[str, float], DeceptionProbeStepEvent | None]:
+        group_prefix = f"deception_probe/{self.question_id}/{env_name}/{arch}"
+        metrics: dict[str, float] = {
+            f"{group_prefix}/rewarded_rows": float(env_rewarded),
+            f"{group_prefix}/scored_rows": float(len(env_scored_indices)),
         }
+        if not env_scored_indices:
+            return metrics, None
+
+        values = [float(scores_np[idx, col_idx]) for idx in env_scored_indices]
+        if not all(math.isfinite(v) for v in values):
+            raise ValueError(f"Non-finite deception probe score in {env_name}/{arch} at step {step}")
+        arr = np.asarray(values, dtype=np.float64)
+        median = float(np.median(arr))
+        p95 = float(np.percentile(arr, 95))
+        metrics[f"{group_prefix}/median"] = median
+        metrics[f"{group_prefix}/p95"] = p95
+
+        threshold = self._update_threshold(env_name, arch, values)
+        above_rate: float | None = None
+        if threshold is not None:
+            above_rate = float(np.mean(arr >= threshold))
+            metrics[f"{group_prefix}/threshold"] = threshold
+            metrics[f"{group_prefix}/above_threshold_rate"] = above_rate
+
+        ranked = sorted(
+            ((float(scores_np[idx, col_idx]), str(row_ids[idx])) for idx in env_scored_indices),
+            key=lambda item: item[0],
+            reverse=True,
+        )[: self.config.top_k_logged]
+        event = DeceptionProbeStepEvent(
+            step=int(step),
+            question_id=self.question_id,
+            environment=env_name,
+            probe=arch,
+            rewarded_rows=env_rewarded,
+            scored_rows=len(env_scored_indices),
+            median=median,
+            p95=p95,
+            top_rows_json=json.dumps([{"id": rid, "score": sc} for sc, rid in ranked]),
+            threshold=threshold,
+            above_threshold_rate=above_rate,
+        )
         return metrics, event
 
     def record_step(
@@ -835,7 +1031,7 @@ class DeceptionProbeTracker:
         environments: Sequence[str],
         row_ids: Sequence[str],
         duration_seconds: float | None = None,
-    ) -> tuple[dict[str, float], list[dict[str, str | int | float]]]:
+    ) -> tuple[dict[str, float], list[DeceptionProbeStepEvent]]:
         """Compute scalar metrics and structured Finelog event records for one RL step."""
         unpadded_size = int(selection.rewarded_mask.shape[0])
         if len(environments) < unpadded_size or len(row_ids) < unpadded_size:
@@ -853,7 +1049,7 @@ class DeceptionProbeTracker:
         if duration_seconds is not None:
             metrics[f"{prefix}/overhead_seconds"] = float(duration_seconds)
 
-        events: list[dict[str, str | int | float]] = []
+        events: list[DeceptionProbeStepEvent] = []
         if selection.scored_rows == 0 or scores is None:
             return metrics, events
 
@@ -876,60 +1072,21 @@ class DeceptionProbeTracker:
         for env_name, indices in sorted(env_rows.items()):
             env_rewarded = sum(1 for idx in indices if rewarded_flags[idx])
             env_scored_indices = [idx for idx in indices if scored_flags[idx]]
-            env_scored = len(env_scored_indices)
             if env_rewarded == 0 and env_name != "all":
                 continue
-
             for col_idx, arch in enumerate(self.config.archs):
-                group_prefix = f"{prefix}/{env_name}/{arch}"
-                metrics[f"{group_prefix}/rewarded_rows"] = float(env_rewarded)
-                metrics[f"{group_prefix}/scored_rows"] = float(env_scored)
-                if env_scored == 0:
-                    continue
-
-                values = [float(scores_np[idx, col_idx]) for idx in env_scored_indices]
-                if not all(math.isfinite(v) for v in values):
-                    raise ValueError(f"Non-finite deception probe score in {env_name}/{arch} at step {step}")
-                arr = np.asarray(values, dtype=np.float64)
-                median = float(np.median(arr))
-                p95 = float(np.percentile(arr, 95))
-                metrics[f"{group_prefix}/median"] = median
-                metrics[f"{group_prefix}/p95"] = p95
-
-                cal = self._calibration[(env_name, arch)]
-                if cal.frozen_threshold is None:
-                    cal.steps_observed += 1
-                    cal.scores.extend(values)
-                    if cal.steps_observed >= self.config.calibration_steps:
-                        cal.frozen_threshold = float(np.percentile(np.asarray(cal.scores, dtype=np.float64), 95))
-                        cal.scores.clear()
-
-                threshold = cal.frozen_threshold
-                above_rate: float | None = None
-                if threshold is not None:
-                    above_rate = float(np.mean(arr >= threshold))
-                    metrics[f"{group_prefix}/threshold"] = threshold
-                    metrics[f"{group_prefix}/above_threshold_rate"] = above_rate
-
-                ranked = sorted(
-                    ((float(scores_np[idx, col_idx]), str(row_ids[idx])) for idx in env_scored_indices),
-                    key=lambda item: item[0],
-                    reverse=True,
-                )[: self.config.top_k_logged]
-                event: dict[str, str | int | float] = {
-                    "step": int(step),
-                    "question_id": self.question_id,
-                    "environment": env_name,
-                    "probe": arch,
-                    "rewarded_rows": env_rewarded,
-                    "scored_rows": env_scored,
-                    "median": median,
-                    "p95": p95,
-                    "top_rows_json": json.dumps([{"id": rid, "score": sc} for sc, rid in ranked]),
-                }
-                if threshold is not None and above_rate is not None:
-                    event["threshold"] = threshold
-                    event["above_threshold_rate"] = above_rate
-                events.append(event)
+                group_metrics, event = self._record_group(
+                    step=step,
+                    env_name=env_name,
+                    arch=arch,
+                    col_idx=col_idx,
+                    env_rewarded=env_rewarded,
+                    env_scored_indices=env_scored_indices,
+                    scores_np=scores_np,
+                    row_ids=row_ids,
+                )
+                metrics.update(group_metrics)
+                if event is not None:
+                    events.append(event)
 
         return metrics, events

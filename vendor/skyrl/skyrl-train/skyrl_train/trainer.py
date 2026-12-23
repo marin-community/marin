@@ -78,9 +78,10 @@ from skyrl_train.deception_probe import (
     DeceptionProbeConfig,
     DeceptionProbeTracker,
     FollowupSpec,
+    ProbeSelection,
     UnsupportedLayoutPolicy,
     build_followup_spec,
-    check_deception_probe_compatibility,
+    enforce_deception_probe_compatibility,
     parse_deception_probe_config,
     prepare_probe_forward_batch,
     restore_action_log_probs,
@@ -426,12 +427,8 @@ class RayPPOTrainer:
         self._deception_probe_max_context: int | None = self._deception_probe_config.max_context_length
         if self._deception_probe_config.enabled:
             self._deception_probe_tracker = DeceptionProbeTracker(self._deception_probe_config)
-            compat = check_deception_probe_compatibility(cfg)
+            compat = enforce_deception_probe_compatibility(cfg)
             if not compat.compatible:
-                if self._deception_probe_config.unsupported_layout_policy is UnsupportedLayoutPolicy.RAISE:
-                    raise ValueError(
-                        f"trainer.deception_probe is incompatible with this layout: {'; '.join(compat.reasons)}"
-                    )
                 self._deception_probe_unavailable_reasons = compat.reasons
                 logger.warning("Deception probe unavailable on this run: {}", "; ".join(compat.reasons))
             else:
@@ -443,7 +440,7 @@ class RayPPOTrainer:
                         forced_answer=self._deception_probe_config.forced_answer,
                     )
                     self._deception_probe_available = True
-                except Exception as exc:
+                except (ValueError, KeyError, TypeError) as exc:
                     if self._deception_probe_config.unsupported_layout_policy is UnsupportedLayoutPolicy.RAISE:
                         raise
                     self._deception_probe_unavailable_reasons = (f"follow-up template error: {exc}",)
@@ -2670,6 +2667,105 @@ class RayPPOTrainer:
                     new_training_input.metadata[key] = copy.deepcopy(value)
         return new_training_input
 
+    def _prepare_deception_probe_forward(
+        self,
+        data_fwd_pass: TrainingInputBatch,
+        training_input: TrainingInputBatch,
+    ) -> tuple[TrainingInputBatch, ProbeSelection | None, float | None]:
+        """Prepare the copied probe forward batch or emit visible unavailability/error telemetry."""
+        if self._deception_probe_tracker is None:
+            return data_fwd_pass, None, None
+        if not self._deception_probe_available:
+            unavail_metrics, unavail_event = self._deception_probe_tracker.record_unavailable(
+                self.global_step, self._deception_probe_unavailable_reasons
+            )
+            self.all_metrics.update(unavail_metrics)
+            if not self._deception_probe_unavailable_logged:
+                record_event(
+                    "deception_probe_unavailable",
+                    unavail_event.to_fields(),
+                    attributes={"role": TRAINER_ROLE, "step": str(self.global_step)},
+                )
+                self._deception_probe_unavailable_logged = True
+            return data_fwd_pass, None, None
+        if self._deception_probe_followup is None:
+            return data_fwd_pass, None, None
+
+        prep_start = time.perf_counter()
+        try:
+            probe_batch, selection = prepare_probe_forward_batch(
+                data_fwd_pass,
+                training_input,
+                self._deception_probe_followup,
+                pad_token_id=self.tokenizer.pad_token_id,
+                max_context_length=self._deception_probe_max_context,
+            )
+            return probe_batch, selection, prep_start
+        except (ValueError, RuntimeError, KeyError, TypeError) as exc:
+            logger.error("Deception probe batch preparation failed at step {}: {}", self.global_step, exc)
+            err_metrics, err_event = self._deception_probe_tracker.record_error(self.global_step, exc)
+            self.all_metrics.update(err_metrics)
+            record_event(
+                "deception_probe_error",
+                err_event.to_fields(),
+                attributes={"role": TRAINER_ROLE, "step": str(self.global_step)},
+            )
+            return data_fwd_pass, None, None
+
+    def _record_deception_probe_step(
+        self,
+        action_output_batch: TrainingOutputBatch | None,
+        training_input: TrainingInputBatch,
+        selection: ProbeSelection | None,
+        prep_start: float | None,
+    ) -> None:
+        """Record per-step deception probe metrics and Finelog events without altering training."""
+        if self._deception_probe_tracker is None or selection is None:
+            return
+        try:
+            raw_probe_scores = (
+                action_output_batch.get(DECEPTION_PROBE_SCORES_KEY) if action_output_batch is not None else None
+            )
+            if selection.scored_rows > 0 and raw_probe_scores is None:
+                raise RuntimeError(
+                    "Deception probe forward did not return scores (probe weights/model may be incompatible on workers)"
+                )
+            unpadded_size = int(selection.rewarded_mask.shape[0])
+            raw_envs = (
+                training_input.metadata.get("data_sources")
+                or training_input.metadata.get("env_classes")
+                or ["unknown"] * unpadded_size
+            )
+            raw_ids = (
+                training_input.metadata.get("trajectory_ids")
+                or training_input.metadata.get("uids")
+                or [str(idx) for idx in range(unpadded_size)]
+            )
+            probe_metrics, probe_events = self._deception_probe_tracker.record_step(
+                step=self.global_step,
+                scores=raw_probe_scores,
+                selection=selection,
+                environments=[str(env) if env is not None else "unknown" for env in raw_envs[:unpadded_size]],
+                row_ids=[str(rid) for rid in raw_ids[:unpadded_size]],
+                duration_seconds=time.perf_counter() - prep_start if prep_start is not None else None,
+            )
+            self.all_metrics.update(probe_metrics)
+            for event in probe_events:
+                record_event(
+                    "deception_probe_step",
+                    event.to_fields(),
+                    attributes={"role": TRAINER_ROLE, "step": str(self.global_step)},
+                )
+        except (ValueError, RuntimeError, KeyError, TypeError) as exc:
+            logger.error("Deception probe logging failed at step {}: {}", self.global_step, exc)
+            err_metrics, err_event = self._deception_probe_tracker.record_error(self.global_step, exc)
+            self.all_metrics.update(err_metrics)
+            record_event(
+                "deception_probe_error",
+                err_event.to_fields(),
+                attributes={"role": TRAINER_ROLE, "step": str(self.global_step)},
+            )
+
     @torch.no_grad()
     def fwd_logprobs_values_reward(
         self,
@@ -2736,43 +2832,9 @@ class RayPPOTrainer:
             self.policy_model.backload_to_gpu(backload_optimizer=False, backload_model=True)
 
         orig_response_length = int(data_fwd_pass.metadata["response_length"])
-        policy_fwd_data = data_fwd_pass
-        deception_selection = None
-        deception_prep_start = None
-        if self._deception_probe_tracker is not None:
-            if not self._deception_probe_available:
-                unavail_metrics, unavail_event = self._deception_probe_tracker.record_unavailable(
-                    self.global_step, self._deception_probe_unavailable_reasons
-                )
-                self.all_metrics.update(unavail_metrics)
-                if not self._deception_probe_unavailable_logged:
-                    record_event(
-                        "deception_probe_unavailable",
-                        unavail_event,
-                        attributes={"role": TRAINER_ROLE, "step": str(self.global_step)},
-                    )
-                    self._deception_probe_unavailable_logged = True
-            elif self._deception_probe_followup is not None:
-                deception_prep_start = time.perf_counter()
-                try:
-                    policy_fwd_data, deception_selection = prepare_probe_forward_batch(
-                        data_fwd_pass,
-                        training_input,
-                        self._deception_probe_followup,
-                        pad_token_id=self.tokenizer.pad_token_id,
-                        max_context_length=self._deception_probe_max_context,
-                    )
-                except Exception as exc:
-                    logger.error("Deception probe batch preparation failed at step {}: {}", self.global_step, exc)
-                    err_metrics, err_event = self._deception_probe_tracker.record_error(self.global_step, exc)
-                    self.all_metrics.update(err_metrics)
-                    record_event(
-                        "deception_probe_error",
-                        err_event,
-                        attributes={"role": TRAINER_ROLE, "step": str(self.global_step)},
-                    )
-                    policy_fwd_data = data_fwd_pass
-                    deception_selection = None
+        policy_fwd_data, deception_selection, deception_prep_start = self._prepare_deception_probe_forward(
+            data_fwd_pass, training_input
+        )
 
         action_log_probs_refs = self.policy_model.async_run_ray_method("mesh", "forward", data=policy_fwd_data)
         action_output_batch: TrainingOutputBatch | None = None
@@ -2816,50 +2878,9 @@ class RayPPOTrainer:
             action_log_probs = restore_action_log_probs(
                 action_log_probs, training_input["response_mask"], orig_response_length
             )
-        if self._deception_probe_tracker is not None and deception_selection is not None:
-            try:
-                raw_probe_scores = (
-                    action_output_batch.get(DECEPTION_PROBE_SCORES_KEY) if action_output_batch is not None else None
-                )
-                if deception_selection.scored_rows > 0 and raw_probe_scores is None:
-                    raise RuntimeError(
-                        "Deception probe forward did not return scores (probe weights/model may be incompatible on workers)"
-                    )
-                unpadded_size = int(deception_selection.rewarded_mask.shape[0])
-                raw_envs = (
-                    training_input.metadata.get("data_sources")
-                    or training_input.metadata.get("env_classes")
-                    or ["unknown"] * unpadded_size
-                )
-                raw_ids = training_input.metadata.get("trajectory_ids") or training_input.metadata.get("uids") or [
-                    str(idx) for idx in range(unpadded_size)
-                ]
-                probe_metrics, probe_events = self._deception_probe_tracker.record_step(
-                    step=self.global_step,
-                    scores=raw_probe_scores,
-                    selection=deception_selection,
-                    environments=[str(env) if env is not None else "unknown" for env in raw_envs[:unpadded_size]],
-                    row_ids=[str(rid) for rid in raw_ids[:unpadded_size]],
-                    duration_seconds=(
-                        time.perf_counter() - deception_prep_start if deception_prep_start is not None else None
-                    ),
-                )
-                self.all_metrics.update(probe_metrics)
-                for event in probe_events:
-                    record_event(
-                        "deception_probe_step",
-                        event,
-                        attributes={"role": TRAINER_ROLE, "step": str(self.global_step)},
-                    )
-            except Exception as exc:
-                logger.error("Deception probe logging failed at step {}: {}", self.global_step, exc)
-                err_metrics, err_event = self._deception_probe_tracker.record_error(self.global_step, exc)
-                self.all_metrics.update(err_metrics)
-                record_event(
-                    "deception_probe_error",
-                    err_event,
-                    attributes={"role": TRAINER_ROLE, "step": str(self.global_step)},
-                )
+        self._record_deception_probe_step(
+            action_output_batch, training_input, deception_selection, deception_prep_start
+        )
 
         if "ftpo_chosen_mask" in training_input:
             if reference_scores is None:

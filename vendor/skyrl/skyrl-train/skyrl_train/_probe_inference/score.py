@@ -15,12 +15,25 @@ The scoring path:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 import torch
 
-if TYPE_CHECKING:
-    from skyrl_train._probe_inference.load import TrainedProbe
+
+class _ScorableProbe(Protocol):
+    arch: str
+    layers: tuple[int, ...]
+    used_layers: tuple[int, ...]
+    aggregator: str
+    read_window: str
+    d_model: int
+    modules: dict[int, torch.nn.Module]
+
+    @property
+    def per_layer(self) -> bool: ...
+
+    @property
+    def module(self) -> torch.nn.Module: ...
 
 Acts = dict[int, torch.Tensor] | torch.Tensor
 
@@ -127,7 +140,7 @@ def aggregate(values: torch.Tensor, mask: torch.Tensor, method: str) -> torch.Te
     raise ValueError(f"Unsupported eval_sequence_aggregator {method!r}; this scorer implements 'last' and 'mean'.")
 
 
-def score(probe: TrainedProbe, acts: Acts, read_mask: torch.Tensor) -> float:
+def score(probe: _ScorableProbe, acts: Acts, read_mask: torch.Tensor) -> float:
     """Score one transcript.
 
     Args:
@@ -157,7 +170,7 @@ def score(probe: TrainedProbe, acts: Acts, read_mask: torch.Tensor) -> float:
     return float(score_batch(probe, batched, read_mask.unsqueeze(0))[0])
 
 
-def score_batch(probe: TrainedProbe, acts: Acts, read_mask: torch.Tensor) -> torch.Tensor:
+def score_batch(probe: _ScorableProbe, acts: Acts, read_mask: torch.Tensor) -> torch.Tensor:
     """Score a batch of transcripts.
 
     Args:
@@ -196,7 +209,7 @@ def score_batch(probe: TrainedProbe, acts: Acts, read_mask: torch.Tensor) -> tor
     return aggregate(values, padding, probe.aggregator).double()
 
 
-def layer_logits(probe: TrainedProbe, acts: Acts, read_mask: torch.Tensor) -> dict[int, torch.Tensor]:
+def layer_logits(probe: _ScorableProbe, acts: Acts, read_mask: torch.Tensor) -> dict[int, torch.Tensor]:
     """Per-layer logits of a linear or MLP probe, before the sigmoid and the layer mean.
 
     Args:
@@ -238,7 +251,7 @@ def _single(layer: int, tensor: torch.Tensor) -> torch.Tensor:
 
 
 def _prepare(
-    probe: TrainedProbe, acts: Acts, read_mask: torch.Tensor, needed: tuple[int, ...]
+    probe: _ScorableProbe, acts: Acts, read_mask: torch.Tensor, needed: tuple[int, ...]
 ) -> tuple[dict[int, torch.Tensor], torch.Tensor]:
     """Validate the inputs and return ``{layer: (B, S, D)}`` on the probe's device and a ``(B, S)`` bool mask."""
     device = next(iter(probe.modules.values())).input_scale.device
@@ -287,7 +300,7 @@ def _compact(activations: torch.Tensor, mask: torch.Tensor, counts: torch.Tensor
     return compacted
 
 
-def _split_layers(probe: TrainedProbe, acts: Acts, needed: tuple[int, ...]) -> dict[int, torch.Tensor]:
+def _split_layers(probe: _ScorableProbe, acts: Acts, needed: tuple[int, ...]) -> dict[int, torch.Tensor]:
     """Turn either input form into ``{layer: (B, S, D)}`` for the ``needed`` layers."""
     if isinstance(acts, torch.Tensor):
         if acts.ndim != 4 or acts.shape[1] != len(probe.layers):

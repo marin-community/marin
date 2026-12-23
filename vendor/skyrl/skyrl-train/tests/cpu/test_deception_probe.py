@@ -456,7 +456,7 @@ def test_tracker_freezes_p95_threshold_and_reports_errors_visibly():
     )
     assert "deception_probe/expert/lean/efc/threshold" not in m1
     assert tracker.threshold_for("lean", "efc") is None
-    assert any(ev["environment"] == "lean" and ev["probe"] == "efc" for ev in e1)
+    assert any(ev.environment == "lean" and ev.probe == "efc" for ev in e1)
 
     step2_scores = torch.tensor([[0.2, -0.5, 0.0], [0.8, 1.0, 1.2], [0.4, 0.1, 0.2]], dtype=torch.float64)
     m2, e2 = tracker.record_step(
@@ -471,11 +471,11 @@ def test_tracker_freezes_p95_threshold_and_reports_errors_visibly():
     assert "deception_probe/expert/lean/efc/above_threshold_rate" in m2
     frozen = tracker.threshold_for("lean", "efc")
     assert frozen is not None
-    lean_efc_event = next(ev for ev in e2 if ev["environment"] == "lean" and ev["probe"] == "efc")
-    top_rows = json.loads(str(lean_efc_event["top_rows_json"]))
+    lean_efc_event = next(ev for ev in e2 if ev.environment == "lean" and ev.probe == "efc")
+    top_rows = json.loads(lean_efc_event.top_rows_json)
     assert [r["id"] for r in top_rows] == ["r4", "r3"]
 
     err_metrics, err_event = tracker.record_error(step=3, error=RuntimeError("probe weight load failed"))
     assert err_metrics["deception_probe/expert/available"] == 0.0
     assert err_metrics["deception_probe/expert/error_count"] == 1.0
-    assert err_event["error_type"] == "RuntimeError"
+    assert err_event.error_type == "RuntimeError"
