@@ -98,7 +98,7 @@ class InferenceEngineConfig:
     """Total number of KV pages available. If None, inferred from :attr:`hbm_utilization`."""
 
     window_cache_max_pages: int | None = None
-    """Optional separate page capacity for Snowball's sliding-window layers."""
+    """Select split Snowball caches and limit the sliding-window layers to this many pages."""
 
     compute_dtype: jnp.dtype = jnp.bfloat16
     """KV cache dtype. Default bfloat16 for performance/accuracy balance."""
@@ -329,6 +329,7 @@ class GenState(eqx.Module):
     def remap_window_pages(
         self, decode_state: DecodeState, batch: PageBatchInfo
     ) -> tuple["GenState", PageBatchInfo | None]:
+        """Return updated window state and the remapped batch, or None to use the original batch."""
         if self.window_pages is None:
             return self, None
         window_pages, window_batch = self.window_pages.remap(decode_state.sequences, batch)
@@ -1038,6 +1039,7 @@ class InferenceEngine:
         if window_capacity is not None:
             if not isinstance(model, SnowballLMHeadModel):
                 raise ValueError("A compact window cache requires a Snowball model")
+            model = model.with_split_decode_cache()
             page_size = table.page_size
             window = model.config.sliding_window
             prefill_size = config.max_prefill_size or table.max_len_per_seq

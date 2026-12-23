@@ -77,6 +77,10 @@ from levanter.utils.jax_utils import local_cpu_mesh
 from levanter.utils.mesh import MeshConfig
 
 
+# Four sequences pin three pages each. The packed prefill reserves ten more.
+_COMPACT_WINDOW_PAGES = 22
+
+
 def _tiny_config(**overrides) -> SnowballConfig:
     base = dict(
         vocab_size=48,
@@ -509,7 +513,7 @@ def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
             if decode_mode == "unroll":
                 model = model.with_unrolled_decode()
-            elif decode_mode in ("split_cache", "compact_window"):
+            elif decode_mode == "split_cache":
                 model = model.with_split_decode_cache()
             engine = InferenceEngine.from_model_with_config(
                 model,
@@ -517,7 +521,7 @@ def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_
                 config=InferenceEngineConfig(
                     max_seq_len=16,
                     max_pages=32,
-                    window_cache_max_pages=22 if decode_mode == "compact_window" else None,
+                    window_cache_max_pages=_COMPACT_WINDOW_PAGES if decode_mode == "compact_window" else None,
                     max_rounds=2,
                     page_size=2,
                     compute_dtype=jnp.float32,
@@ -543,7 +547,7 @@ def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_
             ]
             if decode_mode == "compact_window":
                 layers = engine.gen_state.cache
-                assert layers[0].kv_pages.array.shape[0] == 22
+                assert layers[0].kv_pages.array.shape[0] == _COMPACT_WINDOW_PAGES
                 assert layers[1].kv_pages.array.shape[0] == 32
             result = engine.generate(requests)
             assert result.logprobs is not None
@@ -1346,15 +1350,13 @@ def test_snowball_engine_capture_preserves_samples_and_predictor_routes(compact_
     cfg = _tiny_config(num_layers=2)
     with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(21))
-        if compact_window:
-            model = model.with_split_decode_cache()
         engine = InferenceEngine.from_model_with_config(
             model,
             tokenizer=None,
             config=InferenceEngineConfig(
                 max_seq_len=16,
                 max_pages=32,
-                window_cache_max_pages=22 if compact_window else None,
+                window_cache_max_pages=_COMPACT_WINDOW_PAGES if compact_window else None,
                 max_rounds=2,
                 page_size=2,
                 compute_dtype=jnp.float32,

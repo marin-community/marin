@@ -21,6 +21,7 @@ guards against drift.
 
 import dataclasses
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, Literal, NamedTuple, Optional, Type, cast
 
 import equinox as eqx
@@ -703,6 +704,12 @@ class SnowballDecodeRoutes(eqx.Module):
     token_valid: Array  # [position]
 
 
+class _DecodedHidden(NamedTuple):
+    hidden: Array
+    cache: StackedKvPageCache | ListCache[KvPageCache]
+    routes: SnowballDecodeRoutes | None
+
+
 class SnowballPagedResult(NamedTuple):
     logits: NamedArray
     cache: StackedKvPageCache | ListCache[KvPageCache]
@@ -1078,6 +1085,12 @@ class SnowballTransformer(eqx.Module):
 # --- LmHeadModel adapter -----------------------------------------------------------------------
 
 
+class _DecodeMode(StrEnum):
+    SCAN = "scan"
+    UNROLL = "unroll"
+    SPLIT_CACHE = "split_cache"
+
+
 class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[SnowballConfig]):
     """Levanter ``LmHeadModel`` boundary over the array-first Snowball transformer.
 
@@ -1087,8 +1100,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     transformer: SnowballTransformer
     _config: SnowballConfig = eqx.field(static=True)
-    _unroll_decode: bool = eqx.field(static=True, default=False)
-    _split_decode_cache: bool = eqx.field(static=True, default=False)
+    _decode_mode: _DecodeMode = eqx.field(static=True, default=_DecodeMode.SCAN)
     _paged_attention: PagedAttentionImplementation | None = eqx.field(static=True, default=None)
     _kv_axis: Literal["model", "expert"] = eqx.field(static=True, default="model")
 
@@ -1102,11 +1114,13 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     def with_unrolled_decode(self) -> "SnowballLMHeadModel":
         """Return a model that unrolls its layer loop during token decode."""
-        return dataclasses.replace(self, _unroll_decode=True)
+        if self._decode_mode is _DecodeMode.SPLIT_CACHE:
+            return self
+        return dataclasses.replace(self, _decode_mode=_DecodeMode.UNROLL)
 
     def with_split_decode_cache(self) -> "SnowballLMHeadModel":
         """Keep one KV buffer per layer for unrolled token decode."""
-        return dataclasses.replace(self, _unroll_decode=True, _split_decode_cache=True)
+        return dataclasses.replace(self, _decode_mode=_DecodeMode.SPLIT_CACHE)
 
     @property
     def config(self) -> SnowballConfig:
@@ -1289,7 +1303,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         )
         num_layers = len(self.transformer.blocks)
         if window_cache_pages is not None:
-            if not self._split_decode_cache or num_long_attention_layers(num_layers) == num_layers:
+            if self._decode_mode is not _DecodeMode.SPLIT_CACHE or num_long_attention_layers(num_layers) == num_layers:
                 raise ValueError("A compact window cache requires split decode and sliding-window layers")
             window_spec = dataclasses.replace(spec, num_pages=window_cache_pages)
             layer_sharding = P(None, None, self._kv_axis, None)
@@ -1305,7 +1319,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         # Interleaved K/V heads stay adjacent within each tensor-parallel shard.
         stacked = hax.named(reshard(stacked.array, P(None, None, None, self._kv_axis, None)), stacked.axes)
         cache = StackedKvPageCache(stacked)
-        return _split_layer_cache(cache, self._kv_axis) if self._split_decode_cache else cache
+        return _split_layer_cache(cache, self._kv_axis) if self._decode_mode is _DecodeMode.SPLIT_CACHE else cache
 
     @named_call
     def decode(
@@ -1383,8 +1397,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         prefill: bool = False,
         capture_routes: bool = False,
     ) -> SnowballPagedResult:
-        unroll = window_batch is not None or (self._unroll_decode and not prefill)
-        hidden, caches, routes = self._decode_hidden(
+        unroll = window_batch is not None or (self._decode_mode is not _DecodeMode.SCAN and not prefill)
+        decoded = self._decode_hidden(
             input_ids,
             kv_cache,
             batch_info,
@@ -1394,6 +1408,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             capture_routes=capture_routes,
             fused_kv_tokens=(FUSED_KV_PREFILL_MAX_TOKENS if prefill else FUSED_KV_DECODE_MAX_TOKENS),
         )
+        hidden = decoded.hidden
         if sample_indices is None:
             logits = jnp.einsum(
                 "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
@@ -1403,7 +1418,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             sampled = hidden[:, 0].at[sample_indices.array].get(out_sharding=P())
             logits = jnp.einsum("pd,dv->pv", sampled, self.transformer.output_proj, out_sharding=P())
             output = hax.named(logits, (*sample_indices.axes, self.Vocab))
-        return SnowballPagedResult(output, caches, routes)
+        return SnowballPagedResult(output, decoded.cache, decoded.routes)
 
     def _decode_hidden(
         self,
@@ -1416,7 +1431,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         window_batch: PageBatchInfo | None,
         capture_routes: bool,
         fused_kv_tokens: int,
-    ) -> tuple[Array, StackedKvPageCache | ListCache[KvPageCache], SnowballDecodeRoutes | None]:
+    ) -> _DecodedHidden:
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
             raise ValueError("Snowball decode requires matching flat token and position arrays")
         num_layers = len(self.transformer.blocks)
@@ -1452,7 +1467,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                     routes_by_layer.append(result.routes[:, 0])
             hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
             routes = SnowballDecodeRoutes(jnp.stack(routes_by_layer), token_valid) if capture_routes else None
-            return hidden, ListCache(tuple(layers)), routes
+            return _DecodedHidden(hidden, ListCache(tuple(layers)), routes)
 
         split_cache = isinstance(kv_cache, ListCache)
         stacked_cache = _stack_layer_cache(kv_cache, self._kv_axis) if isinstance(kv_cache, ListCache) else kv_cache
@@ -1499,7 +1514,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
         caches = StackedKvPageCache(hax.named(cache_pages, stacked_cache.kv_pages.axes))
         routes = SnowballDecodeRoutes(expert_ids, token_valid) if expert_ids is not None else None
-        return hidden, _split_layer_cache(caches, self._kv_axis) if split_cache else caches, routes
+        return _DecodedHidden(hidden, _split_layer_cache(caches, self._kv_axis) if split_cache else caches, routes)
 
     def _inference_block(self, block: SnowballBlock) -> SnowballBlock:
         expert_size = _mesh_axis_size(_current_mesh(), "expert")
