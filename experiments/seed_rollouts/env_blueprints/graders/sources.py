@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pyarrow.parquet as pq
@@ -86,6 +87,14 @@ RULES: tuple[GradeRule, ...] = (
         reference_fields=("id", "prompt", "svg"),
     ),
     GradeRule(
+        source="ccore/ThreeJS-3D-Scenes-v2",
+        repo="ccore/ThreeJS-3D-Scenes-v2",
+        revision="370b2cf95727666a3ac570f7fdb3f63f4552d382",
+        shape="parquet_by_index",
+        build="threejs_scene",
+        reference_fields=("id", "messages"),
+    ),
+    GradeRule(
         source="vinod-anbalagan/chart-reasoning-verified",
         repo="vinod-anbalagan/chart-reasoning-verified",
         revision="05eaa0153e41abcdcc76879bbcc1f6b0db3e2f27",
@@ -137,6 +146,20 @@ def script_grader(module: Any, config: dict[str, Any]) -> dict[str, Any]:
     return {
         "kind": "script",
         "argv": ["python3", "-c", inspect.getsource(module)],
+        "cwd": SCRIPT_CWD,
+        "env": {"VERIFY_TASK_CONFIG": json.dumps({"answer_path": ANSWER_PATH, **config}, sort_keys=True)},
+        "placement": {"kind": "agent_machine"},
+        "answer_path": ANSWER_PATH,
+        "reward": {"kind": "stdout"},
+        "timeout": GRADER_TIMEOUT,
+    }
+
+
+def node_script_grader(script: Path, config: dict[str, Any]) -> dict[str, Any]:
+    """A ScriptGrader whose command is a Node script from this package, with ``config`` in its environment."""
+    return {
+        "kind": "script",
+        "argv": ["node", "-e", script.read_text()],
         "cwd": SCRIPT_CWD,
         "env": {"VERIFY_TASK_CONFIG": json.dumps({"answer_path": ANSWER_PATH, **config}, sort_keys=True)},
         "placement": {"kind": "agent_machine"},
@@ -271,6 +294,15 @@ def cadquery_grader(row: dict[str, Any]) -> tuple[dict[str, Any], str | None] | 
     return script_grader(cadquery_solid, config), prompt
 
 
+def threejs_grader(row: dict[str, Any]) -> tuple[dict[str, Any], None] | None:
+    """A render grader: the answer's HTML must draw a three.js scene under the environment's Chromium."""
+    messages = row.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return None
+    script = Path(__file__).parent / "threejs_scene.js"
+    return node_script_grader(script, {"min_screenshot_bytes": 6000}), None
+
+
 BUILDERS = {
     "smiles": smiles_grader,
     "exact": exact_grader,
@@ -279,6 +311,7 @@ BUILDERS = {
     "svg_drawing": svg_grader,
     "alea_gold": alea_grader,
     "cadquery": cadquery_grader,
+    "threejs_scene": threejs_grader,
 }
 
 
