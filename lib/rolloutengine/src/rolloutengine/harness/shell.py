@@ -39,7 +39,6 @@ from taskcompendium.submission import (
     require_submission_compatibility,
     submission_instruction,
 )
-from verifyit.tool_call_markup import TOOL_OPEN
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import (
@@ -202,7 +201,7 @@ class ShellHarness(Harness):
     tools: Mapping[str, ToolProvider] = NO_TOOLS
     """The provider that serves each ``ProviderRequirement.action_interface``."""
     invalid_tool_call_retries: int = 0
-    """How often in a rollout a reply whose ``<tool_call>`` text the server could not parse gets an error message.
+    """How many replies of a rollout with ``ModelTurn.unparsed_tool_call`` get an error message.
 
     Such a reply ends the rollout once the retries are used. Each one records the metric ``invalid_tool_call``.
     """
@@ -261,9 +260,8 @@ class ShellHarness(Harness):
                 session.record()
                 return
             if not isinstance(message, AssistantToolCalls):
-                invalid_call = TOOL_OPEN in (turn.message.get("content") or "")
-                session.record(metrics={"invalid_tool_call": 1.0} if invalid_call else None)
-                if not invalid_call or retries == 0:
+                session.record(metrics={"invalid_tool_call": 1.0} if turn.unparsed_tool_call else None)
+                if not turn.unparsed_tool_call or retries == 0:
                     return
                 retries -= 1
                 turn = await session.reply(({"role": "user", "content": INVALID_TOOL_CALL_INSTRUCTION},))

@@ -84,6 +84,7 @@ from skyrl_train.trajectory_runners.model_clients import (
     ContextLengthExceededError,
     REASONING_VIOLATION_TOKENS_KEY,
     REASONING_VIOLATIONS_KEY,
+    UNPARSED_TOOL_CALLS_KEY,
     DirectModelClient,
     GenerationBudgetExceededError,
     ModelClient,
@@ -233,6 +234,7 @@ async def _model_turn(
             )[0],
         },
         reasoning_violation=(output.get(REASONING_VIOLATIONS_KEY) or [None])[0],
+        unparsed_tool_call=(output.get(UNPARSED_TOOL_CALLS_KEY) or [False])[0],
     )
 
 

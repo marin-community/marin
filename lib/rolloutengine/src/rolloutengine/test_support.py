@@ -27,6 +27,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from verifyit.spec import NumericSpec
+from verifyit.tool_call_markup import has_tool_call_after_reasoning
 
 from rolloutengine.chat import ChatModel
 from rolloutengine.engine import RolloutEngine
@@ -60,7 +61,9 @@ class ReplayModel:
         self.requests.append(request)
         index = len(self.requests) - 1
         prompt = (*request.continuation.served_token_ids, 90, 91) if request.continuation is not None else (10, 11)
-        return ModelTurn(self.messages[index], prompt, (20 + index,), (-0.5,), "stop")
+        message = self.messages[index]
+        unparsed = not message.get("tool_calls") and has_tool_call_after_reasoning(message.get("content") or "")
+        return ModelTurn(message, prompt, (20 + index,), (-0.5,), "stop", unparsed_tool_call=unparsed)
 
 
 def arithmetic_task(**update) -> TaskSpec:

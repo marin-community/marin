@@ -10,6 +10,7 @@ from typing import NoReturn
 
 from verifyit.compat import StrEnum
 from verifyit.json_objects import unique_object
+from verifyit.reasoning_markup import text_after_reasoning
 
 TOOL_OPEN = "<tool_call>"
 TOOL_CLOSE = "</tool_call>"
@@ -95,6 +96,11 @@ def tool_call_regions(text: str, *, initial_thinking: bool) -> tuple[ToolCallReg
                     break
                 position = region.end
     return tuple(regions)
+
+
+def has_tool_call_after_reasoning(text: str) -> bool:
+    """Whether a reply opens a tool call, valid or not, in the text that a tool parser should read."""
+    return TOOL_OPEN in text_after_reasoning(text)
 
 
 def classify_tool_call_continuation(text: str) -> ToolCallStatus:
