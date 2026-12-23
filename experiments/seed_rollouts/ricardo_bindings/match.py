@@ -13,6 +13,7 @@ from experiments.seed_rollouts.ricardo_bindings.corpora import (
     HTML_COMMENT,
     CorpusTask,
     repo_keys_from_text,
+    repo_variants,
 )
 
 WORD = re.compile(r"[a-z0-9_]+")
@@ -57,8 +58,7 @@ def parse_task_repos(task_id: str) -> tuple[str, ...]:
         repo = re.sub(r"-p?[0-9]+-[0-9]+$", "", repo)
         repo = re.sub(r"-[0-9]+$", "", repo)
         if owner and repo:
-            keys.add(f"{owner}/{repo}".lower())
-            keys.add(f"{owner}__{repo}".lower())
+            keys.update(repo_variants(owner, repo))
     return tuple(sorted(keys))
 
 
@@ -164,27 +164,22 @@ class CorpusIndex:
             return PromptMatch(kind="fuzzy", score=round(best_score, 4), tasks=tuple(best))
         return PromptMatch(kind="none", score=round(best_score, 4), best=tuple(best[:3]))
 
-    def match_alias(self, identifiers: set[str], task_id: str) -> list[CorpusTask]:
+    @staticmethod
+    def _lookup(tasks_by_key: dict[str, list[CorpusTask]], keys: set[str]) -> list[CorpusTask]:
         hits: list[CorpusTask] = []
         seen: set[str] = set()
-        candidates = set(identifiers)
-        candidates.add(task_id.lower())
-        for candidate in sorted(candidates):
-            for task in self.by_alias.get(candidate, []):
+        for key in sorted(keys):
+            for task in tasks_by_key.get(key.lower(), []):
                 if task.task_spec_id not in seen:
                     seen.add(task.task_spec_id)
                     hits.append(task)
         return hits
 
+    def match_alias(self, identifiers: set[str], task_id: str) -> list[CorpusTask]:
+        return self._lookup(self.by_alias, set(identifiers) | {task_id.lower()})
+
     def match_repos(self, repo_keys: tuple[str, ...]) -> list[CorpusTask]:
-        hits: list[CorpusTask] = []
-        seen: set[str] = set()
-        for key in repo_keys:
-            for task in self.by_repo.get(key.lower(), []):
-                if task.task_spec_id not in seen:
-                    seen.add(task.task_spec_id)
-                    hits.append(task)
-        return hits
+        return self._lookup(self.by_repo, set(repo_keys))
 
 
 def build_indexes(corpora: dict[str, list[CorpusTask]]) -> dict[str, CorpusIndex]:

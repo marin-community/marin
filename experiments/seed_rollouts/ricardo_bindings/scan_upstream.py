@@ -44,6 +44,7 @@ from experiments.seed_rollouts.ricardo_bindings.config import (
 )
 from experiments.seed_rollouts.ricardo_bindings.corpora import CorpusTask, load_corpora
 from experiments.seed_rollouts.ricardo_bindings.match import (
+    CorpusIndex,
     TaskMatch,
     UpstreamTask,
     build_indexes,
@@ -312,6 +313,38 @@ def _matched_corpus_task(result: TaskMatch, corpus_tasks: dict[str, dict[str, Co
     return corpus_tasks.get(result.bound_corpus, {}).get(result.bound_tasks[0])
 
 
+@dataclass
+class SplitAccumulator:
+    corpus_names: tuple[str, ...]
+    corpus_stats: dict[str, CorpusStats] = field(default_factory=dict)
+    matched_tasks: int = 0
+    matched_rows: int = 0
+    repo_hit_rows: int = 0
+    max_prompt_score: float = 0.0
+    examples: list[dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.corpus_stats = {name: CorpusStats() for name in self.corpus_names}
+
+    def observe(self, task: UpstreamTask, result: TaskMatch) -> None:
+        self.matched_tasks += int(result.bound)
+        if result.bound:
+            self.matched_rows += task.row_count
+        for name in self.corpus_names:
+            _accumulate_corpus_stats(result, name, self.corpus_stats[name])
+            self.max_prompt_score = max(self.max_prompt_score, result.corpora[name].prompt_score)
+            if result.corpora[name].repo_hits:
+                self.repo_hit_rows += task.row_count
+        if result.bound and len(self.examples) < 20:
+            self.examples.append(
+                {
+                    "upstream_task_id": task.upstream_task_id,
+                    "bound_tasks": list(result.bound_tasks[:3]),
+                    "match_kind": result.match_kind,
+                }
+            )
+
+
 def _task_row(task: UpstreamTask, result: TaskMatch, split: str, corpus_task: CorpusTask | None) -> dict[str, Any]:
     prompt = task.best_prompt()
     return {
@@ -320,7 +353,7 @@ def _task_row(task: UpstreamTask, result: TaskMatch, split: str, corpus_task: Co
         "KEPT_ROW_COUNT": task.row_count,
         "BOUND": result.bound,
         "BOUND_CORPUS": result.bound_corpus,
-        "BOUND_TASK_SPEC_ID": result.bound_tasks[0] if result.bound_tasks else None,
+        "TASK_SPEC_ID": result.bound_tasks[0] if result.bound_tasks else None,
         "TASK_SPEC_IMAGE": corpus_task.image if corpus_task else None,
         "TASK_SPEC_IMAGE_DIGEST": corpus_task.image_digest if corpus_task else None,
         "TASK_SPEC_GRADER": corpus_task.grader if corpus_task else None,
@@ -337,15 +370,26 @@ def _task_row(task: UpstreamTask, result: TaskMatch, split: str, corpus_task: Co
     }
 
 
+def _match_split_tasks(
+    split: str,
+    split_tasks: list[UpstreamTask],
+    indexes: dict[str, CorpusIndex],
+    corpus_names: tuple[str, ...],
+    corpus_tasks: dict[str, dict[str, CorpusTask]],
+) -> tuple[list[dict[str, Any]], SplitAccumulator]:
+    accumulator = SplitAccumulator(corpus_names)
+    rows: list[dict[str, Any]] = []
+    for task in sorted(split_tasks, key=lambda item: item.upstream_task_id):
+        result = match_upstream_task(task, indexes, list(corpus_names))
+        accumulator.observe(task, result)
+        rows.append(_task_row(task, result, split, _matched_corpus_task(result, corpus_tasks)))
+    return rows, accumulator
+
+
 def _split_summary(
     split: str,
     split_tasks: list[UpstreamTask],
-    corpus_stats: dict[str, CorpusStats],
-    examples: list[dict[str, Any]],
-    matched_tasks: int,
-    matched_rows: int,
-    repo_hit_rows: int,
-    max_prompt_score: float,
+    accumulator: SplitAccumulator,
     split_counts: dict[str, int],
     report: UpstreamReport,
 ) -> dict[str, Any]:
@@ -355,14 +399,14 @@ def _split_summary(
         "upstream_rows": report.upstream_rows_by_split.get(split, 0),
         "upstream_unique_tasks": report.upstream_unique_tasks_by_split.get(split, 0),
         "kept_unique_tasks": len(split_tasks),
-        "matched_kept_tasks": matched_tasks,
-        "matched_kept_rows": matched_rows,
-        "match_rate_rows": matched_rows / kept_total if kept_total else None,
-        "match_rate_tasks": matched_tasks / len(split_tasks) if split_tasks else None,
-        "repo_hit_rows": repo_hit_rows,
-        "max_prompt_similarity": round(max_prompt_score, 4),
-        "corpora": {name: dataclasses.asdict(stats) for name, stats in corpus_stats.items()},
-        "examples": examples,
+        "matched_kept_tasks": accumulator.matched_tasks,
+        "matched_kept_rows": accumulator.matched_rows,
+        "match_rate_rows": accumulator.matched_rows / kept_total if kept_total else None,
+        "match_rate_tasks": accumulator.matched_tasks / len(split_tasks) if split_tasks else None,
+        "repo_hit_rows": accumulator.repo_hit_rows,
+        "max_prompt_similarity": round(accumulator.max_prompt_score, 4),
+        "corpora": {name: dataclasses.asdict(stats) for name, stats in accumulator.corpus_stats.items()},
+        "examples": accumulator.examples,
     }
 
 
@@ -378,41 +422,9 @@ def _match_kept_tasks(
     summary: dict[str, Any] = {}
     for split in sorted(TARGET_SPLITS):
         split_tasks = [task for (task_split, _), task in tasks.items() if task_split == split]
-        corpus_names = list(SPLIT_CORPORA[split])
-        matched_tasks = matched_rows = repo_hit_rows = 0
-        max_prompt_score = 0.0
-        corpus_stats = {name: CorpusStats() for name in corpus_names}
-        examples: list[dict[str, Any]] = []
-        for task in sorted(split_tasks, key=lambda item: item.upstream_task_id):
-            result = match_upstream_task(task, indexes, corpus_names)
-            matched_tasks += int(result.bound)
-            matched_rows += task.row_count if result.bound else 0
-            for name in corpus_names:
-                _accumulate_corpus_stats(result, name, corpus_stats[name])
-                max_prompt_score = max(max_prompt_score, result.corpora[name].prompt_score)
-                if result.corpora[name].repo_hits:
-                    repo_hit_rows += task.row_count
-            if result.bound and len(examples) < 20:
-                examples.append(
-                    {
-                        "upstream_task_id": task.upstream_task_id,
-                        "bound_tasks": list(result.bound_tasks[:3]),
-                        "match_kind": result.match_kind,
-                    }
-                )
-            task_rows.append(_task_row(task, result, split, _matched_corpus_task(result, corpus_tasks)))
-        summary[split] = _split_summary(
-            split,
-            split_tasks,
-            corpus_stats,
-            examples,
-            matched_tasks,
-            matched_rows,
-            repo_hit_rows,
-            max_prompt_score,
-            split_counts,
-            report,
-        )
+        rows, accumulator = _match_split_tasks(split, split_tasks, indexes, SPLIT_CORPORA[split], corpus_tasks)
+        task_rows.extend(rows)
+        summary[split] = _split_summary(split, split_tasks, accumulator, split_counts, report)
     return MatchReport(
         task_rows=task_rows,
         splits=summary,
@@ -432,7 +444,7 @@ def _write_outputs(
                 ("KEPT_ROW_COUNT", pa.int64()),
                 ("BOUND", pa.bool_()),
                 ("BOUND_CORPUS", pa.string()),
-                ("BOUND_TASK_SPEC_ID", pa.string()),
+                ("TASK_SPEC_ID", pa.string()),
                 ("TASK_SPEC_IMAGE", pa.string()),
                 ("TASK_SPEC_IMAGE_DIGEST", pa.string()),
                 ("TASK_SPEC_GRADER", pa.string()),

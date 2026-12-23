@@ -19,6 +19,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from fsspec import AbstractFileSystem
 from rigging.filesystem.buckets import filesystem_for
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.seed_rollouts.ricardo_bindings.config import (
     BIND_DIR,
@@ -26,7 +27,6 @@ from experiments.seed_rollouts.ricardo_bindings.config import (
     BINDING_ROWS,
     KEPT_ROWS,
     NO_CORPUS,
-    PREFIX,
     RICARDO_SOURCE,
     SCAN_TASKS,
     SPLIT_TARGETS,
@@ -79,7 +79,7 @@ def _binding_rows(
         split = kept["SPLIT"]
         scan = scans.get((split, kept["UPSTREAM_TASK_ID"]))
         bound = bool(scan and scan["BOUND"])
-        if bound and not (scan and scan.get("BOUND_TASK_SPEC_ID")):
+        if bound and not (scan and scan.get("TASK_SPEC_ID")):
             raise ValueError(f"bound scan row for {kept['UPSTREAM_TASK_ID']} has no TaskSpec id")
         rows.append(
             {
@@ -92,7 +92,7 @@ def _binding_rows(
                 "UPSTREAM_RECORD_TYPE": kept["RECORD_TYPE"],
                 "BOUND": bound,
                 "BOUND_CORPUS": scan.get("BOUND_CORPUS") if scan else None,
-                "TASK_SPEC_ID": scan.get("BOUND_TASK_SPEC_ID") if scan else None,
+                "TASK_SPEC_ID": scan.get("TASK_SPEC_ID") if scan else None,
                 "TASK_SPEC_IMAGE": scan.get("TASK_SPEC_IMAGE") if scan else None,
                 "TASK_SPEC_IMAGE_DIGEST": scan.get("TASK_SPEC_IMAGE_DIGEST") if scan else None,
                 "TASK_SPEC_GRADER": scan.get("TASK_SPEC_GRADER") if scan else None,
@@ -115,7 +115,7 @@ def main() -> None:
     parser.add_argument("--all-rows", default=BINDING_ROWS)
     args = parser.parse_args()
 
-    fs, _ = filesystem_for(PREFIX)
+    fs, _ = filesystem_for(args.all_rows)
     scan_rows = _read(fs, args.scan_tasks)
     kept_rows = _read(fs, args.kept_rows)
     scans = {(row["SPLIT"], row["UPSTREAM_TASK_ID"]): row for row in scan_rows}
@@ -128,7 +128,7 @@ def main() -> None:
     report_splits: dict[str, Any] = {}
     for split in sorted(rows_by_split):
         split_rows = rows_by_split[split]
-        path = f"{args.out_dir.rstrip('/')}/{split}.parquet"
+        path = str(StoragePath(args.out_dir) / f"{split}.parquet")
         with fs.open(path, "wb") as stream:
             pq.write_table(pa.Table.from_pylist(split_rows, schema=schema), stream)
         bound_rows = sum(1 for row in split_rows if row["BOUND"])

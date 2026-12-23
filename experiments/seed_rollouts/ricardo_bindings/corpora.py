@@ -71,16 +71,18 @@ def clean_prompt(text: str | None) -> str:
     return HTML_COMMENT.sub(" ", text or "").strip()
 
 
+def repo_variants(owner: str, repo: str) -> frozenset[str]:
+    repo = repo.removesuffix(".git").strip(".,;:)'\"")
+    return frozenset({f"{owner}/{repo}".lower(), f"{owner}__{repo}".lower()})
+
+
 def repo_keys_from_text(text: str) -> frozenset[str]:
     """Repository keys (``owner/repo`` and ``owner__repo``) named in text."""
     keys: set[str] = set()
     for owner, repo in GITHUB_URL.findall(text or ""):
-        repo = repo.removesuffix(".git").strip(".,;:)'\"")
-        keys.add(f"{owner}/{repo}".lower())
-        keys.add(f"{owner}__{repo}".lower())
+        keys.update(repo_variants(owner, repo))
     for owner, repo in OWNER_REPO.findall(text or ""):
-        keys.add(f"{owner}/{repo}".lower())
-        keys.add(f"{owner}__{repo}".lower())
+        keys.update(repo_variants(owner, repo))
     return frozenset(keys)
 
 
@@ -135,18 +137,17 @@ def _image_from_task_json(task_json: dict[str, Any]) -> tuple[str | None, str | 
     return None, None
 
 
-def _atlas_repo_keys(corpus: str, harbor_path: str, manifest: dict[str, Any] | None) -> tuple[str, ...]:
+def _atlas_repo_keys(source_key: str, harbor_path: str, manifest: dict[str, Any] | None) -> tuple[str, ...]:
     keys: set[str] = set()
-    if corpus == "swebench_pro":
+    if source_key == "swebench_pro":
         match = INSTANCE_PATH.match(harbor_path)
         if match:
             org = match.group("org")
             rest = match.group("rest")
             repo = INSTANCE_SUFFIX.split(rest, maxsplit=1)[0].strip("-")
             if org and repo:
-                keys.add(f"{org}/{repo}".lower())
-                keys.add(f"{org}__{repo}".lower())
-    elif corpus == "swebench_science" and manifest:
+                keys.update(repo_variants(org, repo))
+    elif source_key == "swebench_science" and manifest:
         keys.update(repo_keys_from_text(str(manifest.get("repository_url") or "")))
     return tuple(sorted(keys))
 
