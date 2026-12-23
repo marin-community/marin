@@ -1,6 +1,6 @@
 """Tool parsers that SkyRL adds to vLLM. Importing this module registers them."""
 
-from verifyit.adapters.completion import final_text
+from verifyit.reasoning_markup import text_after_reasoning
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.entrypoints.openai.engine.protocol import ExtractedToolCallInformation
 from vllm.tool_parsers import ToolParserManager
@@ -18,7 +18,7 @@ class HermesAfterThinkingToolParser(Hermes2ProToolParser):
     """
 
     def extract_tool_calls(self, model_output: str, request: ChatCompletionRequest) -> ExtractedToolCallInformation:
-        answer = final_text(model_output)
+        answer = text_after_reasoning(model_output)
         extracted = super().extract_tool_calls(answer, request)
         content = model_output.removesuffix(answer) + (extracted.content or "")
         return extracted.model_copy(update={"content": content or None})

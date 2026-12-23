@@ -24,6 +24,7 @@ def call(command: str) -> str:
         (f"<|start_think|>Try {DRAFT}<|end_think|>{call('ls')}<|eot_id|>", ["ls"]),
         (f"<|start_think|>Plan.<|end_think|>{DRAFT}<|end_think|>{call('ls')}", ["ls"]),
         (f"<|start_think|>Maybe {call('rm x')}<|end_think|>{call('ls')}", ["ls"]),
+        (f"<thinking>Maybe {call('rm x')}</thinking>{call('ls')}", ["ls"]),
         (f"<|start_think|>Never closed. {call('ls')}", ["ls"]),
         (f"{call('ls')}{call('pwd')}", ["ls", "pwd"]),
         (f"<|start_think|>Plan.<|end_think|>{DRAFT}", []),
@@ -40,4 +41,5 @@ def test_calls_come_from_the_text_after_the_thinking(reply, commands):
     # The client and the archive still see the thinking that came before the calls.
     content = extracted.content or ""
     assert reply.startswith(content)
-    assert ("<|end_think|>" in content) == ("<|end_think|>" in reply)
+    for end in ("<|end_think|>", "</thinking>"):
+        assert (end in content) == (end in reply)
