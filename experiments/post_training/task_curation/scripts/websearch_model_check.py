@@ -280,7 +280,10 @@ def main() -> None:
     parser.add_argument("--sample", type=int, default=200)
     parser.add_argument("--seed", type=int, default=20261223)
     parser.add_argument("--workers", type=int, default=8)
-    parser.add_argument("--checkpoint", help="JSONL of finished answers, appended every PROGRESS_EVERY answers")
+    parser.add_argument(
+        "--checkpoint",
+        help="JSONL of finished answers, appended every PROGRESS_EVERY answers; a failed request is re-asked on resume",
+    )
     parser.add_argument("--timeout", type=int, default=7200, help="per-request deadline; the teacher config allows two hours")
     parser.add_argument("--max-tokens", type=int, default=MAX_OUTPUT_TOKENS, help="the reply cap the teacher serves with")
     parser.add_argument("--out", required=True)
@@ -303,8 +306,9 @@ def main() -> None:
         checkpoint = StoragePath(args.checkpoint)
         if checkpoint.exists():
             for line in checkpoint.read_text().splitlines():
-                record = json.loads(line)
-                answer = Answer(**record)
+                answer = Answer(**json.loads(line))
+                if answer.failed:
+                    continue
                 done[(answer.task_id, answer.condition)] = answer
             print(f"resumed {len(done)} answers from {args.checkpoint}", flush=True)
     pending = [request for request in requests if (request.task_id, request.condition) not in done]
