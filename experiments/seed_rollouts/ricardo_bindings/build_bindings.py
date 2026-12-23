@@ -531,9 +531,8 @@ def main() -> None:
             log.info("proof %s %s: group=%s files=%d env_chars=%d", split, key, spec["group"], len(files), len(proof_environments[key]))
 
     # Publish the binding table.
-    binding_schema = pa.schema([(name, pa.string()) for name in bindings[0].keys()])
     with fs.open(args.bindings, "wb") as stream:
-        pq.write_table(pa.Table.from_pylist(bindings, schema=binding_schema), stream)
+        pq.write_table(pa.Table.from_pylist(bindings), stream)
 
     # Publish the small proof pool revision and one single-shard manifest per split.
     proof_keys_all = {key for tasks in PROOF_TASKS.values() for key in tasks}
