@@ -34,6 +34,7 @@ from rigging.secrets import get_secret
 
 from experiments.seed_rollouts.ricardo_bindings.config import (
     KEPT_ROWS,
+    MATCH_FIELDS,
     POOL,
     PREFIX,
     RICARDO_SOURCE,
@@ -62,11 +63,23 @@ PROMPT_COLUMNS = ("prompt", "instruction", "question", "messages", "input", "tex
 ROW_COLUMNS = ("benchmark", "id", "task_id", "trace_id", "record_type")
 
 
+@dataclass(frozen=True)
+class KeptRow:
+    POOL_TASK_KEY: str
+    POOL_TASK_ID: str
+    SPLIT: str
+    ORIG_IDX: int
+    UPSTREAM_TASK_ID: str
+    RECORD_TYPE: str
+    TRACE_ID: str
+    TASK_TEXT_SHA256: str
+
+
 @dataclass
 class ScanState:
     pool: dict[int, dict[str, Any]]
     tasks: dict[tuple[str, str], UpstreamTask] = field(default_factory=dict)
-    kept_rows: list[dict[str, Any]] = field(default_factory=list)
+    kept_rows: list[KeptRow] = field(default_factory=list)
     split_rows: collections.Counter[str] = field(default_factory=collections.Counter)
     split_unique_ids: dict[str, set[str]] = field(default_factory=lambda: collections.defaultdict(set))
     verified: int = 0
@@ -83,7 +96,7 @@ class UpstreamReport:
 @dataclass
 class ScanResult:
     tasks: dict[tuple[str, str], UpstreamTask]
-    kept_rows: list[dict[str, Any]]
+    kept_rows: list[KeptRow]
     report: UpstreamReport
 
 
@@ -211,16 +224,16 @@ def _record_row(
         full_text=_full_text(messages) if isinstance(messages, list) else str(messages or ""),
     )
     state.kept_rows.append(
-        {
-            "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
-            "POOL_TASK_ID": pool_row["TASK_ID"],
-            "SPLIT": split,
-            "ORIG_IDX": global_index,
-            "UPSTREAM_TASK_ID": upstream_task_id,
-            "RECORD_TYPE": str(row.get("record_type") or ""),
-            "TRACE_ID": str(row.get("trace_id") or ""),
-            "TASK_TEXT_SHA256": hashlib.sha256(text.encode()).hexdigest(),
-        }
+        KeptRow(
+            POOL_TASK_KEY=pool_row["POOL_TASK_KEY"],
+            POOL_TASK_ID=pool_row["TASK_ID"],
+            SPLIT=split,
+            ORIG_IDX=global_index,
+            UPSTREAM_TASK_ID=upstream_task_id,
+            RECORD_TYPE=str(row.get("record_type") or ""),
+            TRACE_ID=str(row.get("trace_id") or ""),
+            TASK_TEXT_SHA256=hashlib.sha256(text.encode()).hexdigest(),
+        )
     )
 
 
@@ -435,33 +448,32 @@ def _match_kept_tasks(
 def _write_outputs(
     args: argparse.Namespace, scan_result: ScanResult, match_report: MatchReport, fs: AbstractFileSystem
 ) -> None:
-    task_table = pa.Table.from_pylist(
-        match_report.task_rows,
-        schema=pa.schema(
-            [
-                ("SPLIT", pa.string()),
-                ("UPSTREAM_TASK_ID", pa.string()),
-                ("KEPT_ROW_COUNT", pa.int64()),
-                ("BOUND", pa.bool_()),
-                ("BOUND_CORPUS", pa.string()),
-                ("TASK_SPEC_ID", pa.string()),
-                ("TASK_SPEC_IMAGE", pa.string()),
-                ("TASK_SPEC_IMAGE_DIGEST", pa.string()),
-                ("TASK_SPEC_GRADER", pa.string()),
-                ("MATCH_KIND", pa.string()),
-                ("MATCH_SCORE", pa.float64()),
-                ("MATCH_DETAIL_JSON", pa.string()),
-                ("REPOS_JSON", pa.string()),
-                ("COMMITS_JSON", pa.string()),
-                ("IDENTIFIERS_JSON", pa.string()),
-                ("RECORD_TYPES_JSON", pa.string()),
-                ("PROMPT_CHARS", pa.int64()),
-                ("PROMPT_SAMPLE", pa.string()),
-                ("PROMPT_SHA256", pa.string()),
-            ]
-        ),
-    )
-    kept_table = pa.Table.from_pylist(scan_result.kept_rows)
+    match_types = {
+        "BOUND": pa.bool_(),
+        "BOUND_CORPUS": pa.string(),
+        "TASK_SPEC_ID": pa.string(),
+        "TASK_SPEC_IMAGE": pa.string(),
+        "TASK_SPEC_IMAGE_DIGEST": pa.string(),
+        "TASK_SPEC_GRADER": pa.string(),
+        "MATCH_KIND": pa.string(),
+        "MATCH_SCORE": pa.float64(),
+    }
+    schema_fields = [
+        ("SPLIT", pa.string()),
+        ("UPSTREAM_TASK_ID", pa.string()),
+        ("KEPT_ROW_COUNT", pa.int64()),
+        *((name, match_types[name]) for name in MATCH_FIELDS),
+        ("MATCH_DETAIL_JSON", pa.string()),
+        ("REPOS_JSON", pa.string()),
+        ("COMMITS_JSON", pa.string()),
+        ("IDENTIFIERS_JSON", pa.string()),
+        ("RECORD_TYPES_JSON", pa.string()),
+        ("PROMPT_CHARS", pa.int64()),
+        ("PROMPT_SAMPLE", pa.string()),
+        ("PROMPT_SHA256", pa.string()),
+    ]
+    task_table = pa.Table.from_pylist(match_report.task_rows, schema=pa.schema(schema_fields))
+    kept_table = pa.Table.from_pylist([dataclasses.asdict(row) for row in scan_result.kept_rows])
     report = {
         "pool": POOL,
         "upstream": {

@@ -22,15 +22,24 @@ from typing import Any
 import pyarrow.parquet as pq
 from rigging.filesystem.buckets import filesystem_for
 
+from experiments.seed_rollouts.ricardo_bindings.config import (
+    CORPUS_DEEP_SWE,
+    CORPUS_SWEBENCH_PRO,
+    CORPUS_SWEBENCH_SCIENCE,
+    CORPUS_TERMINAL_BENCH_2_0,
+    CORPUS_TERMINAL_BENCH_2_1,
+    CORPUS_TERMINAL_BENCH_SCIENCE,
+)
+
 log = logging.getLogger(__name__)
 
 ATLAS_SWEBENCH_PRO = "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-swebench-pro/e5a9b8037f8e/v2/tasks.parquet"
 ATLAS_SWEBENCH_SCIENCE = "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-swebench-science-pi-xhigh/85f8ae82ec03/v2/tasks.parquet"
 ATLAS_TERMINAL_BENCH_2_0 = "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-terminal-bench-2.0/78a5b7b2f455/v2/tasks.parquet"
 ATLAS_SOURCES = {
-    "Harbor:swebench-pro": ("swebench_pro", ATLAS_SWEBENCH_PRO),
-    "Harbor:swebench-science-pi-xhigh": ("swebench_science", ATLAS_SWEBENCH_SCIENCE),
-    "Harbor:terminal-bench-2.0": ("terminal_bench", ATLAS_TERMINAL_BENCH_2_0),
+    CORPUS_SWEBENCH_PRO: ("swebench_pro", ATLAS_SWEBENCH_PRO),
+    CORPUS_SWEBENCH_SCIENCE: ("swebench_science", ATLAS_SWEBENCH_SCIENCE),
+    CORPUS_TERMINAL_BENCH_2_0: ("terminal_bench", ATLAS_TERMINAL_BENCH_2_0),
 }
 
 HARBOR_REGISTRY = (
@@ -239,8 +248,8 @@ def _load_deep_swe() -> list[CorpusTask]:
     fetched = _fetch_many(items)
     return [
         CorpusTask(
-            corpus="Harbor:deep-swe-litecontainer",
-            task_spec_id="Harbor:deep-swe-litecontainer/" + name,
+            corpus=CORPUS_DEEP_SWE,
+            task_spec_id=f"{CORPUS_DEEP_SWE}/{name}",
             prompt=clean_prompt(prompt),
             repo_keys=tuple(sorted(repo_keys_from_text(prompt))),
             aliases=(name,),
@@ -254,11 +263,11 @@ def load_corpora() -> dict[str, list[CorpusTask]]:
     corpora: dict[str, list[CorpusTask]] = {}
     for source_id, (source_key, url) in ATLAS_SOURCES.items():
         corpora[source_id] = _load_atlas_corpus(source_id, url, source_key)
-    corpora["Harbor:terminal-bench-2.1"] = _load_github_corpus(
-        "Harbor:terminal-bench-2.1", TERMINAL_BENCH_2_1_REPO, TERMINAL_BENCH_2_1_COMMIT
+    corpora[CORPUS_TERMINAL_BENCH_2_1] = _load_github_corpus(
+        CORPUS_TERMINAL_BENCH_2_1, TERMINAL_BENCH_2_1_REPO, TERMINAL_BENCH_2_1_COMMIT
     )
-    corpora["Harbor:terminal-bench-science"] = _load_github_corpus(
-        "Harbor:terminal-bench-science", TERMINAL_BENCH_SCIENCE_REPO, TERMINAL_BENCH_SCIENCE_COMMIT
+    corpora[CORPUS_TERMINAL_BENCH_SCIENCE] = _load_github_corpus(
+        CORPUS_TERMINAL_BENCH_SCIENCE, TERMINAL_BENCH_SCIENCE_REPO, TERMINAL_BENCH_SCIENCE_COMMIT
     )
-    corpora["Harbor:deep-swe-litecontainer"] = _load_deep_swe()
+    corpora[CORPUS_DEEP_SWE] = _load_deep_swe()
     return corpora

@@ -18,6 +18,23 @@ BIND_DIR = f"{SCAN_DIR}/bindings"
 BINDING_REPORT = f"{SCAN_DIR}/binding_report.json"
 BINDING_ROWS = f"{SCAN_DIR}/binding_rows.parquet"
 
+CORPUS_TERMINAL_BENCH_2_0 = "Harbor:terminal-bench-2.0"
+CORPUS_TERMINAL_BENCH_2_1 = "Harbor:terminal-bench-2.1"
+CORPUS_TERMINAL_BENCH_SCIENCE = "Harbor:terminal-bench-science"
+CORPUS_DEEP_SWE = "Harbor:deep-swe-litecontainer"
+CORPUS_SWEBENCH_PRO = "Harbor:swebench-pro"
+CORPUS_SWEBENCH_SCIENCE = "Harbor:swebench-science-pi-xhigh"
+MATCH_FIELDS = (
+    "BOUND",
+    "BOUND_CORPUS",
+    "TASK_SPEC_ID",
+    "TASK_SPEC_IMAGE",
+    "TASK_SPEC_IMAGE_DIGEST",
+    "TASK_SPEC_GRADER",
+    "MATCH_KIND",
+    "MATCH_SCORE",
+)
+
 SPLIT_TARGETS: Mapping[str, str] = {
     "terminal_bench": "Terminal-Bench 2.x",
     "deepswe": "DeepSWE",
@@ -28,11 +45,11 @@ SPLIT_TARGETS: Mapping[str, str] = {
     "gdpval": "GDPval",
 }
 SPLIT_CORPORA: Mapping[str, tuple[str, ...]] = {
-    "terminal_bench": ("Harbor:terminal-bench-2.0", "Harbor:terminal-bench-2.1"),
-    "deepswe": ("Harbor:deep-swe-litecontainer",),
-    "swebench_pro": ("Harbor:swebench-pro",),
-    "swebench_science": ("Harbor:swebench-science-pi-xhigh",),
-    "tb_science_lite": ("Harbor:terminal-bench-science",),
+    "terminal_bench": (CORPUS_TERMINAL_BENCH_2_0, CORPUS_TERMINAL_BENCH_2_1),
+    "deepswe": (CORPUS_DEEP_SWE,),
+    "swebench_pro": (CORPUS_SWEBENCH_PRO,),
+    "swebench_science": (CORPUS_SWEBENCH_SCIENCE,),
+    "tb_science_lite": (CORPUS_TERMINAL_BENCH_SCIENCE,),
     "paperbench": (),
     "gdpval": (),
 }
