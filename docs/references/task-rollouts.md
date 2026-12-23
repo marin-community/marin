@@ -741,6 +741,12 @@ With a budget set, a turn that reports neither `usage` nor prompt token IDs, whi
 raises `RolloutContractError` rather than charging nothing.
 Final grading receives the conversation through the last response, without its observations.
 
+The shell harness option `invalid_tool_call_retries` sets how often a rollout may answer a tool call that the
+server could not parse. The model gets an error message and another turn, which counts toward `max_turns`.
+At the default, 0, the first such reply ends the rollout, and the engine grades the state it left. Every such
+reply records the metric `invalid_tool_call`. A different setting changes episode length and reward, so compare
+only runs that share it.
+
 `repeat_stall_copies` sets how many identical copies of a completed tool
 cycle end a Shell rollout. A cycle spans one to eight turns. Eight copies
 of an alternating pair take 16 tool turns. The recorder compares the ordered

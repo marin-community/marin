@@ -8,7 +8,7 @@ from omegaconf import OmegaConf
 from shellbox.backends.local.machine import SandboxUnavailable
 from shellbox.machine import HostImage, MachineSpec, MachineStartupRefused, UnsupportedMachineSpec
 from skyrl_train.rollouts.task_worker import machine_contexts
-from skyrl_gym.rollout_specs import shell_harness
+from skyrl_gym.rollout_specs import rollout_spec, shell_harness
 from skyrl_train.dataset.tasks import source_row_task
 
 from cloud.iris.launch_config import LaunchTopology
@@ -85,3 +85,6 @@ def test_empty_session_settings_preserve_published_limits_and_shell_timeout():
 
     assert spec.limits.max_turns == 3
     assert shell_harness(spec.harness).command_timeout == 17
+    assert shell_harness(spec.harness).invalid_tool_call_retries == 0
+    session = {**spec.limits.model_dump(), "task_session": "shellbox", "invalid_tool_call_retries": 2}
+    assert shell_harness(rollout_spec(spec.task, session).harness).invalid_tool_call_retries == 2

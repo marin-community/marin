@@ -23,6 +23,7 @@ class ShellHarnessSettings(BaseModel):
 
     command_timeout: float | None
     shell_tool: ShellToolConfig
+    invalid_tool_call_retries: int = 0
 
 
 def rollout_spec(
@@ -37,11 +38,13 @@ def rollout_spec(
     harness = settings.pop("task_session")
     shell_tool = settings.pop("shell_tool", {})
     command_timeout = settings.pop("command_timeout", None)
+    invalid_tool_call_retries = settings.pop("invalid_tool_call_retries", 0)
     trace = TraceMode(settings.pop("trace", TraceMode.EXACT_TOKENS))
     if harness == SHELLBOX_HARNESS:
         shell_settings = ShellHarnessSettings(
             command_timeout=command_timeout,
             shell_tool=ShellToolConfig.model_validate(shell_tool),
+            invalid_tool_call_retries=invalid_tool_call_retries,
         )
         harness += ":" + json.dumps(shell_settings.model_dump(), sort_keys=True, separators=(",", ":"))
     return TaskRolloutSpec(
@@ -67,6 +70,7 @@ def shell_harness(name: str) -> ShellHarness:
         command_timeout=settings.command_timeout,
         shell_tool=settings.shell_tool,
         tools=TOOL_PROVIDERS,
+        invalid_tool_call_retries=settings.invalid_tool_call_retries,
     )
 
 

@@ -66,6 +66,7 @@ task_spec:
     command_timeout: 30
     shell_tool: {}
     repeat_stall_copies: null
+    invalid_tool_call_retries: 0 # Error messages a rollout may get for unreadable tool calls. 0 ends it at the first.
   task_machine:
     cpus: null
     memory_mb: null

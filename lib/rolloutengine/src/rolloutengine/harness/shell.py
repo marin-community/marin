@@ -39,6 +39,7 @@ from taskcompendium.submission import (
     require_submission_compatibility,
     submission_instruction,
 )
+from verifyit.tool_call_markup import TOOL_OPEN
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import (
@@ -56,6 +57,9 @@ UNKNOWN_TOOL_ERROR = "Unknown tool"
 DEFAULT_SHELL_TOOL = ShellToolConfig()
 WORKSPACE_INSTRUCTION = (
     "Use the {tool_name} tool to inspect and change the workspace. Send a final response when the task is completed."
+)
+INVALID_TOOL_CALL_INSTRUCTION = (
+    "Your last reply held a tool call that could not be read, so no tool ran. Send the call again as valid JSON."
 )
 SHELL_COMPLETION_INSTRUCTION = "When you are finished, emit a reply with no tool calls."
 _WAIT_COMMANDS = frozenset({"ps", "sleep", "wait"})
@@ -197,10 +201,17 @@ class ShellHarness(Harness):
     """The shell interface for tasks that declare the shell capability without binding a tool of their own."""
     tools: Mapping[str, ToolProvider] = NO_TOOLS
     """The provider that serves each ``ProviderRequirement.action_interface``."""
+    invalid_tool_call_retries: int = 0
+    """How often in a rollout a reply whose ``<tool_call>`` text the server could not parse gets an error message.
+
+    Such a reply ends the rollout once the retries are used. Each one records the metric ``invalid_tool_call``.
+    """
 
     def __post_init__(self) -> None:
         if self.command_timeout is not None and not (math.isfinite(self.command_timeout) and self.command_timeout > 0):
             raise ValueError(f"The command timeout must be a positive, finite number: {self.command_timeout!r}")
+        if self.invalid_tool_call_retries < 0:
+            raise ValueError(f"The invalid tool call retries must not be negative: {self.invalid_tool_call_retries!r}")
         # Machines treat a negative limit differently, for example ShellSim slices with it and returns most of a stream.
         if self.output_limit_bytes <= 0:
             raise ValueError(f"The output limit must be a positive number of bytes: {self.output_limit_bytes!r}")
@@ -239,19 +250,24 @@ class ShellHarness(Harness):
             tools[name] = sessions[bound.requirement_name]
         definitions = tuple(tool.definition for tool in provider_tools.values())
         turn = await session.start(task_prompt(task, shell_tool, definitions))
+        retries = self.invalid_tool_call_retries
         while True:
             try:
                 message = assistant_message(turn.message)
             except (TypeError, ValueError):
                 session.record(metrics={"invalid_assistant_message": 1.0})
                 return
-            if (
-                not isinstance(message, AssistantToolCalls)
-                or (machine is None and not tools)
-                or turn.stop_reason == LENGTH_STOP_REASON
-            ):
+            if turn.stop_reason == LENGTH_STOP_REASON or (machine is None and not tools):
                 session.record()
                 return
+            if not isinstance(message, AssistantToolCalls):
+                invalid_call = TOOL_OPEN in (turn.message.get("content") or "")
+                session.record(metrics={"invalid_tool_call": 1.0} if invalid_call else None)
+                if not invalid_call or retries == 0:
+                    return
+                retries -= 1
+                turn = await session.reply(({"role": "user", "content": INVALID_TOOL_CALL_INSTRUCTION},))
+                continue
             transition = await _call_tools(task, tools, context.events, message.calls)
             if transition.done:
                 session.record(observations=transition.observations, metrics=transition.metrics)
