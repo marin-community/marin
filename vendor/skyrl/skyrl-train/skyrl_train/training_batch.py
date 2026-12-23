@@ -353,6 +353,9 @@ class TrainingInput(TypedDict, total=False):
     correction_weights: Optional[Float[torch.Tensor, "batch_size seq_len"]]
     # Policy steps each response token is behind at consumption.
     rollout_staleness: Optional[Integer[torch.Tensor, "batch_size seq_len"]]
+    score_topk_indices: Optional[Integer[torch.Tensor, "batch_size response_len top_k"]]
+    score_behavior_logprobs: Optional[Float[torch.Tensor, "batch_size response_len top_k"]]
+    score_old_logprobs: Optional[Float[torch.Tensor, "batch_size response_len top_k"]]
     teacher_action_log_probs: Optional[Float[torch.Tensor, "batch_size seq_len"]]
     teacher_topk_indices: Optional[Integer[torch.Tensor, "batch_size seq_len top_k"]]
     teacher_topk_logprobs: Optional[Float[torch.Tensor, "batch_size seq_len top_k"]]

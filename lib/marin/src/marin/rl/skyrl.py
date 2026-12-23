@@ -301,6 +301,10 @@ class SkyRLRolePlan(_InferenceGeometry):
                 f"got {self.policy_num_gpus_per_node} and {topology.gpus_per_node}"
             )
 
+        if RLEntrypoint(self.entrypoint).strategy == "levanter":
+            if self.colocate_all or self.reference_num_nodes is not None or not self.uses_expert_parallel_placement:
+                raise ValueError("Levanter sync requires separate policy and expert-parallel serving hosts")
+            return
         forward_batch = _declared_config_value(config, "trainer.micro_forward_batch_size_per_gpu")
         if forward_batch is not _MISSING_CONFIG_VALUE and forward_batch != self.micro_train_batch_size_per_gpu:
             raise ValueError(
@@ -754,8 +758,9 @@ def _validate_skyrl_recipe(
 ) -> None:
     """Validate one effective recipe before building an artifact."""
     config = _parsed_config(config_yaml)
-    if _declared_config_value(config, "trainer.strategy") != "megatron":
-        raise ValueError("SkyRL requires trainer.strategy=megatron")
+    strategy = RLEntrypoint(topology.role_plan.entrypoint).strategy
+    if _declared_config_value(config, "trainer.strategy") != strategy:
+        raise ValueError(f"SkyRL requires trainer.strategy={strategy} for {topology.role_plan.entrypoint}")
     _validate_role_plan_config(config, topology.role_plan)
     if _declared_config_value(config, "entrypoint") is not _MISSING_CONFIG_VALUE:
         raise ValueError("SkyRL entrypoint is derived from the selected plan")
