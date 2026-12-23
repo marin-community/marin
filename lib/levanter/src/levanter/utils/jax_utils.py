@@ -123,8 +123,6 @@ def move_tree_to_memory_kind(tree: T, *, memory_kind: str) -> T:
     return jax.tree.map(_move_leaf, tree)
 
 
-# from https://stackoverflow.com/questions/2166818/how-to-check-if-an-object-is-an-instance-of-a-namedtuple
-# python is a disgusting language
 def key_iterator(key: PRNGKeyArray | int):
     if isinstance(key, int):
         key = jax.random.PRNGKey(key)

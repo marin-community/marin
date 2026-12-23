@@ -159,9 +159,7 @@ def leaf_key_paths(
     is_leaf: Optional[Callable[[Any], bool]] = None,
     use_state_dict_keys: bool = False,
 ):
-    """Creates unique, hopefully meaningful key paths for each leaf in a pytree. This is useful for
-    serialization mostly. This functions knows about dicts, lists, NamedTuples, tuples, and equinox-style modules"""
-    # TODO: jax now has a tree_flatten_with_path function. We should use that instead
+    """Return the tree's dotted leaf paths, preserving single-leaf wrapper names."""
     rec = lambda x, p: leaf_key_paths(  # noqa: E731
         x, prefix=join_key(prefix, p), is_leaf=is_leaf, use_state_dict_keys=use_state_dict_keys
     )
@@ -173,7 +171,12 @@ def leaf_key_paths(
     elif pytree is None:
         out = None
     elif isinstance(pytree, dict):
-        out = {k: rec(v, k) for k, v in pytree.items()}
+        # Registered mappings such as OrderedDict may flatten in a different order from dict.
+        out = jax.tree.map_with_path(
+            lambda path, value: rec(value, path[0].key) if path else prefix,
+            pytree,
+            is_leaf=lambda node: node is not pytree,
+        )
     elif _isnamedtupleinstance(pytree):
         d = {k: rec(v, k) for k, v in pytree._asdict().items()}
         out = pytree.__class__(**d)
@@ -200,7 +203,7 @@ def leaf_key_paths(
     else:
         leaves, treedef = jax.tree_util.tree_flatten(pytree, is_leaf=is_leaf)
         if len(leaves) == 0:
-            out = None
+            out = pytree
         elif len(leaves) == 1:
             out = jax.tree_util.tree_unflatten(treedef, [f"{prefix}"])
         else:
