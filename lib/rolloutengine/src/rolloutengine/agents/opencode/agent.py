@@ -12,14 +12,13 @@ relay, so the rollout records every request OpenCode sends.
 """
 
 import json
-import logging
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from rolloutengine.agents.bundle import NodeBundle, bin_directory, install_bundle
-from rolloutengine.agents.environment import ExecResult, MachineEnvironment
+from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.installed import (
     API_KEY,
     PROVIDER,
@@ -35,8 +34,6 @@ from rolloutengine.agents.installed import (
 from rolloutengine.agents.taskcontext import McpServer, mcp_servers, task_instruction
 from rolloutengine.harness.core import HarnessContext
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-
-logger = logging.getLogger(__name__)
 
 OPENCODE_HARNESS = "opencode"
 PROVIDER_DISPLAY_NAME = "Hosted vLLM"
@@ -275,7 +272,7 @@ class OpencodeAgent:
         """Create the agent directory, install OpenCode when the options pin one, and check its version."""
 
         async def steps() -> None:
-            await self.exec_as_root(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}")
+            await self.commands.exec_as_root(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}")
             if self.options.install is not None:
                 await install_bundle(self.options.install, self.environment, INSTALLED_AGENT_DIR)
             await self.check_version()
@@ -287,12 +284,6 @@ class OpencodeAgent:
         self.version = await check_agent_version(
             "OpenCode", self.commands, command="opencode --version", version=self.version
         )
-
-    async def exec_as_root(self, command: str) -> ExecResult:
-        return await self.commands.exec_as_root(command)
-
-    async def exec_as_agent(self, command: str, env: dict[str, str] | None = None) -> ExecResult:
-        return await self.commands.exec_as_agent(command, env=env)
 
     def register_config_command(self) -> str:
         """A shell command that registers the relay as OpenCode's provider of the model."""
@@ -316,7 +307,7 @@ class OpencodeAgent:
         config_path = f'"$HOME/{CONFIG_RELATIVE_PATH}"'
         runtime_prelude = "set -e; " f"trap 'rm -f {config_path}' EXIT; " f"{self.register_config_command()}; "
         try:
-            await self.exec_as_agent(
+            await self.commands.exec_as_agent(
                 command=(
                     f"{runtime_prelude}"
                     f"opencode --model={PROVIDER}/{self.options.model} "

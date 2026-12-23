@@ -15,7 +15,6 @@ Pi's output streams to ``/logs/agent/pi.txt`` on the task machine. The rollout, 
 """
 
 import json
-import logging
 import shlex
 import tempfile
 from collections.abc import Mapping
@@ -26,7 +25,7 @@ from typing import Any
 
 from taskcompendium.models import ProviderRequirement
 
-from rolloutengine.agents.environment import ExecResult, MachineEnvironment
+from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.installed import (
     API_KEY,
     PROVIDER,
@@ -43,8 +42,6 @@ from rolloutengine.agents.model_relay import PromptTokenizer, tokenize_url
 from rolloutengine.agents.taskcontext import mcp_servers, task_instruction
 from rolloutengine.harness.core import HarnessContext
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-
-logger = logging.getLogger(__name__)
 
 PI_HARNESS = "pi"
 AGENT_LOGS_DIR = "/logs/agent"
@@ -496,8 +493,8 @@ class PiAgent:
         """Create the agent directories, and check that the image's Pi has the pinned version."""
 
         async def steps() -> None:
-            await self.exec_as_root(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}")
-            await self.exec_as_root(command=f"mkdir -p {INSTALLED_AGENT_DIR}")
+            await self.commands.exec_as_root(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}")
+            await self.commands.exec_as_root(command=f"mkdir -p {INSTALLED_AGENT_DIR}")
             await self.check_version()
 
         await run_agent_setup("Pi", setup_timeout=self.options.setup_timeout, steps=steps)
@@ -506,18 +503,12 @@ class PiAgent:
         """Check that the environment image's Pi has the pinned version, and record that version."""
         self.version = await check_agent_version("Pi", self.commands, command="pi --version", version=self.version)
 
-    async def exec_as_root(self, command: str) -> ExecResult:
-        return await self.commands.exec_as_root(command)
-
-    async def exec_as_agent(self, command: str, env: dict[str, str] | None = None) -> ExecResult:
-        return await self.commands.exec_as_agent(command, env=env)
-
     async def configure_mcp_servers(self) -> None:
         """Configure the image-provided pi-mcp-extension before Pi starts."""
         if not self.mcp_servers and not self.options.mcp_excluded_tools:
             return
         await self.environment.upload_file(MCP_CONFIGURE_SCRIPT, MCP_CONFIGURE_PATH)
-        await self.exec_as_agent(
+        await self.commands.exec_as_agent(
             command=(
                 f"node {shlex.quote(MCP_CONFIGURE_PATH)} "
                 f"{shlex.quote(MCP_EXTENSION_PATH)} "
@@ -548,7 +539,7 @@ class PiAgent:
     async def _create_staging_dir(self) -> PurePosixPath:
         # Create as the agent so it can unlink provider-owned uploads. Keep
         # capability URLs outside collected logs even when cleanup is killed.
-        result = await self.exec_as_agent(command=f"mktemp -d {shlex.quote(STAGING_DIR_TEMPLATE)}")
+        result = await self.commands.exec_as_agent(command=f"mktemp -d {shlex.quote(STAGING_DIR_TEMPLATE)}")
         return PurePosixPath(result.stdout.strip())
 
     async def _stage_endpoint_env(self, target_path: PurePosixPath) -> None:
@@ -571,7 +562,7 @@ class PiAgent:
             await self.environment.upload_file(local_path, str(target_path))
         # The parent was created by the task user; uploads can be root-owned.
         quoted_path = shlex.quote(str(target_path))
-        await self.exec_as_root(
+        await self.commands.exec_as_root(
             command=(
                 f"chown --reference={shlex.quote(str(target_path.parent))} -- {quoted_path} && "
                 f"chmod 600 -- {quoted_path}"
@@ -611,7 +602,7 @@ class PiAgent:
         # End option parsing so Pi accepts instructions that start with "-".
         cli_flags += f"--extension {extension_path} -- "
         try:
-            await self.exec_as_agent(
+            await self.commands.exec_as_agent(
                 command=(
                     f"{runtime_prelude}"
                     f"pi --print --mode json --no-session "

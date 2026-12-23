@@ -15,13 +15,12 @@ from typing import Any, BinaryIO
 from shellbox.http_service import MAX_BODY, HttpRequest
 from shellbox.machine import Command, GuestPathError, Machine
 
+from rolloutengine.agents.installed import API_KEY, PROVIDER
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer
 from rolloutengine.agents.pi.agent import (
-    API_KEY,
     API_KEY_ENV,
     AUTHENTICATION_PATTERN,
     CONTEXT_LENGTH_PATTERN,
-    PROVIDER,
     PiOptions,
 )
 from rolloutengine.agents.taskcontext import task_instruction

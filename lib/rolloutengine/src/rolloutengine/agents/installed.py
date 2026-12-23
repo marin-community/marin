@@ -12,7 +12,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, NoReturn, Protocol
+from typing import NoReturn, Protocol
 
 from shellbox import http_service
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
@@ -83,7 +83,7 @@ class InstalledAgentHarness(Harness):
 
     harness: AgentHarness
     name: str
-    mcp_filter: Callable[[Mapping[str, ProviderRequirement]], Mapping[str, Any]]
+    mcp_filter: Callable[[Mapping[str, ProviderRequirement]], Mapping[str, object]]
 
     @property
     def context_recovery(self) -> ContextRecovery:

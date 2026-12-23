@@ -16,7 +16,7 @@ from shellbox.machine import Backend, Command, CommandSemantics, ExitReason, Res
 from taskcompendium.models import ConversationInput, EnvironmentRequirements, ProviderRequirement, TextMessage
 
 from rolloutengine.agents import bundle as bundle_module
-from rolloutengine.agents.environment import MachineEnvironment
+from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.installed import (
     AgentKilledBySignalError,
     ContextLengthExceededError,
@@ -89,7 +89,7 @@ class RecordingEnvironment:
 
     async def exec(self, command: str, cwd: str | None = None, env: dict[str, str] | None = None, **kwargs):
         self.commands.append((command, kwargs.get("user"), env))
-        return opencode_agent.ExecResult(stdout=self.stdout, stderr="", return_code=0)
+        return ExecResult(stdout=self.stdout, stderr="", return_code=0)
 
     async def upload_file(self, source_path: Path, target_path: str) -> None:
         self.uploads.append((str(source_path), target_path))
