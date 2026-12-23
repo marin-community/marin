@@ -10,7 +10,6 @@ import threading
 import time
 
 import pytest
-from verifyit.execution import command as command_module
 from verifyit.execution.command import run_command
 from verifyit.execution.worker import call_bounded
 from verifyit.grade import InvalidTask
@@ -96,8 +95,8 @@ def test_command_exited_parent_does_not_leave_descendant_holding_output(receipt)
 
 
 def test_run_command_succeeds_and_kills_on_timeout_without_process_groups(tmp_path, monkeypatch):
-    monkeypatch.setattr(command_module, "_supports_process_groups", lambda: False)
+    monkeypatch.delattr(os, "killpg", raising=False)
     ok = run_command([sys.executable, "-c", "print('ok')"], tmp_path, 5.0)
     assert (ok.returncode, ok.stdout.strip(), ok.timed_out) == (0, "ok", False)
-    timed_out = run_command([sys.executable, "-c", "import time; time.sleep(30)"], tmp_path, 0.2)
+    timed_out = run_command([sys.executable, "-c", "import threading; threading.Event().wait()"], tmp_path, 0.2)
     assert timed_out.timed_out
