@@ -46,7 +46,6 @@ from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_pro
 from rolloutengine.agents.pi import agent as pi_agent
 from rolloutengine.agents.pi.agent import (
     CONNECTION_FAILURE_MARKER,
-    MCP_INTERFACE,
     AgentKilledBySignalError,
     ContextLengthExceededError,
     ModelAuthenticationError,
@@ -55,10 +54,11 @@ from rolloutengine.agents.pi.agent import (
     PiOptions,
     PiThinking,
     PiThinkingFormat,
-    mcp_servers,
     pi_harness,
+    pi_mcp_servers,
 )
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
+from rolloutengine.agents.taskcontext import MCP_INTERFACE
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import (
@@ -175,7 +175,7 @@ async def test_pi_launch_and_error_classification(local_pi_environment, tmp_path
     mcp_extension.touch()
     monkeypatch.setattr(pi_agent, "MCP_EXTENSION_PATH", str(mcp_extension))
     server_url = "http://127.0.0.1:8000/sse"
-    servers = mcp_servers({"search": mcp_provider("sse", server_url)})
+    servers = pi_mcp_servers({"search": mcp_provider("sse", server_url)})
     settings_path = tmp_path / ".pi" / "agent" / "settings.json"
     settings_path.parent.mkdir(parents=True)
     settings_path.write_text(
