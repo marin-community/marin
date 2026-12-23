@@ -37,7 +37,14 @@ logger = logging.getLogger("blueprint-pilot")
 
 POOL = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.v3.parquet"
 GRADERS = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_blueprints/graders.parquet"
-ADDED = (("MODE", pa.string()), ("MODE_BASIS", pa.string()), ("BENCHMARK", pa.string()))
+ADDED = (
+    ("MODE", pa.string()),
+    ("MODE_BASIS", pa.string()),
+    ("BENCHMARK", pa.string()),
+    ("VERIFIER_RESOURCES", pa.string()),
+    ("OUTPUT_PATHS", pa.string()),
+    ("ANSWER_TYPE", pa.string()),
+)
 
 
 def grader_rows(path: str, source: str) -> dict[str, dict[str, Any]]:
@@ -104,7 +111,9 @@ def main() -> None:
         patched.append(
             {
                 **row,
-                "ENVIRONMENT": json.dumps(document, sort_keys=True),
+                # A source whose rows carry their own environment (the pinned Lean image with its
+                # workspace setup) keeps it; every other blueprinted source takes the blueprint's.
+                "ENVIRONMENT": entry["ENVIRONMENT"] or json.dumps(document, sort_keys=True),
                 "GRADER": entry["GRADER"],
                 "TASK": entry["TASK"] or row["TASK"],
                 "MODE": decision.mode.value,
@@ -112,6 +121,9 @@ def main() -> None:
                 # whether the blueprint is ready, so the row must not be held while it is being proven.
                 "MODE_BASIS": ModeBasis.BLUEPRINT_READY.value,
                 "BENCHMARK": None,
+                "VERIFIER_RESOURCES": entry.get("VERIFIER_RESOURCES"),
+                "OUTPUT_PATHS": entry.get("OUTPUT_PATHS"),
+                "ANSWER_TYPE": entry.get("ANSWER_TYPE"),
             }
         )
     destination = StoragePath(arguments.out)
