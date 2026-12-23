@@ -63,11 +63,12 @@ def main() -> None:
     parser.add_argument("--out-root", default=DEFAULT_OUT)
     parser.add_argument("--teacher", default=TEACHER)
     parser.add_argument("--workers", type=int, default=5)
+    parser.add_argument("--sources", nargs="*", default=(), help="Optional source names or substrings to run")
     args = parser.parse_args()
     configure_coreweave_s3()
     teacher = teachers()[args.teacher]
     config = run_config(teacher, org="data", concurrency=1)
-    limits = config.limits.model_copy(update={"max_turns": 8, "max_total_tokens": 250_000})
+    limits = config.limits.model_copy(update={"max_turns": 20, "max_total_tokens": 1_000_000})
     config = config.model_copy(
         update={
             "limits": limits,
@@ -88,6 +89,8 @@ def main() -> None:
     env["EVALUATION_JUDGE_API_KEY"] = require_secret("TOGETHER_API_KEY")
     env["VERIFYIT_JUDGE_MODEL"] = JUDGE_MODEL
     shards = [row for row in read_shard_manifest(args.manifest) if row.teacher == args.teacher]
+    if args.sources:
+        shards = [row for row in shards if any(token in row.source for token in args.sources)]
     log.info("Running %d proof shards for %s at %s", len(shards), args.teacher, solver_endpoint)
 
     def run_one(shard) -> dict:
