@@ -377,6 +377,7 @@ def grader_for(rule: GradeRule, row: dict[str, Any]) -> tuple[dict[str, Any], st
 
 SERVER = "https://datasets-server.huggingface.co"
 SERVER_PAGE = 100
+PAGE_SPACING_SECONDS = 0.5
 
 
 def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
@@ -394,15 +395,17 @@ def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
 
     def page(offset: int, config: str, split: str) -> dict[str, Any] | None:
         query = f"dataset={rule.repo}&config={config}&split={split}&offset={offset}&length={SERVER_PAGE}"
-        for attempt in range(4):
+        for attempt in range(6):
             try:
+                # The server rate-limits a sustained page scan, so reads are spaced and a refusal backs
+                # off with room for the window to clear.
+                time.sleep(PAGE_SPACING_SECONDS)
                 return json.loads(urllib.request.urlopen(f"{SERVER}/rows?{query}", timeout=30).read())
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as error:
-                # The server rate-limits a burst of page reads, so a refusal backs off and retries.
-                if attempt == 3:
+                if attempt == 5:
                     logger.warning("%s %s/%s page %d unreadable: %s", rule.source, config, split, offset, error)
                     return None
-                time.sleep(3 * (attempt + 1))
+                time.sleep(2 ** (attempt + 2))
         return None
 
     def walk(config: str, split: str) -> list[dict[str, Any]]:
@@ -420,7 +423,7 @@ def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
             offset += SERVER_PAGE
         return kept
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         for chunk in pool.map(lambda pair: walk(*pair), pairs):
             yield from chunk
 
