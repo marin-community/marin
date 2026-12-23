@@ -71,7 +71,7 @@
         "endpoints": [
           "/serve/teacher-kimi"
         ],
-        "concurrency": 64
+        "concurrency": 56
       },
       {
         "region": "cw-us-west-01a",
@@ -133,7 +133,7 @@
         "endpoints": [
           "/serve/teacher-inkling-west"
         ],
-        "concurrency": 48
+        "concurrency": 40
       }
     ],
     "glm-5.3-awq-int4": [
@@ -144,7 +144,7 @@
         "endpoints": [
           "/serve/teacher-glm"
         ],
-        "concurrency": 96
+        "concurrency": 88
       }
     ],
     "hy4-nvfp4-h100": [
@@ -155,7 +155,7 @@
         "endpoints": [
           "/serve/teacher-hy4"
         ],
-        "concurrency": 80
+        "concurrency": 72
       }
     ]
   }
