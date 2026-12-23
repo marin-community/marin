@@ -62,6 +62,7 @@ from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     Metric,
     MetricKind,
+    OpencodeAgent,
     PiAgent,
     Sampling,
     SummaryKind,
@@ -413,14 +414,15 @@ def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -
         return EvaluationCase(
             task=task, item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=TextGeneration())
         )
-    if shard.harness != HARNESS_PI:
+    if shard.harness == HARNESS_PI:
+        if config.pi_thinking_format is None:
+            raise ValueError("Pi episodes require the model's pi_thinking_format")
+        agent = PiAgent(kind=HARNESS_PI, thinking=None, compaction_reserve_tokens=None, setup_timeout=None)
+    elif shard.harness == HARNESS_OPENCODE:
+        agent = OpencodeAgent()
+    else:
         raise ValueError(f"Shard {shard.shard_id} needs the {shard.harness} harness, which this path cannot run")
-    if config.pi_thinking_format is None:
-        raise ValueError("Pi episodes require the model's pi_thinking_format")
-    operation = AgentEpisode(
-        harness=PiAgent(kind=HARNESS_PI, thinking=None, compaction_reserve_tokens=None, setup_timeout=None),
-        limits=agent_limits(config.limits),
-    )
+    operation = AgentEpisode(harness=agent, limits=agent_limits(config.limits))
     return EvaluationCase(
         task=task,
         item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=operation, episode=EpisodeInputs()),

@@ -47,7 +47,6 @@ from rolloutengine.agents.pi import agent as pi_agent
 from rolloutengine.agents.pi import install as pi_install
 from rolloutengine.agents.pi.agent import (
     CONNECTION_FAILURE_MARKER,
-    MCP_INTERFACE,
     AgentKilledBySignalError,
     ContextLengthExceededError,
     ModelAuthenticationError,
@@ -56,11 +55,12 @@ from rolloutengine.agents.pi.agent import (
     PiOptions,
     PiThinking,
     PiThinkingFormat,
-    mcp_servers,
     pi_harness,
+    pi_mcp_servers,
 )
 from rolloutengine.agents.pi.install import PiInstall
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
+from rolloutengine.agents.taskcontext import MCP_INTERFACE
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import (
@@ -243,7 +243,7 @@ async def test_pi_launch_and_error_classification(local_pi_environment, tmp_path
     mcp_extension.touch()
     monkeypatch.setattr(pi_agent, "MCP_EXTENSION_PATH", str(mcp_extension))
     server_url = "http://127.0.0.1:8000/sse"
-    servers = mcp_servers({"search": mcp_provider("sse", server_url)})
+    servers = pi_mcp_servers({"search": mcp_provider("sse", server_url)})
     settings_path = tmp_path / ".pi" / "agent" / "settings.json"
     settings_path.parent.mkdir(parents=True)
     settings_path.write_text(
@@ -1030,3 +1030,33 @@ async def test_pi_relay_extends_request_timeout_beyond_default_for_slow_model_tu
     assert rollout.stop_reason == "stop"
     assert extended_machine.answers[1].status_code == 200
     assert "Done." in extended_machine.answers[1].text
+
+
+def test_pi_sends_the_thinking_level_in_the_field_the_teachers_tokenizer_reads():
+    chat_template = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        thinking=PiThinking.MAX,
+    )
+    reasoning_effort = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.REASONING_EFFORT,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        thinking=PiThinking.MAX,
+    )
+
+    chat_compat = chat_template.provider_document()["providers"]["hosted_vllm"]["compat"]
+    effort_compat = reasoning_effort.provider_document()["providers"]["hosted_vllm"]["compat"]
+
+    assert chat_compat["chatTemplateKwargs"] == {"enable_thinking": {"$var": "thinking.enabled"}}
+    assert chat_compat["thinkingFormat"] == "chat-template"
+    assert "chatTemplateKwargs" not in effort_compat
+    assert effort_compat["supportsReasoningEffort"] is True
+    assert effort_compat["thinkingFormat"] == "openai"
+    assert effort_compat["requiresReasoningContentOnAssistantMessages"] is False
+    assert "thinkingLevelMap" not in json.dumps(chat_template.provider_document())
+    model = reasoning_effort.provider_document()["providers"]["hosted_vllm"]["models"][0]
+    assert model["thinkingLevelMap"] == {"xhigh": "max", "max": "max"}

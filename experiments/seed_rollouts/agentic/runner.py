@@ -32,14 +32,21 @@ from iris.client.client import iris_ctx
 from levanter.compat.hf_checkpoints import load_tokenizer
 from marin.evaluation.task_worker import execution_config, model_client
 from marin.rollouts import shards
-from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity
+from marin.rollouts.evaluation import (
+    EpisodeBudget,
+    EvaluationInfrastructureError,
+    EvaluationRunConfig,
+    ModelIdentity,
+)
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.agents.model_relay import VllmTokenizer
-from rolloutengine.agents.pi.agent import PiOptions, PiThinkingFormat, pi_harness
+from rolloutengine.agents.opencode.agent import OPENCODE_HARNESS, OPENCODE_INSTALL, OpencodeOptions, opencode_harness
+from rolloutengine.agents.pi.agent import PiOptions, PiThinking, PiThinkingFormat, pi_harness
 from rolloutengine.agents.pi.install import PiInstall
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
+from rolloutengine.harness.core import Harness
 from rolloutengine.models import RolloutLimits
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, NetworkPolicy
@@ -141,8 +148,8 @@ def run_config(teacher: Teacher, *, org: str, concurrency: int) -> EvaluationRun
     )
 
 
-def harnesses(config: EvaluationRunConfig, client) -> dict[str, Any]:
-    """The Pi harness with its pinned install, which a pool image never provides itself."""
+def harnesses(config: EvaluationRunConfig, client, thinking: str | None) -> dict[str, Any]:
+    """Both pool harnesses with their pinned installs, which a pool image never provides itself."""
     tokenizer = VllmTokenizer(client, config.model.name)
     assert config.pi_thinking_format is not None
     options = PiOptions(
@@ -151,8 +158,20 @@ def harnesses(config: EvaluationRunConfig, client) -> dict[str, Any]:
         max_input_tokens=config.model.context_window,
         max_output_tokens=config.max_tokens,
         install=PI_INSTALL,
+        thinking=None if thinking is None else PiThinking(thinking),
     )
-    return {"pi": lambda _agent, _budget: pi_harness(options, tokenizer)}
+
+    def opencode(_agent, budget: EpisodeBudget) -> Harness:
+        return opencode_harness(
+            OpencodeOptions(
+                model=config.model.name,
+                max_input_tokens=budget.max_input_tokens,
+                max_output_tokens=budget.max_output_tokens,
+                install=OPENCODE_INSTALL,
+            )
+        )
+
+    return {"pi": lambda _agent, _budget: pi_harness(options, tokenizer), OPENCODE_HARNESS: opencode}
 
 
 def resolve_endpoint(name: str, wait: float) -> str:
@@ -222,7 +241,7 @@ def run_one(
                 config=config,
                 model=ChatModel(client, config.model.name, max_tokens=None),
                 machines=machines,
-                harnesses=harnesses(config, client),
+                harnesses=harnesses(config, client, teacher.thinking),
                 completion_model=CompletionModel(client, config.model.name),
                 tokenizer=tokenizer,
             )
