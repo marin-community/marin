@@ -10,16 +10,18 @@ approved memory/anti-regression optimizations from ``RLVR-PLAN.md``.
 
 from __future__ import annotations
 
+import os
 import sys
-from dataclasses import replace
+from dataclasses import fields, replace
 
 from marin.execution.lazy import run as run_artifacts
-from marin.rl.skyrl import ArtifactHfModel
+from marin.rl.skyrl import ArtifactHfModel, ResolvedModelLocator, read_skyrl_launch_config
+from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch, sections
 
 from experiments.post_training import rl
 from experiments.post_training.rl_compose import recovery_checkpoint, selection_artifact
-from experiments.post_training.rl_presets import ModelPresets
+from experiments.post_training.rl_presets import ModelPresets, Preset, StoredResume
 from experiments.post_training.snowball_doom_ftpo import adopt_snowball_checkpoint
 from experiments.post_training.snowball_rl import _TRAIN_LONG_AGENTIC, _TRAIN_MEDIUM_AGENTIC
 
@@ -146,6 +148,40 @@ def _extract_args(argv: list[str]) -> tuple[str | None, str | None, str, bool, l
 _ALLOWED_PRIORITIES = frozenset({"interactive", "batch"})
 
 
+def _resolve_resume(resume_ref: str, *, preset: Preset) -> StoredResume:
+    """Resolve ``NAME@VERSION[:STEP]`` under ``MARIN_PREFIX`` when set, else ``recovery_checkpoint``."""
+    marin_prefix = os.environ.get("MARIN_PREFIX")
+    if marin_prefix:
+        name, sep, version_and_step = resume_ref.rpartition("@")
+        version, step_sep, step_text = version_and_step.partition(":")
+        if name and sep:
+            output = StoragePath(marin_prefix) / name / version
+            config = read_skyrl_launch_config(str(output))
+            root = StoragePath(config["artifacts"]["checkpoint_root"])
+            latest_step = int((root / "latest_ckpt_global_step.txt").read_text().strip())
+            step = latest_step if not step_sep else int(step_text)
+            checkpoint = root / f"global_step_{step}"
+            if (
+                0 < step <= latest_step
+                and (checkpoint / "trainer_state.pt").exists()
+                and (checkpoint / "data.pt").exists()
+            ):
+                recorded = config.get("inputs", {}).get("model")
+                model = (
+                    ResolvedModelLocator(**{f.name: recorded[f.name] for f in fields(ResolvedModelLocator)})
+                    if recorded
+                    else None
+                )
+                return StoredResume(
+                    artifact_name=name,
+                    artifact_version=version,
+                    step=step,
+                    checkpoint=str(checkpoint),
+                    model=model,
+                )
+    return recovery_checkpoint(resume_ref, preset=preset)
+
+
 def _run_in_iris(
     preset_name: str,
     init: ArtifactHfModel | None,
@@ -164,7 +200,7 @@ def _run_in_iris(
             preset, recipe=replace(preset.recipe, layout=replace(preset.recipe.layout, priority=priority.lower()))
         )
     tasks = selection_artifact(tasks_ref) if tasks_ref is not None else None
-    resume = recovery_checkpoint(resume_ref, preset=preset) if resume_ref is not None else None
+    resume = _resolve_resume(resume_ref, preset=preset) if resume_ref is not None else None
     if resume is not None:
         init = None
     built = rl.build_experiment(preset, table=SNOWBALL_RLVR, tasks=tasks, init=init, resume=resume, validate_plan=True)
