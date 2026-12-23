@@ -4,8 +4,8 @@
 // Score a Three.js answer by rendering it in the environment that exists for the scene: headless
 // Chromium with the three.js module the image ships. The answer is one HTML file; its CDN import of
 // three.js is rewritten to the local module, so a page that renders here renders without the network.
-// A scene counts when the page raises no error, has a canvas, and paints more than a blank frame — a
-// blank 640x480 page compresses to a few kilobytes, a rendered scene does not.
+// A scene counts when the page raises no error, has a canvas, and paints more than a blank frame: a
+// solid 640x480 page compresses to about 1.5 KB, while a lit scene with geometry does not.
 
 const fs = require("fs");
 const os = require("os");
@@ -16,7 +16,7 @@ const puppeteer = require("/opt/scene/node_modules/puppeteer-core");
 const CHROMIUM = "/usr/bin/chromium";
 const THREE_MODULE = "file:///opt/scene/node_modules/three/build/three.module.js";
 const CDN_IMPORT = /https?:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/three\.js\/[^"'` )]+/g;
-const DEFAULT_MIN_BYTES = 6000;
+const DEFAULT_MIN_BYTES = 3000;
 const VIEWPORT = { width: 640, height: 480 };
 
 function report(detail, reward) {

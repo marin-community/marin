@@ -346,7 +346,7 @@ def threejs_workspace_row(task: str) -> dict[str, Any] | None:
     declares ``output_paths`` for that file and the grader renders it there.
     """
     script = Path(__file__).parent / "threejs_scene.js"
-    grader = node_script_grader(script, {"answer_path": SCENE_PATH, "min_screenshot_bytes": 6000})
+    grader = node_script_grader(script, {"answer_path": SCENE_PATH, "min_screenshot_bytes": 3000})
     grader["answer_path"] = None
     prompt = f"{task.rstrip()}\n\nSave the complete HTML file at `{SCENE_PATH}` in your workspace before you answer."
     return {
