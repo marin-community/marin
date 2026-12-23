@@ -15,9 +15,9 @@ from iris.cluster.config import UserBudgetTier
 from iris.cluster.controller import reads, writes
 from iris.cluster.controller.codec import device_counts_from_json
 from iris.cluster.controller.db import ControllerDB, Tx
-from iris.cluster.types import LOCAL_ADMIN_SUBMITTER, JobName, UserBudgetDefaults
+from iris.cluster.types import UserBudgetDefaults
 from iris.rpc import job_pb2
-from iris.rpc.proto_display import ADMIN_PRIORITY_BAND_VALUES, PRIORITY_BAND_VALUES
+from iris.rpc.proto_display import PRIORITY_BAND_NAMES, PRIORITY_BAND_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -28,13 +28,6 @@ T = TypeVar("T")
 class UserTask(Generic[T]):
     user_id: str
     task: T
-
-
-def budget_user_id(job_id: JobName, submitting_user: str) -> str:
-    """Use the authenticated submitter, with job-owner fallback for local or empty identities."""
-    if submitting_user and submitting_user != LOCAL_ADMIN_SUBMITTER:
-        return submitting_user
-    return job_id.user
 
 
 def resource_value(cpu_millicores: int, memory_bytes: int, accelerator_count: int) -> int:
@@ -51,16 +44,16 @@ def resource_value(cpu_millicores: int, memory_bytes: int, accelerator_count: in
 def compute_user_spend(tx: Tx) -> dict[str, int]:
     """Compute per-user budget spend from active tasks.
 
-    Sums ``resource_value * task_count`` per user over the active, non-BATCH
-    task rows returned by :func:`reads.user_spend_rows`.
+    Sums ``resource_value * task_count`` per user over the active task rows
+    returned by :func:`reads.user_spend_rows`, which leave out BATCH and SCAVENGER.
 
-    Returns ``{budget_user_id: total_resource_value}`` for principals with active tasks.
+    Returns ``{user_id: total_resource_value}`` for job owners with active tasks.
     """
     rows = reads.user_spend_rows(tx)
 
     spend: dict[str, int] = defaultdict(int)
     for row in rows:
-        user_id = budget_user_id(row.job_id, str(row.submitting_user))
+        user_id = row.job_id.user
         cpu = row.res_cpu_millicores
         mem = row.res_memory_bytes
         counts = device_counts_from_json(row.res_device_json)
@@ -77,16 +70,17 @@ def compute_effective_band(
     user_budgets: dict[str, int],
     defaults: UserBudgetDefaults,
 ) -> int:
-    """Downgrade task to BATCH if its user exceeds their budget.
+    """Downgrade an INTERACTIVE task to BATCH if its user exceeds their budget.
 
-    SYSTEM and PRODUCTION tasks are never downgraded. Users without a
+    Other bands keep their value: SYSTEM and PRODUCTION are exempt, and BATCH and
+    SCAVENGER already sit at or below the downgrade target. Users without a
     ``user_budgets`` row fall back to ``defaults.budget_limit``; a limit of 0
     means unlimited.
 
     ``task_band`` is a real band: ``LaunchJob`` resolves INHERIT once at ingestion (see
     :func:`iris.cluster.controller.ops.job.resolve_priority_band`).
     """
-    if task_band in ADMIN_PRIORITY_BAND_VALUES:
+    if task_band != job_pb2.PRIORITY_BAND_INTERACTIVE:
         return task_band
     limit = user_budgets.get(user_id, defaults.budget_limit)
     if limit > 0 and user_spend.get(user_id, 0) > limit:
@@ -161,7 +155,7 @@ def reconcile_user_budget_tiers(
         for tier in tiers:
             if tier.max_band not in _VALID_TIER_BANDS:
                 raise ValueError(
-                    f"UserBudgetTier.max_band must be one of SYSTEM/PRODUCTION/INTERACTIVE/BATCH; "
+                    f"UserBudgetTier.max_band must be one of {', '.join(PRIORITY_BAND_NAMES)}; "
                     f"got {tier.max_band} for users {list(tier.user_ids)}"
                 )
             for user_id in tier.user_ids:

@@ -14,11 +14,11 @@ Wire-format types (ResourceSpecProto, JobStatus, etc.) are defined in cluster.pr
 
 import functools
 import hashlib
-import os
+import re
 import sys
 import urllib.parse
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from pathlib import Path
 from typing import Any, NewType
@@ -26,6 +26,7 @@ from typing import Any, NewType
 import cloudpickle
 import humanfriendly
 from rigging.provenance import LAUNCH_PROVENANCE_ENV, launch_provenance
+from rigging.secrets import SecretBehavior, validate_secret_name
 from rigging.telemetry.probes.nccl_client import NCCL_RAS_ENABLE_ENV
 from rigging.timing import Timestamp
 
@@ -130,6 +131,73 @@ A CIDR/loopback (null-auth) submitter authenticates as the anonymous admin rathe
 than a person, so its jobs are attributed to this well-known principal. Per-cluster
 federation allowlists key on ``submitting_user``, so ``local_admin`` is admitted to
 a peer only if that peer's policy names it explicitly."""
+
+# Longest job description the controller accepts.
+MAX_JOB_DESCRIPTION_CHARS = 1000
+# GitHub caps an owner (user or organization) name at 39 letters, digits and
+# hyphens, and a repository name at 100 characters other than "." and ".."; ten
+# digits bound the issue number. Owner and repository names are
+# case-insensitive on GitHub, so the stored form is lowercase: one value per issue.
+_GH_REPO = r"[a-z0-9-]{1,39}/(?!\.\.?[/#])[a-z0-9_.-]{1,100}"
+_GH_ISSUE_NUMBER = r"[1-9][0-9]{0,9}"
+# The only JobTags.gh_issue form the controller accepts.
+GH_ISSUE_URL = re.compile(rf"https://github\.com/{_GH_REPO}/issues/{_GH_ISSUE_NUMBER}")
+_GH_ISSUE_SHORT = re.compile(rf"({_GH_REPO})#({_GH_ISSUE_NUMBER})")
+_GH_URL_PREFIX = "https://github.com/"
+
+
+def gh_issue_url(text: str) -> str:
+    """The lowercase issue URL for ``https://github.com/<owner>/<repo>/issues/<n>`` or ``<owner>/<repo>#<n>``."""
+    if text.startswith(_GH_URL_PREFIX):
+        url = _GH_URL_PREFIX + text.removeprefix(_GH_URL_PREFIX).lower()
+        if GH_ISSUE_URL.fullmatch(url):
+            return url
+    short = _GH_ISSUE_SHORT.fullmatch(text.lower())
+    if short is None:
+        raise ValueError(
+            f"{text!r} is not a GitHub issue: use https://github.com/<owner>/<repo>/issues/<n> or <owner>/<repo>#<n>"
+        )
+    return f"{_GH_URL_PREFIX}{short.group(1)}/issues/{short.group(2)}"
+
+
+class JobCategory(StrEnum):
+    """The kind of work a job does, as ``--tracking-category`` takes it and Finelog stores it.
+
+    On a root job it is what the whole job tree is for; on a child job, what that child does. The values are
+    stored in the controller DB and kept in Finelog permanently, so members may be added but never renamed or
+    removed.
+    """
+
+    # Base and MoE language-model training.
+    PRE_TRAINING = "pre-training"
+    # Supervised and preference fine-tuning (SFT, DPO).
+    SFT = "sft"
+    # Reinforcement learning runs.
+    RL = "rl"
+    # Benchmark and eval runs, and the harness or scoring job itself.
+    EVALUATION = "evaluation"
+    # Download, normalization, dedup, decontamination, tokenization and synthetic data pipelines.
+    DATA_PROCESSING = "data-processing"
+    # Inference servers and their workers; on a root job, a standing service.
+    INFERENCE = "inference"
+    # A training job, usually a child job of a pre-training, SFT, or RL job.
+    TRAINING = "training"
+    # Canaries, ferries, CI and smoke runs.
+    CI_TESTING = "ci-testing"
+    # Dev sessions, interactive and one-off engineering runs, ad hoc benchmarks.
+    DEVELOPMENT = "development"
+    # Platform services, dashboards and maintenance jobs.
+    INFRASTRUCTURE = "infrastructure"
+
+
+def job_tags_dict(tags: job_pb2.JobTags) -> dict[str, str]:
+    """The tags that are set, as ``job_config.tags_json`` and Finelog hold them."""
+    return {field.name: value for field, value in tags.ListFields()}
+
+
+def job_tags_from_dict(stored: dict[str, str]) -> job_pb2.JobTags:
+    """Inverse of ``job_tags_dict``; a tag that is not stored stays unset (``None`` leaves a field unset)."""
+    return job_pb2.JobTags(category=stored.get("category"), gh_issue=stored.get("gh_issue"))
 
 
 def is_federated(cluster: str) -> bool:
@@ -535,20 +603,30 @@ WorkerStatusMap = dict[str, WorkerStatus]
 class CoschedulingConfig:
     """Configuration for coscheduling job tasks together.
 
-    Coscheduling ensures that all tasks of a job are scheduled on workers
-    that share a common attribute value. This is essential for multi-host
-    TPU jobs where all workers must belong to the same TPU pod.
+    Placement follows the backend's rule for ``group_by``. ``group_sizes``
+    partitions task ordinals into contiguous groups, each placed in one domain.
+    Groups share admission, retries and cancellation. Explicit groups require
+    the Kubernetes backend and a required topology level.
 
     Example:
         >>> # Schedule all tasks on workers from the same TPU pod
         >>> CoschedulingConfig(group_by="tpu-name")
+        >>> # Eight hosts in one NVLink domain, sixteen in another if needed
+        >>> CoschedulingConfig(group_by="nvlink.domain", group_sizes=(8, 16))
     """
 
     group_by: str
+    group_sizes: tuple[int, ...] = ()
+
+    def validate(self, replicas: int) -> None:
+        if not self.group_by:
+            raise ValueError("coscheduling requires a non-empty group_by")
+        if self.group_sizes and (any(size <= 0 for size in self.group_sizes) or sum(self.group_sizes) != replicas):
+            raise ValueError("coscheduling group_sizes must be positive and sum to replicas")
 
     def to_proto(self) -> job_pb2.CoschedulingConfig:
         """Convert to protobuf representation."""
-        return job_pb2.CoschedulingConfig(group_by=self.group_by)
+        return job_pb2.CoschedulingConfig(group_by=self.group_by, group_sizes=self.group_sizes)
 
 
 def tpu_device(variant: str, count: int | None = None) -> job_pb2.DeviceConfig:
@@ -725,11 +803,17 @@ except BaseException as exc:
 class EnvironmentSpec:
     """Environment specification for jobs.
 
+    ``secrets`` maps application-chosen names to values delivered as read-only
+    files. Submissions inherit the client's current mounted bundle and HF/W&B/CoreWeave
+    defaults unless ``secret_behavior=SecretBehavior.ISOLATE``; explicit values
+    win. Sandboxes never inherit. ``env_vars`` retain ordinary environment delivery.
+
     Default environment variables (automatically set if not overridden):
     - HF_DATASETS_TRUST_REMOTE_CODE: "1" (allows custom dataset code)
     - TOKENIZERS_PARALLELISM: "false" (avoids tokenizer deadlocks)
-    - HF_TOKEN: from os.environ (if set)
-    - WANDB_API_KEY: from os.environ (if set)
+    - DO_NOT_TRACK, VLLM_NO_USAGE_STATS, RAY_USAGE_STATS_ENABLED and
+      WANDB_ERROR_REPORTING opt out of library telemetry sent to vendors
+    - NCCL_DEBUG: "WARN" for GPU jobs (preserves errors without INFO log volume)
     - MARIN_PROVENANCE: the launch's ``rigging.provenance.Provenance`` as JSON, captured
       at submission (or forwarded from this process's own env when re-submitting inside
       a task), so tasks stamp artifacts with the submitter's git identity
@@ -751,6 +835,8 @@ class EnvironmentSpec:
 
     pip_packages: Sequence[str] | None = None
     env_vars: dict[str, str] | None = None
+    secrets: dict[str, str] = field(default_factory=dict, repr=False)
+    secret_behavior: SecretBehavior = SecretBehavior.INHERIT
     extras: Sequence[str] | None = None
     setup_scripts: Sequence[str] | None = None
     sync_packages: Sequence[str] | None = None
@@ -765,8 +851,13 @@ class EnvironmentSpec:
         default_env_vars = {
             "HF_DATASETS_TRUST_REMOTE_CODE": "1",
             "TOKENIZERS_PARALLELISM": "false",
-            "HF_TOKEN": os.getenv("HF_TOKEN"),
-            "WANDB_API_KEY": os.getenv("WANDB_API_KEY"),
+            # Opt out of telemetry that libraries send to their vendors: usage
+            # stats from vLLM and Ray, Hugging Face Hub and other tools that honor
+            # DO_NOT_TRACK, and W&B's own crash reports. W&B run logging is unaffected.
+            "DO_NOT_TRACK": "1",
+            "VLLM_NO_USAGE_STATS": "1",
+            "RAY_USAGE_STATS_ENABLED": "0",
+            "WANDB_ERROR_REPORTING": "false",
             # Launch provenance: a task running from a git-less bundle inherits the
             # submitter's identity via Provenance.capture(); transitive, since a task
             # re-submitting captures this same env value.
@@ -776,8 +867,7 @@ class EnvironmentSpec:
             default_env_vars.update(
                 {
                     NCCL_RAS_ENABLE_ENV: "1",
-                    "NCCL_DEBUG": "INFO",
-                    "NCCL_DEBUG_SUBSYS": "INIT,BOOTSTRAP,ENV,NET,GRAPH,TUNING,RAS",
+                    "NCCL_DEBUG": "WARN",
                     "NCCL_DEBUG_TIMESTAMP": "[%F %T.%3f]",
                 }
             )
@@ -802,7 +892,31 @@ class EnvironmentSpec:
         else:
             setup_scripts = [s for s in self.setup_scripts if s.strip()]
 
-        return job_pb2.EnvironmentConfig(env_vars=merged_env_vars, setup_scripts=setup_scripts)
+        for name in self.secrets:
+            validate_secret_name(name)
+        return job_pb2.EnvironmentConfig(
+            env_vars=merged_env_vars,
+            secrets=self.secrets,
+            setup_scripts=setup_scripts,
+        )
+
+    def to_sandbox_proto(self) -> job_pb2.EnvironmentConfig:
+        """Wire format for a ``CONTAINER_PROFILE_SANDBOX`` job: only what this spec names.
+
+        Unlike :meth:`to_proto`, nothing is copied from the submitting process
+        (including provenance) and no default uv-sync
+        setup is built, since a sandbox has no workspace bundle to sync.
+        ``setup_scripts`` run verbatim; ``None`` means no setup.
+        """
+        if self.extras or self.pip_packages or self.sync_packages:
+            raise ValueError("A sandbox job has no workspace to sync; extras, pip_packages and sync_packages need one")
+        for name in self.secrets:
+            validate_secret_name(name)
+        return job_pb2.EnvironmentConfig(
+            env_vars=dict(self.env_vars or {}),
+            secrets=self.secrets,
+            setup_scripts=[s for s in self.setup_scripts or [] if s.strip()],
+        )
 
 
 class Namespace(str):

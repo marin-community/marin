@@ -12,7 +12,8 @@
 //! generic [`WriteRows`] path, one Arrow batch per round trip.
 //!
 //! After waiting [`FORWARD_INTERVAL`], it lists the live namespaces and gives each one
-//! batch-sized forwarding turn. It immediately repeats while any namespace has more
+//! batch-sized forwarding turn, with bounded concurrency across namespaces. It
+//! immediately repeats while any namespace has more
 //! settled rows, so a busy stats table cannot delay the next `log` turn while the
 //! forwarder still drains at full speed. A per-`(target, namespace)` cursor records
 //! progress, and a namespace the hub lacks is created there first with [`RegisterTable`].
@@ -34,7 +35,8 @@
 //! - A new legacy cursor seeds at its current tip, preserving the historical behavior
 //!   used when a node-local version-0 store is rebuilt from its archive. A new
 //!   object-native cursor starts at the beginning of the live object state.
-//! - It materializes at most [`FORWARD_BATCH_ROWS`] rows per read, and packs them into
+//! - It materializes at most [`FORWARD_LOG_BATCH_ROWS`] log rows or
+//!   [`FORWARD_BATCH_ROWS`] other rows per read, and packs them into
 //!   requests of at most [`FORWARD_BATCH_BYTES`] unless one row alone exceeds the limit.
 //! - It advances a namespace's cursor after the hub acks the batch or permanently
 //!   rejects malformed content. A crash or retryable rejection re-forwards it
@@ -55,8 +57,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use arrow::array::{ArrayRef, AsArray, Int64Array, RecordBatch, StringArray};
-use arrow::compute::concat_batches;
+use arrow::array::{Array, ArrayRef, AsArray, Int64Array, RecordBatch, StringArray};
+use arrow::compute::{concat, concat_batches};
 use arrow::datatypes::{Field, Int64Type, Schema as ArrowSchema};
 use connectrpc::client::{CallOptions, ClientConfig, ServiceTransport};
 use connectrpc::compression::{CompressionRegistry, GzipProvider, ZstdProvider};
@@ -81,6 +83,7 @@ use crate::server::auth::FINELOG_AUDIENCE;
 use crate::server::telemetry::{counter_batch, telemetry_schema, CounterSample};
 use crate::server::MAX_MESSAGE_BYTES;
 use crate::store::ipc::encode_ipc;
+use crate::store::log_read::sql_literal;
 use crate::store::schema::{
     schema_to_proto_owned, Schema, IMPLICIT_CLUSTER_COLUMN, IMPLICIT_SEQ_COLUMN,
     MAX_WRITE_ROWS_BYTES,
@@ -111,14 +114,21 @@ const FORWARD_READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// million-row write limit.
 const FORWARD_BATCH_ROWS: i64 = 200_000;
 
+/// Dense log backlogs amortize each sweep's scan and durable acknowledgement over
+/// more rows. Requests retain the byte cap and log chunks still ship serially.
+const FORWARD_LOG_BATCH_ROWS: i64 = 1_000_000;
+
+/// Independent tables can share the hub's flush window instead of waiting for
+/// every other table's durable acknowledgement before starting their next turn.
+const FORWARD_NAMESPACE_CONCURRENCY: usize = 4;
+
 /// Maximum number of ordered segment ranges one forwarding scan intentionally spans.
 /// Sparse relay tables can seal thousands of tiny L0s while the hub is unavailable;
 /// bounding by rows alone still makes recovery localize all of them before LIMIT runs.
 const FORWARD_BATCH_SEGMENTS: usize = 128;
 
 /// Encoded bytes per outbound request. Keep ten MiB below the receiving store's hard
-/// Arrow IPC limit. [`chunk_by_bytes`] verifies the resulting size and adjusts each
-/// chunk toward this budget.
+/// Arrow IPC limit. [`chunk_by_bytes`] halves oversized batches until they fit.
 const FORWARD_BATCH_BYTES: usize = MAX_WRITE_ROWS_BYTES - (10 << 20);
 
 const FORWARD_REQUEST_COMPRESSION: &str = "zstd";
@@ -481,13 +491,34 @@ where
                 return ForwardTurn::Wait;
             }
         };
+        let turns = namespaces
+            .into_iter()
+            .map(|(name, schema, _stats, _policy)| {
+                let mut namespace_stop = stop.clone();
+                async move {
+                    let mut namespace_progress = Progress::new();
+                    if *namespace_stop.borrow() {
+                        return (ForwardTurn::Wait, namespace_progress);
+                    }
+                    let turn = self
+                        .forward_namespace(
+                            &name,
+                            &schema,
+                            &mut namespace_progress,
+                            &mut namespace_stop,
+                        )
+                        .await;
+                    (turn, namespace_progress)
+                }
+            });
+        let mut turns =
+            futures::stream::iter(turns).buffer_unordered(FORWARD_NAMESPACE_CONCURRENCY);
         let mut turn = ForwardTurn::Wait;
-        for (name, schema, _stats, _policy) in namespaces {
-            if *stop.borrow() {
-                break;
-            }
-            if self.forward_namespace(&name, &schema, progress, stop).await == ForwardTurn::MoreRows
-            {
+        while let Some((namespace_turn, namespace_progress)) = turns.next().await {
+            progress.batches += namespace_progress.batches;
+            progress.skipped_seqs += namespace_progress.skipped_seqs;
+            progress.pending.merge(namespace_progress.pending);
+            if namespace_turn == ForwardTurn::MoreRows {
                 turn = ForwardTurn::MoreRows;
             }
         }
@@ -535,8 +566,8 @@ where
         let turn_started = Instant::now();
         self.observe_lag(name, cursor, persisted);
         // The forwarder stamps this column with its own cluster on the way out and
-        // forwards only rows that do not already carry a foreign origin, so a hub's
-        // own relayed rows never loop back. A registered table always has it (added
+        // forwards only rows that are unnamed or already carry its own name, so rows
+        // relayed here from another cluster never loop back. A registered table always has it (added
         // implicitly at registration); a legacy namespace adopted from disk before
         // the column existed does not, and forwards unstamped until it is
         // re-registered.
@@ -545,6 +576,7 @@ where
         if cursor >= persisted || *stop.borrow() {
             return ForwardTurn::Wait;
         }
+        let read_started = Instant::now();
         let batch = match self.read_batch(name, cursor, persisted, has_origin).await {
             Ok(batch) => batch,
             Err(e) => {
@@ -552,6 +584,7 @@ where
                 return ForwardTurn::Wait;
             }
         };
+        let read_elapsed = read_started.elapsed();
         // The scan reported its oldest locally-readable row. Legacy retention
         // may require a cursor jump; object-native relays fail closed because
         // their live spool must retain every unsettled row.
@@ -584,7 +617,7 @@ where
                 return ForwardTurn::Wait;
             }
         }
-        let Some((ship, seqs)) = batch.rows else {
+        if batch.rows.is_empty() {
             // Every row up to `scanned_through` was filtered out by the scan (rows already
             // carrying a foreign origin cluster). Advance the cursor to `scanned_through`,
             // or the loop rereads them forever. Safe against a concurrent writer:
@@ -601,7 +634,7 @@ where
             } else {
                 ForwardTurn::Wait
             };
-        };
+        }
         // The hub must hold the namespace before it can take rows for it.
         if !self.ensure_registered(name, schema).await {
             tracing::warn!(
@@ -611,18 +644,24 @@ where
             return ForwardTurn::Wait;
         }
 
-        let chunks = match chunk_by_bytes(&ship, &seqs, FORWARD_BATCH_BYTES) {
+        let row_count: usize = batch.rows.iter().map(|(rows, _)| rows.num_rows()).sum();
+        let encoding_started = Instant::now();
+        let chunks = match chunk_batches_by_bytes(batch.rows, FORWARD_BATCH_BYTES) {
             Ok(chunks) => chunks,
             Err(e) => {
                 tracing::warn!(namespace = name, cursor, error = %e, "finelog forwarder: encoding a batch failed; retrying next tick");
                 return ForwardTurn::Wait;
             }
         };
+        let encoding_elapsed = encoding_started.elapsed();
+        let chunk_count = chunks.len();
+        let encoded_bytes: usize = chunks.iter().map(|(ipc, _)| ipc.len()).sum();
         let concurrency = if name == LOG_NAMESPACE_NAME {
             1
         } else {
             FORWARD_CHUNK_CONCURRENCY
         };
+        let push_started = Instant::now();
         let pushes = chunks.into_iter().map(|(ipc, last_seq)| {
             let chunk_stop = (*stop).clone();
             async move { (last_seq, self.push(name, ipc, chunk_stop).await) }
@@ -683,6 +722,20 @@ where
                 }
             }
             cursor = last_seq;
+        }
+        if turn_started.elapsed() >= SLOW_FORWARD_TURN {
+            tracing::info!(
+                namespace = name,
+                previous_cursor = starting_cursor,
+                cursor,
+                rows = row_count,
+                chunks = chunk_count,
+                encoded_bytes,
+                read_ms = read_elapsed.as_millis() as u64,
+                chunk_encode_ms = encoding_elapsed.as_millis() as u64,
+                push_ms = push_started.elapsed().as_millis() as u64,
+                "finelog forwarder: slow batch stage breakdown"
+            );
         }
         // Fewer than LIMIT matching rows means the scan examined the complete bounded
         // sequence window. Advance over any trailing foreign-origin rows after every
@@ -888,7 +941,7 @@ where
         }
     }
 
-    /// Up to [`FORWARD_BATCH_ROWS`] locally-written rows of `name` in `(cursor, persisted]`
+    /// One bounded batch of locally-written rows of `name` in `(cursor, persisted]`
     /// as a batch ready to ship (its `seq` column dropped, its origin column stamped),
     /// alongside the seqs those rows carry. When eviction has already archived the rows
     /// just above `cursor`, `resume_at` names the seq to resume from instead.
@@ -937,12 +990,21 @@ where
         let mut sql =
             format!("SELECT * FROM {table} WHERE seq > {read_from} AND seq <= {scanned_through}");
         if has_origin {
-            // Only rows this store's own writers produced. A row that already carries an
-            // origin cluster arrived here by forwarding, and re-forwarding it would loop.
-            // Segments predating the column store NULL, which is a local row.
-            sql.push_str(" AND (cluster IS NULL OR cluster = '')");
+            // Only rows this store's own writers produced: unnamed, or named for this
+            // cluster. A row naming another cluster arrived here by forwarding, and
+            // re-forwarding it would loop. Segments predating the column store NULL,
+            // which is a local row.
+            sql.push_str(&format!(
+                " AND (cluster IS NULL OR cluster = '' OR cluster = {})",
+                sql_literal(&self.config.cluster)
+            ));
         }
-        sql.push_str(&format!(" ORDER BY seq LIMIT {FORWARD_BATCH_ROWS}"));
+        let batch_rows = if name == LOG_NAMESPACE_NAME {
+            FORWARD_LOG_BATCH_ROWS
+        } else {
+            FORWARD_BATCH_ROWS
+        };
+        sql.push_str(&format!(" ORDER BY seq LIMIT {batch_rows}"));
 
         let providers = vec![RegisteredProvider {
             name: name.to_string(),
@@ -951,13 +1013,17 @@ where
         let planning_elapsed = planning_started.elapsed();
         // Honor the table's query lifetime and the tighter forwarder deadline.
         let query_ctx = make_ctx();
+        let forward_deadline = tokio::time::Instant::from_std(read_started + FORWARD_READ_TIMEOUT);
+        let deadline = crate::query::snapshot_deadline(&providers)
+            .map_or(forward_deadline, |deadline| deadline.min(forward_deadline));
+        let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+        crate::query::bind_read_deadline(&query_ctx, Some(deadline));
+        let admission = query_ctx
+            .copied_config()
+            .get_extension::<crate::store::object_store::QueryCacheAdmission>()
+            .unwrap();
+        let fills = admission.cancel_on_drop(Some(timeout));
         let read = run_query_over(&query_ctx, providers, &sql);
-        let timeout = self
-            .store
-            .object_query_bound()
-            .map_or(FORWARD_READ_TIMEOUT, |bound| {
-                bound.min(FORWARD_READ_TIMEOUT)
-            });
         let scan_started = Instant::now();
         let result = run_within_query_timeout(
             Some(timeout),
@@ -968,18 +1034,24 @@ where
                     timeout.as_millis()
                 ))
             },
-            |e| StatsError::Internal(format!("read {name:?} failed: {e}")),
+            |error| {
+                let message = format!("read {name:?} failed: {error}");
+                if crate::query::is_read_deadline(&error) {
+                    StatsError::DeadlineExceeded(message)
+                } else {
+                    StatsError::Internal(message)
+                }
+            },
         )
         .await?;
+        fills.complete();
         let scan_elapsed = scan_started.elapsed();
 
-        let encode_started = Instant::now();
-        let rows = self.ship_batch(result)?;
-        let encode_elapsed = encode_started.elapsed();
-        let row_count = rows.as_ref().map_or(0, |(batch, _)| batch.num_rows());
-        let complete_window = rows
-            .as_ref()
-            .is_none_or(|(batch, _)| batch.num_rows() < FORWARD_BATCH_ROWS as usize);
+        let prepare_started = Instant::now();
+        let rows = prepare_forward_batches(result, &self.config.cluster)?;
+        let prepare_elapsed = prepare_started.elapsed();
+        let row_count: usize = rows.iter().map(|(batch, _)| batch.num_rows()).sum();
+        let complete_window = row_count < batch_rows as usize;
         let total = read_started.elapsed();
         let log_read = || {
             tracing::info!(
@@ -994,7 +1066,7 @@ where
                 snapshot_ms = snapshot_elapsed.as_millis() as u64,
                 planning_ms = planning_elapsed.as_millis() as u64,
                 scan_ms = scan_elapsed.as_millis() as u64,
-                encode_ms = encode_elapsed.as_millis() as u64,
+                prepare_ms = prepare_elapsed.as_millis() as u64,
                 total_ms = total.as_millis() as u64,
                 "finelog forwarder: slow read completed"
             );
@@ -1014,7 +1086,7 @@ where
                 snapshot_ms = snapshot_elapsed.as_millis() as u64,
                 planning_ms = planning_elapsed.as_millis() as u64,
                 scan_ms = scan_elapsed.as_millis() as u64,
-                encode_ms = encode_elapsed.as_millis() as u64,
+                prepare_ms = prepare_elapsed.as_millis() as u64,
                 total_ms = total.as_millis() as u64,
                 "finelog forwarder: read completed"
             );
@@ -1025,53 +1097,6 @@ where
             scanned_through,
             complete_window,
         })
-    }
-
-    /// Turn a scan result into a batch ready for [`WriteRows`]: concatenate the collected
-    /// batches, drop the server-assigned `seq` column (the hub assigns its own), and
-    /// stamp the origin column with this store's cluster. `None` when the scan matched no
-    /// rows. Returns the dropped seqs alongside, so the caller can advance its cursor.
-    fn ship_batch(
-        &self,
-        result: QueryResult,
-    ) -> Result<Option<(RecordBatch, Int64Array)>, StatsError> {
-        if result.batches.is_empty() {
-            return Ok(None);
-        }
-        let batch = concat_batches(&result.schema, &result.batches)
-            .map_err(|e| StatsError::Internal(format!("concat batches: {e}")))?;
-        let num_rows = batch.num_rows();
-        if num_rows == 0 {
-            return Ok(None);
-        }
-
-        let seq_idx = result
-            .schema
-            .index_of(IMPLICIT_SEQ_COLUMN)
-            .map_err(|e| StatsError::Internal(format!("scan result has no seq column: {e}")))?;
-        let seqs: Int64Array = batch.column(seq_idx).as_primitive::<Int64Type>().clone();
-
-        let origin: ArrayRef = Arc::new(StringArray::from(vec![
-            self.config.cluster.as_str();
-            num_rows
-        ]));
-        let mut fields: Vec<Field> = Vec::with_capacity(batch.num_columns() - 1);
-        let mut columns: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns() - 1);
-        for (i, field) in result.schema.fields().iter().enumerate() {
-            if i == seq_idx {
-                continue;
-            }
-            fields.push(field.as_ref().clone());
-            if field.name() == IMPLICIT_CLUSTER_COLUMN {
-                columns.push(Arc::clone(&origin));
-            } else {
-                columns.push(Arc::clone(batch.column(i)));
-            }
-        }
-        let ship_schema = Arc::new(ArrowSchema::new(fields));
-        let ship = RecordBatch::try_new(ship_schema, columns)
-            .map_err(|e| StatsError::Internal(format!("build ship batch: {e}")))?;
-        Ok(Some((ship, seqs)))
     }
 
     /// Create or evolve `name` on the hub when this process has not registered its
@@ -1252,7 +1277,7 @@ async fn wait_or_stop(backoff: Duration, stop: &mut watch::Receiver<bool>) -> bo
 /// stamped with the origin cluster) and the seqs they carry, plus — when the cursor had
 /// fallen below the oldest local row — the seq to resume from instead.
 struct Batch {
-    rows: Option<(RecordBatch, Int64Array)>,
+    rows: Vec<(RecordBatch, Int64Array)>,
     resume_at: Option<i64>,
     /// Highest sequence position included in this physical scan window.
     scanned_through: i64,
@@ -1309,6 +1334,99 @@ fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// Stamp each batch's origin and return its source sequences separately.
+fn prepare_forward_batches(
+    result: QueryResult,
+    cluster: &str,
+) -> Result<Vec<(RecordBatch, Int64Array)>, StatsError> {
+    let seq_idx = result
+        .schema
+        .index_of(IMPLICIT_SEQ_COLUMN)
+        .map_err(|e| StatsError::Internal(format!("scan result has no seq column: {e}")))?;
+    let fields: Vec<Field> = result
+        .schema
+        .fields()
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != seq_idx)
+        .map(|(_, field)| field.as_ref().clone())
+        .collect();
+    let schema = Arc::new(ArrowSchema::new(fields));
+    // A complete forwarding read can exceed Utf8's 2 GiB offset limit. Keep
+    // engine batches separate until byte-bounded coalescing.
+    result
+        .batches
+        .into_iter()
+        .filter(|batch| batch.num_rows() > 0)
+        .map(|batch| {
+            let seqs = batch.column(seq_idx).as_primitive::<Int64Type>().clone();
+            let columns = batch
+                .schema()
+                .fields()
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != seq_idx)
+                .map(|(i, field)| {
+                    if field.name() == IMPLICIT_CLUSTER_COLUMN {
+                        Arc::new(StringArray::from(vec![cluster; batch.num_rows()])) as ArrayRef
+                    } else {
+                        Arc::clone(batch.column(i))
+                    }
+                })
+                .collect();
+            let ship = RecordBatch::try_new(Arc::clone(&schema), columns)
+                .map_err(|e| StatsError::Internal(format!("build ship batch: {e}")))?;
+            Ok((ship, seqs))
+        })
+        .collect()
+}
+
+/// Return IPC chunks bounded by `max_bytes`, each with its highest source sequence.
+/// A single oversized row is emitted alone.
+fn chunk_batches_by_bytes(
+    batches: Vec<(RecordBatch, Int64Array)>,
+    max_bytes: usize,
+) -> Result<Vec<(Vec<u8>, i64)>, StatsError> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < batches.len() {
+        let mut end = start + 1;
+        let mut bytes = batches[start].0.get_array_memory_size();
+        while end < batches.len() {
+            let next_bytes = batches[end].0.get_array_memory_size();
+            if bytes.saturating_add(next_bytes) > max_bytes {
+                break;
+            }
+            bytes += next_bytes;
+            end += 1;
+        }
+        if end == start + 1 {
+            chunks.extend(chunk_by_bytes(
+                &batches[start].0,
+                &batches[start].1,
+                max_bytes,
+            )?);
+        } else {
+            let schema = batches[start].0.schema();
+            let ship = concat_batches(&schema, batches[start..end].iter().map(|(batch, _)| batch))
+                .map_err(|e| StatsError::Internal(format!("concat bounded ship batches: {e}")))?;
+            let seqs: Vec<&dyn Array> = batches[start..end]
+                .iter()
+                .map(|(_, seqs)| seqs as &dyn Array)
+                .collect();
+            let seqs = concat(&seqs)
+                .map_err(|e| StatsError::Internal(format!("concat ship sequences: {e}")))?;
+            chunks.extend(chunk_by_bytes(
+                &ship,
+                seqs.as_primitive::<Int64Type>(),
+                max_bytes,
+            )?);
+        }
+        start = end;
+    }
+    Ok(chunks)
+}
+
 /// Encode `ship` into IPC chunks bounded by `max_bytes`, pairing each with the largest
 /// `seq` it carries. A single row that exceeds the budget is emitted alone so it cannot
 /// stall every later row behind the forwarding cursor.
@@ -1317,62 +1435,45 @@ fn chunk_by_bytes(
     seqs: &Int64Array,
     max_bytes: usize,
 ) -> Result<Vec<(Vec<u8>, i64)>, StatsError> {
-    let num_rows = ship.num_rows();
-    let mem = ship.get_array_memory_size().max(1);
-    let per_row = (mem / num_rows.max(1)).max(1);
-    let rows_per_chunk = (max_bytes / per_row).max(1);
+    if ship.num_rows() == 0 {
+        return Ok(Vec::new());
+    }
     let schema = ship.schema();
-
-    let mut out = Vec::new();
-    let mut start = 0;
-    while start < num_rows {
-        let remaining = num_rows - start;
-        let mut len = rows_per_chunk.min(num_rows - start);
-        let mut largest_fit: Option<(usize, Vec<u8>)> = None;
-        let mut smallest_oversized: Option<usize> = None;
-
-        let (len, ipc) = loop {
-            let ipc = encode_ipc(&schema, &[ship.slice(start, len)])
+    // Nested slices can retain child buffers outside the slice. Estimate only
+    // flat batches; the encoded length remains authoritative for every batch.
+    let flat = schema
+        .fields()
+        .iter()
+        .all(|field| !field.data_type().is_nested());
+    let mut chunks = Vec::new();
+    let mut pending = vec![(0, ship.num_rows())];
+    while let Some((start, len)) = pending.pop() {
+        let slice = ship.slice(start, len);
+        let raw_bytes = if flat {
+            slice
+                .columns()
+                .iter()
+                .map(|column| column.to_data().get_slice_memory_size())
+                .sum::<Result<usize, _>>()
+                .map_err(|e| StatsError::Internal(format!("size ship chunk: {e}")))?
+        } else {
+            0
+        };
+        // Avoid serializing a parent whose buffers alone already exceed the limit.
+        if raw_bytes <= max_bytes || len == 1 {
+            let ipc = encode_ipc(&schema, &[slice])
                 .map_err(|e| StatsError::Internal(format!("encode ship chunk: {e}")))?;
-
-            if ipc.len() <= max_bytes {
-                largest_fit = Some((len, ipc));
-                let lower = len + 1;
-                let upper = smallest_oversized.unwrap_or(remaining + 1);
-                if lower >= upper {
-                    break largest_fit.unwrap();
-                }
-
-                let proportional = len
-                    .saturating_mul(max_bytes)
-                    .checked_div(largest_fit.as_ref().unwrap().1.len().max(1))
-                    .unwrap_or(len)
-                    .max(lower);
-                len = if smallest_oversized.is_some() {
-                    lower + (upper - lower) / 2
-                } else {
-                    proportional.min(remaining)
-                };
+            if ipc.len() <= max_bytes || len == 1 {
+                chunks.push((ipc, seqs.value(start + len - 1)));
                 continue;
             }
-
-            if len == 1 {
-                break (len, ipc);
-            }
-
-            smallest_oversized = Some(len);
-            let lower = largest_fit.as_ref().map_or(1, |(fit, _)| fit + 1);
-            let upper = len;
-            if lower >= upper {
-                break largest_fit.expect("an oversized one-row chunk returns above");
-            }
-            let proportional = len.saturating_mul(max_bytes) / ipc.len();
-            len = proportional.clamp(lower, upper - 1);
-        };
-        out.push((ipc, seqs.value(start + len - 1)));
-        start += len;
+        }
+        let half = len / 2;
+        // Visit the left half first to preserve source sequence order.
+        pending.push((start + half, len - half));
+        pending.push((start, half));
     }
-    Ok(out)
+    Ok(chunks)
 }
 
 /// Cumulative forwarding counters, reported on a slow timer.

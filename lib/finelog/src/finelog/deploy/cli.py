@@ -197,6 +197,7 @@ def _column_record(column: Column) -> dict[str, object]:
         "trigram_index": column.trigram_index,
         "exact_values": list(column.exact_values),
         "value_counts": column.value_counts,
+        "catalog_bounds": column.catalog_bounds,
     }
 
 
@@ -252,6 +253,7 @@ def _namespace_record(info: NamespaceInfo) -> dict[str, object]:
         "min_seq": info.min_seq,
         "max_seq": info.max_seq,
         "segment_count": info.segment_count,
+        "segment_count_by_level": list(info.segment_count_by_level),
         "storage_policy": _storage_policy_record(info.storage_policy),
         "schema": _schema_record(info.schema),
     }
@@ -293,7 +295,7 @@ def _print_record(record: dict[str, object], *, indent: int | None = None) -> No
     type=float,
     default=DEFAULT_REQUEST_TIMEOUT,
     show_default=True,
-    help="Seconds to wait for the query result. The server applies its own 10s deadline.",
+    help="Seconds to wait for the query result. The server applies its own 30s deadline.",
 )
 def query_cmd(
     name: str,

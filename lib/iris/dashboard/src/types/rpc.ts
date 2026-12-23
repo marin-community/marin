@@ -224,6 +224,12 @@ export interface EnvironmentConfig {
   dockerfile?: string
 }
 
+export interface EgressRule {
+  domain?: string
+  cidr?: string
+  ports?: number[]
+}
+
 export interface LaunchJobRequest {
   name: string
   entrypoint?: RuntimeEntrypoint
@@ -240,6 +246,10 @@ export interface LaunchJobRequest {
   // Per-task retry budget on failure (default 0) and on preemption.
   maxRetriesFailure?: number
   maxRetriesPreemption?: number
+  // The egress policy the job runs under (EGRESS_POLICY_*), resolved at
+  // submission, and the job's own allowlist rules.
+  egressPolicy?: string
+  egressAllow?: EgressRule[]
 }
 
 export interface GetTaskStatusResponse {
@@ -707,6 +717,8 @@ export interface PeerSummary {
   reachable?: boolean
   /** Last successful contact, ms since epoch (0/absent if never contacted). int64 → string. */
   lastContactMs?: string
+  /** Last applied FederationSync round, ms since epoch (0/absent if never synced). int64 → string. */
+  lastSyncMs?: string
   activeFederatedJobs?: number
   /** Aggregate spend across this peer's federated jobs, micros. int64 → string. */
   aggregateSpendMicros?: string

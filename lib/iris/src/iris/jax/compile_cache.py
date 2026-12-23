@@ -1,0 +1,182 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""JAX compilation cache and node-local GPU autotune cache setup."""
+
+import enum
+import logging
+import os
+
+from finestore.fileset import (
+    FileSetFetchLimits,
+    FineStoreDirectory,
+    fetch_file_set,
+)
+from rigging.filesystem.cluster_config import marin_prefix, marin_temp_bucket
+from rigging.filesystem.storage_path import prefix_join
+from rigging.provenance import LAUNCH_PROVENANCE_ENV
+from rigging.timing import Duration, Timestamp
+
+from iris.cluster.client.job_info import get_job_info
+from iris.cluster.runtime.env import SCRATCH_CACHE_PATH
+from iris.env_resources import TaskResources
+from iris.jax.multigpu import IRIS_MULTIGPU_PROCESS_COUNT_ENV, IRIS_MULTIGPU_PROCESS_INDEX_ENV
+
+logger = logging.getLogger(__name__)
+
+_COMPILATION_CACHE_SUBDIR = "compilation-cache"
+_XLA_AUTOTUNE_CACHE_SUBDIR = "xla/per-fusion-autotune"
+_XLA_AUTOTUNE_CACHE_DIR_FLAG = "--xla_gpu_per_fusion_autotune_cache_dir"
+_XLA_FLAGS_ENV = "XLA_FLAGS"
+# Object-store home for daily FineStore file sets shared across builds. XLA's
+# per-fusion filename hashes its device/HLO/version key.
+_XLA_AUTOTUNE_REMOTE_PREFIX = "xla-per-fusion-autotune"
+_XLA_AUTOTUNE_CACHE_TTL_DAYS = 14
+_XLA_AUTOTUNE_FETCH_LIMITS = FileSetFetchLimits(max_files=500_000, max_bytes=2 * 1024**3, timeout=300)
+_XLA_AUTOTUNE_DAY_ROLLOVER_GRACE = Duration.from_minutes(15)
+
+
+class _AutotuneCacheRole(enum.StrEnum):
+    UPLOADER = "uploader"
+    FETCHER = "fetcher"
+    NONE = "none"
+
+
+def _autotune_cache_day(now: Timestamp) -> str:
+    return now.add_ms(-_XLA_AUTOTUNE_DAY_ROLLOVER_GRACE.to_ms()).as_formatted_date()[:10]
+
+
+def configure_jax_compilation_cache() -> None:
+    """Place JAX's compilation cache on object storage and XLA's autotune cache on the node.
+
+    The JAX cache defaults to a subdirectory of the active Marin prefix, unless
+    ``JAX_COMPILATION_CACHE_DIR`` or ``jax.config`` already names one. It has to
+    be somewhere every process can read: JAX writes it only from process 0, so a
+    node-local copy would leave every other node cold.
+
+    A remote JAX cache additionally disables JAX's XLA sub-cache derivation,
+    which would otherwise hand XLA's C++ filesystem layer a URL it cannot open,
+    and redirects XLA's per-fusion autotune cache to node-local disk instead.
+    """
+    import jax  # noqa: PLC0415  # optional dep: jax (iris does not depend on jax)
+
+    cache_dir = os.environ.get("JAX_COMPILATION_CACHE_DIR") or jax.config.jax_compilation_cache_dir
+    if not cache_dir:
+        cache_dir = prefix_join(marin_prefix(), _COMPILATION_CACHE_SUBDIR)
+        os.environ["JAX_COMPILATION_CACHE_DIR"] = cache_dir
+        jax.config.update("jax_compilation_cache_dir", cache_dir)
+    logger.info("JAX compilation cache: %s", cache_dir)
+
+    if "://" not in cache_dir:
+        return
+
+    if "JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES" not in os.environ:
+        jax.config.update("jax_persistent_cache_enable_xla_caches", "none")
+    _enable_xla_autotune_cache(os.environ.get(_XLA_FLAGS_ENV, ""))
+
+
+def _enable_xla_autotune_cache(xla_flags: str) -> None:
+    """Point XLA's per-fusion autotune cache at the node-local mount and mirror it remotely.
+
+    Goes through ``XLA_FLAGS`` because JAX derives this path from the compilation
+    cache dir, which is remote. The flag is on ``xla_flags_to_exclude_from_cache_key``,
+    so it stays out of the compilation cache key. XLA opens the directory from C++
+    through ``tsl::Env``, which cannot read an object store, so the live directory
+    is always node-local and FineStore publishes its files as transaction batches.
+
+    GPU only: a TPU or CPU jaxlib aborts on an unknown ``--xla_gpu`` flag.
+
+    The mount arrives with the worker, and VM-cluster workers restart on their own
+    daily schedule. For up to a day after a rollout a task can land on a worker
+    whose mount is absent or unwritable; skip the cache there.
+    """
+    if TaskResources.from_environment().gpu_count == 0:
+        return
+
+    if not os.path.isdir(SCRATCH_CACHE_PATH):
+        logger.info("XLA autotune cache disabled: %s is not mounted", SCRATCH_CACHE_PATH)
+        return
+
+    if any(flag.partition("=")[0] == _XLA_AUTOTUNE_CACHE_DIR_FLAG for flag in xla_flags.split()):
+        return
+
+    # A multigpu task runs one Python process per GPU on the same node-local mount. XLA moves
+    # temporary entries into the cache as it autotunes, so concurrent writers in one directory can
+    # race and leave another process with NOT_FOUND for its temporary file. Isolate the writers;
+    # repeating autotuning per process is cheaper than losing the distributed job.
+    autotune_dir = f"{SCRATCH_CACHE_PATH}/{_XLA_AUTOTUNE_CACHE_SUBDIR}"
+    launched = bool(os.environ.get(LAUNCH_PROVENANCE_ENV))
+    cache_day = _autotune_cache_day(Timestamp.now()) if launched else None
+    if cache_day:
+        # Each day is one top-level node cache entry, reclaimable after it
+        # becomes inactive; unlike a build hash, it does not duplicate entries
+        # for each build sharing the same XLA cache keys.
+        autotune_dir = f"{SCRATCH_CACHE_PATH}/{_XLA_AUTOTUNE_REMOTE_PREFIX}-{cache_day}"
+    process_index = os.environ.get(IRIS_MULTIGPU_PROCESS_INDEX_ENV)
+    if process_index is not None:
+        autotune_dir = f"{autotune_dir}/process-{process_index}"
+    try:
+        os.makedirs(autotune_dir, exist_ok=True)
+    except OSError as exc:
+        logger.info("XLA autotune cache disabled: cannot create %s: %s", autotune_dir, exc)
+        return
+
+    logger.info("XLA per-fusion autotune cache: %s", autotune_dir)
+    # One process per task populates its node-local mount before distributed init's
+    # barrier; only global process 0 uploads additions shared by all equivalent ranks.
+    # Off a real launch the published provenance is absent and the cache stays local.
+    root = _file_set_cache_root(_XLA_AUTOTUNE_REMOTE_PREFIX, cache_day)
+    if root is not None:
+        role = _autotune_cache_role()
+        words = xla_flags.split()
+        autotuning_disabled = "--xla_gpu_autotune_level=0" in words or any(
+            words[index : index + 2] == ["--xla_gpu_autotune_level", "0"] for index in range(len(words) - 1)
+        )
+        # XLA looks up cached configs before choosing a fallback when tuning is disabled.
+        try:
+            if role is _AutotuneCacheRole.UPLOADER and not autotuning_disabled:
+                sync_file_set_cache(root, autotune_dir)
+            elif role is not _AutotuneCacheRole.NONE:
+                fetch_file_set_cache(root, autotune_dir)
+        except Exception:
+            # Optional cache backends can fail with I/O or corrupt-snapshot errors.
+            logger.warning("XLA autotune cache unavailable; continuing with local entries", exc_info=True)
+    os.environ[_XLA_FLAGS_ENV] = f"{xla_flags} {_XLA_AUTOTUNE_CACHE_DIR_FLAG}={autotune_dir}".strip()
+
+
+def _file_set_cache_root(prefix: str, cache_day: str | None) -> str | None:
+    """Return the worker-day root, or None when no remote cache day was selected."""
+    if not cache_day:
+        return None
+    return prefix_join(marin_temp_bucket(_XLA_AUTOTUNE_CACHE_TTL_DAYS, prefix), cache_day)
+
+
+def sync_file_set_cache(root: str, local: str) -> FineStoreDirectory:
+    """Start a file-set synchronizer for the selected worker-day root."""
+    return FineStoreDirectory(root, local, fetch_limits=_XLA_AUTOTUNE_FETCH_LIMITS)
+
+
+def fetch_file_set_cache(root: str, local: str) -> None:
+    """Fetch the selected worker-day root without starting an uploader."""
+    fetch_file_set(root, local, limits=_XLA_AUTOTUNE_FETCH_LIMITS)
+
+
+def _autotune_cache_role() -> _AutotuneCacheRole:
+    """Select one cache fetcher per task and one uploader for the whole job."""
+    job_info = get_job_info()
+    raw_process_index = os.environ.get(IRIS_MULTIGPU_PROCESS_INDEX_ENV)
+    if raw_process_index is None:
+        if job_info is None or job_info.task_index == 0:
+            return _AutotuneCacheRole.UPLOADER
+        return _AutotuneCacheRole.FETCHER
+
+    process_index = int(raw_process_index)
+    if process_index == 0:
+        return _AutotuneCacheRole.UPLOADER
+
+    process_count = int(os.environ[IRIS_MULTIGPU_PROCESS_COUNT_ENV])
+    num_tasks = job_info.num_tasks if job_info is not None else 1
+    processes_per_task = process_count // num_tasks
+    if process_index % processes_per_task == 0:
+        return _AutotuneCacheRole.FETCHER
+    return _AutotuneCacheRole.NONE

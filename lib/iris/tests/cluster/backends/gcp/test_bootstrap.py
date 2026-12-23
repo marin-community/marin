@@ -3,7 +3,10 @@
 
 """Tests for worker bootstrap script generation."""
 
+import os
 import re
+import subprocess
+from pathlib import Path
 
 import pytest
 from iris.cluster.config import GcpPlatformConfig, WorkerConfig
@@ -16,7 +19,10 @@ from iris.cluster.platforms.gcp.worker_bootstrap import (
     upstream_registry,
 )
 from iris.cluster.platforms.gcp.workers import GcpWorkerProvider
+from iris.cluster.runtime.docker import EGRESS_BRIDGE, EGRESS_DNS_SERVERS, EGRESS_RESOLV_CONF, EGRESS_RUN_DIR
+from iris.cluster.runtime.sandbox import EGRESS_BLOCKED_CIDRS
 from iris.cluster.service_mode import ServiceMode
+from rigging.port_lease import DYNAMIC_TCP_PORTS
 
 
 def _worker_config(**overrides: object) -> WorkerConfig:
@@ -60,22 +66,17 @@ def test_bootstrap_renders_versioned_runsc_url() -> None:
         assert re.match(r"https://storage\.googleapis\.com/gvisor/releases/release/\d{8}\.\d+/", url), url
 
 
-def test_bootstrap_keeps_task_port_range_below_ephemeral_floor() -> None:
-    """Task named ports must be excluded from kernel ephemeral assignment: a
-    task binds its allocated port only after container setup, and an outbound
-    socket handed that port in the window kills the task with EADDRINUSE
-    (#7392). The default range sits below the ephemeral floor, and the
-    reservation list pins it as defense-in-depth."""
-    script = build_worker_bootstrap_script(_worker_config())
-    assert 'sysctl -w net.ipv4.ip_local_port_range="14000 65535"' in script
-    assert 'sysctl -w net.ipv4.ip_local_reserved_ports="8081,8431,8470-8482,12000-13999"' in script
-
-
-def test_bootstrap_reserves_configured_task_port_range() -> None:
-    """A cluster overriding port_range into the ephemeral span is still
-    protected by the reservation (end bound exclusive, like PortAllocator)."""
-    script = build_worker_bootstrap_script(_worker_config(port_range="20000-25000"))
-    assert 'sysctl -w net.ipv4.ip_local_reserved_ports="8081,8431,8470-8482,20000-24999"' in script
+@pytest.mark.parametrize("custom_task_range", [False, True])
+def test_bootstrap_reserves_shared_and_configured_port_ranges(custom_task_range: bool) -> None:
+    overrides = {"port_range": "25000-26000"} if custom_task_range else {}
+    script = build_worker_bootstrap_script(_worker_config(**overrides))
+    reservation = re.search(r'sysctl -w net\.ipv4\.ip_local_reserved_ports="([^"]+)"', script)
+    assert reservation is not None
+    reserved = set(reservation[1].split(","))
+    shared_range = f"{DYNAMIC_TCP_PORTS.start}-{DYNAMIC_TCP_PORTS.stop - 1}"
+    assert {shared_range, "8081", "8431", "8470-8482"} <= reserved
+    if custom_task_range:
+        assert "25000-25999" in reserved
 
 
 def test_bootstrap_rejects_malformed_task_port_range() -> None:
@@ -246,3 +247,51 @@ def test_gcp_provider_resolve_image_requires_zone_for_mirrored_upstream() -> Non
         provider.resolve_image("ghcr.io/org/img:v1")
     with pytest.raises(ValueError, match="zone is required"):
         provider.resolve_image("ubuntu:24.04")
+
+
+_STUB_DOCKER = """#!/bin/bash
+[ "$1 $2" = "network inspect" ] && exit 1
+exit 0
+"""
+# Records every iptables call; `-C` (check) reports no rule, and a call that
+# matches $FAIL_ON fails, standing in for a host that rejects that rule.
+_STUB_IPTABLES = """#!/bin/bash
+echo "$*" >> "$IPTABLES_LOG"
+case "$*" in *" -C "*|"-C "*) exit 1;; esac
+[ -n "$FAIL_ON" ] && [[ "$*" == *"$FAIL_ON"* ]] && exit 1
+exit 0
+"""
+
+
+def _run_egress_filter_install(tmp_path: Path, fail_on: str) -> tuple[Path, list[str]]:
+    """Run the bootstrap's egress-filter section with stubbed sudo/docker/iptables."""
+    script = build_worker_bootstrap_script(_worker_config())
+    start = script.index("# Egress filter for")
+    end = script.index("\nfi\n", script.index("if install_iris_egress_filter")) + len("\nfi\n")
+    run_dir = tmp_path / "run"
+    section = script[start:end].replace(EGRESS_RUN_DIR, str(run_dir))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in {"sudo": '#!/bin/bash\nexec "$@"\n', "docker": _STUB_DOCKER, "iptables": _STUB_IPTABLES}.items():
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    log = tmp_path / "iptables.log"
+    log.touch()
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "IPTABLES_LOG": str(log), "FAIL_ON": fail_on}
+    subprocess.run(["bash", "-c", section], env=env, check=True, capture_output=True)
+    resolv_conf = Path(EGRESS_RESOLV_CONF.replace(EGRESS_RUN_DIR, str(run_dir)))
+    return resolv_conf, log.read_text().splitlines()
+
+
+@pytest.mark.parametrize("fail_on", ["", "DOCKER-USER", "INPUT"])
+def test_bootstrap_writes_egress_marker_only_after_every_rule_is_installed(tmp_path, fail_on) -> None:
+    """The worker runs INTERNET tasks only while the resolv.conf marker exists; a failed rule must leave none."""
+    resolv_conf, iptables_calls = _run_egress_filter_install(tmp_path, fail_on)
+
+    if fail_on:
+        assert not resolv_conf.exists()
+        return
+    assert resolv_conf.read_text() == "".join(f"nameserver {server}\n" for server in EGRESS_DNS_SERVERS)
+    assert {f"-A IRIS-EGRESS -d {cidr} -j DROP" for cidr in EGRESS_BLOCKED_CIDRS} <= set(iptables_calls)
+    assert f"-I DOCKER-USER -i {EGRESS_BRIDGE} -j IRIS-EGRESS" in iptables_calls
+    assert f"-I INPUT -i {EGRESS_BRIDGE} -j DROP" in iptables_calls
