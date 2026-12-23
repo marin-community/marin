@@ -225,10 +225,11 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
             "WORKDIR /workspace\n"
         ),
         check=(
-            'node -e \'const three = require("/opt/scene/node_modules/three");'
-            "const scene = new three.Scene();"
-            "scene.add(new three.Mesh(new three.BoxGeometry(1, 1, 1), new three.MeshBasicMaterial()));"
-            "console.log(three.REVISION, scene.children.length)' "
+            "node --input-type=module -e 'import * as THREE from "
+            '"/opt/scene/node_modules/three/build/three.module.js";'
+            "const scene = new THREE.Scene();"
+            "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()));"
+            "console.log(THREE.REVISION, scene.children.length)' "
             "&& chromium --version"
         ),
         proven=False,

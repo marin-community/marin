@@ -33,7 +33,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger("blueprint-graders")
 
 POOL = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.v3.parquet"
-OUT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_blueprints/graders.parquet"
+COMBINED = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_blueprints/graders.parquet"
+OUT = COMBINED
 REPORT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_blueprints/graders.json"
 COLUMNS = (
     "POOL_TASK_KEY",
@@ -162,6 +163,28 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
     return out, {"stated_compositions": stated, "agreeing_compositions": agree}
 
 
+def per_source(out: str, source: str) -> str:
+    """The grader file of one source, beside the combined file the pilot reads."""
+    slug = source.lower().replace("/", "_").replace(":", "_").replace(" ", "_")
+    return str(StoragePath(out).parent / "graders" / f"{slug}.parquet")
+
+
+def merge(path: str, rows: list[dict[str, Any]]) -> None:
+    """Write one source's grader rows, and rebuild the combined file from every source's own file."""
+    schema = pa.schema([(name, pa.string()) for name in COLUMNS])
+    destination = StoragePath(path)
+    destination.parent.mkdirs()
+    with destination.open("wb") as stream:
+        pq.write_table(pa.Table.from_pylist(rows, schema=schema), stream)
+    combined = destination.parent.parent / StoragePath(COMBINED).name
+    everything: list[dict[str, Any]] = []
+    for part in sorted(destination.parent.ls())[:100]:
+        with StoragePath(part).open("rb") as stream:
+            everything.extend(pq.read_table(stream).to_pylist())
+    with combined.open("wb") as stream:
+        pq.write_table(pa.Table.from_pylist(everything, schema=schema), stream)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pool", default=POOL)
@@ -176,30 +199,30 @@ def main() -> None:
     missing = wanted - set(pool)
     if missing:
         raise ValueError(f"the pool has no rows of {sorted(missing)}")
-    rows: list[dict[str, Any]] = []
     report: dict[str, Any] = {}
     for rule in rules:
         logger.info("%s: reading its upstream dataset", rule.source)
-        table = identity(rule)
-        built, stats = graded_rows(rule, pool[rule.source], table)
-        rows.extend(built)
+        try:
+            table = identity(rule)
+            built, stats = graded_rows(rule, pool[rule.source], table)
+        except ValueError as error:
+            # A join this lane cannot verify contributes no graders: a wrong reference would grade the
+            # right answer wrong, which is worse than holding the source.
+            logger.error("%s: %s", rule.source, error)
+            report[rule.source] = {"join_failed": str(error)[:1200]}
+            continue
+        merge(per_source(arguments.out, rule.source), built)
         graded = sum(1 for row in built if row["GRADER"] is not None)
-        repaired = sum(1 for row in built if row["TASK"] is not None)
         report[rule.source] = {
             "pool_rows": len(pool[rule.source]),
             "upstream_rows": len(table["ordered"]),
             "graded": graded,
-            "repaired_task_text": repaired,
+            "repaired_task_text": sum(1 for row in built if row["TASK"] is not None),
             "ungradeable": len(built) - graded,
             "build": rule.build,
             **stats,
         }
         logger.info("%s: %d graded, %d ungradeable", rule.source, graded, len(built) - graded)
-    table_out = pa.Table.from_pylist(rows, schema=pa.schema([(name, pa.string()) for name in COLUMNS]))
-    destination = StoragePath(arguments.out)
-    destination.parent.mkdirs()
-    with destination.open("wb") as stream:
-        pq.write_table(table_out, stream)
     StoragePath(arguments.report).write_text(
         json.dumps(
             {"pool": arguments.pool, "read_at": datetime.now(UTC).isoformat(), "sources": report},
