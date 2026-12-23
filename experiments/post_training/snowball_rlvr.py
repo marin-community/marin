@@ -88,19 +88,20 @@ _RLVR_PILOT = replace(
 )
 
 _RLVR_LONG = replace(
-    _TRAIN_LONG_AGENTIC,
+    _TRAIN_LONG_AGENTIC.with_updates(50),
     name="rlvr-long",
     tasks=DEFAULT_RLVR_TASKS,
     tasks_input="optional",
     accepts_init=True,
     allow_remote_judge=True,
+    keep_every=2,
     recipe=replace(
         _TRAIN_LONG_AGENTIC.recipe,
         layout=replace(_TRAIN_LONG_AGENTIC.recipe.layout, priority="interactive"),
         config=_TRAIN_LONG_AGENTIC.recipe.config.merge(SNOWBALL_RLVR_PATCH),
     ),
     temporary_output=False,
-    budget="256 H100s (cw-rno2a, interactive); multi-domain RLVR + #115 closure compiler",
+    budget="256 H100s (cw-rno2a, interactive); 50-step multi-domain RLVR + #115 closure compiler",
 )
 
 SNOWBALL_RLVR = ModelPresets(
