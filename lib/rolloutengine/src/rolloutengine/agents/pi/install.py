@@ -6,13 +6,15 @@
 Harbor's installed agents fetch their own agent in setup, and so does this module: a task image
 carries the task's environment, not Pi. A ``PiInstall`` pins a Node distribution and an npm package
 by version and hash; the runner builds one bundle per pinned pair on the host and uploads it into the
-task machine, where Pi lands beside its MCP extension at ``INSTALLED_PI_DIR``.
+task machine, where the bundle's ``bin`` provides Node and Pi, and its ``node_modules`` is the layout
+the MCP extension path names.
 """
 
 import asyncio
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -24,9 +26,10 @@ from pathlib import Path
 from rolloutengine.agents.environment import MachineEnvironment
 
 INSTALLED_PI_DIR = "/opt/harbor-pi"
-"""Where an installed Pi lives, alongside the MCP extension its config expects."""
+"""Where an installed Pi lives, with the ``bin`` and ``node_modules`` layout its configuration expects."""
 BUNDLE_FILENAME = "pi-bundle.tar.gz"
 BUNDLE_DIR = "bundle"
+BUILD_TIMEOUT_SECONDS = 600
 _NODE_EXTRACT_DIR = "node"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _bundles: dict[str, Path] = {}
@@ -51,6 +54,11 @@ class PiInstall:
             raise ValueError("Pi's install requires an npm package")
         if not self.version:
             raise ValueError("Pi's install requires the version it provides")
+
+    @property
+    def bin_directory(self) -> str:
+        """The directory in the task machine that holds the bundle's Node and Pi."""
+        return f"{INSTALLED_PI_DIR}/bin"
 
     @property
     def key(self) -> str:
@@ -90,8 +98,11 @@ def _build(install: PiInstall) -> Path:
         [str(node / "bin" / "npm"), "install", "--global", "--prefix", str(prefix), install.package],
         check=True,
         env=environment,
-        timeout=600,
+        timeout=BUILD_TIMEOUT_SECONDS,
     )
+    # Pi's launcher is a Node script, so the bundle carries the Node runtime npm just installed for.
+    shutil.copy2(node / "bin" / "node", prefix / "bin" / "node")
+    (prefix / "node_modules").symlink_to("lib/node_modules")
     tarball = root / BUNDLE_FILENAME
     with tarfile.open(tarball, "w:gz") as archive:
         archive.add(prefix, arcname=BUNDLE_DIR)
@@ -100,7 +111,7 @@ def _build(install: PiInstall) -> Path:
 
 def _download(url: str, sha256: str, destination: Path) -> None:
     digest = hashlib.sha256()
-    with urllib.request.urlopen(url, timeout=600) as response, destination.open("wb") as target:
+    with urllib.request.urlopen(url, timeout=BUILD_TIMEOUT_SECONDS) as response, destination.open("wb") as target:
         while chunk := response.read(1 << 20):
             digest.update(chunk)
             target.write(chunk)
@@ -120,4 +131,4 @@ async def install_pi_bundle(install: PiInstall, environment: MachineEnvironment)
         f"rm -f {remote} && chmod -R a+rX {INSTALLED_PI_DIR}",
         user="root",
     )
-    return f"{INSTALLED_PI_DIR}/bin"
+    return install.bin_directory

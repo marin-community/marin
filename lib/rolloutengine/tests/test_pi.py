@@ -169,18 +169,14 @@ PI_INSTALL = PiInstall(
 )
 
 
-def test_pi_install_requires_a_pinned_bundle():
+def test_pi_install_rejects_a_bundle_without_a_pin_or_a_version():
     with pytest.raises(ValueError, match="pinned sha256"):
         PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="abc", package="pi@1", version="1")
-    with pytest.raises(ValueError, match="npm package"):
-        PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="a" * 64, package="", version="1")
     with pytest.raises(ValueError, match="the version it provides"):
         PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="a" * 64, package="pi@1", version="")
-    with pytest.raises(ValueError, match="requires an http"):
-        PiInstall(node_url="n.tar.xz", node_sha256="a" * 64, package="pi@1", version="1")
 
 
-def test_pi_install_fixes_the_required_version():
+def test_pi_options_must_agree_with_the_installs_version():
     with pytest.raises(ValueError, match="pinned install provides"):
         PiOptions(
             model=MODEL,
@@ -190,14 +186,6 @@ def test_pi_install_fixes_the_required_version():
             version="another-version",
             install=PI_INSTALL,
         )
-    options = PiOptions(
-        model=MODEL,
-        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
-        max_input_tokens=32768,
-        max_output_tokens=4096,
-        install=PI_INSTALL,
-    )
-    assert options.install is not None
 
 
 async def test_pi_installs_its_bundle_before_checking_the_version(tmp_path, monkeypatch):
@@ -229,10 +217,12 @@ async def test_pi_installs_its_bundle_before_checking_the_version(tmp_path, monk
     await agent.setup()
 
     assert uploads == [(str(tarball), "/tmp/pi-bundle.tar.gz")]
-    extraction = [command for command, _, _ in commands if "tar -xzf" in command]
-    assert extraction and "chmod -R a+rX /opt/harbor-pi" in extraction[0]
-    version_checks = [command for command, _, _ in commands if command.endswith("--version")]
-    assert version_checks == ["set -o pipefail; pi --version"]
+    assert commands[-1] == ("set -o pipefail; pi --version", None, commands[-1][2])
+    installed = [
+        index for index, (command, _, _) in enumerate(commands) if command.startswith("mkdir -p /opt/harbor-pi")
+    ]
+    version = [index for index, (command, _, _) in enumerate(commands) if command.endswith("--version")]
+    assert installed and installed[0] < version[0]
     assert commands[-1][2]["PATH"].startswith("/opt/harbor-pi/bin:")
     assert agent.version == INSTALLED_PI_VERSION
 

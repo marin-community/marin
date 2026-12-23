@@ -31,7 +31,7 @@ from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
-from rolloutengine.agents.pi.install import INSTALLED_PI_DIR, PiInstall, install_pi_bundle
+from rolloutengine.agents.pi.install import PiInstall, install_pi_bundle
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
@@ -593,7 +593,7 @@ class PiAgent:
         }
         if options.install is not None:
             # An installed Pi brings its own Node, which the shell must find before any image copy.
-            self.extra_env["PATH"] = f"{INSTALLED_PI_DIR}/bin:/usr/local/bin:/usr/bin:/bin"
+            self.extra_env["PATH"] = f"{options.install.bin_directory}:/usr/local/bin:/usr/bin:/bin"
             self.version = options.version or options.install.version
 
     async def setup(self) -> None:
