@@ -46,9 +46,11 @@ from experiments.evaluation.benchmarks.swebench_pro import (
     SWEBENCH_PRO_MAX_INPUT_TOKENS,
     SWEBENCH_PRO_MAX_OUTPUT_TOKENS,
 )
+from experiments.evaluation.benchmarks.terminal_bench import (
+    TERMINAL_BENCH_2_1_ARCHIVE_SHA256,
+    TERMINAL_BENCH_2_1_COMMIT,
+)
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
-from experiments.post_training.task_curation.harbor_packages import package_rows
-from experiments.post_training.task_curation.pipeline import HarborHubSource
 from experiments.post_training.task_curation.source import RlDataSource
 
 logger = logging.getLogger(__name__)
@@ -215,11 +217,12 @@ TERMINAL_BENCH_2_1 = HarborDataset(
     recipe="terminal-bench-2.1",
     benchmark="terminal-bench-2.1",
     title="Terminal-Bench 2.1",
-    # Harbor Hub terminal-bench/terminal-bench-2-1, ref 6.
-    source=HarborHubSource(
-        "terminal-bench/terminal-bench-2-1",
-        "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a",
-        read=package_rows,
+    # The 89-task tree at the pinned commit; the Harbor Hub release URL no longer serves the pinned bytes.
+    source=github_packages(
+        "harbor-framework/terminal-bench-2-1",
+        TERMINAL_BENCH_2_1_COMMIT,
+        TERMINAL_BENCH_2_1_ARCHIVE_SHA256,
+        root="tasks",
     ),
     version=VERSION,
     attempt_timeout=TERMINAL_BENCH_ATTEMPT_TIMEOUT,

@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import requests
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import NetworkPolicy
@@ -38,6 +39,7 @@ from experiments.evaluation.benchmarks.agentic import (
     SWEBENCH_ENVIRONMENT,
     SWEBENCH_MULTILINGUAL,
     SWEBENCH_WORKSPACE,
+    TERMINAL_BENCH_2_1,
     sources,
 )
 from experiments.evaluation.benchmarks.harbor import (
@@ -65,6 +67,7 @@ from experiments.post_training.task_curation.harbor_packages import (
     stage_archive_packages,
     stage_repository_packages,
 )
+from experiments.post_training.task_curation.pipeline import HarborArchiveSource
 
 IMAGE = "alexgshaw/fixture:20251031"
 DIGEST = "sha256:" + "1" * 64
@@ -171,6 +174,25 @@ def test_nested_huggingface_repository_stages_packages_under_root(tmp_path, monk
         root="tasks",
     )
     assert sorted(path.name for path in (output / "tasks").iterdir()) == ["task_001.tar.gz", "task_002.tar.gz"]
+
+
+@pytest.mark.data_integration
+@pytest.mark.timeout(600)
+def test_terminal_bench_2_1_archive_serves_the_packages_of_its_pinned_tree(tmp_path):
+    """The declared commit archive matches its digest and carries the 89 packages the image lock covers."""
+    source = TERMINAL_BENCH_2_1.source
+    assert isinstance(source, HarborArchiveSource)
+    staged = tmp_path / "staged"
+    with requests.get(source.url, stream=True, timeout=(10, 120)) as response:
+        response.raise_for_status()
+        response.raw.decode_content = True
+        stage_archive_packages(response.raw, source.sha256, source.root, StoragePath(str(staged)), source.packages)
+    packages = {path.name.removesuffix(".tar.gz") for path in (staged / "tasks").iterdir()}
+    locked = {
+        reference.rsplit("/", 1)[1].rsplit(":", 1)[0] for reference in image_lock(TERMINAL_BENCH_2_1.image_lock_name)
+    }
+    assert packages == locked
+    assert len(packages) == 89
 
 
 def test_a_harbor_repository_publishes_one_agent_item_per_package(tmp_path, local_graph, monkeypatch):
