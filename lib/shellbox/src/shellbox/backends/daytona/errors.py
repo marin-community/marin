@@ -207,8 +207,8 @@ def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
 
     Error text is preserved so provider rejections are diagnosable, with URL userinfo, auth headers, token-like
     values and query secrets scrubbed and the result bounded in length. The error code and request ID are kept only
-    when they look like machine-readable identifiers. The request ID and body come from the outermost error or
-    wrapped cause whose response carried one."""
+    when they look like machine-readable identifiers. The request ID comes from the outermost error or wrapped cause
+    whose response carried one, while scrubbed bodies from every wrapped error are retained."""
     diagnostics: DaytonaErrorDiagnostics = {"provider_sdk_call": "unknown"}
     if isinstance(error.error_code, str) and _ERROR_CODE_PATTERN.fullmatch(error.error_code):
         diagnostics["provider_error_code"] = error.error_code
