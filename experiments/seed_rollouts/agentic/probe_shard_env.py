@@ -104,29 +104,31 @@ async def create(row: dict, *, org: str, mode: str) -> dict:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, help="Dispatchable manifest parquet.")
-    parser.add_argument("--shard", required=True, help="Shard id to probe.")
+    parser.add_argument("--shard", required=True, action="append", help="Shard id to probe; repeatable.")
     parser.add_argument("--org", required=True, choices=sorted(ORG_KEYS), help="Daytona account.")
     parser.add_argument("--mode", default="declarative", help="Daytona image build mode.")
     parser.add_argument("--limit", type=int, default=3, help="How many distinct environments to try.")
     arguments = parser.parse_args()
     configure_coreweave_s3()
-    shard = shard_row(arguments.manifest, arguments.shard)
-    for entry in environments(shard, arguments.limit):
-        report = await create(entry, org=arguments.org, mode=arguments.mode)
-        staged = entry["ENVIRONMENT_FILES"] or ""
-        print(
-            json.dumps(
-                {
-                    "task": entry["POOL_TASK_KEY"],
-                    "environment_files_bytes": len(staged),
-                    "environment_files": staged[:400],
-                    "environment": entry["ENVIRONMENT"][:500],
-                    **report,
-                },
-                sort_keys=True,
-            ),
-            flush=True,
-        )
+    for shard_id in arguments.shard:
+        shard = shard_row(arguments.manifest, shard_id)
+        for entry in environments(shard, arguments.limit):
+            report = await create(entry, org=arguments.org, mode=arguments.mode)
+            staged = entry["ENVIRONMENT_FILES"] or ""
+            print(
+                json.dumps(
+                    {
+                        "shard": shard_id,
+                        "task": entry["POOL_TASK_KEY"],
+                        "environment_files_bytes": len(staged),
+                        "environment_files": staged[:300],
+                        "environment": entry["ENVIRONMENT"][:400],
+                        **report,
+                    },
+                    sort_keys=True,
+                ),
+                flush=True,
+            )
 
 
 if __name__ == "__main__":
