@@ -76,6 +76,7 @@ def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str) -> 
         "--no-wait",
         "--",
         "uv",
+        "run",
         "--no-sync",
         "python",
         RUNNER,
