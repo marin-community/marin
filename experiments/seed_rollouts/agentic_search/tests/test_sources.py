@@ -10,7 +10,7 @@ from verifyit.modes.grade_judge import grade_judge_candidate
 
 from experiments.post_training.task_curation.datasets.openresearcher.environment import ACTOR_IMAGE
 from experiments.seed_rollouts.agentic_search import sources
-from experiments.seed_rollouts.agentic_search.corpus_support import Row
+from experiments.seed_rollouts.agentic_search.corpus_support import Row, SupportRecord
 from experiments.seed_rollouts.agentic_search.rebuild_pool import update_row
 
 
@@ -104,13 +104,22 @@ def test_update_row_writes_the_environment_grader_and_prompt_columns() -> None:
         question="Who directed Move?",
         reference="Stuart Rosenberg",
     )
-    record = {
-        "bucket": sources.SUPPORTED,
-        "support_kind": "answer_terms",
-        "support": 0.5,
-        "question_support": 0.75,
-        "language": "en",
-    }
+    record = SupportRecord(
+        source=sources.DEEP_RESEARCH_SOURCE,
+        task_id="artillerywu_deepresearch_9k:0",
+        upstream_row="DeepResearch-9K/train-00000-of-00001.parquet:0",
+        probe="Who directed Move?",
+        support_kind="answer_terms",
+        support_terms=4,
+        support=0.5,
+        question_terms=4,
+        question_support=0.75,
+        bucket=sources.SUPPORTED,
+        docids=("doc-1",),
+        scores=(12.0,),
+        with_hits=True,
+        language="en",
+    )
     updated = update_row(row, upstream_row=upstream, record=record)
     assert updated["HARNESS"] == "shell"
     assert updated["MODE_BASIS"] == "row_environment"

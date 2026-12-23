@@ -16,7 +16,8 @@ import json
 import os
 import subprocess
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,8 @@ from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation.datasets.openresearcher.environment import RETRIEVAL
+from experiments.post_training.task_curation.datasets.openresearcher.index import manifest_sha256
+from experiments.post_training.task_curation.datasets.openresearcher.retrieval import INDEX_DIRECTORY, STATE_NAME
 from experiments.post_training.task_curation.datasets.openresearcher.runtime import ensure_runtime, java_home
 from experiments.seed_rollouts.agentic_search.sources import (
     DEEP_RESEARCH_9K_FILE,
@@ -49,12 +52,17 @@ INDEX_DOCUMENTS = 8_407_300
 DEFAULT_OUTPUT = "s3://marin-us-east-02a/marin/rl-data/atlas/offline-search/agentic-search/2026.12.23.1"
 TOKENIZER_REPO = "Qwen/Qwen3-0.6B"
 TOKENIZER_FILES = ("config.json", "merges.txt", "tokenizer.json", "tokenizer_config.json", "vocab.json")
-STATE_NAME = "state.json"
-INDEX_DIRECTORY = "index/bm25"
 QUERY_BATCH = 64
 SUPPORT_THRESHOLDS = (0.4, 0.6, 0.8)
 
 DATASETS_ROOT = Path(__file__).resolve().parents[2] / "post_training" / "task_curation" / "datasets"
+
+
+class SupportTarget(StrEnum):
+    """Which row text the support metric checks against the retrieved evidence."""
+
+    ANSWER = "answer_terms"
+    REQUEST = "request_terms"
 
 
 @dataclass(frozen=True)
@@ -69,12 +77,32 @@ class Row:
     reference: str | None
 
 
+@dataclass(frozen=True)
+class SupportRecord:
+    """The measured retrieval support and bucket of one row."""
+
+    source: str
+    task_id: str
+    upstream_row: str
+    probe: str
+    support_kind: str
+    support_terms: int
+    support: float
+    question_terms: int
+    question_support: float
+    bucket: str
+    docids: tuple[str, ...]
+    scores: tuple[float, ...]
+    with_hits: bool
+    language: str
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> "SupportRecord":
+        return cls(**{**data, "docids": tuple(data["docids"]), "scores": tuple(data["scores"])})
+
+
 def bytes_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def manifest_sha256(files: list[dict[str, Any]]) -> str:
-    return bytes_sha256((json.dumps(files, indent=2) + "\n").encode())
 
 
 def load_upstream() -> tuple[list[Row], list[Row]]:
@@ -259,15 +287,15 @@ def collapse(text: str) -> str:
 
 
 def measure_rows(
-    rows: list[Row], answers: dict[str, list[dict[str, Any]]], *, reference_is_answer: bool
-) -> list[dict[str, Any]]:
+    rows: list[Row], answers: dict[str, list[dict[str, Any]]], *, target: SupportTarget
+) -> list[SupportRecord]:
     records = []
     for row in rows:
         probe = collapse(row.question)
         hits = answers.get(probe, [])
         evidence = "\n".join(hit["snippet"] for hit in hits)
         evidence_terms = distinctive_terms(evidence)
-        target_text = row.reference if reference_is_answer else row.question
+        target_text = row.reference if target is SupportTarget.ANSWER else row.question
         if target_text is None:
             raise ValueError(f"{row.task_id}: missing reference text")
         target_terms = distinctive_terms(target_text)
@@ -276,61 +304,62 @@ def measure_rows(
         question_support = (
             round(len(question_terms & evidence_terms) / len(question_terms), 6) if question_terms else 0.0
         )
-        record = {
-            "source": row.source,
-            "task_id": row.task_id,
-            "upstream_row": row.upstream_row,
-            "probe": probe,
-            "support_kind": "answer_terms" if reference_is_answer else "request_terms",
-            "support_terms": len(target_terms),
-            "support": target_support,
-            "question_terms": len(question_terms),
-            "question_support": question_support,
-            "bucket": support_bucket(len(target_terms), target_support),
-            "docids": [hit["docid"] for hit in hits],
-            "scores": [round(float(hit["score"]), 6) for hit in hits],
-            "with_hits": bool(hits),
-            "language": "zh" if is_cjk_request(row.question) else "en",
-        }
-        records.append(record)
+        records.append(
+            SupportRecord(
+                source=row.source,
+                task_id=row.task_id,
+                upstream_row=row.upstream_row,
+                probe=probe,
+                support_kind=target.value,
+                support_terms=len(target_terms),
+                support=target_support,
+                question_terms=len(question_terms),
+                question_support=question_support,
+                bucket=support_bucket(len(target_terms), target_support),
+                docids=tuple(hit["docid"] for hit in hits),
+                scores=tuple(round(float(hit["score"]), 6) for hit in hits),
+                with_hits=bool(hits),
+                language="zh" if is_cjk_request(row.question) else "en",
+            )
+        )
     return records
 
 
-def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
+def summarize(records: list[SupportRecord]) -> dict[str, Any]:
     by_source: dict[str, Any] = {}
     for source in (DEEP_RESEARCH_SOURCE, OPEN_DEEP_RESEARCH_SOURCE):
-        selected = [record for record in records if record["source"] == source]
+        selected = [record for record in records if record.source == source]
         total = len(selected)
-        buckets = Counter(record["bucket"] for record in selected)
+        buckets = Counter(record.bucket for record in selected)
         by_source[source] = {
             "rows": total,
-            "with_hits": sum(record["with_hits"] for record in selected),
-            "documents": len({docid for record in selected for docid in record["docids"]}),
+            "with_hits": sum(record.with_hits for record in selected),
+            "documents": len({docid for record in selected for docid in record.docids}),
             "buckets": dict(sorted(buckets.items())),
             "supported_fraction": round(buckets["supported"] / total, 6) if total else 0.0,
-            "mean_support": round(sum(record["support"] for record in selected) / total, 6) if total else 0.0,
+            "mean_support": round(sum(record.support for record in selected) / total, 6) if total else 0.0,
             "mean_question_support": (
-                round(sum(record["question_support"] for record in selected) / total, 6) if total else 0.0
+                round(sum(record.question_support for record in selected) / total, 6) if total else 0.0
             ),
             "support_by_threshold": {
-                str(threshold): sum(record["support"] >= threshold for record in selected)
+                str(threshold): sum(record.support >= threshold for record in selected)
                 for threshold in SUPPORT_THRESHOLDS
             },
-            "by_language": dict(sorted(Counter(record["language"] for record in selected).items())),
+            "by_language": dict(sorted(Counter(record.language for record in selected).items())),
             "supported_by_language": {
                 language: {
                     "rows": count,
                     "supported": sum(
-                        1 for record in selected if record["language"] == language and record["bucket"] == "supported"
+                        1 for record in selected if record.language == language and record.bucket == "supported"
                     ),
                 }
-                for language, count in sorted(Counter(record["language"] for record in selected).items())
+                for language, count in sorted(Counter(record.language for record in selected).items())
             },
         }
     return {"sources": by_source, "support_threshold": SUPPORT_THRESHOLD, "rows": len(records)}
 
 
-def load_support(root: str) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+def load_support(root: str) -> tuple[dict[str, SupportRecord], dict[str, Any]]:
     """Read a published support snapshot and refuse bytes that differ from its manifest."""
     base = StoragePath(root)
     manifest = json.loads((base / "manifest.json").read_text())
@@ -338,10 +367,10 @@ def load_support(root: str) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     expected = manifest["retrieval"]["snapshot_sha256"]
     if bytes_sha256(snapshot) != expected:
         raise ValueError(f"{root}/support.jsonl: SHA-256 does not match the pinned {expected}")
-    records = [json.loads(line) for line in snapshot.splitlines()]
+    records = [SupportRecord.from_json(json.loads(line)) for line in snapshot.splitlines()]
     if len(records) != manifest["summary"]["rows"]:
         raise ValueError(f"{root}: manifest says {manifest['summary']['rows']} rows, snapshot has {len(records)}")
-    return {str(record["task_id"]): record for record in records}, manifest
+    return {record.task_id: record for record in records}, manifest
 
 
 def main() -> None:
@@ -358,11 +387,13 @@ def main() -> None:
     all_rows = [*deep_research, *open_deep_research]
     probes = [collapse(row.question) for row in all_rows]
     answers = probe_corpus(probes, arguments.runtime, arguments.root, state, arguments.search_workers)
-    deep_records = measure_rows(deep_research, answers, reference_is_answer=True)
-    open_records = measure_rows(open_deep_research, answers, reference_is_answer=False)
+    deep_records = measure_rows(deep_research, answers, target=SupportTarget.ANSWER)
+    open_records = measure_rows(open_deep_research, answers, target=SupportTarget.REQUEST)
     records = [*deep_records, *open_records]
     summary = summarize(records)
-    snapshot = "".join(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n" for record in records).encode()
+    snapshot = "".join(
+        json.dumps(asdict(record), ensure_ascii=False, sort_keys=True) + "\n" for record in records
+    ).encode()
     manifest = {
         "version": arguments.output.rsplit("/", 1)[-1],
         "builder": "experiments/seed_rollouts/agentic_search/corpus_support.py",

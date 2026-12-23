@@ -7,7 +7,7 @@ The two sources keep every row. Each row gets a canonical TaskSpec carrying the 
 its ``openresearcher-bm25:v1`` tool provider and the ``search``/``get_document`` tools, the prompt with the
 abstention path, and a serialized verifyit judge grader whose inputs are the row's own upstream reference or
 request text. The support bucket measured by ``corpus_support.py`` is recorded as a row label. The proof
-manifest samples every bucket of each source for every teacher; the e2e run executes those shards through
+manifest samples the first rows of each source for every teacher; the e2e run executes those shards through
 ``python -m marin.rollouts.shards``.
 """
 
@@ -25,9 +25,10 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.models import Boxed, StatedFormat, TaskSpec, VerifyitGrader, verifyit_spec
 
+from experiments.post_training.task_curation.datasets.openresearcher.environment import ACTOR_IMAGE
 from experiments.seed_rollouts.agentic.placement import placements
 from experiments.seed_rollouts.agentic.teachers import teachers
-from experiments.seed_rollouts.agentic_search.corpus_support import load_support, load_upstream
+from experiments.seed_rollouts.agentic_search.corpus_support import Row, SupportRecord, load_support, load_upstream
 from experiments.seed_rollouts.agentic_search.sources import (
     ABSTENTION_REWARD,
     DEEP_RESEARCH_SOURCE,
@@ -49,10 +50,6 @@ DEFAULT_OUTPUT = f"{PREFIX}/agentic_search/seed_tasks.filtered.mode.graded.all.s
 DEFAULT_CHANGED = f"{PREFIX}/agentic_search/source_rows.parquet"
 DEFAULT_PROOF = f"{PREFIX}/agentic_search/proof"
 DEFAULT_SUPPORT = "s3://marin-us-east-02a/marin/rl-data/atlas/offline-search/agentic-search/2026.12.23.1"
-ACTOR_IMAGE = (
-    "cr.hf.co/open-athena/rl-data-openresearcher-websearch-mcqa"
-    "@sha256:bb831465881deb10bd9433bc03bb95d43b4a640cb5499272e39ac6abf81bd2c6"
-)
 ACTOR_ENVIRONMENT = {
     "type": "image",
     "image": ACTOR_IMAGE,
@@ -65,7 +62,7 @@ def _slug(text: str) -> str:
     return "".join(ch if ch.isalnum() else "_" for ch in text.lower()).strip("_")
 
 
-def update_row(row: dict[str, Any], *, upstream_row: Any, record: dict[str, Any]) -> dict[str, Any]:
+def update_row(row: dict[str, Any], *, upstream_row: Row, record: SupportRecord) -> dict[str, Any]:
     """Bind one pool row to the offline search environment and its declared answer grader."""
     source = row["SOURCE"]
     if source == DEEP_RESEARCH_SOURCE:
@@ -81,15 +78,15 @@ def update_row(row: dict[str, Any], *, upstream_row: Any, record: dict[str, Any]
         grader = open_deep_research_grader(upstream_row.question)
         prompt = open_deep_research_prompt(upstream_row.question)
         answer_format = StatedFormat()
-        extras = {"language": str(record.get("language") or "unknown")}
+        extras = {"language": record.language}
     else:
         raise ValueError(f"Unexpected source in update_row: {source}")
     verifyit_spec(grader)
     labels: dict[str, str] = {
-        "retrieval_support": str(record["bucket"]),
-        "support_kind": str(record["support_kind"]),
-        "support": str(record["support"]),
-        "question_support": str(record.get("question_support", "")),
+        "retrieval_support": record.bucket,
+        "support_kind": record.support_kind,
+        "support": str(record.support),
+        "question_support": str(record.question_support),
         "abstention_reward": str(ABSTENTION_REWARD),
         "upstream_row": upstream_row.upstream_row,
         **extras,
@@ -170,6 +167,90 @@ def proof_manifest(
     return manifest_rows, {source: [row["TASK_ID"] for row in chosen] for source, chosen in selected.items()}
 
 
+def _load_pool(path: str) -> tuple[pa.Table, list[dict[str, Any]]]:
+    with StoragePath(path).open("rb") as handle:
+        table = pq.read_table(handle)
+    rows = table.to_pylist()
+    log.info("loaded %d pool rows from %s", len(rows), path)
+    return table, rows
+
+
+def _update_pool_rows(
+    rows: list[dict[str, Any]], upstream: dict[str, Row], support: dict[str, SupportRecord]
+) -> Counter[str]:
+    seen: Counter[str] = Counter()
+    for position, row in enumerate(rows):
+        source = row.get("SOURCE")
+        if source not in SOURCES:
+            row.setdefault("task_spec", None)
+            continue
+        seen[source] += 1
+        task_id = row["TASK_ID"]
+        upstream_row = upstream.get(task_id)
+        record = support.get(task_id)
+        if upstream_row is None:
+            raise KeyError(f"{task_id}: no pinned upstream row")
+        if record is None:
+            raise KeyError(f"{task_id}: no support measurement record")
+        if record.source != source:
+            raise ValueError(f"{task_id}: support source {record.source} disagrees with {source}")
+        if str(row["TASK"]).strip() != upstream_row.question.strip():
+            raise ValueError(f"{task_id}: pool TASK does not match the upstream question/request")
+        rows[position] = update_row(row, upstream_row=upstream_row, record=record)
+    if seen.get(DEEP_RESEARCH_SOURCE) != 12_974 or seen.get(OPEN_DEEP_RESEARCH_SOURCE) != 2_216:
+        raise RuntimeError(f"Unexpected source row counts in pool: {dict(seen)}")
+    log.info("updated source rows: %s", dict(seen))
+    return seen
+
+
+def _validate_source_rows(rows: list[dict[str, Any]]) -> None:
+    for row in rows:
+        if row.get("SOURCE") not in SOURCES:
+            continue
+        task = TaskSpec.model_validate_json(row["task_spec"])
+        if not isinstance(task.grader, VerifyitGrader):
+            raise ValueError(f"{row['TASK_ID']}: grader is not a verifyit grader")
+        verifyit_spec(task.grader)
+        if set(task.environment_requirements.tool_providers) != {"retrieval"}:
+            raise ValueError(f"{row['TASK_ID']}: missing retrieval provider")
+
+
+def _parquet_bytes(table: pa.Table) -> bytes:
+    sink = pa.BufferOutputStream()
+    pq.write_table(table, sink, compression="zstd")
+    return sink.getvalue().to_pybytes()
+
+
+def _write_pool(path: str, rows: list[dict[str, Any]], schema: pa.Schema, *, overwrite: bool) -> tuple[bytes, str]:
+    if "task_spec" not in schema.names:
+        schema = schema.append(pa.field("task_spec", pa.string()))
+    pool_bytes = _parquet_bytes(pa.Table.from_pylist(rows, schema=schema))
+    pool_revision = hashlib.sha256(pool_bytes).hexdigest()[:12]
+    output = StoragePath(path)
+    if output.exists() and not overwrite:
+        raise FileExistsError(f"{path} exists; pass --overwrite to replace it")
+    output.parent.mkdirs()
+    output.write_bytes(pool_bytes)
+    return pool_bytes, pool_revision
+
+
+def _publish_proof(
+    rows: list[dict[str, Any]],
+    *,
+    pool: str,
+    pool_revision: str,
+    tasks_per_source: int,
+    proof_root: str,
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    manifest_rows, selected = proof_manifest(
+        rows, pool=pool, pool_revision=pool_revision, tasks_per_source=tasks_per_source
+    )
+    proof = StoragePath(proof_root)
+    proof.mkdirs()
+    (proof / "manifest.parquet").write_bytes(_parquet_bytes(pa.Table.from_pylist(manifest_rows)))
+    return manifest_rows, selected
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-pool", default=DEFAULT_POOL)
@@ -187,86 +268,32 @@ def main() -> None:
     upstream = {row.task_id: row for row in (*deep_research, *open_deep_research)}
     log.info("support rows: %d; upstream rows: %d", len(support), len(upstream))
 
-    with StoragePath(arguments.input_pool).open("rb") as handle:
-        table = pq.read_table(handle)
-    rows = table.to_pylist()
-    log.info("loaded %d pool rows from %s", len(rows), arguments.input_pool)
-
-    seen: Counter[str] = Counter()
-    for position, row in enumerate(rows):
-        source = row.get("SOURCE")
-        if source not in SOURCES:
-            row.setdefault("task_spec", None)
-            continue
-        seen[source] += 1
-        task_id = row["TASK_ID"]
-        if task_id not in upstream:
-            raise KeyError(f"{task_id}: no pinned upstream row")
-        if task_id not in support:
-            raise KeyError(f"{task_id}: no support measurement record")
-        upstream_row = upstream[task_id]
-        record = support[task_id]
-        if record["source"] != source:
-            raise ValueError(f"{task_id}: support source {record['source']} disagrees with {source}")
-        if str(row["TASK"]).strip() != upstream_row.question.strip():
-            raise ValueError(f"{task_id}: pool TASK does not match the upstream question/request")
-        rows[position] = update_row(row, upstream_row=upstream_row, record=record)
-    counts = dict(seen)
-    if counts.get(DEEP_RESEARCH_SOURCE) != 12_974 or counts.get(OPEN_DEEP_RESEARCH_SOURCE) != 2_216:
-        raise RuntimeError(f"Unexpected source row counts in pool: {counts}")
-    log.info("updated source rows: %s", counts)
-
-    for row in rows:
-        if row.get("SOURCE") not in SOURCES:
-            continue
-        task = TaskSpec.model_validate_json(row["task_spec"])
-        if not isinstance(task.grader, VerifyitGrader):
-            raise ValueError(f"{row['TASK_ID']}: grader is not a verifyit grader")
-        verifyit_spec(task.grader)
-        if set(task.environment_requirements.tool_providers) != {"retrieval"}:
-            raise ValueError(f"{row['TASK_ID']}: missing retrieval provider")
-
-    schema = table.schema
-    if "task_spec" not in schema.names:
-        schema = schema.append(pa.field("task_spec", pa.string()))
-    pool_table = pa.Table.from_pylist(rows, schema=schema)
-    sink = pa.BufferOutputStream()
-    pq.write_table(pool_table, sink, compression="zstd")
-    pool_bytes = sink.getvalue().to_pybytes()
-    pool_revision = hashlib.sha256(pool_bytes).hexdigest()[:12]
-    output = StoragePath(arguments.output_pool)
-    if output.exists() and not arguments.overwrite:
-        raise FileExistsError(f"{arguments.output_pool} exists; pass --overwrite to replace it")
-    output.parent.mkdirs()
-    output.write_bytes(pool_bytes)
-
+    table, rows = _load_pool(arguments.input_pool)
+    counts = _update_pool_rows(rows, upstream, support)
+    _validate_source_rows(rows)
+    _, pool_revision = _write_pool(arguments.output_pool, rows, table.schema, overwrite=arguments.overwrite)
     source_rows = [row for row in rows if row.get("SOURCE") in SOURCES]
-    changed_table = pa.Table.from_pylist(source_rows, schema=schema)
-    changed_sink = pa.BufferOutputStream()
-    pq.write_table(changed_table, changed_sink, compression="zstd")
     changed = StoragePath(arguments.changed_output)
     changed.parent.mkdirs()
-    changed.write_bytes(changed_sink.getvalue().to_pybytes())
+    schema = (
+        table.schema if "task_spec" in table.schema.names else table.schema.append(pa.field("task_spec", pa.string()))
+    )
+    changed.write_bytes(_parquet_bytes(pa.Table.from_pylist(source_rows, schema=schema)))
 
-    manifest_rows, selected = proof_manifest(
+    manifest_rows, selected = _publish_proof(
         source_rows,
         pool=arguments.output_pool,
         pool_revision=pool_revision,
         tasks_per_source=arguments.tasks_per_source,
+        proof_root=arguments.proof_root,
     )
-    manifest_table = pa.Table.from_pylist(manifest_rows)
-    proof = StoragePath(arguments.proof_root)
-    proof.mkdirs()
-    manifest_sink = pa.BufferOutputStream()
-    pq.write_table(manifest_table, manifest_sink, compression="zstd")
-    (proof / "manifest.parquet").write_bytes(manifest_sink.getvalue().to_pybytes())
     inventory = {
         "input_pool": arguments.input_pool,
         "output_pool": arguments.output_pool,
         "output_pool_revision": pool_revision,
         "changed_output": arguments.changed_output,
         "total_rows": len(rows),
-        "source_rows": counts,
+        "source_rows": dict(counts),
         "support_root": arguments.support_root,
         "support_manifest": support_manifest,
         "proof_manifest": f"{arguments.proof_root}/manifest.parquet",
@@ -274,13 +301,12 @@ def main() -> None:
         "proof_shards": len(manifest_rows),
         "support_buckets": {
             source: dict(
-                sorted(
-                    Counter(support[row["TASK_ID"]]["bucket"] for row in source_rows if row["SOURCE"] == source).items()
-                )
+                sorted(Counter(support[row["TASK_ID"]].bucket for row in source_rows if row["SOURCE"] == source).items())
             )
             for source in SOURCES
         },
     }
+    proof = StoragePath(arguments.proof_root)
     (proof / "inventory.json").write_text(json.dumps(inventory, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
     log.info("done: %s", json.dumps(inventory, sort_keys=True))
 
