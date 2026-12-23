@@ -479,6 +479,7 @@ def build_h100_ladder_run(
     train_data: TrainData = TrainData.V16384,
     steps_per_eval: int | None = None,
     resume_save_interval: timedelta = RESUME_SAVE_INTERVAL,
+    output_path: str | None = None,
 ) -> ArtifactStep[ThroughputResult]:
     """Build one H100 scaling-ladder rung.
 
@@ -493,7 +494,8 @@ def build_h100_ladder_run(
     ``ragged_transport`` picks the XLA kernel when ``model_settings`` select ``moe_implementation=ragged_all_to_all``;
     ``single_process`` runs one JAX process owning every GPU of the task, which its peer-writing kernels need.
     ``train_data`` picks the training data (``TrainData``); ``steps_per_eval`` adds periodic evals (default: the
-    final step only); ``resume_save_interval`` is the rolling temporary checkpoint cadence.
+    final step only); ``resume_save_interval`` is the rolling temporary checkpoint cadence; ``output_path`` pins the
+    run's output root (default: derived from the run's name and version).
     """
     if not run_id.strip():
         raise ValueError("run_id must not be empty")
@@ -752,6 +754,7 @@ def build_h100_ladder_run(
         build_config=build_config,
         deps=(*data_deps, *validation),
         runtime_args={"train_resources": train_resources},
+        override_path=output_path,
     )
 
 
@@ -1105,6 +1108,7 @@ def _layer_skip_rule(
     show_default=True,
     help="Training data (TrainData).",
 )
+@click.option("--output-path", default=None, help="Pin the run's output root (default: derived from name/version).")
 @click.option("--eval-every", type=int, default=None, help="Eval every N steps (default: the final step only).")
 @click.option(
     "--resume-save-minutes",
@@ -1170,6 +1174,7 @@ def main(
     train_data: str,
     eval_every: int | None,
     resume_save_minutes: int,
+    output_path: str | None,
     target_cluster: str | None,
 ) -> ArtifactStep[ThroughputResult]:
     if submit:
@@ -1223,6 +1228,7 @@ def main(
         train_data=TrainData(train_data),
         steps_per_eval=eval_every,
         resume_save_interval=timedelta(minutes=resume_save_minutes),
+        output_path=output_path,
     )
 
 
