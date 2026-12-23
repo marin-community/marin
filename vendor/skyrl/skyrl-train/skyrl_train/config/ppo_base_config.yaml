@@ -274,6 +274,8 @@ trainer:
   resume_mode: latest
   resume_path: null
   restore_dataloader_state: true
+  # Pin the old and new selections and quotas to start fresh Levanter cursors on import.
+  levanter_mix_transition: null
   # Optional OPD stage boundary. Stops after the first optimizer batch whose
   # cumulative teacher-scored tokens reach the budget.
   distillation_token_budget: null

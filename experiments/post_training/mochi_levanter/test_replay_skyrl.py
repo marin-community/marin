@@ -22,7 +22,7 @@ from experiments.post_training.mochi_levanter.replay_online import (
 
 if importlib.util.find_spec("skyrl_train") is not None:
     import torch
-    from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, score_export_lease_path
+    from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, mix_transition_digest, score_export_lease_path
     from omegaconf import open_dict
     from rigging.filesystem.distributed_lock import create_lock
     from rolloutengine.models import ModelTurn
@@ -46,7 +46,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from experiments.post_training.mochi_levanter.learner_process import native_environment
     from experiments.post_training.mochi_levanter.monitoring import policy_metrics
     from experiments.post_training.mochi_levanter.optimizer import learner_optimizer
-    from experiments.post_training.mochi_levanter.training_driver import MochiExperiment, MochiTrainer
+    from experiments.post_training.mochi_levanter.training_driver import MochiExperiment, MochiTrainer, _identity
     from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup, ordered_actions
 else:
     pytest.skip("Requires the SkyRL CPU environment", allow_module_level=True)
@@ -484,7 +484,8 @@ def test_incomplete_upload_does_not_displace_a_recoverable_checkpoint(driver, tm
     }
 
 
-def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, monkeypatch):
+@pytest.fixture
+def checkpoint_driver(tmp_path, monkeypatch):
     cfg = get_default_config()
     with open_dict(cfg):
         cfg.trainer.strategy = "levanter"
@@ -496,18 +497,27 @@ def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path
         cfg.trainer.offload_optimizer_during_rollouts = False
         cfg.trainer.max_ckpts_to_keep = -1
 
-    def save(checkpoint):
-        path = Path(checkpoint)
-        path.mkdir(parents=True)
-        (path / "version").write_text("3")
-        return str(path)
+    def fresh(attempt="reader"):
+        config = cfg.copy()
+        config.runtime.attempt_id = attempt
 
-    def restore(path):
-        return int((Path(path) / "version").read_text())
+        def save(checkpoint):
+            path = Path(checkpoint)
+            path.mkdir(parents=True)
+            (path / "version").write_text(str(trainer.global_step))
+            (path / "data").write_text(_identity(config.data.train_data))
+            (path / "buffer").write_text(_identity(config.trainer.rollout_buffer))
+            return str(path)
 
-    def fresh():
+        def restore(path, *, buffer_identity, data_identity):
+            if (Path(path) / "buffer").read_text() != buffer_identity:
+                raise ValueError("Learner buffer provenance mismatch")
+            if (Path(path) / "data").read_text() != data_identity:
+                raise ValueError("Learner data provenance mismatch")
+            return int((Path(path) / "version").read_text())
+
         trainer = MochiTrainer(
-            cfg=cfg,
+            cfg=config,
             tracker=None,
             tokenizer=SimpleNamespace(pad_token_id=0),
             train_dataset=range(2),
@@ -519,20 +529,132 @@ def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path
         monkeypatch.setattr(trainer, "policy_model", SimpleNamespace(save=save, restore=restore))
         return trainer
 
-    writer = fresh()
+    return fresh
+
+
+@pytest.mark.parametrize("dispatch,age", [(8, 8), (4, 16)])
+def test_explicit_resume_can_expand_dispatch_or_age_with_writer_provenance(tmp_path, checkpoint_driver, dispatch, age):
+    writer, reader = checkpoint_driver("writer"), checkpoint_driver()
+    for trainer in (writer, reader):
+        with open_dict(trainer.cfg):
+            trainer.cfg.data.train_data = ["training"]
+            trainer.cfg.runtime.input_artifacts = {"training": ["tasks", "fixture-v1"]}
+            trainer.cfg.runtime.tokenizer_source = "fixture"
+        buffer = trainer.cfg.trainer.rollout_buffer
+        buffer.batch_policy = "rolling"
+        buffer.refill = "completion"
+        buffer.max_staleness_steps = 8
+        buffer.max_in_flight = 3
+        buffer.dispatch_batches = 4
+        with open_dict(buffer):
+            buffer.groups_per_family = {"math": 1}
+        buffer.object_store_root = "s3://bucket/first"
+    writer.global_step = 200
+    rollout = TrainingContextState(PromptLoaderState({"offset": 27}, [{"uid": "retry"}]), [], "s3://bucket/first")
+    writer._finish_checkpoint_upload_blocking(writer._snapshot_checkpoint(rollout))
+
+    current = reader.cfg.trainer.rollout_buffer
+    current.max_in_flight = 6
+    current.dispatch_batches = dispatch
+    current.max_staleness_steps = age
+    current.object_store_root = "s3://bucket/second"
+    implicit = checkpoint_driver()
+    implicit.cfg.data.train_data = reader.cfg.data.train_data
+    implicit.cfg.trainer.rollout_buffer = current
+    with pytest.raises(ValueError, match="provenance"):
+        implicit.load_checkpoints()
+
+    reader.cfg.trainer.ckpt_path = str(tmp_path / "new")
+    reader.cfg.trainer.resume_path = str(tmp_path / "global_step_200")
+    current.max_staleness_steps = 7
+    with pytest.raises(ValueError, match="max_staleness_steps"):
+        reader.load_checkpoints()
+    current.max_staleness_steps = age
+    current.groups_per_family = {"other": 1}
+    with pytest.raises(ValueError, match="rollout buffer"):
+        reader.load_checkpoints()
+    current.groups_per_family = {"math": 1}
+    current.dispatch_batches = 2
+    with pytest.raises(ValueError, match="dispatch_batches"):
+        reader.load_checkpoints()
+
+    current.dispatch_batches = dispatch
+    step, _ = reader.load_checkpoints()
+    assert step == 200
+
+    # A later restart must use the expanded buffer without importing the original run again.
+    reader.global_step = step + 1
+    reader._finish_checkpoint_upload_blocking(reader._snapshot_checkpoint(rollout))
+    implicit.cfg.trainer.ckpt_path = reader.cfg.trainer.ckpt_path
+    assert implicit.load_checkpoints()[0] == 201
+
+
+def test_mix_transition_checks_artifacts_quotas_and_committed_ledger(tmp_path, checkpoint_driver):
+    writer, reader = checkpoint_driver("writer"), checkpoint_driver()
+    original = {"polaris": 32}
+    updated = {"polaris": 31, "structural": 1}
+    for trainer, pin, groups in ((writer, "old", original), (reader, "new", updated)):
+        with open_dict(trainer.cfg):
+            trainer.cfg.data.train_data = [pin]
+            trainer.cfg.runtime.input_artifacts = {pin: ["train.parquet", pin]}
+            trainer.cfg.runtime.tokenizer_source = "fixture"
+            trainer.cfg.trainer.train_batch_size = trainer.cfg.trainer.policy_mini_batch_size = 32
+            trainer.cfg.trainer.rollout_buffer.batch_policy = "rolling"
+            trainer.cfg.trainer.rollout_buffer.groups_per_family = groups
+    writer.global_step = 35
+    ledger = TrainingContextState(
+        PromptLoaderState({"family_orders": {"polaris": {"epoch": 0, "position": 125}}}, []), [], None
+    )
+    snapshot = writer._snapshot_checkpoint(ledger)
+    writer._finish_checkpoint_upload_blocking(snapshot)
+    cfg = reader.cfg
+    cfg.trainer.ckpt_path = str(tmp_path / "new")
+    cfg.trainer.resume_path = str(tmp_path / "global_step_35")
+    with pytest.raises(ValueError, match="rollout buffer"):
+        reader.load_checkpoints()
+    cfg.trainer.rollout_buffer.groups_per_family = original
+    with pytest.raises(RuntimeError, match="recorded rollout state"):
+        reader.load_checkpoints()
+    cfg.trainer.rollout_buffer.groups_per_family = updated
+    cfg.trainer.levanter_mix_transition = mix_transition_digest(
+        [("train.parquet", "old")], original, [("train.parquet", "new")], updated
+    )
+    cfg.trainer.resume_path = None
+    with pytest.raises(ValueError, match="explicit imported checkpoint"):
+        reader.load_checkpoints()
+    cfg.trainer.resume_path = str(tmp_path / "global_step_35")
+    cfg.runtime.input_artifacts.new[1] = "wrong"
+    with pytest.raises(ValueError, match="inputs and quotas"):
+        reader.load_checkpoints()
+    cfg.runtime.input_artifacts.new[1] = "new"
+    cfg.trainer.rollout_buffer.groups_per_family = {"polaris": 30, "structural": 2}
+    with pytest.raises(ValueError, match="inputs and quotas"):
+        reader.load_checkpoints()
+    cfg.trainer.rollout_buffer.groups_per_family = updated
+    assert reader.load_checkpoints()[0] == 35
+    Path(snapshot.marker_path).unlink()
+    with pytest.raises(ValueError, match="latest committed"):
+        reader.load_checkpoints()
+    Path(snapshot.marker_path).write_text("35")
+    Path(snapshot.rollout_state_path).unlink()
+    with pytest.raises(RuntimeError, match="recorded rollout state"):
+        reader.load_checkpoints()
+
+
+def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, checkpoint_driver):
+    writer = checkpoint_driver("writer")
     writer.global_step = 3
     rollout = TrainingContextState(PromptLoaderState({"offset": 27}, [{"uid": "retry"}]), [], None)
     staged = writer._snapshot_checkpoint(rollout)
-    assert fresh().load_checkpoints() == (0, None)
+    assert checkpoint_driver().load_checkpoints() == (0, None)
     writer._finish_checkpoint_upload_blocking(staged)
-    cfg.runtime.attempt_id = "reader"
-    reader = fresh()
+    reader = checkpoint_driver()
     assert reader.load_checkpoints()[0] == 3
     assert reader._restored_rollout_state == rollout
     version = next(tmp_path.rglob("version"))
     version.write_text("2")
     with pytest.raises(RuntimeError, match="Restored version mismatch"):
-        fresh().load_checkpoints()
+        checkpoint_driver().load_checkpoints()
     Path(staged.rollout_state_path).unlink()
     with pytest.raises(RuntimeError, match="recorded rollout state"):
-        fresh().load_checkpoints()
+        checkpoint_driver().load_checkpoints()
