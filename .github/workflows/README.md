@@ -44,21 +44,18 @@ events, not edits. The launch uses the low-effort `prose-cleanup` Loom profile p
 and reopen events return the existing run instead of starting another. A body that already carries
 the `marin-prose-cleanup` marker skips the launch entirely.
 
-## Agentic lint
+## Pull request reviews
 
-`agentic-lint.yaml` runs a best-effort Loom lint review on a pull request that
-lacks the `agentic-lint` label. The label records that the PR has had a lint
-pass: the `manage-pr` skill applies it at PR creation after the author's local
-`./infra/pre-commit.py --review`, and the Loom session adds it after reporting
-its findings. The launcher runs when a non-draft PR from this repository opens,
-reopens, or becomes ready for review, and only when its author has write access
-or is `marin-ops-agent[bot]`. Pushes to a PR do not launch another review;
-removing the label requests a fresh review of the current head. The idempotency
-key is the PR number and head SHA, so repeated events on one commit reuse a run.
-The review is not a required check, so a failed Loom run does not block merging.
-Loom's `agentic-lint` profile and the workflow's OIDC federation are declared in
-`infra/loom/Pulumi.marin-loom.yaml`; the GitHub profile variable is published
-from `infra/pulumi/github`.
+The GitHub App webhook starts Loom sessions for holistic review and agentic
+lint. The rules and rollout steps live in the
+[Loom deployment guide](../../infra/loom/README.md#pull-request-webhook-rules).
+
+Agentic lint runs when a non-draft PR from this repository
+opens, reopens, or becomes ready for review without the `agentic-lint` label.
+The author needs write access or must be `marin-ops-agent[bot]`. Removing the
+label requests review at the current head. Loom reuses any existing run for
+that PR number and head SHA. The Loom session reviews the published PR and
+adds the label after reporting its findings.
 
 Other GitHub agent entry points use the `github-automation` Loom profile.
 
@@ -68,11 +65,9 @@ rather than the event payload's `author_association`. The payload hides
 private organization membership, so a regular member with private visibility
 appears as `CONTRIBUTOR` and would be skipped. The action asks GitHub for the
 author's effective repository permission with the workflow token and allows
-`write`, `maintain`, or `admin`; a lookup failure logs the API error and denies
-the launch. Bot accounts do not resolve through that endpoint, so the
-pull-request launchers pass `marin-ops-agent[bot]` through the action's
-`allowed-bots` input. Scheduled and label-driven launchers such as prose
-cleanup do not use the check.
+`write`, `maintain`, or `admin`. A lookup failure logs the API error and
+denies the launch. Prose cleanup and `ops-loom-github` also pass an
+`allowed-bots` list so the named bots can launch sessions.
 
 Canary failure workflows launch an independent triage session and continue to
 send the immediate Slack fallback notification. The Iris smoke test still
@@ -80,24 +75,20 @@ uploads screenshots for inspection through the `Marin - Unit` run.
 
 ## Holistic review and deslop
 
-`ops-loom-holistic-review.yaml` launches a whole-change review session for a
+The holistic webhook rule launches a whole-change review session for a
 non-draft pull request from this repository whose author has write access or
-is `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. A gate step reads the pull
-request's size and file patches through the API: the review runs when the
-change has at least 250 changed lines or adds a class, dataclass, or
-`Protocol` under `lib/*/src/` or `experiments/`. The session runs the
-`review-pr` skill in holistic mode with the `pr-holistic-review` profile and maintains
+is `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Each distinct head gets a run in the PR's Loom
+channel. The session reads the `review-pr` skill from the trusted default
+branch. The reviewer maintains
 one compact overview ending in
 `<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
 overview by comment ID, preserving finding numbers and updating their status.
 A separate new top-level comment may announce only new or materially changed
 actionable findings; it links to the overview and uses
 `<!-- marin-holistic-followup:<sha> -->` so it cannot become the overview.
-Unlike the correctness review, the workflow also launches on `synchronize`;
-runs for an earlier head are cancelled, and the session posts nothing when the
-delta since the last reviewed head is under 100 changed lines, touches only
-fixtures or documentation, or consists only of `Deslop` commits. The review is
-advisory and is not a required check.
+On push, the session checks the delta and open findings against the current
+head before updating the overview. A rebase gets a full review. A session
+for a superseded head exits before posting. The review is advisory.
 
 The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
 session when a holistic packet is posted on a pull request carrying
@@ -107,8 +98,7 @@ applies only the packet's mechanical items and the `simplify-code` skill, pushes
 `<!-- marin-deslop:<sha> -->`. The launcher's per-PR idempotency key permits
 one automatic deslop session; follow-up findings are advisory.
 Pull requests without `agent-generated` receive
-committable suggestions and no push. The holistic session ignores a head whose
-delta is only `Deslop` commits, which closes the review-then-deslop loop.
+committable suggestions and no push.
 
 ## Nightshift area reviews
 
@@ -214,7 +204,7 @@ PR description focused on its resulting behavior.
 
 ## SkyRL runtime checks
 
-`Marin - Unit` selects `skyrl-wheel` for SkyRL, its editable Marin and Harbor
+`Marin - Unit` selects `skyrl-wheel` for SkyRL, its editable Marin
 dependencies, or CI tooling changes. It checks the nested lock and runs the
 packaging, launcher, and verifier tests in SkyRL's CPU environment. GPU smoke
 tests run separately; see `docs/dev-guide/skyrl.md`.
