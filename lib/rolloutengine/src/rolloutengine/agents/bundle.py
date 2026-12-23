@@ -21,9 +21,9 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-import threading
 import urllib.request
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 from rolloutengine.agents.environment import MachineEnvironment
@@ -68,34 +68,14 @@ def bin_directory(directory: str) -> str:
     return f"{directory}/bin"
 
 
-class BundleCache:
-    """The bundles one runner built, keyed by the pin that names them."""
-
-    def __init__(self) -> None:
-        self._tarballs: dict[str, Path] = {}
-        self._lock = threading.Lock()
-
-    def tarball(self, bundle: NodeBundle) -> Path:
-        """The cached tarball of ``bundle``, built on this host on first use.
-
-        The tarball holds one top-level ``bundle`` directory whose ``bin`` holds Node, npm and the package's
-        command, so the task machine needs no Node of its own.
-        """
-        with self._lock:
-            if (cached := self._tarballs.get(bundle.key)) is not None and cached.is_file():
-                return cached
-            path = _build(bundle)
-            self._tarballs[bundle.key] = path
-            return path
-
-
-BUNDLES = BundleCache()
-"""The bundles this runner builds; one tarball per pinned Node distribution and package."""
-
-
+@cache
 def bundle_tarball(bundle: NodeBundle) -> Path:
-    """The tarball of ``bundle`` that this runner built, or builds now."""
-    return BUNDLES.tarball(bundle)
+    """The tarball of ``bundle``, built on this host on first use and reused afterwards.
+
+    The tarball holds one top-level ``bundle`` directory whose ``bin`` holds Node and the package's command, so
+    the task machine needs no Node of its own.
+    """
+    return _build(bundle)
 
 
 def _build(bundle: NodeBundle) -> Path:

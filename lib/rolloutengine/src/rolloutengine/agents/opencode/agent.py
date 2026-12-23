@@ -11,7 +11,6 @@ environment, and the harness's ``complete`` replaces the host-authenticated endp
 relay, so the rollout records every request OpenCode sends.
 """
 
-import asyncio
 import json
 import logging
 import shlex
@@ -19,35 +18,30 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
-from taskcompendium.models import TaskSpec
-
 from rolloutengine.agents.bundle import NodeBundle, bin_directory, install_bundle
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.installed import (
+    API_KEY,
+    PROVIDER,
+    RELAY_PORT,
     AgentCommands,
-    ContextLengthExceededError,
-    ModelAuthenticationError,
+    InstalledAgentHarness,
     NonZeroAgentExitCodeError,
+    check_agent_version,
+    raise_classified_agent_failure,
+    run_agent_setup,
     run_installed_agent,
 )
 from rolloutengine.agents.taskcontext import McpServer, mcp_servers, task_instruction
-from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
+from rolloutengine.harness.core import HarnessContext
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import ContextRecovery, RolloutLimits
 
 logger = logging.getLogger(__name__)
 
 OPENCODE_HARNESS = "opencode"
-PROVIDER = "hosted_vllm"
-"""OpenCode's provider name for the policy model, Harbor's name for a hosted vLLM endpoint."""
 PROVIDER_DISPLAY_NAME = "Hosted vLLM"
 OPENAI_COMPATIBLE_PACKAGE = "@ai-sdk/openai-compatible"
 """The provider package OpenCode installs to call an OpenAI-compatible endpoint with chat completions."""
-RELAY_PORT = 8788
-"""The task machine's loopback port of the model relay: Harbor's candidate-model relay port."""
-API_KEY = "EMPTY"
-"""The credential that OpenCode sends. The relay ignores it; the policy model's credentials stay on the host."""
 AGENT_LOGS_DIR = "/logs/agent"
 INSTALLED_AGENT_DIR = "/opt/harbor-opencode"
 """Where the pinned bundle lands, with its ``bin`` holding OpenCode and Node."""
@@ -206,39 +200,7 @@ class OpencodeOptions:
         return document
 
 
-@dataclass(frozen=True)
-class OpencodeHarness(Harness):
-    """A harness that runs OpenCode on the task machine, with the task's MCP servers.
-
-    ``check`` accepts the task's ``mcp:v1`` tool providers, which OpenCode serves as remote MCP servers, and
-    otherwise applies ``AgentHarness.check``. The task context must be one user instruction.
-    """
-
-    required_machine_capabilities = HTTP_SERVICE_CAPABILITIES
-
-    harness: AgentHarness
-
-    @property
-    def context_recovery(self) -> ContextRecovery:
-        return self.harness.context_recovery
-
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
-        task_instruction(task, agent="OpenCode")
-        requirements = task.environment_requirements
-        servers = mcp_servers(requirements.tool_providers)
-        others = {name: provider for name, provider in requirements.tool_providers.items() if name not in servers}
-        self.harness.check(
-            task.model_copy(
-                update={"environment_requirements": requirements.model_copy(update={"tool_providers": others})}
-            ),
-            limits,
-        )
-
-    async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        await self.harness.run(context, session)
-
-
-def opencode_harness(options: OpencodeOptions) -> OpencodeHarness:
+def opencode_harness(options: OpencodeOptions) -> InstalledAgentHarness:
     """A harness that runs OpenCode with ``options`` through the model relay.
 
     OpenCode decides what to do after a reply cut by its output limit, so the harness never ends the attempt
@@ -249,8 +211,10 @@ def opencode_harness(options: OpencodeOptions) -> OpencodeHarness:
     async def run(context: HarnessContext, complete: AgentCompletion) -> None:
         await run_opencode(options, context, complete)
 
-    return OpencodeHarness(
-        AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.NORMALIZED)
+    return InstalledAgentHarness(
+        name="OpenCode",
+        mcp_filter=mcp_servers,
+        harness=AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.NORMALIZED),
     )
 
 
@@ -309,22 +273,23 @@ class OpencodeAgent:
 
     async def setup(self) -> None:
         """Create the agent directory, install OpenCode when the options pin one, and check its version."""
-        try:
-            async with asyncio.timeout(self.options.setup_timeout):
-                await self.environment.exec(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}", user="root")
-                if self.options.install is not None:
-                    await install_bundle(self.options.install, self.environment, INSTALLED_AGENT_DIR)
-                await self.check_version()
-        except TimeoutError as error:
-            raise TimeoutError(f"OpenCode setup timed out after {self.options.setup_timeout} seconds") from error
+
+        async def steps() -> None:
+            await self.exec_as_root(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}")
+            if self.options.install is not None:
+                await install_bundle(self.options.install, self.environment, INSTALLED_AGENT_DIR)
+            await self.check_version()
+
+        await run_agent_setup("OpenCode", setup_timeout=self.options.setup_timeout, steps=steps)
 
     async def check_version(self) -> None:
         """Check that the image's or the installed OpenCode has the pinned version, and record that version."""
-        result = await self.exec_as_agent(command="opencode --version")
-        installed_version = result.stdout.strip().splitlines()[-1].strip()
-        if self.version is not None and installed_version != self.version:
-            raise RuntimeError(f"Image provides OpenCode {installed_version}, but the agent requires {self.version}")
-        self.version = installed_version
+        self.version = await check_agent_version(
+            "OpenCode", self.commands, command="opencode --version", version=self.version
+        )
+
+    async def exec_as_root(self, command: str) -> ExecResult:
+        return await self.commands.exec_as_root(command)
 
     async def exec_as_agent(self, command: str, env: dict[str, str] | None = None) -> ExecResult:
         return await self.commands.exec_as_agent(command, env=env)
@@ -363,11 +328,9 @@ class OpencodeAgent:
                 env={},
             )
         except NonZeroAgentExitCodeError as error:
-            error_lines = (error.result.stderr or "").lower().splitlines()
-            if AUTHENTICATION_FAILURE_MARKER.lower() in error_lines:
-                raise ModelAuthenticationError(
-                    "OpenCode could not authenticate to its model endpoint", result=error.result
-                ) from error
-            if CONTEXT_LENGTH_FAILURE_MARKER.lower() in error_lines:
-                raise ContextLengthExceededError("OpenCode exceeded the model's served context window") from error
-            raise
+            raise_classified_agent_failure(
+                "OpenCode",
+                error,
+                authentication_marker=AUTHENTICATION_FAILURE_MARKER,
+                context_marker=CONTEXT_LENGTH_FAILURE_MARKER,
+            )

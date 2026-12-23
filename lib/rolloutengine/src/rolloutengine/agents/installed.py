@@ -8,22 +8,33 @@ Everything from the relay's setup to the classification of a failed command is t
 here; an agent module keeps only its command lines and how it bounds a request.
 """
 
+import asyncio
 import logging
-from collections.abc import Mapping, Sequence
-from typing import Protocol
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, NoReturn, Protocol
 
 from shellbox import http_service
+from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
+from taskcompendium.models import ProviderRequirement, TaskSpec
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay
-from rolloutengine.harness.core import HarnessContext
-from rolloutengine.harness.external import AgentCompletion
-from rolloutengine.models import ModelTurn, Prompt, RolloutLimits
+from rolloutengine.agents.taskcontext import task_instruction
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
+from rolloutengine.harness.external import AgentCompletion, AgentHarness
+from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
 
 logger = logging.getLogger(__name__)
 
+RELAY_PORT = 8788
+"""The task machine's loopback port of the model relay: one port for whichever installed agent runs."""
 RELAY_TIMEOUT_MARGIN = 30.0
 """Slack added above the model-turn deadline so RolloutEngine's turn timeout fires before the HTTP relay's 504."""
+API_KEY = "EMPTY"
+"""The credential an installed agent sends. The relay ignores it; the policy model's credentials stay on the host."""
+PROVIDER = "hosted_vllm"
+"""The provider name both agents register for the policy model, Harbor's name for a hosted vLLM endpoint."""
 OUTPUT_PREVIEW_CHARACTERS = 1000
 
 
@@ -59,6 +70,41 @@ class InstalledAgent(Protocol):
     async def run(self, instruction: str) -> None: ...
 
 
+@dataclass(frozen=True)
+class InstalledAgentHarness(Harness):
+    """A harness that runs an installed agent the task machine hosts, with the task's MCP servers.
+
+    ``check`` accepts the task's ``mcp:v1`` tool providers, which ``mcp_filter`` maps to the servers the agent's
+    own tool extension serves, and otherwise applies ``AgentHarness.check``. The task context must be one user
+    instruction.
+    """
+
+    required_machine_capabilities = HTTP_SERVICE_CAPABILITIES
+
+    harness: AgentHarness
+    name: str
+    mcp_filter: Callable[[Mapping[str, ProviderRequirement]], Mapping[str, Any]]
+
+    @property
+    def context_recovery(self) -> ContextRecovery:
+        return self.harness.context_recovery
+
+    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
+        task_instruction(task, agent=self.name)
+        requirements = task.environment_requirements
+        servers = self.mcp_filter(requirements.tool_providers)
+        others = {name: provider for name, provider in requirements.tool_providers.items() if name not in servers}
+        self.harness.check(
+            task.model_copy(
+                update={"environment_requirements": requirements.model_copy(update={"tool_providers": others})}
+            ),
+            limits,
+        )
+
+    async def run(self, context: HarnessContext, session: ModelSession) -> None:
+        await self.harness.run(context, session)
+
+
 class AgentCommands:
     """One installed agent's commands in a task machine: its environment and its error classification."""
 
@@ -78,9 +124,7 @@ class AgentCommands:
             return "[truncated] ... " + text[-OUTPUT_PREVIEW_CHARACTERS:]
         return text
 
-    async def exec(
-        self, command: str, *, user: str | None = None, env: Mapping[str, str] | None = None
-    ) -> ExecResult:
+    async def exec(self, command: str, *, user: str | None = None, env: Mapping[str, str] | None = None) -> ExecResult:
         """Run ``command`` with the agent environment; raise on a non-zero exit."""
         result = await self.environment.exec(
             command=f"set -o pipefail; {command}", user=user, env={**(env or {}), **self.extra_env}
@@ -104,6 +148,38 @@ class AgentCommands:
 
     async def exec_as_agent(self, command: str, env: Mapping[str, str] | None = None) -> ExecResult:
         return await self.exec(command, env=env)
+
+
+async def run_agent_setup(name: str, *, setup_timeout: float | None, steps: Callable[[], Awaitable[None]]) -> None:
+    """Run an agent's setup steps under its timeout, reporting which agent timed out."""
+    try:
+        async with asyncio.timeout(setup_timeout):
+            await steps()
+    except TimeoutError as error:
+        raise TimeoutError(f"{name} setup timed out after {setup_timeout} seconds") from error
+
+
+async def check_agent_version(name: str, commands: "AgentCommands", *, command: str, version: str | None) -> str:
+    """Check the agent command's version against its pin and return the version it reports."""
+    result = await commands.exec_as_agent(command=command)
+    reported = result.stdout.strip().splitlines()[-1].strip()
+    if version is not None and reported != version:
+        raise RuntimeError(f"Image provides {name} {reported}, but the agent requires {version}")
+    return reported
+
+
+def raise_classified_agent_failure(
+    name: str, error: NonZeroAgentExitCodeError, *, authentication_marker: str, context_marker: str
+) -> NoReturn:
+    """Re-raise a command failure as the agent's authentication or context-length error when its markers name it."""
+    error_lines = (error.result.stderr or "").lower().splitlines()
+    if authentication_marker.lower() in error_lines:
+        raise ModelAuthenticationError(
+            f"{name} could not authenticate to its model endpoint", result=error.result
+        ) from error
+    if context_marker.lower() in error_lines:
+        raise ContextLengthExceededError(f"{name} exceeded the model's served context window") from error
+    raise error
 
 
 def relay_request_timeout(limits: RolloutLimits) -> float:

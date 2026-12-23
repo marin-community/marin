@@ -14,7 +14,6 @@ to fit the context window and lowers the request's output limit to the room that
 Pi's output streams to ``/logs/agent/pi.txt`` on the task machine. The rollout, not the log, records the turns.
 """
 
-import asyncio
 import json
 import logging
 import shlex
@@ -25,32 +24,29 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
-from taskcompendium.models import ProviderRequirement, TaskSpec
+from taskcompendium.models import ProviderRequirement
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.installed import (
+    API_KEY,
+    PROVIDER,
+    RELAY_PORT,
     AgentCommands,
-    ContextLengthExceededError,
-    ModelAuthenticationError,
+    InstalledAgentHarness,
     NonZeroAgentExitCodeError,
+    check_agent_version,
+    raise_classified_agent_failure,
+    run_agent_setup,
     run_installed_agent,
 )
 from rolloutengine.agents.model_relay import PromptTokenizer, tokenize_url
 from rolloutengine.agents.taskcontext import mcp_servers, task_instruction
-from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
+from rolloutengine.harness.core import HarnessContext
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import ContextRecovery, RolloutLimits
 
 logger = logging.getLogger(__name__)
 
 PI_HARNESS = "pi"
-PROVIDER = "hosted_vllm"
-"""Pi's provider name for the policy model, Harbor's name for a hosted vLLM endpoint."""
-RELAY_PORT = 8788
-"""The task machine's loopback port of the model relay: Harbor's candidate-model relay port."""
-API_KEY = "EMPTY"
-"""The credential that Pi sends. The relay ignores it; the policy model's credentials stay on the host."""
 AGENT_LOGS_DIR = "/logs/agent"
 INSTALLED_AGENT_DIR = "/installed-agent"
 OUTPUT_FILENAME = "pi.txt"
@@ -414,39 +410,7 @@ class PiOptions:
         }
 
 
-@dataclass(frozen=True)
-class PiHarness(Harness):
-    """A harness that runs Pi on the task machine, with the task's MCP servers.
-
-    ``check`` accepts the task's ``mcp:v1`` tool providers, which Pi's MCP extension serves, and otherwise
-    applies ``AgentHarness.check``. The task context must be one user instruction.
-    """
-
-    required_machine_capabilities = HTTP_SERVICE_CAPABILITIES
-
-    harness: AgentHarness
-
-    @property
-    def context_recovery(self) -> ContextRecovery:
-        return self.harness.context_recovery
-
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
-        task_instruction(task, agent="Pi")
-        requirements = task.environment_requirements
-        servers = pi_mcp_servers(requirements.tool_providers)
-        others = {name: provider for name, provider in requirements.tool_providers.items() if name not in servers}
-        self.harness.check(
-            task.model_copy(
-                update={"environment_requirements": requirements.model_copy(update={"tool_providers": others})}
-            ),
-            limits,
-        )
-
-    async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        await self.harness.run(context, session)
-
-
-def pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> PiHarness:
+def pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> InstalledAgentHarness:
     """A harness that runs Pi with ``options`` and counts its prompt tokens with ``tokenize``.
 
     Pi decides itself what to do after a reply cut by its output limit, so the harness never ends the attempt
@@ -456,7 +420,11 @@ def pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> PiHarness:
     async def run(context: HarnessContext, complete: AgentCompletion) -> None:
         await run_pi(options, tokenize, context, complete)
 
-    return PiHarness(AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.EXACT))
+    return InstalledAgentHarness(
+        name="Pi",
+        mcp_filter=pi_mcp_servers,
+        harness=AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.EXACT),
+    )
 
 
 def pi_mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[str, Any]]:
@@ -526,21 +494,17 @@ class PiAgent:
 
     async def setup(self) -> None:
         """Create the agent directories, and check that the image's Pi has the pinned version."""
-        try:
-            async with asyncio.timeout(self.options.setup_timeout):
-                await self.environment.exec(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}", user="root")
-                await self.environment.exec(command=f"mkdir -p {INSTALLED_AGENT_DIR}", user="root")
-                await self.check_version()
-        except TimeoutError as error:
-            raise TimeoutError(f"Pi setup timed out after {self.options.setup_timeout} seconds") from error
+
+        async def steps() -> None:
+            await self.exec_as_root(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}")
+            await self.exec_as_root(command=f"mkdir -p {INSTALLED_AGENT_DIR}")
+            await self.check_version()
+
+        await run_agent_setup("Pi", setup_timeout=self.options.setup_timeout, steps=steps)
 
     async def check_version(self) -> None:
         """Check that the environment image's Pi has the pinned version, and record that version."""
-        result = await self.exec_as_agent(command="pi --version")
-        installed_version = result.stdout.strip().splitlines()[-1].strip()
-        if self.version is not None and installed_version != self.version:
-            raise RuntimeError(f"Image provides Pi {installed_version}, but the agent requires {self.version}")
-        self.version = installed_version
+        self.version = await check_agent_version("Pi", self.commands, command="pi --version", version=self.version)
 
     async def exec_as_root(self, command: str) -> ExecResult:
         return await self.commands.exec_as_root(command)
@@ -661,11 +625,9 @@ class PiAgent:
                 env={},
             )
         except NonZeroAgentExitCodeError as error:
-            error_lines = (error.result.stderr or "").lower().splitlines()
-            if AUTHENTICATION_FAILURE_MARKER.lower() in error_lines:
-                raise ModelAuthenticationError(
-                    "Pi could not authenticate to its model endpoint", result=error.result
-                ) from error
-            if CONTEXT_LENGTH_FAILURE_MARKER.lower() in error_lines:
-                raise ContextLengthExceededError("Pi exceeded the model's served context window") from error
-            raise
+            raise_classified_agent_failure(
+                "Pi",
+                error,
+                authentication_marker=AUTHENTICATION_FAILURE_MARKER,
+                context_marker=CONTEXT_LENGTH_FAILURE_MARKER,
+            )
