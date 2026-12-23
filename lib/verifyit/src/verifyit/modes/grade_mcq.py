@@ -394,13 +394,16 @@ def validate_mcq(spec: McqSpec) -> None:
 
 
 def mcq_reward(spec: McqSpec, answer: str | None) -> float:
-    """The credit an extracted letter earns: full for the key, the declared share for abstention."""
+    """The credit an extracted letter earns: full for the key, the declared share for abstention.
+
+    The abstention option is compared without regard to case; the key's comparison keeps the exact
+    answer the extraction produced, as the reference modes require.
+    """
     if answer is None:
         return 0.0
-    letter = answer.strip().upper()
-    if spec.abstention is not None and letter == spec.abstention.strip().upper():
+    if spec.abstention is not None and answer.strip().upper() == spec.abstention.strip().upper():
         return spec.abstention_reward
-    return float(letter == spec.expected.strip().upper())
+    return float(answer == spec.expected.strip().upper())
 
 
 def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
