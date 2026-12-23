@@ -283,7 +283,7 @@ class QcPanelJudge:
         if model is None:
             if not model_id:
                 raise ValueError("QcPanelJudge requires either model or model_id")
-            model = AssessmentModel(model=model_id, revision=model_id, max_tokens=16384)
+            model = AssessmentModel(model=model_id, revision=model_id, max_tokens=32768)
         self._chat_client = chat_client
         self._model = model
         self._rubric = (
@@ -301,27 +301,45 @@ class QcPanelJudge:
             raise ValueError("QcPanelJudge.review_panel requires a non-empty task panel")
 
         packets: dict[str, dict[str, Any]] = {}
-        requests: list[dict[str, Any]] = []
+        requests_by_id: dict[str, dict[str, Any]] = {}
         for task in tasks:
             packet = build_qc_packet(task, max_prompt_chars=self._max_prompt_chars)
             packets[task.task_id] = packet
-            requests.append(
-                assessment_request(
-                    packet,
-                    curation={"source_id": task.metadata.get("source_id")},
-                    rubric=self._rubric,
-                    model=self._model.model,
-                    max_tokens=self._model.max_tokens,
-                )
+            requests_by_id[task.task_id] = assessment_request(
+                packet,
+                curation={"source_id": task.metadata.get("source_id")},
+                rubric=self._rubric,
+                model=self._model.model,
+                max_tokens=self._model.max_tokens,
             )
 
-        output = chat_output(self._chat_client, requests, max_concurrent=self._max_concurrent)
+        # Retry unavailable task judgments up to max_attempts (matching assessment_review._grade_shard).
+        pending_ids = list(packets)
+        resolved: dict[str, Any] = {}
         coerced: set[str] = set()
-        records = assessment_records(output.output, packets, coerced=coerced)
+        for _attempt in range(1, max(1, self._model.max_attempts) + 1):
+            if not pending_ids:
+                break
+            attempt_packets = {tid: packets[tid] for tid in pending_ids}
+            attempt_requests = [requests_by_id[tid] for tid in pending_ids]
+            output = chat_output(self._chat_client, attempt_requests, max_concurrent=self._max_concurrent)
+            attempt_coerced: set[str] = set()
+            attempt_records = assessment_records(output.output, attempt_packets, coerced=attempt_coerced)
+            next_pending: list[str] = []
+            for rec in attempt_records:
+                resolved[rec.task_id] = rec
+                if rec.value is None:
+                    next_pending.append(rec.task_id)
+                elif rec.task_id in attempt_coerced:
+                    coerced.add(rec.task_id)
+            pending_ids = next_pending
+
+        records = [resolved[task.task_id] for task in tasks]
 
         rows: list[dict[str, Any]] = []
         defective_ids: list[str] = []
         defect_counts: Counter[str] = Counter()
+        unavailable_reasons: Counter[str] = Counter()
         unavailable_count = 0
         uncertain_count = 0
 
@@ -329,6 +347,7 @@ class QcPanelJudge:
             value = rec.value
             if value is None:
                 unavailable_count += 1
+                unavailable_reasons[rec.detail or "Judgment unavailable"] += 1
                 rows.append(
                     {
                         "task_id": rec.task_id,
@@ -367,9 +386,10 @@ class QcPanelJudge:
             uncertain_count=uncertain_count,
         )
         if reviewed == 0 or (unavailable_count / reviewed) > 0.05:
+            top_reasons = dict(unavailable_reasons.most_common(5))
             raise ValueError(
                 f"QC assessment exceeded 5% unavailable tolerance (reviewed={reviewed}, "
-                f"unavailable={unavailable_count}, uncertain={uncertain_count})"
+                f"unavailable={unavailable_count}, uncertain={uncertain_count}, reasons={top_reasons})"
             )
 
         raw_verdict = "SOME_ISSUES" if quality.verdict == Verdict.UNKNOWN else quality.verdict.value
