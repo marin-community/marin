@@ -11,15 +11,26 @@ extraction and reward rules: the answer is located by the row's ``output_regex``
 The verdict detail records the extracted value, the expected answer and the rule applied.
 """
 
-import json
 import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_contract, read_output, scored
+from verifyit.execution.worker import call_bounded
+from verifyit.grade import (
+    GradingInfraError,
+    InvalidTask,
+    Reward,
+    empty_output_policy,
+    parse_contract,
+    read_contract,
+    read_output,
+    scored,
+)
 from verifyit.modes import litmus_score
-from verifyit.spec import LitmusSpec
+from verifyit.spec import EmptyOutputPolicy, LitmusSpec
+
+CUSTOM_EXTRACTION_TIMEOUT = 10.0
 
 
 def validate_litmus(spec: LitmusSpec) -> None:
@@ -61,15 +72,16 @@ def _grade_litmus_contract(contract: Mapping[str, Any], text: str) -> Reward:
 
 def grade_litmus_resource_candidate(spec: LitmusSpec, candidate: str, contract_data: bytes) -> Reward:
     """Grade answer text against a Litmus contract supplied as UTF-8 JSON bytes."""
-    validate_litmus(spec)
+    contract = parse_contract(contract_data, spec.contract)
+    if not candidate.strip() and empty_output_policy(spec) is EmptyOutputPolicy.ZERO:
+        return scored(0.0, reason="empty_output")
+    if contract.get("output_regex") is None:
+        return _grade_litmus_contract(contract, candidate)
+    # Dataset-provided patterns can backtrack without bound on model output.
     try:
-        contract = json.loads(contract_data.decode())
-        json.dumps(contract, allow_nan=False)
-    except (UnicodeDecodeError, ValueError) as error:
-        raise InvalidTask(f"grading contract is not finite JSON: {spec.contract}") from error
-    if not isinstance(contract, dict):
-        raise InvalidTask(f"grading contract is not an object: {spec.contract}")
-    return _grade_litmus_contract(contract, candidate)
+        return call_bounded(_grade_litmus_contract, contract, candidate, timeout=CUSTOM_EXTRACTION_TIMEOUT)
+    except (TimeoutError, RuntimeError, OSError) as error:
+        raise GradingInfraError("Litmus extraction failed in its bounded worker") from error
 
 
 def grade(spec: LitmusSpec, tests_dir: Path, workspace: Path) -> Reward:

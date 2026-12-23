@@ -264,9 +264,18 @@ def read_contract(spec: Spec, tests_dir: Path) -> dict[str, Any]:
     """Read a staged grading contract: one finite-JSON object; anything else is a task defect."""
     path = tests_dir / spec.contract  # type: ignore[union-attr]
     try:
-        contract = json.loads(read_text(path))
+        data = path.read_bytes()
+    except OSError as error:
+        raise InvalidTask(f"grading contract is not readable: {path}") from error
+    return parse_contract(data, str(path))
+
+
+def parse_contract(data: bytes, path: str) -> dict[str, Any]:
+    """Decode a grading contract from a staged file or an in-memory resource."""
+    try:
+        contract = json.loads(data.decode())
         json.dumps(contract, allow_nan=False)
-    except (OSError, ValueError) as error:
+    except ValueError as error:
         raise InvalidTask(f"grading contract is not finite JSON: {path}") from error
     if not isinstance(contract, dict):
         raise InvalidTask(f"grading contract is not an object: {path}")

@@ -97,14 +97,14 @@ def _grade(spec: Spec, candidate: Candidate, resources: Mapping[str, bytes]) -> 
     # The schema or contract is part of the task, so a missing one is a task defect whatever the answer.
     if isinstance(spec, JsonSchemaSpec) and spec.schema not in resources:
         raise InvalidTask(f"schema file not found: {spec.schema}")
-    if isinstance(spec, LitmusSpec) and spec.contract not in resources:
-        raise InvalidTask(f"contract file not found: {spec.contract}")
+    if isinstance(spec, LitmusSpec):
+        if spec.contract not in resources:
+            raise InvalidTask(f"contract file not found: {spec.contract}")
+        return grader(spec, text, resources[spec.contract])
     if not text.strip() and empty_output_policy(spec) is EmptyOutputPolicy.ZERO:
         return scored(0.0, reason="empty_output")
     if isinstance(spec, JsonSchemaSpec):
         return grader(spec, text, resources[spec.schema])
-    if isinstance(spec, LitmusSpec):
-        return grader(spec, text, resources[spec.contract])
     return grader(spec, text)
 
 

@@ -14,6 +14,7 @@ from verifyit.spec import (
     ExactSpec,
     FunctionCall,
     JsonSchemaSpec,
+    LitmusSpec,
     Mode,
     PredictedActionSpec,
     StructuredExactSpec,
@@ -137,6 +138,19 @@ def test_ejection_does_not_mask_invalid_task_configuration():
 def test_candidate_of_the_wrong_shape_is_a_caller_error(spec, candidate):
     with pytest.raises(TypeError):
         grade_candidate(spec, candidate, {})
+
+
+def test_litmus_rejects_malformed_contract_even_for_an_empty_answer():
+    verdict = grade_candidate(LitmusSpec(), "", {"contract.json": b"not JSON"})
+    assert verdict.status == Status.INVALID_TASK
+
+
+def test_litmus_custom_extraction_scores_the_last_answer():
+    contract = {"answer_type": "float", "expected_answer": 4, "output_regex": r"answer: ([0-9]+)"}
+    verdict = grade_candidate(
+        LitmusSpec(), "answer: 2, revised answer: 4", {"contract.json": json.dumps(contract).encode()}
+    )
+    assert (verdict.status, verdict.reward) == (Status.SCORED, 1.0)
 
 
 def test_missing_schema_resource_makes_the_task_invalid():
