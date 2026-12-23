@@ -165,6 +165,31 @@ def test_grug_tpu_v3_paged_attention_matches_dense(window, offsets):
 
 @pytest.mark.tpu
 @pytest.mark.skipif(not _tpu_v3_available(), reason="v5p or v6e Pallas configuration")
+def test_grug_tpu_fused_append_sliding_window_near_int16_limit():
+    # The final 1,024 positions have value one. Uniform attention over the last
+    # 2,048 positions should include them even though key + window exceeds 32,767.
+    num_pages, page_size = 255, 128
+    length = num_pages * page_size
+    pages = jnp.zeros((num_pages, page_size, 2, 128), dtype=jnp.bfloat16)
+    pages = pages.at[-8:, :, 1].set(1)
+    q = jnp.zeros((16, 1, 4, 128), dtype=jnp.bfloat16)
+    k = jnp.zeros((16, 1, 128), dtype=jnp.bfloat16)
+    attention = jax.jit(partial(ragged_paged_attention_append, sm_scale=128**-0.5, sliding_window=2048))
+    actual, _ = attention(
+        q,
+        k,
+        jnp.ones_like(k),
+        pages,
+        jnp.array([length], dtype=jnp.int32),
+        jnp.arange(num_pages, dtype=jnp.int32)[None],
+        jnp.array([0, 1], dtype=jnp.int32),
+        jnp.array(1, dtype=jnp.int32),
+    )
+    np.testing.assert_array_equal(actual[0], jnp.full_like(actual[0], 0.5))
+
+
+@pytest.mark.tpu
+@pytest.mark.skipif(not _tpu_v3_available(), reason="v5p or v6e Pallas configuration")
 @pytest.mark.parametrize("window", [None, 2048])
 @pytest.mark.parametrize(
     "width,queries,heads",
@@ -172,6 +197,7 @@ def test_grug_tpu_v3_paged_attention_matches_dense(window, offsets):
         (4, (1,), 5),
         (16, (1, 1, 1), 5),
         (32, (1,) * 5, 5),
+        (96, (91,), 1),
         (512, (361, 82), 5),
         (2048, (2048,), 5),
         (4096, (3207,), 5),

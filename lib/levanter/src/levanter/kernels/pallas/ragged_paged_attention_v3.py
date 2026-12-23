@@ -355,7 +355,9 @@ def _ragged_paged_attention_kernel_loop(
 
         int_ty = jnp.int32
         max_kv_len = pages_per_seq * page_size
-        if get_dtype_packing(q_dtype) != 1 and get_tpu_version() >= 6 and max_kv_len <= jnp.iinfo(jnp.int16).max:
+        # Mask arithmetic includes padded tile positions and the sliding-window upper bound.
+        max_span = max(max_kv_len + bq_sz - 1, align_to(max_kv_len, bkv_sz) + (sliding_window or 0))
+        if get_dtype_packing(q_dtype) != 1 and get_tpu_version() >= 6 and max_span <= jnp.iinfo(jnp.int16).max:
             int_ty = jnp.int16
         processed_q_len_int = processed_q_len.astype(int_ty)
         processed_kv_len_int = processed_kv_len.astype(int_ty)

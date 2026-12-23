@@ -14,6 +14,7 @@ from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
 
+from levanter.kernels.pallas._ragged_paged_attention_v3_layout import next_power_of_2
 from levanter.kernels.pallas.autotune_utils import named_sharding_of
 from levanter.kernels.pallas.paged_attention import tpu_paged_attention, tpu_paged_attention_available
 from levanter.kernels.pallas.ragged_paged_attention_v3 import ragged_paged_attention as tpu_ragged_paged_attention_v3
@@ -226,6 +227,8 @@ def _tpu_v3(
         elif chip == pltpu.ChipVersion.TPU_V5P and q.shape[1] == 2:
             decode_cores = 2
             decode_block, decode_compute_block = _RPA_V3_WIDE_DECODE_TILES
+    # The mixed fetch tile must contain an integral number of compute tiles.
+    query_block = min(next_power_of_2(q.shape[0]), _TPU_QUERIES_PER_BLOCK)
     output, updated = tpu_ragged_paged_attention_v3(
         q.reshape(q.shape[0], -1, q.shape[-1]),
         dummy_kv if k is None else k,
@@ -242,7 +245,7 @@ def _tpu_v3(
         out_dtype=jnp.float32,
         decode_cores=decode_cores,
         d_block_sizes=(1, decode_block, 1, decode_compute_block),
-        m_block_sizes=(min(q.shape[0], 128), 1024, min(q.shape[0], 64), 512),
+        m_block_sizes=(query_block, 1024, min(query_block, 64), 512),
         vmem_limit_bytes=_RPA_V3_VMEM_LIMIT_BYTES[chip],
     )
     valid = jnp.arange(q.shape[0]) < cu_q_lens[num_seqs]
