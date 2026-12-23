@@ -191,6 +191,15 @@ def s3_upload_bytes(uri: str, data: bytes, *, attempts: int = 4) -> None:
 )
 @click.option("--stop-after", default="commit_db", show_default=True)
 @click.option(
+    "--qc-max-concurrent",
+    default=None,
+    type=int,
+    help=(
+        "Concurrent QC judge requests. The library default is 8; lower it when several QC lanes share the fleet, "
+        "because a request that returns nothing is recorded as an unavailable assessment and 5% of those fail the row."
+    ),
+)
+@click.option(
     "--qc-max-prompt-chars",
     default=None,
     type=int,
@@ -209,6 +218,7 @@ def main(
     decon_keys_path: str,
     spec_commit_sha: str,
     qc_max_prompt_chars: int | None,
+    qc_max_concurrent: int | None,
     worker_commit_sha: str,
     worker_branch: str,
     max_sandboxes: int,
@@ -256,11 +266,12 @@ def main(
     daytona_factory = DaytonaMachineFactory(client_factory=daytona_client_factory)
     start_prober = DaytonaStartProber(daytona_factory)
     triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=MODEL_ID)
-    qc_judge = (
-        QcPanelJudge(chat_client, model_id=MODEL_ID, max_prompt_chars=qc_max_prompt_chars)  # type: ignore[arg-type]
-        if qc_max_prompt_chars is not None
-        else QcPanelJudge(chat_client, model_id=MODEL_ID)  # type: ignore[arg-type]
-    )
+    qc_kwargs = {
+        "model_id": MODEL_ID,
+        **({"max_prompt_chars": qc_max_prompt_chars} if qc_max_prompt_chars is not None else {}),
+        **({"max_concurrent": qc_max_concurrent} if qc_max_concurrent is not None else {}),
+    }
+    qc_judge = QcPanelJudge(chat_client, **qc_kwargs)  # type: ignore[arg-type]
     # Together GLM-5.3-Flash judge per 2026-11-23 judge substitution ruling (never silent transport alias).
     together_key = get_secret("TOGETHER_API_KEY") or os.environ.get("TOGETHER_API_KEY")
     grader_judge = (
