@@ -357,7 +357,7 @@ def _write_verified_policy(export: Path) -> None:
 
 @pytest.mark.parametrize("outcome", [
     "success", "failure", "terminal-request", "terminal-export", "uncommitted",
-    "levanter", "levanter-short-revision", "levanter-terminal", "levanter-terminal-failure",
+    "levanter", "levanter-stale-writer", "levanter-short-revision", "levanter-terminal", "levanter-terminal-failure",
 ])
 def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, capsys, outcome):
     levanter = outcome.startswith("levanter")
@@ -411,14 +411,17 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         lease.parent.mkdir()
         lease.write_text('{"worker_id":"abandoned","timestamp":0}')
     if levanter:
-        import torch
-
+        writer = Path(checkpoint) / "policy" / "learner_writer.json"
+        writer.parent.mkdir()
+        writer.write_text(json.dumps({"step": 16 if outcome == "levanter-stale-writer" else 17, "attempt_id": "saved-writer"}))
+        if outcome == "levanter-stale-writer":
+            with pytest.raises(ValueError):
+                export_hf_checkpoint.export_checkpoint_step(training, 17, output)
+            return
         if terminal:
             write_hf_export_request(stock_request)
             export_hf_checkpoint.export_terminal_policy(training, dry_run=True)
-            assert f"--checkpoint {checkpoint} " in capsys.readouterr().out
-        saved = OmegaConf.create({"trainer": {"strategy": "levanter"}, "runtime": {"attempt_id": "saved-writer"}})
-        torch.save({"global_step": 17, "config": saved}, Path(checkpoint) / "trainer_state.pt")
+            assert f"--checkpoint {checkpoint}/policy/attempt-saved-writer/step-17 " in capsys.readouterr().out
 
         def submit(*, entrypoint, priority_band, **_):
             assert priority_band == job_pb2.PRIORITY_BAND_PRODUCTION

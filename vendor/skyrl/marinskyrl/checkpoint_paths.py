@@ -15,6 +15,7 @@ LATEST_CHECKPOINT_FILE = "latest_ckpt_global_step.txt"
 HF_EXPORT_REQUEST_FILENAME = "hf_export_request.json"
 BEST_CHECKPOINT_FILENAME = "best_checkpoint.json"
 POLICY_CHECKPOINT_SUBDIRECTORY = "policy"
+LEARNER_WRITER_FILENAME = "learner_writer.json"
 CHECKPOINT_SCORES_DIRECTORY = "checkpoint-scores"
 
 

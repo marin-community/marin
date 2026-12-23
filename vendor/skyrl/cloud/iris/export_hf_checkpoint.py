@@ -60,6 +60,7 @@ from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_
 from cloud.iris.submission import submission_client
 from marinskyrl.checkpoint_paths import (
     GLOBAL_STEP_PREFIX,
+    LEARNER_WRITER_FILENAME,
     POLICY_CHECKPOINT_SUBDIRECTORY,
     learner_checkpoint_path,
     policy_export_path,
@@ -84,7 +85,6 @@ from skyrl_train.hf_export_schema import (
     HFExportStatus,
     HFUploadMode,
     TRAINER_STATE_FILENAME,
-    read_trainer_state,
 )
 from skyrl_train.hf_publisher import publish_verified_hf_export
 from skyrl_train.hf_model_io import has_completed_hf_model_export, verify_hf_model_export
@@ -226,15 +226,26 @@ def write_checkpoint_export_config(
     return destination
 
 
-def build_command(
-    spec: ExportJobSpec, *, forward_env: tuple[str, ...] = (), checkpoint: str | None = None
-) -> list[str]:
+def _learner_export_source(request: HFExportRequest) -> str:
+    policy = join_resource_path(request.checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
+    if not io.exists(join_resource_path(request.checkpoint_path, TRAINER_STATE_FILENAME)):
+        raise FileNotFoundError(f"Missing trainer checkpoint at {request.checkpoint_path}")
+    writer = json.loads(io.read_bytes(join_resource_path(policy, LEARNER_WRITER_FILENAME)))
+    if not isinstance(writer, dict) or writer.get("step") != request.step:
+        raise ValueError(f"Invalid learner writer for step {request.step}")
+    attempt_id = writer.get("attempt_id")
+    if not isinstance(attempt_id, str) or not attempt_id.strip():
+        raise ValueError(f"Missing learner attempt ID for step {request.step}")
+    return learner_checkpoint_path(policy, attempt_id, request.step)
+
+
+def build_command(spec: ExportJobSpec, *, forward_env: tuple[str, ...] = ()) -> list[str]:
     """Return the config-native command for an export-only run."""
     if native := spec.levanter:
         request = spec.request
         return [
             "python", "-m", RL_ENTRYPOINTS[RLEntrypoint.LEVANTER_EXPORT],
-            "--checkpoint", checkpoint or request.checkpoint_path, "--destination", policy_export_path(request.export_path, request.step),
+            "--checkpoint", _learner_export_source(request), "--destination", policy_export_path(request.export_path, request.step),
             "--step", str(request.step), "--source-revision", native.source_revision,
             "--tokenizer-uri", native.tokenizer_uri, "--tokenizer-revision", native.tokenizer_revision,
         ]
@@ -412,7 +423,7 @@ def manual_spec(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Ex
 
 def _run_export(spec: ExportJobSpec, command: list[str]) -> None:
     if spec.levanter is not None:
-        _run_levanter_export(spec)
+        _run_levanter_export(spec, command)
         return
     print(
         f"[export-hf] policy geometry {spec.request.num_nodes}x{spec.request.gpus_per_node} GPU ranks, "
@@ -427,14 +438,11 @@ def _run_export(spec: ExportJobSpec, command: list[str]) -> None:
         raise subprocess.CalledProcessError(exit_code, command)
 
 
-def _run_levanter_export(spec: ExportJobSpec) -> None:
+def _run_levanter_export(spec: ExportJobSpec, command: list[str]) -> None:
     request = spec.request
-    saved = read_trainer_state(request.checkpoint_path, request.step)
-    policy = join_resource_path(request.checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
-    checkpoint = learner_checkpoint_path(policy, saved["config"]["runtime"]["attempt_id"], request.step)
     _submit_cpu_job(
-        spec, name=spec.job_name or f"levanter-export-{request.step}", source=checkpoint,
-        entrypoint=Entrypoint.from_command(*build_command(spec, checkpoint=checkpoint)),
+        spec, name=spec.job_name or f"levanter-export-{request.step}", source=request.checkpoint_path,
+        entrypoint=Entrypoint.from_command(*command),
         resources=ResourceSpec(cpu=16, memory=MOCHI_LEARNER_EXPORT_MEMORY_BYTES, disk="64GiB"),
         environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}, extras=["cpu", "dedup"], sync_packages=["marin-core"]),
     )
