@@ -569,6 +569,18 @@ def test_canonical_atlas_task_spec_preserves_grader_and_context(tmp_path):
     assert loaded_cases[0].task.id == "fixture:atlas-1"
 
 
+def test_serialized_grader_column_is_deserialized_inline(tmp_path):
+    pkg = verifyit_package(MathSpec(expected="42"))
+    row = {**pool_row("fixture:graded-1"), "GRADER": pkg.grader.model_dump_json()}
+    fixture = shard(str(tmp_path / "pool.parquet"), ("fixture:graded-1",))
+
+    built = shards.seed_task_spec(row, shard=fixture, source_row="fixture-source-1:0")
+
+    assert isinstance(built.grader, VerifyitGrader)
+    assert built.grader.mode == "math"
+    assert built.grader.parameters["expected"] == "42"
+
+
 def custom_code_tokenizer(root: Path) -> tuple[Path, Path]:
     """Save a tokenizer whose config points at custom code, and the file that code writes when it runs."""
     directory = root / "custom-tokenizer"

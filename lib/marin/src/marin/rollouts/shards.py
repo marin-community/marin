@@ -32,7 +32,7 @@ from iris.client.client import IrisClient, Job
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from levanter.compat.hf_checkpoints import load_tokenizer
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret, require_secret
 from rigging.timing import Duration
@@ -79,6 +79,7 @@ from taskcompendium.models import (
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
+    Grader,
     NoGrader,
     PlainText,
     ResourceGroups,
@@ -351,6 +352,20 @@ def disk_gb(environment: str | None) -> tuple[int | None, int]:
     return declared, math.ceil(applied_mb / 1024)
 
 
+_GRADER_ADAPTER: TypeAdapter[Grader] = TypeAdapter(Grader)
+
+
+def _row_grader(raw_grader: str | None) -> Grader:
+    """Deserialize a serialized ``TaskSpec`` grader from ``GRADER``; fall back to ``NoGrader`` for legacy prose."""
+    text = (raw_grader or "").strip()
+    if text.startswith("{"):
+        try:
+            return _GRADER_ADAPTER.validate_json(text)
+        except ValidationError:
+            pass
+    return NoGrader(reason=NO_GRADER_REASON, contract={"grader": raw_grader or ""})
+
+
 def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) -> TaskSpec:
     """Build the TaskSpec of one pool row.
 
@@ -426,7 +441,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         ),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
-        grader=NoGrader(reason=NO_GRADER_REASON, contract={"grader": row["GRADER"] or ""}),
+        grader=_row_grader(row["GRADER"]),
         tags=(SEED_TASK_TAG,),
         labels=labels,
     )
