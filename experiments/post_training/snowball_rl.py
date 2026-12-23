@@ -28,6 +28,7 @@ from experiments.post_training.rl_agentic_recipe import (
     IMAGE_SANDBOX_DEPLOYMENT,
     NO_AGENTIC_TASKS,
     NO_IMAGE_SANDBOX,
+    NO_STEP_DEADLINES,
     agentic_limits,
     agentic_preset,
     shell_tool_preset,
@@ -422,6 +423,59 @@ _TRAIN_LONG_AGENTIC = agentic_preset(
         stall_timeout=10_800,
     ).merge(_AGENTIC_PATCH),
 )
+
+# The smallest saturated H100 layout from the sizing ladder: ten trainer nodes and four DP8/EP8 engines.
+_ABLATION_PLAN = replace(_AGENTIC_PLAN, num_inference_engines=4)
+_ABLATION_LAYOUT = replace(
+    _AGENTIC_LAYOUT,
+    name="h100x112",
+    workload=Training(_ABLATION_PLAN),
+    host_cpu=120,
+    priority="interactive",
+)
+_ABLATION_ROLLOUT_WORKERS = sections.RolloutWorkers(
+    num_workers=16,
+    executor_threads=384,
+    progress_timeout_seconds=43_200,
+    cpus_per_worker=7,
+    start_interval_seconds=0,
+)
+_ABLATION_PATCH = RecipePatch(
+    trainer=sections.Trainer(
+        rollout_buffer=sections.RolloutBuffer(max_in_flight=1024),
+        policy=sections.Policy(
+            megatron_config=sections.PolicyMegatronConfig(optimizer_checkpoint_sharding_type="dp_reshardable")
+        ),
+    ),
+    generator=sections.Generator(gpu_memory_utilization=0.90),
+    trajectory_runner=sections.TrajectoryRunner(
+        max_concurrent_tasks=2048,
+        rollout_workers=_ABLATION_ROLLOUT_WORKERS,
+    ),
+)
+_ABLATION_CADENCE = 3
+
+# Snowball on the 112-H100 layout under the rollout timeout default.
+_RL_ABLATIONS_SNOWBALL_DEFAULT = agentic_preset(
+    replace(
+        _TRAIN_LONG.with_updates(10_000),
+        recipe=replace(_TRAIN_LONG.recipe, layout=_ABLATION_LAYOUT),
+        data_settings=frozenset({"shuffle"}),
+        evaluations=(replace(_TASK_SET, every=_ABLATION_CADENCE),),
+        checkpoint_every=_ABLATION_CADENCE,
+        gaps=tuple(gap for gap in _TRAIN_LONG.gaps if gap != NO_AGENTIC_TASKS),
+        budget="112 H100; 170.4 s per update at 64 groups, about 5.2 GPU-hours per update",
+    ),
+    name="rl-ablations-snowball-default",
+    limits=agentic_limits(
+        trial_timeout=1800,
+        agent_timeout=1800,
+        stall_timeout=3600,
+    )
+    .merge(NO_STEP_DEADLINES)
+    .merge(_AGENTIC_PATCH)
+    .merge(_ABLATION_PATCH),
+)
 _TRAIN_MEDIUM_AGENTIC = replace(
     _TRAIN_LONG_AGENTIC.with_updates(10),
     name="train-medium-agentic",
@@ -540,6 +594,7 @@ _PRESETS = (
     ),
     _TRAIN_MEDIUM_AGENTIC,
     _TRAIN_LONG_AGENTIC,
+    _RL_ABLATIONS_SNOWBALL_DEFAULT,
     # 36 * 64 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
     curriculum_preset(
         _TRAIN_LONG_AGENTIC.with_updates(36),

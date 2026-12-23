@@ -83,6 +83,23 @@ def agentic_limits(
     )
 
 
+# Removes the step deadlines that ``agentic_limits`` sets when the trial attempt is the only clock.
+NO_STEP_DEADLINES = RecipePatch(
+    environment=sections.Environment(
+        task_sessions={
+            "task_spec": {
+                "session": {
+                    "model_turn_timeout": None,
+                    "tool_turn_timeout": None,
+                    "total_turn_timeout": None,
+                    "command_timeout": None,
+                }
+            }
+        }
+    )
+)
+
+
 def _task_recipe(recipe: Recipe, *patches: RecipePatch, max_turns: int) -> Recipe:
     """Merge task settings into a recipe and set the turn limit of its context budget."""
     config = recipe.config
