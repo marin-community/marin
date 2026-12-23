@@ -44,6 +44,9 @@ ENDPOINT_POLL_SECONDS = 30
 # A configuration fault fails every shard in seconds; stop the slot instead of marking the queue failed.
 FAST_FAILURE_LIMIT = 3
 FAST_FAILURE_SECONDS = 120
+# Retry the shards a slot left pending every this many shards, so a transient failure does not wait out
+# the whole queue.
+RETRY_EVERY_SHARDS = 10
 
 
 def read_json(path: str) -> dict:
@@ -271,13 +274,15 @@ def run_slot(
         return pending == 0
 
     fast_failures = 0
-    incomplete = []
-    for entry in slot_queue["shards"]:
+    incomplete: dict[str, dict] = {}
+    for index, entry in enumerate(slot_queue["shards"], start=1):
         done = work(entry, 1)
         seconds = read_json(str(StoragePath(shard_state_root) / f"{entry['shard_id']}.json")).get("wall_seconds") or 0
         fast_failures = 0 if done else fast_failures + (1 if seconds < FAST_FAILURE_SECONDS else 0)
-        if not done:
-            incomplete.append(entry)
+        if done:
+            incomplete.pop(entry["shard_id"], None)
+        else:
+            incomplete[entry["shard_id"]] = entry
         if fast_failures >= FAST_FAILURE_LIMIT:
             logger.error(
                 "slot %s: %d shards failed in a row in under %d s; stopping the queue instead of marking "
@@ -287,14 +292,16 @@ def run_slot(
                 FAST_FAILURE_SECONDS,
             )
             return
-    for entry in incomplete:
-        work(entry, 2)
-    remaining = [
-        entry["shard_id"]
-        for entry in slot_queue["shards"]
-        if read_json(str(StoragePath(shard_state_root) / f"{entry['shard_id']}.json"))["state"] != "complete"
-    ]
-    logger.info("slot %s: queue drained, %d shards need a requeue: %s", slot, len(remaining), remaining[:20])
+        # A transient failure (Kimi's run at 37.5% in calibration) retries promptly instead of waiting
+        # for the slot to reach the end of its queue.
+        if index % RETRY_EVERY_SHARDS == 0:
+            for shard_id, retry in list(incomplete.items()):
+                if work(retry, 2):
+                    incomplete.pop(shard_id)
+    for shard_id, entry in list(incomplete.items()):
+        if work(entry, 3):
+            incomplete.pop(shard_id)
+    logger.info("slot %s: queue drained, %d shards need a requeue: %s", slot, len(incomplete), sorted(incomplete)[:20])
 
 
 def main() -> None:
