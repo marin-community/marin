@@ -32,7 +32,7 @@ def test_document_rewraps_a_standalone_reference_under_the_environment_preamble(
 
 def test_document_wraps_a_bare_expression_as_math():
     document = latex_figure.document("x^{2}", "expression")
-    assert "\\begin{document}\n$x^{2}$\n\\end{document}" in document
+    assert "\\begin{document}\n\\[x^{2}\\]\n\\end{document}" in document
 
 
 def test_svg_canvas_reads_viewbox_then_width_and_height():

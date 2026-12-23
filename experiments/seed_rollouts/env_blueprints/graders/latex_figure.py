@@ -75,7 +75,8 @@ def document(body: str, form: str) -> str:
             ).strip()
     if form == "figure":
         return f"{PREAMBLE}\\begin{{document}}\n{body}\n\\end{{document}}\n"
-    return f"{PREAMBLE}\\begin{{document}}\n${body}$\n\\end{{document}}\n"
+    # A display block, so a piecewise definition's cases and line breaks compile as the answer writes them.
+    return f"{PREAMBLE}\\begin{{document}}\n\\[{body}\\]\n\\end{{document}}\n"
 
 
 def compile_to_png(source: str, workdir: Path, name: str) -> bytes | None:
