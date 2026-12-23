@@ -33,13 +33,19 @@ def _harbor_task(
     verifier_body: str,
     *,
     docker_image: str = "ubuntu@sha256:" + "a" * 64,
+    env: dict[str, str] | None = None,
 ) -> TaskCompendiumSpec:
     return TaskCompendiumSpec.model_validate(
         {
             "id": task_id,
             "source": {"dataset": "test", "revision": "0" * 40, "row": task_id, "importer_revision": "1"},
             "context": {"events": [{"type": "message", "role": "user", "content": prompt}]},
-            "grader": {"kind": "script", "argv": ["pytest", verifier_path], "placement": {"kind": "agent_machine"}},
+            "grader": {
+                "kind": "script",
+                "argv": ["pytest", verifier_path],
+                "env": env or {},
+                "placement": {"kind": "agent_machine"},
+            },
             "environment_requirements": {"docker_image": docker_image, "command_semantics": "linux_process"},
             "resources": {
                 "verifier": [
@@ -189,6 +195,38 @@ def test_document_exact_key_matches_the_published_deduplication_key() -> None:
     )
     for spec in (script, verifyit):
         assert exact_dedup_key(spec.model_dump(mode="json")) == deduplication_key(spec)
+
+
+def test_a_legacy_row_without_a_spec_keeps_its_grading_contract_in_the_exact_key() -> None:
+    """Two legacy rows that share a prompt but grade differently are not duplicates of each other."""
+    base = {"task_id": "legacy-1", "prompt": "## Objective\nSolve it.", "grader_config_json": "{}"}
+    same = {**base, "reference_solution": "the reference"}
+    other_reference = {**base, "reference_solution": "a different reference"}
+    other_config = {**base, "reference_solution": "the reference", "grader_config_json": '{"kind": "exit_code"}'}
+
+    def fingerprint(row: dict[str, object]) -> tuple[str, str]:
+        record = fingerprint_parquet_row("Example:legacy", row)
+        assert record is not None
+        return record.exact_dedup_key, record.subset_content_hash
+
+    assert fingerprint(base) == fingerprint({**base})
+    assert fingerprint(base)[0] != fingerprint(same)[0]
+    assert fingerprint(same)[0] != fingerprint(other_reference)[0]
+    assert fingerprint(same)[0] != fingerprint(other_config)[0]
+
+
+def test_subset_content_hash_reads_the_script_settings_beside_the_verifier_files() -> None:
+    """Sharing a prompt and verifier files does not make two tasks duplicates when their graders differ."""
+    body = "def test_ok(): assert 1\n"
+    baseline = _harbor_task("env-base", "## Objective\nSolve it.", "tests/test_it.py", body)
+    same_env = _harbor_task("env-same", "## Objective\nSolve it.", "tests/test_it.py", body)
+    other_env = _harbor_task("env-other", "## Objective\nSolve it.", "tests/test_it.py", body, env={"MODE": "strict"})
+
+    def subset(spec: TaskCompendiumSpec) -> str:
+        return fingerprint_task_spec(source_id="Example:script", task_id="t", tc_spec=spec).subset_content_hash
+
+    assert subset(baseline) == subset(same_env)
+    assert subset(baseline) != subset(other_env)
 
 
 def test_fingerprint_reads_a_published_document_the_current_schema_refuses() -> None:

@@ -196,18 +196,36 @@ def _verifier_resource_digest(document: Mapping[str, Any]) -> list[tuple[str, st
     return entries
 
 
-def verifier_content_hash(document: Mapping[str, Any], *, fallback_reference: str | None = None) -> str:
-    """Packaging-invariant hash of the verifier and test content of one serialized task document."""
-    verifier_files = _verifier_resource_digest(document)
-    if verifier_files:
-        return canonical_sha256({"kind": "verifier_files", "files": verifier_files})
+def _normalized_verifier_argument(argument: str) -> str:
+    """Drop the directory prefix of a file argument so a repackager's layout does not change the key."""
+    if "/" in argument and not argument.startswith("-"):
+        return posixpath.basename(argument)
+    return argument
 
+
+def _grader_settings(grader: Mapping[str, Any]) -> dict[str, Any]:
+    """The behavior-affecting settings of a grader, independent of the files it runs.
+
+    A script's ``argv`` keeps its flags but loses its directory prefixes, mirroring how
+    :func:`_verifier_resource_digest` compares verifier files by basename.
+    """
+    settings = {key: value for key, value in grader.items() if key != "kind"}
+    if grader.get("kind") == "script":
+        settings["argv"] = [_normalized_verifier_argument(str(argument)) for argument in grader.get("argv") or ()]
+    return settings
+
+
+def verifier_content_hash(document: Mapping[str, Any], *, fallback_reference: str | None = None) -> str:
+    """Packaging-invariant hash of the verifier content and grader settings of one serialized task document."""
+    verifier_files = _verifier_resource_digest(document)
     grader = document.get("grader") or {}
     kind = grader.get("kind")
+    if verifier_files:
+        return canonical_sha256({"kind": "verifier_files", "files": verifier_files, "grader": _grader_settings(grader)})
     if kind == "verifyit":
         return canonical_sha256({"kind": "verifyit", "mode": grader.get("mode"), "parameters": grader.get("parameters")})
     if kind == "script":
-        return canonical_sha256({"kind": "script", "argv": grader.get("argv")})
+        return canonical_sha256({"kind": "script", **_grader_settings(grader)})
     if fallback_reference:
         return canonical_sha256({"kind": "reference", "ref": normalize_instruction(fallback_reference)})
     return canonical_sha256({"kind": GRADER_CLASS_NAMES.get(str(kind), str(kind))})
@@ -309,6 +327,19 @@ def _task_document_from_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _legacy_grading_identity(reference: Any, grader_config: Mapping[str, Any]) -> dict[str, Any]:
+    """The grading contract a legacy row carries in flat columns instead of a serialized spec.
+
+    Two rows with the same prompt but different reference solutions or grader configurations grade
+    differently, so the exact key has to see both. An empty mapping means the row records no
+    grading contract beyond its prompt.
+    """
+    return {
+        "reference_solution": str(reference) if reference is not None else None,
+        "grader_config": dict(grader_config),
+    }
+
+
 def fingerprint_parquet_row(source_id: str, row: Mapping[str, Any]) -> TaskFingerprintRecord | None:
     """Extract (exact_dedup_key, subset_content_hash) from an Atlas v2 or open-athena parquet row."""
     document = _task_document_from_row(row)
@@ -341,6 +372,7 @@ def fingerprint_parquet_row(source_id: str, row: Mapping[str, Any]) -> TaskFinge
         "context": {"events": [{"type": "message", "role": "user", "content": prompt}]},
         "grader": {"kind": "none", "reason": LEGACY_FALLBACK_GRADER_REASON},
         "resources": {},
+        "legacy_grading": _legacy_grading_identity(row.get("reference_solution"), grader_config),
     }
     reference = row.get("reference_solution")
     return fingerprint_document(
