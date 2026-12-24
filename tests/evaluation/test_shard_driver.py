@@ -627,7 +627,7 @@ def test_canonical_atlas_task_spec_preserves_grader_and_context(tmp_path):
         answer_format=PlainText(),
         grader=pkg.grader,
     )
-    row = {**pool_row("fixture:atlas-1"), "task_spec": canonical.model_dump_json()}
+    row = {**pool_row("fixture:atlas-1", mode="agentic"), "task_spec": canonical.model_dump_json()}
     fixture = shard(str(tmp_path / "pool.parquet"), ("fixture:atlas-1",), agentic=True, harness="shell")
 
     built = shards.seed_task_spec(row, shard=fixture, source_row="fixture-source-1:0")

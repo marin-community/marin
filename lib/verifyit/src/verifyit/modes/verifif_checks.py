@@ -60,7 +60,9 @@ def _keyword_frequency(text: str, keyword: str) -> int:
     tokens = [re.escape(part) for part in keyword.split()]
     if not tokens:
         return 0
-    return len(re.findall(rf"(?<![\w]){r'\s+'.join(tokens)}(?![\w])", text.casefold(), flags=re.UNICODE))
+    separator = r"\s+"
+    pattern = rf"(?<![\w]){separator.join(tokens)}(?![\w])"
+    return len(re.findall(pattern, text.casefold(), flags=re.UNICODE))
 
 
 def _clean_words(text: str) -> list[str]:

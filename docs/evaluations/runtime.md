@@ -109,12 +109,14 @@ Before running any judged task, Marin checks that its grading timeout is at leas
 <!-- BEGIN GENERATED: runtime:harnesses -->
 | Harness | Marin harness revision | Implementation |
 | --- | --- | --- |
-| `shell` | `2026.12.04.4` | [`shell.py#L181-L241`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/harness/shell.py#L181-L241) |
-| `terminus-2` | `2026.12.04.2` | [`agent.py#L126-L135`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/terminus/agent.py#L126-L135) |
-| `pi` | `2026.12.04.2` | [`agent.py#L417-L427`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/pi/agent.py#L417-L427) |
+| `shell` | `2026.12.23.1` | [`shell.py#L187-L264`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/harness/shell.py#L187-L264) |
+| `conversational-tool-use` | `2026.12.23.1` | [`conversational.py#L116-L311`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/harness/conversational.py#L116-L311) |
+| `terminus-2` | `2026.12.17.1` | [`agent.py#L126-L135`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/terminus/agent.py#L126-L135) |
+| `pi` | `2026.12.10.1` | [`agent.py#L512-L522`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/pi/agent.py#L512-L522) |
+| `opencode` | `2026.12.22.1` | [`agent.py#L274-L287`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/opencode/agent.py#L274-L287) |
 | `mini-swe-agent` | `2026.12.04.2` | [`agent.py#L121-L131`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/mini_swe/agent.py#L121-L131) |
 
-These are Marin's internal harness revision pins (declared in [`task_worker.py#L63-L65`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L63-L65), bumped when Marin's harness prompts, parsing, or options change to isolate run identities)—not upstream agent package versions. Pi episodes install `@earendil-works/pi-coding-agent` ([`harbor.py#L80`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L80)) on Node.js `22.23.5` ([`harbor.py#L81`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L81)), with the package version pinned per benchmark protocol.
+These are Marin's internal harness revision pins (declared in [`task_worker.py#L80-L89`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L80-L89), bumped when Marin's harness prompts, parsing, or options change to isolate run identities)—not upstream agent package versions. Pi episodes install `@earendil-works/pi-coding-agent` ([`harbor.py#L91`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L91)) on Node.js `22.23.5` ([`harbor.py#L92`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L92)), with the package version pinned per benchmark protocol.
 <!-- END GENERATED: runtime:harnesses -->
 
 | Methodological decision | `shell` | `terminus-2` | `pi` | `mini-swe-agent` |
