@@ -56,7 +56,12 @@ AGENT_SETUP = (
 )
 AGENT_ENV = {"PATH": "/tmp/lean-shims:/opt/elan/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 FENCED = re.compile(r"```(?:lean4|lean)?\n(.*?)```", re.DOTALL)
-SIGNATURE = re.compile(r"`(theorem\s+.*?)`\s*$", re.DOTALL)
+STATEMENT_BLOCK = re.compile(r"(?ms)^## Lean 4 Statement[ \t]*\n```lean4?[ \t]*\n(.*?)\n```[ \t]*\s*\Z")
+SIGNATURE_HEADING = re.compile(r"\bLean 4 theorem(?: signature)?\s*:\s*", re.IGNORECASE)
+PROOFNET_SOURCE = "marcusm117:ProofNet-Verified (fuzzed)"
+PROOFNET_SIGNATURE = re.compile(
+    r"(?s)(?P<code>\b(?:theorem|lemma)\s+[A-Za-z_][A-Za-z0-9_'.!?]*\s*[:({\[].*?:=\s*by\s*sorry)\s*`?\s*$"
+)
 DECLARATION = re.compile(r"^\s*(?:theorem|lemma)\s+([A-Za-z_][A-Za-z0-9_'.]*)", re.MULTILINE)
 MALFORMED_COMMENT = re.compile(r"--/")
 GOEDEL_V2_SOURCE_PREFIX = "GoedelLM:RL_dataset_V2/"
@@ -72,9 +77,15 @@ def lean_code(task: str) -> str | None:
         blocks = FENCED.findall(after)
         inner = [block for block in blocks if "theorem " in block and "must not be weakened" not in block]
         return inner[0].strip() if inner else None
-    if "Lean 4 Theorem Signature:" in task:
-        found = SIGNATURE.search(task.strip())
-        return found.group(1).strip() if found else None
+    if statement := STATEMENT_BLOCK.search(task):
+        return statement.group(1).strip()
+    if heading := SIGNATURE_HEADING.search(task):
+        signature = task[heading.end() :].strip()
+        if signature.startswith("`") and not signature.startswith("```"):
+            code, closing, _ = signature[1:].partition("`")
+            return code.strip() if closing else None
+        if signature.startswith(("theorem ", "lemma ", "import ")):
+            return signature
     blocks = FENCED.findall(task)
     return blocks[0].strip() if blocks else None
 
@@ -89,15 +100,19 @@ def normalize_goedel_v2(code: str) -> str:
 def contract_of(source: str, task: str) -> dict[str, Any] | None:
     """The frozen contract of one Lean row, from the theorem its task states."""
     code = lean_code(task)
+    if code is None and source == PROOFNET_SOURCE and (signature := PROOFNET_SIGNATURE.search(task)):
+        code = signature["code"]
     if code is None:
         return None
     if source.startswith(GOEDEL_V2_SOURCE_PREFIX):
         code = normalize_goedel_v2(code)
     # The Goedel-Lean transcripts close their docstring as ``--/``; Lean's docstring closes with ``-/``.
     code = MALFORMED_COMMENT.sub("-/", code)
-    found = DECLARATION.search(blank_comments(code))
-    if found is None:
+    declarations = tuple(DECLARATION.finditer(blank_comments(code)))
+    if not declarations:
         return None
+    # These prompt sets place the incomplete target after any supplied helper proofs.
+    found = declarations[-1]
     prefix = code[: found.start()].strip() or "import Mathlib"
     if "import Mathlib" not in prefix:
         prefix = f"import Mathlib\n{prefix}"

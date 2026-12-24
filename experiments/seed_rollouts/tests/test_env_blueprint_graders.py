@@ -262,3 +262,42 @@ theorem offset_positive : offset > 0 := by
     assert "def offset : Nat := 7" in config["prefix"]
     assert config["statement"] == "theorem offset_positive : offset > 0 :="
     assert config["target"] == "offset_positive"
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        "Lean 4 theorem: theorem example_result : True := by sorry",
+        "Lean 4 theorem: `theorem example_result : True := by sorry`",
+        "Lean 4 Theorem Signature: `theorem example_result : True := by sorry`\n\nComplete the proof.",
+        "Formal statement: theorem example_result : True := by sorry",
+    ],
+)
+def test_proofnet_freezes_inline_theorem_signatures(signature):
+    row = lean_workspace_row("marcusm117:ProofNet-Verified (fuzzed)", "Informal statement: True.\n" + signature)
+    assert row is not None
+    config = json.loads(base64.b64decode(row["verifier_resources"][-1]["source"]["content_base64"]))
+    assert config["statement"] == "theorem example_result : True :="
+    assert config["target"] == "example_result"
+
+
+def test_kimina_uses_final_theorem_after_proved_helper_and_embedded_markdown():
+    task = """## Lean 4 Statement
+```lean4
+import Mathlib
+
+/-
+```
+An example of the statement's input.
+```
+-/
+lemma helper : 1 > 0 := Nat.one_pos
+
+theorem example_result : 1 > 0 := by
+```"""
+    row = lean_workspace_row("project-numina/Kimina-Prover-Promptset", task)
+    assert row is not None
+    config = json.loads(base64.b64decode(row["verifier_resources"][-1]["source"]["content_base64"]))
+    assert "lemma helper : 1 > 0 := Nat.one_pos" in config["prefix"]
+    assert config["statement"] == "theorem example_result : 1 > 0 :="
+    assert config["target"] == "example_result"
