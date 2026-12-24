@@ -55,6 +55,9 @@ WORKSPACE = "/workspace"
 SOLUTION_PATH = f"{WORKSPACE}/solution.sql"
 DATABASE_ROOT = "/opt/databases"
 FAMILY = "sql-repair"
+MACHINE_CPUS = 2
+MACHINE_MEMORY_MB = 4096
+MACHINE_STORAGE_MB = 10240
 EVALUATOR_REPO = "https://github.com/bird-bench/BIRD-CRITIC-1"
 EVALUATOR_COMMIT = "2dd89b629c3849fb1eb549dabebca127445a208a"
 EVALUATOR_ARCHIVE_SHA256 = "486c91b40fa8a678234128eba6400c1612a61a5b8f15d85d8bb0a0024f12da17"
@@ -191,9 +194,9 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
             f"mkdir -p {WORKSPACE} /seeds && "
             f"cp {DATABASE_ROOT}/{db_id}_template.sqlite {WORKSPACE}/{db_id}_template.sqlite",
         ),
-        cpus=2,
-        memory_mb=4096,
-        storage_mb=10240,
+        cpus=MACHINE_CPUS,
+        memory_mb=MACHINE_MEMORY_MB,
+        storage_mb=MACHINE_STORAGE_MB,
     )
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
@@ -202,9 +205,9 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
             environment=EnvironmentRequirements(
                 command_semantics=CommandSemantics.LINUX_PROCESS,
                 docker_build=TASK_BUILD,
-                cpus=2,
-                memory_mb=4096,
-                storage_mb=10240,
+                cpus=MACHINE_CPUS,
+                memory_mb=MACHINE_MEMORY_MB,
+                storage_mb=MACHINE_STORAGE_MB,
             ),
             artifacts=(
                 VerifierArtifact(

@@ -3,6 +3,7 @@
 
 import json
 
+from finestore.rl.licenses import LicenseClass
 from taskcompendium.models import ArtifactKind, FileReward, GraderMachine, ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -60,8 +61,9 @@ def test_unknown_database_and_dialect_are_rejected():
     assert isinstance(dialect_rejected, ImportRejection) and dialect_rejected.reason == "unsupported_dialect"
 
 
-def test_declared_source_carries_the_card_license_receipt():
+def test_declared_source_license_receipt_passes_ingest():
     source = sources()[0]
-    assert source.info.license_receipt is not None
-    assert source.info.license_receipt.dataset_id == "birdsql/six-gym-sqlite"
+    receipt = source.info.license_receipt
+    assert receipt is not None
+    assert receipt.classification is LicenseClass.PERMISSIVE
     source.require_license()
