@@ -35,9 +35,9 @@ def litmus_context() -> ConversionContext:
     )
 
 
-def staged_litmus(extraction: dict, tmp_path: Path) -> tuple[TaskSpec, Path, Path]:
+def staged_litmus(extraction: dict, tmp_path: Path, *, row: RawRow | None = None) -> tuple[TaskSpec, Path, Path]:
     """Convert one row and stage its verifier resources and workspace below ``tmp_path``."""
-    result = convert(litmus_row(extraction), litmus_context())
+    result = convert(row if row is not None else litmus_row(extraction), litmus_context())
     assert isinstance(result, NormalizedTask)
     task = result.task
     tests = tmp_path / "tests"

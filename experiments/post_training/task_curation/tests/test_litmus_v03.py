@@ -4,16 +4,13 @@
 from pathlib import Path
 
 import pytest
-from shellbox.machine import CommandSemantics
-from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec, VerifyitGrader, verifyit_spec
-from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
-from taskcompendium.runtime.resources import resource_bytes
-from verifyit.grade import grade
+from taskcompendium.models import Source, VerifyitGrader, verifyit_spec
+from taskcompendium.pipeline.models import ImportRejection, RawRow
 from verifyit.spec import LitmusSpec
 
 from experiments.post_training.task_curation.datasets.litmus.tasks import convert, golden
 from experiments.post_training.task_curation.datasets.litmus_v03 import v03_row
+from experiments.post_training.task_curation.tests.test_litmus import graded_reward, litmus_context, staged_litmus
 
 
 def _row(task_config: dict, **overrides) -> RawRow:
@@ -40,12 +37,6 @@ def _row(task_config: dict, **overrides) -> RawRow:
     return RawRow("test-row", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), data)
 
 
-def _context() -> ConversionContext:
-    return ConversionContext(
-        {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
-    )
-
-
 def test_v03_row_flattens_task_config_into_the_nemo_request():
     row = v03_row(
         {
@@ -61,28 +52,13 @@ def test_v03_row_flattens_task_config_into_the_nemo_request():
 
 
 def test_v03_computed_row_grades_through_the_pinned_litmus_scorer(tmp_path: Path):
-    row = _row({"output_regex": r"<Answer:\s*([-0-9.]+)>", "match": {"rule": "abs_window", "abs_tol": 0.02}})
-    result = convert(row, _context())
-    assert isinstance(result, NormalizedTask)
-    task = result.task
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    for resource in task.resources.verifier:
-        target = tests / resource.path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(resource_bytes(resource))
-    workspace = tmp_path / "app"
-    workspace.mkdir()
+    extraction = {"output_regex": r"<Answer:\s*([-0-9.]+)>", "match": {"rule": "abs_window", "abs_tol": 0.02}}
+    task, tests, workspace = staged_litmus(extraction, tmp_path, row=_row(extraction))
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, LitmusSpec) and isinstance(task.grader, VerifyitGrader)
-
-    def reward(reply: str) -> float:
-        (workspace / "answer.txt").write_text(reply)
-        return grade(spec, tests, workspace).reward
-
-    assert reward(golden(task).event.content) == 1.0
-    assert reward("<Answer: 0.60>") == 0.0
-    assert reward("") == 0.0
+    assert graded_reward(task, tests, workspace, golden(task).event.content) == 1.0
+    assert graded_reward(task, tests, workspace, "<Answer: 0.60>") == 0.0
+    assert graded_reward(task, tests, workspace, "") == 0.0
 
 
 @pytest.mark.parametrize(
@@ -101,4 +77,4 @@ def test_v03_rejects_unsupported_or_unreliable_rows(family: str, answer_type: st
         answer_type=answer_type,
         expected_answer="CCO",
     )
-    assert isinstance(convert(row, _context()), ImportRejection)
+    assert isinstance(convert(row, litmus_context()), ImportRejection)

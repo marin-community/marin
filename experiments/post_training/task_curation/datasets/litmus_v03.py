@@ -14,6 +14,7 @@ not part of this action-only source. The validation split is never read.
 import json
 from typing import Any
 
+from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
@@ -27,13 +28,13 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET = "Nemotron-RL-litmus-bench-v0.3"
 REPO = "nvidia/Nemotron-RL-litmus-bench-v0.3"
 REVISION = "dc6300b25841ff35b45242c9e4fda20790ca9c8b"
-SOURCE_ID = f"Nvidia:{DATASET}/train"
+SOURCE_ID = source_identifier(SourceOrigin.NVIDIA, DATASET, "train", None)
 AGENT = "litmus_agent_agent"
 README_SHA256 = "7f1c61749e980ce506b6af44a04a1f629a3db42258bccff1da59f40c4b7b7cee"
 
 
 def license_receipt() -> LicenseReceipt:
-    """The dataset card's two permissive licenses at the pinned revision."""
+    """The dataset card's two allowed data licenses at the pinned revision."""
     return LicenseReceipt(
         source_id=SOURCE_ID,
         dataset_id=REPO,
@@ -81,7 +82,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.NVIDIA,
                 upstream_dataset=DATASET,
-                upstream_name="Nemotron-RL-litmus-bench-v0.3",
+                upstream_name=DATASET,
                 subset="train",
                 build_path="Litmus-Bench training intake",
                 family="qa-short-answer",
