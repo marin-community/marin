@@ -312,8 +312,10 @@ def svg_workspace_row(row: dict[str, Any], task: str) -> dict[str, Any] | None:
     grader = script_grader(svg_grading, config)
     grader["answer_path"] = None
     resource = inline_resource("reference.svg.gz", gzip.compress(reference.encode(), mtime=0))
+    width, height = declared
     prompt = (
-        f"{task.rstrip()}\n\nSave the finished SVG at `{path}`. Build and render it with your tools in small edits. "
+        f"{task.rstrip()}\n\nUse a {width:g} by {height:g} unit SVG canvas. "
+        f"Save the finished SVG at `{path}`. Build and render it with your tools in small edits. "
         "Use your final message to confirm the file is ready."
     )
     return {
