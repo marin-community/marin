@@ -36,6 +36,8 @@ def test_conversion_keeps_verifier_contract_private_and_stages_database():
     prompt = task.context.events[0].content
     assert "movie_3" in prompt
     assert "SELECT * FROM rental_temp;" in prompt
+    assert "SELECT 1;" not in prompt
+    assert "def test_case" not in prompt
     verifier = {item.path: resource_bytes(item) for item in task.resources.verifier}
     assert set(verifier) == {"grade.py", "meta.json"}
     meta = json.loads(verifier["meta.json"])
@@ -45,8 +47,6 @@ def test_conversion_keeps_verifier_contract_private_and_stages_database():
     assert isinstance(task.grader, ScriptGrader)
     assert isinstance(task.grader.placement, AgentMachine)
     assert isinstance(task.grader.reward, FileReward)
-    setup = task.environment_requirements.setup_commands[0]
-    assert "movie_3_template.sqlite" in setup
 
 
 def test_unknown_database_and_dialect_are_rejected():

@@ -49,7 +49,9 @@ VERSION = "2026.12.24.1"
 GRADE_SCRIPT_PATH = Path(__file__).with_name("six_gym_sqlite_grade.py")
 README_SHA256 = "c335f13a83bdddd580794fa75a8d6fb6eafcf91351e8d8e542214520082214f1"
 WORKSPACE = "/workspace"
-WORKSPACE_DB = f"{WORKSPACE}/{{db_id}}_template.sqlite"
+SOLUTION_PATH = f"{WORKSPACE}/solution.sql"
+DATABASE_ROOT = "/opt/databases"
+FAMILY = "sql-repair"
 EVALUATOR_REPO = "https://github.com/bird-bench/BIRD-CRITIC-1"
 EVALUATOR_COMMIT = "2dd89b629c3849fb1eb549dabebca127445a208a"
 EVALUATOR_ARCHIVE_SHA256 = "486c91b40fa8a678234128eba6400c1612a61a5b8f15d85d8bb0a0024f12da17"
@@ -75,7 +77,7 @@ DATABASES = {
 
 def _database_download(db_id: str, digest: str) -> str:
     url = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/database/{db_id}/{db_id}_template.sqlite"
-    target = f"/opt/databases/{db_id}_template.sqlite"
+    target = f"{DATABASE_ROOT}/{db_id}_template.sqlite"
     return f'curl -fsSL "{url}" -o {target} && echo "{digest}  {target}" | sha256sum -c -'
 
 
@@ -88,9 +90,13 @@ RUN curl -fsSL "{EVALUATOR_ARCHIVE_URL}" -o /tmp/birdcritic.tgz \\
  && echo "{EVALUATOR_ARCHIVE_SHA256}  /tmp/birdcritic.tgz" | sha256sum -c - \\
  && tar -xzf /tmp/birdcritic.tgz -C /tmp \\
  && mkdir -p /opt/birdcritic \\
- && cp /tmp/BIRD-CRITIC-1-{EVALUATOR_COMMIT}/evaluation/src/{{sqlite_utils,sqlite_test_utils,single_instance_eval_sqlite,logger,utils}}.py /opt/birdcritic/ \\
+ && cp /tmp/BIRD-CRITIC-1-{EVALUATOR_COMMIT}/evaluation/src/sqlite_utils.py /opt/birdcritic/ \\
+ && cp /tmp/BIRD-CRITIC-1-{EVALUATOR_COMMIT}/evaluation/src/sqlite_test_utils.py /opt/birdcritic/ \\
+ && cp /tmp/BIRD-CRITIC-1-{EVALUATOR_COMMIT}/evaluation/src/single_instance_eval_sqlite.py /opt/birdcritic/ \\
+ && cp /tmp/BIRD-CRITIC-1-{EVALUATOR_COMMIT}/evaluation/src/logger.py /opt/birdcritic/ \\
+ && cp /tmp/BIRD-CRITIC-1-{EVALUATOR_COMMIT}/evaluation/src/utils.py /opt/birdcritic/ \\
  && rm -rf /tmp/birdcritic.tgz /tmp/BIRD-CRITIC-1-{EVALUATOR_COMMIT}
-RUN mkdir -p /opt/databases \\
+RUN mkdir -p {DATABASE_ROOT} \\
  && {_DATABASE_RUN}
 WORKDIR {WORKSPACE}
 """
@@ -143,8 +149,8 @@ def _prompt(data: dict) -> str:
         parts += ["", "Setup SQL (run before evaluation):", "```sql", preprocess_text, "```"]
     parts += [
         "",
-        f"The database is at `{WORKSPACE}/<db_id>_template.sqlite` in `/workspace`.",
-        "Write your final SQL query to `/workspace/solution.sql` (plain SQL, no markdown fences).",
+        f"The database is at `{WORKSPACE}/<db_id>_template.sqlite` in `{WORKSPACE}`.",
+        f"Write your final SQL query to `{SOLUTION_PATH}` (plain SQL, no markdown fences).",
     ]
     return "\n".join(parts)
 
@@ -176,7 +182,8 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         capabilities=("shell", "filesystem"),
         working_directory=WORKSPACE,
         setup_commands=(
-            f"mkdir -p {WORKSPACE} /seeds && cp /opt/databases/{db_id}_template.sqlite {WORKSPACE}/{db_id}_template.sqlite",
+            f"mkdir -p {WORKSPACE} /seeds && "
+            f"cp {DATABASE_ROOT}/{db_id}_template.sqlite {WORKSPACE}/{db_id}_template.sqlite",
         ),
     )
     grader = ScriptGrader(
@@ -192,7 +199,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         source=row.source,
         context=ConversationInput(events=(TextMessage(role="user", content=instruction),)),
         environment_requirements=environment,
-        output_paths=(f"{WORKSPACE}/solution.sql",),
+        output_paths=(SOLUTION_PATH,),
         answer_type=AnswerType.FILE,
         answer_format=PlainText(),
         grader=grader,
@@ -202,7 +209,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
                 inline_resource("meta.json", json.dumps(meta, allow_nan=False, sort_keys=True).encode()),
             )
         ),
-        tags=("agentic", "sqlite", "sql-repair"),
+        tags=("agentic", "sqlite", FAMILY),
         labels={"db_id": db_id, "six_gym_instance": str(data["instance_id"])},
     )
 
@@ -218,8 +225,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_name="BIRD-Critic six-gym SQLite",
                 subset="train",
                 build_path="six-gym SQLite repair training intake",
-                family="sql-repair",
-                tags=("agentic", "sqlite", "sql-repair", "license:cc-by-sa-4.0"),
+                family=FAMILY,
+                tags=("agentic", "sqlite", FAMILY, "license:cc-by-sa-4.0"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 license_receipt=license_receipt(),
                 notes=(

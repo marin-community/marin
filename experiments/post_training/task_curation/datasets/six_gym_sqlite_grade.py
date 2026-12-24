@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 sys.path.insert(0, "/opt/birdcritic")
 
-from logger import NullLogger  # noqa: E402
-from single_instance_eval_sqlite import evaluate_instance  # noqa: E402
+from logger import NullLogger
+from single_instance_eval_sqlite import evaluate_instance
 
 REWARD_PATH = Path("/logs/verifier/reward.txt")
 SOLUTION_PATH = Path("/workspace/solution.sql")
