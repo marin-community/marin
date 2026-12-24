@@ -3,7 +3,9 @@
 
 """The retained research cohort and the image-local retrieval runtime agree on one contract."""
 
+import hashlib
 import json
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -30,7 +32,7 @@ from taskcompendium.openresearcher import (
 )
 
 from experiments.post_training.task_curation.datasets import openresearcher_retained
-from experiments.post_training.task_curation.datasets.openresearcher import retrieval
+from experiments.post_training.task_curation.datasets.openresearcher import image_context, retrieval
 
 ACTOR_IMAGE = "ghcr.io/marin-community/rl-data-openresearcher@sha256:" + "f" * 64
 """The published full-index actor, as a retained row names it."""
@@ -238,3 +240,35 @@ def test_a_tool_outside_the_pinned_contract_never_reaches_the_index(index):
     with pytest.raises(ValueError, match="not enabled"):
         retrieval.retrieve({"name": "browse", "arguments": {"url": "https://example.com"}, "state": state}, state, ROOT)
     assert index.queries == [] and index.closed
+
+
+def test_actor_image_context_layers_the_verified_index_and_pins_the_state(tmp_path):
+    index = tmp_path / "index"
+    (index / "segments_1").parent.mkdir(parents=True)
+    (index / "segments_1").write_bytes(b"aaaa")
+    (index / "nested").mkdir()
+    (index / "nested" / "postings").write_bytes(b"bbbbbb")
+    entries = [
+        {"path": "segments_1", "sha256": hashlib.sha256(b"aaaa").hexdigest(), "bytes": 4},
+        {"path": "nested/postings", "sha256": hashlib.sha256(b"bbbbbb").hexdigest(), "bytes": 6},
+    ]
+    manifest_bytes = (json.dumps(entries, indent=2) + "\n").encode()
+    manifest = tmp_path / "index-manifest.json"
+    manifest.write_bytes(manifest_bytes)
+    state = STATE.model_copy(update={"index_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest()})
+    result = image_context.prepare_context(
+        tmp_path / "work", index, manifest, base_image=ACTOR_IMAGE, state=state, max_layer_bytes=6
+    )
+    assert result.layer_bytes == (6, 4)
+    assert not any(path.is_file() for path in index.rglob("*"))
+    assert (result.directory / "Dockerfile").read_text().splitlines() == [
+        f"FROM {ACTOR_IMAGE}",
+        "COPY state.json /opt/openresearcher/state.json",
+        "COPY index-0000/ /opt/openresearcher/index/bm25/",
+        "COPY index-0001/ /opt/openresearcher/index/bm25/",
+    ]
+    assert json.loads((result.directory / "state.json").read_text()) == state.model_dump(mode="json")
+    assert (result.directory / "index-0000" / "nested" / "postings").read_bytes() == b"bbbbbb"
+    with tarfile.open(result.archive) as archive:
+        names = {name.removeprefix("./") for name in archive.getnames()}
+    assert {"Dockerfile", "state.json", "index-0000/nested/postings"} <= names
