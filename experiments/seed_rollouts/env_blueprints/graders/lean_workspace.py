@@ -59,6 +59,7 @@ FENCED = re.compile(r"```(?:lean4|lean)?\n(.*?)```", re.DOTALL)
 STATEMENT_BLOCK = re.compile(r"(?ms)^## Lean 4 Statement[ \t]*\n```lean4?[ \t]*\n(.*?)\n```[ \t]*\s*\Z")
 SIGNATURE_HEADING = re.compile(r"\bLean 4 theorem(?: signature)?\s*:\s*", re.IGNORECASE)
 PROOFNET_SOURCE = "marcusm117:ProofNet-Verified (fuzzed)"
+KIMINA_SOURCE = "project-numina/Kimina-Prover-Promptset"
 PROOFNET_SIGNATURE = re.compile(
     r"(?s)(?P<code>\b(?:theorem|lemma)\s+[A-Za-z_][A-Za-z0-9_'.!?]*\s*[:({\[].*?:=\s*by\s*sorry)\s*`?\s*$"
 )
@@ -66,6 +67,8 @@ DECLARATION = re.compile(r"^\s*(?:theorem|lemma)\s+([A-Za-z_][A-Za-z0-9_'.]*)", 
 MALFORMED_COMMENT = re.compile(r"--/")
 GOEDEL_V2_SOURCE_PREFIX = "GoedelLM:RL_dataset_V2/"
 LEGACY_BIG_OPERATOR = re.compile(r"([∑∏]\s+[\w'₀-₉]+)\s+in\b")
+PARENTHESIZED_BIG_OPERATOR = re.compile(r"([∑∏]\s+\([^()]+\))\s+in\b")
+KIMINA_OFFICIAL_SOLUTION = re.compile(r"(?m)^## Solution[ \t]*\n\s*## Official\b")
 LEGACY_FINRANK = re.compile(r"(?<![\w.])FiniteDimensional\.finrank\b")
 LEGACY_SUBSPACE = re.compile(r"(?<![\w.])Subspace(?=\s+[\u211d\u211a\u2102]\b)")
 
@@ -97,6 +100,11 @@ def normalize_goedel_v2(code: str) -> str:
     return LEGACY_SUBSPACE.sub("Submodule", code)
 
 
+def normalize_kimina(code: str) -> str:
+    """Update Kimina's legacy finite sum and product binder syntax."""
+    return PARENTHESIZED_BIG_OPERATOR.sub(r"\1 ∈", LEGACY_BIG_OPERATOR.sub(r"\1 ∈", code))
+
+
 def contract_of(source: str, task: str) -> dict[str, Any] | None:
     """The frozen contract of one Lean row, from the theorem its task states."""
     code = lean_code(task)
@@ -106,6 +114,8 @@ def contract_of(source: str, task: str) -> dict[str, Any] | None:
         return None
     if source.startswith(GOEDEL_V2_SOURCE_PREFIX):
         code = normalize_goedel_v2(code)
+    elif source == KIMINA_SOURCE:
+        code = normalize_kimina(code)
     # The Goedel-Lean transcripts close their docstring as ``--/``; Lean's docstring closes with ``-/``.
     code = MALFORMED_COMMENT.sub("-/", code)
     uncommented = blank_comments(code)
@@ -140,8 +150,8 @@ def inline(name: str, payload: bytes) -> dict[str, Any]:
 
 def workspace_prompt(source: str, task: str, prefix: str, statement: str, target: str) -> str:
     """Render the proof prompt for the prepared Lean workspace."""
-    if source == "Goedel v3":
-        # This source embeds tool schemas and prior agent work outside the frozen Lean file.
+    if source == "Goedel v3" or (source == KIMINA_SOURCE and KIMINA_OFFICIAL_SOLUTION.search(task)):
+        # The frozen Lean file excludes copied prior work and official solutions.
         task = f"## Lean 4 Theorem Signature\n```lean4\n{prefix}\n\n{statement} by\n  sorry\n```"
     instructions = INSTRUCTIONS.format(version="4.34.1", target=target, informal_block="")
     return f"{task}\n\n{instructions}"
@@ -156,6 +166,8 @@ def lean_workspace_row(source: str, task: str) -> dict[str, Any] | None:
         original = lean_code(task)
         assert original is not None
         task = task.replace(original, normalize_goedel_v2(original), 1)
+    elif source == KIMINA_SOURCE and (original := lean_code(task)) is not None:
+        task = task.replace(original, normalize_kimina(original), 1)
     prefix, statement, target = contract["prefix"], contract["statement"], contract["target"]
     initial = f"{prefix.rstrip()}\n\n{statement.rstrip()} by\n  sorry\n"
     write_main = "printf '%s' '" + base64.b64encode(initial.encode()).decode("ascii") + "' | base64 -d > /work/Main.lean"

@@ -145,6 +145,21 @@ def release_shards(
     return shards
 
 
+def drop_requeued_keys(shard: dict[str, Any], requeued: frozenset[str]) -> bool:
+    """Remove superseded task keys and report whether the prior shard still has work."""
+    if requeued.isdisjoint(shard["task_keys"]):
+        return True
+    retained = [
+        (task_id, key) for task_id, key in zip(shard["task_ids"], shard["task_keys"], strict=True) if key not in requeued
+    ]
+    if not retained:
+        return False
+    task_ids, task_keys = zip(*retained, strict=True)
+    shard["task_ids"] = list(task_ids)
+    shard["task_keys"] = list(task_keys)
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pool-in", required=True)
@@ -156,6 +171,9 @@ def main() -> None:
     parser.add_argument("--proven", action="append", required=True, metavar="SOURCE[=GRADER_PARQUET]")
     parser.add_argument("--hold", action="append", default=[], metavar="SOURCE")
     parser.add_argument("--extend", action="append", default=[], metavar="SOURCE", help="Queue newly bound keys only.")
+    parser.add_argument(
+        "--requeue-key", action="append", default=[], help="Replace an existing key in an extended source."
+    )
     args = parser.parse_args()
     configure_coreweave_s3()
     destinations = (args.pool_out, args.manifest_out, args.release_manifest)
@@ -172,6 +190,8 @@ def main() -> None:
         existing = pq.read_table(handle)
     prior_shards = existing.to_pylist()
     revision, tasks = production_rows(args.pool_in, args.pool_out, sources, held)
+    requeued = frozenset(args.requeue_key)
+    matched_requeues: set[str] = set()
     for source in extensions:
         existing_keys: dict[str, set[str]] = defaultdict(set)
         for row in prior_shards:
@@ -180,12 +200,15 @@ def main() -> None:
         agreed = set.intersection(*existing_keys.values()) if existing_keys else set()
         if set(existing_keys) != placements().keys() or any(keys != agreed for keys in existing_keys.values()):
             raise ValueError(f"Existing teacher queues disagree on the task keys for {source}")
-        tasks[source] = [(task_id, key) for task_id, key in tasks[source] if key not in agreed]
+        matched_requeues.update(key for _, key in tasks[source] if key in agreed and key in requeued)
+        tasks[source] = [(task_id, key) for task_id, key in tasks[source] if key not in agreed or key in requeued]
         if not tasks[source]:
             raise ValueError(f"No newly bound tasks for {source}")
+    if missing := requeued - matched_requeues:
+        raise ValueError(f"Requeued keys must have an existing queue and a proven binding: {sorted(missing)}")
     new_shards = release_shards(tasks, version=args.version, pool=args.pool_out, revision=revision)
     replaced = (sources.keys() - extensions) | held
-    kept = [row for row in prior_shards if row["source"] not in replaced]
+    kept = [row for row in prior_shards if row["source"] not in replaced and drop_requeued_keys(row, requeued)]
     for row in kept:
         row["queue_position"] += 1 + len(tasks)
     for path, rows in ((args.manifest_out, new_shards + kept), (args.release_manifest, new_shards)):

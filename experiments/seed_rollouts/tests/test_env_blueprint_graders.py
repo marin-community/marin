@@ -305,6 +305,33 @@ Continue the task from where you left off."""
         assert copied not in prompt
 
 
+def test_kimina_prompt_removes_official_solution_and_updates_sum_binder():
+    task = """## Lean 4 Statement
+```lean4
+import Mathlib
+/- Sum the integers below one.
+## Solution
+
+## Official
+Evaluate the only summand as zero. -/
+theorem sum_below_one : (∑ n in Finset.range 1, n) = 0 := by sorry
+```"""
+    row = lean_workspace_row("project-numina/Kimina-Prover-Promptset", task)
+    assert row is not None
+    config = json.loads(base64.b64decode(row["verifier_resources"][-1]["source"]["content_base64"]))
+    assert "∑ n ∈ Finset.range 1" in config["statement"]
+    assert "∑ n ∈ Finset.range 1" in row["task"]
+    assert "Evaluate the only summand" not in row["task"]
+
+
+def test_requeued_key_removes_only_the_superseded_prompt_variant():
+    shard = {"task_ids": ["same-task", "same-task", "other-task"], "task_keys": ["leaky", "clean", "other"]}
+    assert release.drop_requeued_keys(shard, frozenset({"leaky"}))
+    assert shard["task_ids"] == ["same-task", "other-task"]
+    assert shard["task_keys"] == ["clean", "other"]
+    assert not release.drop_requeued_keys(shard, frozenset({"clean", "other"}))
+
+
 @pytest.mark.parametrize("proof_opener", [":= by\n  -- Prove the stated theorem.", ":="])
 def test_kimina_uses_final_theorem_after_proved_helper_and_embedded_markdown(proof_opener):
     task = f"""## Lean 4 Statement
