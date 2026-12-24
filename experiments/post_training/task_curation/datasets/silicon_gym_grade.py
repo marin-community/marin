@@ -5,14 +5,17 @@
 """Deterministic graders for SiliconGym hardware-design tasks.
 
 CodeV-R1 rows use the generated equivalence testbench (Icarus Verilog) over the
-released golden RTL and port metadata. ChipSeek rows compile the candidate against
-the released verification testbench. The remaining small families are checked by
-syntax compilation (or non-empty text for EDAFlowQA).
+released golden RTL and port metadata. ChipSeek rows compile and run the candidate
+against the released verification testbench. CorrectBench rows run the candidate
+testbench against the released golden DUT (it must pass) and mutant DUT (it must
+fail). EDAFlowQA rows require the exact reference JSON object. VeriThoughts,
+OpenTitan and async_fifo rows check candidate syntax compilation.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import subprocess
 from itertools import combinations, product
@@ -21,7 +24,9 @@ from pathlib import Path
 REWARD = Path("/logs/verifier/reward.txt")
 CONVERSATION = Path("/tests/conversation.json")
 TASK = Path("/tests/task.json")
+ANSWER_FILE = Path("/runfiles/answer.txt")
 REFERENCE_TIMEOUT_SECONDS = 60
+LOGGER = logging.getLogger(__name__)
 
 
 def _assistant_text(messages: list[dict]) -> str:

@@ -146,10 +146,10 @@ def _codev_payload(reference_path: Path) -> dict[str, Any] | None:
     return {
         "lang": "codev",
         "code": str(reference.get("code") or ""),
-        "input_port_width": _flatten_port_set(reference.get("input_port_width")),
-        "output_port_width": _flatten_port_set(reference.get("output_port_width")),
-        "clock_port_polarity": _flatten_port_set(reference.get("clock_port_polarity")),
-        "reset_port_polarity_sync": _flatten_port_set(reference.get("reset_port_polarity_sync"), reset=True),
+        "input_port_width": _port_widths(reference.get("input_port_width")),
+        "output_port_width": _port_widths(reference.get("output_port_width")),
+        "clock_port_polarity": _port_widths(reference.get("clock_port_polarity")),
+        "reset_port_polarity_sync": _reset_ports(reference.get("reset_port_polarity_sync")),
     }
 
 
