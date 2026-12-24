@@ -17,6 +17,7 @@ import collections
 import concurrent.futures
 import json
 import logging
+import posixpath
 import re
 import subprocess
 import time
@@ -281,6 +282,24 @@ def _first_repo(row: dict[str, Any]) -> str:
     return str(repos[0]) if repos else ""
 
 
+def _normalize_output_paths(raw: str | None) -> str:
+    if not raw:
+        return "[]"
+    try:
+        values = json.loads(raw)
+    except Exception:
+        return "[]"
+    out: list[str] = []
+    for value in values if isinstance(values, list) else []:
+        text = str(value).strip()
+        if not text.startswith("/"):
+            continue
+        normalized = posixpath.normpath(text)
+        if normalized not in out:
+            out.append(normalized)
+    return json.dumps(out)
+
+
 def _repo_pr(item: tuple[str, str]) -> tuple[str, str]:
     upstream_id, repo = item
     match = re.search(r"-pr(\d+)$", upstream_id)
@@ -468,8 +487,8 @@ def main() -> None:
             commit=commit if split in ("deepswe", "swebench_pro", "swebench_science") else None,
         )
         row_class = "AGENTIC-RUNNABLE"
-        output_paths = cls_row.get("OUTPUT_PATHS_JSON") or "[]"
-        if split == "gdpval" and output_paths in ("[]", "", None):
+        output_paths = _normalize_output_paths(cls_row.get("OUTPUT_PATHS_JSON"))
+        if split == "gdpval" and output_paths == "[]":
             output_paths = json.dumps(["/home/user/outputs"])
         rows_out.append(
             {
