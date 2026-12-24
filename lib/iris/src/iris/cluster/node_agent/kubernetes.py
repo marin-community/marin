@@ -41,6 +41,7 @@ from iris.cluster.platforms.k8s.constants import DEFAULT_TASK_CACHE_DIR
 from iris.cluster.platforms.k8s.service import CloudK8sService, K8sService
 from iris.cluster.platforms.k8s.types import (
     IRIS_ATTEMPT_ID_LABEL,
+    IRIS_ATTEMPT_UID_LABEL,
     IRIS_KUBERNETES_RUNTIME,
     IRIS_MANAGED_LABEL,
     IRIS_RUNTIME_LABEL,
@@ -320,6 +321,7 @@ class TaskStatsCollector:
                 build_task_stat(
                     task_id=task_id,
                     attempt_id=int(attempt),
+                    attempt_uid=metadata.get("labels", {}).get(IRIS_ATTEMPT_UID_LABEL, ""),
                     worker_id=pod_name,
                     usage=job_pb2.ResourceUsage(
                         cpu_millicores=cpu_millicores,
