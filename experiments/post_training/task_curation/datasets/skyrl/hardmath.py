@@ -17,10 +17,13 @@ from enum import StrEnum
 from fractions import Fraction
 
 # Answer-contract instructions. The comparator splits a list reference at its top-level commas
-# and matches members in order, so the task must state the order and the delimiter.
+# and matches members in order, so the task must state the order and the delimiter. The integral
+# instruction names both limits because the source's solutions call an intermediate regime
+# "large epsilon" and give L/epsilon only for "very large epsilon".
 REGIME_ANSWER_INSTRUCTION = (
     "Put your final answer within \\boxed{} as one comma-separated list holding two formulas, in the "
-    "order asked: the small-$\\epsilon$ regime first, then the large-$\\epsilon$ regime."
+    "order asked: the leading term as $\\epsilon \\to 0$ first, then the leading term as "
+    "$\\epsilon \\to \\infty$."
 )
 ROOT_ANSWER_INSTRUCTION = (
     "Put your final answer within \\boxed{} as two comma-separated lists, in the order asked: the roots "
