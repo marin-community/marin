@@ -22,6 +22,7 @@ A conversion job therefore needs egress to ``REGISTRY_HOSTS``, which the declara
 
 import base64
 import json
+from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -47,6 +48,7 @@ from experiments.post_training.task_curation.calibforge_fixtures import (
     pack_tar,
 )
 from experiments.post_training.task_curation.environment_fidelity import (
+    EXTERNAL_IMAGE_COPY_SUPPORT,
     SETUP_ROOT,
     EnvironmentLoweringError,
     PackageOverlay,
@@ -275,15 +277,26 @@ def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
     return task.model_copy(update={"environment_requirements": environment, "resources": resources})
 
 
-def convert_package_with_shared_bases(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+def convert_package_with_shared_bases(
+    row: RawRow,
+    _context: ConversionContext,
+    *,
+    prepare: Callable[[Path], None] | None = None,
+    keep_external_image_build: bool = False,
+) -> TaskSpec | ImportRejection:
     """Lower one package onto its shared pinned base and per-task setup overlay.
 
     A package that already names a prebuilt image keeps it and only normalizes the task shape.
+    ``prepare`` rewrites the extracted package before lowering. With
+    ``keep_external_image_build`` a package that copies from an external image stage keeps its
+    pinned build context instead of being deferred.
     """
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
         directory = Path(root) / row.data["name"]
         with open_task_tar(row.data["archive"]) as package:
             package.extractall(directory, filter="data")
+        if prepare is not None:
+            prepare(directory)
         task = lower_directory(directory, row)
         if isinstance(task, ImportRejection):
             return task
@@ -298,6 +311,9 @@ def convert_package_with_shared_bases(row: RawRow, _context: ConversionContext) 
             )
             return _overlay_task(task, overlay)
         except EnvironmentLoweringError as error:
+            if keep_external_image_build and str(error) == EXTERNAL_IMAGE_COPY_SUPPORT:
+                environment = _normalized_requirements(task.environment_requirements)
+                return task.model_copy(update={"environment_requirements": environment})
             return ImportRejection(
                 kind=ImportFailureKind.UNSUPPORTED,
                 reason="harbor_feature",

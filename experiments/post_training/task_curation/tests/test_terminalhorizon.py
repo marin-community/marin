@@ -100,10 +100,10 @@ def test_conversion_normalizes_compose_and_pins_images():
 
     assert isinstance(task, TaskSpec)
     requirements = task.environment_requirements
-    assert requirements.docker_image == (f"python:3.11-slim@{terminalhorizon.TH_IMAGE_DIGESTS['python:3.11-slim']}")
+    assert requirements.docker_image == (f"python:3.11-slim@{terminalhorizon.IMAGE_DIGESTS['python:3.11-slim']}")
     assert requirements.docker_build is None
     assert [service.docker_image for service in requirements.services] == [
-        f"postgres:16-bookworm@{terminalhorizon.TH_IMAGE_DIGESTS['postgres:16-bookworm']}"
+        f"postgres:16-bookworm@{terminalhorizon.IMAGE_DIGESTS['postgres:16-bookworm']}"
     ]
     assert requirements.services[0].environment_variables == {}
 
