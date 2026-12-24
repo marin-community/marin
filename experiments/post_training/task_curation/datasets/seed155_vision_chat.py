@@ -37,9 +37,11 @@ CUA_GYM_SETUP_RESOURCE = "home/user/initial_setup.py"
 CUA_GYM_STAGED_SETUP_RESOURCE = "setup_files/initial_setup.py"
 CUA_GYM_SETUP_COMMAND = "python3 /home/user/initial_setup.py"
 CUA_GYM_APT_INSTALL = "python3-tk fonts-dejavu-core dbus-x11"
-CUA_GYM_REPAIRED_APT_INSTALL = f"{CUA_GYM_APT_INSTALL} procps"
+CUA_GYM_EXTRA_APT_PACKAGES = ("procps", "chromium")
+CUA_GYM_REPAIRED_APT_INSTALL = f"{CUA_GYM_APT_INSTALL} {' '.join(CUA_GYM_EXTRA_APT_PACKAGES)}"
 CUA_GYM_PIP_INSTALL = "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54"
 CUA_GYM_REPAIRED_PIP_INSTALL = f"{CUA_GYM_PIP_INSTALL} ezodf==0.3.2 lxml==6.2.1"
+CUA_GYM_CHROME_SYMLINK = "RUN ln -sf /usr/bin/chromium /usr/local/bin/google-chrome"
 
 
 def _repair_cua_gym_dockerfile(environment: EnvironmentRequirements) -> EnvironmentRequirements:
@@ -53,7 +55,7 @@ def _repair_cua_gym_dockerfile(environment: EnvironmentRequirements) -> Environm
     index = indexes[0]
     dockerfile = base64.b64decode(files[index].source.content_base64).decode("utf-8")
     changed = False
-    if "procps" not in dockerfile:
+    if any(package not in dockerfile for package in CUA_GYM_EXTRA_APT_PACKAGES):
         if CUA_GYM_APT_INSTALL not in dockerfile:
             raise ValueError("CUA-Gym Dockerfile is missing the expected apt install line")
         dockerfile = dockerfile.replace(CUA_GYM_APT_INSTALL, CUA_GYM_REPAIRED_APT_INSTALL, 1)
@@ -62,6 +64,9 @@ def _repair_cua_gym_dockerfile(environment: EnvironmentRequirements) -> Environm
         if CUA_GYM_PIP_INSTALL not in dockerfile:
             raise ValueError("CUA-Gym Dockerfile is missing the expected pip install line")
         dockerfile = dockerfile.replace(CUA_GYM_PIP_INSTALL, CUA_GYM_REPAIRED_PIP_INSTALL, 1)
+        changed = True
+    if "google-chrome" not in dockerfile:
+        dockerfile = f"{dockerfile.rstrip()}\n{CUA_GYM_CHROME_SYMLINK}\n"
         changed = True
     if changed:
         updated_source = files[index].source.model_copy(

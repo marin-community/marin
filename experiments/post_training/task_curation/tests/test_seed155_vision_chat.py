@@ -106,4 +106,5 @@ def test_cua_gym_setup_is_staged_under_setup_files_for_the_start_probe():
     assert "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54 ezodf==0.3.2 lxml==6.2.1\n" in (
         dockerfile_text
     )
-    assert "python3-tk fonts-dejavu-core dbus-x11 procps" in dockerfile_text
+    assert "python3-tk fonts-dejavu-core dbus-x11 procps chromium" in dockerfile_text
+    assert "RUN ln -sf /usr/bin/chromium /usr/local/bin/google-chrome" in dockerfile_text
