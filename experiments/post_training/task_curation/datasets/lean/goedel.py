@@ -17,7 +17,12 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
-from experiments.post_training.task_curation.datasets.lean.proofs import proof_task, statement_contract
+from experiments.post_training.task_curation.datasets.lean.proofs import (
+    LEAN_BUILD_PATH,
+    LEAN_PROOF_FAMILY,
+    proof_task,
+    statement_contract,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, SourceFormat, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -102,10 +107,10 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.GOEDEL_LM,
                 upstream_dataset="RL_dataset_V2",
                 upstream_name=f"Goedel-LM/RL_dataset_V2 · {subset.subset}",
-                build_path="Lean kernel replay",
+                build_path=LEAN_BUILD_PATH,
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 subset=subset.subset,
-                family="math-proof",
+                family=LEAN_PROOF_FAMILY,
                 tags=("lean", "theorem-proving", "rl-training", "license:check-subset"),
                 notes=(
                     "Lean 4 RL revision/completion data; the proofs are model-generated "

@@ -55,8 +55,10 @@ from experiments.post_training.task_curation.datasets.environments import LEAN_K
 from experiments.post_training.task_curation.datasets.lean.lean_grade import TARGET_NAME, Contract, without_comments
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEADING_OPTIONS,
+    LEAN_BUILD_PATH,
     LEAN_GRADER_MEMORY_MB,
     LEAN_GRADER_STORAGE_MB,
+    LEAN_PROOF_FAMILY,
     proof_task,
     statement_contract,
 )
@@ -370,8 +372,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.PROJECT_NUMINA,
                 upstream_dataset="NuminaMath-LEAN",
                 upstream_name="NuminaMath-LEAN",
-                build_path="Lean kernel replay",
-                family="math-proof",
+                build_path=LEAN_BUILD_PATH,
+                family=LEAN_PROOF_FAMILY,
                 tags=("lean", "theorem-proving", "single-turn", "license:apache-2.0"),
                 notes="Competition problems with human Lean statements and proofs; the proofs are golden controls.",
             ),

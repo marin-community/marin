@@ -42,6 +42,7 @@ from experiments.post_training.task_curation.datasets import (
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
+from experiments.post_training.task_curation.datasets.lean import auxspec as lean_auxspec
 from experiments.post_training.task_curation.datasets.lean import goedel as lean_goedel
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
@@ -111,6 +112,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *lean_numina.sources(),
         *lean_goedel.sources(),
         *lean_goedel_prover_v3.sources(),
+        *lean_auxspec.sources(),
         *arc.sources(),
         *reasoning_gym.sources(),
         *nemotron_ultra.sources(),
