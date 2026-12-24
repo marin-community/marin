@@ -90,6 +90,7 @@ class FixtureFile:
 
     content: bytes
     mode: int
+    path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -229,11 +230,17 @@ def _reject_reserved_target(target: str) -> None:
         raise EnvironmentLoweringError("requires_reserved_setup_path_support")
 
 
+def _staged_fixture(value: bytes | FixtureFile, modes: Mapping[str, int] | None, name: str) -> FixtureFile:
+    if isinstance(value, FixtureFile):
+        return value
+    return FixtureFile(value, (modes or {}).get(name, 0o644))
+
+
 def stage_copy_files(
     sources: Sequence[str],
     destination: str,
     workdir: str,
-    files: Mapping[str, bytes],
+    files: Mapping[str, bytes | FixtureFile],
     modes: Mapping[str, int] | None = None,
     directories: set[str] | None = None,
 ) -> StagedCopy:
@@ -257,7 +264,7 @@ def stage_copy_files(
             if not matches:
                 raise EnvironmentLoweringError("missing_source:" + source)
             for name in matches:
-                staged[name] = FixtureFile(files[name], (modes or {}).get(name, 0o644))
+                staged[name] = _staged_fixture(files[name], modes, name)
                 copied_files.add(str(PurePosixPath(target) / name))
             commands.extend(copy_commands('"$stage"', target, into_directory=True))
             continue
@@ -278,12 +285,12 @@ def stage_copy_files(
         if is_directory:
             directory_source = source.rstrip("/")
             for name in matches:
-                staged[name] = FixtureFile(files[name], (modes or {}).get(name, 0o644))
+                staged[name] = _staged_fixture(files[name], modes, name)
                 copied_files.add(str(PurePosixPath(target) / name[len(prefix) :]))
             commands.extend(copy_commands('"$stage"/' + shlex.quote(directory_source), target, into_directory=True))
             continue
         name = matches[0]
-        staged[name] = FixtureFile(files[name], (modes or {}).get(name, 0o644))
+        staged[name] = _staged_fixture(files[name], modes, name)
         file_target = str(PurePosixPath(target) / PurePosixPath(name).name) if directory_target else target
         copied_files.add(file_target)
         commands.extend(copy_commands('"$stage"/' + shlex.quote(name), file_target, into_directory=False))
@@ -466,9 +473,7 @@ def _copy_overlay_commands(
         ]
         _apply_copy_flags(commands, target, flags)
         return commands
-    contents = {name: fixture.content for name, fixture in context.items()}
-    modes = {name: fixture.mode for name, fixture in context.items()}
-    commands, staged, _ = stage_copy_files(sources, destination, workdir, contents, modes, directories=known_directories)
+    commands, staged, _ = stage_copy_files(sources, destination, workdir, context, directories=known_directories)
     fixture_files.update(staged)
     target, _ = copy_target(workdir, destination, len(sources))
     _apply_copy_flags(commands, target, flags)
@@ -505,7 +510,7 @@ def _collect_context(
                     if _dockerignored(relative, ignore_patterns):
                         continue
                     mode = 0o755 if resolved.stat().st_mode & 0o111 else 0o644
-                    context[relative] = FixtureFile(resolved.read_bytes(), mode)
+                    context[relative] = FixtureFile(b"", mode, resolved)
                     continue
                 else:
                     continue
@@ -525,10 +530,10 @@ def _collect_context(
             if relative == "Dockerfile":
                 continue
             mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
-            context[relative] = FixtureFile(path.read_bytes(), mode)
+            context[relative] = FixtureFile(b"", mode, path)
     dockerfile = environment_dir / "Dockerfile"
     if dockerfile.is_file() and not _dockerignored("Dockerfile", ignore_patterns):
-        context["Dockerfile"] = FixtureFile(dockerfile.read_bytes(), 0o644)
+        context["Dockerfile"] = FixtureFile(b"", 0o644, dockerfile)
     return context, directories
 
 
