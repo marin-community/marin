@@ -48,6 +48,7 @@ from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.datasets import rtl_single_rl_pool_grade
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -69,6 +70,7 @@ SETUP_COMMAND = (
     "apt-get install -y --no-install-recommends python3 iverilog && rm -rf /var/lib/apt/lists/*"
 )
 GRADE_SCRIPT = Path(__file__).with_name("rtl_single_rl_pool_grade.py").read_text(encoding="utf-8")
+REWARD_PATH = str(rtl_single_rl_pool_grade.REWARD)
 
 
 def license_receipt() -> LicenseReceipt:
@@ -197,7 +199,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskCompendiumSpec | Im
         cwd="/app",
         placement=AgentMachine(),
         answer_path=None,
-        reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
+        reward=FileReward(files=(RewardFile(path=REWARD_PATH, format=RewardFileFormat.NUMBER),)),
         timeout=180.0,
     )
     return TaskCompendiumSpec(

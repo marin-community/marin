@@ -22,7 +22,7 @@ from pathlib import Path
 REWARD = Path("/logs/verifier/reward.txt")
 CONVERSATION = Path("/tests/conversation.json")
 TASK = Path("/tests/task.json")
-REFERENCE_TIMEOUT_SECONDS = 60
+GRADER_TIMEOUT_SECONDS = 60
 
 
 def _assistant_text(messages: list[dict]) -> str:
@@ -249,16 +249,16 @@ def grade_verilog(candidate: str, info: dict, workdir: Path) -> bool:
                 str(workdir / "gate.v"),
             ],
             capture_output=True,
-            timeout=REFERENCE_TIMEOUT_SECONDS,
+            timeout=GRADER_TIMEOUT_SECONDS,
         )
         if compile_result.returncode != 0:
             return False
         sim = subprocess.run(
             [str(workdir / "tb.vvp"), "+seed=0", "+outerLoopNum=100", "+innerLoopNum=1000"],
             capture_output=True,
-            timeout=REFERENCE_TIMEOUT_SECONDS,
+            timeout=GRADER_TIMEOUT_SECONDS,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         return False
     return sim.returncode == 0 and "All tests passed." in sim.stdout.decode("utf-8", errors="replace")
 
@@ -266,15 +266,6 @@ def grade_verilog(candidate: str, info: dict, workdir: Path) -> bool:
 def _top_module(code: str) -> str | None:
     names = re.findall(r"\bmodule\s+([a-zA-Z_][a-zA-Z0-9_\$]*)", code)
     return names[0] if names else None
-
-
-def _bits(value: object, width: int, signed: bool = False) -> str:
-    if isinstance(value, str):
-        return value.lower()
-    number = int(value or 0)
-    if signed and number < 0:
-        number = (1 << width) + number
-    return format(number & ((1 << width) - 1), f"0{width}b")
 
 
 def grade_python(candidate: str, info: dict, workdir: Path) -> bool:
@@ -334,9 +325,9 @@ except Exception:
         result = subprocess.run(
             [sys.executable, str(runner_path), str(workdir), str(workdir / "task.json")],
             capture_output=True,
-            timeout=REFERENCE_TIMEOUT_SECONDS,
+            timeout=GRADER_TIMEOUT_SECONDS,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         return False
     return result.returncode == 0
 
@@ -351,13 +342,9 @@ def grade(conversation: list[dict], info: dict, workdir: Path) -> bool:
 
 
 def main() -> int:
-    reward = False
-    try:
-        conversation = json.loads(CONVERSATION.read_text())
-        info = json.loads(TASK.read_text())
-        reward = grade(conversation, info, Path("/tmp/rtl-pool-grade"))
-    except Exception:
-        reward = False
+    conversation = json.loads(CONVERSATION.read_text())
+    info = json.loads(TASK.read_text())
+    reward = grade(conversation, info, Path("/tmp/rtl-pool-grade"))
     REWARD.parent.mkdir(parents=True, exist_ok=True)
     REWARD.write_text("1\n" if reward else "0\n", encoding="utf-8")
     return 0
