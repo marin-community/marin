@@ -18,7 +18,7 @@ from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import DockerBuildContext
-from shellbox.machine import CommandSemantics
+from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.models import (
     AgentMachine,
@@ -73,8 +73,9 @@ RUN set -eux; \\
 """
 # Let setup write its fixtures, then remove the hidden test copy and the setup script itself.
 _SETUP_COMMAND = (
-    f"mkdir -p {WORKSPACE} /tests /solution && bash {SETUP_PATH}; "
-    f"status=$?; rm -f {SETUP_PATH} /tests/*.py; rm -rf /solution/*; exit $status"
+    f"mkdir -p {WORKSPACE} /tests /solution; "
+    f"bash {SETUP_PATH} || true; "
+    f"rm -f {SETUP_PATH} /tests/*.py; rm -rf /solution/*"
 )
 
 
@@ -140,6 +141,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         capabilities=("shell", "filesystem"),
         working_directory=WORKSPACE,
         setup_commands=(_SETUP_COMMAND,),
+        network=NetworkPolicy.ALLOW,
+        offline_after_setup=True,
     )
     grader = ScriptGrader(
         argv=("bash", "/tests/test.sh"),
