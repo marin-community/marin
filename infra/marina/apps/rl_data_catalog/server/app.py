@@ -31,6 +31,7 @@ from .atlas_v2_bridge import (
     v2_status_counts,
 )
 from .audit import register_audit_routes
+from .candidates import register_candidate_routes
 from .cohort_summaries import COHORT_SUMMARY_VERSION, materialize_cohort_summaries
 from .contamination import contamination
 from .content_access import (
@@ -471,6 +472,7 @@ def create_api(services: AppletServices) -> FastAPI:
     register_audit_routes(api, engine)
     register_review_routes(api, engine)
     register_rollout_routes(api, engine)
+    register_candidate_routes(api, engine)
 
     def inventory_cache_key(connection: Connection, load_id: str) -> str:
         """Cache identity includes SQL row versions and the embedded projection policies."""

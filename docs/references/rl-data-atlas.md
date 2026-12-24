@@ -92,6 +92,49 @@ coverage. The leading curriculum domain links directly to that source's coverage
 within the domain. On small screens, the table keeps name, count and quality
 visible; source details contain the remaining fields.
 
+## Untracked candidates
+
+**Untracked candidates** lists sources that no Atlas catalog row holds in any
+status, so Pending, Excluded and Deprecated rows also count as tracked. Each row
+carries the source name, its origin link, the use an input proposes, and the
+inputs that name it: the Source queue app (`fd307791`), the seed-task
+rollouts and the ingest queue in `CANDIDATES.md`. A source that several inputs
+name is one row with every input recorded. The per-input counts reconcile each
+input: how many rows it contributed, how many already have an Atlas row, and how
+many are candidates.
+
+The list is a seeded snapshot, not a live diff, so it records the Atlas load it
+was diffed against. Rebuild it after the catalog or an input changes:
+
+```bash
+uv run marina apps sql fd307791-de6e-4d59-b89d-721a2ad64f8a \
+  "SELECT key, name, url, kind, category, state FROM sources ORDER BY id" \
+  > /tmp/source-queue.json
+uv run python -m infra.marina.apps.rl_data_catalog.seed_untracked_candidates \
+  --app-id "$ATLAS_APP_ID" \
+  --source-queue /tmp/source-queue.json \
+  --pool-sources <155-seed-task-rollouts>/repro/sources.json \
+  --candidates-md <CANDIDATES.md> \
+  --out /tmp/untracked-candidates.json \
+  --parquet-out /tmp/untracked-candidates.parquet \
+  --commands-out /tmp/untracked-candidates.sh
+```
+
+`--app-id` is the released Atlas app that owns the tables, which
+`uv run marina apps list` reports. Review the JSON counts, then run the written
+commands. They load the candidate rows, publish the load row that switches the
+view, and delete the previous snapshot. Atlas serves only the newest load row, so
+the switch happens after every candidate row is loaded.
+`atlas_v2_untracked_candidates` holds the rows and
+`atlas_v2_untracked_candidate_loads` holds the load and its per-input counts.
+
+Atlas serves the catalog and has no declaration write path, so the page shows the
+declaration step instead of a button: declare the source on main in
+`experiments/post_training/task_curation/datasets/`, registered through
+`sources.py::all_sources`, then run
+`uv run python -m experiments.post_training.atlas_v2.cli spec-sync --on-main`
+against the Atlas database, which registers it Pending.
+
 ## Updating Atlas
 
 Source code lives in `infra/marina/apps/rl_data_catalog/`. Its migration
