@@ -28,7 +28,7 @@ serve:
   tensor_parallel_size: 8
   max_model_len: 262144
   max_num_batched_tokens: 4096
-  limit_mm_per_prompt: '{"image":0,"video":0}'
+  limit_mm_per_prompt: '{"image":16,"video":0}'
   object_store_load_mode: stage_local
   reasoning_parser: deepseek_v41
   tool_call_parser: deepseek_v41

@@ -30,7 +30,7 @@ serve:
   tensor_parallel_size: 8
   pipeline_parallel_size: 2
   max_model_len: 131072
-  limit_mm_per_prompt: '{"image":0,"video":0,"audio":0}'
+  limit_mm_per_prompt: '{"image":16,"video":0,"audio":0}'
   object_store_load_mode: stage_local
   reasoning_parser: muse
   tool_call_parser: muse

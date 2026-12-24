@@ -30,7 +30,7 @@ evaluation_request_timeout: 7200
 serve:
   tensor_parallel_size: 8
   max_model_len: 131072
-  limit_mm_per_prompt: '{"image":0}'
+  limit_mm_per_prompt: '{"image":16}'
   object_store_load_mode: stage_local
   reasoning_parser: inkling
   tool_call_parser: inkling

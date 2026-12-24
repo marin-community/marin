@@ -32,7 +32,7 @@ serve:
   tensor_parallel_size: 8
   # After 61.17 GiB/GPU weights + CUDA graphs, extensible KV leaves 9.57 GiB (~110,976 max tokens).
   max_model_len: 98304
-  limit_mm_per_prompt: '{"image":0,"video":0}'
+  limit_mm_per_prompt: '{"image":8,"video":0}'
   object_store_load_mode: stage_local
   reasoning_parser: hy_v4
   tool_call_parser: hy_v4
