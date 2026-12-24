@@ -75,6 +75,14 @@ sources listed in #8405, including DNA and selected synthetic corpora. Exact
 deduplication and decontamination still apply to those sources. The exemption
 list is recorded in the store artifact and included in its identity.
 
+`StoreConfig.exclude_sources` leaves registry sources, such as license-restricted
+ones, out of the final store. Every upstream step, including global exact and
+fuzzy deduplication, still covers the full source set, so only the store
+identity changes. Deduplication keeps one copy of each duplicate group
+regardless of source. When that copy is in an excluded source, the store holds
+no copy of the document. To keep those documents, remove the source from the
+run's source set, which reruns global deduplication.
+
 Global exact, fuzzy candidate, and fuzzy verification outputs write
 `.source_manifest.json` at the output root. The file maps each `source_NNN`
 tag to its source key and its relative `outputs/source_NNN` attribute
