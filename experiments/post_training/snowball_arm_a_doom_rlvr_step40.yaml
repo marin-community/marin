@@ -1,0 +1,28 @@
+# Snowball Arm A — Dr. Doom FTPO (Stage 2 step 15) + Multi-Domain RLVR (Step 40, selected by cumulative eval)
+name: snowball-arm-a-doom-rlvr-step40
+location: open-athena/snowball-arm-a-doom-rlvr-step40
+revision: 43639ced2f9faa3c0c50a7936e3932c4fc390311
+apply_chat_template: true
+resource_hint:
+  gpu:
+    H100: 4
+  memory: 256g
+evaluation_request_timeout: 7200
+serve:
+  hf_hub_disable_xet: true
+  tensor_parallel_size: 1
+  data_parallel_size: 4
+  max_model_len: 131072
+  max_num_batched_tokens: 7168
+  max_num_seqs: 32
+  tool_call_parser: hermes
+  reasoning_parser: grug
+  auto_overrides: false
+  vllm_extra_args:
+  - --enable-expert-parallel
+  - --model-loader-extra-config
+  - '{"distributed":true}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true
