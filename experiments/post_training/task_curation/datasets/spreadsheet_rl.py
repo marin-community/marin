@@ -57,9 +57,14 @@ DOCKERFILE = f"""FROM python:3.12.13-bookworm
 RUN apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
       libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \\
-      poppler-utils fonts-dejavu-core ca-certificates \\
+      poppler-utils fonts-dejavu-core ca-certificates curl \\
  && rm -rf /var/lib/apt/lists/* \\
- && pip install --no-cache-dir openpyxl pandas xlrd
+ && pip install --no-cache-dir python-docx openpyxl python-pptx lxml pypdf Pillow \\
+ && curl -fsSL "https://codeload.github.com/baidu-frontier-research/OfficeRL/tar.gz/45c6a0329c968ccd27c8b2516b4795317241a410" -o /tmp/officerl.tgz \\
+ && echo "17b6ef4aa17fb5d90a4768540a5e2c3bc9145d7cbfa1c70e42df1cb20258d114  /tmp/officerl.tgz" | sha256sum -c - \\
+ && tar -xzf /tmp/officerl.tgz -C /opt \\
+ && mv /opt/OfficeRL-45c6a0329c968ccd27c8b2516b4795317241a410/officerl_rules /opt/officerl_rules \\
+ && rm -rf /opt/OfficeRL-45c6a0329c968ccd27c8b2516b4795317241a410 /tmp/officerl.tgz
 WORKDIR {WORKSPACE}
 """
 
@@ -182,7 +187,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 notes=(
                     "5,925 ExcelForum training tasks from train_hermes.parquet with workbooks read from the "
                     "pinned spreadsheets.zip archive and scored by LibreOffice recalculation plus the "
-                    "answer-range comparison. SpreadsheetBench evaluation splits are excluded."
+                    "answer-range comparison. SpreadsheetBench evaluation splits are excluded. The task image shares the LibreOffice base image used by OfficeRL-500."
                 ),
             ),
             config=CurationRecipe(
