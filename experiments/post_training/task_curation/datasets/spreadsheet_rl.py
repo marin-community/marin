@@ -129,7 +129,9 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.encode()),)),
         capabilities=("shell", "filesystem"),
         working_directory=workspace,
-        setup_commands=(f"mkdir -p {workspace} /seeds && cp /seeds/{WORKBOOK_NAME} {workspace}/{WORKBOOK_NAME}",),
+        setup_commands=(
+            f"mkdir -p {workspace} && " f"cp /setup_files/seeds/{WORKBOOK_NAME} {workspace}/{WORKBOOK_NAME}",
+        ),
     )
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
@@ -154,7 +156,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         answer_format=PlainText(),
         grader=grader,
         resources=ResourceGroups(
-            worker=(inline_resource(f"seeds/{WORKBOOK_NAME}", input_bytes),),
+            worker=(inline_resource(f"setup_files/seeds/{WORKBOOK_NAME}", input_bytes),),
             verifier=verifier,
         ),
         tags=("agentic", "spreadsheet", "excel"),

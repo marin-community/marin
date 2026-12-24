@@ -44,7 +44,7 @@ def test_conversion_stages_workbooks_and_preserves_messages(tmp_path):
     ]
     assert task.output_paths == ("/workspace/data.xlsx",)
     worker = {item.path: resource_bytes(item) for item in task.resources.worker}
-    assert worker == {"seeds/data.xlsx": b"input-book"}
+    assert worker == {"setup_files/seeds/data.xlsx": b"input-book"}
     verifier = {item.path: resource_bytes(item) for item in task.resources.verifier}
     assert set(verifier) == {"grade.py", "target.xlsx", "meta.json"}
     assert verifier["target.xlsx"] == b"target-book"
