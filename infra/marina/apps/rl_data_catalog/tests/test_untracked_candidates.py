@@ -7,7 +7,6 @@ import json
 from dataclasses import dataclass
 from uuid import uuid4
 
-import pytest
 from fastapi.testclient import TestClient
 from marina.db import UrlDatabase, engine_for
 from sqlalchemy import Engine, text
@@ -30,7 +29,13 @@ ATLAS_RECORDS = (
 )
 
 QUEUE_ROWS = (
-    {"key": "CyberAgent:adtec", "name": "cyberagent/AdTEC", "kind": "rl", "category": "security", "state": "not_started"},
+    {
+        "key": "CyberAgent:adtec",
+        "name": "cyberagent/AdTEC",
+        "kind": "rl",
+        "category": "security",
+        "state": "not_started",
+    },
     {
         "key": "candidate:new-agent",
         "name": "new-agent/bench (agentic)",
@@ -110,7 +115,11 @@ def test_hub_repo_without_a_named_declaration_stays_a_candidate() -> None:
 
 def test_one_source_from_two_inputs_is_one_candidate_with_both_provenance() -> None:
     result = report()
-    bench = [candidate for candidate in result.candidates if candidate.candidate_id.startswith("uc-") and candidate.name.lower().startswith("new-agent/bench")]
+    bench = [
+        candidate
+        for candidate in result.candidates
+        if candidate.candidate_id.startswith("uc-") and candidate.name.lower().startswith("new-agent/bench")
+    ]
     assert len(bench) == 1
     candidate = bench[0]
     assert {item.input for item in candidate.provenance} == {INPUT_QUEUE, INPUT_CANDIDATES}
@@ -172,7 +181,11 @@ def test_untracked_candidate_route_serves_only_the_newest_snapshot(database_url:
                 "(load_id, atlas_load_id, atlas_main_commit, summary) "
                 "VALUES ('new', 'atlas-new', 'b', :summary)"
             ),
-            {"summary": json.dumps({"inputs": [{"input": INPUT_QUEUE, "rows": 2, "already_in_atlas": 1, "candidates": 1}]})},
+            {
+                "summary": json.dumps(
+                    {"inputs": [{"input": INPUT_QUEUE, "rows": 2, "already_in_atlas": 1, "candidates": 1}]}
+                )
+            },
         )
         connection.execute(
             text(

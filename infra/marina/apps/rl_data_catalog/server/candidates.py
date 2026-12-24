@@ -8,18 +8,19 @@ from typing import Any
 
 from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
-CANDIDATES = "atlas_v2_untracked_candidates"
-LOADS = "atlas_v2_untracked_candidate_loads"
+from ..untracked_candidates import CANDIDATES_TABLE, LOADS_TABLE  # noqa: TID252
 
 DECLARATION = {
     "supported": False,
     "reason": "Atlas serves the catalog and has no declaration write path.",
     "steps": [
-        "Add an RlDataSource in experiments/post_training/task_curation/datasets/<family>.py and register it in all_sources() in experiments/post_training/task_curation/sources.py.",
+        "Declare the source in experiments/post_training/task_curation/datasets/<family>.py and "
+        "register it in all_sources() in experiments/post_training/task_curation/sources.py.",
         "Commit the declaration to main.",
-        'Run `uv run python -m experiments.post_training.atlas_v2.cli spec-sync --dsn "$ATLAS_DSN" --source <source_id> --on-main`; it registers the source as Pending.',
+        "Run `uv run python -m experiments.post_training.atlas_v2.cli spec-sync --on-main "
+        '--dsn "$ATLAS_DSN"`; it registers the source as Pending.',
     ],
     "docs_url": (
         "https://github.com/marin-community/marin/blob/main/experiments/post_training/"
@@ -28,13 +29,13 @@ DECLARATION = {
 }
 
 
-def current_load(connection: Any) -> dict[str, Any] | None:
+def current_load(connection: Connection) -> dict[str, Any] | None:
     """Return the newest seeded candidate snapshot, if one exists."""
     row = (
         connection.execute(
             text(
                 f"SELECT load_id, atlas_load_id, atlas_main_commit, summary, created_at "
-                f"FROM {LOADS} ORDER BY load_seq DESC LIMIT 1"
+                f"FROM {LOADS_TABLE} ORDER BY load_seq DESC LIMIT 1"
             )
         )
         .mappings()
@@ -43,12 +44,12 @@ def current_load(connection: Any) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
-def load_candidates(connection: Any, load_id: str) -> list[dict[str, Any]]:
+def load_candidates(connection: Connection, load_id: str) -> list[dict[str, Any]]:
     """Read one snapshot's candidates in name order."""
     rows = connection.execute(
         text(
             f"SELECT candidate_id, name, source_key, origin_url, proposed_use, rationale, provenance "
-            f"FROM {CANDIDATES} WHERE seed_load_id = :load_id ORDER BY lower(name), candidate_id"
+            f"FROM {CANDIDATES_TABLE} WHERE seed_load_id = :load_id ORDER BY lower(name), candidate_id"
         ),
         {"load_id": load_id},
     ).mappings()

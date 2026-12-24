@@ -11,11 +11,12 @@ every input recorded as provenance.
 """
 
 import hashlib
-import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+
+from .server.json_digest import json_sha256
 
 # Atlas declarations the #155 evidence maps to an upstream the heuristics cannot
 # derive from the pool label. Evidence: the Atlas relink in
@@ -60,6 +61,9 @@ INPUT_QUEUE = "#12649 queue"
 INPUT_ROLLOUTS = "#155"
 INPUT_CANDIDATES = "CANDIDATES.md"
 INPUT_ORDER = (INPUT_QUEUE, INPUT_ROLLOUTS, INPUT_CANDIDATES)
+
+CANDIDATES_TABLE = "atlas_v2_untracked_candidates"
+LOADS_TABLE = "atlas_v2_untracked_candidate_loads"
 
 
 class CandidateUse(StrEnum):
@@ -217,7 +221,8 @@ def atlas_identities(records: Sequence[Mapping[str, object]]) -> tuple[AtlasIden
             if repo:
                 repos.add(repo)
     return tuple(
-        AtlasIdentity(source_id, frozenset(names), frozenset(repos)) for source_id, (names, repos) in sorted(rows.items())
+        AtlasIdentity(source_id, frozenset(names), frozenset(repos))
+        for source_id, (names, repos) in sorted(rows.items())
     )
 
 
@@ -298,7 +303,9 @@ def _pool_rows(sources: Sequence[Mapping[str, object]]) -> list[_CandidateRow]:
                 repo=repo_of(repo) or repo.lower(),
                 use=CandidateUse.SFT if source.get("sft_tasks_only") else CandidateUse.RL,
                 detail=" · ".join(
-                    part for part in ("agentic" if source.get("agentic") else "non-agentic", str(source.get("license") or "")) if part
+                    part
+                    for part in ("agentic" if source.get("agentic") else "non-agentic", str(source.get("license") or ""))
+                    if part
                 ),
             )
         )
@@ -463,9 +470,7 @@ def report_payload(report: CandidateReport, *, atlas_load_id: str | None) -> dic
                 "origin_url": candidate.origin_url,
                 "proposed_use": candidate.proposed_use.value,
                 "rationale": candidate.rationale,
-                "provenance": [
-                    {"input": item.input, "detail": item.detail} for item in candidate.provenance
-                ],
+                "provenance": [{"input": item.input, "detail": item.detail} for item in candidate.provenance],
             }
             for candidate in report.candidates
         ],
@@ -474,5 +479,4 @@ def report_payload(report: CandidateReport, *, atlas_load_id: str | None) -> dic
 
 def report_digest(payload: Mapping[str, object]) -> str:
     """Return the content digest that identifies one seeded candidate snapshot."""
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()
+    return json_sha256(payload)

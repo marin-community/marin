@@ -104,35 +104,16 @@ input: how many rows it contributed, how many already have an Atlas row, and how
 many are candidates.
 
 The list is a seeded snapshot, not a live diff, so it records the Atlas load it
-was diffed against. Rebuild it after the catalog or an input changes:
-
-```bash
-uv run marina apps sql fd307791-de6e-4d59-b89d-721a2ad64f8a \
-  "SELECT key, name, url, kind, category, state FROM sources ORDER BY id" \
-  > /tmp/source-queue.json
-uv run python -m infra.marina.apps.rl_data_catalog.seed_untracked_candidates \
-  --app-id "$ATLAS_APP_ID" \
-  --source-queue /tmp/source-queue.json \
-  --pool-sources <155-seed-task-rollouts>/repro/sources.json \
-  --candidates-md <CANDIDATES.md> \
-  --out /tmp/untracked-candidates.json \
-  --parquet-out /tmp/untracked-candidates.parquet \
-  --commands-out /tmp/untracked-candidates.sh
-```
-
-`--app-id` is the released Atlas app that owns the tables, which
-`uv run marina apps list` reports. Review the JSON counts, then run the written
-commands. They load the candidate rows, publish the load row that switches the
-view, and delete the previous snapshot. Atlas serves only the newest load row, so
-the switch happens after every candidate row is loaded.
-`atlas_v2_untracked_candidates` holds the rows and
-`atlas_v2_untracked_candidate_loads` holds the load and its per-input counts.
+was diffed against. `seed_untracked_candidates.py` rebuilds it: it reads the three
+inputs and the served catalog, writes the candidate rows and the per-input counts,
+and prints the load commands to review and run. The view serves only the newest
+load, so a rebuild switches after every candidate row is loaded.
 
 Atlas serves the catalog and has no declaration write path, so the page shows the
 declaration step instead of a button: declare the source on main in
 `experiments/post_training/task_curation/datasets/`, registered through
 `sources.py::all_sources`, then run
-`uv run python -m experiments.post_training.atlas_v2.cli spec-sync --on-main`
+`uv run python -m experiments.post_training.atlas_v2.cli spec-sync --on-main --dsn "$ATLAS_DSN"`
 against the Atlas database, which registers it Pending.
 
 ## Updating Atlas

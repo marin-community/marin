@@ -46,14 +46,14 @@ import pyarrow as pa
 import pyarrow.parquet as pa_parquet
 
 from infra.marina.apps.rl_data_catalog.untracked_candidates import (
+    CANDIDATES_TABLE,
+    LOADS_TABLE,
     build_candidate_report,
     report_digest,
     report_payload,
 )
 
 DEFAULT_ORIGIN = "https://public.applets.marina.oa.dev"
-TABLE = "atlas_v2_untracked_candidates"
-LOADS = "atlas_v2_untracked_candidate_loads"
 
 
 def fetch_json(url: str) -> Any:
@@ -74,10 +74,6 @@ def read_rows(path: Path) -> list[dict[str, Any]]:
 
 def text_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
-
-
-def json_literal(value: Any) -> str:
-    return text_literal(json.dumps(value, separators=(",", ":"))) + "::jsonb"
 
 
 def source_rows_from_url(url: str) -> list[dict[str, Any]]:
@@ -117,23 +113,34 @@ def candidate_table(payload: dict[str, Any], load_id: str) -> pa.Table:
     return pa.Table.from_pylist(rows, schema=schema)
 
 
-def apply_commands(
-    *, app_id: str, load_id: str, summary: dict[str, Any], parquet_path: Path, origin: str
-) -> list[str]:
+def apply_commands(*, app_id: str, load_id: str, summary: dict[str, Any], parquet_path: Path, origin: str) -> list[str]:
+    """Render the commands that publish one snapshot, oldest state last."""
     url_flag = "" if origin.rstrip("/") == DEFAULT_ORIGIN else f" --url {shlex.quote(origin)}"
     app = f"{app_id}{url_flag}"
+    # SQL text carries no row values: the API parses ``:name`` as a bind parameter,
+    # so a literal JSON summary ("rows":482) would read as a parameter.
+    parameters = shlex.quote(
+        json.dumps(
+            {
+                "load_id": load_id,
+                "atlas_load_id": summary["atlas_load_id"] or "",
+                "atlas_main_commit": summary["atlas_main_commit"] or "",
+                "summary": json.dumps(summary["summary"], separators=(",", ":")),
+            }
+        )
+    )
     insert_load = (
-        f"INSERT INTO {LOADS} (load_id, atlas_load_id, atlas_main_commit, summary) VALUES "
-        f"({text_literal(load_id)}, {text_literal(summary['atlas_load_id'] or '')}, "
-        f"{text_literal(summary['atlas_main_commit'] or '')}, {json_literal(summary['summary'])}) "
+        f"INSERT INTO {LOADS_TABLE} (load_id, atlas_load_id, atlas_main_commit, summary) "
+        "VALUES (:load_id, :atlas_load_id, :atlas_main_commit, CAST(:summary AS JSONB)) "
         "ON CONFLICT (load_id) DO UPDATE SET summary = EXCLUDED.summary"
     )
-    stale_rows = f"DELETE FROM {TABLE} WHERE seed_load_id <> {text_literal(load_id)}"
-    stale_loads = f"DELETE FROM {LOADS} WHERE load_id <> {text_literal(load_id)}"
+    stale_rows = f"DELETE FROM {CANDIDATES_TABLE} WHERE seed_load_id <> {text_literal(load_id)}"
+    stale_loads = f"DELETE FROM {LOADS_TABLE} WHERE load_id <> {text_literal(load_id)}"
+    replace_rows = f"DELETE FROM {CANDIDATES_TABLE} WHERE seed_load_id = {text_literal(load_id)}"
     return [
-        f"uv run marina apps sql {app} {shlex.quote(f'DELETE FROM {TABLE} WHERE seed_load_id = {text_literal(load_id)}')}",
-        f"uv run marina apps table load {app} {TABLE} {shlex.quote(str(parquet_path))}",
-        f"uv run marina apps sql {app} {shlex.quote(insert_load)}",
+        f"uv run marina apps sql {app} {shlex.quote(replace_rows)}",
+        f"uv run marina apps table load {app} {CANDIDATES_TABLE} {shlex.quote(str(parquet_path))}",
+        f"uv run marina apps sql {app} {shlex.quote(insert_load)} --parameters {parameters}",
         f"uv run marina apps sql {app} {shlex.quote(stale_rows)}",
         f"uv run marina apps sql {app} {shlex.quote(stale_loads)}",
     ]
