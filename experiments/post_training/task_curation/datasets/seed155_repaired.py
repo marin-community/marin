@@ -9,6 +9,7 @@ production pools' repaired TaskSpecs (task content, environment, tools and grade
 quote the upstream source license at the pinned upstream revision.
 """
 
+import base64
 from dataclasses import replace
 
 from finestore.rl.curation import huggingface_dataset_url
@@ -18,7 +19,7 @@ from finestore.rl.licenses import (
     LicenseReceipt,
 )
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, RawRow
 
@@ -39,17 +40,41 @@ CUA_GYM_README_SHA256 = "844c7a2083c236e470b1deac71a22da00a93993218bcc55afa085ed
 CUA_GYM_SETUP_RESOURCE = "home/user/initial_setup.py"
 CUA_GYM_STAGED_SETUP_RESOURCE = "setup_files/initial_setup.py"
 CUA_GYM_SETUP_COMMAND = "python3 /home/user/initial_setup.py"
+CUA_GYM_PIP_INSTALL = "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54"
+CUA_GYM_REPAIRED_PIP_INSTALL = f"{CUA_GYM_PIP_INSTALL} ezodf==0.3.2"
+
+
+def _install_cua_gym_ezodf(environment: EnvironmentRequirements) -> EnvironmentRequirements:
+    docker_build = environment.docker_build
+    if docker_build is None:
+        raise ValueError("CUA-Gym requires a docker_build environment")
+    files = list(docker_build.files)
+    indexes = [index for index, resource in enumerate(files) if resource.path == "Dockerfile"]
+    if len(indexes) != 1:
+        raise ValueError(f"CUA-Gym requires one Dockerfile, found {len(indexes)}")
+    index = indexes[0]
+    dockerfile = base64.b64decode(files[index].source.content_base64).decode("utf-8")
+    if "ezodf==" not in dockerfile:
+        if CUA_GYM_PIP_INSTALL not in dockerfile:
+            raise ValueError("CUA-Gym Dockerfile is missing the expected pip install line")
+        dockerfile = dockerfile.replace(CUA_GYM_PIP_INSTALL, CUA_GYM_REPAIRED_PIP_INSTALL, 1)
+        updated_source = files[index].source.model_copy(
+            update={"content_base64": base64.b64encode(dockerfile.encode("utf-8")).decode("ascii")}
+        )
+        files[index] = files[index].model_copy(update={"source": updated_source})
+        docker_build = docker_build.model_copy(update={"files": tuple(files)})
+    return environment.model_copy(update={"docker_build": docker_build})
 
 
 def repair_cua_gym_task(task: TaskSpec) -> TaskSpec:
-    """Stage the desktop setup script under /setup_files with the workbook capture behind it."""
+    """Stage the desktop setup script under /setup_files and install ezodf in the image."""
     worker = list(task.resources.worker)
     matches = [index for index, resource in enumerate(worker) if resource.path == CUA_GYM_SETUP_RESOURCE]
     if len(matches) != 1:
         raise ValueError(f"{task.id}: expected one {CUA_GYM_SETUP_RESOURCE} worker resource, found {len(matches)}")
     worker[matches[0]] = worker[matches[0]].model_copy(update={"path": CUA_GYM_STAGED_SETUP_RESOURCE})
 
-    environment = task.environment_requirements
+    environment = _install_cua_gym_ezodf(task.environment_requirements)
     commands = list(environment.setup_commands)
     if len(commands) != 3 or commands[1].strip() != CUA_GYM_SETUP_COMMAND:
         raise ValueError(f"{task.id}: unexpected CUA-Gym setup commands {commands!r}")
