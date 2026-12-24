@@ -25,7 +25,8 @@ pub struct RelayStatusRegistry {
 #[derive(Clone)]
 struct SenderState {
     status: RelaySenderStatus,
-    retired_boot_ids: HashSet<String>,
+    /// The last accepted report sequence of each boot that a newer boot retired.
+    retired_boot_sequences: HashMap<String, u64>,
 }
 
 impl RelayStatusRegistry {
@@ -33,9 +34,9 @@ impl RelayStatusRegistry {
     ///
     /// A stale sequence or a report from a retired boot keeps the prior receipt
     /// time so rejected reports cannot refresh the sender heartbeat. A retired boot
-    /// becomes current again once the current boot has been silent for
-    /// [`RETIRED_BOOT_SILENCE_MS`], so a second relay that stops cannot hide the
-    /// relay that keeps reporting.
+    /// becomes current again with a report newer than its last accepted one once the
+    /// current boot has been silent for [`RETIRED_BOOT_SILENCE_MS`], so a second relay
+    /// that stops cannot hide the relay that keeps reporting.
     pub fn report(
         &self,
         cluster: String,
@@ -55,10 +56,12 @@ impl RelayStatusRegistry {
         let previous = senders.get(&cluster);
         if let Some(previous) = previous {
             let previous_received_at_ms = previous.status.received_at_ms.unwrap_or(received_at_ms);
-            if previous.retired_boot_ids.contains(&boot_id)
-                && received_at_ms - previous_received_at_ms < RETIRED_BOOT_SILENCE_MS
-            {
-                return Ok(previous_received_at_ms);
+            if let Some(&retired_sequence) = previous.retired_boot_sequences.get(&boot_id) {
+                if received_at_ms - previous_received_at_ms < RETIRED_BOOT_SILENCE_MS
+                    || report_sequence <= retired_sequence
+                {
+                    return Ok(previous_received_at_ms);
+                }
             }
             if previous.status.boot_id.as_deref() == Some(boot_id.as_str())
                 && previous.status.report_sequence.unwrap_or_default() >= report_sequence
@@ -109,13 +112,18 @@ impl RelayStatusRegistry {
         }
         namespaces.sort_by(|left, right| left.namespace.cmp(&right.namespace));
 
-        let mut retired_boot_ids = previous
-            .map(|state| state.retired_boot_ids.clone())
+        let mut retired_boot_sequences = previous
+            .map(|state| state.retired_boot_sequences.clone())
             .unwrap_or_default();
-        retired_boot_ids.remove(&boot_id);
-        if let Some(previous_boot_id) = previous.and_then(|state| state.status.boot_id.as_ref()) {
-            if previous_boot_id != &boot_id {
-                retired_boot_ids.insert(previous_boot_id.clone());
+        retired_boot_sequences.remove(&boot_id);
+        if let Some(previous_status) = previous.map(|state| &state.status) {
+            if let Some(previous_boot_id) = previous_status.boot_id.as_ref() {
+                if previous_boot_id != &boot_id {
+                    retired_boot_sequences.insert(
+                        previous_boot_id.clone(),
+                        previous_status.report_sequence.unwrap_or_default(),
+                    );
+                }
             }
         }
         senders.insert(
@@ -130,7 +138,7 @@ impl RelayStatusRegistry {
                     namespaces,
                     ..Default::default()
                 },
-                retired_boot_ids,
+                retired_boot_sequences,
             },
         );
         Ok(received_at_ms)
@@ -290,6 +298,35 @@ mod tests {
             ),
             Ok(shown_again_at)
         );
+    }
+
+    #[test]
+    fn a_retired_boot_cannot_return_with_a_report_the_hub_already_accepted() {
+        let registry = RelayStatusRegistry::default();
+        let interval = RELAY_STATUS_INTERVAL.as_millis() as i64;
+        registry
+            .report("cw-a".to_string(), report("old", 10, 10, Some(8)), 0)
+            .unwrap();
+        registry
+            .report("cw-a".to_string(), report("new", 1, 12, Some(12)), interval)
+            .unwrap();
+
+        // A delayed copy of the retired boot's last accepted report arrives after the
+        // current boot has gone quiet.
+        let quiet_at = interval + RETIRED_BOOT_SILENCE_MS;
+        assert_eq!(
+            registry.report("cw-a".to_string(), report("old", 10, 10, Some(8)), quiet_at),
+            Ok(interval)
+        );
+        assert_eq!(registry.list()[0].boot_id.as_deref(), Some("new"));
+
+        assert_eq!(
+            registry.report("cw-a".to_string(), report("old", 11, 11, Some(9)), quiet_at),
+            Ok(quiet_at)
+        );
+        let status = registry.list().pop().unwrap();
+        assert_eq!(status.boot_id.as_deref(), Some("old"));
+        assert_eq!(status.report_sequence, Some(11));
     }
 
     #[test]
