@@ -282,6 +282,29 @@ def test_proofnet_freezes_inline_theorem_signatures(signature):
     assert config["target"] == "example_result"
 
 
+def test_goedel_v3_prompt_removes_prior_agent_work():
+    task = """## Lean 4 Theorem Signature
+```lean4
+import Mathlib
+theorem add_swap (n m : Nat) : n + m = m + n := by sorry
+```
+
+## Available Tools
+Copied tool definitions
+
+<summary>
+Proof found: exact Nat.add_comm n m
+</summary>
+Continue the task from where you left off."""
+    row = lean_workspace_row("Goedel v3", task)
+    assert row is not None
+    prompt = row["task"]
+    assert "theorem add_swap (n m : Nat) : n + m = m + n := by" in prompt
+    assert "lean -j1 Main.lean" in prompt
+    for copied in ("## Available Tools", "Nat.add_comm", "<summary>", "where you left off"):
+        assert copied not in prompt
+
+
 @pytest.mark.parametrize("proof_opener", [":= by\n  -- Prove the stated theorem.", ":="])
 def test_kimina_uses_final_theorem_after_proved_helper_and_embedded_markdown(proof_opener):
     task = f"""## Lean 4 Statement

@@ -138,6 +138,15 @@ def inline(name: str, payload: bytes) -> dict[str, Any]:
     }
 
 
+def workspace_prompt(source: str, task: str, prefix: str, statement: str, target: str) -> str:
+    """Render the proof prompt for the prepared Lean workspace."""
+    if source == "Goedel v3":
+        # This source embeds tool schemas and prior agent work outside the frozen Lean file.
+        task = f"## Lean 4 Theorem Signature\n```lean4\n{prefix}\n\n{statement} by\n  sorry\n```"
+    instructions = INSTRUCTIONS.format(version="4.34.1", target=target, informal_block="")
+    return f"{task}\n\n{instructions}"
+
+
 def lean_workspace_row(source: str, task: str) -> dict[str, Any] | None:
     """The grader, environment, resources and prompt of one Lean row, or None when its theorem is unusable."""
     contract = contract_of(source, task)
@@ -186,12 +195,11 @@ def lean_workspace_row(source: str, task: str) -> dict[str, Any] | None:
         inline("lean_workspace_grade.py", LEAN_WORKSPACE_GRADE.read_bytes()),
         inline("config.json", json.dumps(contract, sort_keys=True).encode()),
     ]
-    informal = INSTRUCTIONS.format(version="4.34.1", target=target, informal_block="")
     return {
         "grader": grader,
         "environment": environment,
         "verifier_resources": verifier,
         "output_paths": [MAIN_LEAN],
         "answer_type": "file",
-        "task": f"{task}\n\n{informal}",
+        "task": workspace_prompt(source, task, prefix, statement, target),
     }
