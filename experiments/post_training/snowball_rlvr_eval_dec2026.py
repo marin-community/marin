@@ -39,6 +39,7 @@ def main() -> int:
     parser.add_argument("--model-config", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--priority", default="batch")
+    parser.add_argument("--evaluations", default=None, help="Comma-separated evaluation names; default all.")
     parser.add_argument("--federated-cluster", default="cw-rno2a")
     parser.add_argument("--secret-ref", action="append", default=[])
     parser.add_argument("--tracking-category", default="evaluation")
@@ -56,13 +57,14 @@ def main() -> int:
     checkout = CheckoutState(commit=args.commit, dirty_tree=None)
     base_release = read_release(policy.base, root) if policy.base is not None else None
 
+    eval_filter = frozenset(e.strip() for e in args.evaluations.split(",") if e.strip()) if args.evaluations else None
     plans = [
         plan_launch(
             policy,
             target.model,
             baseline=target.baseline,
             checkout=checkout,
-            evaluations=None,
+            evaluations=eval_filter,
             rerun=frozenset(),
             base_release=base_release,
             released_commit=None,
