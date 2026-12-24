@@ -100,6 +100,7 @@ def test_conversion_normalizes_compose_and_pins_images():
     assert requirements.docker_build is None
     assert requirements.services == ()
     assert requirements.readiness is None
+    assert requirements.execution_user == "root"
 
 
 def test_minio_copy_steps_become_binary_downloads():

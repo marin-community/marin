@@ -320,7 +320,7 @@ def _finalize_task(task: TaskSpec, runtime_shape: RuntimeShape) -> TaskSpec:
     if runtime_shape is RuntimeShape.STANDARD:
         return task
     requirements = task.environment_requirements.model_copy(
-        update={"services": (), "readiness": None, "execution_user": None}
+        update={"services": (), "readiness": None, "execution_user": "root"}
     )
     return task.model_copy(update={"environment_requirements": requirements})
 
