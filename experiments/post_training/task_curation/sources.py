@@ -25,6 +25,7 @@ from experiments.post_training.task_curation.datasets import (
     nemo_tool_calls,
     openresearcher_retained,
     pdbthink_rl,
+    rtl_single_rl_pool,
     six_gym_sqlite,
     structeval,
     structure_closure,
@@ -144,6 +145,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *nemo_tool_calls.sources(),
         *campaign_releases.sources(),
         *judged_sources.sources(),
+        *rtl_single_rl_pool.sources(),
         *unconverted.sources(),
     ]
     identifiers = [source.info.id for source in sources]
