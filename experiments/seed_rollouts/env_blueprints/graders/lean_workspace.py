@@ -108,7 +108,8 @@ def contract_of(source: str, task: str) -> dict[str, Any] | None:
         code = normalize_goedel_v2(code)
     # The Goedel-Lean transcripts close their docstring as ``--/``; Lean's docstring closes with ``-/``.
     code = MALFORMED_COMMENT.sub("-/", code)
-    declarations = tuple(DECLARATION.finditer(blank_comments(code)))
+    uncommented = blank_comments(code)
+    declarations = tuple(DECLARATION.finditer(uncommented))
     if not declarations:
         return None
     # These prompt sets place the incomplete target after any supplied helper proofs.
@@ -117,8 +118,11 @@ def contract_of(source: str, task: str) -> dict[str, Any] | None:
     if "import Mathlib" not in prefix:
         prefix = f"import Mathlib\n{prefix}"
     statement = code[found.start() :].strip()
-    if not statement.rstrip().endswith("sorry"):
-        statement = f"{statement.rstrip()}\n  sorry" if statement.rstrip().endswith("by") else statement
+    proof_opener = uncommented[found.start() :].rstrip()
+    if proof_opener.endswith("by"):
+        statement = f"{statement}\n  sorry"
+    elif proof_opener.endswith(":="):
+        statement = f"{statement}\n  by sorry"
     target = found.group(1).split(".")[-1]
     contract = statement_contract(prefix, statement, target)
     if isinstance(contract, ImportRejection):

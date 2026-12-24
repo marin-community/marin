@@ -281,8 +281,9 @@ def test_proofnet_freezes_inline_theorem_signatures(signature):
     assert config["target"] == "example_result"
 
 
-def test_kimina_uses_final_theorem_after_proved_helper_and_embedded_markdown():
-    task = """## Lean 4 Statement
+@pytest.mark.parametrize("proof_opener", [":= by\n  -- Prove the stated theorem.", ":="])
+def test_kimina_uses_final_theorem_after_proved_helper_and_embedded_markdown(proof_opener):
+    task = f"""## Lean 4 Statement
 ```lean4
 import Mathlib
 
@@ -293,7 +294,7 @@ An example of the statement's input.
 -/
 lemma helper : 1 > 0 := Nat.one_pos
 
-theorem example_result : 1 > 0 := by
+theorem example_result : 1 > 0 {proof_opener}
 ```"""
     row = lean_workspace_row("project-numina/Kimina-Prover-Promptset", task)
     assert row is not None
