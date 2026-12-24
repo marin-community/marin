@@ -78,6 +78,34 @@ endmodule
     assert not verilog.same_stimulus(expected, different_order)
 
 
+def test_verilog_source_coordinates_distinguish_same_named_interfaces():
+    netlist = """(* src = "dut.sv:2.8" *)
+module counter(a, b, c, q);
+  (* src = "dut.sv:3.9" *)
+  input a;
+  (* src = "dut.sv:3.12" *)
+  input b;
+  (* src = "dut.sv:3.15" *)
+  input c;
+  (* src = "dut.sv:4.10" *)
+  output q;
+  (* src = "dut.sv:7.8" *)
+  wire _01_;
+endmodule
+"""
+    released = """// Source header
+module counter(a, b, c, q);
+  input a, b, c;
+  output q;
+  assign q = a & b & c;
+endmodule
+"""
+    declarations = verilog.source_declarations(netlist, "counter")
+    assert verilog.has_source_declarations(released.splitlines(), declarations)
+    different_layout = released.replace("a, b, c;", "b, a, c;")
+    assert not verilog.has_source_declarations(different_layout.splitlines(), declarations)
+
+
 def test_svg_extract_prefers_an_svg_element_over_prose():
     answer = 'Here it is:\n```svg\n<svg width="10" height="10"><rect/></svg>\n```\nDone.'
     assert svg_figure.extract(answer) == '<svg width="10" height="10"><rect/></svg>'
@@ -161,3 +189,22 @@ def test_a_lean_row_serializes_a_grader_the_runtime_accepts():
     seeded = base64.b64encode(b"import Mathlib\n\ntheorem demo (n : Nat) : n + 0 = n := by\n  sorry\n").decode()
     assert seeded in row["environment"]["setup_commands"][1]
     assert "/work/Main.lean" in row["environment"]["setup_commands"][1]
+
+
+def test_goedel_legacy_mathlib_notation_matches_the_workspace_contract():
+    task = """```lean4
+import Mathlib
+open BigOperators
+
+theorem demo (U : Subspace \u211d \u211d) :
+  (∑ n in Finset.range 2, n) = Module.finrank \u211d U - FiniteDimensional.finrank \u211d U + 1 := by
+  sorry
+```"""
+    row = lean_workspace_row("GoedelLM:RL_dataset_V2/lean4_completion", task)
+    assert row is not None
+    config = row["verifier_resources"][-1]["source"]["content_base64"]
+    statement = json.loads(base64.b64decode(config))["statement"]
+    assert "∑ n ∈ Finset.range 2" in statement
+    assert statement.count("Module.finrank") == 2
+    assert "(U : Submodule \u211d \u211d)" in statement
+    assert statement in row["task"]

@@ -11,6 +11,7 @@ import re
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,13 @@ PORT_SIGNAL = re.compile(r"\.(\w+)\s*\(\s*(\w+)\s*\)")
 PORT_LIST = re.compile(r"(?:#\((?P<parameters>(?:[^()]|\([^()]*\))*)\))?\w+\((?P<ports>.*)\);")
 ASSIGNMENT = re.compile(r"(?m)(?:^|(?<=;))\s*(?:#\s*\d+\s+)?(\w+)\s*(?:<=|=(?!=))\s*([^;\n]+);")
 MIN_DISTINCT_STIMULI = 4
+MIN_SOURCE_DECLARATIONS = 5
+NETLIST_DECLARATION = re.compile(
+    r'(?m)^[ \t]*\(\* src = "(?P<file>[^"\n]+):(?P<line>\d+)\.(?P<column>\d+)" \*\)\s*'
+    r"(?:\(\*[^*]*\*\)\s*)*(?P<kind>module|input|output|inout|wire|reg)\s+"
+    r"(?:\[[^\]\n]+\]\s+)?(?P<name>[A-Za-z_]\w*)\b"
+)
+GENERATED_NAME = re.compile(r"_\d+_")
 MISSING_GOLDEN = "no golden design for this exact mutation population"
 RESOURCE_ADAPTER = TypeAdapter(tuple[TaskResource, ...])
 CHECK = Path(__file__).parent / "graders/verilog_check.py"
@@ -84,6 +92,49 @@ class Stimulus:
     named_ports: tuple[str, ...]
     parameters: str
     port_assignments: tuple[tuple[str, str], ...]
+
+
+class CompanionMatch(StrEnum):
+    STIMULUS = "stimulus"
+    SOURCE_COORDINATES = "source-coordinates"
+
+
+@dataclass(frozen=True)
+class SourceDeclaration:
+    name: str
+    line: int
+    column: int
+
+
+def source_declarations(netlist: str, top_module: str) -> tuple[SourceDeclaration, ...]:
+    """Read Yosys's original locations for the top module and its named declarations."""
+    declarations = tuple(NETLIST_DECLARATION.finditer(netlist))
+    top = next((item for item in declarations if item["kind"] == "module" and item["name"] == top_module), None)
+    if top is None:
+        return ()
+    found = {SourceDeclaration(top_module, int(top["line"]), int(top["column"]))}
+    for item in declarations:
+        if item["file"] != top["file"] or item["kind"] == "module" or GENERATED_NAME.fullmatch(item["name"]):
+            continue
+        found.add(SourceDeclaration(item["name"], int(item["line"]), int(item["column"])))
+    if len(found) < MIN_SOURCE_DECLARATIONS:
+        return ()
+    return tuple(sorted(found, key=lambda item: (item.line, item.column, item.name)))
+
+
+def has_source_declarations(lines: list[str], declarations: tuple[SourceDeclaration, ...]) -> bool:
+    """Check each original location against the same whole identifier in the released RTL."""
+    for declaration in declarations:
+        if not 1 <= declaration.line <= len(lines):
+            return False
+        line = lines[declaration.line - 1]
+        column = declaration.column - 1
+        if not 0 <= column < len(line) or (column and (line[column - 1].isalnum() or line[column - 1] == "_")):
+            return False
+        match = IDENTIFIER.match(line, column)
+        if match is None or match.group() != declaration.name:
+            return False
+    return bool(declarations)
 
 
 def stimulus(text: str, top_module: str, instance: str) -> Stimulus | None:
@@ -168,6 +219,36 @@ def companion_designs(upstream: str, companion: str, missing_indices: set[int]) 
     return matched
 
 
+def companion_source_designs(upstream: str, companion: str, missing_indices: set[int]) -> dict[int, str]:
+    """Recover a unique released DUT using its original Yosys declaration locations."""
+    wanted: dict[str, list[tuple[int, tuple[SourceDeclaration, ...]]]] = {}
+    for index, row in enumerate(rows(upstream)):
+        if index in missing_indices and (declarations := source_declarations(row["mutations"][0], row["top_module"])):
+            wanted.setdefault(row["top_module"], []).append((index, declarations))
+
+    candidates: dict[int, set[str]] = {}
+    for row in rows(companion):
+        targets = wanted.get(row["top_module"])
+        if not targets or not (design := prompt_design(row)):
+            continue
+        lines = design.splitlines()
+        for index, declarations in targets:
+            if has_source_declarations(lines, declarations):
+                candidates.setdefault(index, set()).add(design)
+    result = {index: next(iter(designs)) for index, designs in candidates.items() if len(designs) == 1}
+    print(
+        json.dumps(
+            {
+                "comparable_source_coordinates": sum(len(targets) for targets in wanted.values()),
+                "unique_matches": len(result),
+                "ambiguous": len(candidates) - len(result),
+            }
+        ),
+        flush=True,
+    )
+    return result
+
+
 def reference_designs(upstream: str) -> dict[tuple[str, bytes], str | None]:
     """Index unambiguous DUTs for stimulus-only prompts sharing the exact mutation population."""
     references: dict[tuple[str, bytes], str | None] = {}
@@ -183,7 +264,13 @@ def reference_designs(upstream: str) -> dict[tuple[str, bytes], str | None]:
 
 
 def grade_rows(
-    upstream: str, pool: str, resource_root: StoragePath, *, companion: str | None, previous: str | None
+    upstream: str,
+    pool: str,
+    resource_root: StoragePath,
+    *,
+    companion: str | None,
+    previous: str | None,
+    companion_match: CompanionMatch,
 ) -> Iterator[dict[str, Any]]:
     pool_by_index = {int(row["TASK_ID"].rsplit(":", 1)[1]): row for row in pool_rows(pool, frozenset((SOURCE,)))[SOURCE]}
     old = grader_rows(previous, SOURCE) if previous else {}
@@ -193,7 +280,8 @@ def grade_rows(
             for index, row in pool_by_index.items()
             if old[row["POOL_TASK_KEY"]]["UNGRADEABLE_REASON"] == MISSING_GOLDEN
         }
-        recovered = companion_designs(upstream, companion, missing)
+        locate = companion_source_designs if companion_match is CompanionMatch.SOURCE_COORDINATES else companion_designs
+        recovered = locate(upstream, companion, missing)
         references = {}
     else:
         references = reference_designs(upstream)
@@ -248,6 +336,9 @@ def main() -> None:
     parser.add_argument("--out", required=True)
     parser.add_argument("--companion", help="Pinned SystemVerilog-Distill JSONL for additional reference bindings.")
     parser.add_argument("--previous", help="Base grader parquet to extend with companion matches.")
+    parser.add_argument(
+        "--companion-match", type=CompanionMatch, choices=list(CompanionMatch), default=CompanionMatch.STIMULUS
+    )
     args = parser.parse_args()
     if bool(args.companion) != bool(args.previous):
         parser.error("--companion and --previous are used together")
@@ -259,6 +350,7 @@ def main() -> None:
             StoragePath(args.resource_root),
             companion=args.companion,
             previous=args.previous,
+            companion_match=args.companion_match,
         )
     )
     schema = pa.schema([(name, pa.string()) for name in COLUMNS])

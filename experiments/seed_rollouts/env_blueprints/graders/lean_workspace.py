@@ -58,6 +58,10 @@ FENCED = re.compile(r"```(?:lean4|lean)?\n(.*?)```", re.DOTALL)
 SIGNATURE = re.compile(r"`(theorem\s+.*?)`\s*$", re.DOTALL)
 DECLARATION = re.compile(r"^\s*(?:theorem|lemma)\s+([A-Za-z_][A-Za-z0-9_'.]*)", re.MULTILINE)
 MALFORMED_COMMENT = re.compile(r"--/")
+GOEDEL_V2_SOURCE_PREFIX = "GoedelLM:RL_dataset_V2/"
+LEGACY_BIG_OPERATOR = re.compile(r"([∑∏]\s+[\w'₀-₉]+)\s+in\b")
+LEGACY_FINRANK = re.compile(r"(?<![\w.])FiniteDimensional\.finrank\b")
+LEGACY_SUBSPACE = re.compile(r"(?<![\w.])Subspace(?=\s+[\u211d\u211a\u2102]\b)")
 
 
 def lean_code(task: str) -> str | None:
@@ -74,11 +78,20 @@ def lean_code(task: str) -> str | None:
     return blocks[0].strip() if blocks else None
 
 
+def normalize_goedel_v2(code: str) -> str:
+    """Use the pinned Mathlib's notation for Goedel's older library names and binders."""
+    code = LEGACY_BIG_OPERATOR.sub(r"\1 ∈", code)
+    code = LEGACY_FINRANK.sub("Module.finrank", code)
+    return LEGACY_SUBSPACE.sub("Submodule", code)
+
+
 def contract_of(source: str, task: str) -> dict[str, Any] | None:
     """The frozen contract of one Lean row, from the theorem its task states."""
     code = lean_code(task)
     if code is None:
         return None
+    if source.startswith(GOEDEL_V2_SOURCE_PREFIX):
+        code = normalize_goedel_v2(code)
     # The Goedel-Lean transcripts close their docstring as ``--/``; Lean's docstring closes with ``-/``.
     code = MALFORMED_COMMENT.sub("-/", code)
     lines = code.splitlines()
@@ -119,6 +132,10 @@ def lean_workspace_row(source: str, task: str) -> dict[str, Any] | None:
     contract = contract_of(source, task)
     if contract is None:
         return None
+    if source.startswith(GOEDEL_V2_SOURCE_PREFIX):
+        original = lean_code(task)
+        assert original is not None
+        task = task.replace(original, normalize_goedel_v2(original), 1)
     prefix, statement, target = contract["prefix"], contract["statement"], contract["target"]
     initial = f"{prefix.rstrip()}\n\n{statement.rstrip()} by\n  sorry\n"
     write_main = "printf '%s' '" + base64.b64encode(initial.encode()).decode("ascii") + "' | base64 -d > /work/Main.lean"
