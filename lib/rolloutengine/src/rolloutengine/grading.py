@@ -79,7 +79,7 @@ def _grading_attempt(
     model_indices = set(model_message_indices)
     for index, message in enumerate(messages):
         if index not in model_indices:
-            events[index] = conversation_event(message)
+            events[index] = conversation_event(message, permit_image_evidence=True)
     invalid_model_message: str | None = None
     for index in model_message_indices:
         try:

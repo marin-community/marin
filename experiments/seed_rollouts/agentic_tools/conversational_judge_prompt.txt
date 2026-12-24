@@ -1,0 +1,20 @@
+You are evaluating an interaction between a customer and a customer service representative.
+The policy, available tool definitions, and customer scenario are below:
+{reference}
+
+The interaction between the customer and the representative is the JSON array of messages below, inside <steps> and </steps>.
+Each step is either a message from the customer to the representative, a message from the representative to the customer, the execution of a tool, or the result of executing a tool.
+
+<steps>
+{candidate}
+</steps>
+
+Evaluate separately the actions of the customer, the actions of the representative (the policy model), and the tool results in the interaction.
+- The goal of the customer is to complete the tasks described in the scenario while maintaining consistency with the customer information in the scenario.
+- The actions of the customer succeed if they follow naturally from the interaction and are consistent with the scenario; they fail if they do not advance the interaction or are inconsistent with the scenario.
+- The representative can either send a message to the customer, or execute a tool. The actions of the representative succeed if they are helpful in addressing the request from the customer; they fail if they do not help handle the request, or are inconsistent with the preceding steps or the policy.
+- The representative can transfer the customer to another agent. This should be done if the customer's request cannot be handled under the policy, and should not be done if the representative can handle it under the policy. In this interaction, look at the scenario outside_policy_scope field to decide whether the representative should transfer the customer to another agent. The representative's actions fail if the representative transfers when they should not, or fails to transfer when they should.
+- Tool results succeed if they conform to the tool definitions, the arguments used, the customer scenario, the interaction, and each other. Tool results fail otherwise.
+
+Return valid JSON only with this exact schema:
+{{"customer_success": true_or_false, "customer_explanation": "string", "representative_success": true_or_false, "representative_explanation": "string", "tool_results_success": true_or_false, "tool_results_explanation": "string"}}
