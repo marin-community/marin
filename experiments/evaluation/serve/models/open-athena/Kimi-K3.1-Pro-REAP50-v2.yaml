@@ -1,18 +1,18 @@
-# Kimi K3.1 Pro REAP-50 (H100): REAP-50 expert-pruned variant of moonshotai/Kimi-K3.1-Pro
+# Kimi K3.1 Pro REAP-50 v2 (H100): REAP-50 expert-pruned variant of moonshotai/Kimi-K3.1-Pro
 # (KimiK31ForConditionalGeneration, 93 layers, KDA linear-attention + MLA hybrid, kv_lora_rank=512,
 # 448 routed experts after 50% pruning from 896, 1M native context, native compressed-tensors MXFP4
 # weights, kimi-k3.1-pro license). Full Kimi K3.1 Pro is 1,454 GiB; REAP-50 halves the expert
 # footprint (~750 GiB), fitting across two 8x H100 nodes at TP8 x PP2 (16 GPUs, 1,280 GiB HBM)
-# with Hopper W4A16 GEMMs on upstream vLLM nightly (cu132). Served text-only with kimi_k3
-# reasoning and tool-call parsers.
-# Reasoning effort (source: penfever/Kimi-K3.1-Pro-REAP50@5bab385893e7480668371cf8ac2e6b4b92fe4b9e
+# with Hopper W4A16 GEMMs on upstream vLLM nightly (cu132). Served with image inputs enabled
+# (video disabled) and kimi_k3 reasoning and tool-call parsers.
+# Reasoning effort (source: open-athena/Kimi-K3.1-Pro-REAP50-v2@b1a4e7ae532dfbbdbdcc0d2f57ba3617c0ff7faa
 # / moonshotai/Kimi-K3.1-Pro@c51ef0766d2cef8b78c972f97710245f9866c939 README.md L149, L661):
 # configured via the top-level reasoning_effort request field, accepting low, high, and max
 # (default max). Configured to maximum (max) via generation.extra_gen_kwargs and
 # agent.agent_kwargs.extra_body.
-name: kimi-k3.1-pro-reap50-h100
-location: penfever/Kimi-K3.1-Pro-REAP50
-revision: 5bab385893e7480668371cf8ac2e6b4b92fe4b9e
+name: kimi-k3.1-pro-reap50-v2-h100
+location: open-athena/Kimi-K3.1-Pro-REAP50-v2
+revision: b1a4e7ae532dfbbdbdcc0d2f57ba3617c0ff7faa
 apply_chat_template: true
 generation:
   extra_gen_kwargs:
