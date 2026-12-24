@@ -185,6 +185,9 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
             f"mkdir -p {WORKSPACE} /seeds && "
             f"cp {DATABASE_ROOT}/{db_id}_template.sqlite {WORKSPACE}/{db_id}_template.sqlite",
         ),
+        cpus=2,
+        memory_mb=4096,
+        storage_mb=10240,
     )
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
