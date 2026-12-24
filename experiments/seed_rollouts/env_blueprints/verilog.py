@@ -10,6 +10,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from taskcompendium.models import GraderMachine, ScriptGrader
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.seed_rollouts.env_blueprints.build_graders import COLUMNS, pool_rows, ungradeable
+from experiments.seed_rollouts.env_blueprints.pilot import grader_rows
 from experiments.seed_rollouts.modes import SOURCE_MODES, environment_document
 
 SOURCE = "AI-Institute-BSC/SystemVerilog-RL-12k"
@@ -36,6 +38,11 @@ exit normally when all checks pass. The grader compiles with `iverilog -g2012` a
 DESIGN_BLOCK = re.compile(r"```(?:systemverilog|verilog|sv)\s*\n(.*?)```", re.IGNORECASE | re.DOTALL)
 MODULE = re.compile(r"(?m)^\s*module\s+(\w+)")
 IDENTIFIER = re.compile(r"[a-zA-Z_]\w*")
+COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+PORT_SIGNAL = re.compile(r"\.\w+\(\s*(\w+)\s*\)")
+ASSIGNMENT = re.compile(r"(?m)^\s*(?:#\s*\d+\s+)?(\w+)\s*(?:<=|=(?!=))\s*([^;\n]+);")
+MIN_DISTINCT_STIMULI = 4
+MISSING_GOLDEN = "no golden design for this exact mutation population"
 RESOURCE_ADAPTER = TypeAdapter(tuple[TaskResource, ...])
 CHECK = Path(__file__).parent / "graders/verilog_check.py"
 GRADER = ScriptGrader(
@@ -69,6 +76,67 @@ def mutation_key(row: dict[str, Any]) -> tuple[str, bytes]:
     return row["top_module"], hashlib.sha256(b"".join(digests)).digest()
 
 
+@dataclass(frozen=True)
+class Stimulus:
+    wiring: str
+    assignments: tuple[tuple[str, str], ...]
+
+
+def stimulus(text: str, top_module: str, instance: str) -> Stimulus | None:
+    """Identify the bench's DUT wiring and ordered input stimuli."""
+    bench = next((block for block in DESIGN_BLOCK.findall(text) if instance in MODULE.findall(block)), None)
+    if bench is None:
+        return None
+    bench = COMMENTS.sub("", bench)
+    binding = re.search(rf"\b{re.escape(top_module)}\b\s*[^;]+;", bench)
+    if binding is None:
+        return None
+    wiring = "".join(binding.group().split())
+    signals = set(PORT_SIGNAL.findall(wiring))
+    events = tuple((name, "".join(value.split())) for name, value in ASSIGNMENT.findall(bench) if name in signals)
+    if len(set(events)) < MIN_DISTINCT_STIMULI:
+        return None
+    return Stimulus(wiring, events)
+
+
+def same_stimulus(expected: Stimulus, observed: Stimulus) -> bool:
+    """Check that every released stimulus occurs in order in the validated companion bench."""
+    if expected.wiring != observed.wiring:
+        return False
+    sequence = iter(observed.assignments)
+    return all(event in sequence for event in expected.assignments)
+
+
+def companion_designs(upstream: str, companion: str, missing_indices: set[int]) -> dict[int, str]:
+    """Bind exact wiring and stimulus matches to unambiguous companion reference DUTs."""
+    wanted: dict[tuple[str, str], list[tuple[int, Stimulus]]] = {}
+    for index, row in enumerate(rows(upstream)):
+        if index in missing_indices:
+            key = row["top_module"], row["instance"]
+            if target := stimulus(row["prompt"], *key):
+                wanted.setdefault(key, []).append((index, target))
+
+    designs: dict[int, set[str]] = {}
+    for row in rows(companion):
+        key = row["top_module"], row["instance"]
+        if key not in wanted or not (bench := stimulus(row["response"].split("</think>")[-1], *key)):
+            continue
+        if design := prompt_design(row):
+            for index, target in wanted[key]:
+                if same_stimulus(target, bench):
+                    designs.setdefault(index, set()).add(design)
+
+    matched = {index: next(iter(candidates)) for index, candidates in designs.items() if len(candidates) == 1}
+    comparable = sum(len(targets) for targets in wanted.values())
+    print(
+        json.dumps(
+            {"comparable_stimulus": comparable, "unique_matches": len(matched), "ambiguous": len(designs) - len(matched)}
+        ),
+        flush=True,
+    )
+    return matched
+
+
 def reference_designs(upstream: str) -> dict[tuple[str, bytes], str | None]:
     """Index unambiguous DUTs for stimulus-only prompts sharing the exact mutation population."""
     references: dict[tuple[str, bytes], str | None] = {}
@@ -83,13 +151,29 @@ def reference_designs(upstream: str) -> dict[tuple[str, bytes], str | None]:
     return references
 
 
-def grade_rows(upstream: str, pool: str, resource_root: StoragePath) -> Iterator[dict[str, Any]]:
+def grade_rows(
+    upstream: str, pool: str, resource_root: StoragePath, *, companion: str | None, previous: str | None
+) -> Iterator[dict[str, Any]]:
     pool_by_index = {int(row["TASK_ID"].rsplit(":", 1)[1]): row for row in pool_rows(pool, frozenset((SOURCE,)))[SOURCE]}
-    references = reference_designs(upstream)
+    old = grader_rows(previous, SOURCE) if previous else {}
+    if companion:
+        missing = {
+            index
+            for index, row in pool_by_index.items()
+            if old[row["POOL_TASK_KEY"]]["UNGRADEABLE_REASON"] == MISSING_GOLDEN
+        }
+        recovered = companion_designs(upstream, companion, missing)
+        references = {}
+    else:
+        references = reference_designs(upstream)
+        recovered = {}
     script = inline_resource("grade.py", CHECK.read_bytes())
     for index, upstream_row in enumerate(rows(upstream)):
         pool_row = pool_by_index.pop(index, None)
         if pool_row is None:
+            continue
+        if companion and index not in recovered:
+            yield old[pool_row["POOL_TASK_KEY"]]
             continue
         prompt = upstream_row["prompt"].strip()
         if pool_row["TASK"].strip() != prompt:
@@ -99,9 +183,9 @@ def grade_rows(upstream: str, pool: str, resource_root: StoragePath) -> Iterator
         if not mutations or not all(IDENTIFIER.fullmatch(name) for name in (top_module, instance)):
             yield ungradeable(pool_row, SOURCE, "missing mutants or unsupported module identifier")
             continue
-        design = prompt_design(upstream_row) or references.get(mutation_key(upstream_row))
+        design = recovered.get(index) or prompt_design(upstream_row) or references.get(mutation_key(upstream_row))
         if design is None:
-            yield ungradeable(pool_row, SOURCE, "no golden design for this exact mutation population")
+            yield ungradeable(pool_row, SOURCE, MISSING_GOLDEN)
             continue
         case = gzip.compress(
             json.dumps({"golden": design, "instance": instance, "mutations": mutations}).encode(), mtime=0
@@ -131,9 +215,21 @@ def main() -> None:
     parser.add_argument("--pool", required=True)
     parser.add_argument("--resource-root", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--companion", help="Pinned SystemVerilog-Distill JSONL for additional reference bindings.")
+    parser.add_argument("--previous", help="Base grader parquet to extend with companion matches.")
     args = parser.parse_args()
+    if bool(args.companion) != bool(args.previous):
+        parser.error("--companion and --previous are used together")
     configure_coreweave_s3()
-    output = list(grade_rows(args.upstream, args.pool, StoragePath(args.resource_root)))
+    output = list(
+        grade_rows(
+            args.upstream,
+            args.pool,
+            StoragePath(args.resource_root),
+            companion=args.companion,
+            previous=args.previous,
+        )
+    )
     schema = pa.schema([(name, pa.string()) for name in COLUMNS])
     with StoragePath(args.out).open("wb") as handle:
         pq.write_table(pa.Table.from_pylist(output, schema=schema), handle, compression="zstd")

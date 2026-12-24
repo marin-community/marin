@@ -13,7 +13,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from marin.rollouts import shards
-from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, agent_extra_body_turn
+from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, agent_extra_body_turn, generation_options
 from rolloutengine.models import ModelRequest, ModelTurn, RolloutLimits, TokenUsage
 from shellbox.context import ShellboxContext
 from shellbox.image import DOCKERFILE, DockerBuildContext
@@ -166,6 +166,16 @@ def run_config(
             cleanup_timeout=10,
         ),
     )
+
+
+def test_agentic_shard_omits_empty_chat_template_kwargs():
+    seed_shard = shard("fixture.parquet", ("task",), agentic=True, harness="conversational-tool-use")
+    protocol = shards.shard_protocol(seed_shard)
+
+    options = generation_options(protocol, run_config(), trial=0)
+
+    # Serving uses the native Mistral tokenizer, which rejects even an empty override.
+    assert "chat_template_kwargs" not in options["extra_body"]
 
 
 def test_environment_keeps_a_dockerfile_and_its_setup_files():

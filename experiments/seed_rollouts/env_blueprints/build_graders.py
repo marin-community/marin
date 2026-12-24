@@ -279,6 +279,11 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
             )
             continue
         grader, repaired = built
+        if rule.build == "latex_expression":
+            repaired = (
+                f"{pool_row['TASK'].rstrip()}\n\nCompile your expression in a small LaTeX document using "
+                "`pdflatex` in the workspace. Submit only the verified LaTeX expression."
+            )
         if rule.build == "smiles":
             match = re.search(r"composition:\s*(\S+)\s*$", pool_row["TASK"])
             if match is None or match.group(1) != legacy_composition(upstream["smiles"]):
