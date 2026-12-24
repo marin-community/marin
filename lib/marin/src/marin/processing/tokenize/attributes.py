@@ -45,6 +45,7 @@ from zephyr.readers import load_file
 from marin.datakit.normalize import NormalizedData
 from marin.datakit.source_key import DatakitArtifactPath, datakit_source_key
 from marin.execution.artifact import read_artifact
+from marin.execution.fingerprint import fingerprint_omitted_fields
 from marin.execution.step_spec import StepSpec
 from marin.processing.tokenize._core import (
     CHUNK_INDEX_FIELD,
@@ -334,6 +335,22 @@ def tokenize_attributes(config: TokenizeAttributesConfig) -> TokenizedAttrData:
     )
 
 
+def _format_hash_repr(data_format: LmDatasetFormatBase) -> str:
+    """``repr(data_format)`` without the fields that hold their ``fingerprint_omit_value``.
+
+    A format option added with that metadata then leaves existing tokenize step hashes unchanged.
+    """
+    if not dataclasses.is_dataclass(data_format) or isinstance(data_format, type):
+        return repr(data_format)
+    omitted = fingerprint_omitted_fields(data_format)
+    shown = ", ".join(
+        f"{field.name}={getattr(data_format, field.name)!r}"
+        for field in dataclasses.fields(data_format)
+        if field.repr and field.name not in omitted
+    )
+    return f"{type(data_format).__qualname__}({shown})"
+
+
 def tokenize_attributes_step(
     *,
     name: str,
@@ -408,7 +425,7 @@ def tokenize_attributes_step(
         "artifact_version": TOKENIZED_ATTR_DATA_VERSION,
         "tokenizer": tokenizer,
         "tokenizer_backend": tokenizer_backend.value,
-        "format": repr(fmt),
+        "format": _format_hash_repr(fmt),
         "sample_count": sample_count,
         "text_field": text_field,
     }
