@@ -217,6 +217,8 @@ class SourceOrigin(StrEnum):
     SCIENCE_ONE = "ScienceOne"
     YATIN = "Yatin"
     ZHONGZHI1228 = "Zhongzhi1228"
+    AI_INSTITUTE_BSC = "AI-Institute-BSC"
+    SAGAWA = "sagawa"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
