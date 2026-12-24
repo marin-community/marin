@@ -21,8 +21,11 @@ A conversion job therefore needs egress to ``REGISTRY_HOSTS``, which the declara
 """
 
 import base64
+import gzip
+import io
 import json
-from collections.abc import Callable
+import tarfile
+from collections.abc import Callable, Mapping
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -45,12 +48,12 @@ from experiments.post_training.task_curation.calibforge_fixtures import (
     NORMALIZED_CPUS,
     NORMALIZED_MEMORY_MB,
     NORMALIZED_STORAGE_MB,
-    pack_tar,
 )
 from experiments.post_training.task_curation.environment_fidelity import (
     EXTERNAL_IMAGE_COPY_SUPPORT,
     SETUP_ROOT,
     EnvironmentLoweringError,
+    FixtureFile,
     PackageOverlay,
     compile_package_environment,
 )
@@ -239,16 +242,33 @@ def _normalized_requirements(requirements: EnvironmentRequirements) -> Environme
     )
 
 
+def _fixture_archive(files: Mapping[str, FixtureFile]) -> bytes:
+    """Pack fixture files with modes and deterministic tar headers, streaming file bytes."""
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+            for name in sorted(files):
+                fixture = files[name]
+                info = tarfile.TarInfo(name)
+                info.mode = fixture.mode
+                if fixture.path is not None:
+                    info.size = fixture.path.stat().st_size
+                    with fixture.path.open("rb") as content:
+                        archive.addfile(info, content)
+                else:
+                    info.size = len(fixture.content)
+                    archive.addfile(info, io.BytesIO(fixture.content))
+    return buffer.getvalue()
+
+
 def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
     requirements = task.environment_requirements
     reference = overlay.base_reference
     pinned = pinner({reference: image_digest(reference)})(reference)
     setup_command = f"sh {SETUP_ROOT}/{OVERLAY_SCRIPT}"
-    contents = {name: fixture.content for name, fixture in overlay.fixture_files.items()}
-    modes = {name: fixture.mode for name, fixture in overlay.fixture_files.items()}
     archive_resource = TaskResource(
         path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_ARCHIVE}",
-        source=InlineFile(content_base64=base64.b64encode(pack_tar(contents, modes)).decode("ascii")),
+        source=InlineFile(content_base64=base64.b64encode(_fixture_archive(overlay.fixture_files)).decode("ascii")),
         mode="0644",
     )
     script_resource = TaskResource(
