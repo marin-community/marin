@@ -41,7 +41,7 @@ def test_conversion_stages_setup_and_hidden_verifier(tmp_path):
     assert task.context.events[0].content == "Create /analyze_logs.py from the specification."
     assert task.answer_type is AnswerType.WORKSPACE_STATE
     worker = {item.path: resource_bytes(item) for item in task.resources.worker}
-    assert worker == {"seeds/setup.sh": b"mkdir -p /var/logs\n"}
+    assert worker == {"setup_files/setup.sh": b"mkdir -p /var/logs\n"}
     verifier = {item.path: resource_bytes(item) for item in task.resources.verifier}
     assert set(verifier) == {"test.sh", "test_outputs.py", "expected_tests.txt"}
     assert verifier["expected_tests.txt"] == b"test_contract\n"

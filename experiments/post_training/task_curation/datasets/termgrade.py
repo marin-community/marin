@@ -50,7 +50,7 @@ README_SHA256 = "e7ead5c934361e48c21ffcaf6ddc97936c7a363f8f14442b3341164b1070f58
 TASKS_INPUT = "tasks"
 TASKS_FILE = "tasks.jsonl"
 WORKSPACE = "/app"
-SETUP_PATH = "/seeds/setup.sh"
+SETUP_PATH = "/setup_files/setup.sh"
 DOCKERFILE = f"""FROM python:3.12.13-bookworm
 RUN pip install --no-cache-dir pytest numpy
 RUN apt-get update \\
