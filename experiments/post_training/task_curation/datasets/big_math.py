@@ -3,6 +3,8 @@
 
 """Convert Big-Math's verified closed-form problems with verifyit's in-process math comparator."""
 
+import re
+
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import demands_proof, math_answer_task, source_defect, unsupported
 from taskcompendium.pipeline.controls import reference_reply
@@ -27,6 +29,41 @@ CARD_URL = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/README.md
 
 CONTROLS = Controls(golden=reference_reply)
 
+# Some answers went through one string escape too few or too many. Unescaped once more, a LaTeX command's backslash and
+# first letter became a JSON single-letter escape (RFC 8259, section 7): ``\text`` -> tab + ``ext``, ``\frac`` -> form
+# feed + ``rac``. Escaped once more, every backslash was doubled (``\\text{ or }``). The newline is not repaired: before
+# a letter it is also a line break in a multi-line answer.
+ESCAPED_LETTERS = {"\t": "t", "\r": "r", "\f": "f", "\b": "b"}
+# Every command that the pinned revision's answers spell with a control character in place of the backslash, some of
+# them misspelled at the source (``\rigth``). A control character before other letters is whitespace and stays: a tab
+# that indents a line before ``sin`` (``\n\tsin x``) or separates a variable (``x =\ty + 1``).
+DAMAGED_COMMANDS = frozenset(
+    """
+    bar beta bi big bigcup bigg binom bm bold boxed buildrel bullet
+    ffrac finity forall frac from frown
+    rDelta rangle rdots re redirect reflect rg rho rig right rightarrow rigth ring ringtext rob root rugnick
+    tan tau text textarea textbackslash textbf textcirc textcircled textdegree textinfty textit textmathbb textpi
+    textpm textprime textrm textsqrt the theta thood tilde times tiny tleq tleqslant to token top triangle
+    """.split()
+)
+CONTROL_BEFORE_LETTERS = re.compile("([" + "".join(ESCAPED_LETTERS) + "])([A-Za-z]+)")
+DOUBLED_COMMAND = re.compile(r"\\\\(?=[A-Za-z])")
+BACKSLASH_RUN = re.compile(r"\\+")
+
+
+def repaired_answer(answer: str) -> str:
+    """The answer with each LaTeX command's single backslash restored."""
+    # Escaping doubles every backslash, so only an answer whose backslash runs all have even length was escaped twice.
+    # Elsewhere a double backslash before a letter is a row break (``x = 4 \\y = -3``).
+    if DOUBLED_COMMAND.search(answer) and all(len(run) % 2 == 0 for run in BACKSLASH_RUN.findall(answer)):
+        answer = answer.replace("\\\\", "\\")
+    return CONTROL_BEFORE_LETTERS.sub(_restored_command, answer)
+
+
+def _restored_command(match: re.Match[str]) -> str:
+    name = ESCAPED_LETTERS[match.group(1)] + match.group(2)
+    return "\\" + name if name in DAMAGED_COMMANDS else match.group()
+
 
 def convert_problem(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Build the comparator task for the row, dropping rows no comparator can carry."""
@@ -45,7 +82,8 @@ def convert_problem(row: RawRow, _context: ConversionContext) -> NormalizedTask 
         return source_defect(
             "incomplete_big_math_contract", "Expected the five original fields with a nonempty problem and answer"
         )
-    problem, answer = native["problem"].strip(), native["answer"].strip()
+    # Restore before stripping: a damaged command at the start of the answer begins with a control character.
+    problem, answer = native["problem"].strip(), repaired_answer(native["answer"]).strip()
     if demands_proof(problem, answer):
         return unsupported(
             "unsupported_proof_contract", "A proof response cannot be compared with one closed-form reference answer"
@@ -85,7 +123,17 @@ def convert_problem(row: RawRow, _context: ConversionContext) -> NormalizedTask 
             "as the comparator's expected answer and the difficulty metadata stays in verifier evidence."
         ),
     )
-    return NormalizedTask(task, (change,))
+    changes = [change]
+    if answer != native["answer"].strip():
+        changes.append(
+            NormalizationChange(
+                field="expected_answer",
+                reason="Restore LaTeX backslashes that a string escape turned into control characters or doubled",
+                original=native["answer"],
+                replacement=answer,
+            )
+        )
+    return NormalizedTask(task, tuple(changes))
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -110,7 +158,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="big-math-mathspec",
                 source=HfSource(REPO, REVISION, ("data/train-00000-of-00001.parquet",), SourceFormat.PARQUET),
                 convert=convert_problem,
-                version="1",
+                version="2",
                 intended_use=IntendedUse.TRAIN,
                 controls=CONTROLS,
             ),
