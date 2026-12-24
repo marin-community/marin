@@ -78,6 +78,28 @@ endmodule
     assert not verilog.same_stimulus(expected, different_order)
 
 
+def test_verilog_matches_testbenches_that_drive_stimulus_through_tasks():
+    bench = """module tb;
+wire [7:0] sample;
+wire ready;
+device dut(.sample(sample), .ready(ready));
+initial begin
+  drive(8'h16, 1'b0);
+  drive(8'h82, 1'b1);
+  drive(8'hf0, 1'b0);
+  drive(8'hc4, 1'b1);
+end
+endmodule
+"""
+    aliased = bench.replace("module tb;", "module companion;").replace(".sample(sample)", ".sample(data)")
+    expected = verilog.stimulus(bench, "device", "tb")
+    observed = verilog.stimulus(aliased, "device", "companion")
+    other = verilog.stimulus(aliased.replace("8'h16", "8'h23"), "device", "companion")
+    assert expected and observed and other
+    assert verilog.same_stimulus(expected, observed)
+    assert not verilog.same_stimulus(expected, other)
+
+
 def test_verilog_source_coordinates_distinguish_same_named_interfaces():
     netlist = """(* src = "dut.sv:2.8" *)
 module counter(a, b, c, q);

@@ -43,6 +43,8 @@ COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 PORT_SIGNAL = re.compile(r"\.(\w+)\s*\(\s*(\w+)\s*\)")
 PORT_LIST = re.compile(r"(?:#\((?P<parameters>(?:[^()]|\([^()]*\))*)\))?\w+\((?P<ports>.*)\);")
 ASSIGNMENT = re.compile(r"(?m)(?:^|(?<=;))\s*(?:#\s*\d+\s+)?(\w+)\s*(?:<=|=(?!=))\s*([^;\n]+);")
+STIMULUS_CALL = re.compile(r"(?m)(?:^|(?<=;))\s*([A-Za-z_]\w*)\s*\(([^()\n]+)\)\s*;")
+INTEGER_LITERAL = re.compile(r"[+-]?(?:[0-9][0-9_]*|'[01]|[0-9]*'[sS]?[bBoOdDhH][0-9a-fA-FxXzZ?_]+)")
 MIN_DISTINCT_STIMULI = 4
 MIN_SOURCE_DECLARATIONS = 5
 MIN_DECLARATIONS_WITH_RANGES = 3
@@ -103,6 +105,7 @@ class Stimulus:
     named_ports: tuple[str, ...]
     parameters: str
     port_assignments: tuple[tuple[str, str], ...]
+    calls: tuple[tuple[str, tuple[str, ...]], ...]
 
 
 class CompanionMatch(StrEnum):
@@ -210,24 +213,30 @@ def stimulus(text: str, top_module: str, instance: str) -> Stimulus | None:
     wiring = "".join(binding.group().split())
     signals = {signal for _, signal in PORT_SIGNAL.findall(wiring)}
     events = tuple((name, "".join(value.split())) for name, value in ASSIGNMENT.findall(bench) if name in signals)
-    if len(set(events)) < MIN_DISTINCT_STIMULI:
+    calls = []
+    for name, operands in STIMULUS_CALL.findall(bench):
+        values = tuple(operand.strip() for operand in operands.split(","))
+        if all(INTEGER_LITERAL.fullmatch(value) for value in values):
+            calls.append((name, values))
+    if len(set(events)) < MIN_DISTINCT_STIMULI and len(set(calls)) < MIN_DISTINCT_STIMULI:
         return None
     binding = PORT_LIST.fullmatch(wiring[len(top_module) :])
     if binding is None:
-        return Stimulus(wiring, events, (), "", ())
+        return Stimulus(wiring, events, (), "", (), tuple(calls))
     ports = binding["ports"]
     connections = PORT_SIGNAL.findall(ports)
     if ports != ",".join(f".{port}({signal})" for port, signal in connections):
-        return Stimulus(wiring, events, (), "", ())
+        return Stimulus(wiring, events, (), "", (), tuple(calls))
     ports_by_signal = {signal: port for port, signal in connections}
     if len(ports_by_signal) != len(connections):
-        return Stimulus(wiring, events, (), "", ())
+        return Stimulus(wiring, events, (), "", (), tuple(calls))
     return Stimulus(
         wiring,
         events,
         tuple(sorted(ports_by_signal.values())),
         binding["parameters"] or "",
         tuple((ports_by_signal[signal], value) for signal, value in events),
+        tuple(calls),
     )
 
 
@@ -245,7 +254,9 @@ def same_stimulus(expected: Stimulus, observed: Stimulus) -> bool:
         sequence = iter(observed.port_assignments)
     else:
         return False
-    return all(event in sequence for event in required)
+    if len(set(required)) >= MIN_DISTINCT_STIMULI and all(event in sequence for event in required):
+        return True
+    return len(set(expected.calls)) >= MIN_DISTINCT_STIMULI and expected.calls == observed.calls
 
 
 def companion_designs(upstream: str, companion: str, missing_indices: set[int]) -> dict[int, str]:
