@@ -122,7 +122,8 @@ def _blob_path(filename: str, oid: str) -> Path:
 
 def _load_cache() -> dict[str, Any]:
     if CACHE_PATH.exists():
-        return json.loads(CACHE_PATH.read_text())
+        cached = json.loads(CACHE_PATH.read_text())
+        return {k: v for k, v in cached.items() if v}
     return {}
 
 
@@ -182,15 +183,15 @@ def _extract_deepswe_commit(calls: list[tuple[str, dict, str]]) -> tuple[str, st
             m = re.search(r"(?m)^\s*commit\s+([0-9a-f]{40})\b", out)
             if m:
                 return ("full", m.group(1))
-            m = re.search(r"(?m)^\s*([0-9a-f]{7,40})\b", out)
-            if m:
-                return ("short", m.group(1))
-        if re.search(r"\bgit\s+rev-parse\b", cmd):
+            for line in out.splitlines():
+                match = re.match(r"^\s*([0-9a-f]{7,40})\s+(?!\d)(\S.*)$", line)
+                if not match:
+                    continue
+                if re.match(r"^\d+\s+-rw", line):
+                    continue
+                return ("full" if len(match.group(1)) == 40 else "short", match.group(1))
+        if re.search(r"\bgit\s+(?:rev-parse|show|log)\b", cmd):
             m = re.search(r"\b([0-9a-f]{40})\b", out)
-            if m:
-                return ("full", m.group(1))
-        if re.search(r"\bgit\s+show\b", cmd):
-            m = re.search(r"(?m)^commit\s+([0-9a-f]{40})\b", out)
             if m:
                 return ("full", m.group(1))
     return None
@@ -291,6 +292,24 @@ def _repo_pr(item: tuple[str, str]) -> tuple[str, str]:
     return repo, ""
 
 
+def _derive_repo_pr(split: str, upstream_id: str) -> tuple[str, str]:
+    if split == "swebench_pro":
+        uid = re.sub(r"__c$", "", upstream_id)
+        if "__" in uid:
+            org, rest = uid.split("__", 1)
+            match = re.match(r"^(.*)-(\d+)$", rest)
+            if match:
+                return f"{org}/{match.group(1)}", match.group(2)
+    if split == "swebench_science":
+        if "__" in upstream_id:
+            org, rest = upstream_id.split("__", 1)
+            match = re.match(r"^(.*)-pr(\d+)$", rest)
+            if match:
+                base = re.sub(r"-[a-z]\d+$", "", match.group(1))
+                return f"{org}/{base}", match.group(2)
+    return "", ""
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-bindings", default=BINDINGS_V4)
@@ -377,7 +396,11 @@ def main() -> None:
             if repo:
                 seen[uid] = repo
         for uid, repo in seen.items():
-            repo2, pr = _repo_pr((uid, repo))
+            derived_repo, derived_pr = _derive_repo_pr(split, uid)
+            if derived_repo and derived_pr:
+                repo2, pr = derived_repo, derived_pr
+            else:
+                repo2, pr = _repo_pr((uid, repo))
             pr_jobs.append((split, uid, repo2, pr))
     log.info("resolving %d PR base commits via gh api", len(pr_jobs))
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
@@ -415,11 +438,14 @@ def main() -> None:
     log.info("resolving %d deepswe commits", len(resolve_jobs))
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         futures = {
-            pool.submit(_resolve_commit, repo, kind, spec, cache): (uid, repo) for uid, repo, kind, spec in resolve_jobs
+            pool.submit(_resolve_commit, repo, kind, spec, cache): (uid, repo, kind)
+            for uid, repo, kind, spec in resolve_jobs
         }
         for future in concurrent.futures.as_completed(futures):
-            uid, repo = futures[future]
+            uid, repo, kind = futures[future]
             sha, source = future.result()
+            if not sha and kind == "short":
+                sha, source = _resolve_commit(repo, "fallback", "", cache)
             commit_map["deepswe"][uid] = {"repo": repo, "commit": sha, "source": source}
     _save_cache(cache)
 
