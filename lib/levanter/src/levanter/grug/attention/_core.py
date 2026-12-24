@@ -36,6 +36,7 @@ GrugAttentionImplementation = Literal[
     "gpu_fa4_cute_sm100_deterministic",  # Order the SM100 backward accumulations.
     "torch_order",  # Torch eager's order: FP32 scores and softmax, normalized weights cast to BF16; materializes S x S.
     "gpu_pallas_triton_flash",  # Pallas-Triton flash kernel with block skipping; for AMD (ROCm) GPUs.
+    "gpu_aiter_flash",  # AMD AITER flash attention via the optional jax_aiter package; gfx950 only.
     "gpu_triton_flash",  # Triton flash kernel with block skipping, through jax_triton; for AMD (ROCm) GPUs.
 ]
 
@@ -739,6 +740,12 @@ def attention(
         if not isinstance(mask, AttentionMask):
             raise NotImplementedError("gpu_pallas_triton_flash needs an AttentionMask, not a dense mask or None.")
         return pallas_triton_flash_attention(q, k, v, mask)
+    if implementation == "gpu_aiter_flash":
+        from levanter.grug.attention._amd_aiter_flash import aiter_flash_attention  # noqa: PLC0415
+
+        if not isinstance(mask, AttentionMask):
+            raise NotImplementedError("gpu_aiter_flash needs an AttentionMask, not a dense mask or None.")
+        return aiter_flash_attention(q, k, v, mask)
     if implementation == "gpu_triton_flash":
         from levanter.grug.attention._triton_flash import triton_flash_attention  # noqa: PLC0415
 
