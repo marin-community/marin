@@ -4,6 +4,7 @@
 // any status. Every row names the ingest inputs that proposed it; the declared
 // use and the declaration step come from the served payload, so the page keeps
 // no policy of its own.
+const number = new Intl.NumberFormat('en-US');
 const state = {rows: [], inputs: [], declaration: null, load: null, search: '', input: 'all', use: 'all'};
 
 function originLabel(url) {
