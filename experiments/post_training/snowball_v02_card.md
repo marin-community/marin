@@ -39,7 +39,8 @@ Marin Snowball 67B-A2B v0.2 is the selected checkpoint (**global step 40**) from
 ### Repository Presets
 
 - **SFT base preset (`main`):** [`experiments/post_training/snowball_sft.py`](https://github.com/marin-community/marin/blob/4700d71f9d9297d1847fd096f8235e7ca9757c15/experiments/post_training/snowball_sft.py) (`packed-snowball-262k-16node`, with Arm A replay-swap manifest override on [`benfeuer/packed-longctx-swap@17dfba6f486`](https://github.com/marin-community/marin/tree/17dfba6f486))
-- **Dr. Doom FTPO & Multi-Domain RLVR presets:** [`experiments/post_training/snowball_doom_ftpo.py`](https://github.com/marin-community/marin/blob/dce69fcc80d8dff3dcff7f3fe4dd89555eee893a/experiments/post_training/snowball_doom_ftpo.py) and [`experiments/post_training/snowball_rlvr_launch.py`](https://github.com/marin-community/marin/blob/dce69fcc80d8dff3dcff7f3fe4dd89555eee893a/experiments/post_training/snowball_rlvr_launch.py) (staged for `main` in the Snowball v0.2 draft release PR)
+- **Dr. Doom FTPO & Multi-Domain RLVR presets:** [`experiments/post_training/snowball_doom_ftpo.py`](https://github.com/marin-community/marin/blob/ba65601151a/experiments/post_training/snowball_doom_ftpo.py), [`experiments/post_training/snowball_rlvr.py`](https://github.com/marin-community/marin/blob/ba65601151a/experiments/post_training/snowball_rlvr.py), and [`experiments/post_training/snowball_rlvr_tasks.py`](https://github.com/marin-community/marin/blob/ba65601151a/experiments/post_training/snowball_rlvr_tasks.py) (staged for `main` in draft PR [`marin#13849`](https://github.com/marin-community/marin/pull/13849))
+- **Evaluation catalog, docs & family tree:** staged for `main` in draft PR [`marin#13848`](https://github.com/marin-community/marin/pull/13848)
 
 ## December-Policy Evaluation (`marin-2026-12-10` / `marin-2026-12-10-together`)
 
