@@ -299,6 +299,13 @@ SOURCE_DEFECTS: dict[tuple[str, str], str] = {
     ),
     (
         MULTIFILE_SOURCE_ID,
+        "multifile-2130",
+    ): (
+        "hidden tests/test_multifile.py compiles an embedded core module at import and raises SyntaxError: "
+        "unexpected character after line continuation character (core.py, line 6)"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
         "multifile-2163",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: AssertionError: "
