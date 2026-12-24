@@ -123,7 +123,7 @@ def main() -> int:
     token = require_secret("HF_RESTRICTED_WRITE_TOKEN")
     api = HfApi(token=token)
     api.create_repo(repo_id=args.repo_id, repo_type="model", private=True, exist_ok=True)
-    info = api.model_info(repo_id=args.repo_id, repo_type="model")
+    info = api.model_info(repo_id=args.repo_id)
     if not info.private:
         raise RuntimeError(f"Refusing to upload to non-private repo {args.repo_id}")
     logger.info("Verified private HF repo: %s", args.repo_id)
@@ -157,7 +157,7 @@ def main() -> int:
         )
 
         # Post-upload verification per upload-hf-model skill
-        final_info = api.model_info(repo_id=args.repo_id, repo_type="model")
+        final_info = api.model_info(repo_id=args.repo_id)
         if not final_info.private:
             raise RuntimeError(f"Uploaded repo {args.repo_id} is not private!")
         with TemporaryDirectory() as verify_dir:
