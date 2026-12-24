@@ -3,7 +3,7 @@
 
 import json
 
-from taskcompendium.models import AgentMachine, FileReward, ScriptGrader, Source, TaskSpec
+from taskcompendium.models import ArtifactKind, FileReward, GraderMachine, ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskcompendium.runtime.resources import resource_bytes
@@ -39,8 +39,11 @@ def test_conversion_builds_the_route_prompt_and_verifier_contract():
     assert meta["max_depth"] == 4
     assert meta["constraints"]["excluded_stock"] == ["CC"]
     assert isinstance(task.grader, ScriptGrader)
-    assert isinstance(task.grader.placement, AgentMachine)
+    assert isinstance(task.grader.placement, GraderMachine)
     assert isinstance(task.grader.reward, FileReward)
+    assert [(a.source, a.target, a.kind) for a in task.grader.placement.artifacts] == [
+        ("/workspace/route.json", "/workspace/route.json", ArtifactKind.FILE)
+    ]
 
 
 def test_non_train_and_unknown_stock_rows_are_rejected():

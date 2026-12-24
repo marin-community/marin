@@ -21,11 +21,13 @@ from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script
 from taskcompendium.models import (
-    AgentMachine,
     AnswerType,
+    ArtifactKind,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
+    GraderMachine,
+    MissingArtifactPolicy,
     PlainText,
     ResourceGroups,
     RewardFile,
@@ -33,6 +35,7 @@ from taskcompendium.models import (
     ScriptGrader,
     TaskSpec,
     TextMessage,
+    VerifierArtifact,
 )
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
@@ -62,6 +65,9 @@ RUN apt-get update \\
  && echo "{STOCK_SHA256}  {STOCK_PATH}" | sha256sum -c -
 WORKDIR {WORKSPACE}
 """
+
+TASK_BUILD = DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.encode()),))
+"""The image the agent and the fresh grader machine are each built from."""
 
 
 def license_receipt() -> LicenseReceipt:
@@ -128,14 +134,27 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
     workspace = WORKSPACE
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
-        docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.encode()),)),
+        docker_build=TASK_BUILD,
         capabilities=("shell", "filesystem"),
         working_directory=workspace,
     )
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
         cwd="/",
-        placement=AgentMachine(),
+        placement=GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_build=TASK_BUILD,
+            ),
+            artifacts=(
+                VerifierArtifact(
+                    source=f"{workspace}/route.json",
+                    target=f"{workspace}/route.json",
+                    kind=ArtifactKind.FILE,
+                    missing=MissingArtifactPolicy.SKIP,
+                ),
+            ),
+        ),
         answer_path=None,
         reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
         timeout=300.0,

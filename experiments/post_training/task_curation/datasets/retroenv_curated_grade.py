@@ -65,7 +65,7 @@ def _valid_route(
         visiting = visiting | {molecule}
         return all(check(reactant, depth + 1, visiting) for reactant in produced[molecule])
 
-    return len(produced) <= max_depth and target in produced and check(target, 0, set())
+    return target in produced and check(target, 0, set())
 
 
 def main() -> None:
