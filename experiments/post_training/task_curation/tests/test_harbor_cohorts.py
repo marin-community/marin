@@ -10,17 +10,24 @@ import tarfile
 from collections.abc import Mapping
 
 import pytest
+from finestore.rl.curation import SourceUse
+from finestore.rl.licenses import LicenseCheckVerdict, check_license
+from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import ImportRejection, RawRow
+from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
+    RTS_UPSTREAM,
+    RTS_UPSTREAM_REVISION,
+    RTS_UPSTREAM_SOURCE,
     convert_package,
     convert_scale_swe,
     scale_swe_package,
 )
+from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
 from experiments.post_training.task_curation.pipeline import HarborRepoSource
 from experiments.post_training.task_curation.source import TaskFormat
 from experiments.post_training.task_curation.tests.conversion import converted_task
@@ -36,6 +43,7 @@ SERVED_IDS = frozenset(
         "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified",
         "OpenAthena:pdbthink-coordinate-tasks",
         "RST:laion/rts-1k-rootless-apptainer",
+        RTS_UPSTREAM_SOURCE,
     }
 )
 PACKAGE = {
@@ -84,7 +92,7 @@ def cohort_row(source) -> dict:
     """A raw row in the shape the source's own reader and decoder produce for it."""
     if source.config.convert is convert_scale_swe:
         return SCALE_SWE_ROW
-    if isinstance(source.config.source, HarborRepoSource):
+    if isinstance(source.config.source, HarborRepoSource) or source.config.source.read is staged_tar_package_rows:
         return {"name": "task_000010", "archive": package_row(PACKAGE).data["archive"]}
     return {"path": "task_000010", "task_binary": package_row(PACKAGE).data["archive"]}
 
@@ -96,13 +104,26 @@ def dockerfile(task: TaskSpec) -> str:
     return base64.b64decode(resource.source.content_base64).decode()
 
 
-def test_the_seven_cohort_ids_are_the_served_catalog_ids():
+def test_the_eight_cohort_ids_are_the_served_catalog_ids():
     sources = harbor_cohorts.sources()
 
     assert {source.info.id for source in sources} == SERVED_IDS
     for source in sources:
         assert source.declaration.status == "Available"
         assert source.info.task_format is TaskFormat.HARBOR
+
+
+def test_the_rts_upstream_declares_train_use_and_its_cc_by_licence_at_the_pin():
+    source = next(source for source in harbor_cohorts.sources() if source.info.id == RTS_UPSTREAM_SOURCE)
+    receipt = source.info.license_receipt
+
+    source.require_license()
+    assert source.config.intended_use is IntendedUse.TRAIN
+    assert source.intended_use is SourceUse.TRAIN
+    assert receipt is not None
+    assert (receipt.dataset_id, receipt.revision) == (RTS_UPSTREAM, RTS_UPSTREAM_REVISION)
+    assert receipt.license_ids == ("cc-by-4.0",)
+    assert check_license(receipt).verdict is LicenseCheckVerdict.PASS
 
 
 @pytest.mark.parametrize("source", harbor_cohorts.sources(), ids=lambda source: source.info.id)
@@ -132,6 +153,27 @@ def test_an_uncompressed_package_archive_is_read_as_well():
     """The FWeindel releases stage an uncompressed tar in the row's archive column."""
     task = convert_package(package_row(PACKAGE, compress=False), ConversionContext({}, None))
 
+    assert task.context.events[0].content == PACKAGE["instruction.md"]
+
+
+def test_a_shard_tar_is_read_as_one_package_archive_per_directory(tmp_path):
+    """A sharded release keeps every package under the tar's own top-level ``tasks`` directory."""
+    shard = tmp_path / "tasks-00000.tar"
+    members = [("tasks/rts_task_b", PACKAGE), ("tasks/rts_task_a", PACKAGE)]
+    with tarfile.open(shard, mode="w") as archive:
+        for path, content in [("tasks/README.md", "shard notes\n")] + [
+            (f"{package}/{file}", content) for package, files in members for file, content in sorted(files.items())
+        ]:
+            payload = content.encode()
+            member = tarfile.TarInfo(path)
+            member.size = len(payload)
+            member.mode = 0o644
+            archive.addfile(member, io.BytesIO(payload))
+
+    rows = list(staged_tar_package_rows(StoragePath(str(shard)), ConversionContext({}, None)))
+
+    assert [row["name"] for row in rows] == [package.removeprefix("tasks/") for package, _ in members]
+    task = convert_package(RawRow("0", SOURCE, rows[0]), ConversionContext({}, None))
     assert task.context.events[0].content == PACKAGE["instruction.md"]
 
 
