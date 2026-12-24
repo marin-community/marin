@@ -10,6 +10,7 @@ import pytest
 from pydantic import TypeAdapter
 from taskcompendium.models import Grader
 
+from experiments.seed_rollouts.env_blueprints import verilog
 from experiments.seed_rollouts.env_blueprints.graders import latex_figure, sources, svg_figure
 from experiments.seed_rollouts.env_blueprints.graders.lean_workspace import lean_workspace_row
 
@@ -44,6 +45,37 @@ def test_svg_canvas_reads_viewbox_then_width_and_height():
     assert svg_figure.canvas('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 240"/>') == (480.0, 240.0)
     assert svg_figure.canvas('<svg width="480" height="480"/>') == (480.0, 480.0)
     assert svg_figure.canvas("<svg/>") is None
+
+
+def test_verilog_companion_join_requires_the_same_driven_ports_parameters_and_order():
+    prompt = """```systemverilog
+module tb;
+  counter #(.WIDTH(4)) dut (.input_value(in), .output_value(out));
+  initial begin
+    in = 0; in = 1;
+    in = 3; in = 2;
+  end
+endmodule
+```"""
+    companion = """```
+module checking_tb;
+  counter #(.WIDTH(4)) device (.output_value(readback), .input_value(data));
+  initial begin
+    data = 0; data = 1;
+    data = 3; data = 2;
+  end
+endmodule
+```"""
+    expected = verilog.stimulus(prompt, "counter", "tb")
+    observed = verilog.stimulus(companion, "counter", "checking_tb")
+    different_width = verilog.stimulus(companion.replace(".WIDTH(4)", ".WIDTH(3)"), "counter", "checking_tb")
+    different_order = verilog.stimulus(
+        companion.replace("data = 3; data = 2;", "data = 2; data = 3;"), "counter", "checking_tb"
+    )
+    assert expected and observed and different_width and different_order
+    assert verilog.same_stimulus(expected, observed)
+    assert not verilog.same_stimulus(expected, different_width)
+    assert not verilog.same_stimulus(expected, different_order)
 
 
 def test_svg_extract_prefers_an_svg_element_over_prose():

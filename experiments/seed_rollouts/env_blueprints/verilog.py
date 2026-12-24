@@ -35,12 +35,13 @@ Write your completed testbench to `/workspace/testbench.sv`. Put the testbench m
 that file. The grader supplies the DUT module `{top_module}`. Use `$fatal` to reject an incorrect DUT and
 exit normally when all checks pass. The grader compiles with `iverilog -g2012` and simulates with `vvp`.
 """
-DESIGN_BLOCK = re.compile(r"```(?:systemverilog|verilog|sv)\s*\n(.*?)```", re.IGNORECASE | re.DOTALL)
+DESIGN_BLOCK = re.compile(r"```(?:systemverilog|verilog|sv)?[ \t]*\n(.*?)```", re.IGNORECASE | re.DOTALL)
 MODULE = re.compile(r"(?m)^\s*module\s+(\w+)")
 IDENTIFIER = re.compile(r"[a-zA-Z_]\w*")
 COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
-PORT_SIGNAL = re.compile(r"\.\w+\(\s*(\w+)\s*\)")
-ASSIGNMENT = re.compile(r"(?m)^\s*(?:#\s*\d+\s+)?(\w+)\s*(?:<=|=(?!=))\s*([^;\n]+);")
+PORT_SIGNAL = re.compile(r"\.(\w+)\s*\(\s*(\w+)\s*\)")
+PORT_LIST = re.compile(r"(?:#\((?P<parameters>(?:[^()]|\([^()]*\))*)\))?\w+\((?P<ports>.*)\);")
+ASSIGNMENT = re.compile(r"(?m)(?:^|(?<=;))\s*(?:#\s*\d+\s+)?(\w+)\s*(?:<=|=(?!=))\s*([^;\n]+);")
 MIN_DISTINCT_STIMULI = 4
 MISSING_GOLDEN = "no golden design for this exact mutation population"
 RESOURCE_ADAPTER = TypeAdapter(tuple[TaskResource, ...])
@@ -80,11 +81,16 @@ def mutation_key(row: dict[str, Any]) -> tuple[str, bytes]:
 class Stimulus:
     wiring: str
     assignments: tuple[tuple[str, str], ...]
+    named_ports: tuple[str, ...]
+    parameters: str
+    port_assignments: tuple[tuple[str, str], ...]
 
 
 def stimulus(text: str, top_module: str, instance: str) -> Stimulus | None:
     """Identify the bench's DUT wiring and ordered input stimuli."""
     bench = next((block for block in DESIGN_BLOCK.findall(text) if instance in MODULE.findall(block)), None)
+    if bench is None and instance in MODULE.findall(text) and "```" not in text:
+        bench = text
     if bench is None:
         return None
     bench = COMMENTS.sub("", bench)
@@ -92,37 +98,62 @@ def stimulus(text: str, top_module: str, instance: str) -> Stimulus | None:
     if binding is None:
         return None
     wiring = "".join(binding.group().split())
-    signals = set(PORT_SIGNAL.findall(wiring))
+    signals = {signal for _, signal in PORT_SIGNAL.findall(wiring)}
     events = tuple((name, "".join(value.split())) for name, value in ASSIGNMENT.findall(bench) if name in signals)
     if len(set(events)) < MIN_DISTINCT_STIMULI:
         return None
-    return Stimulus(wiring, events)
+    binding = PORT_LIST.fullmatch(wiring[len(top_module) :])
+    if binding is None:
+        return Stimulus(wiring, events, (), "", ())
+    ports = binding["ports"]
+    connections = PORT_SIGNAL.findall(ports)
+    if ports != ",".join(f".{port}({signal})" for port, signal in connections):
+        return Stimulus(wiring, events, (), "", ())
+    ports_by_signal = {signal: port for port, signal in connections}
+    if len(ports_by_signal) != len(connections):
+        return Stimulus(wiring, events, (), "", ())
+    return Stimulus(
+        wiring,
+        events,
+        tuple(sorted(ports_by_signal.values())),
+        binding["parameters"] or "",
+        tuple((ports_by_signal[signal], value) for signal, value in events),
+    )
 
 
 def same_stimulus(expected: Stimulus, observed: Stimulus) -> bool:
     """Check that every released stimulus occurs in order in the validated companion bench."""
-    if expected.wiring != observed.wiring:
+    if expected.wiring == observed.wiring:
+        required = expected.assignments
+        sequence = iter(observed.assignments)
+    elif (
+        expected.named_ports
+        and expected.named_ports == observed.named_ports
+        and expected.parameters == observed.parameters
+    ):
+        required = expected.port_assignments
+        sequence = iter(observed.port_assignments)
+    else:
         return False
-    sequence = iter(observed.assignments)
-    return all(event in sequence for event in expected.assignments)
+    return all(event in sequence for event in required)
 
 
 def companion_designs(upstream: str, companion: str, missing_indices: set[int]) -> dict[int, str]:
     """Bind exact wiring and stimulus matches to unambiguous companion reference DUTs."""
-    wanted: dict[tuple[str, str], list[tuple[int, Stimulus]]] = {}
+    wanted: dict[str, list[tuple[int, Stimulus]]] = {}
     for index, row in enumerate(rows(upstream)):
         if index in missing_indices:
             key = row["top_module"], row["instance"]
             if target := stimulus(row["prompt"], *key):
-                wanted.setdefault(key, []).append((index, target))
+                wanted.setdefault(row["top_module"], []).append((index, target))
 
     designs: dict[int, set[str]] = {}
     for row in rows(companion):
         key = row["top_module"], row["instance"]
-        if key not in wanted or not (bench := stimulus(row["response"].split("</think>")[-1], *key)):
+        if row["top_module"] not in wanted or not (bench := stimulus(row["response"].split("</think>")[-1], *key)):
             continue
         if design := prompt_design(row):
-            for index, target in wanted[key]:
+            for index, target in wanted[row["top_module"]]:
                 if same_stimulus(target, bench):
                     designs.setdefault(index, set()).add(design)
 
