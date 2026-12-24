@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import uuid
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import fsspec
@@ -227,6 +228,51 @@ def test_write_parquet_file_captures_fields_appearing_after_first_row(tmp_path, 
 
     table = pq.read_table(output_path)
     assert table.to_pylist() == [{"x": "a", "z": None}] * intro_index + [{"x": "b", "z": 42}]
+
+
+def test_write_parquet_file_widens_int_to_float_seen_in_a_later_batch(tmp_path):
+    output_path = str(tmp_path / "test.parquet")
+    write_parquet_file([{"x": 1}] * 8 + [{"x": 0.5}], output_path)
+
+    assert pq.read_table(output_path).column("x").to_pylist() == [1.0] * 8 + [0.5]
+
+
+@pytest.mark.parametrize(
+    ("early", "late", "early_read_back"),
+    [
+        (
+            {"meta": {"source": "a"}},
+            {"meta": {"source": "b", "license": "cc-by"}},
+            {"meta": {"source": "a", "license": None}},
+        ),
+        (
+            {"spans": [{"start": 0}]},
+            {"spans": [{"start": 1, "label": "x"}]},
+            {"spans": [{"start": 0, "label": None}]},
+        ),
+    ],
+)
+def test_write_parquet_file_captures_nested_fields_appearing_after_first_batch(tmp_path, early, late, early_read_back):
+    output_path = str(tmp_path / "test.parquet")
+    write_parquet_file([early] * 8 + [late], output_path)
+
+    assert pq.read_table(output_path).to_pylist() == [early_read_back] * 8 + [late]
+
+
+def test_write_parquet_file_keeps_instants_when_a_later_batch_has_another_utc_offset(tmp_path):
+    records = [{"t": datetime(2026, 1, 1, hour, tzinfo=UTC)} for hour in range(8)]
+    records.append({"t": datetime(2026, 1, 1, 12, tzinfo=timezone(timedelta(hours=1)))})
+    output_path = str(tmp_path / "test.parquet")
+    write_parquet_file(records, output_path)
+
+    assert pq.read_table(output_path).column("t").to_pylist() == [record["t"] for record in records]
+
+
+def test_write_parquet_file_raises_on_widening_after_file_schema_is_fixed(tmp_path):
+    """Once the first table is written the file schema is fixed; a later widening raises rather than truncating."""
+    records = [{"x": 1}] * 8 + [{"x": 0.5}]
+    with pytest.raises(ValueError):
+        write_parquet_file(records, str(tmp_path / "test.parquet"), target_buffer_bytes=1)
 
 
 def test_write_parquet_file_raises_on_incompatible_type_conflict():
