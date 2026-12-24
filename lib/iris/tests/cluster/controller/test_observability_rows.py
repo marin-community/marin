@@ -640,6 +640,7 @@ _COLUMNS: dict[str, _Classified] = {
             "node_name": "node_name",
             "topology_json": "topology_json",
             "terminal_reason": "terminal_reason",
+            "region": "region",
         },
         {},
         _JOB_KEY | {"job_id"},
