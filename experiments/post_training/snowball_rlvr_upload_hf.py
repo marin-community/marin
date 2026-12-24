@@ -114,11 +114,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--s3-export", default=DEFAULT_S3_EXPORT)
     parser.add_argument("--repo-id", default=DEFAULT_REPO_ID)
+    parser.add_argument("--card-path", default=None)
     parser.add_argument("--stage-dir", default=None)
     args = parser.parse_args()
 
+    card_text = Path(args.card_path).read_text(encoding="utf-8") if args.card_path else MODEL_CARD
     license_bytes = LICENSE_PATH.read_bytes()
-    _verify_card_and_license(MODEL_CARD, license_bytes)
+    _verify_card_and_license(card_text, license_bytes)
 
     token = require_secret("HF_RESTRICTED_WRITE_TOKEN")
     api = HfApi(token=token)
@@ -142,7 +144,7 @@ def main() -> int:
 
         _ensure_generation_config(stage_root)
         (stage_root / "LICENSE").write_bytes(license_bytes)
-        (stage_root / "README.md").write_text(MODEL_CARD, encoding="utf-8")
+        (stage_root / "README.md").write_text(card_text, encoding="utf-8")
         _verify_card_and_license(
             (stage_root / "README.md").read_text(encoding="utf-8"),
             (stage_root / "LICENSE").read_bytes(),
