@@ -10,14 +10,14 @@ import logging
 from pathlib import Path
 
 from fray.types import JobTags
-from iris.cli.connect import open_iris_client
+from iris.client.client import iris_ctx
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.log_setup import configure_logging
 
-from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, launch_group
+from experiments.evaluation.launch import launch_group
 from experiments.evaluation.policy.commands import (
     _load_policy,
     _prepare_targets,
@@ -81,22 +81,22 @@ def main() -> int:
         logger.info("Dry run or no batches to submit (batches=%d)", len(batches))
         return 0
 
-    with open_iris_client(cluster_name=EVALUATION_CONTROLLER_CLUSTER, workspace=root) as client:
-        groups = [launch_group(batch, client) for batch in batches]
-        for group in groups:
-            print(
-                f"SUBMITTED_EVAL_GROUP group_id={group.group_id} job_id={group.job.job_id} "
-                f"records={group.records_prefix} n_evals={len(group.evaluations)}",
-                flush=True,
-            )
-        failures = []
-        for group in groups:
-            state = group.job.wait()
-            print(f"FINISHED_EVAL_GROUP group_id={group.group_id} job_id={group.job.job_id} state={state}", flush=True)
-            if state != job_pb2.JOB_STATE_SUCCEEDED:
-                failures.append((group.group_id, group.job.job_id, state))
-        if failures:
-            raise RuntimeError(f"Evaluation groups failed: {failures}")
+    client = iris_ctx().client
+    groups = [launch_group(batch, client) for batch in batches]
+    for group in groups:
+        print(
+            f"SUBMITTED_EVAL_GROUP group_id={group.group_id} job_id={group.job.job_id} "
+            f"records={group.records_prefix} n_evals={len(group.evaluations)}",
+            flush=True,
+        )
+    failures = []
+    for group in groups:
+        state = group.job.wait()
+        print(f"FINISHED_EVAL_GROUP group_id={group.group_id} job_id={group.job.job_id} state={state}", flush=True)
+        if state != job_pb2.JOB_STATE_SUCCEEDED:
+            failures.append((group.group_id, group.job.job_id, state))
+    if failures:
+        raise RuntimeError(f"Evaluation groups failed: {failures}")
     return 0
 
 
