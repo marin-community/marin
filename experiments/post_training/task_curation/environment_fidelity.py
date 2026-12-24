@@ -672,7 +672,10 @@ def compile_package_environment(
         elif keyword == "RUN":
             if SETUP_ROOT in instruction.script_arguments:
                 raise EnvironmentLoweringError("requires_reserved_setup_path_support")
-            raw = instruction.script_arguments
+            raw = instruction.script_arguments.replace(
+                "--retry 5 --retry-delay 2",
+                "--retry 10 --retry-delay 10",
+            )
             stripped = raw.lstrip()
             if stripped.startswith("["):
                 try:
