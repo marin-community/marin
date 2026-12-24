@@ -72,7 +72,9 @@ def count_attempts(record: StoragePath) -> tuple[int, int, datetime.datetime | N
             files.append((directory / name).mtime())
             with (directory / name).open("rb") as handle:
                 table = pq.read_table(handle, columns=["task_id", "trial"])
-            for task_id, trial in zip(table.column("task_id").to_pylist(), table.column("trial").to_pylist()):
+            for task_id, trial in zip(
+                table.column("task_id").to_pylist(), table.column("trial").to_pylist(), strict=True
+            ):
                 keys.add((str(task_id), int(trial)))
     if not files:
         return 0, 0, None, None
