@@ -1,10 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
 import re
 from collections import Counter
 
 from finestore.rl.licenses import LicenseCheckRule, check_license
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
@@ -27,6 +30,9 @@ from experiments.post_training.task_curation.sources import all_sources
 
 DISPLAY_SETUP = "set -eu\nxdpyinfo >/dev/null\nnohup openbox >/tmp/cua-openbox.log 2>&1 </dev/null &\n"
 WORKBOOK_CAPTURE = "python3 - <<'CAPTURE_WORKBOOK_PY'\nprint('capture')\nCAPTURE_WORKBOOK_PY\n"
+CUA_GYM_DOCKERFILE = (
+    "FROM python:3.12-slim-bookworm\n" "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54\n"
+)
 
 
 def _cua_gym_task() -> TaskSpec:
@@ -34,6 +40,8 @@ def _cua_gym_task() -> TaskSpec:
         id="xlangai_cua_gym:test",
         context=ConversationInput(events=(TextMessage(role="user", content="Use the desktop tools."),)),
         environment_requirements=EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", CUA_GYM_DOCKERFILE.encode()),)),
             setup_commands=(DISPLAY_SETUP, "python3 /home/user/initial_setup.py", WORKBOOK_CAPTURE),
         ),
         answer_type=AnswerType.WORKSPACE_STATE,
@@ -88,3 +96,9 @@ def test_cua_gym_setup_is_staged_under_setup_files_for_the_start_probe():
     assert "python3 /setup_files/initial_setup.py" in commands[1]
     assert commands[1].endswith(WORKBOOK_CAPTURE)
     assert "/setup_files/" not in commands[0]
+    dockerfile = next(
+        resource for resource in repaired.environment_requirements.docker_build.files if resource.path == "Dockerfile"
+    )
+    assert "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54 ezodf==0.3.2\n" in (
+        base64.b64decode(dockerfile.source.content_base64).decode()
+    )
