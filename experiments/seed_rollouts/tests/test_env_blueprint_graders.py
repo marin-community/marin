@@ -219,3 +219,24 @@ theorem demo (U : Subspace \u211d \u211d) :
     assert statement.count("Module.finrank") == 2
     assert "(U : Submodule \u211d \u211d)" in statement
     assert statement in row["task"]
+
+
+def test_goedel_keeps_documented_helper_in_frozen_prefix():
+    task = """```lean4
+import Mathlib
+
+/-- A constant used by the target.
+theorem example_in_documentation : True := by trivial
+-/
+def offset : Nat := 7
+
+/-- The constant is positive. -/
+theorem offset_positive : offset > 0 := by
+  sorry
+```"""
+    row = lean_workspace_row("GoedelLM:RL_dataset_V2/lean4_completion", task)
+    assert row is not None
+    config = json.loads(base64.b64decode(row["verifier_resources"][-1]["source"]["content_base64"]))
+    assert "def offset : Nat := 7" in config["prefix"]
+    assert config["statement"] == "theorem offset_positive : offset > 0 :="
+    assert config["target"] == "offset_positive"

@@ -22,6 +22,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from experiments.post_training.task_curation.datasets.lean.lean_grade import blank_comments
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEAN_KERNEL_IMAGE,
     ImportRejection,
@@ -94,24 +95,15 @@ def contract_of(source: str, task: str) -> dict[str, Any] | None:
         code = normalize_goedel_v2(code)
     # The Goedel-Lean transcripts close their docstring as ``--/``; Lean's docstring closes with ``-/``.
     code = MALFORMED_COMMENT.sub("-/", code)
-    lines = code.splitlines()
-    # The declaration starts at the theorem, or at the docstring written directly above it, which the
-    # frozen statement keeps: ``statement_contract`` strips comments from the statement itself.
-    start = next(
-        (index for index, line in enumerate(lines) if line.strip().startswith(("theorem", "lemma", "/--"))),
-        None,
-    )
-    if start is None:
-        return None
-    prefix = "\n".join(lines[:start]).strip() or "import Mathlib"
-    if "import Mathlib" not in prefix:
-        prefix = f"import Mathlib\n{prefix}"
-    statement = "\n".join(lines[start:]).strip()
-    if not statement.rstrip().endswith("sorry"):
-        statement = f"{statement.rstrip()}\n  sorry" if statement.rstrip().endswith("by") else statement
-    found = DECLARATION.search(statement)
+    found = DECLARATION.search(blank_comments(code))
     if found is None:
         return None
+    prefix = code[: found.start()].strip() or "import Mathlib"
+    if "import Mathlib" not in prefix:
+        prefix = f"import Mathlib\n{prefix}"
+    statement = code[found.start() :].strip()
+    if not statement.rstrip().endswith("sorry"):
+        statement = f"{statement.rstrip()}\n  sorry" if statement.rstrip().endswith("by") else statement
     target = found.group(1).split(".")[-1]
     contract = statement_contract(prefix, statement, target)
     if isinstance(contract, ImportRejection):
