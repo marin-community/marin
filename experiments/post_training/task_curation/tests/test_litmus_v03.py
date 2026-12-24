@@ -10,7 +10,11 @@ from verifyit.spec import LitmusSpec
 
 from experiments.post_training.task_curation.datasets.litmus.tasks import convert, golden
 from experiments.post_training.task_curation.datasets.litmus_v03 import v03_row
-from experiments.post_training.task_curation.tests.test_litmus import graded_reward, litmus_context, staged_litmus
+from experiments.post_training.task_curation.tests.litmus_fixtures import (
+    graded_reward,
+    litmus_context,
+    staged_litmus,
+)
 
 
 def _row(task_config: dict, **overrides) -> RawRow:
