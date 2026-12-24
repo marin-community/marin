@@ -103,13 +103,17 @@ def license_receipt() -> LicenseReceipt:
     )
 
 
-def _flatten_port_set(field: Any, *, reset: bool = False) -> list[list[Any]]:
+def _port_widths(field: Any) -> list[list[Any]]:
+    if not isinstance(field, dict):
+        return []
+    return [[port[0], port[1]] for batch in field.get("batches") or [] for port in batch]
+
+
+def _reset_ports(field: Any) -> list[list[Any]]:
     if not isinstance(field, dict):
         return []
     entries = [port for batch in field.get("batches") or [] for port in batch]
-    if reset:
-        return [[port[0], port[1], bool(port[2]) if len(port) > 2 else False] for port in entries]
-    return [[port[0], port[1]] for port in entries]
+    return [[port[0], port[1], bool(port[2]) if len(port) > 2 else False] for port in entries]
 
 
 def _prompt_events(instance: Path) -> tuple[dict[str, str], ...]:
@@ -202,7 +206,7 @@ def _visible_resources(design: Path, instance: Path) -> list[dict[str, Any]]:
     return resources
 
 
-def _other_payload(design: Path, instance: Path, design_name: str) -> dict[str, Any]:
+def _other_payload(instance: Path, design_name: str) -> dict[str, Any]:
     if design_name.startswith(EDAFLOWQA_PREFIX):
         reference = instance / "oracle" / "reference.json"
         document = json.loads(reference.read_text(encoding="utf-8")) if reference.is_file() else {}
@@ -246,7 +250,7 @@ def _iter_design_rows(designs_root: Path) -> Iterator[dict[str, Any]]:
             events = _prompt_events(instance)
             if not events:
                 continue
-            task_payload = dict(payload) if payload is not None else _other_payload(design, instance, design.name)
+            task_payload = dict(payload) if payload is not None else _other_payload(instance, design.name)
             task_id = str(instance.relative_to(designs_root)).replace("/", "--")
             yield {
                 "id": task_id,

@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 from itertools import combinations, product
 from pathlib import Path
 
@@ -60,10 +59,9 @@ def _verilog_code(text: str) -> str | None:
     return None
 
 
-def _workspace_file(info: dict, read_paths: tuple[str, ...] = ()) -> str | None:
+def _workspace_file(info: dict) -> str | None:
     relative = str(info.get("path") or "")
     candidates = [relative] if relative else []
-    candidates.extend(read_paths)
     for candidate in candidates:
         if not candidate:
             continue
@@ -72,18 +70,6 @@ def _workspace_file(info: dict, read_paths: tuple[str, ...] = ()) -> str | None:
             if path.is_file():
                 return path.read_text(encoding="utf-8", errors="replace")
     return None
-
-
-def _candidate_text(conversation: list[dict], info: dict, *, allow_workspace: bool = True) -> str | None:
-    candidate = _assistant_text(conversation)
-    block = _verilog_code(candidate) or _extract_block(candidate, "python")
-    if block is not None:
-        return block
-    if allow_workspace:
-        file_text = _workspace_file(info)
-        if file_text:
-            return file_text
-    return candidate or None
 
 
 def _process_verilog(code: str, suffix: str) -> str:
@@ -304,79 +290,6 @@ def _top_module(code: str) -> str | None:
     return names[0] if names else None
 
 
-def _bits(value: object, width: int, signed: bool = False) -> str:
-    if isinstance(value, str):
-        return value.lower()
-    number = int(value or 0)
-    if signed and number < 0:
-        number = (1 << width) + number
-    return format(number & ((1 << width) - 1), f"0{width}b")
-
-
-def grade_python(candidate: str, info: dict, workdir: Path) -> bool:
-    code = _extract_block(candidate, "python") or (candidate if "class TopModule" in candidate else None)
-    if code is None:
-        return False
-    workdir.mkdir(parents=True, exist_ok=True)
-    candidate_path = workdir / "solution.py"
-    candidate_path.write_text(code, encoding="utf-8")
-    runner = r"""
-import json, sys, traceback
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-info = json.loads(Path(sys.argv[2]).read_text())
-try:
-    import solution
-    model = solution.TopModule()
-    ports = info["ports"]
-    widths = {p["name"]: int(p["width"]) for p in ports}
-    signed = {p["name"]: bool(p.get("signed", False)) for p in ports}
-    def bits(value, width, is_signed=False):
-        if isinstance(value, str):
-            return value.lower()
-        number = int(value or 0)
-        if is_signed and number < 0:
-            number = (1 << width) + number
-        return format(number & ((1 << width) - 1), f"0{width}b")
-    for inputs, expected in zip(info["inputs"], info["trace"], strict=True):
-        actual = model.eval(dict(inputs))
-        if not isinstance(actual, dict):
-            raise ValueError("eval must return a dict")
-        for name, want in expected.items():
-            raw = bits(actual.get(name), widths[name], signed[name])
-            target = bits(want, widths[name], signed[name])
-            if len(raw) != len(target):
-                raise ValueError("output width mismatch")
-            for a, b in zip(raw, target):
-                if b not in "xz" and a != b:
-                    raise ValueError(f"{name}: {raw} != {target}")
-except Exception:
-    traceback.print_exc()
-    raise SystemExit(1)
-"""
-    runner_path = workdir / "runner.py"
-    runner_path.write_text(runner, encoding="utf-8")
-    (workdir / "task.json").write_text(
-        json.dumps(
-            {
-                "ports": info["ports"],
-                "inputs": info["inputs"],
-                "trace": info["trace"],
-            }
-        ),
-        encoding="utf-8",
-    )
-    try:
-        result = subprocess.run(
-            [sys.executable, str(runner_path), str(workdir), str(workdir / "task.json")],
-            capture_output=True,
-            timeout=REFERENCE_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0
-
-
 def grade_testbench(candidate: str, info: dict, workdir: Path) -> bool:
     code = _verilog_code(candidate)
     if code is None:
@@ -417,10 +330,6 @@ def grade_testbench(candidate: str, info: dict, workdir: Path) -> bool:
     return bool(match and int(match.group(1)) == 0)
 
 
-def grade_text(candidate: str, _info: dict, _workdir: Path) -> bool:
-    return bool(candidate.strip())
-
-
 def grade_tb_generation(candidate: str, info: dict, workdir: Path) -> bool:
     code = _verilog_code(candidate)
     if code is None:
@@ -448,19 +357,17 @@ def grade_tb_generation(candidate: str, info: dict, workdir: Path) -> bool:
                 timeout=REFERENCE_TIMEOUT_SECONDS,
             )
             if compiled.returncode != 0:
-                return False
+                return None
             event = subprocess.run([str(binary)], capture_output=True, timeout=20)
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, OSError):
             return None
-        except OSError:
-            return False
         return event.returncode == 0
 
     golden_ok = run("golden.sv", "golden")
     if golden_ok is not True:
         return False
     mutant_ok = run("mutant.sv", "mutant")
-    return mutant_ok is not True
+    return mutant_ok is False
 
 
 def grade_json(candidate: str, info: dict, workdir: Path) -> bool:
@@ -468,7 +375,7 @@ def grade_json(candidate: str, info: dict, workdir: Path) -> bool:
     if not isinstance(expected, dict):
         return False
     text = candidate.strip()
-    answer_file = Path("/runfiles/answer.txt")
+    answer_file = ANSWER_FILE
     if answer_file.is_file():
         file_text = answer_file.read_text(encoding="utf-8", errors="replace").strip()
         if file_text:
@@ -537,7 +444,7 @@ def grade(conversation: list[dict], info: dict, workdir: Path) -> bool:
     raw = _assistant_text(conversation)
     candidate = raw if raw.strip() else ""
     if lang == "json":
-        if not candidate and not Path("/runfiles/answer.txt").is_file():
+        if not candidate and not ANSWER_FILE.is_file():
             return False
         return grade_json(candidate, info, workdir)
     if not candidate.strip():
@@ -545,16 +452,12 @@ def grade(conversation: list[dict], info: dict, workdir: Path) -> bool:
         if not workspace:
             return False
         candidate = workspace
-    if lang == "python":
-        return grade_python(candidate, info, workdir)
     if lang == "chipseek":
         return grade_testbench(candidate, info, workdir)
     if lang == "tb_generation":
         return grade_tb_generation(candidate, info, workdir)
     if lang == "compile":
         return grade_compile(candidate, info, workdir)
-    if lang == "text":
-        return grade_text(candidate, info, workdir)
     return grade_verilog(candidate, info, workdir)
 
 
@@ -563,9 +466,9 @@ def main() -> int:
     try:
         conversation = json.loads(CONVERSATION.read_text())
         info = json.loads(TASK.read_text())
-        reward = grade(conversation, info, Path("/tmp/rtl-pool-grade"))
+        reward = grade(conversation, info, Path("/tmp/silicon-gym-grade"))
     except Exception:
-        reward = False
+        LOGGER.exception("SiliconGym grading failed")
     REWARD.parent.mkdir(parents=True, exist_ok=True)
     REWARD.write_text("1\n" if reward else "0\n", encoding="utf-8")
     return 0
