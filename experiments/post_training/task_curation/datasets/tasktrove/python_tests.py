@@ -298,7 +298,7 @@ SOURCES = {
         "DCAgent__exp_rpt_multifile-v3",
         convert_python_tests,
         MULTIFILE_RUBRIC,
-        version="6",
+        version="7",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="DCAgent__exp_rpt_multifile-v3",

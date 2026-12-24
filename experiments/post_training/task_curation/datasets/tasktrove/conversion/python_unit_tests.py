@@ -32,9 +32,9 @@ ORACLE_SCRIPT = """#!/bin/bash
 set -e
 cp /solution/solution.py /app/solution.py
 """
-PUBLIC_MODULE_PATH = re.compile(r"/app/([A-Za-z_]\w*)(?:/|\.py\b)")
+PUBLIC_MODULE_PATH = re.compile(r"(?<![\w/])(?:/)?app/([A-Za-z_]\w*)(?:/|\.py\b)")
 PUBLIC_MODULE_FILE = re.compile(r"(?<![\w/])([A-Za-z_]\w*)\.py\b")
-PUBLIC_APP_PATH = re.compile(r"/app/((?:[A-Za-z_]\w*/)*[A-Za-z_]\w*(?:\.py)?)")
+PUBLIC_APP_PATH = re.compile(r"(?<![\w/])(?:/)?app/((?:[A-Za-z_]\w*/)*[A-Za-z_]\w*(?:\.py)?)")
 PUBLIC_APP_IMPORT = re.compile(r"\bfrom\s+app\s+import\b")
 
 

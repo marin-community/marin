@@ -114,6 +114,8 @@ def test_converter_oracle_replaces_the_archive_oracle():
         ("app.practical", "/app/practical.py"),
         ("calculator", "calculator.py"),
         ("app.calculator", "calculator.py"),
+        ("core", "app/core.py"),
+        ("app.core", "app/core.py"),
     ],
 )
 def test_python_archive_missing_public_module_scores_zero_then_implementation_passes(tmp_path, module, location):

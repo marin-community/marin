@@ -38,6 +38,12 @@ MULTIFILE_FILES = {
         ("multifile-0775", None),
         ("multifile-776", None),
         ("multifile-07760", None),
+        ("multifile-2521", "reviewed_defect"),
+        ("multifile-2520", None),
+        ("multifile-2522", None),
+        ("multifile-0798", "reviewed_defect"),
+        ("multifile-0797", None),
+        ("multifile-0799", None),
     ],
 )
 def test_only_the_recorded_row_path_is_dropped(path, reason):
