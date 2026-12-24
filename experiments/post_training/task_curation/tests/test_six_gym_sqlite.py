@@ -3,7 +3,7 @@
 
 import json
 
-from taskcompendium.models import AgentMachine, FileReward, ScriptGrader, Source, TaskSpec
+from taskcompendium.models import ArtifactKind, FileReward, GraderMachine, ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskcompendium.runtime.resources import resource_bytes
@@ -45,8 +45,12 @@ def test_conversion_keeps_verifier_contract_private_and_stages_database():
     assert meta["db_id"] == "movie_3"
     assert "def test_case" in meta["test_cases"][0]
     assert isinstance(task.grader, ScriptGrader)
-    assert isinstance(task.grader.placement, AgentMachine)
+    assert isinstance(task.grader.placement, GraderMachine)
     assert isinstance(task.grader.reward, FileReward)
+    artifacts = task.grader.placement.artifacts
+    assert [(artifact.source, artifact.target, artifact.kind) for artifact in artifacts] == [
+        ("/workspace/solution.sql", "/workspace/solution.sql", ArtifactKind.FILE)
+    ]
 
 
 def test_unknown_database_and_dialect_are_rejected():

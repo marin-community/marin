@@ -6,8 +6,8 @@
 The train split pairs user issue descriptions and buggy SQL with a SQLite database, a
 ground-truth solution and Python test cases. The task image stages every pinned database and
 the MIT-licensed BIRD-Critic SQLite evaluator; the agent writes its repaired SQL statements to
-``/workspace/solution.sql`` and the grader runs the source's own test cases on a fresh copy of
-the database template.
+``/workspace/solution.sql`` and a fresh grader machine runs the source's own test cases on a copy
+of the database template.
 """
 
 import json
@@ -21,11 +21,13 @@ from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script
 from taskcompendium.models import (
-    AgentMachine,
     AnswerType,
+    ArtifactKind,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
+    GraderMachine,
+    MissingArtifactPolicy,
     PlainText,
     ResourceGroups,
     RewardFile,
@@ -33,6 +35,7 @@ from taskcompendium.models import (
     ScriptGrader,
     TaskSpec,
     TextMessage,
+    VerifierArtifact,
 )
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
@@ -100,6 +103,9 @@ RUN mkdir -p {DATABASE_ROOT} \\
  && {_DATABASE_RUN}
 WORKDIR {WORKSPACE}
 """
+
+TASK_BUILD = DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.encode()),))
+"""The image the agent and the fresh grader machine are each built from."""
 
 
 def license_receipt() -> LicenseReceipt:
@@ -178,7 +184,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         return source_defect("malformed_six_gym_row", str(error))
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
-        docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.encode()),)),
+        docker_build=TASK_BUILD,
         capabilities=("shell", "filesystem"),
         working_directory=WORKSPACE,
         setup_commands=(
@@ -192,7 +198,23 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
         cwd="/",
-        placement=AgentMachine(),
+        placement=GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_build=TASK_BUILD,
+                cpus=2,
+                memory_mb=4096,
+                storage_mb=10240,
+            ),
+            artifacts=(
+                VerifierArtifact(
+                    source=SOLUTION_PATH,
+                    target=SOLUTION_PATH,
+                    kind=ArtifactKind.FILE,
+                    missing=MissingArtifactPolicy.SKIP,
+                ),
+            ),
+        ),
         answer_path=None,
         reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
         timeout=600.0,

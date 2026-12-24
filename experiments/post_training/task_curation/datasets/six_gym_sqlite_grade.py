@@ -30,8 +30,11 @@ def main() -> None:
     db_id = str(meta["db_id"])
     database_dir = GRADE_ROOT / db_id
     database_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(DATABASE_ROOT / f"{db_id}_template.sqlite", database_dir / f"{db_id}_template.sqlite")
+    template = DATABASE_ROOT / f"{db_id}_template.sqlite"
+    shutil.copy2(template, database_dir / f"{db_id}_template.sqlite")
     db_path = database_dir / f"{db_id}.sqlite"
+    # The evaluator reads EPHEMERAL_DB_PATH only when that file exists, so seed it from the template.
+    shutil.copy2(template, db_path)
     os.environ["EPHEMERAL_DB_PATH"] = str(db_path)
     data = {
         **meta,
