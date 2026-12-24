@@ -37,7 +37,7 @@ CUA_GYM_SETUP_RESOURCE = "home/user/initial_setup.py"
 CUA_GYM_STAGED_SETUP_RESOURCE = "setup_files/initial_setup.py"
 CUA_GYM_SETUP_COMMAND = "python3 /home/user/initial_setup.py"
 CUA_GYM_PIP_INSTALL = "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54"
-CUA_GYM_REPAIRED_PIP_INSTALL = f"{CUA_GYM_PIP_INSTALL} ezodf==0.3.2"
+CUA_GYM_REPAIRED_PIP_INSTALL = f"{CUA_GYM_PIP_INSTALL} ezodf==0.3.2 lxml==6.2.1"
 
 
 def _install_cua_gym_ezodf(environment: EnvironmentRequirements) -> EnvironmentRequirements:
@@ -50,7 +50,7 @@ def _install_cua_gym_ezodf(environment: EnvironmentRequirements) -> EnvironmentR
         raise ValueError(f"CUA-Gym requires one Dockerfile, found {len(indexes)}")
     index = indexes[0]
     dockerfile = base64.b64decode(files[index].source.content_base64).decode("utf-8")
-    if "ezodf==" not in dockerfile:
+    if "ezodf==" not in dockerfile or "lxml==" not in dockerfile:
         if CUA_GYM_PIP_INSTALL not in dockerfile:
             raise ValueError("CUA-Gym Dockerfile is missing the expected pip install line")
         dockerfile = dockerfile.replace(CUA_GYM_PIP_INSTALL, CUA_GYM_REPAIRED_PIP_INSTALL, 1)

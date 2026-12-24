@@ -99,6 +99,6 @@ def test_cua_gym_setup_is_staged_under_setup_files_for_the_start_probe():
     dockerfile = next(
         resource for resource in repaired.environment_requirements.docker_build.files if resource.path == "Dockerfile"
     )
-    assert "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54 ezodf==0.3.2\n" in (
+    assert "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54 ezodf==0.3.2 lxml==6.2.1\n" in (
         base64.b64decode(dockerfile.source.content_base64).decode()
     )
