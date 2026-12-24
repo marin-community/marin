@@ -23,6 +23,7 @@ A conversion job therefore needs egress to ``REGISTRY_HOSTS``, which the declara
 import base64
 import io
 import json
+import re
 import shutil
 import tarfile
 from collections.abc import Callable, Mapping
@@ -316,13 +317,31 @@ def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
     return task.model_copy(update={"environment_requirements": environment, "resources": resources})
 
 
+def _single_container_environment(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
+    service_names = [service.name for service in requirements.services]
+    environment_variables = dict(requirements.environment_variables)
+    for name in service_names:
+        pattern = re.compile(rf"(?<=//){re.escape(name)}(?=[:/]|$)|^{re.escape(name)}(?=:)")
+        for key, value in environment_variables.items():
+            environment_variables[key] = pattern.sub("127.0.0.1", value)
+    environment_variables.setdefault("MAKEFLAGS", "-j8")
+    environment_variables.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", "8")
+    return requirements.model_copy(
+        update={
+            "services": (),
+            "readiness": None,
+            "execution_user": "root",
+            "environment_variables": environment_variables,
+        }
+    )
+
+
 def _finalize_task(task: TaskSpec, runtime_shape: RuntimeShape) -> TaskSpec:
     if runtime_shape is RuntimeShape.STANDARD:
         return task
-    requirements = task.environment_requirements.model_copy(
-        update={"services": (), "readiness": None, "execution_user": "root"}
+    return task.model_copy(
+        update={"environment_requirements": _single_container_environment(task.environment_requirements)}
     )
-    return task.model_copy(update={"environment_requirements": requirements})
 
 
 @contextmanager
