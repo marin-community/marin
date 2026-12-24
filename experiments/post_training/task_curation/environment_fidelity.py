@@ -16,6 +16,7 @@ import re
 import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
@@ -42,8 +43,25 @@ ENVIRONMENT_EXPANSION_DEFAULTS = MappingProxyType(
         "HOME": "/root",
     }
 )
+_BASE_IMAGE_ENVIRONMENTS = MappingProxyType(
+    {
+        "mambaorg/micromamba:1.5.8-jammy": MappingProxyType(
+            {
+                "LANG": "C.UTF-8",
+                "LC_ALL": "C.UTF-8",
+                "ENV_NAME": "base",
+                "MAMBA_ROOT_PREFIX": "/opt/conda",
+                "MAMBA_EXE": "/bin/micromamba",
+                "MAMBA_USER": "mambauser",
+                "MAMBA_USER_ID": "57439",
+                "MAMBA_USER_GID": "57439",
+            }
+        )
+    }
+)
 _ENV_VARIABLE = re.compile(r"(?<!\\)\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|(?<!\\)\$([A-Za-z_][A-Za-z0-9_]*)")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
 _META_INSTRUCTIONS = frozenset({"CMD", "ENTRYPOINT", "LABEL", "EXPOSE", "STOPSIGNAL", "HEALTHCHECK", "MAINTAINER"})
 _ROOT_USERS = frozenset({"root", "0", "0:0"})
@@ -80,6 +98,7 @@ class PackageOverlay:
     environment_variables: Mapping[str, str]
     setup_script: str
     fixture_files: Mapping[str, FixtureFile]
+    execution_user: str | None = None
 
 
 def copy_target(workdir: str, destination: str, source_count: int) -> tuple[str, bool]:
@@ -161,7 +180,7 @@ def _expand_overlay_environment(value: str, environment: Mapping[str, str]) -> s
             return environment[name]
         if default is not None:
             return default
-        raise EnvironmentLoweringError("requires_unresolved_env:" + name)
+        return ""
 
     return _ENV_VARIABLE.sub(replace, value)
 
@@ -177,12 +196,12 @@ def _parse_overlay_environment(arguments: str) -> list[tuple[str, str]]:
         pairs: list[tuple[str, str]] = []
         for token in tokens:
             key, separator, value = token.partition("=")
-            if not separator or _ENV_NAME.fullmatch(key) is None:
+            if not separator or _ENV_KEY.fullmatch(key) is None:
                 raise EnvironmentLoweringError("requires_env_support")
             pairs.append((key, value))
         return pairs
     key = tokens[0]
-    if _ENV_NAME.fullmatch(key) is None:
+    if _ENV_KEY.fullmatch(key) is None:
         raise EnvironmentLoweringError("requires_env_support")
     value = arguments.strip()[len(key) :].strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
@@ -196,6 +215,7 @@ def stage_copy_files(
     workdir: str,
     files: Mapping[str, bytes],
     modes: Mapping[str, int] | None = None,
+    directories: set[str] | None = None,
 ) -> tuple[list[str], dict[str, FixtureFile], set[str]]:
     """Stage Docker COPY sources from the build context and emit their setup commands."""
     for source in sources:
@@ -209,11 +229,29 @@ def stage_copy_files(
     staged: dict[str, FixtureFile] = {}
     copied_files: set[str] = set()
     for source in sources:
-        prefix = source.rstrip("/") + "/"
-        matches = sorted(name for name in files if name == source or name.startswith(prefix))
-        if not matches:
+        if source in {".", "./"}:
+            matches = sorted(files)
+            if not matches:
+                raise EnvironmentLoweringError("missing_source:" + source)
+            for name in matches:
+                staged[name] = FixtureFile(files[name], (modes or {}).get(name, 0o644))
+                copied_files.add(str(PurePosixPath(target) / name))
+            commands.extend(copy_commands('"$stage"', target, into_directory=True))
+            continue
+        normalized_source = source.rstrip("/")
+        prefix = normalized_source + "/"
+        matches = sorted(name for name in files if name == normalized_source or name.startswith(prefix))
+        known_directories = directories or set()
+        directory_exists = normalized_source in known_directories or any(
+            name.startswith(prefix) for name in known_directories
+        )
+        if not matches and not directory_exists:
             raise EnvironmentLoweringError("missing_source:" + source)
-        is_directory = any(name != source and name.startswith(prefix) for name in matches)
+        if not matches:
+            commands.append("mkdir -p " + shlex.quote(target))
+            copied_files.add(target)
+            continue
+        is_directory = any(name != normalized_source and name.startswith(prefix) for name in matches) or directory_exists
         if is_directory:
             directory_source = source.rstrip("/")
             for name in matches:
@@ -229,13 +267,47 @@ def stage_copy_files(
     return commands, staged, copied_files
 
 
-def _copy_overlay_commands(
-    arguments: str,
-    workdir: str,
-    context: Mapping[str, FixtureFile],
-    fixture_files: dict[str, FixtureFile],
-) -> list[str]:
-    stripped = arguments.lstrip()
+def _dockerignore_patterns(text: str) -> list[tuple[str, bool]]:
+    patterns: list[tuple[str, bool]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        negated = line.startswith("!")
+        pattern = line[1:].strip() if negated else line
+        patterns.append((pattern, negated))
+    return patterns
+
+
+def _dockerignored(relative: str, patterns: Sequence[tuple[str, bool]]) -> bool:
+    ignored = False
+    for pattern, negated in patterns:
+        directory_only = pattern.endswith("/")
+        normalized = pattern.strip("/")
+        if not normalized:
+            continue
+        matched = fnmatchcase(relative, normalized) or relative.startswith(normalized + "/")
+        if not matched and "/" not in normalized:
+            matched = any(fnmatchcase(part, normalized) for part in relative.split("/"))
+        if matched and directory_only and relative == normalized:
+            matched = False
+        if matched:
+            ignored = not negated
+    return ignored
+
+
+def _parse_copy_tokens(arguments: str) -> tuple[dict[str, str], list[str]]:
+    stripped = arguments.strip()
+    flags: dict[str, str] = {}
+    while stripped.startswith("--"):
+        token, separator, rest = stripped.partition(" ")
+        if not separator:
+            raise EnvironmentLoweringError("requires_copy_support")
+        name, equals, value = token[2:].partition("=")
+        if not equals or name not in {"from", "chown", "chmod"} or not value:
+            raise EnvironmentLoweringError("requires_copy_flags_support")
+        flags[name] = value
+        stripped = rest.strip()
     if stripped.startswith("["):
         try:
             parsed = json.loads(stripped)
@@ -246,19 +318,216 @@ def _copy_overlay_commands(
         tokens = list(parsed)
     else:
         try:
-            tokens = shlex.split(arguments)
+            tokens = shlex.split(stripped)
         except ValueError as error:
             raise EnvironmentLoweringError("requires_balanced_quotation") from error
         if any(token.startswith("--") for token in tokens):
             raise EnvironmentLoweringError("requires_copy_flags_support")
+    return flags, tokens
+
+
+def _apply_copy_flags(commands: list[str], target: str, flags: Mapping[str, str]) -> None:
+    if chown := flags.get("chown"):
+        commands.append(f"chown -R {shlex.quote(chown)} {shlex.quote(target)}")
+    if chmod := flags.get("chmod"):
+        commands.append(f"chmod -R {shlex.quote(chmod)} {shlex.quote(target)}")
+
+
+def _copy_from_stage_commands(
+    from_reference: str,
+    sources: Sequence[str],
+    destination: str,
+    workdir: str,
+    flags: Mapping[str, str],
+    stage_workdirs: Mapping[int, str],
+    stage_aliases: Mapping[str, int],
+) -> list[str]:
+    reference = from_reference.lower()
+    if reference in stage_aliases:
+        source_stage = stage_aliases[reference]
+    elif from_reference.isdigit() and int(from_reference) in stage_workdirs:
+        source_stage = int(from_reference)
+    else:
+        raise EnvironmentLoweringError("requires_external_image_copy_support")
+    source_root = stage_workdirs[source_stage]
+    target, directory_target = copy_target(workdir, destination, len(sources))
+    if target == SETUP_ROOT or target.startswith(SETUP_ROOT + "/"):
+        raise EnvironmentLoweringError("requires_reserved_setup_path_support")
+    commands: list[str] = []
+    for source in sources:
+        if any(character in source for character in COPY_GLOB_CHARACTERS):
+            resolved = source if source.startswith("/") else posixpath.normpath(posixpath.join(source_root, source))
+            if directory_target or source.endswith("/"):
+                commands.append(f"mkdir -p {shlex.quote(target)}")
+                commands.append(f"cp -a {resolved} {shlex.quote(target + '/')}")
+            else:
+                commands.append(f"mkdir -p {shlex.quote(str(PurePosixPath(target).parent))}")
+                commands.append(f"cp -a {resolved} {shlex.quote(target)}")
+            continue
+        resolved = source if source.startswith("/") else posixpath.normpath(posixpath.join(source_root, source))
+        quoted = shlex.quote(resolved)
+        quoted_target = shlex.quote(target)
+        if directory_target or source.endswith("/"):
+            commands.append(
+                f"if [ -d {quoted} ]; then mkdir -p {quoted_target} && cp -a {quoted}/. {quoted_target}/; "
+                f"else mkdir -p {quoted_target} && cp -a {quoted} {quoted_target}/; fi"
+            )
+        else:
+            parent = shlex.quote(str(PurePosixPath(target).parent))
+            commands.append(
+                f"if [ -d {quoted} ]; then mkdir -p {quoted_target} && cp -a {quoted}/. {quoted_target}/; "
+                f"else mkdir -p {parent} && cp -a {quoted} {quoted_target}; fi"
+            )
+    _apply_copy_flags(commands, target, flags)
+    return commands
+
+
+def _expand_context_globs(
+    sources: Sequence[str],
+    files: Mapping[str, bytes],
+    directories: set[str],
+) -> list[str]:
+    expanded: list[str] = []
+    for source in sources:
+        if not any(character in source for character in COPY_GLOB_CHARACTERS):
+            expanded.append(source)
+            continue
+        if PurePosixPath(source).is_absolute() or ".." in PurePosixPath(source).parts:
+            raise EnvironmentLoweringError("requires_dynamic_source_support")
+        prefix = source.rstrip("/") + "/"
+        candidates = [*sorted(files), *sorted(directories)]
+        matches = sorted({name for name in candidates if fnmatchcase(name, source) or name.startswith(prefix)})
+        expanded.extend(matches)
+    return expanded
+
+
+def _copy_overlay_commands(
+    arguments: str,
+    workdir: str,
+    context: Mapping[str, FixtureFile],
+    fixture_files: dict[str, FixtureFile],
+    *,
+    environment: Mapping[str, str] | None = None,
+    directories: set[str] | None = None,
+    stage_workdirs: Mapping[int, str] | None = None,
+    stage_aliases: Mapping[str, int] | None = None,
+    extract_archives: bool = False,
+) -> list[str]:
+    if environment is not None:
+        arguments = _expand_overlay_environment(arguments, environment)
+    flags, tokens = _parse_copy_tokens(arguments)
     if len(tokens) < 2:
         raise EnvironmentLoweringError("requires_copy_support")
     *sources, destination = tokens
+    known_directories = directories or set()
+    if "from" in flags:
+        return _copy_from_stage_commands(
+            flags.pop("from"),
+            sources,
+            destination,
+            workdir,
+            flags,
+            stage_workdirs or {},
+            stage_aliases or {},
+        )
+    sources = _expand_context_globs(sources, {name: b"" for name in context}, known_directories)
+    if not sources:
+        raise EnvironmentLoweringError("requires_copy_support")
+    if extract_archives and len(sources) == 1 and sources[0] in context and _is_tar_archive(sources[0]):
+        source = sources[0]
+        target, _ = copy_target(workdir, destination, 1)
+        if target == SETUP_ROOT or target.startswith(SETUP_ROOT + "/"):
+            raise EnvironmentLoweringError("requires_reserved_setup_path_support")
+        fixture_files[source] = context[source]
+        commands = [
+            "mkdir -p " + shlex.quote(target),
+            f'tar -xf "$stage"/{shlex.quote(source)} -C {shlex.quote(target)}',
+        ]
+        _apply_copy_flags(commands, target, flags)
+        return commands
     contents = {name: fixture.content for name, fixture in context.items()}
     modes = {name: fixture.mode for name, fixture in context.items()}
-    commands, staged, _ = stage_copy_files(sources, destination, workdir, contents, modes)
+    commands, staged, _ = stage_copy_files(sources, destination, workdir, contents, modes, directories=known_directories)
     fixture_files.update(staged)
+    target, _ = copy_target(workdir, destination, len(sources))
+    _apply_copy_flags(commands, target, flags)
     return commands
+
+
+def _is_tar_archive(name: str) -> bool:
+    return name.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"))
+
+
+def _collect_context(
+    environment_dir: Path,
+    ignore_patterns: Sequence[tuple[str, bool]],
+) -> tuple[dict[str, FixtureFile], set[str]]:
+    context: dict[str, FixtureFile] = {}
+    directories: set[str] = set()
+    stack: list[tuple[Path, str, tuple[str, ...]]] = [(environment_dir, "", ())]
+    while stack:
+        directory, prefix, ancestors = stack.pop()
+        resolved_directory = directory.resolve()
+        if str(resolved_directory) in ancestors:
+            continue
+        next_ancestors = (*ancestors, str(resolved_directory))
+        entries = sorted(directory.iterdir(), key=lambda item: item.name)
+        for path in entries:
+            relative = f"{prefix}{path.name}" if not prefix else f"{prefix}/{path.name}"
+            if relative == ".dockerignore":
+                continue
+            if path.is_symlink():
+                resolved = path.resolve()
+                if resolved.is_dir():
+                    source_directory = resolved
+                elif resolved.is_file():
+                    if _dockerignored(relative, ignore_patterns):
+                        continue
+                    mode = 0o755 if resolved.stat().st_mode & 0o111 else 0o644
+                    context[relative] = FixtureFile(resolved.read_bytes(), mode)
+                    continue
+                else:
+                    continue
+                if _dockerignored(relative, ignore_patterns):
+                    continue
+                directories.add(relative)
+                stack.append((source_directory, relative, next_ancestors))
+                continue
+            if _dockerignored(relative, ignore_patterns):
+                continue
+            if path.is_dir():
+                directories.add(relative)
+                stack.append((path, relative, next_ancestors))
+                continue
+            if not path.is_file():
+                continue
+            if relative == "Dockerfile":
+                continue
+            mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+            context[relative] = FixtureFile(path.read_bytes(), mode)
+    dockerfile = environment_dir / "Dockerfile"
+    if dockerfile.is_file() and not _dockerignored("Dockerfile", ignore_patterns):
+        context["Dockerfile"] = FixtureFile(dockerfile.read_bytes(), 0o644)
+    return context, directories
+
+
+def _parse_from_arguments(arguments: str) -> tuple[str, str | None]:
+    try:
+        tokens = shlex.split(arguments)
+    except ValueError as error:
+        raise EnvironmentLoweringError("requires_balanced_quotation") from error
+    while tokens and tokens[0].startswith("--"):
+        tokens.pop(0)
+    if not tokens:
+        raise EnvironmentLoweringError("requires_multistage_support")
+    base = tokens[0]
+    if "$" in base:
+        raise EnvironmentLoweringError("requires_base_arg_support")
+    if len(tokens) == 1:
+        return base, None
+    if len(tokens) == 3 and tokens[1].lower() == "as":
+        return base, tokens[2]
+    raise EnvironmentLoweringError("requires_multistage_support")
 
 
 def compile_package_environment(
@@ -272,32 +541,27 @@ def compile_package_environment(
     if not dockerfile.is_file():
         raise EnvironmentLoweringError("missing_environment_dockerfile")
     ignore = environment_dir / ".dockerignore"
-    if ignore.is_file() and ignore.read_text().strip():
-        raise EnvironmentLoweringError("requires_dockerignore_support")
-    context: dict[str, FixtureFile] = {}
-    for path in sorted(environment_dir.rglob("*")):
-        if path.is_symlink():
-            raise EnvironmentLoweringError("requires_symlink_support")
-        if not path.is_file():
-            continue
-        relative = path.relative_to(environment_dir).as_posix()
-        if relative == "Dockerfile":
-            continue
-        mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
-        context[relative] = FixtureFile(path.read_bytes(), mode)
+    ignore_patterns = _dockerignore_patterns(ignore.read_text(encoding="utf-8")) if ignore.is_file() else []
+    context, directories = _collect_context(environment_dir, ignore_patterns)
 
     instructions = parse_dockerfile_instructions(dockerfile.read_text())
-    froms = [instruction for instruction in instructions if instruction.keyword == "FROM"]
-    if len(froms) != 1 or len(froms[0].arguments.split()) != 1:
+    from_instructions = [instruction for instruction in instructions if instruction.keyword == "FROM"]
+    if not from_instructions:
         raise EnvironmentLoweringError("requires_multistage_support")
-    base_reference = froms[0].arguments.strip()
-    if "$" in base_reference:
-        raise EnvironmentLoweringError("requires_base_arg_support")
+    first_base, _ = _parse_from_arguments(from_instructions[0].arguments)
+    base_reference = first_base
 
-    expansion_environment = dict(ENVIRONMENT_EXPANSION_DEFAULTS)
+    expansion_environment = {
+        **ENVIRONMENT_EXPANSION_DEFAULTS,
+        **_BASE_IMAGE_ENVIRONMENTS.get(first_base.split("@", 1)[0], {}),
+    }
     explicit_environment: dict[str, str] = {}
     workdir = "/"
     shell = ["/bin/sh", "-c"]
+    stage_index = -1
+    stage_workdirs: dict[int, str] = {}
+    stage_aliases: dict[str, int] = {}
+    execution_user: str | None = None
     commands = [
         "#!/bin/sh",
         "set -eu",
@@ -311,8 +575,17 @@ def compile_package_environment(
         keyword = instruction.keyword
         arguments = instruction.arguments
         if keyword == "FROM":
-            if arguments.strip() != base_reference:
-                raise EnvironmentLoweringError("requires_multistage_support")
+            base, alias = _parse_from_arguments(arguments)
+            if stage_index < 0:
+                if base != base_reference:
+                    raise EnvironmentLoweringError("requires_base_arg_support")
+            stage_index += 1
+            workdir = "/"
+            stage_workdirs[stage_index] = workdir
+            if alias:
+                stage_aliases[alias.lower()] = stage_index
+            if stage_index > 0:
+                continue
         elif keyword == "SHELL":
             if not arguments.lstrip().startswith("["):
                 raise EnvironmentLoweringError("requires_shell_support")
@@ -332,6 +605,25 @@ def compile_package_environment(
                 value = _expand_overlay_environment(raw_value, expansion_environment)
                 expansion_environment[key] = value
                 explicit_environment[key] = value
+                if _ENV_NAME.fullmatch(key):
+                    commands.append(f"export {key}={shlex.quote(value)}")
+        elif keyword == "ARG":
+            try:
+                tokens = shlex.split(arguments)
+            except ValueError as error:
+                raise EnvironmentLoweringError("requires_balanced_quotation") from error
+            if not tokens:
+                raise EnvironmentLoweringError("requires_arg_support")
+            for token in tokens:
+                key, separator, raw_value = token.partition("=")
+                if _ENV_NAME.fullmatch(key) is None:
+                    raise EnvironmentLoweringError("requires_arg_support")
+                value = (
+                    _expand_overlay_environment(raw_value, expansion_environment)
+                    if separator
+                    else expansion_environment.get(key, "")
+                )
+                expansion_environment[key] = value
                 commands.append(f"export {key}={shlex.quote(value)}")
         elif keyword == "WORKDIR":
             try:
@@ -343,6 +635,7 @@ def compile_package_environment(
             if not value or ".." in PurePosixPath(value).parts:
                 raise EnvironmentLoweringError("requires_dynamic_workdir_support")
             workdir = posixpath.normpath(posixpath.join(workdir, value))
+            stage_workdirs[stage_index] = workdir
             commands.append(f"mkdir -p {shlex.quote(workdir)}")
         elif keyword == "RUN":
             if SETUP_ROOT in instruction.script_arguments:
@@ -361,17 +654,30 @@ def compile_package_environment(
             else:
                 command = shlex.join([*shell, raw])
             commands.append(f"(cd {shlex.quote(workdir)} && {command})")
-        elif keyword == "COPY":
-            commands.extend(_copy_overlay_commands(arguments, workdir, context, fixture_files))
+        elif keyword in {"COPY", "ADD"}:
+            commands.extend(
+                _copy_overlay_commands(
+                    arguments,
+                    workdir,
+                    context,
+                    fixture_files,
+                    environment=expansion_environment,
+                    directories=directories,
+                    stage_workdirs=stage_workdirs,
+                    stage_aliases=stage_aliases,
+                    extract_archives=keyword == "ADD",
+                )
+            )
         elif keyword == "USER":
-            if arguments.strip() not in _ROOT_USERS:
+            raw_user = _expand_overlay_environment(arguments.strip(), expansion_environment)
+            if not raw_user:
                 raise EnvironmentLoweringError("requires_non_root_user")
-        elif keyword in _META_INSTRUCTIONS:
+            if raw_user in _ROOT_USERS or raw_user.split(":", 1)[0] in {"root", "0"}:
+                execution_user = None
+            else:
+                execution_user = raw_user.split(":", 1)[0]
+        elif keyword in _META_INSTRUCTIONS or keyword == "VOLUME":
             continue
-        elif keyword == "ARG":
-            raise EnvironmentLoweringError("requires_arg_support")
-        elif keyword == "VOLUME":
-            raise EnvironmentLoweringError("requires_volume_support")
         else:
             raise EnvironmentLoweringError("requires_instruction_support:" + keyword.lower())
 
@@ -387,6 +693,7 @@ def compile_package_environment(
         environment_variables=explicit_environment,
         setup_script="\n".join(commands) + "\n",
         fixture_files=fixture_files,
+        execution_user=execution_user,
     )
 
 

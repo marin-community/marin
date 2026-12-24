@@ -9,6 +9,7 @@ from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
+from experiments.post_training.task_curation.datasets import terminalhorizon
 from experiments.post_training.task_curation.datasets.harbor_cohorts import convert_package
 from experiments.post_training.task_curation.datasets.terminalhorizon import sources
 from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
@@ -55,3 +56,62 @@ def test_declared_source_carries_the_card_license_receipt():
     assert source.info.license_receipt is not None
     assert source.info.license_receipt.dataset_id == "shunzou05/TerminalHorizon-Environment"
     source.require_license()
+
+
+def _package_archive(files: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as package:
+        for name, content in sorted(files.items()):
+            payload = content.encode()
+            member = tarfile.TarInfo(name)
+            member.size = len(payload)
+            member.mode = 0o755 if name.endswith(".sh") else 0o644
+            package.addfile(member, io.BytesIO(payload))
+    return buffer.getvalue()
+
+
+def test_conversion_normalizes_compose_and_pins_images():
+    files = {
+        **PACKAGE,
+        "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', ""),
+        "environment/Dockerfile": "FROM python:3.11-slim\nWORKDIR /app\nCOPY run.sh /app/run.sh\n",
+        "environment/run.sh": "#!/bin/sh\necho ok\n",
+        "environment/docker-compose.yaml": (
+            "services:\n"
+            "  main:\n"
+            "    command: ['python', 'app.py']\n"
+            "    privileged: true\n"
+            "    environment:\n"
+            "      MAIN_FLAG: ok\n"
+            "  db:\n"
+            "    image: postgres:16-bookworm\n"
+            "    expose: ['5432']\n"
+            "    environment:\n"
+            "      PARTIAL: '${HOME}/x'\n"
+        ),
+    }
+    row = RawRow(
+        "0",
+        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        {"name": "task_0", "archive": _package_archive(files)},
+    )
+
+    task = terminalhorizon.convert(row, ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    requirements = task.environment_requirements
+    assert requirements.docker_image == (f"python:3.11-slim@{terminalhorizon.TH_IMAGE_DIGESTS['python:3.11-slim']}")
+    assert requirements.docker_build is None
+    assert [service.docker_image for service in requirements.services] == [
+        f"postgres:16-bookworm@{terminalhorizon.TH_IMAGE_DIGESTS['postgres:16-bookworm']}"
+    ]
+    assert requirements.services[0].environment_variables == {}
+
+
+def test_minio_copy_steps_become_binary_downloads():
+    adapted = terminalhorizon._adapt_dockerfile_text(
+        "FROM ubuntu:24.04\nCOPY --from=minio/minio:RELEASE.2025-07-23T15-54-02Z /usr/bin/minio /usr/local/bin/minio\n"
+    )
+
+    assert "COPY --from=minio" not in adapted
+    assert "dl.min.io/server/minio/release/linux-amd64/archive/minio.RELEASE.2025-07-23T15-54-02Z" in adapted

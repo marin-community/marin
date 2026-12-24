@@ -266,6 +266,9 @@ def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
                 **overlay.environment_variables,
                 **requirements.environment_variables,
             },
+            "execution_user": (
+                overlay.execution_user if overlay.execution_user is not None else requirements.execution_user
+            ),
         }
     )
     resources = task.resources.model_copy(update={"worker": (*task.resources.worker, archive_resource, script_resource)})

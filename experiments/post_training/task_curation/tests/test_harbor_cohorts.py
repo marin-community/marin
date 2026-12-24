@@ -320,12 +320,12 @@ def test_overlay_fixtures_preserve_bytes_and_executable_mode(monkeypatch):
 @pytest.mark.parametrize(
     ("dockerfile", "reason"),
     [
-        ("FROM ubuntu:22.04 AS build\nFROM ubuntu:22.04\n", "requires_multistage_support"),
-        ("FROM ubuntu:22.04\nARG VERSION=1\n", "requires_arg_support"),
+        ("FROM ubuntu:22.04\nCOPY missing /app/missing\n", "missing_source:missing"),
         (
             "FROM ubuntu:22.04\nCOPY --from=example.test/base@sha256:" + "b" * 64 + " /a /b\n",
-            "requires_copy_flags_support",
+            "requires_external_image_copy_support",
         ),
+        ("FROM ubuntu:22.04\nONBUILD RUN echo later\n", "requires_instruction_support:onbuild"),
     ],
 )
 def test_an_unreplayable_dockerfile_step_defers_with_its_reason(monkeypatch, dockerfile, reason):
@@ -335,3 +335,24 @@ def test_an_unreplayable_dockerfile_step_defers_with_its_reason(monkeypatch, doc
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "harbor_feature"
     assert reason in rejection.detail
+
+
+def test_multistage_args_users_and_globs_replay_on_the_shared_base(monkeypatch):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    dockerfile = (
+        "FROM ubuntu:22.04 AS build\n"
+        "ARG VERSION=1\n"
+        "COPY run.sh /out/\n"
+        "FROM ubuntu:22.04\n"
+        "USER nobody\n"
+        "COPY --from=build /out/run.sh /usr/local/bin/\n"
+    )
+    task = convert_package_with_shared_bases(
+        package_without_image(dockerfile, {"run.sh": b"#!/bin/sh\necho ok\n"}),
+        ConversionContext({}, None),
+    )
+
+    assert isinstance(task, TaskSpec)
+    requirements = task.environment_requirements
+    assert requirements.docker_image == f"ubuntu:22.04@{DIGEST}"
+    assert requirements.execution_user == "nobody"
