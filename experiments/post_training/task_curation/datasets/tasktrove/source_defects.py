@@ -466,6 +466,418 @@ SOURCE_DEFECTS: dict[tuple[str, str], str] = {
         "'_ensure_app' is not defined"
     ),
     (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0131",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the /app directory containing core.py, processor.py, and integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0150",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "app package directory (with core.py)."
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0179",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0194",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app/ directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0250",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "core.py module path on sys.path."
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0416",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "app directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0486",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0575",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0720",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "app/core.py for tests."
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0778",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the /app directory containing core.py, processor.py, integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-0976",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-1007",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app module directory containing core.py, processor.py, integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-1037",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-1053",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app package (core.py) from tests."
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-1513",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-1778",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-1793",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app directory containing core.py, processor.py, and integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2004",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2062",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2064",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "app directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2162",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Unable to locate "
+        "app modules (core.py, processor.py, integration.py)."
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2228",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Failed to import "
+        "app modules: No module named 'core'"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2328",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "/app directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2424",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate " "app dir"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2433",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "app directory with core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2502",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app directory containing core.py, processor.py, integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2569",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the /app directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2591",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2710",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the /app directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2754",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app directory containing core.py, processor.py, and integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2795",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "app directory containing core.py, ensure the tests run from a repo with /app"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2798",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection: AttributeError: 'NoneType' object has no "
+        "attribute '__dict__'"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2914",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the /app directory containing core.py, processor.py, and integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-2916",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the /app package directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3002",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3105",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3118",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "app package (containing core.py)"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3127",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3245",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 1"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3309",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "/app directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3426",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the /app directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3488",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3491",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 1"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3517",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3601",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3614",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3653",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Module import "
+        "failed: No module named 'core'"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3805",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the /app package for tests."
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3890",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the /app directory containing core.py, processor.py, and integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3934",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "app/ package path. Ensure tests run from project root with /app present."
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-3947",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app/app directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-4195",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-4347",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Import failed: No "
+        "module named 'core'"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-4380",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app package directory containing core.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-4498",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "app/core.py, app/processor.py, and app/integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-4529",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the app directory containing core.py, processor.py, integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-4698",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "app/core.py to import modules."
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-4720",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at /tests: SystemExit: Could not locate "
+        "the /app directory containing core.py, processor.py, integration.py"
+    ),
+    (
+        MULTIFILE_SOURCE_ID,
+        "multifile-4810",
+    ): (
+        "hidden tests/test_multifile.py fails pytest collection at the real /tests/test_multifile.py path "
+        "depth: IndexError: 2"
+    ),
+    (
         "DCAgent__exp_rpt_pymethods2test-large-v2",
         "pymethods2test-2067",
     ): "tests require a recurrence that the instruction does not define",
