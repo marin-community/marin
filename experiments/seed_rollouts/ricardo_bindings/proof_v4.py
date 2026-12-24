@@ -37,7 +37,7 @@ GROUPS: dict[str, dict[str, object]] = {
     },
     "gdpval_v4": {
         "split": "gdpval",
-        "keys": ["ricardo_stage_3:67313", "ricardo_stage_3:67320"],
+        "keys": ["ricardo_stage_3:67313", "ricardo_stage_3:79733"],
     },
     "swebench_science_v4": {
         "split": "swebench_science",
