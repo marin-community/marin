@@ -34,6 +34,7 @@ from experiments.post_training.task_curation.datasets import (
     terminus_pivot,
     terminus_pivot_v2,
     thoughtcrime,
+    ultracyber,
     unconverted,
     workplace,
 )
@@ -123,6 +124,7 @@ def all_sources() -> dict[str, RlDataSource]:
         litecoder.source(),
         terminal_lego.source(),
         terminalworld.source(),
+        *ultracyber.sources(),
         mcp_atlas_easy.source(),
         dolci_precise_if.source(dolci_precise_if.FILES),
         *ifbench.sources(),
