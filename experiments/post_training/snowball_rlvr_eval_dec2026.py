@@ -102,10 +102,10 @@ def main() -> int:
         )
     failures = []
     for group in groups:
-        state = group.job.wait(timeout=72 * 3600, poll_interval=30.0)
-        print(f"FINISHED_EVAL_GROUP group_id={group.group_id} job_id={group.job.job_id} state={state}", flush=True)
-        if state != job_pb2.JOB_STATE_SUCCEEDED:
-            failures.append((group.group_id, group.job.job_id, state))
+        status = group.job.wait(timeout=72 * 3600, poll_interval=30.0, raise_on_failure=False)
+        print(f"FINISHED_EVAL_GROUP group_id={group.group_id} job_id={group.job.job_id} state={status.state}", flush=True)
+        if status.state != job_pb2.JOB_STATE_SUCCEEDED:
+            failures.append((group.group_id, group.job.job_id, status.state))
     if failures:
         raise RuntimeError(f"Evaluation groups failed: {failures}")
     return 0
