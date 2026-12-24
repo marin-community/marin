@@ -50,6 +50,9 @@ VERSION = "2026.12.24.1"
 GRADE_SCRIPT = Path(__file__).with_name("spreadsheet_rl_grade.py").read_text(encoding="utf-8")
 README_SHA256 = "9f318fb935f34ebce27a380798114aefb3dd7170bf6f11203bc5e60613baca5a"
 WORKSPACE = "/workspace"
+OFFICERL_COMMIT = "45c6a0329c968ccd27c8b2516b4795317241a410"
+OFFICERL_ARCHIVE_SHA256 = "17b6ef4aa17fb5d90a4768540a5e2c3bc9145d7cbfa1c70e42df1cb20258d114"
+OFFICERL_ARCHIVE_URL = f"https://codeload.github.com/baidu-frontier-research/OfficeRL/tar.gz/{OFFICERL_COMMIT}"
 WORKBOOK_NAME = "data.xlsx"
 WORKBOOK_ENTRY = "spreadsheets.zip"
 SPREADSHEETS_INPUT = "spreadsheets"
@@ -60,11 +63,11 @@ RUN apt-get update \\
       poppler-utils fonts-dejavu-core ca-certificates curl \\
  && rm -rf /var/lib/apt/lists/* \\
  && pip install --no-cache-dir python-docx openpyxl python-pptx lxml pypdf Pillow \\
- && curl -fsSL "https://codeload.github.com/baidu-frontier-research/OfficeRL/tar.gz/45c6a0329c968ccd27c8b2516b4795317241a410" -o /tmp/officerl.tgz \\
- && echo "17b6ef4aa17fb5d90a4768540a5e2c3bc9145d7cbfa1c70e42df1cb20258d114  /tmp/officerl.tgz" | sha256sum -c - \\
+ && curl -fsSL "{OFFICERL_ARCHIVE_URL}" -o /tmp/officerl.tgz \\
+ && echo "{OFFICERL_ARCHIVE_SHA256}  /tmp/officerl.tgz" | sha256sum -c - \\
  && tar -xzf /tmp/officerl.tgz -C /opt \\
- && mv /opt/OfficeRL-45c6a0329c968ccd27c8b2516b4795317241a410/officerl_rules /opt/officerl_rules \\
- && rm -rf /opt/OfficeRL-45c6a0329c968ccd27c8b2516b4795317241a410 /tmp/officerl.tgz
+ && mv /opt/OfficeRL-{OFFICERL_COMMIT}/officerl_rules /opt/officerl_rules \\
+ && rm -rf /opt/OfficeRL-{OFFICERL_COMMIT} /tmp/officerl.tgz
 WORKDIR {WORKSPACE}
 """
 
@@ -187,7 +190,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 notes=(
                     "5,925 ExcelForum training tasks from train_hermes.parquet with workbooks read from the "
                     "pinned spreadsheets.zip archive and scored by LibreOffice recalculation plus the "
-                    "answer-range comparison. SpreadsheetBench evaluation splits are excluded. The task image shares the LibreOffice base image used by OfficeRL-500."
+                    "answer-range comparison. SpreadsheetBench evaluation splits are excluded. The task "
+                    "image shares the LibreOffice base image used by OfficeRL-500."
                 ),
             ),
             config=CurationRecipe(
