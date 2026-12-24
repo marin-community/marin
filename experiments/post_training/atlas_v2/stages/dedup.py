@@ -406,6 +406,8 @@ def run_dedup(
             expected_sha256=conv.output_ref["converted_sha256"],
         )
         tasks = [TaskSpec.from_row(r) for r in raw_rows]
+        del raw_rows
+        input_tasks_count = len(tasks)
         recorded_drops = _recorded_qc_drops(db.list_stage_receipts(source_id, StageName.DEDUP), store)
         drop_candidates = {task_id for task_id, _ in recorded_drops}
         retained: list[TaskSpec] = []
@@ -431,7 +433,7 @@ def run_dedup(
                 stage=StageName.DEDUP,
                 stage_commit_sha=stage_commit_sha,
                 input_pin=input_pin,
-                output_ref={"input_tasks": len(tasks), "retained_tasks": 0},
+                output_ref={"input_tasks": input_tasks_count, "retained_tasks": 0},
                 exclusion_reason=ExclusionReason.RETAINED_POPULATION_EMPTY,
             )
         out = dedup_fingerprint_and_tag(retained)
@@ -462,7 +464,7 @@ def run_dedup(
                     tasks_sha256=tasks_sha256,
                     fp_uri=fp_uri,
                     fp_sha256=fp_sha256,
-                    input_tasks=len(tasks),
+                    input_tasks=input_tasks_count,
                 ),
             )
             tx.revoke_downstream_if_output_changed(

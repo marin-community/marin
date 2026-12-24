@@ -9,7 +9,7 @@ import re
 import shutil
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
@@ -241,7 +241,7 @@ def _convert_rows_with_context(
     *,
     source: RlDataSource[Any],
     recipe: CurationRecipe,
-    rows: Sequence[Mapping[str, Any]],
+    rows: Iterable[Mapping[str, Any]],
     ctx: ConversionContext,
     revision: str,
     importer_revision: str,
@@ -252,8 +252,10 @@ def _convert_rows_with_context(
     tasks: list[TaskSpec] = []
     rejections: Counter[str] = Counter()
     golden_control = recipe.controls.golden if recipe.controls is not None else None
+    raw_rows = 0
 
     for idx, raw_data in enumerate(rows):
+        raw_rows += 1
         row_dict = dict(raw_data)
         if select_fn is not None and not select_fn(row_dict, ctx):
             continue
@@ -300,7 +302,7 @@ def _convert_rows_with_context(
 
     return ConversionResult(
         tasks=tasks,
-        raw_rows=len(rows),
+        raw_rows=raw_rows,
         rejection_reasons=dict(sorted(rejections.items())),
     )
 
@@ -488,7 +490,7 @@ class MainRecipeRowConverter:
         self,
         *,
         source: RLSource,
-        archived_files: Sequence[tuple[str, bytes]],
+        archived_files: Iterable[tuple[str, bytes]],
         revision: str,
         stage_commit_sha: str,
     ) -> ConversionResult | None:
@@ -508,31 +510,33 @@ class MainRecipeRowConverter:
             inputs = _materialize_recipe_inputs(recipe, root / "inputs")
             ctx = ConversionContext(inputs=inputs, grader_environment=grader_environment)
             archive_root = root / "archive"
-            rows: list[Mapping[str, Any]] = []
-            for relpath, raw_bytes in archived_files:
-                local_file = archive_root / relpath
-                local_file.parent.mkdir(parents=True, exist_ok=True)
-                local_file.write_bytes(raw_bytes)
-                if has_parts and isinstance(recipe.source, UrlSource) and recipe.source.parts is not None:
-                    parts = recipe.source.parts
 
-                    def _run_part(
-                        part_idx: int, _parts=parts, _local_file=local_file
-                    ) -> list[tuple[int, Mapping[str, Any]]]:
-                        return list(_parts(StoragePath(str(_local_file)), ctx, part_idx, None))
+            def _iter_rows() -> Iterable[Mapping[str, Any]]:
+                for relpath, raw_bytes in archived_files:
+                    local_file = archive_root / relpath
+                    local_file.parent.mkdir(parents=True, exist_ok=True)
+                    local_file.write_bytes(raw_bytes)
+                    if has_parts and isinstance(recipe.source, UrlSource) and recipe.source.parts is not None:
+                        parts = recipe.source.parts
+                        indexed = []
+                        with ThreadPoolExecutor(max_workers=min(8, max(1, parts.count))) as pool:
+                            futs = [
+                                pool.submit(lambda i=idx, f=local_file: (i, list(parts(StoragePath(str(f)), ctx, i, None))))
+                                for idx in range(parts.count)
+                            ]
+                            for fut in futs:
+                                for index, row in fut.result()[1]:
+                                    indexed.append((index, row))
+                        indexed.sort(key=lambda pair: pair[0])
+                        for _, row in indexed:
+                            yield row
+                    elif recipe.dataset is not None and recipe.dataset.read is not None:
+                        yield from recipe.dataset.read(StoragePath(str(local_file)), ctx)
 
-                    with ThreadPoolExecutor(max_workers=min(8, max(1, parts.count))) as pool:
-                        indexed: list[tuple[int, Mapping[str, Any]]] = []
-                        for chunk in pool.map(_run_part, range(parts.count)):
-                            indexed.extend(chunk)
-                    indexed.sort(key=lambda pair: pair[0])
-                    rows.extend(row for _, row in indexed)
-                elif recipe.dataset is not None and recipe.dataset.read is not None:
-                    rows.extend(recipe.dataset.read(StoragePath(str(local_file)), ctx))
             return _convert_rows_with_context(
                 source=raw_source,
                 recipe=recipe,
-                rows=rows,
+                rows=_iter_rows(),
                 ctx=ctx,
                 revision=revision,
                 importer_revision=stage_commit_sha,

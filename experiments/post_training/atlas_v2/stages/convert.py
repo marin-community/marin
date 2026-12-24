@@ -6,7 +6,7 @@
 import csv
 import io
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -218,19 +218,20 @@ def run_convert(
             )
 
         resolved_revision = str(arch.output_ref["resolved_revision"])
-        archived_payloads: list[tuple[str, bytes]] = [
-            (
-                str(entry["relpath"]),
-                store.read_bytes_verified(str(entry["s3_uri"]), expected_sha256=str(entry["sha256"])),
-            )
-            for entry in discovered
-        ]
+
+        def _iter_archived_payloads() -> Iterator[tuple[str, bytes]]:
+            for entry in discovered:
+                yield (
+                    str(entry["relpath"]),
+                    store.read_bytes_verified(str(entry["s3_uri"]), expected_sha256=str(entry["sha256"])),
+                )
+
         result: ConversionResult | None = None
         if row_converter is not None and hasattr(row_converter, "convert_archived_files"):
             try:
                 result = row_converter.convert_archived_files(  # type: ignore[attr-defined]
                     source=source,
-                    archived_files=archived_payloads,
+                    archived_files=_iter_archived_payloads(),
                     revision=resolved_revision,
                     stage_commit_sha=stage_commit_sha,
                 )
@@ -248,7 +249,7 @@ def run_convert(
 
         if result is None:
             all_raw_records: list[dict[str, Any]] = []
-            for relpath, raw_bytes in archived_payloads:
+            for relpath, raw_bytes in _iter_archived_payloads():
                 try:
                     all_raw_records.extend(_parse_raw_records(raw_bytes, relpath, source.converter.source_format))
                 except (ValueError, KeyError, json.JSONDecodeError) as exc:
@@ -336,9 +337,13 @@ def run_convert(
             / str(arch.output_ref["resolved_revision"])
             / f"{source.converter.digest()[:12]}-{stage_commit_sha[:12]}"
         )
+        task_rows: list[dict[str, Any]] = []
+        for task in tasks:
+            task_rows.append(task.to_row())
+        tasks.clear()
         converted_uri, converted_sha256 = store.write_parquet_immutable(
             prefix_join(out_prefix, "converted.parquet"),
-            [t.to_row() for t in tasks],
+            task_rows,
         )
 
         with db.transaction() as tx:
