@@ -153,6 +153,7 @@ class SourceOrigin(StrEnum):
     ALLENAI = "AllenAI"
     ANTHROPIC = "Anthropic"
     BAIDU_FRONTIER_RESEARCH = "baidu-frontier-research"
+    BIRDSQL = "birdsql"
     BYTEDTSINGHUA_SIA = "BytedTsinghua-SIA"
     CHILLED = "ChilleD"
     CODEPARROT = "CodeParrot"
