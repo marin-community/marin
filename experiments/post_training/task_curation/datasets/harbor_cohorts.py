@@ -331,6 +331,7 @@ def _single_container_environment(requirements: EnvironmentRequirements) -> Envi
             "services": (),
             "readiness": None,
             "execution_user": "root",
+            "working_directory": None,
             "environment_variables": environment_variables,
         }
     )
