@@ -22,6 +22,8 @@ import yaml
 from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
+from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.importers.harbor.compose import COMPOSE_FILENAMES, MAIN_SERVICE
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.dockerfile import PINNED_IMAGE, pin_dockerfile
 from taskcompendium.importers.harbor.sources import DOCKERFILE, pinner
@@ -33,6 +35,8 @@ from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     REGISTRY_HOSTS,
     VERSION,
+    ExternalImageCopy,
+    RuntimeShape,
 )
 from experiments.post_training.task_curation.harbor_packages import staged_package_dirs
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
@@ -44,8 +48,6 @@ REVISION = "738be330117f1ea26309803ddaa592bae2a661c4"
 SUBSET = "train"
 SOURCE_ID = source_identifier(SourceOrigin.SHUNZOU05, DATASET, SUBSET, None)
 README_SHA256 = "0083fc096f15ac281cca3074920a7c460a6dca7bf8fde723b7f5ddb3ebdeb004"
-COMPOSE_FILENAMES = ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")
-MAIN_SERVICE = "main"
 PHAIDRA_FROM = "registry.phaidra.org/flexpart/flexpart/rockylinux9:latest"
 PHAIDRA_PUBLIC_BASE = "rockylinux:9"
 MINIO_COPY = re.compile(r"COPY\s+--from=minio/(mc|minio):(\S+)\s+/usr/bin/(?:mc|minio)\s+(\S+)")
@@ -575,7 +577,7 @@ def _prepare_package(directory: Path) -> None:
             sidecar_dockerfile.write_text(pin_dockerfile(text, pinner(IMAGE_DIGESTS)), encoding="utf-8")
 
 
-def read_shard(path: Any, _context: ConversionContext) -> Iterator[dict[str, Any]]:
+def read_shard(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
     """Stage each package directory of one shard and yield it until conversion returns."""
     with TemporaryDirectory(prefix="terminalhorizon-shard-") as root:
         scratch = Path(root)
@@ -593,8 +595,8 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         row,
         _context,
         prepare=_prepare_package,
-        keep_external_image_build=True,
-        single_container=True,
+        external_image_copy=ExternalImageCopy.KEEP_PINNED_BUILD,
+        runtime_shape=RuntimeShape.SINGLE_CONTAINER,
     )
 
 
@@ -616,8 +618,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 notes=(
                     "1,535 Harbor task packages from the eight data/tasks-*.tar.gz shards, each lowered with "
                     "its own instruction, environment, verifier and solution. Dockerfile environments replay "
-                    "on their digest-pinned public bases with a per-task setup overlay; Compose sidecars keep "
-                    "their pinned public images."
+                    "on their digest-pinned public bases with a per-task setup overlay and are normalized to "
+                    "the single-container Shellbox admission shape; Compose service images are pinned to "
+                    "recorded digests before sidecars are reduced to that shape."
                 ),
             ),
             config=CurationRecipe(

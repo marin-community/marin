@@ -21,13 +21,13 @@ A conversion job therefore needs egress to ``REGISTRY_HOSTS``, which the declara
 """
 
 import base64
-import gzip
 import io
 import json
 import shutil
 import tarfile
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
+from enum import StrEnum
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,7 +38,7 @@ from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import InlineFile, TaskResource
-from taskcompendium.importers.harbor.compose import read_compose
+from taskcompendium.importers.harbor.compose import COMPOSE_FILENAMES, read_compose
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.images import resolve_image_digest
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, image_references, lower_package
@@ -51,6 +51,7 @@ from experiments.post_training.task_curation.calibforge_fixtures import (
     NORMALIZED_CPUS,
     NORMALIZED_MEMORY_MB,
     NORMALIZED_STORAGE_MB,
+    write_tar_gz,
 )
 from experiments.post_training.task_curation.environment_fidelity import (
     EXTERNAL_IMAGE_COPY_SUPPORT,
@@ -103,6 +104,20 @@ OVERLAY_ARCHIVE = "harbor-environment-fixtures.tar.gz"
 OVERLAY_SCRIPT = "harbor-environment-setup.sh"
 SETUP_RESOURCE_PREFIX = SETUP_ROOT.lstrip("/")
 """The per-task setup archive and script staged under the Harbor setup root."""
+
+
+class RuntimeShape(StrEnum):
+    """Whether a package keeps its Harbor services or matches the single-container runtime."""
+
+    STANDARD = "standard"
+    SINGLE_CONTAINER = "single-container"
+
+
+class ExternalImageCopy(StrEnum):
+    """Whether an external-image COPY keeps the pinned build context or defers the row."""
+
+    DEFER = "defer"
+    KEEP_PINNED_BUILD = "keep-pinned-build"
 
 
 SCALE_SWE_SETUP_TIMEOUT = 1800.0
@@ -247,21 +262,21 @@ def _normalized_requirements(requirements: EnvironmentRequirements) -> Environme
 
 def _fixture_archive(files: Mapping[str, FixtureFile]) -> bytes:
     """Pack fixture files with modes and deterministic tar headers, streaming file bytes."""
-    buffer = io.BytesIO()
-    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
-        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
-            for name in sorted(files):
-                fixture = files[name]
-                info = tarfile.TarInfo(name)
-                info.mode = fixture.mode
-                if fixture.path is not None:
-                    info.size = fixture.path.stat().st_size
-                    with fixture.path.open("rb") as content:
-                        archive.addfile(info, content)
-                else:
-                    info.size = len(fixture.content)
-                    archive.addfile(info, io.BytesIO(fixture.content))
-    return buffer.getvalue()
+
+    def fill(archive: tarfile.TarFile) -> None:
+        for name in sorted(files):
+            fixture = files[name]
+            info = tarfile.TarInfo(name)
+            info.mode = fixture.mode
+            if fixture.path is not None:
+                info.size = fixture.path.stat().st_size
+                with fixture.path.open("rb") as content:
+                    archive.addfile(info, content)
+            else:
+                info.size = len(fixture.content)
+                archive.addfile(info, io.BytesIO(fixture.content))
+
+    return write_tar_gz(fill)
 
 
 def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
@@ -286,6 +301,7 @@ def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
         update={
             "docker_image": pinned,
             "docker_build": None,
+            "working_directory": requirements.working_directory or overlay.workdir,
             "setup_commands": (*requirements.setup_commands, setup_command),
             "environment_variables": {
                 **overlay.environment_variables,
@@ -300,7 +316,9 @@ def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
     return task.model_copy(update={"environment_requirements": environment, "resources": resources})
 
 
-def _single_container(task: TaskSpec) -> TaskSpec:
+def _finalize_task(task: TaskSpec, runtime_shape: RuntimeShape) -> TaskSpec:
+    if runtime_shape is RuntimeShape.STANDARD:
+        return task
     requirements = task.environment_requirements.model_copy(
         update={"services": (), "readiness": None, "execution_user": None}
     )
@@ -317,15 +335,11 @@ def _stash_environment_context(environment_dir: Path):
     if not (environment_dir / DOCKERFILE).is_file():
         yield
         return
-    try:
-        compose = read_compose(environment_dir)
-    except Exception:
-        yield
-        return
+    compose = read_compose(environment_dir)
     if compose is not None and any(service.build is not None for service in compose.sidecars.values()):
         yield
         return
-    keep = {DOCKERFILE, ".dockerignore", "docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml"}
+    keep = {DOCKERFILE, ".dockerignore", *COMPOSE_FILENAMES}
     stash = environment_dir.parent / ".stashed-environment"
     moved: list[tuple[Path, Path]] = []
     for path in sorted(environment_dir.rglob("*")):
@@ -351,8 +365,8 @@ def _lower_directory_package(
     row: RawRow,
     *,
     prepare: Callable[[Path], None] | None,
-    keep_external_image_build: bool,
-    single_container: bool,
+    external_image_copy: ExternalImageCopy,
+    runtime_shape: RuntimeShape,
 ) -> TaskSpec | ImportRejection:
     if prepare is not None:
         prepare(directory)
@@ -362,8 +376,7 @@ def _lower_directory_package(
         return task
     if task.environment_requirements.docker_build is None:
         environment = _normalized_requirements(task.environment_requirements)
-        result = task.model_copy(update={"environment_requirements": environment})
-        return _single_container(result) if single_container else result
+        return _finalize_task(task.model_copy(update={"environment_requirements": environment}), runtime_shape)
     try:
         overlay = compile_package_environment(
             directory / "environment",
@@ -371,17 +384,17 @@ def _lower_directory_package(
             script_name=OVERLAY_SCRIPT,
         )
         result = _overlay_task(task, overlay)
-        return _single_container(result) if single_container else result
     except EnvironmentLoweringError as error:
-        if keep_external_image_build and str(error) == EXTERNAL_IMAGE_COPY_SUPPORT:
+        if external_image_copy is ExternalImageCopy.KEEP_PINNED_BUILD and str(error) == EXTERNAL_IMAGE_COPY_SUPPORT:
             environment = _normalized_requirements(task.environment_requirements)
             result = task.model_copy(update={"environment_requirements": environment})
-            return _single_container(result) if single_container else result
-        return ImportRejection(
-            kind=ImportFailureKind.UNSUPPORTED,
-            reason="harbor_feature",
-            detail=f"environment_overlay:{error}",
-        )
+        else:
+            return ImportRejection(
+                kind=ImportFailureKind.UNSUPPORTED,
+                reason="harbor_feature",
+                detail=f"environment_overlay:{error}",
+            )
+    return _finalize_task(result, runtime_shape)
 
 
 def convert_package_with_shared_bases(
@@ -389,16 +402,15 @@ def convert_package_with_shared_bases(
     _context: ConversionContext,
     *,
     prepare: Callable[[Path], None] | None = None,
-    keep_external_image_build: bool = False,
-    single_container: bool = False,
+    external_image_copy: ExternalImageCopy = ExternalImageCopy.DEFER,
+    runtime_shape: RuntimeShape = RuntimeShape.STANDARD,
 ) -> TaskSpec | ImportRejection:
     """Lower one package onto its shared pinned base and per-task setup overlay.
 
     A package that already names a prebuilt image keeps it and only normalizes the task shape.
-    ``prepare`` rewrites the extracted package before lowering. With
-    ``keep_external_image_build`` a package that copies from an external image stage keeps its
-    pinned build context instead of being deferred. ``single_container`` drops sidecars, readiness
-    probes and non-root execution that the single-container Shellbox runtime cannot admit.
+    ``prepare`` rewrites the extracted package before lowering. ``external_image_copy`` chooses
+    whether an external-image COPY keeps its pinned build context or defers the row, and
+    ``runtime_shape`` chooses whether services, readiness and non-root execution are kept.
     """
     source_directory = row.data.get("directory")
     if source_directory is not None:
@@ -406,8 +418,8 @@ def convert_package_with_shared_bases(
             Path(source_directory),
             row,
             prepare=prepare,
-            keep_external_image_build=keep_external_image_build,
-            single_container=single_container,
+            external_image_copy=external_image_copy,
+            runtime_shape=runtime_shape,
         )
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
         directory = Path(root) / row.data["name"]
@@ -417,8 +429,8 @@ def convert_package_with_shared_bases(
             directory,
             row,
             prepare=prepare,
-            keep_external_image_build=keep_external_image_build,
-            single_container=single_container,
+            external_image_copy=external_image_copy,
+            runtime_shape=runtime_shape,
         )
 
 
