@@ -336,6 +336,24 @@ def test_goedellm_preserves_the_full_target_name(name):
     assert config["statement"] == f"theorem {name} : True :="
 
 
+def test_kimina_repairs_the_supplied_helper_without_solving_a_target():
+    helper = """theorem algebra_85978_1 :
+    ∃ (x y : Fin 3 → \u211d) (a : Fin 3 → Fin 3 → \u211d)
+    (ha : ∀ i j, a i j = Real.sin (x i - y j)), Matrix.det a = 0 := by sorry"""
+    source = "project-numina/Kimina-Prover-Promptset"
+    task = f"## Lean 4 Statement\n```lean4\nimport Mathlib\n{helper}\n```"
+    own_row = lean_workspace_row(source, task)
+    assert own_row is not None
+    assert helper in own_row["task"]
+
+    helper_task = task.removesuffix("\n```") + "\ntheorem algebra_85978_2 : True := by sorry\n```"
+    dependent_row = lean_workspace_row(source, helper_task)
+    assert dependent_row is not None
+    config = json.loads(base64.b64decode(dependent_row["verifier_resources"][-1]["source"]["content_base64"]))
+    assert "Matrix.det (0 : Matrix (Fin 3) (Fin 3) \u211d)" in config["prefix"]
+    assert config["target"] == "algebra_85978_2"
+
+
 def test_requeued_key_removes_only_the_superseded_prompt_variant():
     shard = {"task_ids": ["same-task", "same-task", "other-task"], "task_keys": ["leaky", "clean", "other"]}
     assert release.drop_requeued_keys(shard, frozenset({"leaky"}))

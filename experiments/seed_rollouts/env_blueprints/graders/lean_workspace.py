@@ -71,6 +71,36 @@ PARENTHESIZED_BIG_OPERATOR = re.compile(r"([∑∏]\s+\([^()]+\))\s+in\b")
 KIMINA_OFFICIAL_SOLUTION = re.compile(r"(?m)^## Solution[ \t]*\n\s*## Official\b")
 LEGACY_FINRANK = re.compile(r"(?<![\w.])FiniteDimensional\.finrank\b")
 LEGACY_SUBSPACE = re.compile(r"(?<![\w.])Subspace(?=\s+[\u211d\u211a\u2102]\b)")
+KIMINA_VIETA_HELPER = re.compile(
+    r"(lemma vieta_cubic_eq : ∀ x y z, x \+ y \+ z = 3 → x \^ 2 \+ y \^ 2 \+ z \^ 2 = 3 → "
+    r"x \^ 3 \+ y \^ 3 \+ z \^ 3 = 3 → x \* y \* z = 1 → CubicEq x ∧ CubicEq y ∧ CubicEq z := by)\s+sorry\b"
+)
+KIMINA_VIETA_PROOF = """
+  intro x y z hsum hsquares _ hprod
+  have hpairs : x * y + x * z + y * z = 3 := by
+    linear_combination (1 / 2 : \u2102) * (x + y + z + 3) * hsum - (1 / 2 : \u2102) * hsquares
+  refine ⟨?_, ?_, ?_⟩ <;> unfold CubicEq
+  · linear_combination x ^ 2 * hsum - x * hpairs + hprod
+  · linear_combination y ^ 2 * hsum - y * hpairs + hprod
+  · linear_combination z ^ 2 * hsum - z * hpairs + hprod"""
+KIMINA_DETERMINANT_HELPER = re.compile(
+    r"(theorem algebra_85978_1\s*:\s*∃ \(x y : Fin 3 → \u211d\).*?Matrix\.det a = 0 := by)\s+sorry\b", re.DOTALL
+)
+KIMINA_DETERMINANT_PROOF = """
+  refine ⟨fun _ => 0, fun _ => 0, fun _ _ => 0, ?_, ?_⟩
+  · intro i j
+    simp
+  · change Matrix.det (0 : Matrix (Fin 3) (Fin 3) \u211d) = 0
+    simp"""
+GOEDEL_V2_SUBTYPE_PROOFS = {
+    "OMR_problem_323066": (
+        (r"(⟨x\.val\s*\+\s*1,\s*)by\s+sorry(?=⟩)", r"\1by exact add_pos x.property zero_lt_one"),
+        (r"(⟨x\.val\s*\^\s*2,\s*)by\s+sorry(?=⟩)", r"\1by exact pow_pos x.property 2"),
+    ),
+    "OMR_problem_341111": (
+        (r"(⟨x\.val\s*\^\s*y\.val,\s*)by\s+sorry(?=⟩)", r"\1by exact Real.rpow_pos_of_pos x.property y.val"),
+    ),
+}
 
 
 def lean_code(task: str) -> str | None:
@@ -97,12 +127,26 @@ def normalize_goedel_v2(code: str) -> str:
     """Use the pinned Mathlib's notation for Goedel's older library names and binders."""
     code = LEGACY_BIG_OPERATOR.sub(r"\1 ∈", code)
     code = LEGACY_FINRANK.sub("Module.finrank", code)
-    return LEGACY_SUBSPACE.sub("Submodule", code)
+    code = LEGACY_SUBSPACE.sub("Submodule", code)
+    for target, repairs in GOEDEL_V2_SUBTYPE_PROOFS.items():
+        if f"theorem {target} " in code:
+            for pattern, replacement in repairs:
+                code = re.sub(pattern, replacement, code)
+    return code
 
 
 def normalize_kimina(code: str) -> str:
-    """Update Kimina's legacy finite sum and product binder syntax."""
-    return PARENTHESIZED_BIG_OPERATOR.sub(r"\1 ∈", LEGACY_BIG_OPERATOR.sub(r"\1 ∈", code))
+    """Update legacy binder syntax and discharge two supplied helper obligations."""
+    code = PARENTHESIZED_BIG_OPERATOR.sub(r"\1 ∈", LEGACY_BIG_OPERATOR.sub(r"\1 ∈", code))
+    if "vieta_cubic_eq" not in code and "algebra_85978_1" not in code:
+        return code
+    declarations = tuple(DECLARATION.finditer(blank_comments(code)))
+    if not declarations:
+        return code
+    end = declarations[-1].start()
+    prefix = KIMINA_VIETA_HELPER.sub(lambda match: match[1] + KIMINA_VIETA_PROOF, code[:end])
+    prefix = KIMINA_DETERMINANT_HELPER.sub(lambda match: match[1] + KIMINA_DETERMINANT_PROOF, prefix)
+    return prefix + code[end:]
 
 
 def contract_of(source: str, task: str) -> dict[str, Any] | None:
