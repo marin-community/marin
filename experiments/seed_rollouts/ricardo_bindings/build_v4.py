@@ -497,7 +497,8 @@ def main() -> None:
                 "SPLIT": split,
                 "UPSTREAM_TASK_ID": uid,
                 "OLD_CLASS": row["OLD_CLASS"],
-                "NEW_CLASS": row["NEW_CLASS"],
+                "V3_CLASS": row["NEW_CLASS"],
+                "NEW_CLASS": row_class,
                 "ROW_CLASS": row_class,
                 "NEW_ENV_GROUP": row["NEW_ENV_GROUP"],
                 "NEW_ASSET_KIND": row.get("NEW_ASSET_KIND"),
@@ -554,17 +555,17 @@ def main() -> None:
         commits = commit_map.get(split, {})
         report["splits"][split] = {
             "rows": len(sr),
-            "v3_classes": dict(sorted(collections.Counter(r["NEW_CLASS"] for r in sr).items())),
+            "v3_classes": dict(sorted(collections.Counter(r["V3_CLASS"] for r in sr).items())),
             "row_class": dict(sorted(collections.Counter(r["ROW_CLASS"] for r in sr).items())),
             "recovered_rows": sum(1 for r in sr if r["RECOVERED_FILE_COUNT"]),
             "recovered_files": sum(r["RECOVERED_FILE_COUNT"] for r in sr),
             "recovered_bytes": sum(r["RECOVERED_BYTES"] for r in sr),
-            "needs_rows": sum(1 for r in sr if r["NEW_CLASS"] == "AGENTIC-NEEDS-ASSET"),
+            "needs_rows": sum(1 for r in sr if r["V3_CLASS"] == "AGENTIC-NEEDS-ASSET"),
             "needs_rows_with_files": sum(
-                1 for r in sr if r["NEW_CLASS"] == "AGENTIC-NEEDS-ASSET" and r["RECOVERED_FILE_COUNT"]
+                1 for r in sr if r["V3_CLASS"] == "AGENTIC-NEEDS-ASSET" and r["RECOVERED_FILE_COUNT"]
             ),
             "needs_rows_zero_files": sum(
-                1 for r in sr if r["NEW_CLASS"] == "AGENTIC-NEEDS-ASSET" and not r["RECOVERED_FILE_COUNT"]
+                1 for r in sr if r["V3_CLASS"] == "AGENTIC-NEEDS-ASSET" and not r["RECOVERED_FILE_COUNT"]
             ),
             "commits_resolved": sum(1 for c in commits.values() if isinstance(c, dict) and c.get("commit")),
             "commit_sources": dict(
