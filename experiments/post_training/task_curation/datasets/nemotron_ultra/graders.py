@@ -82,8 +82,10 @@ from verifyit.spec import (
     StripReasoningBlocks,
 )
 
-from experiments.post_training.glm import GLM_MODEL
 from experiments.post_training.task_curation.datasets.reasoning_gym.answer_format import reasoning_gym_answer_format
+
+# Explicit 2026-11-23 judge substitution: Together zai-org/GLM-5.3-Flash substitutes for unserved glm-5.3.
+GLM_MODEL = "zai-org/GLM-5.3-Flash"
 
 VERIFIER_REVISION = "d8b6e8c163def3660e9d3072c1c174226a1709fa"
 """The NeMo Gym revision whose agents grade the pinned Ultra blends."""
@@ -645,6 +647,7 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
         model=GLM_MODEL,
         candidate_steps=(StripReasoningBlocks(),),
         request_timeout=JUDGE_REQUEST_TIMEOUT,
+        max_completion_tokens=32768,
         empty_output=EmptyOutputPolicy.GRADE,
     )
     package = verifyit_package(
@@ -740,6 +743,8 @@ def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | I
         strip_reasoning_blocks=True,
         candidate_steps=(StripReasoningBlocks(),),
         label_scan="lines",
+        max_completion_tokens=32768,
+        empty_output=EmptyOutputPolicy.ZERO,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))

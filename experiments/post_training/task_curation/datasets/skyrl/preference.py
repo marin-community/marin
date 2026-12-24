@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import pyarrow.parquet as pq
+from finestore.rl.licenses import LicenseEvidence, LicenseSourcePin
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import unsupported
@@ -42,6 +43,20 @@ PARENT_REPO = "argilla/dpo-mix-7k"
 PARENT_REVISION = "f8869fc91bde5c71a104667292addcbbfd15985d"
 PARENT_INPUT = "parent"
 TRAIN_FILE = "data/train-00000-of-00001.parquet"
+# trl-lib's KTO mix declares no license on its own card, and every component row is an exact-content
+# copy of a row in the pinned parent mixture, whose card declares MIT.
+KTO_PARENT_LINEAGE = LicenseSourcePin(
+    dataset_id=PARENT_REPO,
+    revision=PARENT_REVISION,
+    url=f"https://huggingface.co/datasets/{PARENT_REPO}/tree/{PARENT_REVISION}",
+    declaration=LicenseEvidence(
+        url=f"https://huggingface.co/datasets/{PARENT_REPO}/resolve/{PARENT_REVISION}/README.md",
+        kind="dataset_card",
+        sha256="1b2da6df08ba6458dc050af85aefe316eaed51ad566c2f241b556ece5b9f83db",
+        license_ids=["mit"],
+        quoted_lines=["L4: license: mit"],
+    ),
+)
 KTO_COMPONENTS = {
     "kto_component_capybara": (
         "argilla/distilabel-capybara-dpo-7k-binarized",
@@ -54,6 +69,7 @@ KTO_COMPONENTS = {
             origin=SourceOrigin.TRL,
             family="preference",
             tags=("alignment", "multi-turn", "gym/preference"),
+            license_lineage=KTO_PARENT_LINEAGE,
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
                 "can include one-turn examples."
@@ -71,6 +87,7 @@ KTO_COMPONENTS = {
             origin=SourceOrigin.TRL,
             family="preference",
             tags=("alignment", "single-turn", "gym/preference"),
+            license_lineage=KTO_PARENT_LINEAGE,
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
                 "can include one-turn examples."
@@ -88,6 +105,7 @@ KTO_COMPONENTS = {
             origin=SourceOrigin.TRL,
             family="preference",
             tags=("alignment", "single-turn", "gym/preference"),
+            license_lineage=KTO_PARENT_LINEAGE,
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
                 "can include one-turn examples."
