@@ -55,6 +55,12 @@ def test_mcq_rejects_an_abstention_that_is_not_a_separate_credit_option(spec, re
         grade_mcq.grade_mcq_candidate(spec, "A")
 
 
+def test_mcq_rejects_an_abstention_reward_without_an_abstention_option():
+    spec = McqSpec(expected="A", options=5, abstention_reward=0.25)
+    with pytest.raises(InvalidTask, match="requires an abstention option"):
+        grade_mcq.grade_mcq_candidate(spec, "A")
+
+
 @pytest.mark.parametrize(
     "text, reward",
     [

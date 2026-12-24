@@ -374,7 +374,10 @@ def validate_mcq(spec: McqSpec) -> None:
     expected = spec.expected.strip().upper()
     if expected not in letters:
         raise InvalidTask(f"mcq expected {spec.expected!r} is not one of {letters!r}")
-    if spec.abstention is not None:
+    if spec.abstention is None:
+        if isinstance(spec.abstention_reward, bool) or spec.abstention_reward != 0.0:
+            raise InvalidTask("mcq abstention reward requires an abstention option")
+    else:
         if not isinstance(spec.abstention, str) or spec.abstention.strip().upper() not in letters:
             raise InvalidTask(f"mcq abstention {spec.abstention!r} is not one of {letters!r}")
         if spec.abstention.strip().upper() == expected:
