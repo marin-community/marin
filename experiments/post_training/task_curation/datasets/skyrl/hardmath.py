@@ -20,7 +20,9 @@ from fractions import Fraction
 # and matches members in order, so the task must state the order and the delimiter.
 REGIME_ANSWER_INSTRUCTION = (
     "Put your final answer within \\boxed{} as one comma-separated list holding two formulas, in the "
-    "order asked: the small-$\\epsilon$ regime first, then the large-$\\epsilon$ regime."
+    "order asked: the small-$\\epsilon$ regime first, then the large-$\\epsilon$ regime. Write every "
+    "constant exactly, as a fraction, $\\pi$, or a power of the printed coefficients; a decimal "
+    "approximation is graded wrong."
 )
 ROOT_ANSWER_INSTRUCTION = (
     "Put your final answer within \\boxed{} as two comma-separated lists, in the order asked: the roots "
