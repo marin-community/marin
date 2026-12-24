@@ -5,14 +5,17 @@
 # footprint (~750 GiB), fitting across two 8x H100 nodes at TP8 x PP2 (16 GPUs, 1,280 GiB HBM)
 # with Hopper W4A16 GEMMs on upstream vLLM nightly (cu132). Served with image inputs enabled
 # (video disabled) and kimi_k3 reasoning and tool-call parsers.
-# Reasoning effort (source: open-athena/Kimi-K3.1-Pro-REAP50-v2@b1a4e7ae532dfbbdbdcc0d2f57ba3617c0ff7faa
+# Artifact provenance: public mirror penfever/Kimi-K3.1-Pro-REAP50@c584c8fbee992c928998ada12efc605a34d0927e
+# is byte-identical across all 157 safetensors shards (SHA-256 verified) to private
+# open-athena/Kimi-K3.1-Pro-REAP50-v2@b1a4e7ae532dfbbdbdcc0d2f57ba3617c0ff7faa.
+# Reasoning effort (source: penfever/Kimi-K3.1-Pro-REAP50@c584c8fbee992c928998ada12efc605a34d0927e
 # / moonshotai/Kimi-K3.1-Pro@c51ef0766d2cef8b78c972f97710245f9866c939 README.md L149, L661):
 # configured via the top-level reasoning_effort request field, accepting low, high, and max
 # (default max). Configured to maximum (max) via generation.extra_gen_kwargs and
 # agent.agent_kwargs.extra_body.
-name: kimi-k3.1-pro-reap50-v2-h100
-location: open-athena/Kimi-K3.1-Pro-REAP50-v2
-revision: b1a4e7ae532dfbbdbdcc0d2f57ba3617c0ff7faa
+name: kimi-k3.1-pro-reap50-h100
+location: penfever/Kimi-K3.1-Pro-REAP50
+revision: c584c8fbee992c928998ada12efc605a34d0927e
 apply_chat_template: true
 generation:
   extra_gen_kwargs:
