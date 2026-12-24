@@ -534,6 +534,12 @@ def test_execution_dependencies_select_isolated_suites(tmp_path: Path, changed_p
     assert set(suites) <= set(full_selection.suites)
 
 
+def test_mochi_restart_selects_the_skyrl_runtime(tmp_path: Path) -> None:
+    selection = select_changed_tests(["experiments/post_training/mochi_levanter/restart.py"], tmp_path)
+    assert "skyrl-wheel" in selection.suites
+    assert any(leg.label == "marin" for leg in selection.matrix)
+
+
 @pytest.mark.parametrize(
     "path",
     [
