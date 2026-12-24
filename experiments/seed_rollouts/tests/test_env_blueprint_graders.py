@@ -406,9 +406,11 @@ def test_release_samples_different_first_tasks_without_losing_teacher_coverage()
     pairs = [(f"task-{index:03d}", f"key-{index:03d}") for index in range(release.SHARD_SIZE + 4)]
     shards = release.release_shards({"example/source": pairs}, version="v21", pool="pool.parquet", revision="revision")
     first = [shard["task_keys"][0] for shard in shards if shard["shard_id"].endswith("__000")]
-    assert len(set(first)) == len(first) == 7
+    expected_teachers = release.placements().keys()
+    assert len(set(first)) == len(first) == len(expected_teachers)
 
     by_teacher = defaultdict(list)
     for shard in shards:
         by_teacher[shard["teacher"]].extend(zip(shard["task_ids"], shard["task_keys"], strict=True))
+    assert by_teacher.keys() == expected_teachers
     assert all(sorted(queued) == pairs for queued in by_teacher.values())

@@ -16,7 +16,7 @@ from marin.rollouts import shards
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, agent_extra_body_turn, generation_options
 from rolloutengine.models import ModelRequest, ModelTurn, RolloutLimits, TokenUsage
 from shellbox.context import ShellboxContext
-from shellbox.image import DOCKERFILE, DockerBuildContext
+from shellbox.image import DOCKERFILE, DockerBuildContext, InlineFile
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.grader import verifyit_package
@@ -24,6 +24,7 @@ from taskcompendium.models import (
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
+    ImageInput,
     NoGrader,
     PlainText,
     Source,
@@ -35,7 +36,7 @@ from taskcompendium.submission import require_submission_compatibility
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
-from verifyit.spec import MathSpec, StructuredExactSpec
+from verifyit.spec import ExactSpec, MathSpec, StructuredExactSpec
 
 CHAT_SOURCE = "MBZUAI/medix-rl-data"
 AGENTIC_SOURCE = "math_tir"
@@ -428,6 +429,53 @@ async def constant_reply(_request):
         logprobs=None,
         stop_reason="stop",
     )
+
+
+@pytest.mark.asyncio
+async def test_vision_chat_shard_sends_and_archives_its_image_with_a_native_grade(tmp_path):
+    image = ImageInput(media_type="image/png", file=InlineFile(content_base64="aW1hZ2U="))
+    task = TaskSpec(
+        id="figure",
+        source=Source(dataset="fixture/figures", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Read the figure.", image_inputs=(image,)),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=verifyit_package(ExactSpec(expected=("hello",))).grader,
+    )
+    pool = tmp_path / "pool.parquet"
+    pq.write_table(pa.Table.from_pylist([{**pool_row("figure"), "task_spec": task.model_dump_json()}]), pool)
+    fixture = shard(str(pool), ("figure",), harness=shards.HARNESS_VISION_CHAT)
+    output = str(tmp_path / "rollouts" / "figure.parquet")
+    seen = []
+
+    async def record(request):
+        seen.extend(request.messages)
+        return await constant_reply(request)
+
+    async with ShellboxContext(()) as machines:
+        await shards.run_shard(
+            fixture,
+            corpus_root=str(tmp_path / "corpus"),
+            archive_root=str(tmp_path / "archive"),
+            rollout_parquet=output,
+            config=run_config(),
+            model=record,
+            machines=machines,
+        )
+
+    [summary] = pq.read_table(output).to_pylist()
+    assert (summary["outcome"], summary["grade"]) == ("graded", 1.0)
+    assert seen == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Read the figure."},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1hZ2U="}},
+            ],
+        }
+    ]
+    assert json.loads(summary["transcript"])[0] == seen[0]
 
 
 @pytest.mark.asyncio

@@ -41,9 +41,13 @@ def production_rows(
     sources: dict[str, str | None],
     held: frozenset[str],
     excluded: frozenset[str] = frozenset(),
+    *,
+    image_starters: frozenset[str] = frozenset(),
 ) -> tuple[str, dict[str, list[tuple[str, str]]]]:
     """Write the revised pool and collect only the selected sources' gradable task keys."""
     overlays = {source: grader_rows(path, source) for source, path in sources.items() if path}
+    if image_starters - overlays.keys():
+        raise ValueError("Image starters require an explicit binding overlay")
     environments = {source: environment_document(SOURCE_MODES[source]) for source in overlays}
     tasks: dict[str, list[tuple[str, str]]] = defaultdict(list)
     excluded_keys = pa.array(sorted(excluded), type=pa.string())
@@ -70,7 +74,10 @@ def production_rows(
                         if source not in sources:
                             continue
                         if row["MODE_BASIS"] == ModeBasis.IMAGE_INPUT_CORDON.value:
-                            raise ValueError(f"{source} is image-cordoned")
+                            if source not in image_starters:
+                                raise ValueError(f"{source} is image-cordoned")
+                            if key not in overlays[source]:
+                                continue
                         if source in overlays:
                             entry = overlays[source].get(key)
                             if not entry or not entry["GRADER"]:
@@ -86,8 +93,10 @@ def production_rows(
                                 VERIFIER_RESOURCES=entry["VERIFIER_RESOURCES"],
                                 OUTPUT_PATHS=entry["OUTPUT_PATHS"],
                                 ANSWER_TYPE=entry["ANSWER_TYPE"],
-                                task_spec=None,
+                                task_spec=entry.get("task_spec"),
                             )
+                            if "ENVIRONMENT_FILES" in entry:
+                                row["ENVIRONMENT_FILES"] = entry["ENVIRONMENT_FILES"]
                         elif not row["task_spec"]:
                             raise ValueError(f"No canonical TaskSpec for {key}")
                         if isinstance(GRADERS.validate_json(row["GRADER"]), NoGrader):
@@ -110,8 +119,8 @@ def release_shards(
     """Queue a small first shard of each source on every active teacher."""
     identities = teachers()
     slots = placements()
-    if len(slots) != 7:
-        raise ValueError(f"Expected seven active teachers, found {sorted(slots)}")
+    if not slots or slots.keys() - identities.keys():
+        raise ValueError("Every active placement must have a teacher identity")
     shards = []
     for position, (source, pairs) in enumerate(sorted(tasks.items())):
         pairs.sort()

@@ -45,6 +45,7 @@ class ModeDecision:
     note: str
     blueprint: str | None = None
     hosted: str | None = None
+    tools_enabled: bool | None = None
 
 
 BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
@@ -239,12 +240,24 @@ BLUEPRINTS: Mapping[str, EnvironmentBlueprint] = {
 }
 
 
-def _agentic_row() -> ModeDecision:
-    return ModeDecision(TaskMode.AGENTIC, ModeBasis.ROW_ENVIRONMENT, "the pool row carries its own runnable environment")
+def _agentic_row(*, tools_enabled: bool | None = None) -> ModeDecision:
+    return ModeDecision(
+        TaskMode.AGENTIC,
+        ModeBasis.ROW_ENVIRONMENT,
+        "the pool row carries its own runnable environment",
+        tools_enabled=tools_enabled,
+    )
 
 
-def _agentic(basis: ModeBasis, note: str, *, blueprint: str | None = None, hosted: str | None = None) -> ModeDecision:
-    return ModeDecision(TaskMode.AGENTIC, basis, note, blueprint=blueprint, hosted=hosted)
+def _agentic(
+    basis: ModeBasis,
+    note: str,
+    *,
+    blueprint: str | None = None,
+    hosted: str | None = None,
+    tools_enabled: bool | None = None,
+) -> ModeDecision:
+    return ModeDecision(TaskMode.AGENTIC, basis, note, blueprint=blueprint, hosted=hosted, tools_enabled=tools_enabled)
 
 
 def _chat(note: str) -> ModeDecision:
@@ -374,9 +387,12 @@ SOURCE_MODES: Mapping[str, ModeDecision] = {
         "restructure text to a schema; a validator adds nothing the model cannot re-read"
     ),
     "nvidia/Nemotron-RL-SysBench-v1": _agentic(
-        ModeBasis.SPECIAL_RUNNER, "needs the NeMo Gym SysBench server", hosted="sysbench-default"
+        ModeBasis.SPECIAL_RUNNER,
+        "uses the SysBench direct-answer contract",
+        hosted="sysbench-default",
+        tools_enabled=False,
     ),
-    "nvidia/Nemotron-RL-litmus-bench-v0.3": _agentic_row(),
+    "nvidia/Nemotron-RL-litmus-bench-v0.3": _agentic_row(tools_enabled=False),
     "nvidia/Nemotron-SFT-Finance-Document-Grounded-Reasoning-v1": _chat("document-grounded answers judged on the text"),
     "nvidia/When2Call": _chat("a call-or-not decision on fictional tools; nothing runs"),
     "piyushgupta53/english-to-latex-notation-sft": _agentic(
@@ -453,6 +469,12 @@ RICARDO_SPLIT_MODES: Mapping[str, ModeDecision] = {
         hosted="harbor:swebench-science",
     ),
 }
+
+
+def source_tools_enabled(source: str, *, agentic: bool) -> bool:
+    """Report whether the source expects model-visible environment tools in this rollout mode."""
+    decision = SOURCE_MODES.get(source)
+    return agentic and (decision is None or decision.tools_enabled is not False)
 
 
 def mode_for(source: str, benchmark: str | None = None) -> ModeDecision:

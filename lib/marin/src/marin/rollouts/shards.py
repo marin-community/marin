@@ -23,7 +23,7 @@ import math
 import re
 import uuid
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -58,6 +58,7 @@ from taskcompendium.evaluation.corpus import (
 from taskcompendium.evaluation.selection import EvaluationTokenizer
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
+    ChatGeneration,
     ConversationalToolUseAgent,
     EpisodeInputs,
     EpisodeLimits,
@@ -136,6 +137,7 @@ HARNESS_CONVERSATIONAL = "conversational-tool-use"
 HARNESS_TERMINUS = "terminus-2"
 HARNESS_MINI_SWE = "mini-swe-agent"
 HARNESS_CHAT = "chat"
+HARNESS_VISION_CHAT = "vision-chat"
 AGENTIC_HARNESSES = frozenset(EPISODE_HARNESS_REVISIONS)
 # Outcomes that retry in a later shard instead of counting as a written task.
 RETRYABLE_OUTCOMES = frozenset({Outcome.INFRA_ERROR.value, Outcome.UNAVAILABLE.value})
@@ -210,7 +212,7 @@ class ShardRow(BaseModel):
             raise ValueError(f"Shard {self.shard_id} needs one task key per task id")
         if len(set(self.task_keys)) != len(self.task_keys):
             raise ValueError(f"Shard {self.shard_id} repeats a task key")
-        harnesses = AGENTIC_HARNESSES if self.agentic else {HARNESS_CHAT}
+        harnesses = AGENTIC_HARNESSES if self.agentic else {HARNESS_CHAT, HARNESS_VISION_CHAT}
         if self.harness not in harnesses:
             raise ValueError(f"Shard {self.shard_id} has harness {self.harness!r}, not one of {sorted(harnesses)}")
         return self
@@ -484,10 +486,13 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
 
 def shard_protocol(shard: ShardRow) -> EvaluationProtocol:
     """The shard's benchmark settings: one trial per task and the metric the grading pass fills in."""
+    operation = "agent_episode" if shard.agentic else "text_generation"
+    if shard.harness == HARNESS_VISION_CHAT:
+        operation = "chat_generation"
     return EvaluationProtocol(
         benchmark=f"seed-rollout-{shard.shard_id}",
         version=SEED_CONVERSION_REVISION,
-        operation="agent_episode" if shard.agentic else "text_generation",
+        operation=operation,
         # Both operations are generation operations; a harness that sends its own requests ignores these settings.
         sampling=Sampling(temperature=None, top_p=None, top_k=None, max_tokens=None, stop=(), chat_template_kwargs={}),
         trials=TrialPolicy(count=1, seed=None),
@@ -512,8 +517,13 @@ def agent_limits(limits: RolloutLimits) -> EpisodeLimits:
 def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -> EvaluationCase:
     """One corpus case: the task and how this shard runs it."""
     if not shard.agentic:
+        operation = TextGeneration()
+        if shard.harness == HARNESS_VISION_CHAT:
+            if not any(isinstance(event, TextMessage) and event.image_inputs for event in task.context.events):
+                raise ValueError(f"Vision chat requires an image input: {task.id}")
+            operation = ChatGeneration(response_selection="final_only")
         return EvaluationCase(
-            task=task, item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=TextGeneration())
+            task=task, item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=operation)
         )
     environment = task.environment_requirements
     if environment.network is None and environment.required_backend is None:
@@ -980,6 +990,19 @@ async def run_shard(
         raise failure
 
 
+def load_shard_tokenizer(shard: ShardRow, config: EvaluationRunConfig) -> EvaluationTokenizer | None:
+    """Load the pinned tokenizer for shard preflight when it can render the prompt."""
+    tokenizer = load_tokenizer(
+        config.model.tokenizer,
+        revision=config.model.tokenizer_revision,
+        trust_remote_code=config.model.trust_remote_code,
+    )
+    if shard.harness == HARNESS_VISION_CHAT and not (config.model.chat_template or tokenizer.chat_template):
+        # The serving processor renders fixed multimodal prompts and enforces its context window.
+        return None
+    return cast(EvaluationTokenizer, tokenizer)
+
+
 def execute_shard(
     shard: ShardRow,
     *,
@@ -993,11 +1016,7 @@ def execute_shard(
 ) -> None:
     """Run the shard once against a served model; unfinished attempts retry in a later shard."""
     config = execution_config(config)
-    tokenizer = load_tokenizer(
-        config.model.tokenizer,
-        revision=config.model.tokenizer_revision,
-        trust_remote_code=config.model.trust_remote_code,
-    )
+    tokenizer = load_shard_tokenizer(shard, config)
 
     async def run() -> None:
         deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)

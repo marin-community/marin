@@ -23,7 +23,7 @@ import json
 import logging
 import random
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -57,12 +57,19 @@ from rolloutengine.harness.providers import default_tool_providers
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.models import RolloutLimits
 from shellbox.deployment import ShellboxConfig
-from shellbox.machine import Backend, NetworkPolicy
+from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.runtime.shell import ShellToolConfig
 from verifyit.modes.grade_judge import JudgeConnection
 
+from experiments.seed_rollouts.agentic.geoguesser import INTERFACE as GEOGUESSER_INTERFACE
+from experiments.seed_rollouts.agentic.geoguesser import GeoGuesserProvider
+from experiments.seed_rollouts.agentic.office_desktop import INTERFACE as OFFICE_DESKTOP_INTERFACE
+from experiments.seed_rollouts.agentic.office_desktop import OfficeDesktopProvider
+from experiments.seed_rollouts.agentic.placement import verified_vision_slots
 from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
+from experiments.seed_rollouts.agentic.toolscale import INTERFACE as TOOLSCALE_INTERFACE
+from experiments.seed_rollouts.agentic.toolscale import ToolScaleProvider
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -83,6 +90,9 @@ SANDBOX_MEMORY_MB = 8192
 SANDBOX_DISK_MB = 10 * 1024
 DEFAULT_MAX_TOKENS = 32768
 SOURCE_MAX_TOKENS = {"ccore/ThreeJS-3D-Scenes-v2": 65536}
+PROGRAMGYM_SOURCE = "ProgramGym/programgym-1648"
+PROGRAMGYM_OUTPUT_BYTES = 16_384
+PROGRAMGYM_CONTEXT_RESERVE_DIVISOR = 16
 MODEL_TURN_TIMEOUT = 3600.0
 """A single model reply's deadline: long enough for maximum reasoning effort on a long prompt."""
 EPISODE_TIMEOUT = 7200.0
@@ -191,7 +201,13 @@ def run_config(
     )
 
 
-def harnesses(config: EvaluationRunConfig, client, thinking: str | None) -> dict[str, HarnessFactory]:
+def harnesses(
+    config: EvaluationRunConfig,
+    client,
+    teacher: Teacher,
+    *,
+    shell_output_limit_bytes: int = DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
+) -> dict[str, HarnessFactory]:
     """Standard agentic harnesses (pi, opencode, shell) with pinned installs for pool images."""
     tokenizer = VllmTokenizer(client, config.model.name)
     assert config.pi_thinking_format is not None
@@ -201,7 +217,8 @@ def harnesses(config: EvaluationRunConfig, client, thinking: str | None) -> dict
         max_input_tokens=config.model.context_window,
         max_output_tokens=config.max_tokens,
         install=PI_INSTALL,
-        thinking=None if thinking is None else PiThinking(thinking),
+        thinking=None if teacher.thinking is None else PiThinking(teacher.thinking),
+        input_modalities=teacher.input_modalities,
     )
 
     def opencode(_agent, budget: EpisodeBudget) -> Harness:
@@ -219,8 +236,14 @@ def harnesses(config: EvaluationRunConfig, client, thinking: str | None) -> dict
         OPENCODE_HARNESS: opencode,
         "shell": lambda _agent, _budget: ShellHarness(
             command_timeout=None,
+            output_limit_bytes=shell_output_limit_bytes,
             shell_tool=ShellToolConfig(name="bash", command_parameter="command"),
-            tools=default_tool_providers(client=client, model=config.model.name),
+            tools={
+                **default_tool_providers(client=client, model=config.model.name),
+                GEOGUESSER_INTERFACE: GeoGuesserProvider(),
+                OFFICE_DESKTOP_INTERFACE: OfficeDesktopProvider(),
+                TOOLSCALE_INTERFACE: ToolScaleProvider(),
+            },
         ),
         CONVERSATIONAL_HARNESS: lambda _agent, _budget: ConversationalToolUseHarness(
             client=client,
@@ -338,13 +361,17 @@ def run_one(
 ) -> dict[str, Any]:
     """Run one shard to its current end and report what it wrote."""
     shard = queue_row.shard
+    bounded_context = shard.source == PROGRAMGYM_SOURCE and shard.harness == shards.HARNESS_SHELL
+    max_tokens = SOURCE_MAX_TOKENS.get(shard.source, DEFAULT_MAX_TOKENS)
+    if bounded_context:
+        max_tokens = min(max_tokens, max(1, teacher.context_window // PROGRAMGYM_CONTEXT_RESERVE_DIVISOR))
     config = execution_config(
         run_config(
             teacher,
             org=org,
             concurrency=concurrency,
             backend=backend,
-            max_tokens=SOURCE_MAX_TOKENS.get(shard.source, DEFAULT_MAX_TOKENS),
+            max_tokens=max_tokens,
         )
     )
     tokenizer = load_tokenizer(
@@ -389,9 +416,21 @@ def run_one(
                 archive_root=archive_root,
                 rollout_parquet=rollout_parquet,
                 config=config,
-                model=ChatModel(client, config.model.name, max_tokens=None),
+                model=ChatModel(
+                    client,
+                    config.model.name,
+                    max_tokens=None,
+                    context_window=teacher.context_window if bounded_context else None,
+                ),
                 machines=machines,
-                harnesses=harnesses(config, client, teacher.thinking),
+                harnesses=harnesses(
+                    config,
+                    client,
+                    teacher,
+                    shell_output_limit_bytes=(
+                        PROGRAMGYM_OUTPUT_BYTES if bounded_context else DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES
+                    ),
+                ),
                 completion_model=CompletionModel(client, config.model.name),
                 tokenizer=tokenizer,
                 judge_connection=judge_conn,
@@ -408,7 +447,6 @@ def run_one(
         logger.exception("Shard %s raised out of its pass", shard.shard_id)
         failure = error
     rows = written_rows(rollout_parquet)
-    summary = shards.rollout_summary(rows)
     completed_rows = sum(1 for row in rows if row.get("outcome") not in shards.RETRYABLE_OUTCOMES)
     complete = completed_rows == len(shard.task_keys) and failure is None
     return {
@@ -420,7 +458,7 @@ def run_one(
         "pass": queue_row.pass_number,
         "tasks": len(shard.task_keys),
         "rows_written": len(rows),
-        "failures": round(summary.failure_rate * len(rows)) if rows else 0,
+        "failures": len(rows) - completed_rows,
         "wall_seconds": round(time.monotonic() - started, 1),
         "state": "complete" if complete else "partial",
         "error": None if failure is None else str(failure)[:400],
@@ -437,6 +475,7 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this runner.")
     parser.add_argument("--out-root", required=True, help="Root for the shards' corpora, archives and ledger.")
     parser.add_argument("--stream", type=int, required=True, help="This runner's slot in its teacher's placement.")
+    parser.add_argument("--vision-receipt", help="Verified production text and image probes for the selected endpoint.")
     parser.add_argument("--max-shards", type=int, default=None, help="Stop after this many shards.")
     parser.add_argument(
         "--revisit-passes",
@@ -466,6 +505,13 @@ def main() -> None:
     arguments = parser.parse_args()
     configure_coreweave_s3()
     teacher = teachers()[arguments.teacher]
+    if arguments.vision_receipt:
+        receipt = json.loads(StoragePath(arguments.vision_receipt).read_text())
+        label, slot = verified_vision_slots(receipt)[arguments.endpoint]
+        if (label, slot.region, slot.stream) != (arguments.teacher, arguments.region, arguments.stream):
+            raise ValueError("The vision receipt does not certify this runner's placement")
+        if "image" not in teacher.input_modalities:
+            teacher = replace(teacher, input_modalities=(*teacher.input_modalities, "image"))
     queue = read_queue(arguments.manifest, arguments.teacher, arguments.region, arguments.stream)
     if arguments.max_shards is not None:
         queue = queue[: arguments.max_shards]

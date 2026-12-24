@@ -30,6 +30,7 @@ from taskcompendium.evaluation.corpus import parquet_rows
 from experiments.seed_rollouts.agentic.placement import Slot, placements
 from experiments.seed_rollouts.agentic.setup_paths import stages_its_context
 from experiments.seed_rollouts.agentic.teachers import teachers
+from experiments.seed_rollouts.modes import source_tools_enabled
 
 SHARDS = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/shards.parquet"
 HELD = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_inline_unresolved.parquet"
@@ -95,6 +96,7 @@ def dispatchable(
             continue
         record = {
             **{field: row[field] for field in SHARD_FIELDS},
+            "tools_enabled": source_tools_enabled(row["source"], agentic=row["agentic"]),
             "task_ids": [task_id for task_id, _ in kept],
             "task_keys": [task_key for _, task_key in kept],
             "pass": int(row["pass"]),

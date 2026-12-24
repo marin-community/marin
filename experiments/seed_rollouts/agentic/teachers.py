@@ -36,6 +36,7 @@ class Teacher:
     agent_extra_body: MappingProxyType
     endpoints: MappingProxyType
     trust_remote_code: bool = False
+    input_modalities: tuple[str, ...] = ("text",)
 
     def endpoint_names(self, region: str) -> tuple[str, ...]:
         """The endpoint names serving this teacher on ``region``."""
@@ -66,6 +67,7 @@ def teachers() -> dict[str, Teacher]:
             agent_extra_body=MappingProxyType(dict(document["agent_extra_body"])),
             endpoints=MappingProxyType({region: tuple(names) for region, names in document["endpoints"].items()}),
             trust_remote_code=bool(document.get("trust_remote_code", False)),
+            input_modalities=tuple(document.get("input_modalities", ("text",))),
         )
         if teacher.label in loaded:
             raise ValueError(f"Two teacher files claim {teacher.label}")

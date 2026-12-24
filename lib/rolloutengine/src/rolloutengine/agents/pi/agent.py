@@ -353,6 +353,7 @@ class PiOptions:
     setup_timeout: float | None = None
     relay_port: int = RELAY_PORT
     install: PiInstall | None = None
+    input_modalities: tuple[str, ...] = ("text",)
 
     def __post_init__(self) -> None:
         if not self.model:
@@ -427,7 +428,7 @@ class PiOptions:
                             "id": self.model,
                             "name": self.model,
                             "reasoning": True,
-                            "input": ["text"],
+                            "input": list(self.input_modalities),
                             "contextWindow": self.max_input_tokens,
                             "maxTokens": self.max_output_tokens,
                             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},

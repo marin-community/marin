@@ -420,16 +420,20 @@ def _sample(
             raise ValueError(f"Multi-metric grader must return its named metrics: {protocol.benchmark}")
         # Submission extraction can fail before source component metrics exist.
         # Keep its terminal grade and evidence without inventing those scores.
+    prompt_messages = None
+    if not isinstance(case.item.operation, TextGeneration):
+        prompt_messages = []
+        for message in conversation_messages(task.context.events):
+            content = message["content"]
+            if isinstance(content, list):
+                content = "".join(block.get("text", "[Image attached]") for block in content)
+            prompt_messages.append(Message(**{**message, "content": content}))
     return EvalSample(
         task=protocol.benchmark,
         doc_id=task.id,
         kind=SampleKind.GENERATION,
         prompt_text=text_prompt(task) if isinstance(case.item.operation, TextGeneration) else None,
-        prompt_messages=(
-            None
-            if isinstance(case.item.operation, TextGeneration)
-            else [Message(**message) for message in conversation_messages(task.context.events)]
-        ),
+        prompt_messages=prompt_messages,
         output=output,
         extracted=(
             extracted if isinstance(extracted, str) or extracted is None else json.dumps(extracted, allow_nan=False)

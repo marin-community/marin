@@ -21,7 +21,7 @@ from typing import Annotated, Any, ClassVar, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
-from shellbox.image import TaskResource
+from shellbox.image import InlineFile, TaskResource
 from shellbox.requirements import MachineRequirements, validate_workspace_path
 from verifyit.candidate import candidate_spec
 from verifyit.grade import InvalidTask
@@ -123,6 +123,28 @@ class ShellToolBinding(BaseModel):
     command_parameter: str = Field(min_length=1)
 
 
+class ImageEvidence(BaseModel):
+    """Identify an image block in the archived provider transcript."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    block_index: int = Field(ge=0)
+    url_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ImageInput(BaseModel):
+    """An immutable image attached to a model-visible user turn."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    media_type: Literal["image/jpeg", "image/png", "image/webp"]
+    file: InlineFile
+
+    def data_url(self) -> str:
+        """Render the bytes for an OpenAI-compatible image content block."""
+        return f"data:{self.media_type};base64,{self.file.content_base64}"
+
+
 class TextMessage(BaseModel):
     """One source conversation turn sent to the model."""
 
@@ -131,11 +153,15 @@ class TextMessage(BaseModel):
     type: Literal["message"] = "message"
     role: str
     content: str
+    images: tuple[ImageEvidence, ...] = Field(default=(), exclude_if=lambda images: not images)
+    image_inputs: tuple[ImageInput, ...] = Field(default=(), exclude_if=lambda inputs: not inputs)
 
     @model_validator(mode="after")
     def validate_message(self) -> "TextMessage":
         if self.role not in {"system", "developer", "user", "assistant"}:
             raise ValueError("Conversation messages require a supported role")
+        if self.image_inputs and self.role != "user":
+            raise ValueError("Image inputs require the user role")
         return self
 
 
@@ -173,6 +199,7 @@ class ToolResult(BaseModel):
     type: Literal["tool_result"] = "tool_result"
     call_id: str
     content: str
+    images: tuple[ImageEvidence, ...] = Field(default=(), exclude_if=lambda images: not images)
 
 
 type AssistantMessage = TextMessage | AssistantToolCalls
@@ -208,7 +235,11 @@ class ConversationInput(BaseModel):
         if not self.events:
             raise ValueError("Conversation input requires events")
         validate_history(self.events)
-        if any(isinstance(event, TextMessage) and not event.content.strip() for event in self.events):
+        if any(isinstance(event, (TextMessage, ToolResult)) and event.images for event in self.events):
+            raise ValueError("Archived image evidence cannot serve as conversation input")
+        if any(
+            isinstance(event, TextMessage) and not (event.content.strip() or event.image_inputs) for event in self.events
+        ):
             raise ValueError("Source conversation messages require nonempty content")
         return self
 
