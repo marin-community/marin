@@ -133,11 +133,7 @@ def copy_commands(staged: str, target: str, *, into_directory: bool) -> tuple[st
 
 
 def parse_dockerfile_instructions(text: str) -> tuple[DockerfileInstruction, ...]:
-    """Split a Dockerfile into instructions, dropping comments and keeping shell heredoc bodies.
-
-    ``environment.dockerfile_lines`` only joins continuations for recipe inspection; replaying a
-    build needs each instruction's quoted arguments and heredoc bodies kept intact.
-    """
+    """Split a Dockerfile into instructions, dropping comments and keeping heredoc bodies intact."""
     lines = text.splitlines()
     instructions: list[DockerfileInstruction] = []
     index = 0
@@ -237,17 +233,11 @@ def _reject_reserved_target(target: str) -> None:
         raise EnvironmentLoweringError("requires_reserved_setup_path_support")
 
 
-def _staged_fixture(value: bytes | FixtureFile, modes: Mapping[str, int] | None, name: str) -> FixtureFile:
-    if isinstance(value, FixtureFile):
-        return value
-    return FixtureFile(value, (modes or {}).get(name, 0o644))
-
-
 def stage_copy_files(
     sources: Sequence[str],
     destination: str,
     workdir: str,
-    files: Mapping[str, bytes | FixtureFile],
+    files: Mapping[str, FixtureFile],
     modes: Mapping[str, int] | None = None,
     directories: set[str] | None = None,
 ) -> StagedCopy:
@@ -271,7 +261,7 @@ def stage_copy_files(
             if not matches:
                 raise EnvironmentLoweringError("missing_source:" + source)
             for name in matches:
-                staged[name] = _staged_fixture(files[name], modes, name)
+                staged[name] = files[name]
                 copied_files.add(str(PurePosixPath(target) / name))
             commands.extend(copy_commands('"$stage"', target, into_directory=True))
             continue
@@ -292,12 +282,12 @@ def stage_copy_files(
         if is_directory:
             directory_source = source.rstrip("/")
             for name in matches:
-                staged[name] = _staged_fixture(files[name], modes, name)
+                staged[name] = files[name]
                 copied_files.add(str(PurePosixPath(target) / name[len(prefix) :]))
             commands.extend(copy_commands('"$stage"/' + shlex.quote(directory_source), target, into_directory=True))
             continue
         name = matches[0]
-        staged[name] = _staged_fixture(files[name], modes, name)
+        staged[name] = files[name]
         file_target = str(PurePosixPath(target) / PurePosixPath(name).name) if directory_target else target
         copied_files.add(file_target)
         commands.extend(copy_commands('"$stage"/' + shlex.quote(name), file_target, into_directory=False))
@@ -608,10 +598,7 @@ def compile_package_environment(
         keyword = instruction.keyword
         arguments = instruction.arguments
         if keyword == "FROM":
-            base, alias = _parse_from_arguments(arguments)
-            if stage_index < 0:
-                if base != base_reference:
-                    raise EnvironmentLoweringError("requires_base_arg_support")
+            _, alias = _parse_from_arguments(arguments)
             stage_index += 1
             workdir = "/"
             stage_workdirs[stage_index] = workdir

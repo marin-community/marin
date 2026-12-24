@@ -12,7 +12,9 @@ from taskcompendium.pipeline.models import RawRow
 from experiments.post_training.task_curation.datasets import terminalhorizon
 from experiments.post_training.task_curation.datasets.harbor_cohorts import convert_package
 from experiments.post_training.task_curation.datasets.terminalhorizon import sources
+from experiments.post_training.task_curation.environment_fidelity import parse_dockerfile_instructions
 from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
+from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar
 
 IMAGE = "example.test/fixture@sha256:" + "a" * 64
 PACKAGE = {
@@ -59,15 +61,9 @@ def test_declared_source_carries_the_card_license_receipt():
 
 
 def _package_archive(files: dict[str, str]) -> bytes:
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as package:
-        for name, content in sorted(files.items()):
-            payload = content.encode()
-            member = tarfile.TarInfo(name)
-            member.size = len(payload)
-            member.mode = 0o755 if name.endswith(".sh") else 0o644
-            package.addfile(member, io.BytesIO(payload))
-    return buffer.getvalue()
+    return pack_tar(
+        {name: (content.encode(), 0o755 if name.endswith(".sh") else 0o644) for name, content in sorted(files.items())}
+    )
 
 
 def test_conversion_normalizes_compose_and_pins_images():
@@ -111,5 +107,7 @@ def test_minio_copy_steps_become_binary_downloads():
         "FROM ubuntu:24.04\nCOPY --from=minio/minio:RELEASE.2025-07-23T15-54-02Z /usr/bin/minio /usr/local/bin/minio\n"
     )
 
-    assert "COPY --from=minio" not in adapted
-    assert "dl.min.io/server/minio/release/linux-amd64/archive/minio.RELEASE.2025-07-23T15-54-02Z" in adapted
+    instructions = parse_dockerfile_instructions(adapted)
+    assert [instruction.keyword for instruction in instructions] == ["FROM", "RUN"]
+    assert "curl" in instructions[1].arguments
+    assert "/usr/local/bin/minio" in instructions[1].arguments

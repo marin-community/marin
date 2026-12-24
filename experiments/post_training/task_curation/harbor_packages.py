@@ -7,7 +7,6 @@ A package archive holds the package's files at its root, as Harbor Hub archives 
 from a Hugging Face repository, a repository archive and a Hub release share one reader.
 """
 
-import gzip
 import hashlib
 import io
 import shutil
@@ -21,6 +20,8 @@ from huggingface_hub import snapshot_download
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.inputs import ConversionContext
 
+from experiments.post_training.task_curation.calibforge_fixtures import write_tar_gz
+
 PACKAGE_ARCHIVES = "tasks/*.tar.gz"
 TASK_CONFIG = "task.toml"
 ARCHIVE_SUFFIX = ".tar.gz"
@@ -29,35 +30,26 @@ PACKAGE_ARCHIVE_REVISION = "1"
 READ_BYTES = 1024 * 1024
 
 
-def package_archive(directory: Path, *, include_directories: bool = False) -> bytes:
+def package_archive(directory: Path) -> bytes:
     """A reproducible gzipped tar of ``directory``: sorted entries with no owners, times or group bits.
 
     Package stores keep only the executable bit, so file modes become 0755 or 0644. Symlinks are
-    rejected, as the importer rejects them. ``include_directories`` keeps empty directories as
-    directory entries so the package layout survives extraction.
+    rejected, as the importer rejects them.
     """
-    buffer = io.BytesIO()
-    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
-        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
-            for path in sorted(directory.rglob("*")):
-                if path.is_symlink():
-                    raise ValueError(f"Harbor package {directory.name} has a symlink: {path.relative_to(directory)}")
-                relative = path.relative_to(directory).as_posix()
-                if path.is_dir():
-                    if include_directories:
-                        info = tarfile.TarInfo(relative + "/")
-                        info.type = tarfile.DIRTYPE
-                        info.mode = 0o755
-                        archive.addfile(info)
-                    continue
-                if not path.is_file():
-                    continue
-                info = tarfile.TarInfo(relative)
-                info.size = path.stat().st_size
-                info.mode = 0o755 if path.stat().st_mode & 0o100 else 0o644
-                with path.open("rb") as content:
-                    archive.addfile(info, content)
-    return buffer.getvalue()
+
+    def fill(archive: tarfile.TarFile) -> None:
+        for path in sorted(directory.rglob("*")):
+            if path.is_symlink():
+                raise ValueError(f"Harbor package {directory.name} has a symlink: {path.relative_to(directory)}")
+            if not path.is_file():
+                continue
+            info = tarfile.TarInfo(path.relative_to(directory).as_posix())
+            info.size = path.stat().st_size
+            info.mode = 0o755 if path.stat().st_mode & 0o100 else 0o644
+            with path.open("rb") as content:
+                archive.addfile(info, content)
+
+    return write_tar_gz(fill)
 
 
 def stage_repository_packages(repo: str, revision: str, output: StoragePath, *, root: str = "") -> None:
@@ -134,11 +126,11 @@ def package_rows(path: StoragePath, _context: ConversionContext) -> Iterator[dic
     yield {"name": path.name.removesuffix(ARCHIVE_SUFFIX), "archive": path.read_bytes()}
 
 
-def package_archive_row(directory: Path, *, include_directories: bool = False) -> dict[str, Any] | None:
+def package_archive_row(directory: Path) -> dict[str, Any] | None:
     """The row ``package_rows`` yields for a staged package directory, or None when it holds no ``task.toml``."""
     if not (directory / TASK_CONFIG).is_file():
         return None
-    return {"name": directory.name, "archive": package_archive(directory, include_directories=include_directories)}
+    return {"name": directory.name, "archive": package_archive(directory)}
 
 
 def _materialize_package_links(
@@ -218,23 +210,13 @@ def staged_package_dirs(
 
 
 def staged_tar_package_rows(
-    path: StoragePath,
-    _context: ConversionContext,
-    *,
-    depth: int = 1,
-    include_directories: bool = False,
-    materialize_symlinks: bool = False,
+    path: StoragePath, _context: ConversionContext, *, depth: int = 1
 ) -> Iterator[dict[str, Any]]:
     """One row per package directory inside one tar, in the shape ``package_rows`` yields."""
     with TemporaryDirectory(prefix="harbor-tar-packages-") as root:
         scratch = Path(root)
-        for directory in staged_package_dirs(
-            path,
-            scratch,
-            depth=depth,
-            materialize_symlinks=materialize_symlinks,
-        ):
-            row = package_archive_row(directory, include_directories=include_directories)
+        for directory in staged_package_dirs(path, scratch, depth=depth):
+            row = package_archive_row(directory)
             shutil.rmtree(directory)
             if row is not None:
                 yield row
