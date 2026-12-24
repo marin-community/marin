@@ -493,12 +493,14 @@ def grade(contract_path: Path) -> None:
     script.chmod(0o755)
     environment = {**os.environ, "HOME": "/home/taskcompendium-grade"}
     output = reports / "test_output.log"
-    with output.open("wb") as stream:
+    with output.open("ab") as stream:
         # The capture stream is opened by root before the setuid child starts;
         # hand the file to the grader group so a source test script that writes
         # its own command log to the same path (the upstream SWE-rebench
         # rendered test.sh redirects test_cmd there) can reopen and truncate it
         # under the declared trust model (the source scorer owns its verdict).
+        # Append mode keeps the script's later output after that command log;
+        # a plain write would land at this stream's old offset, on top of it.
         os.fchown(stream.fileno(), 0, contract["grader_uid"])
         os.fchmod(stream.fileno(), 0o660)
         process = subprocess.Popen(
