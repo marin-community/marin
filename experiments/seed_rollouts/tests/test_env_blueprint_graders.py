@@ -89,7 +89,7 @@ module counter(a, b, c, q);
   input c;
   (* src = "dut.sv:4.10" *)
   output q;
-  (* src = "dut.sv:7.8" *)
+  (* src = "dut.sv:5.14-5.19" *)
   wire _01_;
 endmodule
 """
@@ -100,10 +100,13 @@ module counter(a, b, c, q);
   assign q = a & b & c;
 endmodule
 """
-    declarations = verilog.source_declarations(netlist, "counter")
-    assert verilog.has_source_declarations(released.splitlines(), declarations)
+    locations = verilog.source_locations(netlist, "counter")
+    assert locations is not None
+    assert verilog.has_source_locations(released.splitlines(), locations)
     different_layout = released.replace("a, b, c;", "b, a, c;")
-    assert not verilog.has_source_declarations(different_layout.splitlines(), declarations)
+    different_logic = released.replace("assign q = a & b & c;", "assign q = 1;")
+    assert not verilog.has_source_locations(different_layout.splitlines(), locations)
+    assert not verilog.has_source_locations(different_logic.splitlines(), locations)
 
 
 def test_verilog_companion_sources_collapse_comments_and_keep_different_logic_ambiguous():

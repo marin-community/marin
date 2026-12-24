@@ -45,12 +45,16 @@ PORT_LIST = re.compile(r"(?:#\((?P<parameters>(?:[^()]|\([^()]*\))*)\))?\w+\((?P
 ASSIGNMENT = re.compile(r"(?m)(?:^|(?<=;))\s*(?:#\s*\d+\s+)?(\w+)\s*(?:<=|=(?!=))\s*([^;\n]+);")
 MIN_DISTINCT_STIMULI = 4
 MIN_SOURCE_DECLARATIONS = 5
+MIN_DECLARATIONS_WITH_RANGES = 3
+MIN_SOURCE_RANGES = 4
 NETLIST_DECLARATION = re.compile(
     r'(?m)^[ \t]*\(\* src = "(?P<file>[^"\n]+):(?P<line>\d+)\.(?P<column>\d+)" \*\)\s*'
     r"(?:\(\*[^*]*\*\)\s*)*(?P<kind>module|input|output|inout|wire|reg)\s+"
     r"(?:\[[^\]\n]+\]\s+)?(?P<name>[A-Za-z_]\w*)\b"
 )
 GENERATED_NAME = re.compile(r"_\d+_")
+SOURCE_ATTRIBUTE = re.compile(r'\bsrc\s*=\s*"([^"\n]+)"')
+SOURCE_RANGE = re.compile(r"(\d+)\.(\d+)-(\d+)\.(\d+)")
 RTL_LEXEME = re.compile(
     r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/|[\w$]+|'
     r"===|!==|==\?|!=\?|(?:<<<|<<|>>>|>>)=?|<->|\|->|\|=>|->>|->|=>|\*>|"
@@ -113,25 +117,48 @@ class SourceDeclaration:
     column: int
 
 
-def source_declarations(netlist: str, top_module: str) -> tuple[SourceDeclaration, ...]:
-    """Read Yosys's original locations for the top module and its named declarations."""
+@dataclass(frozen=True, order=True)
+class SourceRange:
+    start_line: int
+    start_column: int
+    end_line: int
+    end_column: int
+
+
+@dataclass(frozen=True)
+class SourceLocations:
+    declarations: tuple[SourceDeclaration, ...]
+    ranges: tuple[SourceRange, ...]
+
+
+def source_locations(netlist: str, top_module: str) -> SourceLocations | None:
+    """Read Yosys's locations for named declarations and expressions in the original source file."""
     declarations = tuple(NETLIST_DECLARATION.finditer(netlist))
     top = next((item for item in declarations if item["kind"] == "module" and item["name"] == top_module), None)
     if top is None:
-        return ()
+        return None
     found = {SourceDeclaration(top_module, int(top["line"]), int(top["column"]))}
     for item in declarations:
         if item["file"] != top["file"] or item["kind"] == "module" or GENERATED_NAME.fullmatch(item["name"]):
             continue
         found.add(SourceDeclaration(item["name"], int(item["line"]), int(item["column"])))
-    if len(found) < MIN_SOURCE_DECLARATIONS:
-        return ()
-    return tuple(sorted(found, key=lambda item: (item.line, item.column, item.name)))
+    ranges = set()
+    for attribute in SOURCE_ATTRIBUTE.findall(netlist):
+        for entry in attribute.split("|"):
+            file, _, coordinate = entry.rpartition(":")
+            if file == top["file"] and (match := SOURCE_RANGE.fullmatch(coordinate)):
+                ranges.add(SourceRange(*(int(value) for value in match.groups())))
+    if len(found) < MIN_SOURCE_DECLARATIONS and (
+        len(found) < MIN_DECLARATIONS_WITH_RANGES or len(ranges) < MIN_SOURCE_RANGES
+    ):
+        return None
+    ordered = tuple(sorted(found, key=lambda item: (item.line, item.column, item.name)))
+    return SourceLocations(ordered, tuple(sorted(ranges)))
 
 
-def has_source_declarations(lines: list[str], declarations: tuple[SourceDeclaration, ...]) -> bool:
+def has_source_locations(lines: list[str], locations: SourceLocations) -> bool:
     """Check each original location against the same whole identifier in the released RTL."""
-    for declaration in declarations:
+    for declaration in locations.declarations:
         if not 1 <= declaration.line <= len(lines):
             return False
         line = lines[declaration.line - 1]
@@ -141,7 +168,15 @@ def has_source_declarations(lines: list[str], declarations: tuple[SourceDeclarat
         match = IDENTIFIER.match(line, column)
         if match is None or match.group() != declaration.name:
             return False
-    return bool(declarations)
+    for location in locations.ranges:
+        if not 1 <= location.start_line <= location.end_line <= len(lines):
+            return False
+        start = lines[location.start_line - 1]
+        end = lines[location.end_line - 1]
+        column = location.start_column - 1
+        if not 0 <= column < len(start) or start[column].isspace() or location.end_column > len(end) + 1:
+            return False
+    return True
 
 
 def unique_companion_source(designs: set[str]) -> str | None:
@@ -245,11 +280,11 @@ def companion_designs(upstream: str, companion: str, missing_indices: set[int]) 
 
 def companion_source_designs(upstream: str, companion: str, missing_indices: set[int]) -> dict[int, str]:
     """Recover a unique released DUT using its original Yosys declaration locations."""
-    wanted: dict[str, list[tuple[int, tuple[SourceDeclaration, ...], Stimulus | None]]] = {}
+    wanted: dict[str, list[tuple[int, SourceLocations, Stimulus | None]]] = {}
     for index, row in enumerate(rows(upstream)):
         top = row["top_module"]
-        if index in missing_indices and (declarations := source_declarations(row["mutations"][0], top)):
-            wanted.setdefault(top, []).append((index, declarations, stimulus(row["prompt"], top, row["instance"])))
+        if index in missing_indices and (locations := source_locations(row["mutations"][0], top)):
+            wanted.setdefault(top, []).append((index, locations, stimulus(row["prompt"], top, row["instance"])))
 
     candidates: dict[int, set[str]] = {}
     checked_stimuli: dict[int, set[str]] = {}
@@ -259,8 +294,8 @@ def companion_source_designs(upstream: str, companion: str, missing_indices: set
             continue
         lines = design.splitlines()
         bench = stimulus(row["response"].split("</think>")[-1], row["top_module"], row["instance"])
-        for index, declarations, expected in targets:
-            if not has_source_declarations(lines, declarations):
+        for index, locations, expected in targets:
+            if not has_source_locations(lines, locations):
                 continue
             candidates.setdefault(index, set()).add(design)
             if expected is not None and bench is not None and same_stimulus(expected, bench):
