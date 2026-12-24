@@ -5,12 +5,13 @@
 
 import base64
 import json
+from collections import defaultdict
 
 import pytest
 from pydantic import TypeAdapter
 from taskcompendium.models import Grader
 
-from experiments.seed_rollouts.env_blueprints import verilog
+from experiments.seed_rollouts.env_blueprints import release, verilog
 from experiments.seed_rollouts.env_blueprints.graders import latex_figure, sources, svg_figure
 from experiments.seed_rollouts.env_blueprints.graders.lean_workspace import lean_workspace_row
 
@@ -302,3 +303,15 @@ theorem example_result : 1 > 0 {proof_opener}
     assert "lemma helper : 1 > 0 := Nat.one_pos" in config["prefix"]
     assert config["statement"] == "theorem example_result : 1 > 0 :="
     assert config["target"] == "example_result"
+
+
+def test_release_samples_different_first_tasks_without_losing_teacher_coverage():
+    pairs = [(f"task-{index:03d}", f"key-{index:03d}") for index in range(release.SHARD_SIZE + 4)]
+    shards = release.release_shards({"example/source": pairs}, version="v21", pool="pool.parquet", revision="revision")
+    first = [shard["task_keys"][0] for shard in shards if shard["shard_id"].endswith("__000")]
+    assert len(set(first)) == len(first) == 7
+
+    by_teacher = defaultdict(list)
+    for shard in shards:
+        by_teacher[shard["teacher"]].extend(zip(shard["task_ids"], shard["task_keys"], strict=True))
+    assert all(sorted(queued) == pairs for queued in by_teacher.values())

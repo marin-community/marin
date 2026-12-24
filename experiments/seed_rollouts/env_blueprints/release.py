@@ -109,9 +109,12 @@ def release_shards(
     for position, (source, pairs) in enumerate(sorted(tasks.items())):
         pairs.sort()
         slug = re.sub(r"[^a-z0-9]+", "_", source.lower()).strip("_")
-        chunks = [pairs[:FIRST_SHARD_SIZE]]
-        chunks.extend(pairs[index : index + SHARD_SIZE] for index in range(FIRST_SHARD_SIZE, len(pairs), SHARD_SIZE))
-        for teacher, placement in slots.items():
+        for teacher_index, (teacher, placement) in enumerate(slots.items()):
+            offset = teacher_index % len(pairs)
+            first = pairs[offset : offset + FIRST_SHARD_SIZE]
+            remaining = pairs[:offset] + pairs[offset + len(first) :]
+            chunks = [first]
+            chunks.extend(remaining[index : index + SHARD_SIZE] for index in range(0, len(remaining), SHARD_SIZE))
             identity = identities[teacher]
             slot = placement.slots[0]
             for index, chunk in enumerate(chunks):
