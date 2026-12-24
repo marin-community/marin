@@ -48,16 +48,17 @@ SOURCE_ID = source_identifier(SourceOrigin.AI_AND, DATASET, "train", None)
 VERSION = "2026.12.24.1"
 README_SHA256 = "e7ead5c934361e48c21ffcaf6ddc97936c7a363f8f14442b3341164b1070f58d"
 TASKS_INPUT = "tasks"
+TASKS_FILE = "tasks.jsonl"
 WORKSPACE = "/app"
 SETUP_PATH = "/seeds/setup.sh"
-DOCKERFILE = """FROM python:3.12.13-bookworm
+DOCKERFILE = f"""FROM python:3.12.13-bookworm
 RUN pip install --no-cache-dir pytest numpy
 RUN apt-get update \\
  && apt-get install -y --no-install-recommends \\
       gzip coreutils findutils grep sed gawk file jq curl ca-certificates tmux \\
       asciinema \\
  && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
+WORKDIR {WORKSPACE}
 ENV UV_INSTALL_DIR=/usr/local/bin
 ENV UV_CACHE_DIR=/opt/uv/cache
 RUN set -eux; \\
@@ -72,8 +73,8 @@ RUN set -eux; \\
 """
 # Let setup write its fixtures, then remove the hidden test copy and the setup script itself.
 _SETUP_COMMAND = (
-    f"mkdir -p {WORKSPACE} /tests /solution && bash {SETUP_PATH} 2>/dev/null || true; "
-    f"rm -f {SETUP_PATH} /tests/*.py; rm -rf /solution/*"
+    f"mkdir -p {WORKSPACE} /tests /solution && bash {SETUP_PATH}; "
+    f"status=$?; rm -f {SETUP_PATH} /tests/*.py; rm -rf /solution/*; exit $status"
 )
 
 
@@ -112,7 +113,7 @@ def _quarantined_tasks(path: str) -> frozenset[str]:
 
 
 def _quarantined(context: ConversionContext) -> frozenset[str]:
-    path = context.inputs[TASKS_INPUT] / "tasks.jsonl"
+    path = context.inputs[TASKS_INPUT] / TASKS_FILE
     return _quarantined_tasks(str(path))
 
 
@@ -197,7 +198,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 convert=convert,
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,
-                inputs={TASKS_INPUT: HfSource(REPO, REVISION, ("tasks.jsonl",), SourceFormat.JSONL)},
+                inputs={TASKS_INPUT: HfSource(REPO, REVISION, (TASKS_FILE,), SourceFormat.JSONL)},
             ),
         )
     ]

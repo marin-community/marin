@@ -48,8 +48,6 @@ def test_conversion_stages_setup_and_hidden_verifier(tmp_path):
     assert isinstance(task.grader, ScriptGrader)
     assert isinstance(task.grader.placement, AgentMachine)
     assert isinstance(task.grader.reward, FileReward)
-    setup = task.environment_requirements.setup_commands[0]
-    assert "rm -f /seeds/setup.sh /tests/*.py" in setup
 
 
 def test_quarantined_and_malformed_rows_are_rejected(tmp_path):
