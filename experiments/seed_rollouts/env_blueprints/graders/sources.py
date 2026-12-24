@@ -15,9 +15,13 @@ should have.
 The job that applies these is ``env_blueprints/build_graders.py``.
 """
 
+import gzip
+import hashlib
 import inspect
 import json
 import logging
+import random
+import re
 import time
 import urllib.error
 import urllib.request
@@ -28,7 +32,10 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow.parquet as pq
-from huggingface_hub import HfApi, hf_hub_download
+from huggingface_hub import HfApi, HfFileSystem, hf_hub_download
+from taskcompendium.grader import verifyit_package
+from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import JudgeSpec
 
 from experiments.seed_rollouts.env_blueprints.graders import cadquery_solid, latex_figure
 from experiments.seed_rollouts.env_blueprints.graders import svg_figure as svg_grading
@@ -44,6 +51,10 @@ except ImportError:  # The job that builds the SMILES graders installs rdkit.
 logger = logging.getLogger("blueprint-grader-sources")
 
 GRADER_TIMEOUT = 1800.0
+POOL_SEED = 20261217
+POOL_SOURCE_CAP = 20_000
+SHARD_SHUFFLE_THRESHOLD = 30
+MIN_SAMPLED_SHARDS = 20
 ANSWER_PATH = "/workspace/answer.txt"
 SCRIPT_CWD = "/workspace"
 
@@ -65,7 +76,7 @@ RULES: tuple[GradeRule, ...] = (
         source="sagawa/ZINC-canonicalized",
         repo="sagawa/ZINC-canonicalized",
         revision="5497e797c551617bc1d94a859e4f3429f3d0b32d",
-        shape="parquet_by_index",
+        shape="sampled_parquet_by_index",
         build="smiles",
         reference_fields=("smiles",),
     ),
@@ -81,10 +92,7 @@ RULES: tuple[GradeRule, ...] = (
         source="crawlshark/text-to-svg",
         repo="crawlshark/text-to-svg",
         revision="83cc50128306547b9cd57db5cf962f427dcb553b",
-        # Its 1,233 parquet shards each carry a preview PNG that a pool grader never needs, so the
-        # identifier, prompt and reference SVG come from the dataset server, which serves the image as a
-        # URL and the SVG as text.
-        shape="server_by_id",
+        shape="sampled_parquet_by_id",
         build="svg_drawing",
         reference_fields=("id", "prompt", "svg"),
     ),
@@ -164,9 +172,9 @@ RULES: tuple[GradeRule, ...] = (
         source="kyhe/spec-first-geometry-tikz",
         repo="kyhe/spec-first-geometry-tikz",
         revision="7656a85f9dedd2338c310cf5c85f37064757f8bb",
-        shape="jsonl_by_scene",
+        shape="train_jsonl_by_scene",
         build="tikz_figure",
-        reference_fields=("tikz", "description", "messages"),
+        reference_fields=("id", "tikz", "description", "messages"),
     ),
     GradeRule(
         source="alea-institute/alea-web-svg",
@@ -174,7 +182,7 @@ RULES: tuple[GradeRule, ...] = (
         revision="f09291b2fc865ffaab910faa1ca96d64dbd18d4d",
         shape="parquet_by_id",
         build="alea_gold",
-        reference_fields=("id", "task", "text", "meta"),
+        reference_fields=("id", "task", "text", "meta", "prompt_chars"),
     ),
 )
 
@@ -273,6 +281,15 @@ def tikz_grader(row: dict[str, Any]) -> tuple[dict[str, Any], str | None] | None
     """A render-comparison grader whose reference is the source's own TikZ, and the prompt without it."""
     reference = str(row.get("code") or row.get("tikz") or "").strip()
     if not reference:
+        reference = next(
+            (
+                str(message.get("content") or "").strip()
+                for message in row.get("messages") or []
+                if message.get("role") == "assistant"
+            ),
+            "",
+        )
+    if not reference:
         return None
     prompt = str(row.get("prompt") or "").strip()
     repaired = f"Create the TikZ diagram this specification describes.\n\n{prompt}" if prompt else None
@@ -280,21 +297,55 @@ def tikz_grader(row: dict[str, Any]) -> tuple[dict[str, Any], str | None] | None
     return script_grader(latex_figure, config), repaired
 
 
-def svg_grader(row: dict[str, Any]) -> tuple[dict[str, Any], None] | None:
-    """A render grader that holds the drawing to the reference's own canvas and no embedded text."""
+def svg_workspace_row(row: dict[str, Any], task: str) -> dict[str, Any] | None:
     reference = str(row.get("svg") or "").strip()
-    if not reference:
-        return None
     declared = svg_canvas(reference)
     if declared is None:
         return None
-    config = {"canvas": [declared[0], declared[1]], "forbid_text": True}
-    return script_grader(svg_grading, config), None
+    path = "/workspace/drawing.svg"
+    config = {
+        "answer_path": path,
+        "canvas": list(declared),
+        "forbid_text": True,
+        "reference_path": "/tests/reference.svg.gz",
+    }
+    grader = script_grader(svg_grading, config)
+    grader["answer_path"] = None
+    resource = inline_resource("reference.svg.gz", gzip.compress(reference.encode(), mtime=0))
+    prompt = (
+        f"{task.rstrip()}\n\nSave the finished SVG at `{path}`. Build and render it with your tools in small edits. "
+        "Use your final message to confirm the file is ready."
+    )
+    return {
+        "grader": grader,
+        "environment": None,
+        "verifier_resources": [resource.model_dump(mode="json")],
+        "output_paths": [path],
+        "answer_type": "file",
+        "task": prompt,
+    }
 
 
-def alea_grader(row: dict[str, Any]) -> tuple[dict[str, Any], None] | None:
-    """A numeric grader over the source's own gold, for the task types whose answer is one number."""
+ALEA_ANSWER_MARKER = re.compile(r"\n\s*(?:### Response|\[Response\]|(?:Response|Reply|Answer|Result):)\s*$")
+
+
+def alea_prompt_and_answer(text: str, boundary: int) -> tuple[str, str]:
+    prompt = text[:boundary].removeprefix("<|start|><|user|>").split("<|eot|>", 1)[0]
+    prompt = ALEA_ANSWER_MARKER.sub("", prompt).strip()
+    answer = text[boundary:].split("<|eot|>", 1)[0].strip()
+    return prompt, answer
+
+
+def alea_grader(row: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
+    """Use the source's prompt boundary and held-out answer for each ALEA task format."""
     task = str(row.get("task") or "")
+    text = row.get("text") or ""
+    boundary = row.get("prompt_chars")
+    if not isinstance(boundary, int) or not 0 < boundary < len(text):
+        return None
+    prompt, answer = alea_prompt_and_answer(text, boundary)
+    if not prompt or not answer:
+        return None
     try:
         meta = json.loads(row.get("meta") or "{}")
     except json.JSONDecodeError:
@@ -304,9 +355,16 @@ def alea_grader(row: dict[str, Any]) -> tuple[dict[str, Any], None] | None:
         parameters = {"expected": f"{gold['area']:.2f}", "tolerance_abs": 0.51, "tolerance_rel": 0.001}
     elif task == "count" and isinstance(gold.get("n"), int | float):
         parameters = {"expected": f"{gold['n']}", "tolerance_abs": 0.0, "tolerance_rel": 0.0}
+    elif task == "svg2json" and isinstance(gold.get("json"), dict):
+        return verifyit_grader("structured_exact", {"expected": gold["json"]}), prompt
+    elif task in {"json2svg", "edit_fill", "edit_move"} and (reference := svg_grading.extract(answer)):
+        return script_grader(svg_grading, {"reference": reference, "exact_markup": True}), prompt
+    elif task in {"bbox", "hit", "describe"}:
+        judge = verifyit_package(JudgeSpec(question=prompt, references=(answer,))).grader
+        return judge.model_dump(mode="json"), prompt
     else:
         return None
-    return verifyit_grader("numeric", parameters), None
+    return verifyit_grader("numeric", parameters), prompt
 
 
 def cadquery_grader(row: dict[str, Any]) -> tuple[dict[str, Any], str | None] | None:
@@ -348,7 +406,11 @@ def threejs_workspace_row(task: str) -> dict[str, Any] | None:
     script = Path(__file__).parent / "threejs_scene.js"
     grader = node_script_grader(script, {"answer_path": SCENE_PATH, "min_screenshot_bytes": 3000})
     grader["answer_path"] = None
-    prompt = f"{task.rstrip()}\n\nSave the complete HTML file at `{SCENE_PATH}` in your workspace before you answer."
+    prompt = (
+        f"{task.rstrip()}\n\nSave the complete HTML file at `{SCENE_PATH}`. Use your tools to write and test the scene "
+        "in small edits, with one component per call. Use loops or reusable geometry for repeated details. "
+        "Once the file renders, send a brief completion note."
+    )
     return {
         "grader": grader,
         "environment": None,
@@ -364,7 +426,6 @@ BUILDERS = {
     "exact": exact_grader,
     "latex_expression": latex_expression_grader,
     "tikz_figure": tikz_grader,
-    "svg_drawing": svg_grader,
     "alea_gold": alea_grader,
     "cadquery": cadquery_grader,
 }
@@ -430,6 +491,9 @@ def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
 
 def upstream_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
     """The upstream rows this rule needs, in the order the source stores them."""
+    if rule.shape.startswith("sampled_parquet"):
+        yield from sampled_parquet_rows(rule)
+        return
     if rule.shape.startswith("server"):
         yield from server_rows(rule)
         return
@@ -439,11 +503,64 @@ def upstream_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
         for name in HfApi().list_repo_files(rule.repo, repo_type="dataset", revision=rule.revision)
         if name.endswith(suffix)
     )
+    if rule.shape.startswith("train_"):
+        files = [name for name in files if "train" in name.lower()]
     if not files:
         raise ValueError(f"{rule.source} has no {suffix} files at {rule.revision}")
     for name in files:
         local = hf_hub_download(rule.repo, name, repo_type="dataset", revision=rule.revision)
         yield from rows_of_file(rule, name, local)
+
+
+def sampled_parquet_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
+    """Replay the v4 seed pool sampler while reading only the selected reference columns."""
+    files = sorted(
+        name
+        for name in HfApi().list_repo_files(rule.repo, repo_type="dataset", revision=rule.revision)
+        if name.endswith(".parquet") and not name.startswith(".")
+    )
+    files = [name for name in files if "train" in name.lower()] or files
+    if not files:
+        raise ValueError(f"{rule.source} has no parquet files at {rule.revision}")
+    slug = rule.source.lower().replace("/", "_").replace("-", "_")
+    digest = hashlib.sha256(f"{POOL_SEED}:{slug}".encode()).digest()
+    rng = random.Random(int.from_bytes(digest[:8], "big"))
+    if len(files) > SHARD_SHUFFLE_THRESHOLD:
+        random.Random(rng.randint(0, 2**63)).shuffle(files)
+
+    filesystem = HfFileSystem()
+    sources: list[tuple[str, int]] = []
+    total = 0
+    for file in files:
+        path = f"datasets/{rule.repo}@{rule.revision}/{file}"
+        with filesystem.open(path, "rb", cache_type="none") as handle:
+            size = pq.read_metadata(handle).num_rows
+        sources.append((path, size))
+        total += size
+        if len(files) > SHARD_SHUFFLE_THRESHOLD and len(sources) >= MIN_SAMPLED_SHARDS and total >= 2 * POOL_SOURCE_CAP:
+            break
+
+    chosen = sorted(rng.sample(range(total), POOL_SOURCE_CAP)) if total > POOL_SOURCE_CAP else list(range(total))
+    logger.info("%s: selected %d of %d upstream rows in %d files", rule.source, len(chosen), total, len(sources))
+    offset = 0
+    position = 0
+    for path, size in sources:
+        if position == len(chosen):
+            break
+        if chosen[position] >= offset + size:
+            offset += size
+            continue
+        with filesystem.open(path, "rb", cache_type="none") as handle:
+            parquet = pq.ParquetFile(handle, pre_buffer=True)
+            for index in range(parquet.num_row_groups):
+                end = offset + parquet.metadata.row_group(index).num_rows
+                start = position
+                while position < len(chosen) and chosen[position] < end:
+                    position += 1
+                if position > start:
+                    table = parquet.read_row_group(index, columns=rule.reference_fields)
+                    yield from table.take([row - offset for row in chosen[start:position]]).to_pylist()
+                offset = end
 
 
 def rows_of_file(rule: GradeRule, name: str, local: str) -> Iterator[dict[str, Any]]:

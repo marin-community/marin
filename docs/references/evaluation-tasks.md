@@ -421,6 +421,10 @@ from its base, a Dockerfile and its setup files, or a canonical Atlas `task_spec
 verbatim with its native context, tools, environment, verifier resources, and inline grader. When a
 row has no `task_spec`, the driver deserializes any serialized `TaskSpec` grader from `GRADER` and
 falls back to `NoGrader` (recording the pool's grading terms in its contract) when none is present.
+For these rows, set `ANSWER_TYPE` to `json` for a verifier that compares a complete JSON value.
+`VERIFIER_RESOURCES` can hold an inline JSON array of task resources or the S3 path to the same
+array. Use the array's SHA-256 digest as the object's filename, followed by `.json`, so a shard
+can verify the bundle before staging it in the grader.
 The driver runs any standard `AgentEpisode` harness (`pi`, `opencode`, `shell`, `terminus-2`,
 `mini-swe-agent`).
 

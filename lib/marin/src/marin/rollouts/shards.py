@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import base64
 import dataclasses
+import hashlib
 import json
 import logging
 import math
@@ -81,6 +82,7 @@ from taskcompendium.models import (
     ConversationInput,
     EnvironmentRequirements,
     Grader,
+    JsonValueAnswer,
     NoGrader,
     PlainText,
     ResourceGroups,
@@ -363,6 +365,7 @@ def disk_gb(environment: str | None) -> tuple[int | None, int]:
 
 
 _GRADER_ADAPTER: TypeAdapter[Grader] = TypeAdapter(Grader)
+_VERIFIER_RESOURCES_ADAPTER: TypeAdapter[tuple[TaskResource, ...]] = TypeAdapter(tuple[TaskResource, ...])
 
 
 def _row_grader(raw_grader: str | None) -> Grader:
@@ -374,6 +377,16 @@ def _row_grader(raw_grader: str | None) -> Grader:
         except ValidationError:
             pass
     return NoGrader(reason=NO_GRADER_REASON, contract={"grader": raw_grader or ""})
+
+
+def _verifier_resources(value: str | None) -> tuple[TaskResource, ...]:
+    if value and value.startswith("s3://"):
+        path = StoragePath(value)
+        payload = path.read_bytes()
+        if path.name != f"{hashlib.sha256(payload).hexdigest()}.json":
+            raise ValueError(f"Verifier resource bundle digest does not match {path}")
+        return _VERIFIER_RESOURCES_ADAPTER.validate_json(payload)
+    return _VERIFIER_RESOURCES_ADAPTER.validate_json(value or "[]")
 
 
 def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) -> TaskSpec:
@@ -441,6 +454,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         "applied_disk_gb": str(applied_disk),
     }
     _, uploaded = setup_files(row["ENVIRONMENT_FILES"]) if shard.agentic else ({}, {})
+    answer_type = AnswerType(row.get("ANSWER_TYPE") or AnswerType.TEXT.value)
     return TaskSpec(
         id=row[POOL_TASK_KEY],
         source=Source(
@@ -457,12 +471,10 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         ),
         resources=ResourceGroups(
             worker=tuple(_inline_file(path, payload) for path, payload in sorted(uploaded.items())),
-            verifier=tuple(
-                TaskResource.model_validate(resource) for resource in json.loads(row.get("VERIFIER_RESOURCES") or "[]")
-            ),
+            verifier=_verifier_resources(row.get("VERIFIER_RESOURCES")),
         ),
-        answer_type=AnswerType(row.get("ANSWER_TYPE") or AnswerType.TEXT.value),
-        answer_format=PlainText(),
+        answer_type=answer_type,
+        answer_format=JsonValueAnswer() if answer_type is AnswerType.JSON else PlainText(),
         output_paths=tuple(json.loads(row.get("OUTPUT_PATHS") or "[]")),
         grader=_row_grader(row["GRADER"]),
         tags=(SEED_TASK_TAG,),

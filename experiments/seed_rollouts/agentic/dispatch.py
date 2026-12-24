@@ -40,10 +40,10 @@ PRIORITY = {"cw-us-west-01a": "batch", "cw-rno2a": "interactive", "cw-us-east-02
 START_GAP_SECONDS = 20
 
 
-def job_name(teacher: str, slot: Slot, backend: str = "daytona") -> str:
+def job_name(slot: Slot, backend: str = "daytona", prefix: str | None = None) -> str:
     """A short stable name for one slot's runner."""
     endpoint = slot.endpoint.rsplit("/", 1)[-1]
-    prefix = "seed-agentic-lean" if backend == "local" else "seed-agentic"
+    prefix = prefix or ("seed-agentic-lean" if backend == "local" else "seed-agentic")
     return f"{prefix}-{endpoint}-s{slot.stream}"
 
 
@@ -54,6 +54,8 @@ def submit_arguments(
     out_root: str,
     start_delay: float = 0.0,
     backend: str = "daytona",
+    job_prefix: str | None = None,
+    concurrency_override: int | None = None,
 ) -> list[str]:
     """The detached submission of one slot's runner."""
     if backend == "local":
@@ -86,7 +88,7 @@ def submit_arguments(
         "--target-cluster",
         slot.region,
         "--job-name",
-        job_name(teacher, slot, backend=backend),
+        job_name(slot, backend=backend, prefix=job_prefix),
         *profile,
         "--enable-extra-resources",
         "--priority",
@@ -122,7 +124,7 @@ def submit_arguments(
         "--endpoint",
         slot.endpoint,
         "--concurrency",
-        str(concurrency),
+        str(concurrency if concurrency_override is None else concurrency_override),
         "--stream",
         str(slot.stream),
         "--out-root",
@@ -133,10 +135,10 @@ def submit_arguments(
     ]
 
 
-def running_roots() -> set[str]:
+def running_roots(prefix: str) -> set[str]:
     """The job names Iris reports as running for this lane."""
     result = subprocess.run(
-        ["uv", "run", "iris", "--cluster", CLUSTER, "job", "list", "--prefix", "/benfeuer/seed-agentic-teacher"],
+        ["uv", "run", "iris", "--cluster", CLUSTER, "job", "list", "--prefix", f"/benfeuer/{prefix}-teacher"],
         cwd=REPO,
         capture_output=True,
         text=True,
@@ -145,7 +147,7 @@ def running_roots() -> set[str]:
     running = set()
     for line in result.stdout.splitlines():
         fields = line.split()
-        if len(fields) >= 2 and fields[0].startswith("/benfeuer/seed-agentic-teacher-") and fields[1] == "running":
+        if len(fields) >= 2 and fields[0].startswith(f"/benfeuer/{prefix}-teacher-") and fields[1] == "running":
             running.add(fields[0].rsplit("/", 1)[-1])
     return running
 
@@ -163,6 +165,8 @@ def main() -> None:
     parser.add_argument("--manifest", default=MANIFEST, help="Dispatchable manifest parquet.")
     parser.add_argument("--out-root", default=OUT_ROOT, help="Root for rollouts, archives and the ledger.")
     parser.add_argument("--backend", choices=("daytona", "local"), default="daytona", help="Sandbox backend.")
+    parser.add_argument("--job-prefix", help="Iris root prefix for this production queue revision.")
+    parser.add_argument("--concurrency", type=int, help="Override the number of sandboxes per teacher slot.")
     parser.add_argument("--dry-run", action="store_true", help="Print the submissions without running them.")
     parser.add_argument(
         "--only-missing",
@@ -170,7 +174,10 @@ def main() -> None:
         help="Submit only streams whose root job is not running, so a lost stream is healed without touching the rest.",
     )
     arguments = parser.parse_args()
-    running = running_roots() if arguments.only_missing else None
+    prefix = arguments.job_prefix or ("seed-agentic-lean" if arguments.backend == "local" else "seed-agentic")
+    if arguments.concurrency is not None and arguments.concurrency < 1:
+        parser.error("--concurrency must be positive")
+    running = running_roots(prefix) if arguments.only_missing else None
     submitted = []
     launched = 0
     for teacher, placement in placements().items():
@@ -179,7 +186,7 @@ def main() -> None:
         for slot in placement.slots:
             if f"{teacher}:{slot.stream}" in arguments.skip:
                 continue
-            if running is not None and job_name(teacher, slot, backend=arguments.backend) in running:
+            if running is not None and job_name(slot, backend=arguments.backend, prefix=prefix) in running:
                 continue
             command = submit_arguments(
                 teacher,
@@ -188,6 +195,8 @@ def main() -> None:
                 arguments.out_root,
                 start_delay=launched * START_GAP_SECONDS,
                 backend=arguments.backend,
+                job_prefix=prefix,
+                concurrency_override=arguments.concurrency,
             )
             launched += 1
             if arguments.dry_run:

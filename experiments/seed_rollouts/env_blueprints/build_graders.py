@@ -32,11 +32,13 @@ from experiments.seed_rollouts.env_blueprints.graders.sources import (
     RULES,
     GradeRule,
     grader_for,
+    svg_workspace_row,
     threejs_workspace_row,
     upstream_rows,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("blueprint-graders")
 
 POOL = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.v3.parquet"
@@ -74,8 +76,8 @@ def pool_rows(pool: str, sources: frozenset[str]) -> dict[str, list[dict[str, An
 
 def identity(rule: GradeRule) -> dict[str, Any]:
     """The upstream join: rows keyed by their id, by their own scene text, or in the source's order."""
-    keyed: dict[str, dict[str, Any]] = {}
-    scenes: dict[str, dict[str, Any]] = {}
+    keyed: dict[str | tuple[str, str], dict[str, Any]] = {}
+    scenes: dict[str, list[tuple[str, dict[str, Any]]]] = collections.defaultdict(list)
     ordered: list[dict[str, Any]] = []
     for row in upstream_rows(rule):
         ordered.append(row)
@@ -83,17 +85,18 @@ def identity(rule: GradeRule) -> dict[str, Any]:
             key = row.get("id")
             if key is None:
                 raise ValueError(f"{rule.source} has an upstream row without an id")
-            keyed[str(key)] = row
+            identity_key = (str(key), row["text"].strip()) if rule.build == "alea_gold" else str(key)
+            keyed[identity_key] = row
         elif rule.shape.endswith("by_scene"):
-            reference = textual_reference(row)
+            reference = scene_reference(row)
             if reference is not None:
-                scenes[probe_text(reference)] = row
+                scenes[probe_text(reference)].append((reference, row))
     return {"keyed": keyed, "ordered": ordered, "scenes": scenes}
 
 
 def scene_of(task: str) -> str | None:
     """The scene a geometry task states, which is the source's own description after its marker."""
-    return scene_after_marker(task)
+    return scene_after_marker(task) or " ".join(task.split())
 
 
 def probe_text(task: str) -> str:
@@ -109,7 +112,32 @@ def scene_after_marker(text: str) -> str | None:
     position = text.rfind(SCENE_MARKER)
     if position < 0:
         return None
-    return probe_text(text[position + len(SCENE_MARKER) :].lstrip(": \n\t"))
+    return " ".join(text[position + len(SCENE_MARKER) :].split())
+
+
+def scene_reference(row: dict[str, Any]) -> str | None:
+    for message in row.get("messages") or []:
+        if message.get("role") == "user":
+            return scene_of(str(message.get("content") or ""))
+    if description := row.get("description"):
+        return scene_of(description)
+    return None
+
+
+def scene_join(task: str, task_id: str, scenes: dict[str, list[tuple[str, dict[str, Any]]]]) -> dict[str, Any] | None:
+    scene = scene_of(task)
+    if not scene:
+        return None
+    possibilities = scenes.get(probe_text(scene), ())
+    exact = [row for reference, row in possibilities if reference == scene]
+    if exact:
+        # The two training files can describe the same geometry with different renderers.
+        # Match the original explicit id when available, then use a reference for the exact scene.
+        return next((row for row in exact if str(row.get("id")) == task_id), exact[0])
+    candidates = [row for reference, row in possibilities if scene.startswith(reference)]
+    if len(candidates) > 1 and any(row != candidates[0] for row in candidates[1:]):
+        return None
+    return candidates[0] if candidates else None
 
 
 def textual_reference(row: dict[str, Any]) -> str | None:
@@ -133,10 +161,11 @@ def textual_reference(row: dict[str, Any]) -> str | None:
     return None
 
 
-def stated_composition(task: str) -> str | None:
-    """The heavy-atom composition a composition task asks for, as the pool's own text states it."""
-    found = re.search(r"composition:\s*(\S+)", task)
-    return found.group(1) if found else None
+def legacy_composition(smiles: str) -> str:
+    """Replay the old prompt's formula only to validate the sampled row identity."""
+    tokens = re.findall(r"Cl|Br|[BCNOPSFIbcnops]", smiles)
+    counts = collections.Counter(atom.upper() if len(atom) == 1 else atom for atom in tokens)
+    return "".join(f"{atom}{count if count > 1 else ''}" for atom, count in sorted(counts.items()))
 
 
 NO_EXTRAS: dict[str, Any] = {
@@ -202,8 +231,10 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
             index = int(suffix)
             upstream = table["ordered"][index] if 0 <= index < len(table["ordered"]) else None
         elif rule.shape.endswith("by_scene"):
-            scene = scene_of(pool_row["TASK"])
-            upstream = table["scenes"].get(scene) if scene is not None else None
+            upstream = scene_join(pool_row["TASK"], suffix, table["scenes"])
+        elif rule.build == "alea_gold":
+            _, _, text = pool_row["TASK"].partition("\n\n## Text\n")
+            upstream = table["keyed"].get((suffix, text.strip()))
         else:
             upstream = table["keyed"].get(suffix)
         if upstream is None:
@@ -219,13 +250,20 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
                 }
             )
             continue
-        reference = textual_reference(upstream)
+        reference = None if rule.shape.endswith("by_scene") else textual_reference(upstream)
         if reference is not None and probe_text(reference) not in " ".join(pool_row["TASK"].split()):
             raise ValueError(
                 f"{pool_row['TASK_ID']} does not carry its upstream row's text; the join is misaligned\n"
                 f"pool: {' '.join(pool_row['TASK'].split())[-400:]}\n"
                 f"upstream: {' '.join(reference.split())[:400]}"
             )
+        if rule.build == "svg_drawing":
+            drawing = svg_workspace_row(upstream, pool_row["TASK"])
+            if drawing is None:
+                out.append(ungradeable(pool_row, rule.source, "the reference declares no SVG canvas"))
+            else:
+                out.append(built_row(pool_row, rule.source, drawing))
+            continue
         built = grader_for(rule, upstream)
         if built is None:
             out.append(
@@ -242,17 +280,11 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
             continue
         grader, repaired = built
         if rule.build == "smiles":
-            formula = str(grader["parameters"]["heavy_atom_formula"])
-            asked = stated_composition(pool_row["TASK"])
-            if asked is not None:
-                stated += 1
-                agree += int(asked == formula)
-                # The pool computed this composition from the row's own reference SMILES at build time, and
-                # it is the composition the task text asks for. Grading holds the answer to that same value,
-                # so a task and its grader cannot disagree; the agreement count reports how far the pool's
-                # derivation sits from RDKit's reading of the same reference.
-                grader["parameters"]["heavy_atom_formula"] = asked
-            repaired = None
+            match = re.search(r"composition:\s*(\S+)\s*$", pool_row["TASK"])
+            if match is None or match.group(1) != legacy_composition(upstream["smiles"]):
+                raise ValueError(f"{pool_row['TASK_ID']} did not match the original sampled SMILES composition")
+            stated += 1
+            agree += int(match.group(1) == grader["parameters"]["heavy_atom_formula"])
         out.append(
             {
                 "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
@@ -262,6 +294,7 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
                 "TASK": repaired,
                 "UNGRADEABLE_REASON": None,
                 **NO_EXTRAS,
+                "ANSWER_TYPE": "json" if grader.get("mode") == "structured_exact" else None,
             }
         )
     return out, {"stated_compositions": stated, "agreeing_compositions": agree}

@@ -10,6 +10,8 @@ canvas without text, which is the constraint such prompts state. Grading runs as
 own machine, so it needs only ``rsvg-convert`` and Pillow from the environment.
 """
 
+import gzip
+import io
 import json
 import os
 import re
@@ -75,20 +77,20 @@ def render(svg: str, workdir: Path, name: str) -> bytes | None:
 
 
 def similarity(left: bytes, right: bytes) -> float:
-    """One minus the mean absolute difference of two rasters as downscaled grayscale, in [0, 1]."""
+    """Compare color and coverage on pixels drawn by either downscaled raster."""
     if Image is None:
         raise RuntimeError("Pillow is required to compare renders")
 
-    def grayscale(data: bytes) -> list[int]:
-        with tempfile.NamedTemporaryFile(suffix=".png") as handle:
-            handle.write(data)
-            handle.flush()
-            with Image.open(handle.name) as image:
-                return list(image.convert("L").resize((COMPARE_SIZE, COMPARE_SIZE)).getdata())
+    def pixels(data: bytes) -> list[tuple[int, int, int, int]]:
+        with Image.open(io.BytesIO(data)) as image:
+            return list(image.convert("RGBa").resize((COMPARE_SIZE, COMPARE_SIZE)).getdata())
 
-    first, second = grayscale(left), grayscale(right)
-    difference = sum(abs(a - b) for a, b in zip(first, second, strict=True)) / len(first)
-    return 1.0 - difference / 255.0
+    differences = [
+        max(abs(a - b) for a, b in zip(first, second, strict=True))
+        for first, second in zip(pixels(left), pixels(right), strict=True)
+        if first[3] or second[3]
+    ]
+    return 1.0 - sum(differences) / (255 * len(differences)) if differences else 0.0
 
 
 def score(answer: str, config: dict, workdir: Path) -> tuple[float, dict]:
@@ -108,8 +110,14 @@ def score(answer: str, config: dict, workdir: Path) -> tuple[float, dict]:
     if config.get("forbid_text") and re.search(r"<text\b", svg, re.IGNORECASE):
         return 0.0, {"reason": "text_in_drawing"}
     reference_svg = config.get("reference")
+    if reference_path := config.get("reference_path"):
+        with gzip.open(reference_path, "rt") as handle:
+            reference_svg = handle.read()
     if not reference_svg:
         return 1.0, {"reason": "renders", "canvas": list(declared)}
+    if config.get("exact_markup"):
+        matches = ET.canonicalize(svg, strip_text=True) == ET.canonicalize(reference_svg, strip_text=True)
+        return float(matches), {"reason": "markup_matches" if matches else "markup_differs"}
     reference = render(reference_svg, workdir, "reference")
     if reference is None:
         raise RuntimeError("the task's reference SVG does not render, so the task is malformed")

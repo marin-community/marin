@@ -31,10 +31,11 @@ from taskcompendium.models import (
     TextMessage,
     VerifyitGrader,
 )
+from taskcompendium.submission import require_submission_compatibility
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
-from verifyit.spec import MathSpec
+from verifyit.spec import MathSpec, StructuredExactSpec
 
 CHAT_SOURCE = "MBZUAI/medix-rl-data"
 AGENTIC_SOURCE = "math_tir"
@@ -627,7 +628,7 @@ def test_canonical_atlas_task_spec_preserves_grader_and_context(tmp_path):
         answer_format=PlainText(),
         grader=pkg.grader,
     )
-    row = {**pool_row("fixture:atlas-1"), "task_spec": canonical.model_dump_json()}
+    row = {**pool_row("fixture:atlas-1", mode="agentic"), "task_spec": canonical.model_dump_json()}
     fixture = shard(str(tmp_path / "pool.parquet"), ("fixture:atlas-1",), agentic=True, harness="shell")
 
     built = shards.seed_task_spec(row, shard=fixture, source_row="fixture-source-1:0")
@@ -646,6 +647,21 @@ def test_canonical_atlas_task_spec_preserves_grader_and_context(tmp_path):
     loaded_cases = list(EvaluationCorpus(corpus_root).cases())
     assert len(loaded_cases) == 1
     assert loaded_cases[0].task.id == "fixture:atlas-1"
+
+
+def test_json_pool_row_supplies_the_structured_verifier_envelope(tmp_path):
+    key = "fixture:json-1"
+    grader = verifyit_package(StructuredExactSpec(expected={"width": 100})).grader
+    row = {
+        **pool_row(key, environment="FROM python:3.12-slim\n", mode="agentic"),
+        "ANSWER_TYPE": "json",
+        "GRADER": grader.model_dump_json(),
+    }
+    fixture = shard(str(tmp_path / "pool.parquet"), (key,), agentic=True, harness="shell")
+    task = shards.seed_task_spec(row, shard=fixture, source_row=key)
+
+    require_submission_compatibility(task)
+    assert task.answer_type is AnswerType.JSON
 
 
 def test_serialized_grader_column_is_deserialized_inline(tmp_path):

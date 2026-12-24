@@ -54,16 +54,16 @@ def grader_rows(path: str, source: str) -> dict[str, dict[str, Any]]:
     return {row["POOL_TASK_KEY"]: row for row in rows}
 
 
-def pool_rows(source: str, keys: frozenset[str]) -> list[dict[str, Any]]:
+def pool_rows(pool: str, source: str, keys: frozenset[str]) -> list[dict[str, Any]]:
     """The pool rows of the pilot's tasks, in pool order."""
-    with StoragePath(POOL).open("rb") as stream:
-        table = pq.read_table(stream, filters=[("SOURCE", "=", source)])
-    return [row for row in table.to_pylist() if row["POOL_TASK_KEY"] in keys]
+    with StoragePath(pool).open("rb") as stream:
+        table = pq.read_table(stream, filters=[("SOURCE", "=", source), ("POOL_TASK_KEY", "in", list(keys))])
+    return table.to_pylist()
 
 
 def write_pool(path: str, rows: list[dict[str, Any]], schema: pa.Schema) -> str:
     """Write the pilot pool revision and return its content hash, which is its revision name."""
-    extended = pa.schema([*schema, *[pa.field(name, kind) for name, kind in ADDED]])
+    extended = pa.schema([*schema, *[pa.field(name, kind) for name, kind in ADDED if name not in schema.names]])
     table = pa.Table.from_pylist(rows, schema=extended)
     sink = pa.BufferOutputStream()
     pq.write_table(table, sink, compression="zstd")
@@ -72,6 +72,15 @@ def write_pool(path: str, rows: list[dict[str, Any]], schema: pa.Schema) -> str:
     destination.parent.mkdirs()
     destination.write_bytes(payload)
     return hashlib.sha256(payload).hexdigest()
+
+
+def bound_rows(pool: str, source: str, count: int) -> list[dict[str, Any]]:
+    """Select tasks that already carry a canonical graded TaskSpec in the pool."""
+    columns = ["POOL_TASK_KEY", "GRADER", "task_spec"]
+    with StoragePath(pool).open("rb") as stream:
+        table = pq.read_table(stream, filters=[("SOURCE", "=", source)], columns=columns)
+    keys = sorted(row["POOL_TASK_KEY"] for row in table.to_pylist() if row["GRADER"] and row["task_spec"])[:count]
+    return pool_rows(pool, source, frozenset(keys))
 
 
 def main() -> None:
@@ -86,53 +95,33 @@ def main() -> None:
     parser.add_argument("--harness", default="pi", help="Agent harness the pilot shard runs.")
     parser.add_argument("--out", required=True, help="Where to publish the pilot manifest.")
     parser.add_argument("--graders", default=GRADERS)
+    parser.add_argument("--exclude-graders", help="Skip keys graded in an earlier source binding.")
     parser.add_argument("--pool", default=POOL)
+    parser.add_argument("--bound", action="store_true", help="Use the pool's existing canonical TaskSpecs.")
     arguments = parser.parse_args()
     configure_coreweave_s3()
 
-    decision = SOURCE_MODES[arguments.source]
-    document = environment_document(decision)
-    if document is None:
-        raise ValueError(f"{arguments.source} binds no blueprint, so there is no environment to pilot")
-    blueprint = BLUEPRINTS[decision.blueprint]
-    graders = grader_rows(arguments.graders, arguments.source)
-    graded = {key: row for key, row in graders.items() if row["GRADER"]}
-    if not graded:
-        raise ValueError(f"{arguments.source} has no graded rows in {arguments.graders}")
-    keys = sorted(graded)[: arguments.tasks]
     with StoragePath(arguments.pool).open("rb") as stream:
         schema = pq.read_schema(stream)
-    rows = pool_rows(arguments.source, frozenset(keys))
-    if len(rows) != len(keys):
-        raise ValueError(f"the pool carries {len(rows)} of the pilot's {len(keys)} tasks")
-    patched = []
-    for row in rows:
-        entry = graded[row["POOL_TASK_KEY"]]
-        patched.append(
-            {
-                **row,
-                # A source whose rows carry their own environment (the pinned Lean image with its
-                # workspace setup) keeps it; every other blueprinted source takes the blueprint's.
-                "ENVIRONMENT": entry["ENVIRONMENT"] or json.dumps(document, sort_keys=True),
-                "GRADER": entry["GRADER"],
-                "TASK": entry["TASK"] or row["TASK"],
-                "MODE": decision.mode.value,
-                # A piloted row carries the basis a dispatched row carries: the pilot is what decides
-                # whether the blueprint is ready, so the row must not be held while it is being proven.
-                "MODE_BASIS": ModeBasis.BLUEPRINT_READY.value,
-                "BENCHMARK": None,
-                "VERIFIER_RESOURCES": entry.get("VERIFIER_RESOURCES"),
-                "OUTPUT_PATHS": entry.get("OUTPUT_PATHS"),
-                "ANSWER_TYPE": entry.get("ANSWER_TYPE"),
-            }
+    if arguments.bound:
+        blueprint_key = "bound"
+        patched = bound_rows(arguments.pool, arguments.source, arguments.tasks)
+    else:
+        previous = grader_rows(arguments.exclude_graders, arguments.source) if arguments.exclude_graders else {}
+        excluded = frozenset(key for key, row in previous.items() if row["GRADER"])
+        blueprint_key, patched = blueprint_rows(
+            arguments.pool, arguments.source, arguments.graders, arguments.tasks, excluded
         )
+    if len(patched) != arguments.tasks:
+        raise ValueError(f"expected {arguments.tasks} proof tasks for {arguments.source}, got {len(patched)}")
+    patched.sort(key=lambda row: row["POOL_TASK_KEY"])
     destination = StoragePath(arguments.out)
     pool_path = f"{destination.parent}/pool.parquet"
     revision = write_pool(pool_path, patched, schema)
 
     identity = teachers()[arguments.teacher]
     shard = {
-        "shard_id": f"pilot-{arguments.source.lower().replace('/', '_').replace(':', '_')}-{blueprint.key}",
+        "shard_id": f"pilot-{arguments.source.lower().replace('/', '_').replace(':', '_')}-{blueprint_key}",
         "source": arguments.source,
         "teacher": arguments.teacher,
         "teacher_repo": identity.repo,
@@ -142,8 +131,8 @@ def main() -> None:
         "agentic": True,
         "harness": arguments.harness,
         "runner": "shard",
-        "task_ids": [graded[key]["TASK_ID"] for key in keys],
-        "task_keys": keys,
+        "task_ids": [row["TASK_ID"] for row in patched],
+        "task_keys": [row["POOL_TASK_KEY"] for row in patched],
         "atlas_source_id": None,
         "license_lineage": None,
         "sandbox_org": arguments.org,
@@ -161,18 +150,48 @@ def main() -> None:
         json.dumps(
             {
                 "source": arguments.source,
-                "blueprint": blueprint.key,
+                "blueprint": blueprint_key,
                 "pool": pool_path,
                 "pool_revision": revision,
                 "manifest": arguments.out,
-                "tasks": len(keys),
-                "graded_rows": len(graded),
+                "tasks": len(patched),
                 "piloted_at": datetime.now(UTC).isoformat(),
             },
             indent=1,
             sort_keys=True,
         )
     )
+
+
+def blueprint_rows(
+    pool: str, source: str, graders: str, count: int, excluded: frozenset[str]
+) -> tuple[str, list[dict[str, Any]]]:
+    decision = SOURCE_MODES[source]
+    document = environment_document(decision)
+    if document is None:
+        raise ValueError(f"{source} binds no blueprint")
+    blueprint = BLUEPRINTS[decision.blueprint]
+    graded = {key: row for key, row in grader_rows(graders, source).items() if row["GRADER"]}
+    keys = frozenset(sorted(graded.keys() - excluded)[:count])
+    patched = []
+    for row in pool_rows(pool, source, keys):
+        entry = graded[row["POOL_TASK_KEY"]]
+        patched.append(
+            {
+                **row,
+                "ENVIRONMENT": entry["ENVIRONMENT"] or json.dumps(document, sort_keys=True),
+                "GRADER": entry["GRADER"],
+                "TASK": entry["TASK"] or row["TASK"],
+                "MODE": decision.mode.value,
+                "MODE_BASIS": ModeBasis.BLUEPRINT_READY.value,
+                "BENCHMARK": None,
+                "VERIFIER_RESOURCES": entry.get("VERIFIER_RESOURCES"),
+                "OUTPUT_PATHS": entry.get("OUTPUT_PATHS"),
+                "ANSWER_TYPE": entry.get("ANSWER_TYPE"),
+                "task_spec": None,
+            }
+        )
+    return blueprint.key, patched
 
 
 if __name__ == "__main__":

@@ -83,21 +83,31 @@ def test_the_tikz_grader_drops_the_reference_code_from_the_task_text():
 
 
 def test_the_svg_grader_holds_the_drawing_to_the_reference_canvas():
-    built = sources.svg_grader({"svg": '<svg width="480" height="480"><rect/></svg>'})
+    built = sources.svg_workspace_row({"svg": '<svg width="480" height="480"><rect/></svg>'}, "Draw a rectangle.")
     assert built is not None
-    grader, _ = built
+    grader = built["grader"]
     config = json.loads(grader["env"]["VERIFY_TASK_CONFIG"])
     assert config["canvas"] == [480.0, 480.0]
     assert config["forbid_text"] is True
-    assert config["answer_path"] == grader["answer_path"]
+    assert built["output_paths"] == [config["answer_path"]]
+    assert "/tests/" + built["verifier_resources"][0]["path"] == config["reference_path"]
 
 
-def test_the_alea_grader_only_grades_the_task_types_whose_gold_is_one_number():
-    area = sources.alea_grader({"task": "area", "meta": json.dumps({"gold": {"area": 1256.64}})})
+@pytest.mark.parametrize("prefix, suffix", [("", ""), ("<|start|><|user|>\n", "<|eot|>\n<|assistant|>\n")])
+def test_the_alea_grader_binds_gold_without_showing_the_training_answer(prefix, suffix):
+    prompt = f'{prefix}What is the area of this circle?\n<svg><circle r="20"/></svg>\n{suffix}'
+    area = sources.alea_grader(
+        {
+            "task": "area",
+            "meta": json.dumps({"gold": {"area": 1256.64}}),
+            "text": f"{prompt}The area is 1256.64.<|eot|>",
+            "prompt_chars": len(prompt),
+        }
+    )
     assert area is not None
-    grader, _ = area
+    grader, task = area
     assert grader["parameters"]["expected"] == "1256.64"
-    assert sources.alea_grader({"task": "hit", "meta": json.dumps({"gold": {"hits": []}})}) is None
+    assert task == 'What is the area of this circle?\n<svg><circle r="20"/></svg>'
 
 
 def test_a_lean_row_serializes_a_grader_the_runtime_accepts():

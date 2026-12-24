@@ -82,6 +82,7 @@ SANDBOX_CPUS = 4
 SANDBOX_MEMORY_MB = 8192
 SANDBOX_DISK_MB = 10 * 1024
 DEFAULT_MAX_TOKENS = 32768
+SOURCE_MAX_TOKENS = {"ccore/ThreeJS-3D-Scenes-v2": 65536}
 MODEL_TURN_TIMEOUT = 3600.0
 """A single model reply's deadline: long enough for maximum reasoning effort on a long prompt."""
 EPISODE_TIMEOUT = 7200.0
@@ -115,7 +116,14 @@ def read_queue(manifest: str, teacher: str, region: str, stream: int) -> list[Qu
     return queue
 
 
-def run_config(teacher: Teacher, *, org: str, concurrency: int, backend: str = "daytona") -> EvaluationRunConfig:
+def run_config(
+    teacher: Teacher,
+    *,
+    org: str,
+    concurrency: int,
+    backend: str = "daytona",
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+) -> EvaluationRunConfig:
     """The run's identity and limits for one teacher, one sandbox account and one replica's rate.
 
     ``backend`` selects where a task's machine runs: Daytona for the providers' managed sandboxes, or the
@@ -131,7 +139,7 @@ def run_config(teacher: Teacher, *, org: str, concurrency: int, backend: str = "
             context_window=teacher.context_window,
             serving={"max_model_len": str(teacher.context_window)},
         ),
-        max_tokens=DEFAULT_MAX_TOKENS,
+        max_tokens=max_tokens,
         generation_extra_body=dict(teacher.extra_gen_kwargs),
         chat_template_kwargs=dict(teacher.chat_template_kwargs),
         thinking_off_template_kwargs=dict(teacher.thinking_off_template_kwargs),
@@ -330,7 +338,15 @@ def run_one(
 ) -> dict[str, Any]:
     """Run one shard to its current end and report what it wrote."""
     shard = queue_row.shard
-    config = execution_config(run_config(teacher, org=org, concurrency=concurrency, backend=backend))
+    config = execution_config(
+        run_config(
+            teacher,
+            org=org,
+            concurrency=concurrency,
+            backend=backend,
+            max_tokens=SOURCE_MAX_TOKENS.get(shard.source, DEFAULT_MAX_TOKENS),
+        )
+    )
     tokenizer = load_tokenizer(
         config.model.tokenizer,
         revision=config.model.tokenizer_revision,
