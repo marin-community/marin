@@ -203,6 +203,7 @@ class SourceOrigin(StrEnum):
     TIGER_LAB = "Tiger-lab"
     NEWFACADE = "Newfacade"
     AGENTICA_ORG = "agentica-org"
+    AI_AND = "ai-and"
     CYBENCH = "CyBench"
     DI_ZHANG_FDU = "di-zhang-fdu"
     ECONEVALS = "EconEvals"
