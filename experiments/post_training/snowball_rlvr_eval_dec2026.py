@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 from fray.types import JobTags
@@ -82,7 +83,15 @@ def main() -> int:
         return 0
 
     client = iris_ctx().client
-    groups = [launch_group(batch, client) for batch in batches]
+    # When submitting from inside a cw-rno2a task, the local controller IS the target cluster
+    # (not a federation hub), so match submission_cluster to target_cluster to omit the peer constraint.
+    groups = [
+        launch_group(
+            replace(batch, submission_cluster=batch.accelerator.target_cluster or batch.submission_cluster),
+            client,
+        )
+        for batch in batches
+    ]
     for group in groups:
         print(
             f"SUBMITTED_EVAL_GROUP group_id={group.group_id} job_id={group.job.job_id} "
