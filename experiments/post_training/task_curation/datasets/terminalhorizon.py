@@ -554,6 +554,10 @@ def _normalize_compose(environment_dir: Path) -> list[Path]:
 
 def _adapt_dockerfile_text(text: str) -> str:
     text = text.replace(f"FROM {PHAIDRA_FROM}", f"FROM {PHAIDRA_PUBLIC_BASE}")
+    if "FROM opensearchproject/opensearch:" in text:
+        text = text.replace("yum install -y tmux", "yum install -y util-linux tmux")
+    if "./configure PETSC_ARCH=" in text:
+        text = text.replace("./configure PETSC_ARCH=", "./configure --with-make-np=8 PETSC_ARCH=")
 
     def replace_minio(match: re.Match[str]) -> str:
         component, version, destination = match.groups()

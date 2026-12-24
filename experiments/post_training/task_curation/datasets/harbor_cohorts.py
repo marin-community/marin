@@ -56,6 +56,7 @@ from experiments.post_training.task_curation.calibforge_fixtures import (
 )
 from experiments.post_training.task_curation.environment_fidelity import (
     EXTERNAL_IMAGE_COPY_SUPPORT,
+    RAW_BUILD_REQUIRED,
     SETUP_ROOT,
     EnvironmentLoweringError,
     FixtureFile,
@@ -326,6 +327,9 @@ def _single_container_environment(requirements: EnvironmentRequirements) -> Envi
             environment_variables[key] = pattern.sub("127.0.0.1", value)
     environment_variables.setdefault("MAKEFLAGS", "-j8")
     environment_variables.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", "8")
+    environment_variables.setdefault("AWS_MAX_ATTEMPTS", "1")
+    environment_variables.setdefault("AWS_METADATA_SERVICE_TIMEOUT", "1")
+    environment_variables.setdefault("AWS_METADATA_SERVICE_NUM_ATTEMPTS", "1")
     return requirements.model_copy(
         update={
             "services": (),
@@ -405,7 +409,10 @@ def _lower_directory_package(
         )
         result = _overlay_task(task, overlay)
     except EnvironmentLoweringError as error:
-        if external_image_copy is ExternalImageCopy.KEEP_PINNED_BUILD and str(error) == EXTERNAL_IMAGE_COPY_SUPPORT:
+        if external_image_copy is ExternalImageCopy.KEEP_PINNED_BUILD and str(error) in {
+            EXTERNAL_IMAGE_COPY_SUPPORT,
+            RAW_BUILD_REQUIRED,
+        }:
             environment = _normalized_requirements(task.environment_requirements)
             result = task.model_copy(update={"environment_requirements": environment})
         else:
