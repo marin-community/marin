@@ -12,8 +12,10 @@ their digest-pinned public bases with a per-task setup overlay.
 
 import posixpath
 import re
-from functools import partial
+import shutil
+from collections.abc import Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import yaml
@@ -32,7 +34,7 @@ from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     REGISTRY_HOSTS,
     VERSION,
 )
-from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
+from experiments.post_training.task_curation.harbor_packages import staged_package_dirs
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -573,6 +575,15 @@ def _prepare_package(directory: Path) -> None:
             sidecar_dockerfile.write_text(pin_dockerfile(text, pinner(IMAGE_DIGESTS)), encoding="utf-8")
 
 
+def read_shard(path: Any, _context: ConversionContext) -> Iterator[dict[str, Any]]:
+    """Stage each package directory of one shard and yield it until conversion returns."""
+    with TemporaryDirectory(prefix="terminalhorizon-shard-") as root:
+        scratch = Path(root)
+        for directory in staged_package_dirs(path, scratch, depth=0, materialize_symlinks=True):
+            yield {"name": directory.name, "directory": str(directory)}
+            shutil.rmtree(directory)
+
+
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower a package onto its pinned public base and setup overlay after preparing its files.
 
@@ -583,6 +594,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         _context,
         prepare=_prepare_package,
         keep_external_image_build=True,
+        single_container=True,
     )
 
 
@@ -615,7 +627,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     REVISION,
                     ("data/tasks-*.tar.gz",),
                     SourceFormat.GENERATED,
-                    read=partial(staged_tar_package_rows, depth=0),
+                    read=read_shard,
                 ),
                 convert=convert,
                 version=VERSION,

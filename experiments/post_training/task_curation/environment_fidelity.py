@@ -118,12 +118,19 @@ def copy_target(workdir: str, destination: str, source_count: int) -> tuple[str,
 
 
 def copy_commands(staged: str, target: str, *, into_directory: bool) -> tuple[str, ...]:
-    """The setup lines that place one staged source at its target."""
+    """The setup lines that place one staged source at its target, hard-linking when possible."""
     if into_directory:
-        return ("mkdir -p " + shlex.quote(target), "cp -a " + staged + "/. " + shlex.quote(target + "/"))
+        source = staged + "/."
+        destination = shlex.quote(target + "/")
+        return (
+            "mkdir -p " + shlex.quote(target),
+            f"cp -al {source} {destination} 2>/dev/null || cp -a {source} {destination}",
+        )
+    source = staged
+    destination = shlex.quote(target)
     return (
         "mkdir -p " + shlex.quote(str(PurePosixPath(target).parent)),
-        "cp -a " + staged + " " + shlex.quote(target),
+        f"cp -al {source} {destination} 2>/dev/null || cp -a {source} {destination}",
     )
 
 

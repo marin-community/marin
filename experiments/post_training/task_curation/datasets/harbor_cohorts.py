@@ -24,8 +24,10 @@ import base64
 import gzip
 import io
 import json
+import shutil
 import tarfile
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,10 +38,11 @@ from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import InlineFile, TaskResource
+from taskcompendium.importers.harbor.compose import read_compose
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.images import resolve_image_digest
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, image_references, lower_package
-from taskcompendium.importers.harbor.sources import pinner
+from taskcompendium.importers.harbor.sources import DOCKERFILE, pinner
 from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
@@ -297,48 +300,126 @@ def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
     return task.model_copy(update={"environment_requirements": environment, "resources": resources})
 
 
+def _single_container(task: TaskSpec) -> TaskSpec:
+    requirements = task.environment_requirements.model_copy(
+        update={"services": (), "readiness": None, "execution_user": None}
+    )
+    return task.model_copy(update={"environment_requirements": requirements})
+
+
+@contextmanager
+def _stash_environment_context(environment_dir: Path):
+    """Hide build-context files while the Harbor importer lowers an overlay-backed package.
+
+    The overlay compiler reads the files itself; the importer would otherwise base64 the whole
+    build context into a DockerBuildContext that the overlay discards.
+    """
+    if not (environment_dir / DOCKERFILE).is_file():
+        yield
+        return
+    try:
+        compose = read_compose(environment_dir)
+    except Exception:
+        yield
+        return
+    if compose is not None and any(service.build is not None for service in compose.sidecars.values()):
+        yield
+        return
+    keep = {DOCKERFILE, ".dockerignore", "docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml"}
+    stash = environment_dir.parent / ".stashed-environment"
+    moved: list[tuple[Path, Path]] = []
+    for path in sorted(environment_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(environment_dir).as_posix()
+        if relative in keep:
+            continue
+        target = stash / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(target))
+        moved.append((target, path))
+    try:
+        yield
+    finally:
+        for source, destination in moved:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(destination))
+
+
+def _lower_directory_package(
+    directory: Path,
+    row: RawRow,
+    *,
+    prepare: Callable[[Path], None] | None,
+    keep_external_image_build: bool,
+    single_container: bool,
+) -> TaskSpec | ImportRejection:
+    if prepare is not None:
+        prepare(directory)
+    with _stash_environment_context(directory / "environment"):
+        task = lower_directory(directory, row)
+    if isinstance(task, ImportRejection):
+        return task
+    if task.environment_requirements.docker_build is None:
+        environment = _normalized_requirements(task.environment_requirements)
+        result = task.model_copy(update={"environment_requirements": environment})
+        return _single_container(result) if single_container else result
+    try:
+        overlay = compile_package_environment(
+            directory / "environment",
+            archive_name=OVERLAY_ARCHIVE,
+            script_name=OVERLAY_SCRIPT,
+        )
+        result = _overlay_task(task, overlay)
+        return _single_container(result) if single_container else result
+    except EnvironmentLoweringError as error:
+        if keep_external_image_build and str(error) == EXTERNAL_IMAGE_COPY_SUPPORT:
+            environment = _normalized_requirements(task.environment_requirements)
+            result = task.model_copy(update={"environment_requirements": environment})
+            return _single_container(result) if single_container else result
+        return ImportRejection(
+            kind=ImportFailureKind.UNSUPPORTED,
+            reason="harbor_feature",
+            detail=f"environment_overlay:{error}",
+        )
+
+
 def convert_package_with_shared_bases(
     row: RawRow,
     _context: ConversionContext,
     *,
     prepare: Callable[[Path], None] | None = None,
     keep_external_image_build: bool = False,
+    single_container: bool = False,
 ) -> TaskSpec | ImportRejection:
     """Lower one package onto its shared pinned base and per-task setup overlay.
 
     A package that already names a prebuilt image keeps it and only normalizes the task shape.
     ``prepare`` rewrites the extracted package before lowering. With
     ``keep_external_image_build`` a package that copies from an external image stage keeps its
-    pinned build context instead of being deferred.
+    pinned build context instead of being deferred. ``single_container`` drops sidecars, readiness
+    probes and non-root execution that the single-container Shellbox runtime cannot admit.
     """
+    source_directory = row.data.get("directory")
+    if source_directory is not None:
+        return _lower_directory_package(
+            Path(source_directory),
+            row,
+            prepare=prepare,
+            keep_external_image_build=keep_external_image_build,
+            single_container=single_container,
+        )
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
         directory = Path(root) / row.data["name"]
         with open_task_tar(row.data["archive"]) as package:
             package.extractall(directory, filter="data")
-        if prepare is not None:
-            prepare(directory)
-        task = lower_directory(directory, row)
-        if isinstance(task, ImportRejection):
-            return task
-        if task.environment_requirements.docker_build is None:
-            environment = _normalized_requirements(task.environment_requirements)
-            return task.model_copy(update={"environment_requirements": environment})
-        try:
-            overlay = compile_package_environment(
-                directory / "environment",
-                archive_name=OVERLAY_ARCHIVE,
-                script_name=OVERLAY_SCRIPT,
-            )
-            return _overlay_task(task, overlay)
-        except EnvironmentLoweringError as error:
-            if keep_external_image_build and str(error) == EXTERNAL_IMAGE_COPY_SUPPORT:
-                environment = _normalized_requirements(task.environment_requirements)
-                return task.model_copy(update={"environment_requirements": environment})
-            return ImportRejection(
-                kind=ImportFailureKind.UNSUPPORTED,
-                reason="harbor_feature",
-                detail=f"environment_overlay:{error}",
-            )
+        return _lower_directory_package(
+            directory,
+            row,
+            prepare=prepare,
+            keep_external_image_build=keep_external_image_build,
+            single_container=single_container,
+        )
 
 
 def convert_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
