@@ -10,7 +10,6 @@ loopback/loopback-only allowlist network modes, and separate verifiers that inhe
 agent image) as it reads them. Index rows without a shipped archive are rejected at convert.
 """
 
-import json
 import tomllib
 from collections.abc import Iterator
 from functools import lru_cache
@@ -29,6 +28,7 @@ from taskcompendium.importers.harbor.package import JobSettings
 from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from zephyr.readers import load_jsonl
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
@@ -91,18 +91,8 @@ def _archive_path(task_id: str) -> Path:
     )
 
 
-def _normalize_package(directory: Path) -> float | None:
-    """Migrate one package's task.toml to what the repository's Harbor importer lowers.
-
-    These packages declare newer Harbor fields: healthchecks that stage the agent setup, and
-    loopback / loopback-only network modes. Their separate verifier either inherits or copies
-    the agent image rather than building a ``tests/Dockerfile``. The importer takes the setup
-    command as ``environment.setup`` and requires a matching job ``setup_timeout``; it also
-    treats a separate verifier with no own image or ``tests/Dockerfile`` as unreplayable.
-    """
-    path = directory / "task.toml"
-    config = tomllib.loads(path.read_text(encoding="utf-8"))
-    environment = config.setdefault("environment", {})
+def _migrate_network_mode(environment: dict[str, Any]) -> None:
+    """Rewrite loopback-only network modes to the importer's ``no-network`` mode."""
     mode = environment.get("network_mode")
     if mode == "loopback":
         environment["network_mode"] = "no-network"
@@ -111,24 +101,45 @@ def _normalize_package(directory: Path) -> float | None:
         if hosts <= LOOPBACK_HOSTS:
             environment["network_mode"] = "no-network"
 
+
+def _migrate_healthcheck_setup(environment: dict[str, Any]) -> None:
+    """Move ``environment.healthcheck`` into the importer's ``environment.setup`` command."""
     healthcheck = environment.pop("healthcheck", None)
-    if healthcheck is not None:
-        timeout = float(healthcheck.get("timeout_sec") or 600.0)
-        command = str(healthcheck["command"])
-        existing = environment.get("setup")
-        if isinstance(existing, dict):
-            command = f"{existing['command']}\n{command}"
-            timeout = max(timeout, float(existing.get("timeout_sec") or timeout))
-        environment["setup"] = {"command": command, "timeout_sec": timeout}
+    if healthcheck is None:
+        return
+    timeout = float(healthcheck.get("timeout_sec") or 600.0)
+    command = str(healthcheck["command"])
+    existing = environment.get("setup")
+    if isinstance(existing, dict):
+        command = f"{existing['command']}\n{command}"
+        timeout = max(timeout, float(existing.get("timeout_sec") or timeout))
+    environment["setup"] = {"command": command, "timeout_sec": timeout}
 
+
+def _inherit_verifier_environment(config: dict[str, Any], environment: dict[str, Any]) -> None:
+    """Give a separate verifier without its own image the agent image, workdir and network mode."""
     verifier = config.setdefault("verifier", {})
-    if verifier.get("environment_mode") == "separate":
-        verifier_environment = verifier.setdefault("environment", {})
-        verifier_environment.setdefault("docker_image", environment.get("docker_image"))
-        if environment.get("workdir") is not None:
-            verifier_environment.setdefault("workdir", environment["workdir"])
-        verifier_environment.setdefault("network_mode", environment.get("network_mode", "no-network"))
+    if verifier.get("environment_mode") != "separate":
+        return
+    verifier_environment = verifier.setdefault("environment", {})
+    verifier_environment.setdefault("docker_image", environment.get("docker_image"))
+    if environment.get("workdir") is not None:
+        verifier_environment.setdefault("workdir", environment["workdir"])
+    verifier_environment.setdefault("network_mode", environment.get("network_mode", "no-network"))
 
+
+def _normalize_package(directory: Path) -> float | None:
+    """Migrate one package's task.toml for the importer and return its migrated setup timeout.
+
+    Returns the ``environment.setup.timeout_sec`` the importer needs to configure its job, or
+    ``None`` when the package declares no setup command.
+    """
+    path = directory / "task.toml"
+    config = tomllib.loads(path.read_text(encoding="utf-8"))
+    environment = config.setdefault("environment", {})
+    _migrate_network_mode(environment)
+    _migrate_healthcheck_setup(environment)
+    _inherit_verifier_environment(config, environment)
     path.write_text(tomlkit.dumps(config), encoding="utf-8")
     setup = environment.get("setup")
     return float(setup["timeout_sec"]) if isinstance(setup, dict) else None
@@ -159,11 +170,8 @@ def _package_from_archive(payload: bytes, task_id: str, row: RawRow) -> TaskSpec
 
 
 def read_index(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
-    """Read one staged metadata JSONL file as its index rows."""
-    with path.open("rb") as handle:
-        for line in handle:
-            if line.strip():
-                yield json.loads(line)
+    """Read one staged metadata JSONL file; Harbor task format makes Atlas dispatch shards here."""
+    yield from load_jsonl(str(path))
 
 
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:

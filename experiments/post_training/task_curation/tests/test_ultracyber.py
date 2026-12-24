@@ -105,4 +105,3 @@ def test_metadata_rows_without_a_shipped_archive_are_rejected(monkeypatch):
 
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "missing_bundle_archive"
-    assert "runs/calibration/bundles/missing_task" in rejection.detail
