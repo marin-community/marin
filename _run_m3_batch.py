@@ -260,10 +260,13 @@ def main(
     daytona_client_factory = DaytonaConnection(api_key=daytona_key).client_factory()
     env_builder = DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=daytona_client_factory))
     from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory  # noqa: PLC0415
+    from taskcompendium.pipeline import controls as task_controls  # noqa: PLC0415
 
+    task_controls.ORACLE_TIMEOUT = max(task_controls.ORACLE_TIMEOUT, 1800.0)
     daytona_factory = DaytonaMachineFactory(
         client_factory=daytona_client_factory,
         image_build=DaytonaImageBuild(daytona_image_build),
+        create_timeout=1800.0,
     )
     start_prober = DaytonaStartProber(daytona_factory)
     triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=MODEL_ID)
