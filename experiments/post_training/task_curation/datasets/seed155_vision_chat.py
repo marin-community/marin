@@ -8,18 +8,101 @@ distinct eligible keys under the module's repair commit. License receipts quote 
 license line on the pinned release card, recorded from the upstream source's license declaration.
 """
 
-from dataclasses import replace
-
-from finestore.rl.curation import huggingface_dataset_url
+from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.models import IntendedUse, RawRow
 
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
+from experiments.post_training.task_curation.prebuilt import (
+    TASK_SPEC_COLUMN,
+    PrebuiltCohort,
+    import_canonical_prebuilt,
+)
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
 RELEASE_VERSION = "2026.12.24.1"
 RESOLVED_AT = "2026-12-24T21:50:00+00:00"
+RELEASE_BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
+CUA_GYM_SOURCE_ID = source_identifier(SourceOrigin.XLANGAI, "CUA-Gym", None, None)
+CUA_GYM_REPO = "open-athena/seed155-xlangai-cua-gym"
+CUA_GYM_REVISION = "b967b82d24732eb0db1386f06d1751c6a791c240"
+CUA_GYM_README_SHA256 = "844c7a2083c236e470b1deac71a22da00a93993218bcc55afa085ed3b399a33a"
+CUA_GYM_SETUP_RESOURCE = "home/user/initial_setup.py"
+CUA_GYM_STAGED_SETUP_RESOURCE = "setup_files/initial_setup.py"
+CUA_GYM_SETUP_COMMAND = "python3 /home/user/initial_setup.py"
+
+
+def repair_cua_gym_task(task: TaskSpec) -> TaskSpec:
+    """Stage the desktop setup script under /setup_files with the workbook capture behind it."""
+
+    worker = list(task.resources.worker)
+    matches = [index for index, resource in enumerate(worker) if resource.path == CUA_GYM_SETUP_RESOURCE]
+    if len(matches) != 1:
+        raise ValueError(f"{task.id}: expected one {CUA_GYM_SETUP_RESOURCE} worker resource, found {len(matches)}")
+    worker[matches[0]] = worker[matches[0]].model_copy(update={"path": CUA_GYM_STAGED_SETUP_RESOURCE})
+
+    environment = task.environment_requirements
+    commands = list(environment.setup_commands)
+    if len(commands) != 3 or commands[1].strip() != CUA_GYM_SETUP_COMMAND:
+        raise ValueError(f"{task.id}: unexpected CUA-Gym setup commands {commands!r}")
+    combined = f"set -eu\npython3 /{CUA_GYM_STAGED_SETUP_RESOURCE}\n{commands[2]}"
+    updated_environment = environment.model_copy(update={"setup_commands": (commands[0], combined)})
+    return task.model_copy(
+        update={
+            "environment_requirements": updated_environment,
+            "resources": task.resources.model_copy(update={"worker": tuple(worker)}),
+        }
+    )
+
+
+def convert_cua_gym_row(row: RawRow, _context: ConversionContext) -> TaskSpec:
+    """Read a CUA-Gym canonical TaskSpec and repair its resource-dependent setup command."""
+    return repair_cua_gym_task(TaskSpec.model_validate_json(row.data[TASK_SPEC_COLUMN]))
+
+
+def _cua_gym_source() -> RlDataSource[CurationRecipe]:
+    info = SourceInfo(
+        origin=SourceOrigin.XLANGAI,
+        upstream_dataset="CUA-Gym",
+        upstream_name="xlangai/CUA-Gym",
+        subset=None,
+        variant=None,
+        build_path=RELEASE_BUILD_PATH,
+        data_restriction=DataRestriction.OPEN,
+        family="computer-use",
+        tags=("agentic", "computer-use", "vision"),
+        task_format=TaskFormat.TASKCOMPENDIUM,
+        upstream_url=huggingface_dataset_url(CUA_GYM_REPO, CUA_GYM_REVISION),
+        license_receipt=_license_receipt(
+            CUA_GYM_SOURCE_ID,
+            CUA_GYM_REPO,
+            CUA_GYM_REVISION,
+            CUA_GYM_README_SHA256,
+            ["cc-by-4.0"],
+            "Upstream source license: cc-by-4.0",
+        ),
+        notes=(
+            "Repaired seed-rollout agentic TaskSpecs for xlangai/CUA-Gym: 32 distinct eligible keys"
+            " from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
+            " ['3c021d06e2b01bbb6ad28cfddec41d856e4a78c5']."
+            f" Private canonical release {CUA_GYM_REPO}@{CUA_GYM_REVISION}."
+            f" Repair commit {REPAIR_COMMIT}. The declaration stages initial_setup.py under"
+            " /setup_files and runs it with the workbook capture, so the build_env start probe"
+            " skips only the resource-dependent command."
+        ),
+    )
+    recipe = CurationRecipe(
+        name="xlangai-cua-gym",
+        version=RELEASE_VERSION,
+        source=HfSource(CUA_GYM_REPO, CUA_GYM_REVISION, ("tasks.parquet",), SourceFormat.PARQUET),
+        convert=convert_cua_gym_row,
+        intended_use=IntendedUse.TRAIN,
+    )
+    return RlDataSource(info=info, config=recipe, pipeline=process_rows)
 
 
 def _license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line):
@@ -43,10 +126,25 @@ def _license_receipt(source_id, repo, revision, readme_sha256, license_ids, lice
     )
 
 
-def _release(source_id, origin, upstream_dataset, subset, variant, upstream_name, family, tags, notes,
-             repo, revision, rows, readme_sha256, license_ids, license_line):
+def _release(
+    origin,
+    upstream_dataset,
+    subset,
+    variant,
+    upstream_name,
+    family,
+    tags,
+    notes,
+    repo,
+    revision,
+    rows,
+    readme_sha256,
+    license_ids,
+    license_line,
+):
+    source_id = source_identifier(origin, upstream_dataset, subset, variant)
     cohort = PrebuiltCohort(
-        name=source_id.replace(':', '-').replace('/', '-').replace('@', '-').lower(),
+        name=source_id.replace(":", "-").replace("/", "-").replace("@", "-").lower(),
         version=RELEASE_VERSION,
         repo=repo,
         revision=revision,
@@ -58,128 +156,99 @@ def _release(source_id, origin, upstream_dataset, subset, variant, upstream_name
         upstream_name=upstream_name,
         subset=subset,
         variant=variant,
-        build_path='Pinned repaired seed-rollout TaskSpec release',
+        build_path=RELEASE_BUILD_PATH,
         data_restriction=DataRestriction.OPEN,
         family=family,
         tags=tags,
         task_format=TaskFormat.TASKCOMPENDIUM,
         upstream_url=huggingface_dataset_url(repo, revision),
         license_receipt=_license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line),
-        notes=f"{notes} Repair commit {REPAIR_COMMIT}.",
+        notes=f"{notes} Private canonical release {repo}@{revision}. Repair commit {REPAIR_COMMIT}.",
     )
-    return RlDataSource(info=replace(info, dataset=cohort.dataset), config=cohort, pipeline=import_canonical_prebuilt)
+    return RlDataSource(info=info, config=cohort, pipeline=import_canonical_prebuilt)
 
 
-def sources() -> list[RlDataSource[PrebuiltCohort]]:
+def sources() -> list[RlDataSource]:
     return [
         _release(
-            'FineEnvs:geoguesser-tasks',
             SourceOrigin.FINEENVS,
-            'geoguesser-tasks',
+            "geoguesser-tasks",
             None,
             None,
-            'FineEnvs/geoguesser-tasks',
-            'vision-qa',
-            ('agentic', 'vision', 'geo'),
+            "FineEnvs/geoguesser-tasks",
+            "vision-qa",
+            ("agentic", "vision", "geo"),
             (
-                'Repaired seed-rollout agentic TaskSpecs for FineEnvs/geoguesser-tasks: 32 distinct eligible'
-                'keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin'
-                "['FineEnvs/geoguesser-tasks@d47fbdf0a69bc0c32e1a5d7006144e47cf7f684b']. Private canonical"
-                'release open-athena/seed155-fineenvs-geoguesser-tasks@05397a5258fe41b11dfbd569aa22cf8093432be6.'
+                "Repaired seed-rollout agentic TaskSpecs for FineEnvs/geoguesser-tasks: 32 distinct eligible"
+                "keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
+                "['FineEnvs/geoguesser-tasks@d47fbdf0a69bc0c32e1a5d7006144e47cf7f684b']."
             ),
-            'open-athena/seed155-fineenvs-geoguesser-tasks',
-            '05397a5258fe41b11dfbd569aa22cf8093432be6',
+            "open-athena/seed155-fineenvs-geoguesser-tasks",
+            "05397a5258fe41b11dfbd569aa22cf8093432be6",
             32,
-            '617c5bfe27f8062aac4f0dd8dec75ecdf6a2c4d93a6d0a6a2895b77a1f2fec0f',
-            ['cc-by-sa-4.0'],
-            'Upstream source license: cc-by-sa-4.0',
+            "617c5bfe27f8062aac4f0dd8dec75ecdf6a2c4d93a6d0a6a2895b77a1f2fec0f",
+            ["cc-by-sa-4.0"],
+            "Upstream source license: cc-by-sa-4.0",
         ),
         _release(
-            'MBZUAI:medix-rl-data',
             SourceOrigin.MBZUAI,
-            'medix-rl-data',
+            "medix-rl-data",
             None,
             None,
-            'MBZUAI/medix-rl-data',
-            'medical-vision-qa',
-            ('vision', 'medical', 'chat'),
+            "MBZUAI/medix-rl-data",
+            "medical-vision-qa",
+            ("vision", "medical", "chat"),
             (
-                'Repaired seed-rollout chat TaskSpecs for MBZUAI/medix-rl-data: 32 distinct eligible keys from'
-                'the approved v59/v58 manifests, 0 excluded keys. Upstream pin'
-                "['MBZUAI/medix-rl-data@1ab805fac30e50527e9ff8644ce5ba7a663a6057']. Private canonical release"
-                'open-athena/seed155-mbzuai-medix-rl-data@ec1563754bf4a9a30b315f70f50c00beb066eeaa.'
+                "Repaired seed-rollout chat TaskSpecs for MBZUAI/medix-rl-data: 32 distinct eligible keys from"
+                "the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
+                "['MBZUAI/medix-rl-data@1ab805fac30e50527e9ff8644ce5ba7a663a6057']."
             ),
-            'open-athena/seed155-mbzuai-medix-rl-data',
-            'ec1563754bf4a9a30b315f70f50c00beb066eeaa',
+            "open-athena/seed155-mbzuai-medix-rl-data",
+            "ec1563754bf4a9a30b315f70f50c00beb066eeaa",
             32,
-            '2295cb8b042e7fcb9574a7ecd16aca1b8e0f4fc188f93b49b1f531a8ade61f81',
-            ['cc'],
-            'Upstream source license: cc',
+            "2295cb8b042e7fcb9574a7ecd16aca1b8e0f4fc188f93b49b1f531a8ade61f81",
+            ["cc"],
+            "Upstream source license: cc",
         ),
         _release(
-            'datajuicer:VeriSciQA',
             SourceOrigin.DATAJUICER,
-            'VeriSciQA',
+            "VeriSciQA",
             None,
             None,
-            'datajuicer/VeriSciQA',
-            'science-vision-qa',
-            ('vision', 'science', 'chat'),
+            "datajuicer/VeriSciQA",
+            "science-vision-qa",
+            ("vision", "science", "chat"),
             (
-                'Repaired seed-rollout chat TaskSpecs for datajuicer/VeriSciQA: 32 distinct eligible keys from'
-                'the approved v59/v58 manifests, 0 excluded keys. Upstream pin'
-                "['datajuicer/VeriSciQA@4bcedd981e57436242fa95ae07ef01ed90b52d65']. Private canonical release"
-                'open-athena/seed155-datajuicer-verisciqa@1d2c3c087718a191eb8d4994d73f87d5a0acc5a1.'
+                "Repaired seed-rollout chat TaskSpecs for datajuicer/VeriSciQA: 32 distinct eligible keys from"
+                "the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
+                "['datajuicer/VeriSciQA@4bcedd981e57436242fa95ae07ef01ed90b52d65']."
             ),
-            'open-athena/seed155-datajuicer-verisciqa',
-            '1d2c3c087718a191eb8d4994d73f87d5a0acc5a1',
+            "open-athena/seed155-datajuicer-verisciqa",
+            "1d2c3c087718a191eb8d4994d73f87d5a0acc5a1",
             32,
-            '50475f1fb7a77699726994851ebd649bd5a0d3baba256926f33156b1f020dfc3',
-            ['cc-by-sa-4.0'],
-            'Upstream source license: cc-by-sa-4.0',
+            "50475f1fb7a77699726994851ebd649bd5a0d3baba256926f33156b1f020dfc3",
+            ["cc-by-sa-4.0"],
+            "Upstream source license: cc-by-sa-4.0",
         ),
         _release(
-            'extreme1228:ScaleCUA',
             SourceOrigin.EXTREME1228,
-            'ScaleCUA',
+            "ScaleCUA",
             None,
             None,
-            'extreme1228/ScaleCUA',
-            'computer-use',
-            ('agentic', 'computer-use'),
+            "extreme1228/ScaleCUA",
+            "computer-use",
+            ("agentic", "computer-use"),
             (
-                'Repaired seed-rollout agentic TaskSpecs for extreme1228/ScaleCUA: 4 distinct eligible keys from'
-                'the approved v59/v58 manifests, 0 excluded keys. Upstream pin'
-                "['extreme1228/ScaleCUA@ca4266e614883a8bed5b8e9caf4f0fcbccb6a023']. Private canonical release"
-                'open-athena/seed155-extreme1228-scalecua@86563324afa7cbc4876981aef144c147f8193d0c.'
+                "Repaired seed-rollout agentic TaskSpecs for extreme1228/ScaleCUA: 4 distinct eligible keys from"
+                "the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
+                "['extreme1228/ScaleCUA@ca4266e614883a8bed5b8e9caf4f0fcbccb6a023']."
             ),
-            'open-athena/seed155-extreme1228-scalecua',
-            '86563324afa7cbc4876981aef144c147f8193d0c',
+            "open-athena/seed155-extreme1228-scalecua",
+            "86563324afa7cbc4876981aef144c147f8193d0c",
             4,
-            'b1397647f372068cde56297fe805398b2677bea832ba06b3974d0f24a5bca8e6',
+            "b1397647f372068cde56297fe805398b2677bea832ba06b3974d0f24a5bca8e6",
             [],
-            'Upstream source license: none declared at the pinned upstream card',
+            "Upstream source license: none declared at the pinned upstream card",
         ),
-        _release(
-            'xlangai:CUA-Gym',
-            SourceOrigin.XLANGAI,
-            'CUA-Gym',
-            None,
-            None,
-            'xlangai/CUA-Gym',
-            'computer-use',
-            ('agentic', 'computer-use', 'vision'),
-            (
-                'Repaired seed-rollout agentic TaskSpecs for xlangai/CUA-Gym: 32 distinct eligible keys from the'
-                'approved v59/v58 manifests, 0 excluded keys. Upstream pin'
-                "['3c021d06e2b01bbb6ad28cfddec41d856e4a78c5']. Private canonical release"
-                'open-athena/seed155-xlangai-cua-gym@b967b82d24732eb0db1386f06d1751c6a791c240.'
-            ),
-            'open-athena/seed155-xlangai-cua-gym',
-            'b967b82d24732eb0db1386f06d1751c6a791c240',
-            32,
-            '844c7a2083c236e470b1deac71a22da00a93993218bcc55afa085ed3b399a33a',
-            ['cc-by-4.0'],
-            'Upstream source license: cc-by-4.0',
-        ),
+        _cua_gym_source(),
     ]

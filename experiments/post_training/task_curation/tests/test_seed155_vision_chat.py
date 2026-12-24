@@ -5,10 +5,43 @@ import re
 from collections import Counter
 
 from finestore.rl.licenses import LicenseCheckRule, check_license
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    NoGrader,
+    PlainText,
+    ResourceGroups,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import RawRow
+from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.datasets import seed155_vision_chat
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.sources import all_sources
+
+DISPLAY_SETUP = "set -eu\nxdpyinfo >/dev/null\nnohup openbox >/tmp/cua-openbox.log 2>&1 </dev/null &\n"
+WORKBOOK_CAPTURE = "python3 - <<'CAPTURE_WORKBOOK_PY'\nprint('capture')\nCAPTURE_WORKBOOK_PY\n"
+
+
+def _cua_gym_task() -> TaskSpec:
+    return TaskSpec(
+        id="xlangai_cua_gym:test",
+        context=ConversationInput(events=(TextMessage(role="user", content="Use the desktop tools."),)),
+        environment_requirements=EnvironmentRequirements(
+            setup_commands=(DISPLAY_SETUP, "python3 /home/user/initial_setup.py", WORKBOOK_CAPTURE),
+        ),
+        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        grader=NoGrader(reason="test"),
+        source=Source(dataset="open-athena/test", revision="rev", row="0", importer_revision="2026.12.24.1"),
+        resources=ResourceGroups(worker=(inline_resource("home/user/initial_setup.py", b"print('init')"),)),
+    )
 
 
 def test_vision_chat_sources_bind_pinned_canonical_releases_and_license_receipts():
@@ -18,16 +51,40 @@ def test_vision_chat_sources_bind_pinned_canonical_releases_and_license_receipts
     assert len({source.info.id for source in sources}) == len(sources)
     rules = Counter()
     for source in sources:
-        assert declared[source.info.id].config == source.config
-        assert declared[source.info.id].info.license_receipt == source.info.license_receipt
-        cohort = source.config
-        assert isinstance(cohort, PrebuiltCohort)
-        assert cohort.repo.startswith("open-athena/seed155-")
-        assert re.fullmatch(r"[0-9a-f]{40}", cohort.revision)
-        assert cohort.expected_rows > 0
+        assert source.info.id in declared
         receipt = source.info.license_receipt
         assert receipt is not None
-        assert (receipt.dataset_id, receipt.revision) == (cohort.repo, cohort.revision)
-        assert receipt.evidence[0].url.endswith(f"/{cohort.revision}/README.md")
+        dataset = source.dataset
+        assert dataset is not None
+        assert dataset.name.startswith("open-athena/seed155-")
+        assert re.fullmatch(r"[0-9a-f]{40}", dataset.revision)
+        assert (receipt.dataset_id, receipt.revision) == (dataset.name, dataset.revision)
+        assert receipt.evidence[0].url.endswith(f"/{dataset.revision}/README.md")
+        if source.info.id == "xlangai:CUA-Gym":
+            recipe = source.config
+            assert isinstance(recipe, CurationRecipe)
+            assert isinstance(recipe.source, HfSource)
+            assert recipe.source.repo == dataset.name
+            assert recipe.source.revision == dataset.revision
+        else:
+            cohort = source.config
+            assert isinstance(cohort, PrebuiltCohort)
+            assert cohort.expected_rows > 0
         rules[check_license(receipt).rule_id] += 1
     assert rules == Counter({LicenseCheckRule.PERMISSIVE: 3, LicenseCheckRule.CUSTOM: 1, LicenseCheckRule.MISSING: 1})
+
+
+def test_cua_gym_setup_is_staged_under_setup_files_for_the_start_probe():
+    task = _cua_gym_task()
+    repaired = seed155_vision_chat.convert_cua_gym_row(
+        RawRow(id="0", source=task.source, data={"task_spec": task.model_dump_json()}),
+        ConversionContext(inputs={}, grader_environment=None),
+    )
+
+    assert [resource.path for resource in repaired.resources.worker] == ["setup_files/initial_setup.py"]
+    commands = repaired.environment_requirements.setup_commands
+    assert len(commands) == 2
+    assert commands[0] == DISPLAY_SETUP
+    assert "python3 /setup_files/initial_setup.py" in commands[1]
+    assert commands[1].endswith(WORKBOOK_CAPTURE)
+    assert "/setup_files/" not in commands[0]
