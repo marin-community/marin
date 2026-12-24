@@ -2,10 +2,12 @@
 
 // The untracked-candidate view lists sources that no Atlas catalog row holds in
 // any status. Every row names the ingest inputs that proposed it; the declared
-// use and the declaration step come from the served payload, so the page keeps
-// no policy of its own.
+// use, priority and declaration step come from the served payload, so the page
+// keeps no policy of its own.
 const number = new Intl.NumberFormat('en-US');
-const state = {rows: [], inputs: [], declaration: null, load: null, search: '', input: 'all', use: 'all'};
+const PRIORITY_VALUES = ['P0', 'P1', 'P2', 'P3'];
+const PRIORITY_RANK = {P0: 0, P1: 1, P2: 2, P3: 3};
+const state = {rows: [], inputs: [], declaration: null, load: null, search: '', input: 'all', use: 'all', priority: 'all'};
 
 function originLabel(url) {
   if (!url) return null;
@@ -16,6 +18,18 @@ function originLabel(url) {
   } catch {
     return url;
   }
+}
+
+function priorityRank(row) {
+  return row.priority && row.priority in PRIORITY_RANK ? PRIORITY_RANK[row.priority] : PRIORITY_VALUES.length;
+}
+
+function sortRows() {
+  state.rows.sort((left, right) =>
+    priorityRank(left) - priorityRank(right) ||
+    left.name.localeCompare(right.name, undefined, {sensitivity: 'base'}) ||
+    left.candidate_id.localeCompare(right.candidate_id)
+  );
 }
 
 function provenanceChips(row) {
@@ -30,6 +44,41 @@ function provenanceChips(row) {
     holder.append(details);
   }
   return holder;
+}
+
+async function savePriority(row, select) {
+  const value = select.value || null;
+  select.disabled = true;
+  try {
+    const response = await fetch(`api/untracked-candidates/${encodeURIComponent(row.candidate_id)}/priority`, {
+      method: 'PATCH',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({priority: value}),
+    });
+    if (!response.ok) throw new Error(`Priority update failed (${response.status})`);
+    const updated = await response.json();
+    row.priority = updated.priority;
+    $('message').textContent = '';
+    $('message').classList.remove('error');
+    render();
+  } catch (error) {
+    select.value = row.priority || '';
+    select.disabled = false;
+    $('message').textContent = error.message;
+    $('message').classList.add('error');
+  }
+}
+
+function priorityCell(row) {
+  const cell = node('td');
+  const select = node('select', undefined, 'priority-select');
+  select.setAttribute('aria-label', `Priority for ${row.name}`);
+  select.append(new Option('—', ''));
+  for (const value of PRIORITY_VALUES) select.append(new Option(value, value));
+  select.value = row.priority || '';
+  select.addEventListener('change', () => savePriority(row, select));
+  cell.append(select);
+  return cell;
 }
 
 function candidateRow(row) {
@@ -57,13 +106,20 @@ function candidateRow(row) {
   link.href = '#declaration-step';
   link.title = 'Atlas has no declaration write path; declare the source on main and run spec-sync.';
   declaration.append(link);
-  tr.append(name, origin, use, why, declaration);
+  tr.append(name, origin, use, priorityCell(row), why, declaration);
   return tr;
 }
 
 function matches(row) {
   if (state.input !== 'all' && !(row.provenance || []).some(item => item.input === state.input)) return false;
   if (state.use !== 'all' && row.proposed_use !== state.use) return false;
+  if (state.priority !== 'all') {
+    if (state.priority === 'none') {
+      if (row.priority) return false;
+    } else if (row.priority !== state.priority) {
+      return false;
+    }
+  }
   if (!state.search) return true;
   const haystack = [row.name, row.source_key, originLabel(row.origin_url), ...(row.provenance || []).map(item => item.input)]
     .filter(Boolean)
@@ -73,6 +129,7 @@ function matches(row) {
 }
 
 function render() {
+  sortRows();
   const rows = state.rows.filter(matches);
   $('rows').replaceChildren(...rows.map(candidateRow));
   $('empty').hidden = rows.length > 0 || !state.load;
@@ -155,13 +212,19 @@ window.addEventListener('DOMContentLoaded', () => {
     state.use = event.target.value;
     render();
   });
+  $('priority-filter').addEventListener('change', event => {
+    state.priority = event.target.value;
+    render();
+  });
   $('clear-filters').addEventListener('click', () => {
     state.search = '';
     state.input = 'all';
     state.use = 'all';
+    state.priority = 'all';
     $('search').value = '';
     $('input-filter').value = 'all';
     $('use-filter').value = 'all';
+    $('priority-filter').value = 'all';
     render();
   });
 });

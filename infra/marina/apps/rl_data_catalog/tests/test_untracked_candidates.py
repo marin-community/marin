@@ -5,20 +5,32 @@
 
 import json
 from dataclasses import dataclass
+from typing import cast
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from marina.db import UrlDatabase, engine_for
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 from infra.marina.apps.rl_data_catalog.migrate import apply_migrations
+from infra.marina.apps.rl_data_catalog.seed_untracked_candidates import candidate_table
 from infra.marina.apps.rl_data_catalog.server.app import create_api
 from infra.marina.apps.rl_data_catalog.untracked_candidates import (
     INPUT_CANDIDATES,
     INPUT_QUEUE,
     INPUT_ROLLOUTS,
-    CandidateUse,
+    CandidateInput,
+    CandidatePriority,
+    ProposedUse,
+    Provenance,
+    UntrackedCandidate,
+    atlas_identities,
     build_candidate_report,
+    report_payload,
+    validate_candidate,
+    validate_candidates,
 )
 
 ATLAS_RECORDS = (
@@ -123,7 +135,7 @@ def test_one_source_from_two_inputs_is_one_candidate_with_both_provenance() -> N
     assert len(bench) == 1
     candidate = bench[0]
     assert {item.input for item in candidate.provenance} == {INPUT_QUEUE, INPUT_CANDIDATES}
-    assert candidate.proposed_use is CandidateUse.RL_SFT
+    assert candidate.proposed_use is ProposedUse.RL_SFT
     assert candidate.origin_url == "https://huggingface.co/datasets/new-agent/bench"
 
 
@@ -218,3 +230,298 @@ def test_untracked_candidate_route_serves_only_the_newest_snapshot(database_url:
     assert payload["inputs"] == [{"input": INPUT_QUEUE, "rows": 2, "already_in_atlas": 1, "candidates": 1}]
     assert payload["declaration"]["steps"], "the page shows the declaration step Atlas requires"
     assert response.json()["load"]["atlas_load_id"] == "atlas-new"
+
+
+def _candidate(
+    name: str,
+    *,
+    source_key: str = "candidate:test",
+    origin_url: str | None = "https://huggingface.co/datasets/example/test",
+    priority: CandidatePriority | None = None,
+) -> UntrackedCandidate:
+    return UntrackedCandidate(
+        candidate_id="uc-0000000000000000",
+        name=name,
+        source_key=source_key,
+        origin_url=origin_url,
+        proposed_use=ProposedUse.RL,
+        rationale="Rationale.",
+        provenance=(Provenance(CandidateInput.QUEUE, "queued"),),
+        priority=priority,
+    )
+
+
+def test_validator_rejects_non_dataset_rows() -> None:
+    identities = atlas_identities(ATLAS_RECORDS)
+    with pytest.raises(ValueError, match="GitHub issue"):
+        validate_candidate(
+            _candidate(
+                "AlgoTune",
+                origin_url="https://github.com/marin-community/marin/issues/7147",
+            ),
+            identities,
+        )
+    with pytest.raises(ValueError, match="not a dataset"):
+        validate_candidate(
+            _candidate("HAL harness", origin_url="https://github.com/princeton-pli/hal-harness"),
+            identities,
+        )
+    with pytest.raises(ValueError, match="does not name one dataset repository"):
+        validate_candidate(_candidate("TerminalTraj", origin_url="https://huggingface.co/m-a-p"), identities)
+    with pytest.raises(ValueError, match="no origin URL"):
+        validate_candidate(_candidate("No URL", origin_url=None), identities)
+
+
+def test_validator_rejects_multi_dataset_rows() -> None:
+    identities = atlas_identities(ATLAS_RECORDS)
+    with pytest.raises(ValueError, match="multiple datasets"):
+        validate_candidate(_candidate("One, Two", origin_url="https://huggingface.co/datasets/x/one"), identities)
+    with pytest.raises(ValueError, match="multiple datasets"):
+        validate_candidate(_candidate("One / Two", origin_url="https://huggingface.co/datasets/x/one"), identities)
+
+
+def test_validator_rejects_atlas_overlaps() -> None:
+    identities = atlas_identities(ATLAS_RECORDS)
+    with pytest.raises(ValueError, match="overlaps Atlas"):
+        validate_candidate(
+            _candidate(
+                "CyberAgent:adtec",
+                source_key="CyberAgent:adtec",
+                origin_url="https://huggingface.co/datasets/cyberagent/AdTEC",
+            ),
+            identities,
+        )
+    with pytest.raises(ValueError, match="overlaps Atlas"):
+        validate_candidates(
+            [
+                _candidate(
+                    "adtec",
+                    source_key="candidate:adtec",
+                    origin_url="https://huggingface.co/datasets/example/adtec",
+                )
+            ],
+            identities,
+        )
+
+
+def test_build_expands_fineenvs_lists_and_drops_non_dataset_rows() -> None:
+    result = build_candidate_report(
+        atlas_records=ATLAS_RECORDS,
+        queue_rows=(
+            {
+                "key": "candidate:issue",
+                "name": "Issue row",
+                "url": "https://github.com/marin-community/marin/issues/1",
+                "kind": "rl",
+                "category": "note",
+                "state": "not_started",
+                "priority": "P1",
+            },
+            {
+                "key": "candidate:multi",
+                "name": "One, Two",
+                "url": "https://huggingface.co/datasets/x/one",
+                "kind": "rl",
+                "category": "note",
+                "state": "not_started",
+                "priority": "P2",
+            },
+            {
+                "key": "candidate:fineenvs-repo2rlenv-repackages",
+                "name": "FineEnvs repo2rlenv repackages: r2e-gym, scaler",
+                "url": "https://huggingface.co/datasets/FineEnvs/repo2rlenv-swe-smith",
+                "kind": "rl",
+                "category": "queued",
+                "state": "not_started",
+                "priority": "P1",
+            },
+        ),
+        pool_sources=(),
+        candidates_markdown="",
+    )
+    assert [candidate.name for candidate in result.candidates] == [
+        "FineEnvs/repo2rlenv-r2e-gym",
+        "FineEnvs/repo2rlenv-scaler",
+    ]
+    assert {candidate.origin_url for candidate in result.candidates} == {
+        "https://huggingface.co/datasets/FineEnvs/repo2rlenv-r2e-gym",
+        "https://huggingface.co/datasets/FineEnvs/repo2rlenv-scaler",
+    }
+    assert all(candidate.priority is CandidatePriority.P1 for candidate in result.candidates)
+    assert {"Issue row", "One, Two"} <= set(result.skipped_rows)
+
+
+def test_candidate_enums_reject_arbitrary_strings() -> None:
+    with pytest.raises(ValueError):
+        ProposedUse("bogus")
+    with pytest.raises(ValueError):
+        CandidatePriority("P9")
+    with pytest.raises(ValueError):
+        CandidateInput("some random note")
+
+
+def test_report_priority_is_seeded_and_table_carries_priority() -> None:
+    result = build_candidate_report(
+        atlas_records=ATLAS_RECORDS,
+        queue_rows=(
+            {
+                "key": "candidate:human",
+                "name": "Human Dataset",
+                "url": "https://huggingface.co/datasets/example/human",
+                "kind": "rl",
+                "category": "queued",
+                "state": "not_started",
+                "priority": "P1",
+            },
+        ),
+        pool_sources=(),
+        candidates_markdown="",
+    )
+    payload = report_payload(result, atlas_load_id="load")
+    candidate_rows = cast(list[dict[str, object]], payload["candidates"])
+    assert candidate_rows[0]["priority"] == "P1"
+    table = candidate_table(payload, "seed-load")
+    assert table.column("priority").to_pylist() == ["P1"]
+
+
+def _schema_engine(database_url: str) -> Engine:
+    engine = engine_for(UrlDatabase(url=database_url), f"untracked_priority_{uuid4().hex[:8]}")
+    with engine.begin() as connection:
+        apply_migrations(connection)
+    return engine
+
+
+@dataclass(frozen=True)
+class Services:
+    engine_: Engine
+
+    def engine(self) -> Engine:
+        return self.engine_
+
+
+def _insert_load(connection, load_id: str) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO atlas_v2_untracked_candidate_loads "
+            "(load_id, atlas_load_id, atlas_main_commit, summary) "
+            "VALUES (:load_id, 'atlas', 'sha', :summary)"
+        ),
+        {"load_id": load_id, "summary": json.dumps({"inputs": []})},
+    )
+
+
+def _insert_candidate(connection, candidate_id: str, load_id: str, *, priority: str | None = None) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO atlas_v2_untracked_candidates "
+            "(candidate_id, name, source_key, origin_url, proposed_use, priority, rationale, provenance, seed_load_id) "
+            "VALUES (:candidate_id, 'Alpha', 'alpha', 'https://huggingface.co/datasets/example/alpha', "
+            "'RL', :priority, 'why', :provenance, :load_id)"
+        ),
+        {
+            "candidate_id": candidate_id,
+            "priority": priority,
+            "provenance": json.dumps([{"input": "#12649 queue", "detail": "queued"}]),
+            "load_id": load_id,
+        },
+    )
+
+
+def test_m0011_checks_constrain_candidate_and_priority_columns(database_url: str) -> None:
+    engine = _schema_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            _insert_load(connection, "load")
+            _insert_candidate(connection, "uc-0000000000000001", "load", priority="P1")
+
+        for bad_proposed_use in ("Bogus", "RL + weird"):
+            with pytest.raises((IntegrityError, ProgrammingError)), engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "INSERT INTO atlas_v2_untracked_candidates (candidate_id, name, source_key, "
+                        "origin_url, proposed_use, rationale, provenance, seed_load_id) "
+                        "VALUES (:id, 'Bad', 'bad', 'https://huggingface.co/datasets/x/y', "
+                        ":use, 'why', :provenance, 'load')"
+                    ),
+                    {
+                        "id": f"uc-{uuid4().hex[:16]}",
+                        "use": bad_proposed_use,
+                        "provenance": json.dumps([{"input": "#12649 queue", "detail": "queued"}]),
+                    },
+                )
+        with pytest.raises((IntegrityError, ProgrammingError)), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_v2_untracked_candidates (candidate_id, name, source_key, "
+                    "origin_url, proposed_use, priority, rationale, provenance, seed_load_id) "
+                    "VALUES (:id, 'Bad', 'bad', 'https://huggingface.co/datasets/x/y', "
+                    "'RL', 'P9', 'why', :provenance, 'load')"
+                ),
+                {
+                    "id": f"uc-{uuid4().hex[:16]}",
+                    "provenance": json.dumps([{"input": "#12649 queue", "detail": "queued"}]),
+                },
+            )
+        with pytest.raises((IntegrityError, ProgrammingError)), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_v2_untracked_candidates "
+                    "(candidate_id, name, source_key, origin_url, proposed_use, rationale, provenance, seed_load_id) "
+                    "VALUES (:id, 'Bad', 'bad', 'https://huggingface.co/datasets/x/y', 'RL', 'why', :provenance, 'load')"
+                ),
+                {
+                    "id": f"uc-{uuid4().hex[:16]}",
+                    "provenance": json.dumps([{"input": "agentslop", "detail": "x"}]),
+                },
+            )
+        with pytest.raises((IntegrityError, ProgrammingError)), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_v2_untracked_candidate_priorities (candidate_id, priority) " "VALUES (:id, 'P9')"
+                ),
+                {"id": f"uc-{uuid4().hex[:16]}"},
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO atlas_v2_untracked_candidate_priorities (candidate_id, priority) VALUES (:id, NULL)"),
+                {"id": "uc-0000000000000001"},
+            )
+    finally:
+        engine.dispose()
+
+
+def test_priority_api_validates_and_persists_across_reseeds(database_url: str) -> None:
+    engine = _schema_engine(database_url)
+    candidate_id = "uc-0000000000000001"
+    try:
+        with engine.begin() as connection:
+            _insert_load(connection, "load-a")
+            _insert_candidate(connection, candidate_id, "load-a", priority="P2")
+        client = TestClient(create_api(Services(engine)))
+
+        initial = client.get("/untracked-candidates").json()["candidates"][0]
+        assert initial["priority"] == "P2"
+
+        saved = client.patch(f"/untracked-candidates/{candidate_id}/priority", json={"priority": "P0"})
+        assert saved.status_code == 200
+        assert saved.json() == {"candidate_id": candidate_id, "priority": "P0"}
+        assert client.get("/untracked-candidates").json()["candidates"][0]["priority"] == "P0"
+
+        invalid = client.patch(f"/untracked-candidates/{candidate_id}/priority", json={"priority": "P9"})
+        assert invalid.status_code == 422
+        missing = client.patch("/untracked-candidates/uc-missing/priority", json={"priority": "P1"})
+        assert missing.status_code == 404
+
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM atlas_v2_untracked_candidates WHERE seed_load_id = 'load-a'"))
+            connection.execute(text("DELETE FROM atlas_v2_untracked_candidate_loads WHERE load_id = 'load-a'"))
+            _insert_load(connection, "load-b")
+            _insert_candidate(connection, candidate_id, "load-b", priority="P3")
+        assert client.get("/untracked-candidates").json()["candidates"][0]["priority"] == "P0"
+
+        cleared = client.patch(f"/untracked-candidates/{candidate_id}/priority", json={"priority": None})
+        assert cleared.status_code == 200
+        assert cleared.json()["priority"] is None
+        assert client.get("/untracked-candidates").json()["candidates"][0]["priority"] is None
+    finally:
+        engine.dispose()
