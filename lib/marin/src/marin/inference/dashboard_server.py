@@ -61,6 +61,10 @@ from marin.inference.web_search import ParallelWebSearch, web_search_response
 
 logger = logging.getLogger(__name__)
 
+UPSTREAM_MAX_CONNECTIONS = 1024
+UPSTREAM_MAX_KEEPALIVE_CONNECTIONS = 256
+MODELS_MAX_CONNECTIONS = 16
+MODELS_REQUEST_TIMEOUT_SECONDS = 60.0
 MAX_SHARED_CHAT_BYTES = 512 * 1024
 MAX_SHARED_CHATS = 128
 SHARED_CHAT_ID_BYTES = 12
@@ -187,13 +191,30 @@ def build_dashboard_app(
         state["client"] = httpx.AsyncClient(
             base_url=upstream_base_url,
             timeout=httpx.Timeout(request_timeout_seconds, connect=10.0),
+            limits=httpx.Limits(
+                max_connections=UPSTREAM_MAX_CONNECTIONS,
+                max_keepalive_connections=UPSTREAM_MAX_KEEPALIVE_CONNECTIONS,
+            ),
         )
+        # Streaming generations hold their connections for many minutes. A separate small pool
+        # keeps model-list readiness checks from waiting behind them and timing out at setup.
+        state["models_client"] = httpx.AsyncClient(
+            base_url=upstream_base_url,
+            timeout=httpx.Timeout(MODELS_REQUEST_TIMEOUT_SECONDS, connect=10.0),
+            limits=httpx.Limits(
+                max_connections=MODELS_MAX_CONNECTIONS,
+                max_keepalive_connections=MODELS_MAX_CONNECTIONS,
+            ),
+        )
+        app.state.upstream_client = state["client"]
+        app.state.models_client = state["models_client"]
         async with httpx.AsyncClient() as web_search_client:
             app.state.web_search_client = web_search_client
             try:
                 yield
             finally:
                 await state.pop("client").aclose()
+                await state.pop("models_client").aclose()
 
     async def index(_request: Request) -> Response:
         return HTMLResponse(DASHBOARD_HTML)
@@ -216,7 +237,7 @@ def build_dashboard_app(
         )
 
     async def proxy(request: Request) -> Response:
-        client = state["client"]
+        client = state["models_client"] if request.url.path == "/v1/models" else state["client"]
         body = await request.body()
         fwd_headers = forwardable_request_headers(request.headers)
         upstream_request = client.build_request(
