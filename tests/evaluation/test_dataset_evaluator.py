@@ -252,3 +252,40 @@ def test_runs_carry_the_serving_chat_template_override_without_changing_runs_tha
 
     assert runtime_config(model, CuratedSettings(), SESSION).model.chat_template == template
     assert "chat_template" not in runtime_config(MODEL, CuratedSettings(), SESSION).model.model_dump(mode="json")
+
+
+def test_runtime_config_retries_transient_model_list_timeout(monkeypatch):
+    """A server that times out on its model list during setup is retried with bounded backoff."""
+    delays: list[float] = []
+    monkeypatch.setattr("marin.evaluation.dataset_evaluator.time.sleep", delays.append)
+    calls = [0]
+
+    def endpoint(request):
+        assert request.url.path == "/v1/models"
+        calls[0] += 1
+        if calls[0] == 1:
+            raise httpx.ReadTimeout("model list not ready", request=request)
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {
+                        "id": "served-alias",
+                        "object": "model",
+                        "created": 1,
+                        "owned_by": "vllm",
+                        "max_model_len": SERVED_CONTEXT,
+                    }
+                ],
+            },
+        )
+
+    def client(**kwargs):
+        return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(endpoint)))
+
+    monkeypatch.setattr("marin.evaluation.dataset_evaluator.OpenAI", client)
+    config = runtime_config(MODEL, CuratedSettings(), SESSION)
+    assert config.model.context_window == SERVED_CONTEXT
+    assert calls[0] == 2
+    assert len(delays) == 1

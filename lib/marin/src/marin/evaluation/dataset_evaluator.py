@@ -5,6 +5,7 @@
 
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -15,7 +16,7 @@ from fray.iris_backend import IrisJobHandle
 from iris.client.client import JobFailedError, iris_ctx
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
-from openai import OpenAI
+from openai import APIConnectionError, APITimeoutError, OpenAI
 from rigging.secrets import SecretSpec
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import PiThinkingFormat
@@ -108,6 +109,49 @@ def evaluation_deployment(settings: TaskMachineSettings | None) -> ShellboxConfi
     )
 
 
+MODELS_LIST_ATTEMPTS = 6
+MODELS_LIST_REQUEST_TIMEOUT_SECONDS = 60.0
+MODELS_LIST_BACKOFF_SECONDS = 15.0
+MODELS_LIST_MAX_BACKOFF_SECONDS = 300.0
+
+
+def served_model_entry(endpoint, model_id: str):
+    """Read one served model entry, retrying transient endpoint timeouts with bounded backoff.
+
+    A large model server can still be loading weights or temporarily busy when the curated
+    launcher reads its model list during setup. The default OpenAI client retries a 10-minute
+    request three times and then fails the whole benchmark; instead, bound each request and
+    retry the lookup a fixed number of times with exponential backoff.
+    """
+    logger = logging.getLogger(__name__)
+    last_error: APITimeoutError | APIConnectionError | None = None
+    for attempt in range(MODELS_LIST_ATTEMPTS):
+        try:
+            with OpenAI(
+                base_url=endpoint.base_url,
+                api_key=endpoint.api_key or "local-endpoint",
+                timeout=MODELS_LIST_REQUEST_TIMEOUT_SECONDS,
+                max_retries=0,
+            ) as client:
+                return next(model for model in client.models.list().data if model.id == model_id)
+        except (APITimeoutError, APIConnectionError) as error:
+            last_error = error
+            if attempt + 1 == MODELS_LIST_ATTEMPTS:
+                break
+            delay = min(MODELS_LIST_BACKOFF_SECONDS * 2**attempt, MODELS_LIST_MAX_BACKOFF_SECONDS)
+            logger.warning(
+                "Served model lookup for %s failed on attempt %d/%d (%s); retrying in %.0f s",
+                model_id,
+                attempt + 1,
+                MODELS_LIST_ATTEMPTS,
+                error,
+                delay,
+            )
+            time.sleep(delay)
+    assert last_error is not None
+    raise last_error
+
+
 def runtime_config(
     model: ModelConfig, settings: CuratedSettings, session: RemoteInferenceSession
 ) -> EvaluationRunConfig:
@@ -115,8 +159,7 @@ def runtime_config(
     endpoint = session.model.endpoint
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
-    with OpenAI(base_url=endpoint.base_url, api_key=endpoint.api_key or "local-endpoint") as client:
-        served = next(model for model in client.models.list().data if model.id == endpoint.model)
+    served = served_model_entry(endpoint, endpoint.model)
     context = (served.model_extra or {}).get("max_model_len")
     if not isinstance(context, int) or context < 2:
         raise ValueError(f"Server {endpoint.model} did not report a usable max_model_len")
