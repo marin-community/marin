@@ -217,6 +217,22 @@ class SourceOrigin(StrEnum):
     SCIENCE_ONE = "ScienceOne"
     YATIN = "Yatin"
     ZHONGZHI1228 = "Zhongzhi1228"
+    AI_INSTITUTE_BSC = "AI-Institute-BSC"
+    BYTEDANCE_SEED = "ByteDance-Seed"
+    FINEENVS = "FineEnvs"
+    MBZUAI = "MBZUAI"
+    PRAHA_LABS = "Praha-Labs"
+    ALEA_INSTITUTE = "alea-institute"
+    CCORE = "ccore"
+    CRAWLSHARK = "crawlshark"
+    DATAJUICER = "datajuicer"
+    DATTASID = "dattasid"
+    EXTREME1228 = "extreme1228"
+    KYHE = "kyhe"
+    PIYUSHGUPTA53 = "piyushgupta53"
+    SAGAWA = "sagawa"
+    VINOD_ANBALAGAN = "vinod-anbalagan"
+    XLANGAI = "xlangai"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
