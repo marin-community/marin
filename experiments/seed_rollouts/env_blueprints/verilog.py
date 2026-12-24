@@ -51,6 +51,13 @@ NETLIST_DECLARATION = re.compile(
     r"(?:\[[^\]\n]+\]\s+)?(?P<name>[A-Za-z_]\w*)\b"
 )
 GENERATED_NAME = re.compile(r"_\d+_")
+RTL_LEXEME = re.compile(
+    r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/|[\w$]+|'
+    r"===|!==|==\?|!=\?|(?:<<<|<<|>>>|>>)=?|<->|\|->|\|=>|->>|->|=>|\*>|"
+    r"==|!=|<=|>=|&&&?|\|\||\*\*|::|\+:|-:|\+\+|--|[-+*/%&|^]=|~[&|^]|\^~|##|\S",
+    re.DOTALL,
+)
+SYNTHESIS_COMMENT = re.compile(r"(?i)^(?://|/\*)\s*(?:synthesis|synopsys|translate_|verilator|pragma|cadence)")
 MISSING_GOLDEN = "no golden design for this exact mutation population"
 RESOURCE_ADAPTER = TypeAdapter(tuple[TaskResource, ...])
 CHECK = Path(__file__).parent / "graders/verilog_check.py"
@@ -137,6 +144,23 @@ def has_source_declarations(lines: list[str], declarations: tuple[SourceDeclarat
     return bool(declarations)
 
 
+def unique_companion_source(designs: set[str]) -> str | None:
+    """Resolve otherwise identical copies of the same RTL separated by comments or whitespace."""
+    if len(designs) == 1:
+        return next(iter(designs))
+    if not designs or any("`" in design or "\\" in design for design in designs):
+        return None
+    terms = {
+        tuple(
+            token
+            for token in RTL_LEXEME.findall(design)
+            if not token.startswith(("//", "/*")) or SYNTHESIS_COMMENT.match(token)
+        )
+        for design in designs
+    }
+    return min(designs) if len(terms) == 1 else None
+
+
 def stimulus(text: str, top_module: str, instance: str) -> Stimulus | None:
     """Identify the bench's DUT wiring and ordered input stimuli."""
     bench = next((block for block in DESIGN_BLOCK.findall(text) if instance in MODULE.findall(block)), None)
@@ -221,21 +245,31 @@ def companion_designs(upstream: str, companion: str, missing_indices: set[int]) 
 
 def companion_source_designs(upstream: str, companion: str, missing_indices: set[int]) -> dict[int, str]:
     """Recover a unique released DUT using its original Yosys declaration locations."""
-    wanted: dict[str, list[tuple[int, tuple[SourceDeclaration, ...]]]] = {}
+    wanted: dict[str, list[tuple[int, tuple[SourceDeclaration, ...], Stimulus | None]]] = {}
     for index, row in enumerate(rows(upstream)):
-        if index in missing_indices and (declarations := source_declarations(row["mutations"][0], row["top_module"])):
-            wanted.setdefault(row["top_module"], []).append((index, declarations))
+        top = row["top_module"]
+        if index in missing_indices and (declarations := source_declarations(row["mutations"][0], top)):
+            wanted.setdefault(top, []).append((index, declarations, stimulus(row["prompt"], top, row["instance"])))
 
     candidates: dict[int, set[str]] = {}
+    checked_stimuli: dict[int, set[str]] = {}
     for row in rows(companion):
         targets = wanted.get(row["top_module"])
         if not targets or not (design := prompt_design(row)):
             continue
         lines = design.splitlines()
-        for index, declarations in targets:
-            if has_source_declarations(lines, declarations):
-                candidates.setdefault(index, set()).add(design)
-    result = {index: next(iter(designs)) for index, designs in candidates.items() if len(designs) == 1}
+        bench = stimulus(row["response"].split("</think>")[-1], row["top_module"], row["instance"])
+        for index, declarations, expected in targets:
+            if not has_source_declarations(lines, declarations):
+                continue
+            candidates.setdefault(index, set()).add(design)
+            if expected is not None and bench is not None and same_stimulus(expected, bench):
+                checked_stimuli.setdefault(index, set()).add(design)
+    result = {}
+    for index, matches in candidates.items():
+        selected = unique_companion_source(matches) or unique_companion_source(checked_stimuli.get(index, set()))
+        if selected is not None:
+            result[index] = selected
     print(
         json.dumps(
             {

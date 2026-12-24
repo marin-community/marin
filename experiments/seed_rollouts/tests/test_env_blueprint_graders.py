@@ -106,6 +106,14 @@ endmodule
     assert not verilog.has_source_declarations(different_layout.splitlines(), declarations)
 
 
+def test_verilog_companion_sources_collapse_comments_and_keep_different_logic_ambiguous():
+    first = "module counter; assign q = a & b; endmodule"
+    second = "module counter;/* Shared circuit */ assign q=a&b;endmodule"
+    assert verilog.unique_companion_source({first, second}) == min(first, second)
+    assert verilog.unique_companion_source({first, second.replace("a&b", "a|b")}) is None
+    assert verilog.unique_companion_source({first, second.replace("Shared circuit", "synthesis translate_off")}) is None
+
+
 def test_svg_extract_prefers_an_svg_element_over_prose():
     answer = 'Here it is:\n```svg\n<svg width="10" height="10"><rect/></svg>\n```\nDone.'
     assert svg_figure.extract(answer) == '<svg width="10" height="10"><rect/></svg>'

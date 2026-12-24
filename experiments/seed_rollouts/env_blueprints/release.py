@@ -29,7 +29,7 @@ from experiments.seed_rollouts.modes import SOURCE_MODES, environment_document
 
 CONVERSATIONAL_SOURCE = "nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Seed-v1"
 GRADERS = TypeAdapter(Grader)
-FIRST_SHARD_SIZE = 4
+FIRST_SHARD_SIZE = 1
 SHARD_SIZE = 256
 COPY_BLOCK = 16 << 20
 
