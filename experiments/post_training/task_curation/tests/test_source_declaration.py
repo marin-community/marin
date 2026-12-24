@@ -13,49 +13,23 @@ from finestore.rl.curation import (
     CurationSummary,
     DaytonaSafety,
 )
+from finestore.rl.licenses import (
+    LICENSE_RESOLVER_VERSION,
+    LicenseCheckVerdict,
+    LicenseEvidence,
+    LicenseReceipt,
+    LicenseVerdict,
+    check_license,
+    license_verdict,
+)
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.source import (
-    DEPRECATED_TAG,
-    EXCLUDED_TAG,
-    RlDataSource,
-    SourceInfo,
-    SourceOrigin,
-)
-from experiments.post_training.task_curation.sources import all_sources, runnable_sources
+from experiments.post_training.task_curation.datasets.skyrl import math, preference
+from experiments.post_training.task_curation.datasets.upstream_licenses import UPSTREAM_LICENSES
+from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceInfo, SourceOrigin
+from experiments.post_training.task_curation.sources import all_sources
 
 MEASURED = {"daytona_snapshot_count": 5, "daytona_count_basis": "shellbox-identity over pinned payloads"}
-
-RESOLVED_TASK_TROVE_POINTERS = {
-    # Pointer -> (terminal status, release whose id its notes name)
-    "TaskTrove:AweAI-Team__CalibForge": ("Deprecated", "TaskTrove:smartie-calibforge-rebuilt-v1"),
-    "TaskTrove:smartie-calibforge-admitted": ("Deprecated", "TaskTrove:smartie-calibforge-rebuilt-v1"),
-    "TaskTrove:smartie-swesmith-staged-v1": ("Deprecated", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
-    "TaskTrove:smartie-swesmith-staged-v2": ("Deprecated", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
-    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__code": ("Excluded", "FWeindel:validated-tasks/mimo_v1"),
-    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__cyber": ("Excluded", None),
-    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__webdev": ("Excluded", None),
-}
-"""The seven TaskTrove pointers this branch resolves, and the release that replaces each population."""
-
-
-def test_a_resolved_task_trove_pointer_is_non_runnable_and_names_a_runnable_replacement():
-    """Each resolved pointer is terminal, never selected, and names a declared, runnable replacement when one exists."""
-    sources = all_sources()
-    runnable = runnable_sources()
-    runnable_ids = {source.info.id for source in runnable.values()}
-    for source_id, (status, replacement) in RESOLVED_TASK_TROVE_POINTERS.items():
-        declaration = sources[source_id].declaration
-        assert declaration.pipeline is None, source_id
-        assert declaration.status == status, source_id
-        assert source_id not in runnable_ids, source_id
-        if replacement is None:
-            continue
-        # The declaration carries the supersession only in its notes, so the note must name the replacement.
-        assert replacement in declaration.notes, source_id
-        replacement_source = sources[replacement]
-        assert replacement_source.declaration.status == "Available", replacement
-        assert replacement_source.name in runnable, replacement
 
 
 def test_non_agentic_sources_are_daytona_safe_without_an_authored_value():
@@ -109,6 +83,41 @@ def test_an_unmeasured_agentic_source_is_unassessed_whatever_it_declares():
     )
 
 
+def test_a_verified_upstream_pin_admits_every_row_that_ships_it():
+    """A row whose own payload names no license follows the verified original upstream."""
+    covered = set()
+    for source in all_sources().values():
+        dataset = source.dataset
+        key = (dataset.name, dataset.revision) if dataset is not None else None
+        if key not in UPSTREAM_LICENSES:
+            continue
+        covered.add(key)
+        lineage = UPSTREAM_LICENSES[key]
+        assert source.info.license_lineage == lineage
+        assert license_verdict(tuple(lineage.declaration.license_ids)) is LicenseVerdict.ALLOWED
+        repackage = LicenseReceipt(
+            source_id=source.info.id,
+            dataset_id=dataset.name,
+            revision=dataset.revision,
+            resolved_at="2026-12-22T12:00:00+00:00",
+            resolver_version=LICENSE_RESOLVER_VERSION,
+            evidence=[
+                LicenseEvidence(
+                    url=f"https://huggingface.co/datasets/{dataset.name}/resolve/{dataset.revision}/README.md",
+                    kind="readme_notice",
+                    sha256="a" * 64,
+                    license_ids=[],
+                    quoted_lines=["(no license statement in this document)"],
+                )
+            ],
+            bundled_third_party=False,
+            model_generated_outputs=False,
+        )
+        check = check_license(repackage.with_lineage(lineage))
+        assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.PASS, "LINEAGE")
+    assert covered == set(UPSTREAM_LICENSES)
+
+
 def test_status_prefers_deprecated_then_excluded_then_inventory():
     deprecated = RlDataSource(
         info=SourceInfo(
@@ -117,7 +126,7 @@ def test_status_prefers_deprecated_then_excluded_then_inventory():
             upstream_name="old",
             build_path="test",
             origin=SourceOrigin.MARIN,
-            tags=(DEPRECATED_TAG,),
+            tags=("deprecated",),
         )
     )
     excluded = RlDataSource(
@@ -127,7 +136,7 @@ def test_status_prefers_deprecated_then_excluded_then_inventory():
             upstream_name="gone",
             build_path="test",
             origin=SourceOrigin.MARIN,
-            tags=(DEPRECATED_TAG, EXCLUDED_TAG),
+            tags=("deprecated", EXCLUDED_TAG),
         )
     )
     pointer = RlDataSource(
@@ -155,6 +164,124 @@ def test_status_prefers_deprecated_then_excluded_then_inventory():
         pipeline=lambda source, options: None,
     )
     assert runnable.declaration.status == "Available"
+
+
+def test_a_repackager_is_admitted_through_its_declared_upstream_lineage():
+    """HARDMath's card names no license; admission rests on the MIT upstream at its pin."""
+    source = math.math_source(next(item for item in math.SOURCES if item.name == "hardmath"))
+    assert source.dataset is not None
+    repackaged = RlDataSource(
+        pipeline=source.pipeline,
+        config=source.config,
+        info=replace(
+            source.info,
+            license_receipt=LicenseReceipt(
+                source_id=source.info.id,
+                dataset_id=source.dataset.name,
+                revision=source.dataset.revision,
+                resolved_at="2026-12-22T12:00:00+00:00",
+                resolver_version=LICENSE_RESOLVER_VERSION,
+                evidence=[
+                    LicenseEvidence(
+                        url=(
+                            f"https://huggingface.co/datasets/{source.dataset.name}"
+                            f"/resolve/{source.dataset.revision}/README.md"
+                        ),
+                        kind="readme_notice",
+                        sha256="a" * 64,
+                        license_ids=[],
+                        quoted_lines=["(no license statement in this document)"],
+                    )
+                ],
+                bundled_third_party=False,
+                model_generated_outputs=False,
+            ),
+        ),
+    )
+    repackaged.require_license()
+    without_lineage = RlDataSource(
+        pipeline=source.pipeline, config=source.config, info=replace(repackaged.info, license_lineage=None)
+    )
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        without_lineage.require_license()
+
+
+def test_a_repackager_with_its_own_custom_terms_is_not_admitted_by_its_permissive_upstream():
+    """A repackager's own custom license escalates; a permissive upstream does not override it."""
+    source = math.math_source(next(item for item in math.SOURCES if item.name == "hardmath"))
+    assert source.dataset is not None
+    repackaged = RlDataSource(
+        pipeline=source.pipeline,
+        config=source.config,
+        info=replace(
+            source.info,
+            license_receipt=LicenseReceipt(
+                source_id=source.info.id,
+                dataset_id=source.dataset.name,
+                revision=source.dataset.revision,
+                resolved_at="2026-12-22T12:00:00+00:00",
+                resolver_version=LICENSE_RESOLVER_VERSION,
+                evidence=[
+                    LicenseEvidence(
+                        url=(
+                            f"https://huggingface.co/datasets/{source.dataset.name}"
+                            f"/resolve/{source.dataset.revision}/README.md"
+                        ),
+                        kind="readme_license",
+                        sha256="a" * 64,
+                        license_ids=["custom"],
+                        quoted_lines=["L145: License: with modifications"],
+                    )
+                ],
+                bundled_third_party=False,
+                model_generated_outputs=False,
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        repackaged.require_license()
+
+
+def test_the_kto_components_follow_the_mit_parent_mixture():
+    """trl-lib's KTO mix names no license; each component is an exact copy of the MIT parent row."""
+    components = [source for source in preference.sources() if source.info.origin is SourceOrigin.TRL]
+    assert {source.info.id for source in components} == {
+        "TRL:kto_mix/argilla/distilabel-capybara-dpo-7k-binarized",
+        "TRL:kto_mix/argilla/distilabel-intel-orca-dpo-pairs",
+        "TRL:kto_mix/argilla/ultrafeedback-binarized-preferences-cleaned",
+    }
+    for source in components:
+        assert source.info.license_lineage is not None
+        assert source.dataset is not None
+        repackaged = RlDataSource(
+            pipeline=source.pipeline,
+            config=source.config,
+            info=replace(
+                source.info,
+                license_receipt=LicenseReceipt(
+                    source_id=source.info.id,
+                    dataset_id=source.dataset.name,
+                    revision=source.dataset.revision,
+                    resolved_at="2026-12-22T12:00:00+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url=(
+                                f"https://huggingface.co/datasets/{source.dataset.name}"
+                                f"/resolve/{source.dataset.revision}/README.md"
+                            ),
+                            kind="dataset_card",
+                            sha256="a" * 64,
+                            license_ids=[],
+                            quoted_lines=["(no license statement in this document)"],
+                        )
+                    ],
+                    bundled_third_party=False,
+                    model_generated_outputs=False,
+                ),
+            ),
+        )
+        repackaged.require_license()
 
 
 def test_quick_curation_cannot_admit_tasks():

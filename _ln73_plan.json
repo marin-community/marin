@@ -1,0 +1,95 @@
+{
+  "bbh1": [
+    "lm-eval:bbh_cot_fewshot-boolean_expressions",
+    "lm-eval:bbh_cot_fewshot-causal_judgement",
+    "lm-eval:bbh_cot_fewshot-date_understanding",
+    "lm-eval:bbh_cot_fewshot-disambiguation_qa",
+    "lm-eval:bbh_cot_fewshot-dyck_languages",
+    "lm-eval:bbh_cot_fewshot-formal_fallacies",
+    "lm-eval:bbh_cot_fewshot-geometric_shapes",
+    "lm-eval:bbh_cot_fewshot-hyperbaton",
+    "lm-eval:bbh_cot_fewshot-logical_deduction_five_objects",
+    "lm-eval:bbh_cot_fewshot-logical_deduction_seven_objects",
+    "lm-eval:bbh_cot_fewshot-logical_deduction_three_objects"
+  ],
+  "bbh2": [
+    "lm-eval:bbh_cot_fewshot-movie_recommendation",
+    "lm-eval:bbh_cot_fewshot-multistep_arithmetic_two",
+    "lm-eval:bbh_cot_fewshot-navigate",
+    "lm-eval:bbh_cot_fewshot-object_counting",
+    "lm-eval:bbh_cot_fewshot-penguins_in_a_table",
+    "lm-eval:bbh_cot_fewshot-reasoning_about_colored_objects",
+    "lm-eval:bbh_cot_fewshot-ruin_names",
+    "lm-eval:bbh_cot_fewshot-salient_translation_error_detection",
+    "lm-eval:bbh_cot_fewshot-snarks",
+    "lm-eval:bbh_cot_fewshot-sports_understanding"
+  ],
+  "bbh3": [
+    "lm-eval:bbh_cot_fewshot-temporal_sequences",
+    "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_five_objects",
+    "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_seven_objects",
+    "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_three_objects",
+    "lm-eval:bbh_cot_fewshot-web_of_lies",
+    "lm-eval:bbh_cot_fewshot-word_sorting",
+    "lm-eval:leaderboard_bbh-boolean_expressions",
+    "lm-eval:leaderboard_bbh-causal_judgement",
+    "lm-eval:leaderboard_bbh-date_understanding",
+    "lm-eval:leaderboard_bbh-disambiguation_qa"
+  ],
+  "bbh4": [
+    "lm-eval:leaderboard_bbh-formal_fallacies",
+    "lm-eval:leaderboard_bbh-geometric_shapes",
+    "lm-eval:leaderboard_bbh-hyperbaton",
+    "lm-eval:leaderboard_bbh-logical_deduction_five_objects",
+    "lm-eval:leaderboard_bbh-logical_deduction_seven_objects",
+    "lm-eval:leaderboard_bbh-logical_deduction_three_objects",
+    "lm-eval:leaderboard_bbh-movie_recommendation",
+    "lm-eval:leaderboard_bbh-navigate",
+    "lm-eval:leaderboard_bbh-object_counting",
+    "lm-eval:leaderboard_bbh-penguins_in_a_table"
+  ],
+  "bbh5": [
+    "lm-eval:leaderboard_bbh-reasoning_about_colored_objects",
+    "lm-eval:leaderboard_bbh-ruin_names",
+    "lm-eval:leaderboard_bbh-salient_translation_error_detection",
+    "lm-eval:leaderboard_bbh-snarks",
+    "lm-eval:leaderboard_bbh-sports_understanding",
+    "lm-eval:leaderboard_bbh-temporal_sequences",
+    "lm-eval:leaderboard_bbh-tracking_shuffled_objects_five_objects",
+    "lm-eval:leaderboard_bbh-tracking_shuffled_objects_seven_objects",
+    "lm-eval:leaderboard_bbh-tracking_shuffled_objects_three_objects",
+    "lm-eval:leaderboard_bbh-web_of_lies"
+  ],
+  "eval1": [
+    "Evalchemy:math500",
+    "Evalchemy:mmlu-redux",
+    "Evalchemy:olympiadbench",
+    "Evalchemy:olympiadbenchdeterministic",
+    "Evalchemy:openbookqa"
+  ],
+  "eval2": [
+    "Evalchemy:winogrande",
+    "HuggingFaceH4:math500",
+    "LiveCodeBench:release_v6",
+    "LiveCodeBench:release_v6@sample",
+    "lm-eval:pubmedqa"
+  ],
+  "harbor1": [
+    "Harbor:bfcl-parity",
+    "Harbor:bfcl-parity-1.0-pi",
+    "Harbor:bixbench",
+    "Harbor:ds-1000-mini-200"
+  ],
+  "harbor2": [
+    "Harbor:medagentbench",
+    "Harbor:swebench-multilingual",
+    "Harbor:swebench-multilingual-100",
+    "Harbor:swebench-verified"
+  ],
+  "harbor3": [
+    "Harbor:swebench-verified-1.0-mini-swe",
+    "Harbor:swebench-verified-100",
+    "Harbor:terminal-bench-2.1",
+    "Harbor:terminal-bench-2.1-3trial"
+  ]
+}
