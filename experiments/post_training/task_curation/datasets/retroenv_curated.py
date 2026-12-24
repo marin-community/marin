@@ -4,9 +4,10 @@
 """LiteFold RetroEnv-Curated retrosynthesis training tasks.
 
 Each row of the public training split names a target SMILES, a maximum route depth, a stock
-identity and optional constraints. The task image pins the stock file; the grader validates a
-proposed route JSON with RDKit against the target, depth budget, stock and excluded-stock rules.
-The validation, held-out and test splits are not read.
+identity and optional constraints. The task image pins the stock file, reaction templates and
+reaction-class metadata; the grader validates every proposed step against a shipped template with
+RDKit, then checks the target, depth budget, stock and excluded-stock rules. The validation,
+held-out and test splits are not read.
 """
 
 import json
@@ -47,14 +48,25 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET = "RetroEnv-Curated"
 REPO = "LiteFold/RetroEnv-Curated"
 REVISION = "59e54ce336297dca637e0d69b6b71eddd1c6c820"
-SOURCE_ID = source_identifier(SourceOrigin.LITEFOLD, DATASET, "train", None)
-VERSION = "2026.12.24.1"
+SPLIT = "train"
+SOURCE_ID = source_identifier(SourceOrigin.LITEFOLD, DATASET, SPLIT, None)
+VERSION = "2026.12.24.2"
 GRADE_SCRIPT_PATH = Path(__file__).with_name("retroenv_curated_grade.py")
 README_SHA256 = "23b3280a173464fea8c09c9e431c3f1ce0e5be979022489aaced399d48648640"
-STOCK_URL = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/stocks/paroutes-archive-leaves.smi"
+STOCK_ID = "paroutes-archive-leaves"
+STOCK_FILENAME = f"{STOCK_ID}.smi"
+STOCK_URL = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/stocks/{STOCK_FILENAME}"
 STOCK_SHA256 = "fef3c876efa32c2584b171bfd95d3f8d40ec7195d379b2b782d667423d84b1c7"
+TEMPLATES_URL = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/library/templates.json"
+TEMPLATES_SHA256 = "34abc0aeca88d7f6049fc1d9286b9886c4b286d124a94eb654e9093760a77182"
+REACTIONS_URL = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/library/reactions.jsonl.gz"
+REACTIONS_SHA256 = "28c02ab233027892b4161d98b7f3e00c11fee5b104ebe0c3ce88273f1959b956"
 WORKSPACE = "/workspace"
+ROUTE_PATH = f"{WORKSPACE}/route.json"
+REWARD_PATH = "/logs/verifier/reward.txt"
 STOCK_PATH = "/opt/retroenv/stock.smi"
+TEMPLATES_PATH = "/opt/retroenv/templates.json"
+REACTIONS_PATH = "/opt/retroenv/reactions.jsonl.gz"
 DOCKERFILE = f"""FROM python:3.12.13-bookworm
 RUN apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl \\
@@ -62,7 +74,11 @@ RUN apt-get update \\
  && pip install --no-cache-dir rdkit==2025.9.3 \\
  && mkdir -p /opt/retroenv \\
  && curl -fsSL "{STOCK_URL}" -o {STOCK_PATH} \\
- && echo "{STOCK_SHA256}  {STOCK_PATH}" | sha256sum -c -
+ && curl -fsSL "{TEMPLATES_URL}" -o {TEMPLATES_PATH} \\
+ && curl -fsSL "{REACTIONS_URL}" -o {REACTIONS_PATH} \\
+ && echo "{STOCK_SHA256}  {STOCK_PATH}" | sha256sum -c - \\
+ && echo "{TEMPLATES_SHA256}  {TEMPLATES_PATH}" | sha256sum -c - \\
+ && echo "{REACTIONS_SHA256}  {REACTIONS_PATH}" | sha256sum -c -
 WORKDIR {WORKSPACE}
 """
 
@@ -92,6 +108,10 @@ def license_receipt() -> LicenseReceipt:
     )
 
 
+def _is_string_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
 def _prompt(data: dict[str, Any]) -> str:
     constraints = json.dumps(data.get("constraints") or {}, sort_keys=True)
     return (
@@ -99,20 +119,24 @@ def _prompt(data: dict[str, Any]) -> str:
         f"- **Target molecule (SMILES):** `{data['target_smiles']}`\n"
         f"- **Maximum route depth:** {data['max_depth']}\n"
         f"- **Constraints:** `{constraints}`\n"
-        f"- **Stock building blocks:** `{STOCK_PATH}` (`{data['stock_id']}`)\n\n"
+        f"- **Stock building blocks:** `{STOCK_PATH}` (`{data['stock_id']}`)\n"
+        f"- **Reaction templates:** `{TEMPLATES_PATH}`\n"
+        f"- **Reaction class metadata:** `{REACTIONS_PATH}`\n\n"
         "Design a valid retrosynthetic route from stock building blocks in the stock file to the target "
-        "within the maximum depth. You may use Python with RDKit to validate SMILES and check the stock "
-        "file.\n"
-        f"Write your final route to `{WORKSPACE}/route.json` with format:\n"
+        "within the maximum depth. Every step's product and reactants must match a reaction template in the "
+        "template library; reaction class metadata maps each template to its classes, and any forbidden "
+        "reaction class in the constraints cannot be used. You may use Python with RDKit to validate SMILES, "
+        "check the stock file and match templates.\n"
+        f"Write your final route to `{ROUTE_PATH}` with format:\n"
         '```json\n{"steps": [{"product": "<SMILES>", "reactants": ["<SMILES>", "..."]}]}\n```'
     )
 
 
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     data = row.data
-    if str(data.get("split") or "train") != "train":
+    if str(data.get("split") or SPLIT) != SPLIT:
         return source_defect("non_train_split", str(data.get("split")))
-    if str(data.get("stock_id") or "") != "paroutes-archive-leaves":
+    if str(data.get("stock_id") or "") != STOCK_ID:
         return source_defect("unsupported_stock", str(data.get("stock_id")))
     try:
         max_depth = int(data["max_depth"])
@@ -121,22 +145,30 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         constraints = data.get("constraints") or {}
         if not isinstance(constraints, dict):
             return source_defect("invalid_constraints", str(constraints))
-        if constraints.get("forbidden_classes"):
-            return source_defect("unsupported_forbidden_classes", json.dumps(constraints["forbidden_classes"]))
+        excluded_stock = constraints.get("excluded_stock") or []
+        if not _is_string_list(excluded_stock):
+            return source_defect("invalid_excluded_stock", str(excluded_stock))
+        forbidden_classes = constraints.get("forbidden_classes") or []
+        if not _is_string_list(forbidden_classes):
+            return source_defect("invalid_forbidden_classes", str(forbidden_classes))
         instruction = _prompt(data)
         meta = {
             "target_smiles": str(data["target_smiles"]),
             "max_depth": max_depth,
             "constraints": constraints,
+            "stock_path": STOCK_PATH,
+            "templates_path": TEMPLATES_PATH,
+            "reactions_path": REACTIONS_PATH,
+            "route_path": ROUTE_PATH,
+            "reward_path": REWARD_PATH,
         }
     except (KeyError, TypeError, ValueError) as error:
         return source_defect("malformed_retroenv_row", str(error))
-    workspace = WORKSPACE
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_build=TASK_BUILD,
         capabilities=("shell", "filesystem"),
-        working_directory=workspace,
+        working_directory=WORKSPACE,
     )
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
@@ -148,15 +180,15 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
             ),
             artifacts=(
                 VerifierArtifact(
-                    source=f"{workspace}/route.json",
-                    target=f"{workspace}/route.json",
+                    source=ROUTE_PATH,
+                    target=ROUTE_PATH,
                     kind=ArtifactKind.FILE,
                     missing=MissingArtifactPolicy.SKIP,
                 ),
             ),
         ),
         answer_path=None,
-        reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
+        reward=FileReward(files=(RewardFile(path=REWARD_PATH, format=RewardFileFormat.NUMBER),)),
         timeout=300.0,
     )
     return TaskSpec(
@@ -164,7 +196,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         source=row.source,
         context=ConversationInput(events=(TextMessage(role="user", content=instruction),)),
         environment_requirements=environment,
-        output_paths=(f"{workspace}/route.json",),
+        output_paths=(ROUTE_PATH,),
         answer_type=AnswerType.FILE,
         answer_format=PlainText(),
         grader=grader,
@@ -188,7 +220,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.LITEFOLD,
                 upstream_dataset=DATASET,
                 upstream_name=DATASET,
-                subset="train",
+                subset=SPLIT,
                 build_path="RetroEnv-Curated retrosynthesis training intake",
                 family="retrosynthesis",
                 tags=("agentic", "chemistry", "retrosynthesis", "tool-use", "license:cc-by-4.0"),
@@ -196,7 +228,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 license_receipt=license_receipt(),
                 notes=(
                     "13,200 public train retrosynthesis tasks from tasks-public/train.jsonl, graded by RDKit "
-                    "route validation against the pinned stock file. Validation, held-out and test splits are excluded."
+                    "route validation against the pinned stock file, reaction templates and forbidden-class metadata. "
+                    "Validation, held-out and test splits are excluded."
                 ),
             ),
             config=CurationRecipe(
