@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from marin.rollouts.shards import HARNESS_CONVERSATIONAL
 from marin.rollouts.task_modes import ModeBasis
@@ -39,11 +40,13 @@ def production_rows(
     pool_out: str,
     sources: dict[str, str | None],
     held: frozenset[str],
+    excluded: frozenset[str] = frozenset(),
 ) -> tuple[str, dict[str, list[tuple[str, str]]]]:
     """Write the revised pool and collect only the selected sources' gradable task keys."""
     overlays = {source: grader_rows(path, source) for source, path in sources.items() if path}
     environments = {source: environment_document(SOURCE_MODES[source]) for source in overlays}
     tasks: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    excluded_keys = pa.array(sorted(excluded), type=pa.string())
     with tempfile.TemporaryDirectory(prefix="seed-release-") as tmp:
         file = Path(tmp) / "pool.parquet"
         with StoragePath(pool_in).open("rb") as handle:
@@ -51,6 +54,10 @@ def production_rows(
             schema = parquet.schema_arrow
             with pq.ParquetWriter(file, schema, compression="zstd") as writer:
                 for batch in parquet.iter_batches(batch_size=2048):
+                    if excluded:
+                        batch = batch.filter(pc.invert(pc.is_in(batch.column("POOL_TASK_KEY"), value_set=excluded_keys)))
+                        if not batch.num_rows:
+                            continue
                     if not set(batch.column("SOURCE").to_pylist()).intersection(sources.keys() | held):
                         writer.write_batch(batch)
                         continue
@@ -174,6 +181,7 @@ def main() -> None:
     parser.add_argument(
         "--requeue-key", action="append", default=[], help="Replace an existing key in an extended source."
     )
+    parser.add_argument("--exclude-keys", help="Parquet with unqueued POOL_TASK_KEY values to remove from the pool.")
     args = parser.parse_args()
     configure_coreweave_s3()
     destinations = (args.pool_out, args.manifest_out, args.release_manifest)
@@ -189,7 +197,13 @@ def main() -> None:
     with StoragePath(args.manifest_in).open("rb") as handle:
         existing = pq.read_table(handle)
     prior_shards = existing.to_pylist()
-    revision, tasks = production_rows(args.pool_in, args.pool_out, sources, held)
+    excluded: frozenset[str] = frozenset()
+    if args.exclude_keys:
+        with StoragePath(args.exclude_keys).open("rb") as handle:
+            excluded = frozenset(pq.read_table(handle, columns=["POOL_TASK_KEY"])["POOL_TASK_KEY"].to_pylist())
+        if queued := excluded.intersection(key for row in prior_shards for key in row["task_keys"]):
+            raise ValueError(f"Cannot exclude queued task keys: {sorted(queued)}")
+    revision, tasks = production_rows(args.pool_in, args.pool_out, sources, held, excluded)
     requeued = frozenset(args.requeue_key)
     matched_requeues: set[str] = set()
     for source in extensions:

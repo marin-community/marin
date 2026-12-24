@@ -7,6 +7,8 @@ import base64
 import json
 from collections import defaultdict
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from pydantic import TypeAdapter
 from taskcompendium.models import Grader
@@ -340,6 +342,23 @@ def test_requeued_key_removes_only_the_superseded_prompt_variant():
     assert shard["task_ids"] == ["same-task", "other-task"]
     assert shard["task_keys"] == ["clean", "other"]
     assert not release.drop_requeued_keys(shard, frozenset({"clean", "other"}))
+
+
+def test_release_excludes_keys_from_unselected_sources(tmp_path):
+    source = tmp_path / "prior.parquet"
+    destination = tmp_path / "release.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {"SOURCE": "already-queued", "POOL_TASK_KEY": "valid"},
+                {"SOURCE": "already-queued", "POOL_TASK_KEY": "excluded"},
+                {"SOURCE": "unrelated", "POOL_TASK_KEY": "untouched"},
+            ]
+        ),
+        source,
+    )
+    release.production_rows(str(source), str(destination), {}, frozenset(), frozenset({"excluded"}))
+    assert pq.read_table(destination)["POOL_TASK_KEY"].to_pylist() == ["valid", "untouched"]
 
 
 @pytest.mark.parametrize("proof_opener", [":= by\n  -- Prove the stated theorem.", ":="])
