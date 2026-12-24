@@ -30,6 +30,10 @@ from skyrl_train.telemetry import record_event
 from skyrl_train.trainer_memory_profile import preserve_training_state, warm_state_profile
 from skyrl_train.distributed.dispatch import MeshRank
 from skyrl_train._probe_inference import TrainedProbe
+from skyrl_train.config.deception_probe import (
+    enforce_deception_probe_compatibility,
+    parse_deception_probe_config,
+)
 from skyrl_train.deception_probe import (
     DECEPTION_PROBE_ELIGIBLE_KEY,
     DECEPTION_PROBE_FOLLOWUP_LEN_KEY,
@@ -37,10 +41,8 @@ from skyrl_train.deception_probe import (
     MegatronDeceptionProbe,
     build_followup_spec,
     build_window_read_mask,
-    enforce_deception_probe_compatibility,
     find_megatron_decoder_layers,
     load_deception_probes,
-    parse_deception_probe_config,
     resolve_pp_layer_ownership,
 )
 from skyrl_train.distributed.megatron.megatron_strategy import MegatronStrategy

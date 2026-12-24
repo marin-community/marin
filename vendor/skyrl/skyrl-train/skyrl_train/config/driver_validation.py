@@ -26,8 +26,8 @@ from marinskyrl.runtime_options import (
 )
 from skyrl_train.config.behavior_logprobs import configure_behavior_logprob_sampling
 from skyrl_train.config.callbacks import validate_hf_export_config
+from skyrl_train.config.deception_probe import validate_deception_probe_config
 from skyrl_train.config.mismatch_probe import validate_mismatch_probe_config
-from skyrl_train.deception_probe import validate_deception_probe_config
 from skyrl_train.config.objective_spec import BUILTIN_LOSS_SPECS, rollout_logprobs_required, validate_objective
 from skyrl_train.config.progress import ProgressSettings
 from skyrl_train.config.query_bias import resolve_grug_query_bias_update

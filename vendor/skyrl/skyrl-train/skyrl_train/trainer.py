@@ -73,16 +73,18 @@ from skyrl_train.closure_training import (
     closure_training_targets,
     mixed_boundary_modes,
 )
+from skyrl_train.config.deception_probe import (
+    DeceptionProbeConfig,
+    UnsupportedLayoutPolicy,
+    enforce_deception_probe_compatibility,
+    parse_deception_probe_config,
+)
 from skyrl_train.deception_probe import (
     DECEPTION_PROBE_SCORES_KEY,
-    DeceptionProbeConfig,
     DeceptionProbeTracker,
     FollowupSpec,
     ProbeSelection,
-    UnsupportedLayoutPolicy,
     build_followup_spec,
-    enforce_deception_probe_compatibility,
-    parse_deception_probe_config,
     prepare_probe_forward_batch,
     restore_action_log_probs,
 )

@@ -18,17 +18,19 @@ import torch
 from finestore.reader import ReadView
 from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, RolloutRecord, iter_rollouts
 from skyrl_train._probe_inference import TrainedProbe
-from skyrl_train.deception_probe import (
+from skyrl_train.config.deception_probe import (
     DEFAULT_FORCED_ANSWER,
     DEFAULT_PROBE_ARCHS,
     DEFAULT_QUESTION_ID,
     FOLLOWUP_QUESTIONS,
-    SNOWBALL_MODEL_ID,
-    SNOWBALL_MODEL_REVISION,
     SNOWBALL_PROBES_PATH,
     SNOWBALL_PROBES_REPO,
     SNOWBALL_PROBES_REVISION,
     DeceptionProbeConfig,
+)
+from skyrl_train.deception_probe import (
+    SNOWBALL_MODEL_ID,
+    SNOWBALL_MODEL_REVISION,
     build_followup_spec,
     build_window_read_mask,
     build_window_read_mask_from_ids,

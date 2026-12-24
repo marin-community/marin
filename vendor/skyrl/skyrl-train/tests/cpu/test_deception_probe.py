@@ -18,19 +18,21 @@ from skyrl_train._probe_inference.archs.axial import AxialProbe
 from skyrl_train._probe_inference.archs.efc import EFCProbe
 from skyrl_train._probe_inference.archs.linear import LinearProbe
 from skyrl_train._probe_inference.load import load_probe
-from skyrl_train.deception_probe import (
+from skyrl_train.config.deception_probe import (
     DeceptionProbeConfig,
+    UnsupportedLayoutPolicy,
+    check_deception_probe_compatibility,
+    parse_deception_probe_config,
+    validate_deception_probe_config,
+)
+from skyrl_train.deception_probe import (
     DeceptionProbeTracker,
     FollowupSpec,
     MegatronDeceptionProbe,
-    UnsupportedLayoutPolicy,
     build_window_read_mask,
-    check_deception_probe_compatibility,
     find_megatron_decoder_layers,
-    parse_deception_probe_config,
     prepare_probe_forward_batch,
     restore_action_log_probs,
-    validate_deception_probe_config,
 )
 from skyrl_train.training_batch import TrainingInputBatch
 
