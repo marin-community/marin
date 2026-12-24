@@ -40,6 +40,10 @@ SETUP_ROOT = "/setup_files"
 """Where Harbor and TaskCompendium stage per-task setup files."""
 EXTERNAL_IMAGE_COPY_SUPPORT = "requires_external_image_copy_support"
 """Why a package copies files from an external image stage the overlay cannot replay."""
+RAW_BUILD_REQUIRED = "requires_raw_build"
+"""Why a package keeps its pinned Docker build context instead of a setup overlay."""
+UNSAFE_SETSID_BASES = ("opensearchproject/opensearch",)
+"""Image repositories whose base lacks the setsid utility Shellbox requires at sandbox start."""
 
 ENVIRONMENT_EXPANSION_DEFAULTS = MappingProxyType(
     {
@@ -575,6 +579,14 @@ def compile_package_environment(
         raise EnvironmentLoweringError("requires_multistage_support")
     first_base, _ = _parse_from_arguments(from_instructions[0].arguments)
     base_reference = first_base
+    from_positions = [index for index, instruction in enumerate(instructions) if instruction.keyword == "FROM"]
+    if len(from_positions) > 1 and not any(
+        instruction.keyword in {"RUN", "COPY", "ADD"}
+        for instruction in instructions[from_positions[0] + 1 : from_positions[1]]
+    ):
+        raise EnvironmentLoweringError(RAW_BUILD_REQUIRED)
+    if first_base.split("@", 1)[0].startswith(UNSAFE_SETSID_BASES):
+        raise EnvironmentLoweringError(RAW_BUILD_REQUIRED)
 
     expansion_environment = {
         **ENVIRONMENT_EXPANSION_DEFAULTS,
