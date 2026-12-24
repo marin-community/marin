@@ -76,20 +76,18 @@ def main() -> None:
     meta = json.loads(Path("/tests/meta.json").read_text(encoding="utf-8"))
     constraints = meta.get("constraints") or {}
     excluded_stock = {
-        canonical
-        for item in constraints.get("excluded_stock") or []
-        if (canonical := _canonical(str(item))) is not None
+        canonical for item in constraints.get("excluded_stock") or [] if (canonical := _canonical(str(item))) is not None
     }
     target = _canonical(str(meta["target_smiles"]))
+    stock = _stock(STOCK_PATH)
+    max_depth = int(meta["max_depth"])
     try:
         produced = _route_steps(json.loads(ROUTE_PATH.read_text(encoding="utf-8")))
-        valid = (
-            target is not None
-            and _valid_route(target, int(meta["max_depth"]), produced, _stock(STOCK_PATH), excluded_stock)
-        )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
         print(f"RetroEnv route rejected: {error}", file=sys.stderr)
         valid = False
+    else:
+        valid = target is not None and _valid_route(target, max_depth, produced, stock, excluded_stock)
     REWARD_PATH.write_text("1.0\n" if valid else "0.0\n", encoding="utf-8")
 
 

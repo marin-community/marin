@@ -24,13 +24,14 @@ def _row(**overrides) -> RawRow:
     return RawRow("row-1", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), data)
 
 
-def test_conversion_carries_target_depth_and_constraints_privately():
+def test_conversion_builds_the_route_prompt_and_verifier_contract():
     task = convert(_row(), ConversionContext({}, None))
     assert isinstance(task, TaskSpec)
     assert task.output_paths == ("/workspace/route.json",)
     prompt = task.context.events[0].content
     assert "retro_3ca0d39ddbebac04" in prompt
     assert "CCCCNc1c(NC(=O)CCOC)c(Cl)nc2ccccc12" in prompt
+    assert "/workspace/route.json" in prompt
     assert task.labels == {"retro_task_id": "retro_3ca0d39ddbebac04", "stock_id": "paroutes-archive-leaves"}
     verifier = {item.path: resource_bytes(item) for item in task.resources.verifier}
     assert set(verifier) == {"grade.py", "meta.json"}
@@ -47,6 +48,10 @@ def test_non_train_and_unknown_stock_rows_are_rejected():
     assert isinstance(split_rejected, ImportRejection) and split_rejected.reason == "non_train_split"
     stock_rejected = convert(_row(stock_id="other-stock"), ConversionContext({}, None))
     assert isinstance(stock_rejected, ImportRejection) and stock_rejected.reason == "unsupported_stock"
+    class_rejected = convert(
+        _row(constraints={"excluded_stock": [], "forbidden_classes": ["Suzuki coupling"]}), ConversionContext({}, None)
+    )
+    assert isinstance(class_rejected, ImportRejection) and class_rejected.reason == "unsupported_forbidden_classes"
 
 
 def test_declared_source_carries_the_card_license_receipt():

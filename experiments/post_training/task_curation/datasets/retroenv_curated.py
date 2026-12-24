@@ -19,6 +19,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_defect
+from taskcompendium.convert.script_grader import grade_script
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
@@ -45,11 +46,9 @@ REPO = "LiteFold/RetroEnv-Curated"
 REVISION = "59e54ce336297dca637e0d69b6b71eddd1c6c820"
 SOURCE_ID = source_identifier(SourceOrigin.LITEFOLD, DATASET, "train", None)
 VERSION = "2026.12.24.1"
-GRADE_SCRIPT = Path(__file__).with_name("retroenv_curated_grade.py").read_text(encoding="utf-8")
+GRADE_SCRIPT_PATH = Path(__file__).with_name("retroenv_curated_grade.py")
 README_SHA256 = "23b3280a173464fea8c09c9e431c3f1ce0e5be979022489aaced399d48648640"
-STOCK_URL = (
-    f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/stocks/paroutes-archive-leaves.smi"
-)
+STOCK_URL = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/stocks/paroutes-archive-leaves.smi"
 STOCK_SHA256 = "fef3c876efa32c2584b171bfd95d3f8d40ec7195d379b2b782d667423d84b1c7"
 WORKSPACE = "/workspace"
 STOCK_PATH = "/opt/retroenv/stock.smi"
@@ -98,7 +97,7 @@ def _prompt(data: dict[str, Any]) -> str:
         "Design a valid retrosynthetic route from stock building blocks in the stock file to the target "
         "within the maximum depth. You may use Python with RDKit to validate SMILES and check the stock "
         "file.\n"
-        "Write your final route to `/workspace/route.json` with format:\n"
+        f"Write your final route to `{WORKSPACE}/route.json` with format:\n"
         '```json\n{"steps": [{"product": "<SMILES>", "reactants": ["<SMILES>", "..."]}]}\n```'
     )
 
@@ -113,11 +112,16 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         max_depth = int(data["max_depth"])
         if max_depth <= 0:
             return source_defect("invalid_max_depth", str(max_depth))
+        constraints = data.get("constraints") or {}
+        if not isinstance(constraints, dict):
+            return source_defect("invalid_constraints", str(constraints))
+        if constraints.get("forbidden_classes"):
+            return source_defect("unsupported_forbidden_classes", json.dumps(constraints["forbidden_classes"]))
         instruction = _prompt(data)
         meta = {
             "target_smiles": str(data["target_smiles"]),
             "max_depth": max_depth,
-            "constraints": data.get("constraints") or {},
+            "constraints": constraints,
         }
     except (KeyError, TypeError, ValueError) as error:
         return source_defect("malformed_retroenv_row", str(error))
@@ -147,7 +151,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         grader=grader,
         resources=ResourceGroups(
             verifier=(
-                inline_resource("grade.py", GRADE_SCRIPT.encode()),
+                *grade_script(GRADE_SCRIPT_PATH),
                 inline_resource("meta.json", json.dumps(meta, allow_nan=False, sort_keys=True).encode()),
             )
         ),
