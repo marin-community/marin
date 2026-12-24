@@ -23,8 +23,6 @@ from shellbox.machine import (
     Machine,
     MachineCapability,
     MachineSpec,
-    NetworkPolicy,
-    UnsupportedMachineSpec,
     finish_setup,
 )
 from shellbox.requirements import machine_spec, resource_capabilities
@@ -73,7 +71,7 @@ from taskcompendium.runtime.grading import (
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
-CONTROLS_REVISION = "23"
+CONTROLS_REVISION = "24"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
 CONTROL_STDERR_TAIL_CHARS = 2000
@@ -83,12 +81,13 @@ FILE_SUBMISSION_MESSAGE = TextMessage(role="assistant", content="The submission 
 
 
 def control_machine_spec(environment: EnvironmentRequirements, controls: Controls) -> MachineSpec:
-    """Apply curation's offline resource budget to the declared environment.
+    """Apply curation's resource budget to the declared environment.
 
-    A task whose network is only for setup runs its setup online and its oracle and grader offline.
+    The machine runs under the network policy the environment declares, which is how Harbor runs the same
+    verifier in an eval (``vendor/harbor/src/harbor/environments/daytona.py::machine_spec`` projects the
+    task's ``allow_internet`` into the sandbox). A task whose network is only for setup runs its setup
+    online and its oracle and grader offline.
     """
-    if environment.network is NetworkPolicy.ALLOW and not environment.offline_after_setup:
-        raise UnsupportedMachineSpec("Curation controls run with network access denied")
     spec = machine_spec(environment, package_workspace=DEFAULT_WORKSPACE)
     simulated = MachineCapability.SHELL_SIMULATOR in spec.capabilities
     image = environment.docker_image is not None or environment.docker_build is not None

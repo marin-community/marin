@@ -9,6 +9,7 @@
 
 from finestore.rl.status_taxonomy import DataRestriction
 
+from experiments.post_training.task_curation.datasets.license_receipts import PINNED_LICENSE_RECEIPTS
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -39,6 +40,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 family="tool-use",
                 tags=("agentic", "workplace-assistant", "prepared-image"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=PINNED_LICENSE_RECEIPTS["Nvidia:Nemotron-RL-agent-workplace_assistant"],
                 notes=(
                     "Prepared-image cohort of nvidia/Nemotron-RL-agent-workplace_assistant (1,064 tasks) "
                     "with native workspace script graders."

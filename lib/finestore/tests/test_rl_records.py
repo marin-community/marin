@@ -17,13 +17,18 @@ from finestore.rl.curation import (
 )
 from finestore.rl.licenses import (
     LICENSE_RESOLVER_VERSION,
+    UPSTREAM_LICENSE_FILE_KIND,
     LicenseBan,
     LicenseCheckVerdict,
+    LicenseClass,
     LicenseDecision,
     LicenseDecisionKind,
     LicenseEvidence,
     LicenseReceipt,
+    LicenseSourcePin,
+    LicenseVerdict,
     check_license,
+    license_verdict,
     require_license,
 )
 from finestore.store import DataStore
@@ -43,7 +48,24 @@ def evidence(license_ids: tuple[str, ...], **overrides) -> LicenseEvidence:
     return LicenseEvidence(**fields)
 
 
-def receipt(evidence_items: list[LicenseEvidence], decisions: list[LicenseDecision] | None = None) -> LicenseReceipt:
+def upstream(license_ids: tuple[str, ...]) -> LicenseSourcePin:
+    return LicenseSourcePin(
+        dataset_id="sarahmart/HARDMath",
+        revision="9ade062a80b7d475666b11ae13a2fb0d7b7f0341",
+        url="https://github.com/sarahmart/HARDMath/tree/9ade062a80b7d475666b11ae13a2fb0d7b7f0341",
+        declaration=evidence(
+            license_ids,
+            url="https://raw.githubusercontent.com/sarahmart/HARDMath/9ade062a80b7d475666b11ae13a2fb0d7b7f0341/LICENSE",
+            kind=UPSTREAM_LICENSE_FILE_KIND,
+        ),
+    )
+
+
+def receipt(
+    evidence_items: list[LicenseEvidence],
+    decisions: list[LicenseDecision] | None = None,
+    lineage: LicenseSourcePin | None = None,
+) -> LicenseReceipt:
     return LicenseReceipt(
         source_id="nemotron_sft_v3/math_v2/medium",
         dataset_id="math",
@@ -54,6 +76,7 @@ def receipt(evidence_items: list[LicenseEvidence], decisions: list[LicenseDecisi
         bundled_third_party=False,
         model_generated_outputs=False,
         decisions=decisions or [],
+        lineage=lineage,
     )
 
 
@@ -92,14 +115,133 @@ def test_check_license_applies_the_dataset_rules():
     assert (allowed.verdict, allowed.rule_id.name) == (LicenseCheckVerdict.PASS, "PERMISSIVE")
     restricted = check_license(receipt([evidence(("mit",), restrictive_terms=True)]))
     assert (restricted.verdict, restricted.rule_id.name) == (LicenseCheckVerdict.FAIL, "RESTRICTED")
-    missing = check_license(receipt([evidence(("missing",))]))
-    assert (missing.verdict, missing.rule_id.name) == (LicenseCheckVerdict.FAIL, "MISSING")
     third_party = check_license(
         receipt([evidence(("mit",)), evidence(("missing",), unidentified_third_party_terms=True)])
     )
     assert (third_party.verdict, third_party.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "THIRD_PARTY")
     conflicting = check_license(receipt([evidence(("mit",)), evidence(("made-up-license",))]))
     assert (conflicting.verdict, conflicting.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "CONFLICT")
+
+
+def test_a_repackager_with_no_card_license_follows_a_permissive_upstream():
+    repackager = receipt([evidence(("missing",), kind="readme_notice")], lineage=upstream(("mit",)))
+    check = check_license(repackager)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.PASS, "LINEAGE")
+    assert check.evidence_url == upstream(("mit",)).declaration.url
+    assert repackager.classification is LicenseClass.PERMISSIVE
+    assert repackager.lineage_receipt.upstream.revision == "9ade062a80b7d475666b11ae13a2fb0d7b7f0341"
+    require_license(repackager, "nemotron_sft_v3/math_v2/medium", "math", "rev-1", "train", ban=None)
+
+
+def test_a_repackager_with_no_card_license_is_banned_by_a_noncommercial_upstream():
+    repackager = receipt(
+        [evidence(("missing",)), evidence(("other",), kind="readme_license")], lineage=upstream(("cc-by-nc-4.0",))
+    )
+    check = check_license(repackager)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "LINEAGE_RESTRICTED")
+    assert repackager.classification is LicenseClass.RESTRICTED
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        require_license(repackager, "nemotron_sft_v3/math_v2/medium", "math", "rev-1", "train", ban=None)
+
+
+def test_a_repackagers_own_noncommercial_license_overrides_a_permissive_upstream():
+    repackager = receipt([evidence(("cc-by-nc-4.0",))], lineage=upstream(("mit",)))
+    check = check_license(repackager)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "RESTRICTED")
+    assert repackager.classification is LicenseClass.RESTRICTED
+
+
+MULTI_SWE_CARD_ADDED_TERMS = (
+    "The dataset is licensed under CC0, subject to any intellectual property rights in the dataset owned by Bytedance. "
+    "The data is adapted from the listed open source projects; your use of that data must comply with their respective "
+    "licenses."
+)
+
+
+def test_a_permissive_license_with_a_notice_keeps_its_permissions():
+    """A card that names CC0 plus a notice obligation grants CC0."""
+    notice = evidence(
+        ("other",),
+        named_license="cc0-with-attribution-notice",
+        added_terms="CC0, with a notice to the original authors. Include the copyright notice with substantial copies.",
+        quoted_lines=["L4: license: other", "L8: license_name: cc0-with-attribution-notice"],
+    )
+    check = check_license(receipt([notice]))
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.PASS, "PERMISSIVE")
+    assert receipt([notice]).classification is LicenseClass.PERMISSIVE
+
+
+@pytest.mark.parametrize(
+    "named_license, added_terms, quoted_lines",
+    [
+        (
+            "cc0-with-bytedance-notice",
+            MULTI_SWE_CARD_ADDED_TERMS,
+            [
+                "L4: license: other",
+                "L8: license_name: cc0-with-bytedance-notice",
+                "L48: License mirrors upstream: ByteDance licenses the dataset under CC0, subject to any "
+                "intellectual property rights owned by ByteDance; the underlying repositories keep their own licenses.",
+            ],
+        ),
+        (
+            "cc0-with-noncommercial-terms",
+            "CC0 for non-commercial use only.",
+            ["L8: license_name: cc0-with-noncommercial-terms"],
+        ),
+    ],
+)
+def test_a_permissive_license_with_restrictive_added_terms_fails(named_license, added_terms, quoted_lines):
+    """A card that names CC0 while reserving rights or a commercial use does not grant CC0."""
+    pinned = evidence(("cc0-1.0",), named_license=named_license, added_terms=added_terms, quoted_lines=quoted_lines)
+    check = check_license(receipt([pinned]))
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "ADDED_TERMS")
+    assert receipt([pinned]).classification is LicenseClass.RESTRICTED
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        require_license(receipt([pinned]), "nemotron_sft_v3/math_v2/medium", "math", "rev-1", "train", ban=None)
+
+
+def test_a_named_license_escalates_until_its_added_terms_are_quoted():
+    """A name that adds terms over a listed license is not credited without those terms."""
+    unnamed = evidence(
+        ("other",),
+        named_license="cc0-with-bytedance-notice",
+        quoted_lines=["L8: license_name: cc0-with-bytedance-notice"],
+    )
+    check = check_license(receipt([unnamed]))
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "CUSTOM")
+    assert receipt([unnamed]).classification is LicenseClass.UNKNOWN
+
+
+def test_a_named_permissive_variant_is_allowed_and_a_custom_license_escalates():
+    """ "Modified MIT" grants MIT; an unnamed custom license never follows a permissive upstream."""
+    modified_mit = evidence(
+        ("custom",),
+        kind="readme_license",
+        named_license="Modified MIT",
+        added_terms=(
+            "We only ask that you use GPT-2 responsibly and clearly indicate your content was created using GPT-2."
+        ),
+        quoted_lines=["L145: License: [Modified MIT](https://github.com/openai/gpt-2/blob/master/LICENSE)"],
+    )
+    allowed = receipt([evidence(("mit",)), modified_mit], lineage=upstream(("mit",)))
+    check = check_license(allowed)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.PASS, "PERMISSIVE")
+    assert allowed.classification is LicenseClass.PERMISSIVE
+    assert license_verdict(("modified-mit",)) is LicenseVerdict.ALLOWED
+
+    custom = receipt([evidence(("custom",), kind="readme_license")], lineage=upstream(("mit",)))
+    escalation = check_license(custom)
+    assert (escalation.verdict, escalation.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "CUSTOM")
+    assert custom.classification is LicenseClass.UNKNOWN
+
+
+def test_a_repackager_without_a_resolved_upstream_escalates_instead_of_banning():
+    no_card_license = check_license(receipt([evidence(("missing",))]))
+    unresolved = check_license(receipt([evidence(("missing",))], lineage=upstream(("other",))))
+    assert (no_card_license.verdict, no_card_license.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "MISSING")
+    assert (unresolved.verdict, unresolved.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "LINEAGE_UNRESOLVED")
+    assert receipt([evidence(("missing",))]).classification is LicenseClass.MISSING
 
 
 def test_check_license_reports_a_recorded_ban():
@@ -234,6 +376,46 @@ def test_qualified_source_preserves_current_input_and_rejects_stale_evidence():
     for change in ({"task_count": 4}, {"dataset_revision": "revision-2"}, {"display_name": "Unrelated"}):
         with pytest.raises(ValueError):
             QualifiedSourceDeclaration.model_validate({**row, **change})
+
+
+def test_a_card_that_conditions_training_on_reciprocity_is_banned():
+    """GPU Mode's reciprocity license is permissive except where Marin trains on it."""
+    gpumode = receipt(
+        [
+            evidence(
+                ("other",),
+                kind="readme_license",
+                quoted_lines=[
+                    "This dataset is licensed under the [June 9 Researcher Reciprocity License](LICENSE).",
+                    "This license adapts the Open RAIL-D structure and adds one specific use restriction: "
+                    "training, fine-tuning, distillation, synthetic-data generation for training, embedding for "
+                    "training, or otherwise using this dataset to improve an AI model or AI service requires "
+                    "Researcher Reciprocity.",
+                ],
+            )
+        ]
+    )
+    check = check_license(gpumode)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "RESTRICTED")
+    assert gpumode.classification is LicenseClass.RESTRICTED
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        require_license(gpumode, "nemotron_sft_v3/math_v2/medium", "math", "rev-1", "train", ban=None)
+
+
+def test_a_reciprocity_condition_is_not_read_from_an_unrelated_training_mention():
+    """A card that merely mentions training data keeps its named permissive license."""
+    unrelated = receipt(
+        [
+            evidence(
+                ("mit",),
+                kind="readme_license",
+                quoted_lines=["Synthetic training data generated by Marin for the SWE pivot tasks."],
+            )
+        ]
+    )
+    check = check_license(unrelated)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.PASS, "PERMISSIVE")
+    assert unrelated.classification is LicenseClass.PERMISSIVE
 
 
 def test_require_license_applies_a_registry_ban():

@@ -3,6 +3,8 @@
 
 """The task catalog: training and evaluation dataset declarations, keyed by name."""
 
+from dataclasses import replace
+
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
     acecode_89k,
@@ -46,6 +48,7 @@ from experiments.post_training.task_curation.datasets.lean import goedel as lean
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
+from experiments.post_training.task_curation.datasets.license_receipts import PINNED_LICENSE_RECEIPTS
 from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
@@ -68,6 +71,7 @@ from experiments.post_training.task_curation.datasets.tasktrove import python_te
 from experiments.post_training.task_curation.datasets.tasktrove import qa as tasktrove_qa
 from experiments.post_training.task_curation.datasets.tasktrove import repositories as tasktrove_repositories
 from experiments.post_training.task_curation.datasets.tasktrove import structured_outputs as tasktrove_structured_outputs
+from experiments.post_training.task_curation.datasets.upstream_licenses import with_declared_upstream_license
 from experiments.post_training.task_curation.source import GRANDFATHERED_MARINSKYRL_SOURCES, RlDataSource, TaskFormat
 
 
@@ -149,7 +153,15 @@ def all_sources() -> dict[str, RlDataSource]:
     identifiers = [source.info.id for source in sources]
     if len(set(identifiers)) != len(identifiers):
         raise ValueError("Duplicate RL source identifiers")
-    return {source.info.id: source for source in sources}
+    bound = [
+        (
+            replace(source, info=replace(source.info, license_receipt=PINNED_LICENSE_RECEIPTS[source.info.id]))
+            if source.info.license_receipt is None and source.info.id in PINNED_LICENSE_RECEIPTS
+            else source
+        )
+        for source in sources
+    ]
+    return {source.info.id: with_declared_upstream_license(source) for source in bound}
 
 
 def require_accepted_task_format(source: RlDataSource) -> None:

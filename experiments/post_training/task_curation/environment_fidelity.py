@@ -16,8 +16,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from shellbox.image import DOCKERFILE, DockerBuildContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.models import EnvironmentRequirements, TaskSpec
+from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.environment import dockerfile_lines
 
@@ -215,6 +217,13 @@ def lower_environment(dockerfile: str, bases: Mapping[str, str]) -> LoweredEnvir
     )
 
 
+_NETWORK_SETUP_RE = re.compile(r"\b(apt-get|apt|pip|pip3|uv\s+pip|conda|npm|curl|wget)\b")
+
+
+def _pin_dockerfile_from(dockerfile: str, base_ref: str) -> str:
+    return FROM.sub(f"FROM {base_ref}", dockerfile, count=1)
+
+
 def archive_environment(dockerfile: bytes | None):
     """A TaskTrove archive's own environment, lowered onto a pinned base.
 
@@ -224,7 +233,16 @@ def archive_environment(dockerfile: bytes | None):
     """
     if dockerfile is None:
         raise ValueError("archive defines no environment/Dockerfile")
-    lowered = lower_environment(_utf8_dockerfile(dockerfile), PINNED_BASES)
+    raw_df = _utf8_dockerfile(dockerfile)
+    lowered = lower_environment(raw_df, PINNED_BASES)
+    if any(_NETWORK_SETUP_RE.search(cmd) for cmd in lowered.setup_commands):
+        pinned_df = _pin_dockerfile_from(raw_df, lowered.base_ref)
+        return EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_build=DockerBuildContext(files=(inline_resource(DOCKERFILE, pinned_df.encode("utf-8")),)),
+            working_directory=lowered.working_directory,
+            environment_variables=lowered.environment_variables,
+        )
     return EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=lowered.base_ref,
