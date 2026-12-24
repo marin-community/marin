@@ -10,7 +10,8 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
 from experiments.post_training.task_curation.datasets.harbor_cohorts import convert_package
-from experiments.post_training.task_curation.datasets.terminalhorizon import flat_tar_package_rows, sources
+from experiments.post_training.task_curation.datasets.terminalhorizon import sources
+from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
 
 IMAGE = "example.test/fixture@sha256:" + "a" * 64
 PACKAGE = {
@@ -38,9 +39,12 @@ def _shard(tmp_path):
 
 
 def test_shard_reader_yields_one_package_archive_per_top_level_task_directory(tmp_path):
-    rows = list(flat_tar_package_rows(StoragePath(str(_shard(tmp_path))), ConversionContext({}, None)))
+    rows = list(staged_tar_package_rows(StoragePath(str(_shard(tmp_path))), ConversionContext({}, None), depth=0))
     assert [row["name"] for row in rows] == ["task_b", "task_a"]
-    task = convert_package(RawRow("0", Source(dataset="fixture", revision="1", row="0", importer_revision="1"), rows[0]), ConversionContext({}, None))
+    task = convert_package(
+        RawRow("0", Source(dataset="fixture", revision="1", row="0", importer_revision="1"), rows[0]),
+        ConversionContext({}, None),
+    )
     assert isinstance(task, TaskSpec)
     assert task.context.events[0].content == PACKAGE["instruction.md"]
     assert [resource.path for resource in task.resources.verifier] == ["test.sh"]
