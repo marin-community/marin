@@ -696,6 +696,7 @@ def test_tool_math_rows_keep_the_python_tool_with_its_agent(staged):
 
 def test_abstention_idk_gets_source_partial_credit_after_reasoning_is_removed(staged):
     task = task_for("ultra_sft_step3200_abstention", staged)
+    assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
     result = grade_judge_candidate(spec, r"<think>I cannot verify this.</think>\boxed{[IDK]}", runtime=None)
@@ -802,6 +803,7 @@ def test_judge_controls_require_remote_verdicts_and_score_the_declared_probe(
 ):
     review_server.judge_replies = [JudgeReply(reply) for reply in replies]
     task = task_for(path, staged, **overrides)
+    assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
     controls = RECIPES[pipeline_name("rlvr2", path)].controls
     assert controls is not None
     report = run_controls(
@@ -816,6 +818,7 @@ def test_judge_controls_require_remote_verdicts_and_score_the_declared_probe(
 
 def test_tool_action_control_retries_a_truncated_judgment_without_accepting_its_partial_label(staged, review_server):
     task = task_for("ultra_sft_step3200_toolcall_schema", staged)
+    assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
     controls = RECIPES[pipeline_name("rlvr2", "ultra_sft_step3200_toolcall_schema")].controls
     review_server.judge_replies = [JudgeReply("PASS", "length"), JudgeReply("FAIL")]
     report = run_controls(

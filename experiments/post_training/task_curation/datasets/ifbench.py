@@ -12,29 +12,25 @@ hint word passes.
 
 import ast
 import json
-from dataclasses import asdict
 
 from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import ValidationError
 from taskcompendium.convert.answers import source_defect, unsupported
-from taskcompendium.convert.script_grader import script_package
-from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.models import ConversationInput, StatedFormat, TaskSpec, TextMessage
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.grade import InvalidTask
 from verifyit.modes.grade_ifeval import resolve_checks
-from verifyit.spec import DEFAULT_OUTPUT, Constraint
+from verifyit.spec import Constraint
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
-from experiments.post_training.task_curation.datasets.skyrl.ifeval import GRADER_TIMEOUT, IFEVAL_GRADE
+from experiments.post_training.task_curation.datasets.skyrl.ifeval import partial_credit_task
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 REPO = "allenai/IF_multi_constraints_upto5"
 REVISION = "2e3a77407b7fce69f95b248d64a884e3ae1c2423"
 FILES = ("data/train-00000-of-00001.parquet",)
-VERSION = "ifbench-train-ifeval-2026.12.22.1"
+VERSION = "ifbench-train-ifeval-2026.12.23.1"
 LANGUAGE_CONSTRAINT = "language:response_language"
 RUBRIC = """
 Compare every public requirement with the hidden IFEval instruction IDs and arguments.
@@ -78,7 +74,7 @@ def constraints(bundle: dict) -> tuple[Constraint, ...]:
     return built
 
 
-def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     try:
         checks = constraints(constraint_bundle(row.data["ground_truth"]))
         events = tuple(TextMessage.model_validate(message) for message in row.data["messages"])
@@ -89,16 +85,9 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         return source_defect("invalid_ifbench_contract", str(error))
     if any(check.name == LANGUAGE_CONSTRAINT for check in checks):
         return unsupported("unsupported_ifeval_constraint", "The response-language check needs a detector")
-    package = script_package(
-        IFEVAL_GRADE,
-        {"constraints": [asdict(check) for check in checks]},
-        environment=required_grader_environment(context),
-        timeout=GRADER_TIMEOUT,
-        answer_path=DEFAULT_OUTPUT,
-    )
     evidence = {key: value for key, value in row.data.items() if key not in {"messages", "ground_truth", "path"}}
     # The prompt states the formats the checks read, such as JSON wrapping or a <<title>>.
-    return conversation_task(row, events=events, package=package, evidence=evidence, answer_format=StatedFormat())
+    return partial_credit_task(row, events, checks, evidence, answer_format=StatedFormat())
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -131,7 +120,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=Controls(),
-                grader=GRADER_PACKAGES,
             ),
         )
     ]

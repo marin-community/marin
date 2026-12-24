@@ -19,13 +19,12 @@ from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
-from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
+from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import VERIFIER_DATA, archive_file
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
@@ -157,7 +156,7 @@ def source_criteria(data: dict) -> tuple[str, ...]:
     return tuple(NUMBERED.sub("", line).strip() for line in principle.splitlines() if line.strip())
 
 
-def convert_judged(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
+def convert_judged(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     data = row.data.get("verifier_data")
     if not isinstance(data, dict):
         return unsupported("missing_judge_data", "Source verifier_data.json is required")
@@ -175,7 +174,6 @@ def convert_judged(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
     package = verifyit_package(
         JudgeSpec(criteria=criteria, question=question, rubric=RUBRIC_CHECKLIST),
         (inline_resource("source/judge.toml", judge_toml), inline_resource("source/verifier_data.json", verifier_data)),
-        placement=GraderMachine(environment=required_grader_environment(context)),
     )
     prompt = TextMessage(role="user", content=response_instruction(instruction))
     task = conversation_task(row, events=(prompt,), package=package)
@@ -373,10 +371,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name=source.name,
                 source=tasktrove_source(source.config),
                 convert=TaskTroveConverter(source.config, convert_judged),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=source.rubric,
-                grader=GRADER_PACKAGES,
             ),
         )
         for source in SOURCES

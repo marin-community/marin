@@ -42,8 +42,6 @@ def grade(task: TaskSpec, reply: str, machines: LocalGraderMachines) -> GradeRes
         ("eurus2_code", "empty"),
         ("verifiable_code", "golden"),
         ("gretel_text_to_sql", "golden"),
-        ("nemotron_if", "empty"),
-        ("rlvr_ifeval", "empty"),
     ],
 )
 def test_declared_control_passes_in_the_grader_image(name, control, machines):
@@ -69,66 +67,6 @@ def test_grade_script_fails_rather_than_scoring_when_its_scorer_cannot_import(na
     result = grade(task, f"```python\n{SUM_SOLUTION}\n```", machines)
     assert result.status == Outcome.INFRA_ERROR
     assert result.diagnostics is not None and result.diagnostics["exit_code"] != 0
-
-
-@pytest.mark.parametrize(
-    ("reply", "reward"),
-    [("a calm haiku about rain.", 1.0), ("a calm haiku, about rain.", 0.5), ("A calm haiku, about rain.", 0.0)],
-)
-def test_ifeval_rewards_the_fraction_of_constraints_a_reply_meets(reply, reward, machines):
-    row = {
-        **ROWS["nemotron_if"],
-        "args": {
-            "instruction_id_list": ["change_case:english_lowercase", "punctuation:no_comma"],
-            "instruction_kwargs": [{}, {}],
-        },
-    }
-    result = grade(converted_task(RECIPES["nemotron_if"], row), reply, machines)
-    assert (result.status, result.reward) == (Outcome.GRADED, reward)
-
-
-@pytest.mark.parametrize(
-    ("reply", "reward"),
-    [
-        ("First paragraph.\n* One\n* Two\n\n***\n\nSecond paragraph.", 1.0),
-        ("First paragraph.\n* One\n* Two\n\nSecond paragraph.", 0.5),
-    ],
-)
-def test_nemotron_paragraphs_follow_the_prompts_markdown_divider(reply, reward, machines):
-    """Nemotron prompts separate paragraphs with ``***``; the divider line is no bullet point."""
-    row = {
-        **ROWS["nemotron_if"],
-        "args": {
-            "instruction_id_list": ["length_constraints:number_paragraphs", "detectable_format:number_bullet_lists"],
-            "instruction_kwargs": [{"num_paragraphs": 2}, {"num_bullets": 2}],
-        },
-    }
-    result = grade(converted_task(RECIPES["nemotron_if"], row), reply, machines)
-    assert (result.status, result.reward) == (Outcome.GRADED, reward)
-
-
-@pytest.mark.parametrize(
-    ("descriptor", "passing", "failing"),
-    [
-        ({"func_name": "verify_paragraph_count", "N": 2}, "First.\n***\nSecond.", "First.\n\nSecond."),
-        ({"func_name": "verify_bullet_points", "N": 2}, "**Items:**\n* One\n* Two\n* * *", "* One\n* * *"),
-        (
-            {"func_name": "validate_sections", "N": 2, "section_splitter": "SECTION"},
-            "<<Guide to SECTION 1>>\nSECTION 1\nFirst body.\nSECTION 2\nSecond body.",
-            "<<Guide to SECTION 1>>\nSECTION 1\nFirst body.",
-        ),
-        ({"func_name": "validate_highlighted_sections", "N": 2}, "**First** and **second**.", "**Only one**."),
-    ],
-)
-def test_rlvr_ifeval_grader_accepts_reported_format_cases_and_rejects_ignored_instructions(
-    descriptor, passing, failing, machines
-):
-    row = {**ROWS["rlvr_ifeval"], "ground_truth": json.dumps(descriptor)}
-    task = converted_task(RECIPES["rlvr_ifeval"], row)
-    positive = grade(task, passing, machines)
-    negative = grade(task, failing, machines)
-    assert (positive.status, positive.reward) == (Outcome.GRADED, 1.0)
-    assert (negative.status, negative.reward) == (Outcome.GRADED, 0.0)
 
 
 @pytest.mark.parametrize(

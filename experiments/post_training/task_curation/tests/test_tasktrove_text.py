@@ -22,7 +22,6 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
     VerifyitGrader,
-    grader_environment,
     verifyit_spec,
 )
 from taskcompendium.pipeline.answer_contract import answer_contract_check
@@ -32,7 +31,6 @@ from taskcompendium.pipeline.models import (
     ImportFailureKind,
     ImportRejection,
     NormalizedTask,
-    OracleCommand,
     Reply,
 )
 from taskcompendium.runtime.resources import resource_bytes
@@ -55,7 +53,6 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.tests.conversion import (
     convert_row,
     converted_task,
-    fixture_context,
     tasktrove_row,
 )
 
@@ -286,14 +283,8 @@ def verifier_files(task: TaskSpec) -> dict[str, bytes]:
     return {resource.path: resource_bytes(resource) for resource in task.resources.verifier}
 
 
-@pytest.mark.parametrize(
-    "name,files,golden",
-    [
-        ("tasktrove-math_prism", MATH_PRISM, OracleCommand("bash /solution/solve.sh", answer_file="/app/answer.txt")),
-        ("tasktrove-math_gym", MATH_GYM, None),
-    ],
-)
-def test_math_uses_verifyit_in_the_sandbox_and_keeps_source_evidence_and_oracle(name, files, golden):
+@pytest.mark.parametrize("name,files", [("tasktrove-math_prism", MATH_PRISM), ("tasktrove-math_gym", MATH_GYM)])
+def test_math_grades_in_process_and_keeps_source_evidence_and_oracle(name, files):
     converted = cast(NormalizedTask, convert_row(RECIPES[name], tasktrove_row(files)))
     task = converted.task
     original = files["instruction.md"].decode()
@@ -305,7 +296,7 @@ def test_math_uses_verifyit_in_the_sandbox_and_keeps_source_evidence_and_oracle(
         assert problem in prompt
     grader = task.grader
     assert isinstance(grader, VerifyitGrader)
-    assert grader_environment(grader) == fixture_context(RECIPES[name]).grader_environment
+    assert grader.placement is None
     verifier = verifier_files(task)
     assert verifier["source/verifier.py"] == files["tests/verifier.py"]
     assert verifier["source/test.sh"] == files["tests/test.sh"]
@@ -316,17 +307,12 @@ def test_math_uses_verifyit_in_the_sandbox_and_keeps_source_evidence_and_oracle(
     }
     # Oracle commands upload the oracle files, which therefore cannot carry archive timestamps.
     assert all(resource.mtime_ns is None for resource in task.resources.oracle)
-    control = math_sources.math_golden(task)
-    if golden is None:
-        expected = json.loads(files["tests/verifier_data.json"])["expected_answer"]
-        assert isinstance(control, Reply) and isinstance(control.event, TextMessage)
-        assert control.event.content == rf"\boxed{{{expected}}}"
-    else:
-        assert control == golden
-    spec = verifyit_spec(grader)
     expected = json.loads(files["tests/verifier_data.json"])["expected_answer"]
-    assert grade_candidate(spec, rf"\boxed{{{expected}}}", verifier).reward == 1.0
-    assert grade_candidate(spec, r"\boxed{-123456789}", verifier).reward == 0.0
+    control = math_sources.math_golden(task)
+    assert isinstance(control.event, TextMessage)
+    assert control.event.content == rf"\boxed{{{expected}}}"
+    assert grade_reply(task, control) == 1.0
+    assert grade_reply(task, answer_reply(task, r"\boxed{-123456789}")) == 0.0
 
 
 @pytest.mark.parametrize(
@@ -394,7 +380,7 @@ def test_math_rejects_archives_without_verifier_data():
 def test_judged_task_keeps_source_criteria_question_and_judge_files():
     row = ROWS["tasktrove-unix"]
     task = task_of("tasktrove-unix", row)
-    assert isinstance(task.grader, VerifyitGrader)
+    assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
     assert (spec.rubric, spec.criteria, spec.question) == (RUBRIC_CHECKLIST, STACK_CRITERIA, STACK_QUESTION)
@@ -447,7 +433,7 @@ def test_response_preamble_rewrite_removes_shell_guidance_and_keeps_the_request(
 
 def test_openqa_judges_against_stripped_references_with_the_exact_gate():
     task = task_of("science-openqa", ROWS["science-openqa"])
-    assert isinstance(task.grader, VerifyitGrader)
+    assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
     assert (spec.rubric, spec.exact_gate, spec.references) == (RUBRIC_REFERENCE, True, ("Mars", "the fourth planet"))
@@ -803,7 +789,7 @@ def test_puzzles_keep_a_sort_gold_whose_words_do_not_match_the_instruction():
 
 def test_multichallenge_judges_each_source_requirement_against_the_conversation():
     task = task_of("tasktrove-multichallenge", ROWS["tasktrove-multichallenge"])
-    assert isinstance(task.grader, VerifyitGrader)
+    assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
     assert (spec.rubric, spec.context) == (RUBRIC_CHECKLIST, multichallenge.CONTEXT_FILE)

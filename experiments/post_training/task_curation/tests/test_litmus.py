@@ -1,18 +1,20 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from pathlib import Path
-
 import pytest
-from shellbox.machine import CommandSemantics
-from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec, VerifyitGrader, verifyit_spec
+from taskcompendium.grading_result import Outcome
+from taskcompendium.models import (
+    Source,
+    TaskSpec,
+    VerifyitGrader,
+    verifyit_spec,
+)
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import NormalizedTask, RawRow
-from taskcompendium.runtime.resources import resource_bytes
-from verifyit.grade import grade
 from verifyit.spec import LitmusSpec
 
 from experiments.post_training.task_curation.datasets.litmus.tasks import convert, golden
+from experiments.post_training.task_curation.tests.conversion import grade_reply
 
 
 def litmus_row(extraction: dict) -> RawRow:
@@ -29,34 +31,19 @@ def litmus_row(extraction: dict) -> RawRow:
     return RawRow("test-row", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), data)
 
 
-def litmus_context() -> ConversionContext:
-    return ConversionContext(
-        {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
-    )
-
-
-def staged_litmus(extraction: dict, tmp_path: Path) -> tuple[TaskSpec, Path, Path]:
-    """Convert one row and stage its verifier resources and workspace below ``tmp_path``."""
-    result = convert(litmus_row(extraction), litmus_context())
+def converted_litmus(extraction: dict) -> TaskSpec:
+    result = convert(litmus_row(extraction), ConversionContext(inputs={}, grader_environment=None))
     assert isinstance(result, NormalizedTask)
-    task = result.task
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    for resource in task.resources.verifier:
-        target = tests / resource.path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(resource_bytes(resource))
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    return task, tests, workspace
+    return result.task
 
 
-def graded_reward(task: TaskSpec, tests: Path, workspace: Path, answer: str) -> float:
-    (workspace / "answer.txt").write_text(answer)
-    spec = verifyit_spec(task.grader)
-    assert isinstance(spec, LitmusSpec)
+def graded_reward(task: TaskSpec, answer: str) -> float:
     assert isinstance(task.grader, VerifyitGrader)
-    return grade(spec, tests, workspace).reward
+    assert task.grader.placement is None
+    assert isinstance(verifyit_spec(task.grader), LitmusSpec)
+    result = grade_reply(task, answer)
+    assert result.status == Outcome.GRADED and result.reward is not None
+    return result.reward
 
 
 @pytest.mark.parametrize(
@@ -67,15 +54,14 @@ def graded_reward(task: TaskSpec, tests: Path, workspace: Path, answer: str) -> 
         ({"output_regex": r"<?Answer:\s*\*{0,2}([-\d.]+)"}, "(Answer: 5.0)"),
     ],
 )
-def test_litmus_golden_renders_only_the_wrapper_its_contract_reads(extraction: dict, expected_text: str, tmp_path: Path):
-    task, tests, workspace = staged_litmus(extraction, tmp_path)
+def test_litmus_golden_renders_only_the_wrapper_its_contract_reads(extraction: dict, expected_text: str):
+    task = converted_litmus(extraction)
     reply = golden(task)
     assert reply.event.content == expected_text
-    assert graded_reward(task, tests, workspace, reply.event.content) == 1.0
+    assert graded_reward(task, reply.event.content) == 1.0
+    assert graded_reward(task, "0.0") == 0.0
 
 
-def test_litmus_stages_only_the_row_contract_as_verifier_resources(tmp_path: Path):
-    task, tests, _ = staged_litmus({"output_regex": r"\[\[([-\d.]+)\]\]"}, tmp_path)
+def test_litmus_includes_only_the_row_contract_in_verifier_resources():
+    task = converted_litmus({"output_regex": r"\[\[([-\d.]+)\]\]"})
     assert [resource.path for resource in task.resources.verifier] == ["contract.json"]
-    assert (tests / "contract.json").is_file()
-    assert not (tests / "scorers").exists()

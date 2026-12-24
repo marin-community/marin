@@ -17,7 +17,7 @@ from verifyit.grade import (
     GradingInfraError,
     InvalidTask,
     Reward,
-    empty_output_policy,
+    empty_output_reward,
     infra_error,
     invalid_task,
     mode_module,
@@ -27,9 +27,7 @@ from verifyit.json_comparison import JsonValue
 from verifyit.reasoning_markup import ReasoningReply
 from verifyit.spec import (
     MODE_DESCRIPTORS,
-    EmptyOutputPolicy,
     FunctionCall,
-    JsonSchemaSpec,
     Mode,
     PredictedActionSpec,
     ReasoningMarkupSpec,
@@ -87,19 +85,19 @@ def _grade(spec: Spec, candidate: Candidate, resources: Mapping[str, bytes]) -> 
     if isinstance(spec, ReasoningMarkupSpec):
         if not isinstance(candidate, ReasoningReply):
             raise TypeError("reasoning_markup grades a ReasoningReply")
-        if not candidate.text.strip() and empty_output_policy(spec) is EmptyOutputPolicy.ZERO:
-            return scored(0.0, reason="empty_output")
+        if (empty := empty_output_reward(spec, candidate.text)) is not None:
+            return empty
         return grader(spec, candidate)
     if not isinstance(candidate, str):
         raise TypeError(f"Mode {mode_of(spec)} grades text, got {type(candidate).__name__}")
     text = candidate
-    # The schema is part of the task, so a missing one is a task defect whatever the answer.
-    if isinstance(spec, JsonSchemaSpec) and spec.schema not in resources:
-        raise InvalidTask(f"schema file not found: {spec.schema}")
-    if not text.strip() and empty_output_policy(spec) is EmptyOutputPolicy.ZERO:
-        return scored(0.0, reason="empty_output")
-    if isinstance(spec, JsonSchemaSpec):
-        return grader(spec, text, resources[spec.schema])
+    if entrypoints.resource_field is not None:
+        path = getattr(spec, entrypoints.resource_field)
+        if path not in resources:
+            raise InvalidTask(f"{entrypoints.resource_field} file not found: {path}")
+        return grader(spec, text, resources[path])
+    if (empty := empty_output_reward(spec, text)) is not None:
+        return empty
     return grader(spec, text)
 
 

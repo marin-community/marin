@@ -6,13 +6,18 @@
 import json
 
 import pytest
-from taskcompendium.models import StatedFormat
+from taskcompendium.grading_result import Outcome
+from taskcompendium.models import (
+    StatedFormat,
+    VerifyitGrader,
+    verifyit_spec,
+)
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask
-from taskcompendium.runtime.resources import resource_bytes
+from verifyit.spec import Constraint, IfevalSpec
 
 from experiments.post_training.task_curation.datasets import dolci_precise_if, ifbench, structeval, structeval_grade
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
-from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
+from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task, grade_reply
 
 STRUCTEVAL_ROW = {
     "task_id": "fixture-structured",
@@ -60,11 +65,24 @@ def test_structeval_rejects_a_metric_path_the_official_grammar_cannot_tokenize()
 def test_ifbench_ships_the_verifyit_checks_for_the_row_bundle():
     """The converted task carries the row's instructions as verifyit constraint config."""
     task = converted_task(ifbench.sources()[0].config, IFBENCH_ROW)
-    configs = [
-        json.loads(resource_bytes(resource)) for resource in task.resources.verifier if resource.path == "config.json"
-    ]
-    assert configs == [{"constraints": [{"name": "change_case:english_lowercase", "params": {}}]}]
+    assert isinstance(task.grader, VerifyitGrader)
+    assert verifyit_spec(task.grader) == IfevalSpec(
+        (Constraint("change_case:english_lowercase", {}),), partial_credit=True
+    )
     assert isinstance(task.answer_format, StatedFormat)
+
+
+def test_ifbench_grades_multi_constraint_replies_in_process():
+    row = {
+        **IFBENCH_ROW,
+        "messages": [{"role": "user", "content": "Name two colors in lowercase without using commas."}],
+        "ground_truth": (
+            "[{'instruction_id': ['change_case:english_lowercase', 'punctuation:no_comma'], 'kwargs': [None, None]}]"
+        ),
+    }
+    task = converted_task(ifbench.sources()[0].config, row)
+    result = grade_reply(task, "red, blue")
+    assert (result.status, result.reward) == (Outcome.GRADED, 0.5)
 
 
 @pytest.mark.parametrize(

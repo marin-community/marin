@@ -35,6 +35,7 @@ from taskcompendium.models import (
     TextMessage,
     VerifyitGrader,
     grader_environment,
+    grades_with_judge,
     verifyit_answer_file,
     verifyit_spec,
 )
@@ -106,7 +107,9 @@ class HarborPayload:
     solution_modes: dict[str, str]
 
 
-IN_PROCESS_FILE_MODES = frozenset({"exact", "math", "json-schema", "mcq", "ifeval", "xml-elements", "csv-columns"})
+IN_PROCESS_FILE_MODES = frozenset(
+    {"exact", "math", "json-schema", "mcq", "ifeval", "xml-elements", "csv-columns", "litmus"}
+)
 VERIFIER_SPEC_PATH = "tests/taskcompendium-verifier.toml"
 VERIFIER_RESOURCES_PATH = "tests/taskcompendium-resources.json"
 HARBOR_REWARD_PATH = "/logs/verifier/reward.txt"
@@ -299,7 +302,11 @@ def _verifier_program(
     else:
         raise UnsupportedHarborTask(f"Unsupported grader: {grader.kind}")
     grader_build = grader_environment(grader)
-    if grader_build is None and environment_mode == VerifierEnvironmentMode.SEPARATE:
+    if (
+        grader_build is None
+        and environment_mode == VerifierEnvironmentMode.SEPARATE
+        and not (isinstance(grader, VerifyitGrader) and grades_with_judge(grader))
+    ):
         if not isinstance(grader, VerifyitGrader) or grader.mode not in IN_PROCESS_FILE_MODES:
             raise UnsupportedHarborTask("In-process grader mode has no supported file-delivery lowering")
         if task.answer_type != AnswerType.TEXT or answer_path is None:

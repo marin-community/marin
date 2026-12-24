@@ -16,7 +16,7 @@ from taskcompendium.pipeline.controls import answer_reply, run_controls
 from taskcompendium.pipeline.models import CheckStatus, WorkspaceFiles
 from taskcompendium.runtime.resources import inline_resource
 
-from experiments.post_training.task_curation.datasets.tasktrove import calendar, math, python_tests
+from experiments.post_training.task_curation.datasets.tasktrove import calendar, python_tests
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.tests.conversion import converted_task, tasktrove_row
 from experiments.post_training.task_curation.tests.local_grader import grade
@@ -27,15 +27,11 @@ pytestmark = pytest.mark.docker
 GRADING_MEMORY_MB = 2048
 RECIPES = {
     source.name: cast(CurationRecipe, source.config)
-    for module in (calendar, math, python_tests)
+    for module in (calendar, python_tests)
     for source in module.sources()
 }
-ARCHIVE_GRADERS = [
-    ("tasktrove-math_gym", "math_gym"),
-    ("tasktrove-math_prism", "math_prism"),
-    ("tasktrove-calendar", "calendar"),
-]
-"""Math and script graders, and the fixture archives they are graded on."""
+ARCHIVE_GRADERS = [("tasktrove-calendar", "calendar")]
+"""Script graders, and the fixture archives they are graded on."""
 
 TYPER_PACKAGE = {
     "/app/funk_lines/__init__.py": b'__version__ = "0.1.0"\n',

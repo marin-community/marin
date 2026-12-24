@@ -250,6 +250,13 @@ def empty_output_policy(spec: Spec) -> EmptyOutputPolicy:
     return policy
 
 
+def empty_output_reward(spec: Spec, text: str) -> Reward | None:
+    """Return the verdict for a blank reply when the task assigns it zero credit."""
+    if not text.strip() and empty_output_policy(spec) is EmptyOutputPolicy.ZERO:
+        return scored(0.0, reason="empty_output")
+    return None
+
+
 def read_output(spec: Spec, workspace: Path) -> str | None:
     """Read a present answer under its task policy; an absent file is never an answer."""
     policy = empty_output_policy(spec)
@@ -264,9 +271,18 @@ def read_contract(spec: Spec, tests_dir: Path) -> dict[str, Any]:
     """Read a staged grading contract: one finite-JSON object; anything else is a task defect."""
     path = tests_dir / spec.contract  # type: ignore[union-attr]
     try:
-        contract = json.loads(read_text(path))
+        data = path.read_bytes()
+    except OSError as error:
+        raise InvalidTask(f"grading contract is not readable: {path}") from error
+    return parse_contract(data, str(path))
+
+
+def parse_contract(data: bytes, path: str) -> dict[str, Any]:
+    """Decode a grading contract from a staged file or an in-memory resource."""
+    try:
+        contract = json.loads(data.decode())
         json.dumps(contract, allow_nan=False)
-    except (OSError, ValueError) as error:
+    except ValueError as error:
         raise InvalidTask(f"grading contract is not finite JSON: {path}") from error
     if not isinstance(contract, dict):
         raise InvalidTask(f"grading contract is not an object: {path}")

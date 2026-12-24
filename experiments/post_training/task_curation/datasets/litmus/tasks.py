@@ -11,14 +11,13 @@ from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.nemotron_ultra import CONTRACT_FILENAME, contract_task, text_request
 from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow, Reply
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.modes import litmus_score
 from verifyit.modes.litmus_score import DEFAULT_ANSWER_FORMAT, STRING
 from verifyit.spec import LitmusSpec
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -73,7 +72,7 @@ TWO_DECIMAL_TOLERANCE = 0.005
 """The smallest absolute window a correct answer rounded to two decimals always falls within."""
 
 
-def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Convert computed-descriptor rows whose reward requires the property's value.
 
     Yes/no rows reward a guess half the time. Float rows without a ``match`` rule fall back to a 1e-6
@@ -89,9 +88,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
     match = row.data.get("match") or {}
     if match.get("rule") == "abs_window" and match.get("abs_tol", 0.0) < TWO_DECIMAL_TOLERANCE:
         return unsupported("unsupported_float_tolerance", "The absolute window is tighter than two decimals")
-    result = contract_task(
-        row, text_request(row.data, ("litmus_agent_agent",)), LitmusSpec(), required_grader_environment(context)
-    )
+    result = contract_task(row, text_request(row.data, ("litmus_agent_agent",)), LitmusSpec(), None)
     if isinstance(result, ImportRejection):
         return result
     return replace(result, task=result.task.model_copy(update={"answer_format": ANSWER_FORMAT}))
@@ -160,10 +157,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="nemotron-rl-litmus-bench-v0-2-train",
                 source=HfSource(UPSTREAM_REPO, UPSTREAM_REVISION, ("train.jsonl",), SourceFormat.JSONL),
                 convert=convert,
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 controls=Controls(golden=golden),
-                grader=GRADER_PACKAGES,
             ),
         )
     ]

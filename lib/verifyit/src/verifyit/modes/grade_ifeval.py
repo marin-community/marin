@@ -43,7 +43,7 @@ def grade(spec: IfevalSpec, tests_dir: Path, workspace: Path) -> Reward:
     if text is None:
         return scored(0.0, reason="no_output")
 
-    return _grade_checks(checks, text)
+    return _grade_checks(checks, text, partial_credit=spec.partial_credit)
 
 
 def validate_ifeval(spec: IfevalSpec) -> None:
@@ -59,10 +59,10 @@ def grade_ifeval_candidate(spec: IfevalSpec, candidate: str, *, registry: Mappin
         raise InvalidTask("ifeval candidate must be text")
     if not candidate.strip() and policy is EmptyOutputPolicy.ZERO:
         return scored(0.0, reason="no_output")
-    return _grade_checks(checks, candidate)
+    return _grade_checks(checks, candidate, partial_credit=spec.partial_credit)
 
 
-def _grade_checks(checks: list[tuple[Constraint, Check]], text: str) -> Reward:
+def _grade_checks(checks: list[tuple[Constraint, Check]], text: str, *, partial_credit: bool = False) -> Reward:
     results = []
     for constraint, check in checks:
         try:
@@ -73,4 +73,5 @@ def _grade_checks(checks: list[tuple[Constraint, Check]], text: str) -> Reward:
             raise RuntimeError("ifeval check returned an invalid result")
         results.append({"name": constraint.name, "passed": passed, "detail": detail})
     failed = [result["name"] for result in results if not result["passed"]]
-    return scored(0.0 if failed else 1.0, constraints=results, failed=failed)
+    reward = (len(results) - len(failed)) / len(results) if partial_credit else (0.0 if failed else 1.0)
+    return scored(reward, constraints=results, failed=failed)
