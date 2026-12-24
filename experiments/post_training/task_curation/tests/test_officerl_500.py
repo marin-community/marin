@@ -3,6 +3,7 @@
 
 import base64
 import json
+import shlex
 
 import pytest
 from taskcompendium.models import AgentMachine, AnswerType, FileReward, ScriptGrader, Source, TaskSpec
@@ -52,6 +53,14 @@ def test_conversion_stages_the_seed_document_and_scorer_contract():
     assert task.grader.argv == ("python3", "/tests/grade.py", "deck.pptx")
     assert isinstance(task.grader.placement, AgentMachine)
     assert isinstance(task.grader.reward, FileReward)
+
+
+def test_shell_metacharacters_in_the_target_name_stay_one_argument():
+    name = "deck$(id).pptx"
+    task = convert(_row(seed_name=name, target=name), ConversionContext({}, None))
+    assert isinstance(task, TaskSpec)
+    tokens = shlex.split(task.environment_requirements.setup_commands[0])
+    assert tokens[-2:] == ["/setup_files/seeds/" + name, "/workspace/" + name]
 
 
 @pytest.mark.parametrize(

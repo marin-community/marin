@@ -13,6 +13,7 @@ The validation split is not read.
 import base64
 import binascii
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -140,7 +141,10 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.encode()),)),
         capabilities=("shell", "filesystem"),
         working_directory=workspace,
-        setup_commands=(f"mkdir -p {workspace} && " f"cp /setup_files/seeds/{target_name} {workspace}/{target_name}",),
+        setup_commands=(
+            f"mkdir -p {workspace} && cp {shlex.quote(f'/setup_files/seeds/{target_name}')} "
+            f"{shlex.quote(f'{workspace}/{target_name}')}",
+        ),
     )
     verifier = (
         inline_resource("grade.py", GRADE_SCRIPT.encode()),
