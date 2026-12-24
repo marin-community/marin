@@ -9,6 +9,7 @@ import argparse
 import logging
 from pathlib import Path
 
+from fray.types import JobTags
 from iris.cli.connect import open_iris_client
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
@@ -68,7 +69,7 @@ def main() -> int:
             priority_band=priority_band_value(args.priority),
             federated_cluster=args.federated_cluster,
             secret_refs=tuple(args.secret_ref),
-            tags=job_pb2.JobTags(category=args.tracking_category, gh_issue=args.tracking_gh_issue),
+            tags=JobTags(category=args.tracking_category, gh_issue=args.tracking_gh_issue),
         )
         for target in targets
     ]
