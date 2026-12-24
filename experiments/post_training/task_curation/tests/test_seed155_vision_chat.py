@@ -31,7 +31,10 @@ from experiments.post_training.task_curation.sources import all_sources
 DISPLAY_SETUP = "set -eu\nxdpyinfo >/dev/null\nnohup openbox >/tmp/cua-openbox.log 2>&1 </dev/null &\n"
 WORKBOOK_CAPTURE = "python3 - <<'CAPTURE_WORKBOOK_PY'\nprint('capture')\nCAPTURE_WORKBOOK_PY\n"
 CUA_GYM_DOCKERFILE = (
-    "FROM python:3.12-slim-bookworm\n" "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54\n"
+    "FROM python:3.12-slim-bookworm\n"
+    "RUN apt-get update && apt-get install -y --no-install-recommends python3-tk fonts-dejavu-core dbus-x11 "
+    "&& rm -rf /var/lib/apt/lists/*\n"
+    "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54\n"
 )
 
 
@@ -99,6 +102,8 @@ def test_cua_gym_setup_is_staged_under_setup_files_for_the_start_probe():
     dockerfile = next(
         resource for resource in repaired.environment_requirements.docker_build.files if resource.path == "Dockerfile"
     )
+    dockerfile_text = base64.b64decode(dockerfile.source.content_base64).decode()
     assert "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54 ezodf==0.3.2 lxml==6.2.1\n" in (
-        base64.b64decode(dockerfile.source.content_base64).decode()
+        dockerfile_text
     )
+    assert "python3-tk fonts-dejavu-core dbus-x11 procps" in dockerfile_text
