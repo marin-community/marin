@@ -14,7 +14,6 @@ import posixpath
 import re
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 import yaml
@@ -24,22 +23,18 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.dockerfile import PINNED_IMAGE, pin_dockerfile
 from taskcompendium.importers.harbor.sources import DOCKERFILE, pinner
-from taskcompendium.pipeline.inputs import SourceFormat
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     REGISTRY_HOSTS,
     VERSION,
 )
-from experiments.post_training.task_curation.environment_fidelity import (
-    EnvironmentLoweringError,
-    compile_package_environment,
-)
 from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
-from experiments.post_training.task_curation.task_tars import open_task_tar
 
 DATASET = "TerminalHorizon-Environment"
 REPO = "shunzou05/TerminalHorizon-Environment"
@@ -64,7 +59,7 @@ IMAGE_REWRITES = {
     "minio/minio:RELEASE.2025-07-23T15-54-02Z": "pgsty/minio:latest",
     "minio/minio:RELEASE.2025-07-21T05-28-08Z": "pgsty/minio:latest",
 }
-TH_IMAGE_DIGESTS = {
+IMAGE_DIGESTS = {
     "almalinux:8": "sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342",
     "alpine:3.20": "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
     "amazon/aws-cli:2.36.14": "sha256:72180b996fad939e764434d9a69a9512ed699a061cd5db198feeb2e9533fd750",
@@ -339,7 +334,7 @@ def _pinned_image(reference: str) -> str:
     reference = IMAGE_REWRITES.get(reference, reference)
     if PINNED_IMAGE.fullmatch(reference):
         return reference
-    digest = TH_IMAGE_DIGESTS.get(reference)
+    digest = IMAGE_DIGESTS.get(reference)
     if digest is None:
         raise UnsupportedHarborFeature(f"image {reference!r} has no recorded TerminalHorizon digest")
     return f"{reference}@{digest}"
@@ -485,7 +480,7 @@ def _normalize_sidecar(
         if text.startswith("${"):
             return None
         rewritten = IMAGE_REWRITES.get(text, text)
-        if not PINNED_IMAGE.fullmatch(rewritten) and rewritten not in TH_IMAGE_DIGESTS:
+        if not PINNED_IMAGE.fullmatch(rewritten) and rewritten not in IMAGE_DIGESTS:
             return None
         normalized["image"] = _pinned_image(rewritten)
         return normalized
@@ -500,14 +495,17 @@ def _normalize_compose(environment_dir: Path) -> list[Path]:
     compose_path = compose_paths[0]
     for duplicate in compose_paths[1:]:
         duplicate.unlink()
+    text = compose_path.read_text(encoding="utf-8")
     try:
-        document = yaml.safe_load(compose_path.read_text(encoding="utf-8")) or {}
+        document = yaml.safe_load(text) or {}
     except yaml.YAMLError:
-        compose_path.unlink()
-        return []
+        repaired = re.sub(r"(,\s*)(:[A-Za-z0-9_.-]+)", r"\1'\2'", text)
+        try:
+            document = yaml.safe_load(repaired) or {}
+        except yaml.YAMLError as error:
+            raise UnsupportedHarborFeature(f"malformed Compose file: {error}") from error
     if not isinstance(document, dict):
-        compose_path.unlink()
-        return []
+        raise UnsupportedHarborFeature("Compose file is not a mapping")
     services = document.get("services")
     if not isinstance(services, dict):
         services = {}
@@ -568,46 +566,24 @@ def _prepare_package(directory: Path) -> None:
     dockerfile = environment_dir / DOCKERFILE
     if dockerfile.is_file():
         text = _adapt_dockerfile_text(dockerfile.read_text(encoding="utf-8"))
-        dockerfile.write_text(pin_dockerfile(text, pinner(TH_IMAGE_DIGESTS)), encoding="utf-8")
+        dockerfile.write_text(pin_dockerfile(text, pinner(IMAGE_DIGESTS)), encoding="utf-8")
     for sidecar_dockerfile in _normalize_compose(environment_dir):
         if sidecar_dockerfile.is_file():
             text = _adapt_dockerfile_text(sidecar_dockerfile.read_text(encoding="utf-8"))
-            sidecar_dockerfile.write_text(pin_dockerfile(text, pinner(TH_IMAGE_DIGESTS)), encoding="utf-8")
+            sidecar_dockerfile.write_text(pin_dockerfile(text, pinner(IMAGE_DIGESTS)), encoding="utf-8")
 
 
-def convert(row: RawRow, _context: Any) -> Any:
-    """Lower one TerminalHorizon package onto its shared pinned bases and setup overlay."""
-    with TemporaryDirectory(prefix="terminalhorizon-package-") as root:
-        directory = Path(root) / row.data["name"]
-        with open_task_tar(row.data["archive"]) as package:
-            package.extractall(directory, filter="data")
-        try:
-            _prepare_package(directory)
-            task = harbor_cohorts.lower_directory(directory, row)
-        except UnsupportedHarborFeature as error:
-            return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=str(error))
-        if isinstance(task, ImportRejection):
-            return task
-        requirements = task.environment_requirements
-        if requirements.docker_build is None:
-            environment = harbor_cohorts._normalized_requirements(requirements)
-            return task.model_copy(update={"environment_requirements": environment})
-        try:
-            overlay = compile_package_environment(
-                directory / "environment",
-                archive_name=harbor_cohorts.OVERLAY_ARCHIVE,
-                script_name=harbor_cohorts.OVERLAY_SCRIPT,
-            )
-        except EnvironmentLoweringError as error:
-            if str(error) == "requires_external_image_copy_support":
-                environment = harbor_cohorts._normalized_requirements(requirements)
-                return task.model_copy(update={"environment_requirements": environment})
-            return ImportRejection(
-                kind=ImportFailureKind.UNSUPPORTED,
-                reason="harbor_feature",
-                detail=f"environment_overlay:{error}",
-            )
-        return harbor_cohorts._overlay_task(task, overlay)
+def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    """Lower a package onto its pinned public base and setup overlay after preparing its files.
+
+    Packages whose Dockerfile copies from an external image stage keep their pinned build context.
+    """
+    return harbor_cohorts.convert_package_with_shared_bases(
+        row,
+        _context,
+        prepare=_prepare_package,
+        keep_external_image_build=True,
+    )
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:

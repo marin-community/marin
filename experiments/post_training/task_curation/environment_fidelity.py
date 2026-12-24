@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from typing import NamedTuple
 
 from shellbox.machine import CommandSemantics
 from taskcompendium.models import EnvironmentRequirements, TaskSpec
@@ -35,6 +36,8 @@ COPY_GLOB_CHARACTERS = "$*?["
 """Shell glob syntax a Docker COPY treats as a pattern rather than a literal path."""
 SETUP_ROOT = "/setup_files"
 """Where Harbor and TaskCompendium stage per-task setup files."""
+EXTERNAL_IMAGE_COPY_SUPPORT = "requires_external_image_copy_support"
+"""Why a package copies files from an external image stage the overlay cannot replay."""
 
 ENVIRONMENT_EXPANSION_DEFAULTS = MappingProxyType(
     {
@@ -122,7 +125,11 @@ def copy_commands(staged: str, target: str, *, into_directory: bool) -> tuple[st
 
 
 def parse_dockerfile_instructions(text: str) -> tuple[DockerfileInstruction, ...]:
-    """Split a Dockerfile into instructions, dropping comments and keeping shell heredoc bodies."""
+    """Split a Dockerfile into instructions, dropping comments and keeping shell heredoc bodies.
+
+    ``environment.dockerfile_lines`` only joins continuations for recipe inspection; replaying a
+    build needs each instruction's quoted arguments and heredoc bodies kept intact.
+    """
     lines = text.splitlines()
     instructions: list[DockerfileInstruction] = []
     index = 0
@@ -209,6 +216,19 @@ def _parse_overlay_environment(arguments: str) -> list[tuple[str, str]]:
     return [(key, value)]
 
 
+class StagedCopy(NamedTuple):
+    """Setup commands, staged fixture files, and the destination paths they create."""
+
+    commands: list[str]
+    fixtures: dict[str, FixtureFile]
+    copied_files: set[str]
+
+
+def _reject_reserved_target(target: str) -> None:
+    if target == SETUP_ROOT or target.startswith(SETUP_ROOT + "/"):
+        raise EnvironmentLoweringError("requires_reserved_setup_path_support")
+
+
 def stage_copy_files(
     sources: Sequence[str],
     destination: str,
@@ -216,15 +236,18 @@ def stage_copy_files(
     files: Mapping[str, bytes],
     modes: Mapping[str, int] | None = None,
     directories: set[str] | None = None,
-) -> tuple[list[str], dict[str, FixtureFile], set[str]]:
-    """Stage Docker COPY sources from the build context and emit their setup commands."""
+) -> StagedCopy:
+    """Stage Docker COPY sources and emit commands that materialize them at their destination.
+
+    Returns the setup commands, the fixture files the archive must carry, and the paths the copy
+    creates.
+    """
     for source in sources:
         deferred = dynamic_copy_error(destination, source)
         if deferred is not None:
             raise EnvironmentLoweringError(deferred)
     target, directory_target = copy_target(workdir, destination, len(sources))
-    if target == SETUP_ROOT or target.startswith(SETUP_ROOT + "/"):
-        raise EnvironmentLoweringError("requires_reserved_setup_path_support")
+    _reject_reserved_target(target)
     commands: list[str] = []
     staged: dict[str, FixtureFile] = {}
     copied_files: set[str] = set()
@@ -264,7 +287,7 @@ def stage_copy_files(
         file_target = str(PurePosixPath(target) / PurePosixPath(name).name) if directory_target else target
         copied_files.add(file_target)
         commands.extend(copy_commands('"$stage"/' + shlex.quote(name), file_target, into_directory=False))
-    return commands, staged, copied_files
+    return StagedCopy(commands, staged, copied_files)
 
 
 def _dockerignore_patterns(text: str) -> list[tuple[str, bool]]:
@@ -348,11 +371,10 @@ def _copy_from_stage_commands(
     elif from_reference.isdigit() and int(from_reference) in stage_workdirs:
         source_stage = int(from_reference)
     else:
-        raise EnvironmentLoweringError("requires_external_image_copy_support")
+        raise EnvironmentLoweringError(EXTERNAL_IMAGE_COPY_SUPPORT)
     source_root = stage_workdirs[source_stage]
     target, directory_target = copy_target(workdir, destination, len(sources))
-    if target == SETUP_ROOT or target.startswith(SETUP_ROOT + "/"):
-        raise EnvironmentLoweringError("requires_reserved_setup_path_support")
+    _reject_reserved_target(target)
     commands: list[str] = []
     for source in sources:
         if any(character in source for character in COPY_GLOB_CHARACTERS):
@@ -436,8 +458,7 @@ def _copy_overlay_commands(
     if extract_archives and len(sources) == 1 and sources[0] in context and _is_tar_archive(sources[0]):
         source = sources[0]
         target, _ = copy_target(workdir, destination, 1)
-        if target == SETUP_ROOT or target.startswith(SETUP_ROOT + "/"):
-            raise EnvironmentLoweringError("requires_reserved_setup_path_support")
+        _reject_reserved_target(target)
         fixture_files[source] = context[source]
         commands = [
             "mkdir -p " + shlex.quote(target),
