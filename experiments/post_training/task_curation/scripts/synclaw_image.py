@@ -22,20 +22,21 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import requests
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
+from taskcompendium.evaluation.corpus import file_sha256
 
 from experiments.post_training.task_curation.datasets.synclaw import environment
 from experiments.post_training.task_curation.datasets.synclaw import runtime as synclaw_runtime
 from experiments.post_training.task_curation.datasets.synclaw.runtime import pinned_state
 
-REGISTRY = "cr.hf.co"
-REPOSITORY = "open-athena/litmus-synclaw"
+REGISTRY, REPOSITORY = environment.IMAGE_REGISTRY.split("/", 1)
 TAG = "2026.12.24.1"
-BASE_IMAGE = "ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd9c8cc712ad286b61b33781070bdc29ab9f9a6ab"
 KANIKO_IMAGE = "ghcr.io/osscontainertools/kaniko@sha256:1a5527767f2c53207a730c9bd4216dc8bc029c4efd00e7f03b9d86a0f9310818"
 KANIKO_PATHS = (Path("/kaniko/executor"), Path("/usr/local/bin/executor"))
 RECEIPT_ROOT = "s3://marin-us-east-02a/marin/scratch/atlas-manager/bionemo-synclaw/image"
@@ -48,19 +49,47 @@ def tls_verify() -> bool | str:
     return CA_BUNDLE if Path(CA_BUNDLE).is_file() else True
 
 
+@dataclass(frozen=True)
+class PreparedDatabase:
+    database: Path
+    database_sha256: str
+    database_bytes: int
+    emolecules: dict[str, Any]
+    common_reagents: dict[str, Any]
+    stats: dict[str, Any]
+
+
 def sha256_of(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+    return file_sha256(StoragePath(str(path)))
 
 
-def scratch_root() -> Path:
-    base = Path(os.environ.get("IRIS_WORKDIR") or Path.cwd())
-    if base == Path("/") or not os.access(base, os.W_OK):
-        raise SystemExit(f"the task has no writable workdir: {base}")
-    root = base / SCRATCH_NAME
+def scratch_root(explicit: Path | None) -> Path:
+    root = explicit if explicit is not None else Path.cwd() / SCRATCH_NAME
     root.mkdir(parents=True, exist_ok=True)
+    if not os.access(root, os.W_OK):
+        raise SystemExit(f"the task has no writable scratch root: {root}")
     print(f"scratch={root}", flush=True)
     return root
+
+
+def _database_record(
+    database: Path,
+    *,
+    stats: dict[str, Any],
+    emolecules: dict[str, Any],
+    common_reagents: dict[str, Any],
+) -> PreparedDatabase:
+    record = PreparedDatabase(
+        database=database,
+        database_sha256=sha256_of(database),
+        database_bytes=database.stat().st_size,
+        emolecules=emolecules,
+        common_reagents=common_reagents,
+        stats=stats,
+    )
+    summary = {"database_sha256": record.database_sha256, "database_bytes": record.database_bytes}
+    print(f"database={json.dumps(summary, sort_keys=True)}", flush=True)
+    return record
 
 
 def download(url: str, target: Path, expected_sha256: str) -> str:
@@ -134,7 +163,7 @@ def parse_json_output(text: str) -> dict:
             best, best_end = loaded, consumed
     if best is not None:
         return best
-    return {"raw": text.strip()[-1000:]}
+    raise ValueError(f"SynClaw CLI printed no JSON object: {text.strip()[-1000:]}")
 
 
 def synclaw(checkout: Path, *args: str) -> dict:
@@ -151,7 +180,7 @@ def download_database(uri: str, target: Path) -> None:
         shutil.copyfileobj(source, destination, length=8 * 1024 * 1024)
 
 
-def use_prepared_database(scratch: Path, checkout: Path, uri: str) -> dict:
+def use_prepared_database(scratch: Path, checkout: Path, uri: str) -> PreparedDatabase:
     final_db = scratch / "synclaw.sqlite"
     download_database(uri, final_db)
     final_db.chmod(0o644)
@@ -169,26 +198,19 @@ def use_prepared_database(scratch: Path, checkout: Path, uri: str) -> dict:
         cwd=checkout,
     )
     stats = synclaw(checkout, "db", "stats", "--db", str(final_db))
-    observed = {
-        "database": final_db,
-        "database_sha256": sha256_of(final_db),
-        "database_bytes": final_db.stat().st_size,
-        "emolecules": {
+    return _database_record(
+        final_db,
+        stats=stats,
+        emolecules={
             "release": environment.EMOLECULES_RELEASE,
             "source_sha256": environment.EMOLECULES_ARCHIVE_SHA256,
             "output_sha256": environment.EMOLECULES_OUTPUT_SHA256,
         },
-        "common_reagents": {"source_sha256": environment.COMMON_REAGENTS_SHA256},
-        "stats": stats,
-    }
-    print(
-        f"database={json.dumps({k: observed[k] for k in ('database_sha256', 'database_bytes')}, sort_keys=True)}",
-        flush=True,
+        common_reagents={"source_sha256": environment.COMMON_REAGENTS_SHA256},
     )
-    return observed
 
 
-def build_database(scratch: Path, checkout: Path) -> dict:
+def build_database(scratch: Path, checkout: Path) -> PreparedDatabase:
     emolecules_root = scratch
     archive_dir = emolecules_root / "data" / "building_blocks" / "emolecules"
     archive = archive_dir / f"parent_{environment.EMOLECULES_RELEASE}.smi.gz"
@@ -209,7 +231,7 @@ def build_database(scratch: Path, checkout: Path) -> dict:
     )
     print(f"emolecules={json.dumps(prepared, sort_keys=True)[:1200]}", flush=True)
     output_hash = prepared.get("output_sha256")
-    if environment.EMOLECULES_OUTPUT_SHA256 != "TBD" and output_hash != environment.EMOLECULES_OUTPUT_SHA256:
+    if output_hash != environment.EMOLECULES_OUTPUT_SHA256:
         print(
             f"warning: prepared eMolecules output SHA-256 is {output_hash}, not {environment.EMOLECULES_OUTPUT_SHA256}",
             flush=True,
@@ -238,21 +260,12 @@ def build_database(scratch: Path, checkout: Path) -> dict:
     stats = synclaw(checkout, "db", "stats", "--db", str(final_db))
     work_db.unlink(missing_ok=True)
     print(f"stats={json.dumps(stats, sort_keys=True)[:1500]}", flush=True)
-    observed = {
-        "database": final_db,
-        "database_sha256": sha256_of(final_db),
-        "database_bytes": final_db.stat().st_size,
-        "emolecules": {
-            key: prepared.get(key) for key in ("release", "archive", "source_sha256", "output_sha256", "rows")
-        },
-        "common_reagents": reagents,
-        "stats": stats,
-    }
-    print(
-        f"database={json.dumps({k: observed[k] for k in ('database_sha256', 'database_bytes')}, sort_keys=True)}",
-        flush=True,
+    return _database_record(
+        final_db,
+        stats=stats,
+        emolecules={key: prepared.get(key) for key in ("release", "archive", "source_sha256", "output_sha256", "rows")},
+        common_reagents=reagents,
     )
-    return observed
 
 
 def compile_lock(target: Path) -> None:
@@ -609,20 +622,18 @@ main()
 
 
 def write_receipt(name: str, payload: dict) -> None:
-    root = f"{RECEIPT_ROOT}/{TAG}"
-    try:
-        StoragePath(f"{root}/{name}").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", auto_mkdir=True)
-        print(f"receipt={root}/{name}", flush=True)
-    except Exception as error:
-        print(f"receipt_failed={name} error={type(error).__name__}: {error}", flush=True)
+    uri = StoragePath(RECEIPT_ROOT) / TAG / name
+    uri.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", auto_mkdir=True)
+    print(f"receipt={uri}", flush=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--expected-db-sha256")
     parser.add_argument("--database-uri", help="Optional prebuilt SynClaw SQLite database on object storage.")
+    parser.add_argument("--scratch-root", type=Path, help="Writable build directory; defaults to <cwd>/.synclaw-image.")
     args = parser.parse_args()
-    scratch = scratch_root()
+    scratch = scratch_root(args.scratch_root)
     os.environ["UV_PROJECT_ENVIRONMENT"] = str(scratch / "synclaw-venv")
     token = require_secret("HF_RESTRICTED_WRITE_TOKEN")
     metadata = token_metadata(token)
@@ -637,23 +648,23 @@ def main() -> None:
             database = use_prepared_database(scratch, checkout, args.database_uri)
         else:
             database = build_database(scratch, checkout)
-        if args.expected_db_sha256 and database["database_sha256"] != args.expected_db_sha256:
+        if args.expected_db_sha256 and database.database_sha256 != args.expected_db_sha256:
             raise SystemExit(
-                f"prepared SynClaw database has SHA-256 {database['database_sha256']}, not {args.expected_db_sha256}"
+                f"prepared SynClaw database has SHA-256 {database.database_sha256}, not {args.expected_db_sha256}"
             )
-        state = pinned_state(database["database_sha256"]).model_dump(mode="json")
+        state = pinned_state(database.database_sha256).model_dump(mode="json")
         work = scratch / "build"
         work.mkdir(exist_ok=True)
         compile_lock(scratch / "requirements.lock")
         prepared = synclaw_runtime.prepare_context(
             work,
             synclaw_checkout=checkout,
-            database=database["database"],
+            database=database.database,
             requirements_lock=scratch / "requirements.lock",
-            state=pinned_state(database["database_sha256"]),
+            state=pinned_state(database.database_sha256),
         )
         print(f"context={prepared.directory} state={json.dumps(state, sort_keys=True)}", flush=True)
-        smoke = smoke_context(scratch, checkout, database["database"], state)
+        smoke = smoke_context(scratch, checkout, database.database, state)
         archive = scratch / "out" / "image.tar"
         archive.parent.mkdir(parents=True, exist_ok=True)
         observed = build_image(scratch, prepared.directory, archive)
@@ -675,11 +686,11 @@ def main() -> None:
             "synclaw_archive_sha256": environment.SYNCLAW_ARCHIVE_SHA256,
             "emolecules_release": environment.EMOLECULES_RELEASE,
             "emolecules_archive_sha256": environment.EMOLECULES_ARCHIVE_SHA256,
-            "emolecules_output_sha256": database["emolecules"].get("output_sha256"),
+            "emolecules_output_sha256": database.emolecules.get("output_sha256"),
             "common_reagents_sha256": environment.COMMON_REAGENTS_SHA256,
-            "database_sha256": database["database_sha256"],
-            "database_bytes": database["database_bytes"],
-            "stats": database["stats"],
+            "database_sha256": database.database_sha256,
+            "database_bytes": database.database_bytes,
+            "stats": database.stats,
             "state": state,
             "requirements_lock_sha256": sha256_of(scratch / "requirements.lock"),
             "pull": pulled,
@@ -688,8 +699,8 @@ def main() -> None:
         }
         print(f"receipt={json.dumps(receipt, sort_keys=True)}", flush=True)
         write_receipt("push-receipt.json", receipt)
-        print(f"DATABASE_SHA256={database['database_sha256']}", flush=True)
-        print(f"EMOLECULES_OUTPUT_SHA256={database['emolecules'].get('output_sha256')}", flush=True)
+        print(f"DATABASE_SHA256={database.database_sha256}", flush=True)
+        print(f"EMOLECULES_OUTPUT_SHA256={database.emolecules.get('output_sha256')}", flush=True)
         print(f"IMAGE_REFERENCE={reference}", flush=True)
     finally:
         for path in scratch.glob("auth.json"):

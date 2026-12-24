@@ -13,7 +13,7 @@ verifier replay; the validation split is never read.
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
@@ -47,18 +47,14 @@ from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.synclaw import SynClawTaskState, synclaw_requirement, synclaw_tools
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.litmus.tasks import AGENT
 from experiments.post_training.task_curation.datasets.litmus.tasks import convert as litmus_convert
 from experiments.post_training.task_curation.datasets.litmus.tasks import golden as litmus_golden
+from experiments.post_training.task_curation.datasets.synclaw import runtime
 from experiments.post_training.task_curation.datasets.synclaw.environment import (
     ACTOR_IMAGE,
     DATABASE_SHA256,
-    EMOLECULES_RELEASE,
     GRADER_IMAGE,
-    HIDE_TARGET_BUILDING_BLOCK,
-    MAX_SIMILARITY_REWARD,
-    PROMPT_FINGERPRINT,
-    SYNCLAW_REVISION,
-    SYNCLAW_VERSION,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -67,10 +63,8 @@ DATASET = "Nemotron-RL-litmus-bench-v0.3"
 REPO = "nvidia/Nemotron-RL-litmus-bench-v0.3"
 REVISION = "dc6300b25841ff35b45242c9e4fda20790ca9c8b"
 SOURCE_ID = source_identifier(SourceOrigin.NVIDIA, DATASET, "train", None)
-AGENT = "litmus_agent_agent"
 README_SHA256 = "7f1c61749e980ce506b6af44a04a1f629a3db42258bccff1da59f40c4b7b7cee"
 TIER7_FAMILY = "tier7_synclaw"
-STOCK_DESCRIPTION = "eMolecules 2026-12-01 and common reagents"
 REQUIRED_CONFIG_KEYS = frozenset(
     {"target_smiles", "excluded_tools", "max_turns", "max_tool_calls", "max_tokens", "max_model_len"}
 )
@@ -137,115 +131,140 @@ def _metadata(data: dict[str, Any]) -> dict[str, Any]:
     return metadata
 
 
+class _Tier7Rejection(Exception):
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+def _reject(reason: str, detail: str) -> NoReturn:
+    raise _Tier7Rejection(reason, detail)
+
+
+def _tier7_config(data: dict[str, Any]) -> tuple[str, str, str, tuple[str, ...], dict[str, int | str]]:
+    if data.get("question_family") != TIER7_FAMILY:
+        _reject("unsupported_question_family", "Expected a Tier 7 SynClaw row")
+    if (data.get("method"), data.get("answer_type"), data.get("property")) != (
+        "agentic",
+        "string",
+        "retrosynthesis",
+    ):
+        _reject("unsupported_synclaw_answer", "Tier 7 rows must be agentic retrosynthesis strings")
+    if data.get("question_license") != "CC-BY-SA-4.0":
+        _reject("unsupported_question_license", str(data.get("question_license")))
+    uuid = data.get("uuid")
+    if not isinstance(uuid, str) or not uuid:
+        _reject("missing_uuid", "Tier 7 rows require a non-empty uuid")
+    config = data.get("task_config")
+    if not isinstance(config, dict):
+        _reject("missing_task_config", "Tier 7 rows require a task_config object")
+    missing = REQUIRED_CONFIG_KEYS - set(config)
+    if missing:
+        _reject("missing_task_config", f"Missing keys: {sorted(missing)}")
+    unexpected = set(config) - REQUIRED_CONFIG_KEYS - {"budget_feedback"}
+    if unexpected:
+        _reject("unsupported_task_config", f"Unexpected keys: {sorted(unexpected)}")
+    target = config.get("target_smiles")
+    if not isinstance(target, str) or not target:
+        _reject("invalid_target_smiles", "Tier 7 rows require a target SMILES")
+    expected = data.get("expected_answer")
+    if not isinstance(expected, str) or not expected:
+        _reject("invalid_expected_answer", "Tier 7 rows require a canonical target SMILES")
+    excluded = config.get("excluded_tools")
+    if not isinstance(excluded, list) or any(not isinstance(name, str) for name in excluded):
+        _reject("invalid_excluded_tools", "task_config.excluded_tools must be a list of names")
+    budgets = {
+        name: _budget(config.get(name), name)
+        for name in sorted(REQUIRED_CONFIG_KEYS - {"target_smiles", "excluded_tools"})
+    }
+    if "budget_feedback" in config and not isinstance(config["budget_feedback"], bool):
+        _reject("invalid_budget_feedback", "task_config.budget_feedback must be a boolean")
+    return uuid, target, expected, tuple(excluded), budgets
+
+
+def _tier7_prompts(data: dict[str, Any], target: str) -> tuple[str, str]:
+    messages = data.get("messages")
+    if not isinstance(messages, list) or len(messages) != 2:
+        _reject("invalid_messages", "Tier 7 rows require system and user messages")
+    roles = [message.get("role") if isinstance(message, dict) else None for message in messages]
+    if roles != ["system", "user"]:
+        _reject("invalid_messages", f"Tier 7 messages must be system then user, got {roles}")
+    if any(
+        not isinstance(message, dict) or set(message) != {"role", "content"} or not isinstance(message["content"], str)
+        for message in messages
+    ):
+        _reject("invalid_messages", "Tier 7 messages require role and content strings")
+    system_prompt = str(messages[0]["content"])
+    user_prompt = str(messages[1]["content"])
+    if not system_prompt.strip() or user_prompt != f"Target molecule: {target}":
+        _reject("message_target_mismatch", "Tier 7 user message must name the task target")
+    return system_prompt, user_prompt
+
+
+def _tier7_subset(data: dict[str, Any], image_state: Any) -> str:
+    metadata = _metadata(data)
+    synclaw = metadata.get("synclaw")
+    if not isinstance(synclaw, dict):
+        _reject("missing_synclaw_metadata", "Tier 7 rows require metadata.synclaw")
+    if synclaw.get("synclaw_version") != f"v{image_state.synclaw_version}":
+        _reject("unsupported_synclaw_version", str(synclaw.get("synclaw_version")))
+    if synclaw.get("stock") != f"eMolecules {image_state.emolecules_release} and common reagents":
+        _reject("unsupported_synclaw_stock", str(synclaw.get("stock")))
+    if synclaw.get("prompt_fingerprint") != image_state.prompt_fingerprint:
+        _reject("unsupported_synclaw_prompt", str(synclaw.get("prompt_fingerprint")))
+    subset = synclaw.get("subset")
+    if not isinstance(subset, str) or not subset:
+        _reject("missing_synclaw_subset", "metadata.synclaw.subset must be non-empty")
+    return subset
+
+
+def _tier7_grader() -> ScriptGrader:
+    return ScriptGrader(
+        argv=("python3", "/tests/synclaw_grade.py"),
+        cwd="/opt/synclaw",
+        placement=GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image=GRADER_IMAGE,
+                network=NetworkPolicy.DENY,
+            )
+        ),
+        answer_path=None,
+        reward=FileReward(
+            files=(RewardFile(path="/logs/verifier/reward.json", format=RewardFileFormat.JSON, key="reward"),)
+        ),
+        timeout=300.0,
+    )
+
+
 def tier7_task(row: RawRow) -> TaskSpec | ImportRejection:
     """Convert one published Tier 7 retrosynthesis row into its offline SynClaw task."""
     data = row.data
     try:
-        if data.get("question_family") != TIER7_FAMILY:
-            return unsupported("unsupported_question_family", "Expected a Tier 7 SynClaw row")
-        if (data.get("method"), data.get("answer_type"), data.get("property")) != (
-            "agentic",
-            "string",
-            "retrosynthesis",
-        ):
-            return unsupported("unsupported_synclaw_answer", "Tier 7 rows must be agentic retrosynthesis strings")
-        if data.get("question_license") != "CC-BY-SA-4.0":
-            return unsupported("unsupported_question_license", str(data.get("question_license")))
-        uuid = data.get("uuid")
-        if not isinstance(uuid, str) or not uuid:
-            return unsupported("missing_uuid", "Tier 7 rows require a non-empty uuid")
-        config = data.get("task_config")
-        if not isinstance(config, dict):
-            return unsupported("missing_task_config", "Tier 7 rows require a task_config object")
-        if REQUIRED_CONFIG_KEYS - set(config):
-            return unsupported("missing_task_config", f"Missing keys: {sorted(REQUIRED_CONFIG_KEYS - set(config))}")
-        if set(config) - REQUIRED_CONFIG_KEYS - {"budget_feedback"}:
-            return unsupported(
-                "unsupported_task_config", f"Unexpected keys: {sorted(set(config) - REQUIRED_CONFIG_KEYS)}"
-            )
-        target = config.get("target_smiles")
-        if not isinstance(target, str) or not target:
-            return unsupported("invalid_target_smiles", "Tier 7 rows require a target SMILES")
-        expected = data.get("expected_answer")
-        if not isinstance(expected, str) or not expected:
-            return unsupported("invalid_expected_answer", "Tier 7 rows require a canonical target SMILES")
-        excluded = config.get("excluded_tools")
-        if not isinstance(excluded, list) or any(not isinstance(name, str) for name in excluded):
-            return unsupported("invalid_excluded_tools", "task_config.excluded_tools must be a list of names")
-        budgets = {
-            name: _budget(config.get(name), name)
-            for name in sorted(REQUIRED_CONFIG_KEYS - {"target_smiles", "excluded_tools"})
-        }
-        if "budget_feedback" in config and type(config["budget_feedback"]) is not bool:
-            return unsupported("invalid_budget_feedback", "task_config.budget_feedback must be a boolean")
-
-        messages = data.get("messages")
-        if not isinstance(messages, list) or len(messages) != 2:
-            return unsupported("invalid_messages", "Tier 7 rows require system and user messages")
-        roles = [message.get("role") if isinstance(message, dict) else None for message in messages]
-        if roles != ["system", "user"]:
-            return unsupported("invalid_messages", f"Tier 7 messages must be system then user, got {roles}")
-        if any(set(message) != {"role", "content"} or not isinstance(message["content"], str) for message in messages):
-            return unsupported("invalid_messages", "Tier 7 messages require role and content strings")
-        system_prompt, user_prompt = messages[0]["content"], messages[1]["content"]
-        if not system_prompt.strip() or user_prompt != f"Target molecule: {target}":
-            return unsupported("message_target_mismatch", "Tier 7 user message must name the task target")
-
-        metadata = _metadata(data)
-        synclaw = metadata.get("synclaw")
-        if not isinstance(synclaw, dict):
-            return unsupported("missing_synclaw_metadata", "Tier 7 rows require metadata.synclaw")
-        if synclaw.get("synclaw_version") != f"v{SYNCLAW_VERSION}":
-            return unsupported("unsupported_synclaw_version", str(synclaw.get("synclaw_version")))
-        if synclaw.get("stock") != STOCK_DESCRIPTION:
-            return unsupported("unsupported_synclaw_stock", str(synclaw.get("stock")))
-        if synclaw.get("prompt_fingerprint") != PROMPT_FINGERPRINT:
-            return unsupported("unsupported_synclaw_prompt", str(synclaw.get("prompt_fingerprint")))
-        subset = synclaw.get("subset")
-        if not isinstance(subset, str) or not subset:
-            return unsupported("missing_synclaw_subset", "metadata.synclaw.subset must be non-empty")
-
+        uuid, target, expected, excluded, budgets = _tier7_config(data)
+        system_prompt, user_prompt = _tier7_prompts(data, target)
+        image_state = runtime.pinned_state(DATABASE_SHA256)
+        subset = _tier7_subset(data, image_state)
         state = SynClawTaskState(
-            implementation_revision=SYNCLAW_REVISION,
-            synclaw_version=SYNCLAW_VERSION,
-            emolecules_release=EMOLECULES_RELEASE,
-            database_sha256=DATABASE_SHA256,
-            prompt_fingerprint=PROMPT_FINGERPRINT,
-            hide_target_building_block=HIDE_TARGET_BUILDING_BLOCK,
-            max_similarity_reward=MAX_SIMILARITY_REWARD,
+            **image_state.model_dump(),
             target_smiles=target,
-            excluded_tools=tuple(excluded),
+            excluded_tools=excluded,
         )
         requirement = synclaw_requirement(state)
         tools = synclaw_tools(requirement)
-        grader = ScriptGrader(
-            argv=("python3", "/tests/synclaw_grade.py"),
-            cwd="/opt/synclaw",
-            placement=GraderMachine(
-                environment=EnvironmentRequirements(
-                    command_semantics=CommandSemantics.LINUX_PROCESS,
-                    docker_image=GRADER_IMAGE,
-                    network=NetworkPolicy.DENY,
-                )
-            ),
-            answer_path=None,
-            reward=FileReward(
-                files=(RewardFile(path="/logs/verifier/reward.json", format=RewardFileFormat.JSON, key="reward"),)
-            ),
-            timeout=300.0,
-        )
         meta = {
             "target_smiles": target,
             "canonical_target_smiles": expected,
             "uuid": uuid,
             "subset": subset,
             "question_family": TIER7_FAMILY,
-            "synclaw_version": SYNCLAW_VERSION,
-            "prompt_fingerprint": PROMPT_FINGERPRINT,
-            "stock": STOCK_DESCRIPTION,
-            "hide_target_building_block": HIDE_TARGET_BUILDING_BLOCK,
-            "max_similarity_reward": MAX_SIMILARITY_REWARD,
-            "excluded_tools": excluded,
+            "synclaw_version": image_state.synclaw_version,
+            "prompt_fingerprint": image_state.prompt_fingerprint,
+            "stock": f"eMolecules {image_state.emolecules_release} and common reagents",
+            "hide_target_building_block": image_state.hide_target_building_block,
+            "max_similarity_reward": image_state.max_similarity_reward,
+            "excluded_tools": list(excluded),
             **budgets,
         }
         return TaskSpec(
@@ -267,7 +286,7 @@ def tier7_task(row: RawRow) -> TaskSpec | ImportRejection:
             interaction_tools=tools,
             answer_type=AnswerType.TEXT,
             answer_format=StatedFormat(),
-            grader=grader,
+            grader=_tier7_grader(),
             resources=ResourceGroups(
                 verifier=(
                     inline_resource("synclaw_grade.py", GRADE_SCRIPT.encode()),
@@ -275,8 +294,10 @@ def tier7_task(row: RawRow) -> TaskSpec | ImportRejection:
                 )
             ),
             tags=("agentic", "chemistry", "retrosynthesis", "tool-use", "license:cc-by-sa-4.0"),
-            labels={"family": TIER7_FAMILY, "subset": subset, "synclaw_version": SYNCLAW_VERSION},
+            labels={"family": TIER7_FAMILY, "subset": subset, "synclaw_version": image_state.synclaw_version},
         )
+    except _Tier7Rejection as rejected:
+        return unsupported(rejected.reason, rejected.detail)
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
         return unsupported("malformed_synclaw_row", str(error))
 

@@ -10,6 +10,7 @@ database digest. The image is built by the checked-in ``RuntimeDockerfile`` reci
 does not permit redistribution of its raw or derived catalog files.
 """
 
+
 SYNCLAW_REVISION = "94305897e50e05143842b01d10d1942b277b1f82"
 """BioNeMo-SynClaw v0.1.1 release commit, the revision the dataset and NeMo Gym pin."""
 
@@ -31,14 +32,12 @@ DATABASE_BYTES = 3171352576
 DATABASE_BUILDING_BLOCKS = 5439996
 DATABASE_TEMPLATES = 501
 
-PROMPT_FINGERPRINT = "aa06507088fa"
 HIDE_TARGET_BUILDING_BLOCK = True
 MAX_SIMILARITY_REWARD = 0.5
 
 RUNTIME_PACKAGES = ("rdkit==2026.3.2", "numpy==2.4.6", "pillow==13.0.0")
 
 IMAGE_REGISTRY = "cr.hf.co/open-athena/litmus-synclaw"
-ACTOR_IMAGE = (
-    "cr.hf.co/open-athena/litmus-synclaw@" "sha256:1ffbc52ff7326bb34b98fbcbd17784407d6f6ac571f11286f2b2a89877edfe8f"
-)
+IMAGE_DIGEST = "sha256:1ffbc52ff7326bb34b98fbcbd17784407d6f6ac571f11286f2b2a89877edfe8f"
+ACTOR_IMAGE = f"{IMAGE_REGISTRY}@{IMAGE_DIGEST}"
 GRADER_IMAGE = ACTOR_IMAGE

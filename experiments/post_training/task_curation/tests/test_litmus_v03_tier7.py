@@ -29,14 +29,23 @@ from taskcompendium.synclaw import (
     synclaw_state,
     synclaw_tools,
 )
+from taskcompendium.synclaw import (
+    SYNCLAW_PROMPT_FINGERPRINT as PROMPT_FINGERPRINT,
+)
 
-from experiments.post_training.task_curation.datasets.litmus_v03 import convert, golden, sources, tier7_task, v03_row
+from experiments.post_training.task_curation.datasets.litmus_v03 import (
+    convert,
+    decode,
+    golden,
+    sources,
+    tier7_task,
+    v03_row,
+)
 from experiments.post_training.task_curation.datasets.synclaw import runtime
 from experiments.post_training.task_curation.datasets.synclaw.environment import (
     ACTOR_IMAGE,
     DATABASE_SHA256,
     EMOLECULES_RELEASE,
-    PROMPT_FINGERPRINT,
     SYNCLAW_REVISION,
     SYNCLAW_VERSION,
 )
@@ -85,6 +94,11 @@ def _tier7_row(**overrides):
         Source(dataset="nvidia", revision="pin", row="0", importer_revision="1"),
         _tier7_data(**overrides),
     )
+
+
+def _synclaw_state(**overrides) -> SynClawTaskState:
+    fields = {**runtime.pinned_state(DATABASE_SHA256).model_dump(), "target_smiles": "CCO", **overrides}
+    return SynClawTaskState(**fields)
 
 
 def test_tier7_row_converts_to_offline_synclaw_tool_task():
@@ -209,27 +223,21 @@ def _short_answer_row():
     return RawRow("short", Source(dataset="nvidia", revision="pin", row="1", importer_revision="1"), data)
 
 
-def test_v03_source_reads_only_the_train_split():
+def test_v03_source_pins_the_train_split_and_dispatches_both_row_families():
     source = sources()[0]
     assert source.config.source.files == ("train.jsonl",)
-    assert source.config.version == "4"
-    assert "retrosynthesis" in source.info.tags
-    assert source.config.controls.golden is golden
+    tier7 = _tier7_data()
+    assert decode(tier7, litmus_context()) == tier7
+    short_answer = convert(_short_answer_row(), litmus_context())
+    assert not isinstance(short_answer, ImportRejection)
+    assert short_answer.task.id == "short"
 
 
 def test_synclaw_contract_filters_tools_and_validates_state():
-    state = SynClawTaskState(
-        implementation_revision=SYNCLAW_REVISION,
-        synclaw_version=SYNCLAW_VERSION,
-        emolecules_release=EMOLECULES_RELEASE,
-        database_sha256=DATABASE_SHA256,
-        prompt_fingerprint=PROMPT_FINGERPRINT,
-        excluded_tools=(),
-        target_smiles="CCO",
-    )
+    state = _synclaw_state()
     requirement = synclaw_requirement(state)
     assert [tool.name for tool in synclaw_tools(requirement)] == list(SYNCLAW_TOOL_NAMES)
-    limited = synclaw_requirement(state.model_copy(update={"excluded_tools": ("mces", "similarity")}))
+    limited = synclaw_requirement(_synclaw_state(excluded_tools=("mces", "similarity")))
     assert [tool.name for tool in synclaw_tools(limited)] == [
         "search_building_blocks",
         "search_reaction_templates",
@@ -238,11 +246,9 @@ def test_synclaw_contract_filters_tools_and_validates_state():
         "submit_pathway",
     ]
     with pytest.raises(ValueError, match="Unknown SynClaw tools"):
-        state.model_copy(update={"excluded_tools": ("nope",)}).model_validate(
-            state.model_dump() | {"excluded_tools": ("nope",)}
-        )
+        SynClawTaskState.model_validate(state.model_dump() | {"excluded_tools": ("nope",)})
     with pytest.raises(ValueError, match="Required SynClaw tools"):
-        state.model_validate(state.model_dump() | {"excluded_tools": ("submit_pathway",)})
+        SynClawTaskState.model_validate(state.model_dump() | {"excluded_tools": ("submit_pathway",)})
     with pytest.raises(ValueError, match="Unsupported SynClaw interface"):
         synclaw_state(ProviderRequirement(action_interface="fetch-v1", initial_state=state.model_dump(mode="json")))
 
@@ -261,16 +267,7 @@ class FakeOneShotMachine:
 def test_synclaw_provider_dispatches_one_json_request_and_rejects_excluded_tools():
 
     async def run():
-        state = SynClawTaskState(
-            implementation_revision=SYNCLAW_REVISION,
-            synclaw_version=SYNCLAW_VERSION,
-            emolecules_release=EMOLECULES_RELEASE,
-            database_sha256=DATABASE_SHA256,
-            prompt_fingerprint=PROMPT_FINGERPRINT,
-            target_smiles="CCO",
-            excluded_tools=("mces",),
-        )
-        requirement = synclaw_requirement(state)
+        requirement = synclaw_requirement(_synclaw_state(excluded_tools=("mces",)))
         provider = SynClawProvider(command_timeout=30)
         assert [tool.name for tool in provider.tools(requirement)] == [
             "search_building_blocks",
@@ -350,15 +347,7 @@ def test_synclaw_provider_reuses_one_persistent_process_and_reads_framed_lines()
             await self.session.close()
 
     async def run():
-        state = SynClawTaskState(
-            implementation_revision=SYNCLAW_REVISION,
-            synclaw_version=SYNCLAW_VERSION,
-            emolecules_release=EMOLECULES_RELEASE,
-            database_sha256=DATABASE_SHA256,
-            prompt_fingerprint=PROMPT_FINGERPRINT,
-            target_smiles="CCO",
-        )
-        requirement = synclaw_requirement(state)
+        requirement = synclaw_requirement(_synclaw_state())
         machine = FakeProcessMachine()
         session = await SynClawProvider(command_timeout=30).open(ToolContext(machine, requirement))
         first = json.loads((await session.call("search_building_blocks", {"query": "CCO"})).content)

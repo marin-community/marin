@@ -45,19 +45,9 @@ registry credential needed to pull it, while anonymous clients receive 401.
 | Served state | `/opt/synclaw/state.json` | `f1f3951a7e8383d4cf8ce4d73a9d9964b146e205b49d4066d2427557afd21e62` |
 | Image push receipt | `s3://marin-us-east-02a/marin/scratch/atlas-manager/bionemo-synclaw/image/2026.12.24.1/push-receipt.json` | receipt |
 
-The image's state file pins the same values every task repeats in its `synclaw:v1` requirement:
-
-```json
-{
-  "implementation_revision": "94305897e50e05143842b01d10d1942b277b1f82",
-  "synclaw_version": "0.1.1",
-  "emolecules_release": "2026-12-01",
-  "database_sha256": "4781e2032679a20b62d80190e133e29461bf62bc00498c5cd743d28141832761",
-  "prompt_fingerprint": "aa06507088fa",
-  "hide_target_building_block": true,
-  "max_similarity_reward": 0.5
-}
-```
+The image's `/opt/synclaw/state.json` holds the `SynClawImageState` contract for the table's
+database digest: prompt fingerprint `aa06507088fa`, stock target hidden, and maximum similarity
+reward `0.5`. Tasks repeat those values in their `synclaw:v1` requirement.
 
 ## Serving and grading
 

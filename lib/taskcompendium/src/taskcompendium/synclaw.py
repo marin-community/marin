@@ -5,14 +5,14 @@
 
 A task declares ``synclaw:v1`` and pins the actor image's BioNeMo-SynClaw release, eMolecules
 stock, database digest and scoring settings in its initial state. The seven tool definitions are
-the v0.1.1 contracts; ``excluded_tools`` removes every tool except the required
-``submit_pathway``. The actor image contains the pinned SQLite database and executes each call;
+the v0.1.1 contracts; ``excluded_tools`` removes any listed optional tool while the required
+``submit_pathway`` always remains available. The actor image contains the pinned SQLite database and executes each call;
 no request reaches a live service.
 """
 
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -26,11 +26,16 @@ SYNCLAW_PYTHONPATH = "/opt/synclaw/src:/opt/synclaw/runtime"
 SYNCLAW_PROMPT_FINGERPRINT = "aa06507088fa"
 """The v0.1.1 prompt fingerprint carried by every published Tier 7 row."""
 
-SYNCLAW_TOOL_SCHEMAS: list[dict] = json.loads(Path(__file__).with_name("synclaw_tools.json").read_text(encoding="utf-8"))
-"""The v0.1.1 tool schemas, copied byte-for-byte from ``synclaw.tools.contracts``."""
+
+def _load_tool_schemas() -> tuple[dict[str, Any], ...]:
+    schemas = json.loads(Path(__file__).with_name("synclaw_tools.json").read_text(encoding="utf-8"))
+    return tuple(schemas)
+
+
 SYNCLAW_TOOLS: tuple[FunctionDefinition, ...] = tuple(
-    FunctionDefinition(**tool["function"]) for tool in SYNCLAW_TOOL_SCHEMAS
+    FunctionDefinition(**schema["function"]) for schema in _load_tool_schemas()
 )
+"""The v0.1.1 tool schemas, copied byte-for-byte from ``synclaw.tools.contracts``."""
 SYNCLAW_TOOL_NAMES = tuple(tool.name for tool in SYNCLAW_TOOLS)
 REQUIRED_TOOL_NAMES = frozenset({"submit_pathway"})
 

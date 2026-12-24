@@ -13,12 +13,11 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from taskcompendium.synclaw import SynClawImageState
+from taskcompendium.synclaw import SYNCLAW_PROMPT_FINGERPRINT, SynClawImageState
 
 from experiments.post_training.task_curation.datasets.synclaw.environment import (
     DATABASE_SHA256,
     EMOLECULES_RELEASE,
-    PROMPT_FINGERPRINT,
     SYNCLAW_REVISION,
     SYNCLAW_VERSION,
 )
@@ -41,7 +40,7 @@ def pinned_state(database_sha256: str = DATABASE_SHA256) -> SynClawImageState:
         synclaw_version=SYNCLAW_VERSION,
         emolecules_release=EMOLECULES_RELEASE,
         database_sha256=database_sha256,
-        prompt_fingerprint=PROMPT_FINGERPRINT,
+        prompt_fingerprint=SYNCLAW_PROMPT_FINGERPRINT,
     )
 
 

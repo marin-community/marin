@@ -14,6 +14,7 @@ import asyncio
 import json
 from contextlib import nullcontext
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from pydantic import JsonValue
@@ -32,12 +33,14 @@ from rolloutengine.harness.shell import ToolCallResult, ToolContext
 OUTPUT_LIMIT_BYTES = 64 * 1024 * 1024
 """The most bytes one observation may occupy; a larger response fails instead of truncating."""
 STDERR_TAIL_CHARS = 2000
-TOOL_ENV = {
-    "PYTHONPATH": SYNCLAW_PYTHONPATH,
-    "PYTHONUNBUFFERED": "1",
-    "HF_HUB_OFFLINE": "1",
-    "TRANSFORMERS_OFFLINE": "1",
-}
+TOOL_ENV = MappingProxyType(
+    {
+        "PYTHONPATH": SYNCLAW_PYTHONPATH,
+        "PYTHONUNBUFFERED": "1",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+    }
+)
 INVALID_ARGUMENTS = json.dumps({"valid": False, "error": "invalid_tool_call", "retryable": True})
 
 
@@ -88,7 +91,7 @@ class SynClawSession:
     async def _persistent_call(self, payload: bytes) -> Any:
         if self._process is None:
             self._process = await self.machine.open_process(
-                Command(("python3", "-u", "-m", SYNCLAW_TOOL_MODULE), env=TOOL_ENV)
+                Command(("python3", "-u", "-m", SYNCLAW_TOOL_MODULE), env=dict(TOOL_ENV))
             )
         timeout = nullcontext() if self.command_timeout is None else asyncio.timeout(self.command_timeout)
         try:
@@ -118,7 +121,7 @@ class SynClawSession:
             Command(
                 ("python3", "-m", SYNCLAW_TOOL_MODULE),
                 stdin=payload,
-                env=TOOL_ENV,
+                env=dict(TOOL_ENV),
                 timeout=self.command_timeout,
                 output_limit_bytes=OUTPUT_LIMIT_BYTES,
             )
