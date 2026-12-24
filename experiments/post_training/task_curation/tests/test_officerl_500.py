@@ -44,7 +44,7 @@ def test_conversion_stages_the_seed_document_and_scorer_contract():
     assert task.answer_type is AnswerType.FILE
     assert task.output_paths == ("/workspace/deck.pptx",)
     worker = {item.path: resource_bytes(item) for item in task.resources.worker}
-    assert worker == {"seeds/deck.pptx": b"initial-workbook"}
+    assert worker == {"setup_files/seeds/deck.pptx": b"initial-workbook"}
     verifier = {item.path: resource_bytes(item) for item in task.resources.verifier}
     assert set(verifier) == {"grade.py", "rules.json"}
     assert json.loads(verifier["rules.json"])["rules"]["PPT"]["groups"][0]["full_score"] == 1.0

@@ -4,8 +4,8 @@
 """Baidu Frontier Research OfficeRL-500 Office-editing tasks, scored by OfficeRL-Rules.
 
 The training parquet carries synthetic Word, Excel and PowerPoint editing tasks. Each row's
-initial document is decoded from ``metadata.seed_files`` and staged under ``/seeds``; the setup
-command copies it to ``/workspace`` for in-place editing. The grader runs OfficeRL's own
+initial document is decoded from ``metadata.seed_files`` and staged under ``/setup_files/seeds``; the
+setup command copies it to ``/workspace`` for in-place editing. The grader runs OfficeRL's own
 pure-Python OOXML rule engine at a pinned GitHub commit against ``/workspace/<target_name>``.
 The validation split is not read.
 """
@@ -140,7 +140,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.encode()),)),
         capabilities=("shell", "filesystem"),
         working_directory=workspace,
-        setup_commands=(f"mkdir -p {workspace} /seeds && cp /seeds/{target_name} {workspace}/{target_name}",),
+        setup_commands=(f"mkdir -p {workspace} && " f"cp /setup_files/seeds/{target_name} {workspace}/{target_name}",),
     )
     verifier = (
         inline_resource("grade.py", GRADE_SCRIPT.encode()),
@@ -164,7 +164,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         answer_format=PlainText(),
         grader=grader,
         resources=ResourceGroups(
-            worker=(inline_resource(f"seeds/{target_name}", seed_bytes),),
+            worker=(inline_resource(f"setup_files/seeds/{target_name}", seed_bytes),),
             verifier=verifier,
         ),
         tags=("agentic", "office", app),

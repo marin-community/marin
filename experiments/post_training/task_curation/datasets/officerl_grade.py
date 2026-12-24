@@ -15,7 +15,7 @@ from officerl_rules.ooxml import OpenXmlPackage, UnreadableDocument
 
 REWARD_PATH = Path("/logs/verifier/reward.txt")
 WORK_DIR = Path("/workspace")
-SEED_DIR = Path("/seeds")
+SEED_DIR = Path("/setup_files/seeds")
 
 
 class _RuleContext:
