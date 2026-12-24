@@ -521,7 +521,9 @@ class MainRecipeRowConverter:
                         indexed = []
                         with ThreadPoolExecutor(max_workers=min(8, max(1, parts.count))) as pool:
                             futs = [
-                                pool.submit(lambda i=idx, f=local_file: (i, list(parts(StoragePath(str(f)), ctx, i, None))))
+                                pool.submit(
+                                    lambda i=idx, f=local_file: (i, list(parts(StoragePath(str(f)), ctx, i, None)))
+                                )
                                 for idx in range(parts.count)
                             ]
                             for fut in futs:
