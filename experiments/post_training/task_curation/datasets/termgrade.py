@@ -143,6 +143,9 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         setup_commands=(_SETUP_COMMAND,),
         network=NetworkPolicy.ALLOW,
         offline_after_setup=True,
+        cpus=2,
+        memory_mb=4096,
+        storage_mb=10240,
     )
     grader = ScriptGrader(
         argv=("bash", "/tests/test.sh"),
