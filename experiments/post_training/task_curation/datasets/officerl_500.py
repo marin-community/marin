@@ -19,7 +19,7 @@ from typing import Any
 from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
-from shellbox.image import DockerBuildContext, InlineFile
+from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.models import (
@@ -50,10 +50,10 @@ SOURCE_ID = source_identifier(SourceOrigin.BAIDU_FRONTIER_RESEARCH, DATASET, "tr
 VERSION = "2026.12.24.1"
 DEFAULT_RULES_SCRIPT = Path(__file__).with_name("officerl_grade.py")
 README_SHA256 = "3255b782ffd056d05ccc067b268611a580f7a8a82686625aee66077022264d36"
-OFFICERL_REPO = "https://github.com/baidu-frontier-research/OfficeRL"
 OFFICERL_COMMIT = "45c6a0329c968ccd27c8b2516b4795317241a410"
 OFFICERL_ARCHIVE_SHA256 = "17b6ef4aa17fb5d90a4768540a5e2c3bc9145d7cbfa1c70e42df1cb20258d114"
 OFFICERL_ARCHIVE_URL = f"https://codeload.github.com/baidu-frontier-research/OfficeRL/tar.gz/{OFFICERL_COMMIT}"
+WORKSPACE = "/workspace"
 DOCKERFILE = f"""FROM python:3.12.13-bookworm
 RUN apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
@@ -66,17 +66,9 @@ RUN apt-get update \\
  && tar -xzf /tmp/officerl.tgz -C /opt \\
  && mv /opt/OfficeRL-{OFFICERL_COMMIT}/officerl_rules /opt/officerl_rules \\
  && rm -rf /opt/OfficeRL-{OFFICERL_COMMIT} /tmp/officerl.tgz
-WORKDIR /workspace
+WORKDIR {WORKSPACE}
 """
 GRADE_SCRIPT = DEFAULT_RULES_SCRIPT.read_text(encoding="utf-8")
-GRADER = ScriptGrader(
-    argv=("python3", "/tests/grade.py"),
-    cwd="/",
-    placement=AgentMachine(),
-    answer_path=None,
-    reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
-    timeout=300.0,
-)
 
 
 def license_receipt() -> LicenseReceipt:
@@ -142,30 +134,35 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
     except (KeyError, StopIteration, TypeError, ValueError, json.JSONDecodeError) as error:
         return unsupported("malformed_officerl_row", str(error))
     app = str(metadata.get("app") or "").lower() or "office"
+    workspace = WORKSPACE
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.encode()),)),
         capabilities=("shell", "filesystem"),
-        working_directory="/workspace",
-        setup_commands=(
-            "mkdir -p /workspace /seeds && "
-            f"cp /seeds/{target_name} /workspace/{target_name}",
-        ),
+        working_directory=workspace,
+        setup_commands=(f"mkdir -p {workspace} /seeds && cp /seeds/{target_name} {workspace}/{target_name}",),
     )
     verifier = (
         inline_resource("grade.py", GRADE_SCRIPT.encode()),
         inline_resource("rules.json", json.dumps(rules, allow_nan=False, sort_keys=True).encode()),
-        inline_resource("meta.json", json.dumps({"target_name": target_name, "app": app}, sort_keys=True).encode()),
+    )
+    grader = ScriptGrader(
+        argv=("python3", "/tests/grade.py", target_name),
+        cwd="/",
+        placement=AgentMachine(),
+        answer_path=None,
+        reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
+        timeout=300.0,
     )
     return TaskSpec(
         id=row.id,
         source=row.source,
         context=ConversationInput(events=(TextMessage(role="user", content=prompt),)),
         environment_requirements=environment,
-        output_paths=(f"/workspace/{target_name}",),
+        output_paths=(f"{workspace}/{target_name}",),
         answer_type=AnswerType.FILE,
         answer_format=PlainText(),
-        grader=GRADER,
+        grader=grader,
         resources=ResourceGroups(
             worker=(inline_resource(f"seeds/{target_name}", seed_bytes),),
             verifier=verifier,
