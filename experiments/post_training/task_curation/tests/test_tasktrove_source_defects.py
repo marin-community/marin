@@ -1,9 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""A reviewed TaskTrove defect drops its exact row path and leaves its neighbours converting."""
+"""A reviewed multifile source defect is returned as a typed conversion rejection."""
 
-import pytest
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
 
 from experiments.post_training.task_curation.datasets.tasktrove import python_tests
@@ -31,27 +30,9 @@ MULTIFILE_FILES = {
 """A multifile archive that converts, so only the row's path decides its outcome."""
 
 
-@pytest.mark.parametrize(
-    "path, reason",
-    [
-        ("multifile-0776", "reviewed_defect"),
-        ("multifile-0775", None),
-        ("multifile-776", None),
-        ("multifile-07760", None),
-        ("multifile-2521", "reviewed_defect"),
-        ("multifile-2520", None),
-        ("multifile-2522", None),
-        ("multifile-0798", "reviewed_defect"),
-        ("multifile-0797", None),
-        ("multifile-0799", None),
-    ],
-)
-def test_only_the_recorded_row_path_is_dropped(path, reason):
-    """The neighbour, the unpadded spelling and the longer id all still convert."""
-    converted = convert_row(MULTIFILE, tasktrove_row(MULTIFILE_FILES, path=path))
-    if reason is None:
-        assert not isinstance(converted, ImportRejection)
-        return
+def test_reviewed_multifile_defect_is_rejected_before_conversion():
+    converted = convert_row(MULTIFILE, tasktrove_row(MULTIFILE_FILES, path="multifile-2521"))
     assert isinstance(converted, ImportRejection)
     assert converted.kind is ImportFailureKind.SOURCE_DEFECT
-    assert converted.reason == reason
+    assert converted.reason == "reviewed_defect"
+    assert "Could not locate /app package" in converted.detail

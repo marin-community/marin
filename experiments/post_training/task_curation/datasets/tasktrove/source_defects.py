@@ -3,6 +3,9 @@
 
 """Source tasks rejected after manual inspection of their public and grading contracts."""
 
+MULTIFILE_SOURCE_ID = "DCAgent__exp_rpt_multifile-v3"
+"""The TaskTrove multifile source whose hidden-test defects are recorded here."""
+
 SOURCE_DEFECTS: dict[tuple[str, str], str] = {
     (
         "DCAgent__exp_rpt_curriculum-medium-v2",
@@ -122,7 +125,7 @@ SOURCE_DEFECTS: dict[tuple[str, str], str] = {
         "e2egit-0433",
     ): "instruction requires JavaScript or TypeScript but tests import Python and assume isolated state",
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0776",
     ): (
         "instruction places the modules at /app/core.py, /app/processor.py and /app/integration.py but states "
@@ -132,14 +135,14 @@ SOURCE_DEFECTS: dict[tuple[str, str], str] = {
         "ModuleNotFoundError: No module named 'app'"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0133",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Could not locate the app directory containing core.py, processor.py, integration.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0348",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: ImportError: "
@@ -147,133 +150,126 @@ SOURCE_DEFECTS: dict[tuple[str, str], str] = {
         "adjust PYTHONPATH to include the app/ directory."
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0433",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Cannot locate app/core.py directory"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0444",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: AttributeError: "
         "'str' object has no attribute 'resolve'"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0467",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: IndexError: "
         "pathlib parent walk on the test file path"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0475",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Could not locate app/core.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0781",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: "
         "FileNotFoundError: [Errno 2] No such file or directory: '/app/core.py'"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0798",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: AssertionError: "
         "Could not locate the /app package folder containing core.py, processor.py, and integration.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0826",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: "
         "FileNotFoundError: [Errno 2] No such file or directory: '/app/core.py'"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-0947",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: NameError: name "
         "'__APP_PATH' is not defined"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1020",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Could not locate the app directory containing core.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1120",
     ): (
         "hidden tests/test_multifile.py imports h5py at module load, which the pinned grader environment does "
         "not provide; collection fails before grading any submission"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
-        "multifile-1209",
-    ): (
-        "hidden tests/test_multifile.py fails to compile at collection: from __future__ imports must "
-        "occur at the beginning of the file (test_multifile.py, line 87)"
-    ),
-    (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1214",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: NameError: name "
         "'List' is not defined"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1229",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: Failed: Could not "
         "import app modules: No module named 'app'"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1236",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: ImportError: "
         "Module import failed: No module named 'core'"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1291",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Could not locate app directory containing core.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1428",
     ): (
         "hidden tests/test_multifile.py imports h5py at module load, which the pinned grader environment does "
         "not provide; collection fails before grading any submission"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1446",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Could not locate the /app directory containing core.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1502",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: ImportError: "
         "Symbol QuotaRecord not found in core modules"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1641",
     ): (
         "hidden tests/test_multifile.py asserts at module import that a parent directory contains "
@@ -281,231 +277,182 @@ SOURCE_DEFECTS: dict[tuple[str, str], str] = {
         "for a correct submission"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1651",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: ImportError: "
         "Could not import any of: ['core', 'app.core']"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1770",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: NameError: name "
         "'__candidates' is not defined"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-1924",
     ): (
         "hidden tests/test_multifile.py imports nbformat at module load, which the pinned grader environment "
         "does not provide; collection fails before grading any submission"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
-        "multifile-1979",
-    ): (
-        "hidden tests/test_multifile.py fails to compile at collection: from __future__ imports must "
-        "occur at the beginning of the file (test_multifile.py, line 65)"
-    ),
-    (
-        "DCAgent__exp_rpt_multifile-v3",
-        "multifile-2130",
-    ): (
-        "hidden tests/test_multifile.py fails to compile at collection: unexpected character after line "
-        "continuation character (core.py, line 6)"
-    ),
-    (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-2163",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: AssertionError: "
         "Could not locate app modules"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-2249",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Could not locate /app directory for imports"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-2521",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: AssertionError: "
         "Could not locate /app package directory containing core.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
-        "multifile-2684",
-    ): (
-        "hidden tests/test_multifile.py fails to compile at collection: from __future__ imports must "
-        "occur at the beginning of the file (test_multifile.py, line 33)"
-    ),
-    (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-2688",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: ImportError: "
         "Failed to import core module: No module named 'core'"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-2715",
     ): (
         "hidden tests/test_multifile.py imports h5py at module load, which the pinned grader environment does "
         "not provide; collection fails before grading any submission"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-2794",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: ImportError: "
         "Failed to import modules from app package: No module named 'core'"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-2853",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: NameError: name "
         "'__app_dir' is not defined"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-2861",
     ): (
         "hidden tests/test_multifile.py calls pytest.skip at module level without allow_module_level when "
         "/app modules are absent, so collection fails as trusted-code infra instead of scoring zero"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
-        "multifile-3013",
-    ): (
-        "hidden tests/test_multifile.py fails to compile at collection: asynchronous comprehension "
-        "outside of an asynchronous function (test_multifile.py, line 30)"
-    ),
-    (
-        "DCAgent__exp_rpt_multifile-v3",
-        "multifile-3175",
-    ): (
-        "hidden tests/test_multifile.py fails to compile at collection: from __future__ imports must "
-        "occur at the beginning of the file (test_multifile.py, line 84)"
-    ),
-    (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-3219",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Could not locate the /app directory containing core.py, processor.py, integration.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-3326",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Cannot locate app directory containing core.py, processor.py, integration.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
-        "multifile-3611",
-    ): (
-        "hidden tests/test_multifile.py fails to compile at collection: from __future__ imports must "
-        "occur at the beginning of the file (test_multifile.py, line 26)"
-    ),
-    (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-3613",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: NameError: name "
         "'__APP_DIR' is not defined"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-3809",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Could not locate the /app directory containing core.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-3849",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Could not locate /app directory containing core.py, processor.py, integration.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-4236",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: IndexError: "
         "pathlib parent walk on the test file path"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-4274",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: IndexError: "
         "pathlib parent walk on the test file path"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
-        "multifile-4330",
-    ): (
-        "hidden tests/test_multifile.py fails to compile at collection: keyword argument repeated: "
-        "encoding (test_multifile.py, line 94)"
-    ),
-    (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-4357",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: Failed: Failed to "
         "import core module: No module named 'core'"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-4398",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: IndexError: "
         "pathlib parent walk on the test file path"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-4415",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: AssertionError: "
         "Could not locate /app with core.py"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-4581",
     ): (
         "hidden tests/test_multifile.py calls pytest.skip at module level without allow_module_level when "
         "/app modules are absent, so collection fails as trusted-code infra instead of scoring zero"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-4603",
     ): (
         "hidden tests/test_multifile.py calls pytest.skip at module level without allow_module_level when "
         "/app modules are absent, so collection fails as trusted-code infra instead of scoring zero"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-4863",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: RuntimeError: "
         "Could not locate the app package directory containing core.py, processor.py, and integration.py."
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-4901",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: IndexError: "
         "pathlib parent walk on the test file path"
     ),
     (
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         "multifile-4903",
     ): (
         "hidden tests/test_multifile.py fails pytest collection on an empty /app workspace: NameError: name "

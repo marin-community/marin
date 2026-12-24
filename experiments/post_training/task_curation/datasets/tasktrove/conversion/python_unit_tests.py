@@ -59,8 +59,10 @@ def _validated_test_file(task: TaskFiles, test_files: tuple[str, ...]) -> str | 
             f"expected one supported pytest file, found {candidates}",
         )
     path = candidates[0]
+    source = task.files[path]
     try:
-        tree = ast.parse(task.files[path])
+        tree = ast.parse(source)
+        compile(source, path, "exec", dont_inherit=True)
     except SyntaxError as error:
         return Rejected(ConvertStatus.UNSUPPORTED_VARIANT, f"{path} is not valid Python: {error.msg}")
     has_test = any(
