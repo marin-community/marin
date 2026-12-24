@@ -101,10 +101,8 @@ def main() -> None:
                 rate = f"{done / hours:.0f}/h"
                 remaining = max(total - done, 0)
                 eta = f"{remaining / (done / hours):.1f}h"
-            print(
-                f"{model}\t{evaluation}\t{done}/{total}\t{files} files\t{rate}\teta={eta}\t"
-                f"first={first:%H:%M}\tlast={last:%H:%M}"
-            )
+            window = f"first={first:%H:%M}\tlast={last:%H:%M}" if first and last else "first=None\tlast=None"
+            print(f"{model}\t{evaluation}\t{done}/{total}\t{files} files\t{rate}\teta={eta}\t{window}")
 
 
 if __name__ == "__main__":
