@@ -22,7 +22,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from experiments.post_training.task_curation.datasets.lean.lean_grade import blank_comments
+from experiments.post_training.task_curation.datasets.lean.lean_grade import TARGET_NAME, blank_comments
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEAN_KERNEL_IMAGE,
     ImportRejection,
@@ -61,9 +61,9 @@ SIGNATURE_HEADING = re.compile(r"\bLean 4 theorem(?: signature)?\s*:\s*", re.IGN
 PROOFNET_SOURCE = "marcusm117:ProofNet-Verified (fuzzed)"
 KIMINA_SOURCE = "project-numina/Kimina-Prover-Promptset"
 PROOFNET_SIGNATURE = re.compile(
-    r"(?s)(?P<code>\b(?:theorem|lemma)\s+[A-Za-z_][A-Za-z0-9_'.!?]*\s*[:({\[].*?:=\s*by\s*sorry)\s*`?\s*$"
+    rf"(?s)(?P<code>\b(?:theorem|lemma)\s+{TARGET_NAME.pattern}\s*[:({{\[].*?:=\s*by\s*sorry)\s*`?\s*$"
 )
-DECLARATION = re.compile(r"^\s*(?:theorem|lemma)\s+([A-Za-z_][A-Za-z0-9_'.]*)", re.MULTILINE)
+DECLARATION = re.compile(rf"^\s*(?:protected\s+)?(?:theorem|lemma)\s+({TARGET_NAME.pattern})", re.MULTILINE)
 MALFORMED_COMMENT = re.compile(r"--/")
 GOEDEL_V2_SOURCE_PREFIX = "GoedelLM:RL_dataset_V2/"
 LEGACY_BIG_OPERATOR = re.compile(r"([∑∏]\s+[\w'₀-₉]+)\s+in\b")

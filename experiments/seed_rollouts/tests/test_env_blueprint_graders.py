@@ -324,6 +324,16 @@ theorem sum_below_one : (∑ n in Finset.range 1, n) = 0 := by sorry
     assert "Evaluate the only summand" not in row["task"]
 
 
+@pytest.mark.parametrize("name", ["exercise₁", "exercise!"])
+def test_goedellm_preserves_the_full_target_name(name):
+    task = f"## Lean 4 Statement\n```lean4\nimport Mathlib\ntheorem {name} : True := by sorry\n```"
+    row = lean_workspace_row("GoedelLM:RL_dataset_V2/lean4_completion", task)
+    assert row is not None
+    config = json.loads(base64.b64decode(row["verifier_resources"][-1]["source"]["content_base64"]))
+    assert config["target"] == name
+    assert config["statement"] == f"theorem {name} : True :="
+
+
 def test_requeued_key_removes_only_the_superseded_prompt_variant():
     shard = {"task_ids": ["same-task", "same-task", "other-task"], "task_keys": ["leaky", "clean", "other"]}
     assert release.drop_requeued_keys(shard, frozenset({"leaky"}))
