@@ -147,6 +147,17 @@ pull anonymously, so any replacement repository must be public. Built images are
 separate from the Zephyr worker image, which carries the grading code that starts
 each grader machine.
 
+## BioNeMo-SynClaw actor image
+
+The Litmus Bench v0.3 Tier 7 retrosynthesis environment is built from its checked-in recipe:
+[`../datasets/synclaw/RuntimeDockerfile`](../datasets/synclaw/RuntimeDockerfile) with
+[`../datasets/synclaw/runtime.py`](../datasets/synclaw/runtime.py) and
+[`scripts/synclaw_image.py`](../scripts/synclaw_image.py). The image carries the prepared
+BioNeMo-SynClaw SQLite database and stays in a private `cr.hf.co/open-athena/litmus-synclaw`
+repository because the eMolecules catalog is not redistributable; the Daytona training account
+pulls private `cr.hf.co` images with its registry credential. See the
+[SynClaw README](../datasets/synclaw/README.md#rebuilding).
+
 ## Publishing digest-pinned grader images via CI
 
 Named recipes in `IMAGE_RECIPES` (`images/__main__.py`, such as
