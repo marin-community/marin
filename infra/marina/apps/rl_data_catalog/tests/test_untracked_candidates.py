@@ -216,5 +216,5 @@ def test_untracked_candidate_route_serves_only_the_newest_snapshot(database_url:
     payload = response.json()
     assert [row["candidate_id"] for row in payload["candidates"]] == ["uc-new"]
     assert payload["inputs"] == [{"input": INPUT_QUEUE, "rows": 2, "already_in_atlas": 1, "candidates": 1}]
-    assert payload["declaration"]["supported"] is False
+    assert payload["declaration"]["steps"], "the page shows the declaration step Atlas requires"
     assert response.json()["load"]["atlas_load_id"] == "atlas-new"

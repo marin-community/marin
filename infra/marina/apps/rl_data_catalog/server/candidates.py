@@ -13,7 +13,6 @@ from sqlalchemy.engine import Connection, Engine
 from ..untracked_candidates import CANDIDATES_TABLE, LOADS_TABLE  # noqa: TID252
 
 DECLARATION = {
-    "supported": False,
     "reason": "Atlas serves the catalog and has no declaration write path.",
     "steps": [
         "Declare the source in experiments/post_training/task_curation/datasets/<family>.py and "

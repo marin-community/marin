@@ -52,17 +52,10 @@ function candidateRow(row) {
   const why = node('td');
   why.append(provenanceChips(row), node('p', row.rationale, 'muted'));
   const declaration = node('td');
-  if (state.declaration?.supported) {
-    const button = node('button', 'Declare as Pending', 'text-button');
-    button.type = 'button';
-    button.title = 'Atlas registers the declaration as Pending.';
-    declaration.append(button);
-  } else {
-    const link = node('a', 'Step →', 'area-link');
-    link.href = '#declaration-step';
-    link.title = 'Atlas has no declaration write path; declare the source on main and run spec-sync.';
-    declaration.append(link);
-  }
+  const link = node('a', 'Step →', 'area-link');
+  link.href = '#declaration-step';
+  link.title = 'Atlas has no declaration write path; declare the source on main and run spec-sync.';
+  declaration.append(link);
   tr.append(name, origin, use, why, declaration);
   return tr;
 }
@@ -112,16 +105,11 @@ function renderDeclaration() {
   const declaration = state.declaration;
   if (!declaration) return;
   const intro = node('p');
-  intro.append(
-    node('strong', declaration.supported ? 'Atlas can register this candidate directly.' : 'Atlas has no declaration write path.'),
-    node('span', ` ${declaration.reason || ''}`)
-  );
+  intro.append(node('strong', 'Atlas has no declaration write path.'), node('span', ` ${declaration.reason || ''}`));
   holder.append(intro);
-  if (!declaration.supported) {
-    const list = node('ol');
-    for (const step of declaration.steps || []) list.append(node('li', step));
-    holder.append(list);
-  }
+  const list = node('ol');
+  for (const step of declaration.steps || []) list.append(node('li', step));
+  holder.append(list);
   if (declaration.docs_url) {
     const link = node('a', 'Dataset declaration reference');
     link.href = declaration.docs_url;
