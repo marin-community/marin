@@ -55,6 +55,7 @@ API_BASE_ENV = "HARBOR_PI_API_BASE"
 API_KEY_ENV = "HARBOR_PI_API_KEY"
 STAGING_DIR_TEMPLATE = "/tmp/harbor-pi.XXXXXXXX"
 ENDPOINT_ENV_FILENAME = "harbor-pi-endpoint.env"
+INSTRUCTION_FILENAME = "instruction.md"
 CONTEXT_BUDGET_EXTENSION_FILENAME = "harbor-pi-context-budget.js"
 MCP_EXTENSION_PATH = "/opt/harbor-pi/node_modules/pi-mcp-extension/src/index.ts"
 MCP_CONFIGURE_SCRIPT = Path(__file__).with_name("pi_configure_mcp.cjs")
@@ -739,7 +740,6 @@ class PiAgent:
             AgentKilledBySignalError: A signal ended a command.
             NonZeroAgentExitCodeError: A command, or Pi, failed otherwise.
         """
-        escaped_instruction = shlex.quote(instruction)
         await self.configure_mcp_servers()
         model_args = f"--provider {PROVIDER} --model {self.options.model} "
         cli_flags = "" if self.options.thinking is None else f"--thinking {self.options.thinking.value} "
@@ -748,10 +748,13 @@ class PiAgent:
         staging_dir = await self._create_staging_dir()
         endpoint_file = staging_dir / ENDPOINT_ENV_FILENAME
         extension_file = staging_dir / CONTEXT_BUDGET_EXTENSION_FILENAME
+        instruction_file = staging_dir / INSTRUCTION_FILENAME
         await self._stage_endpoint_env(endpoint_file)
         await self._stage_context_budget_extension(extension_file)
+        await self._upload_staged_text(instruction, INSTRUCTION_FILENAME, instruction_file)
         endpoint_path = shlex.quote(str(endpoint_file))
         extension_path = shlex.quote(str(extension_file))
+        instruction_path = shlex.quote(str(instruction_file))
         staging_path = shlex.quote(str(staging_dir))
         provider_path = f'"$HOME/{PROVIDER_CONFIG_RELATIVE_PATH}"'
         runtime_prelude = (
@@ -760,7 +763,7 @@ class PiAgent:
             f"{runtime_prelude}"
             f". {endpoint_path}; {self.register_provider_command()}; rm -f {endpoint_path}; "
         )
-        # End option parsing so Pi accepts instructions that start with "-".
+        # End option parsing; Pi reads the instruction from stdin so long tasks never sit in an execve argument.
         cli_flags += f"--extension {extension_path} -- "
         try:
             await self.exec_as_agent(
@@ -769,8 +772,7 @@ class PiAgent:
                     f"pi --print --mode json --no-session "
                     f"{model_args}"
                     f"{cli_flags}"
-                    f"{escaped_instruction} "
-                    "2>&1 </dev/null | "
+                    f"2>&1 <{instruction_path} | "
                     f"node -e {shlex.quote(VALIDATE_OUTPUT_SCRIPT)} | "
                     f"stdbuf -oL tee {AGENT_LOGS_DIR}/{OUTPUT_FILENAME}"
                 ),
