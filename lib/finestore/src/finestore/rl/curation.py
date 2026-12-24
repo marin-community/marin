@@ -191,6 +191,7 @@ class SourceOrigin(StrEnum):
     REASONING_GYM = "Reasoning Gym"
     RST = "RST"
     SCALE_AI = "ScaleAI"
+    SHUNZOU05 = "shunzou05"
     SWE_REBENCH = "SWE-rebench"
     SYNTHLABS = "SynthLabs"
     TRL = "TRL"
