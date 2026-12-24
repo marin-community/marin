@@ -301,7 +301,7 @@ def current_root() -> str:
 
 def write_ledger(out_root: str, entry: dict[str, Any]) -> None:
     """Record one shard's state where the coordinator's check-ins read it."""
-    path = StoragePath(f"{out_root}/ledger/{entry['shard_id']}.json")
+    path = StoragePath(f"{out_root.rstrip('/')}/ledger/{entry['shard_id']}.json")
     path.parent.mkdirs()
     path.write_text(json.dumps({**entry, "updated_at": datetime.now(UTC).isoformat()}, indent=1, sort_keys=True))
 
@@ -543,15 +543,16 @@ def run_shard_row(
             "failures": None,
         },
     )
+    root = out_root.rstrip("/")
     entry = run_one(
         queue_row,
         teacher=teacher,
         org=shard.sandbox_org,
         concurrency=concurrency,
         endpoint_name=endpoint_name,
-        corpus_root=f"{out_root}/corpora",
-        archive_root=f"{out_root}/archives",
-        rollout_parquet=f"{out_root}/rollouts/{shard.shard_id}.parquet",
+        corpus_root=f"{root}/corpora",
+        archive_root=f"{root}/archives",
+        rollout_parquet=f"{root}/rollouts/{shard.shard_id}.parquet",
         endpoint=endpoint,
         backend=backend,
     )

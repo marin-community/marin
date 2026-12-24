@@ -3,7 +3,7 @@
 
 """Teacher identities and their per-region endpoints for the agentic seed-task shards.
 
-Each entry is the serving identity from marin PR #13659, lowered exactly as the teacher fleet serves it,
+Each entry is a served teacher identity, lowered as the teacher fleet serves it,
 plus the endpoint that serves it in each region. An endpoint is reachable only from its own cluster, so
 a shard's region and its endpoint always agree.
 """
