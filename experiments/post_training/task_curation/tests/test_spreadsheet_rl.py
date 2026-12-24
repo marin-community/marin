@@ -1,11 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import io
 import json
 import zipfile
 
-import pytest
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.models import AgentMachine, FileReward, ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -56,14 +54,12 @@ def test_conversion_stages_workbooks_and_preserves_messages(tmp_path):
     assert isinstance(task.grader.reward, FileReward)
 
 
-def test_missing_archive_entry_is_rejected(tmp_path):
+def test_missing_archive_entry_and_non_train_split_are_rejected(tmp_path):
     context = _archive(tmp_path, "excelforum/excel-general/task-job-1")
-    assert isinstance(convert(_row("missing/task"), context), ImportRejection)
-
-
-def test_non_train_split_is_rejected(tmp_path):
-    context = _archive(tmp_path, "excelforum/excel-general/task-job-1")
-    assert isinstance(convert(_row(split="test"), context), ImportRejection)
+    missing = convert(_row("missing/task"), context)
+    assert isinstance(missing, ImportRejection) and missing.reason == "missing_spreadsheet_row"
+    non_train = convert(_row(split="test"), context)
+    assert isinstance(non_train, ImportRejection) and non_train.reason == "non_train_split"
 
 
 def test_declared_source_carries_the_card_license_receipt():

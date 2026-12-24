@@ -11,7 +11,6 @@ target values. The SpreadsheetBench evaluation parquet files are not read.
 """
 
 import json
-import threading
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -51,7 +50,9 @@ VERSION = "2026.12.24.1"
 GRADE_SCRIPT = Path(__file__).with_name("spreadsheet_rl_grade.py").read_text(encoding="utf-8")
 README_SHA256 = "9f318fb935f34ebce27a380798114aefb3dd7170bf6f11203bc5e60613baca5a"
 WORKSPACE = "/workspace"
+WORKBOOK_NAME = "data.xlsx"
 WORKBOOK_ENTRY = "spreadsheets.zip"
+SPREADSHEETS_INPUT = "spreadsheets"
 DOCKERFILE = f"""FROM python:3.12.13-bookworm
 RUN apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
@@ -62,19 +63,11 @@ RUN apt-get update \\
 WORKDIR {WORKSPACE}
 """
 
-_ZIP_LOCK = threading.Lock()
-_ZIP_HANDLES: dict[str, zipfile.ZipFile] = {}
 
-
-def _workbook_archive(context: ConversionContext) -> zipfile.ZipFile:
-    path = context.inputs["spreadsheets"] / WORKBOOK_ENTRY
-    key = str(path)
-    with _ZIP_LOCK:
-        cached = _ZIP_HANDLES.get(key)
-        if cached is None:
-            cached = zipfile.ZipFile(key)
-            _ZIP_HANDLES[key] = cached
-        return cached
+def _read_workbooks(context: ConversionContext, task_id: str) -> tuple[bytes, bytes]:
+    path = context.inputs[SPREADSHEETS_INPUT] / WORKBOOK_ENTRY
+    with zipfile.ZipFile(str(path)) as archive:
+        return archive.read(f"{task_id}/input.xlsx"), archive.read(f"{task_id}/target.xlsx")
 
 
 def license_receipt() -> LicenseReceipt:
@@ -124,18 +117,19 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         if not any(event.role == "user" for event in events):
             return source_defect("missing_user_prompt", task_id)
         answer_position = str(extra.get("answer_position") or "")
-        archive = _workbook_archive(context)
-        input_bytes = archive.read(f"{task_id}/input.xlsx")
-        target_bytes = archive.read(f"{task_id}/target.xlsx")
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError, zipfile.BadZipFile, OSError) as error:
-        return source_defect("missing_spreadsheet_row", str(error))
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+        return source_defect("malformed_spreadsheet_row", str(error))
+    try:
+        input_bytes, target_bytes = _read_workbooks(context, task_id)
+    except KeyError:
+        return source_defect("missing_spreadsheet_row", task_id)
     workspace = WORKSPACE
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.encode()),)),
         capabilities=("shell", "filesystem"),
         working_directory=workspace,
-        setup_commands=(f"mkdir -p {workspace} /seeds && cp /seeds/data.xlsx {workspace}/data.xlsx",),
+        setup_commands=(f"mkdir -p {workspace} /seeds && cp /seeds/{WORKBOOK_NAME} {workspace}/{WORKBOOK_NAME}",),
     )
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
@@ -155,12 +149,12 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         source=row.source,
         context=ConversationInput(events=events),
         environment_requirements=environment,
-        output_paths=(f"{workspace}/data.xlsx",),
+        output_paths=(f"{workspace}/{WORKBOOK_NAME}",),
         answer_type=AnswerType.FILE,
         answer_format=PlainText(),
         grader=grader,
         resources=ResourceGroups(
-            worker=(inline_resource("seeds/data.xlsx", input_bytes),),
+            worker=(inline_resource(f"seeds/{WORKBOOK_NAME}", input_bytes),),
             verifier=verifier,
         ),
         tags=("agentic", "spreadsheet", "excel"),
@@ -195,7 +189,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 convert=convert,
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,
-                inputs={"spreadsheets": HfSource(REPO, REVISION, (WORKBOOK_ENTRY,), SourceFormat.GENERATED)},
+                inputs={SPREADSHEETS_INPUT: HfSource(REPO, REVISION, (WORKBOOK_ENTRY,), SourceFormat.GENERATED)},
             ),
         )
     ]
