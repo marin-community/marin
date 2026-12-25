@@ -82,6 +82,19 @@ def test_converter_failures_become_typed_rejections(convert, files, kind, reason
     assert rejection.detail
 
 
+def test_python_archive_rejects_hidden_test_that_fails_to_compile():
+    files = {
+        "tests/test_solution.py": (
+            b"import solution\n\nfrom __future__ import annotations\n\n\n"
+            b"def test_add():\n    assert solution.add(2, 3) == 5\n"
+        ),
+    }
+    rejection = archive_conversion(archive_data(files), convert_python)
+    assert isinstance(rejection, ImportRejection)
+    assert (rejection.kind, rejection.reason) == (ImportFailureKind.UNSUPPORTED, "unsupported_variant")
+    assert "not valid Python" in rejection.detail
+
+
 def test_archive_solution_files_are_the_oracle_when_the_converter_supplies_none():
     files = {
         "tests/test_data.json": json.dumps({"inputs": ["10 20\n"], "outputs": ["30\n"]}).encode(),
@@ -114,6 +127,8 @@ def test_converter_oracle_replaces_the_archive_oracle():
         ("app.practical", "/app/practical.py"),
         ("calculator", "calculator.py"),
         ("app.calculator", "calculator.py"),
+        ("core", "app/core.py"),
+        ("app.core", "app/core.py"),
     ],
 )
 def test_python_archive_missing_public_module_scores_zero_then_implementation_passes(tmp_path, module, location):
