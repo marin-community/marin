@@ -29,6 +29,7 @@ from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     RTS_UPSTREAM,
     RTS_UPSTREAM_REVISION,
     RTS_UPSTREAM_SOURCE,
+    ExternalImageCopy,
     convert_package,
     convert_package_with_shared_bases,
     convert_scale_swe,
@@ -335,6 +336,31 @@ def test_an_unreplayable_dockerfile_step_defers_with_its_reason(monkeypatch, doc
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "harbor_feature"
     assert reason in rejection.detail
+
+
+def test_multistage_with_distinct_bases_keeps_the_complete_pinned_build_context(monkeypatch):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    dockerfile_text = (
+        "FROM golang:1.24-bookworm AS build\n"
+        "COPY main.go /src/main.go\n"
+        "RUN go build -o /src/app /src/main.go\n"
+        "FROM debian:bookworm-slim\n"
+        "COPY --from=build /src/app /usr/local/bin/app\n"
+        "COPY data.txt /app/data.txt\n"
+    )
+    task = convert_package_with_shared_bases(
+        package_without_image(dockerfile_text, {"main.go": b"package main\n", "data.txt": b"fixture\n"}),
+        ConversionContext({}, None),
+        external_image_copy=ExternalImageCopy.KEEP_PINNED_BUILD,
+    )
+
+    assert isinstance(task, TaskSpec)
+    build = task.environment_requirements.docker_build
+    assert build is not None
+    assert {resource.path for resource in build.files} == {"Dockerfile", "main.go", "data.txt"}
+    rendered = dockerfile(task)
+    assert "FROM golang:1.24-bookworm@" in rendered
+    assert "FROM debian:bookworm-slim@" in rendered
 
 
 def test_multistage_args_users_and_globs_replay_on_the_shared_base(monkeypatch):

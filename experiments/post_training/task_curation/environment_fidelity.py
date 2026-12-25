@@ -42,6 +42,10 @@ RAW_BUILD_REQUIRED = "requires_raw_build"
 """Why a package keeps its pinned Docker build context instead of a setup overlay."""
 UNSAFE_SETSID_BASES = ("opensearchproject/opensearch",)
 """Image repositories whose base lacks the setsid utility Shellbox requires at sandbox start."""
+SETUP_NETWORK_RE = re.compile(
+    r"\b(?:apt-get|apt|pip|pip3|uv\s+pip|conda|micromamba|mamba|dnf|microdnf|yum|apk|npm|npx|curl|wget|git)\b"
+)
+"""Setup commands that fetch packages or sources from the network."""
 
 ENVIRONMENT_EXPANSION_DEFAULTS = MappingProxyType(
     {
@@ -107,6 +111,7 @@ class PackageOverlay:
     setup_script: str
     fixture_files: Mapping[str, FixtureFile]
     execution_user: str | None = None
+    needs_network: bool = False
 
 
 def copy_target(workdir: str, destination: str, source_count: int) -> tuple[str, bool]:
@@ -578,9 +583,13 @@ def compile_package_environment(
     first_base, _ = _parse_from_arguments(from_instructions[0].arguments)
     base_reference = first_base
     from_positions = [index for index, instruction in enumerate(instructions) if instruction.keyword == "FROM"]
-    if len(from_positions) > 1 and not any(
-        instruction.keyword in {"RUN", "COPY", "ADD"}
-        for instruction in instructions[from_positions[0] + 1 : from_positions[1]]
+    stage_bases = [_parse_from_arguments(instruction.arguments)[0] for instruction in from_instructions]
+    if len(from_positions) > 1 and (
+        any(base != first_base for base in stage_bases)
+        or not any(
+            instruction.keyword in {"RUN", "COPY", "ADD"}
+            for instruction in instructions[from_positions[0] + 1 : from_positions[1]]
+        )
     ):
         raise EnvironmentLoweringError(RAW_BUILD_REQUIRED)
     if first_base.split("@", 1)[0].startswith(UNSAFE_SETSID_BASES):
@@ -729,6 +738,7 @@ def compile_package_environment(
         setup_script="\n".join(commands) + "\n",
         fixture_files=fixture_files,
         execution_user=execution_user,
+        needs_network=any(SETUP_NETWORK_RE.search(command) for command in commands),
     )
 
 
