@@ -248,6 +248,18 @@ def main() -> None:
     )
     parser.add_argument("--queue-root", required=True)
     parser.add_argument("--release", required=True, help="release label; receipts are namespaced by it")
+    parser.add_argument(
+        "--exclude-source",
+        action="append",
+        default=[],
+        metavar="SOURCE",
+        help="pool source to keep out of every plan (repeatable), recorded in the receipt",
+    )
+    parser.add_argument(
+        "--routing-file",
+        default=None,
+        help="object with {backend, shard_ids}; those shards carry that backend in their plan rows",
+    )
     parser.add_argument("--replace", action="store_true", help="replace an existing plan")
     parser.add_argument("--apply", action="store_true", help="publish; otherwise only report")
     parser.add_argument(
@@ -264,7 +276,20 @@ def main() -> None:
 
     configure_coreweave_s3()
     out_root = StoragePath(args.out_root)
-    rows = read_pool(args.pool_manifest, args.teacher)
+    pool_rows = read_pool(args.pool_manifest, args.teacher)
+    excluded_sources = set(args.exclude_source)
+    excluded_rows = [row for row in pool_rows if row["source"] in excluded_sources]
+    rows = [row for row in pool_rows if row["source"] not in excluded_sources]
+    routed = 0
+    backend = None
+    if args.routing_file is not None:
+        routing = json.loads(StoragePath(args.routing_file).read_text())
+        backend = str(routing["backend"])
+        routed_ids = {str(shard_id) for shard_id in routing["shard_ids"]}
+        for row in rows:
+            if row["shard_id"] in routed_ids:
+                row["backend"] = backend
+                routed += 1
     finished = _stems(out_root / "rollouts", ".parquet")
     ledger_ids = _stems(out_root / "ledger", ".json")
     live_roots = read_live_roots(args.active_slots, args.active_slots_b64)
@@ -290,11 +315,14 @@ def main() -> None:
     queued_ids = {row["shard_id"] for row in kept}
     held = finished | (started - claimed) | (reserved - claimed)
     clashes = sorted(queued_ids & held)
-    pool_ids = {row["shard_id"] for row in rows}
+    excluded_ids = {row["shard_id"] for row in excluded_rows}
+    pool_ids = {row["shard_id"] for row in rows} | excluded_ids
+    active = pool_ids - excluded_ids
     buckets = {
-        "finished": finished & pool_ids,
-        "started": (started - claimed - finished) & pool_ids,
-        "reserved": (reserved - claimed - started - finished) & pool_ids,
+        "excluded": excluded_ids,
+        "finished": finished & active,
+        "started": (started - claimed - finished) & active,
+        "reserved": (reserved - claimed - started - finished) & active,
         "queued": queued_ids,
     }
     accounted = sum(len(ids) for ids in buckets.values())
@@ -313,9 +341,17 @@ def main() -> None:
         "pool_manifest": args.pool_manifest,
         "release": args.release,
         "live_slices": by_slice,
+        "excluded_rows": len(excluded_rows),
+        "routed_rows": routed,
         "claimed": len(claimed),
         "counts": {**counts, **{f"bucket_{name}": len(ids) for name, ids in buckets.items()}},
         "clashes": clashes[:20],
+        "excluded_sources": {
+            source: sum(1 for row in excluded_rows if row["source"] == source) for source in sorted(excluded_sources)
+        },
+        "excluded_shards": len(excluded_ids),
+        "routed_backend": backend,
+        "routed_shards": routed,
         "owner_check": "pass" if not clashes else "fail",
         "applied": False,
     }
