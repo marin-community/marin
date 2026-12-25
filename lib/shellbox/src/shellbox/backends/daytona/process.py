@@ -12,6 +12,7 @@ import shlex
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from daytona import DaytonaNotFoundError, SessionExecuteRequest
@@ -53,6 +54,10 @@ BRIDGE_SOURCE = (
 STREAM_MARKER_BYTES = b"\x01\x02"
 RECONNECT_RETRIES = 3
 MAX_RECONNECTS = 64
+# The SDK's log websocket has no heartbeat or receive timeout, so a connection that stops carrying data without
+# closing never ends. While its child runs, the bridge writes a heartbeat every HEARTBEAT_INTERVAL seconds; a stream
+# that delivers nothing for six of them, a margin that also covers the bridge's startup, has lost its connection.
+STREAM_SILENCE_TIMEOUT = 6 * bridge.HEARTBEAT_INTERVAL
 logger = logging.getLogger(__name__)
 
 
@@ -63,6 +68,18 @@ def _new_digest() -> hashlib.blake2b:
 def _update_digest(digest: hashlib.blake2b, item: bytes) -> None:
     digest.update(len(item).to_bytes(4, "big"))
     digest.update(item)
+
+
+async def _restart_silence_after(silence: asyncio.Timeout, receive: Callable[[str], Awaitable[None]], text: str) -> None:
+    # The deadline pauses while a callback runs: the callback can wait for the reader, which is not silence of the
+    # provider, and cancelling it could lose a frame it has counted but not yet delivered. After the deadline has
+    # expired, the SDK still passes the bytes it withheld through the callback as it closes the stream.
+    if silence.expired():
+        await receive(text)
+        return
+    silence.reschedule(None)
+    await receive(text)
+    silence.reschedule(asyncio.get_running_loop().time() + STREAM_SILENCE_TIMEOUT)
 
 
 @dataclass
@@ -183,9 +200,7 @@ class DaytonaProcessSession(StreamProcessSession):
         assert self._command is not None
         try:
             async with self._provider_failures():
-                await self._process.get_session_command_logs_async(
-                    self.name, self._command, self._receive_stdout, self._receive_stderr
-                )
+                await self._receive_logs()
         except ConnectionError as error:
             if self._callback_error is not None:
                 raise self._callback_error from error
@@ -202,6 +217,22 @@ class DaytonaProcessSession(StreamProcessSession):
             return None
         await self._raise_if_bridge_failed()
         return ConnectionError("Daytona process stream ended without a complete exit frame")
+
+    async def _receive_logs(self) -> None:
+        """Follow the command's log websocket until it ends, raising ``ConnectionError`` once it falls silent."""
+        assert self._command is not None
+        try:
+            async with asyncio.timeout(STREAM_SILENCE_TIMEOUT) as silence:
+                await self._process.get_session_command_logs_async(
+                    self.name,
+                    self._command,
+                    partial(_restart_silence_after, silence, self._receive_stdout),
+                    partial(_restart_silence_after, silence, self._receive_stderr),
+                )
+        except TimeoutError as error:
+            raise ConnectionError(
+                f"Daytona process stream delivered nothing, not even a heartbeat, for {STREAM_SILENCE_TIMEOUT} s"
+            ) from error
 
     async def _raise_if_bridge_failed(self) -> None:
         """Raise immediately if the bridge process failed to launch (e.g. missing ``python3``)."""
