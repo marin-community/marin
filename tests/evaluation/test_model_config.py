@@ -3,8 +3,10 @@
 
 """Model YAML validation and serving-option rendering."""
 
+import json
 import textwrap
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from draccus.utils import ParsingError
@@ -20,8 +22,16 @@ from marin.evaluation.model_config import (
     serve_config_vllm_args,
 )
 from marin.evaluation.serving_config import _serve_host_memory, inference_config_for_model
-from marin.inference.config import BrokerConfig, LevanterEngineConfig, VllmEngineConfig, VllmSource
+from marin.inference.config import (
+    BrokerConfig,
+    LevanterEngineConfig,
+    SpeculativeMethod,
+    VllmEngineConfig,
+    VllmRouterConfig,
+    VllmSource,
+)
 from marin.inference.vllm_backend import vllm_launcher
+from marin.inference.vllm_gpu_releases import VLLM_GPU_RELEASE_20261212
 from transformers.utils.chat_template_utils import render_jinja_template
 
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
@@ -667,3 +677,23 @@ def test_explicit_multihost_tpu_uses_direct_gang_serving():
     assert config.broker is None
     assert config.iris.worker_resources.replicas == 4
     assert config.model.tensor_parallel_size == 16
+
+
+def test_mochi_catalog_entry_lowers_dspark_session_router_and_release():
+    mochi_path = (
+        Path(__file__).resolve().parents[2] / "experiments/evaluation/serve/models/open-athena/Mochi-SFT-step400407.yaml"
+    )
+    model = load_model_config(mochi_path)
+    choice = AcceleratorChoice(platform=Platform.GPU, gpu_type="GB200", gpu_count=4)
+    config = inference_config_for_model(model, choice, env_vars={}, priority=0)
+    assert isinstance(config.engine, VllmEngineConfig)
+    assert config.broker is None
+    assert config.engine.release == VLLM_GPU_RELEASE_20261212
+    assert isinstance(config.engine.router, VllmRouterConfig)
+    assert config.engine.speculative is not None
+    assert config.engine.speculative.method is SpeculativeMethod.DSPARK
+    spec_payload = json.loads(config.engine.speculative.vllm_argument())
+    assert spec_payload["method"] == "dspark"
+    assert spec_payload["draft_sample_method"] == "probabilistic"
+    assert spec_payload["rejection_sample_method"] == "standard"
+    assert "--enable-prefix-caching" in config.engine.extra_args

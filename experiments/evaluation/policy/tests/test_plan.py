@@ -387,6 +387,28 @@ def test_plan_launch_separates_agent_and_non_agent_servers_with_distinct_concurr
     }
 
 
+def test_dedicated_server_evaluations_isolate_target_from_shared_agent_group(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    policy = replace(
+        POLICY,
+        evaluations_per_server=5,
+        agent_evaluations_per_server=3,
+        dedicated_server_evaluations=("ds-1000-local",),
+    )
+    launch_plan = plan_launch(
+        policy,
+        qwen,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations={"math500", "swebench-verified", "ds-1000-local"},
+        records_prefix=records,
+    )
+    groups = {
+        frozenset(evaluation.identity.eval_ref.name for evaluation in batch.evaluations) for batch in launch_plan.batches
+    }
+    assert groups == {frozenset({"math500"}), frozenset({"swebench-verified"}), frozenset({"ds-1000-local"})}
+
+
 def test_run_id_round_trips_clean_and_dirty_checkouts():
     clean = PolicyRunId.make(
         version=POLICY.version,

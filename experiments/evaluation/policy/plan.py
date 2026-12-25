@@ -425,14 +425,19 @@ def server_groups(
     evaluations: Collection[EvaluationSelection],
     *,
     agent_evaluations: Collection[str] = (),
+    dedicated_evaluations: Collection[str] = (),
 ) -> tuple[ServerGroup, ...]:
-    """Split evaluations across servers by agent vs. non-agent workload and distinct judge API keys."""
+    """Split evaluations across servers by dedicated isolation, agent vs. non-agent workload, and judge API keys."""
     agent_names = set(agent_evaluations)
-    non_agent = [evaluation for evaluation in evaluations if evaluation.name not in agent_names]
-    agent = [evaluation for evaluation in evaluations if evaluation.name in agent_names]
+    dedicated_names = set(dedicated_evaluations)
+    dedicated = [evaluation for evaluation in evaluations if evaluation.name in dedicated_names]
+    shared = [evaluation for evaluation in evaluations if evaluation.name not in dedicated_names]
+    non_agent = [evaluation for evaluation in shared if evaluation.name not in agent_names]
+    agent = [evaluation for evaluation in shared if evaluation.name in agent_names]
     return (
         *(ServerGroup(group, agent=False) for group in _split_by_judge_key(non_agent)),
         *(ServerGroup(group, agent=True) for group in _split_by_judge_key(agent)),
+        *(ServerGroup((evaluation,), agent=evaluation.name in agent_names) for evaluation in dedicated),
     )
 
 
@@ -503,6 +508,7 @@ def plan_launch(
         for group in server_groups(
             [selection for selection, _ in to_submit.values()],
             agent_evaluations=agent_evals,
+            dedicated_evaluations=policy.dedicated_server_evaluations,
         ):
             spec = LaunchSpec(
                 model=model,
