@@ -226,7 +226,6 @@ class SourceOrigin(StrEnum):
     DATAJUICER = "datajuicer"
     EXTREME1228 = "extreme1228"
     FINEENVS = "FineEnvs"
-    XLANGAI = "xlangai"
     AI_INSTITUTE_BSC = "AI-Institute-BSC"
     SAGAWA = "sagawa"
     PRAHA_LABS = "Praha-Labs"
