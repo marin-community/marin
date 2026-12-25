@@ -29,6 +29,7 @@ from taskcompendium.models import (
     FinalAction,
     FunctionCall,
     FunctionDefinition,
+    ImageInput,
     ProviderRequirement,
     TaskSpec,
 )
@@ -42,6 +43,7 @@ from taskcompendium.submission import (
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import (
+    DESKTOP_ACTION_INTERFACE,
     LENGTH_STOP_REASON,
     ContextRecovery,
     EventSink,
@@ -51,6 +53,7 @@ from rolloutengine.models import (
     Transition,
 )
 from rolloutengine.tool_stall import ToolAction
+from rolloutengine.validation import task_requires_image_observations
 
 UNKNOWN_TOOL_ERROR = "Unknown tool"
 DEFAULT_SHELL_TOOL = ShellToolConfig()
@@ -78,6 +81,8 @@ class ToolCallResult:
 
     content: str
     done: bool = False
+    image: ImageInput | None = None
+    """An image observation delivered as an OpenAI ``image_url`` block after the tool message."""
 
 
 class ToolProviderSession(Protocol):
@@ -172,9 +177,12 @@ def _provider_tools(
     bound: dict[str, _ProviderTool] = {}
     for name, requirement in task.environment_requirements.tool_providers.items():
         if requirement.action_interface not in providers:
-            raise UnsupportedTask(
-                f"No tool provider is registered for action interface {requirement.action_interface!r}"
-            )
+            message = f"No tool provider is registered for action interface {requirement.action_interface!r}"
+            if requirement.action_interface == DESKTOP_ACTION_INTERFACE:
+                message = (
+                    f"Desktop-mode tasks require a registered {DESKTOP_ACTION_INTERFACE!r} tool provider: {message}"
+                )
+            raise UnsupportedTask(message)
         provider = providers[requirement.action_interface]
         for definition in provider.tools(requirement):
             if definition.name in reserved or definition.name in bound:
@@ -211,11 +219,15 @@ class ShellHarness(Harness):
         if self.command_timeout is not None and turn_limit is not None and self.command_timeout >= turn_limit:
             raise ValueError("The command timeout must be less than the tool-turn timeout")
         provider_tools = _provider_tools(task, shell_tool, self.tools)
+        desktop_task = task_requires_image_observations(task)
+        if desktop_task and DESKTOP_ACTION_INTERFACE not in self.tools:
+            raise UnsupportedTask(f"Desktop-mode tasks require a registered {DESKTOP_ACTION_INTERFACE!r} tool provider")
         for tool in task.interaction_tools:
             if shell_tool is not None and tool.name == shell_tool.definition.name:
                 continue
             if tool.name not in provider_tools:
-                raise NotImplementedError(f"No shell binding or registered tool provider serves {tool.name!r}")
+                detail = f" (desktop-mode tasks require {DESKTOP_ACTION_INTERFACE!r})" if desktop_task else ""
+                raise NotImplementedError(f"No shell binding or registered tool provider serves {tool.name!r}{detail}")
             if tool != provider_tools[tool.name].definition:
                 raise UnsupportedTask(f"Interaction tool {tool.name!r} differs from its provider's definition")
 
@@ -292,6 +304,7 @@ async def _call_tools(
 ) -> Transition:
     """Dispatch one turn's calls in order, stopping at a final tool or answer."""
     observations = []
+    images = []
     final_tools = {function.name for function in task.final_tools}
     for call in calls:
         answer_call = isinstance(task.answer_format, AnswerCall) and call.name == ANSWER_CALL_NAME
@@ -318,6 +331,15 @@ async def _call_tools(
         )
         if result.done:
             return Transition(done=True, observations=tuple(observations))
+        if result.image is not None:
+            images.extend(
+                (
+                    {"type": "text", "text": f"Image returned by {call.name} ({call.call_id})."},
+                    {"type": "image_url", "image_url": {"url": result.image.data_url()}},
+                )
+            )
+    if images:
+        observations.append({"role": "user", "content": images})
     return Transition(done=False, observations=tuple(observations))
 
 

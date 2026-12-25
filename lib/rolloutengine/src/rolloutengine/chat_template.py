@@ -76,8 +76,12 @@ You can use the following tools in your python code like regular functions:
   {%- elif content is mapping -%}
     {{- content.get('text', '') -}}
   {%- elif content is iterable -%}
-    {%- for chunk in content if chunk.get('type') == 'text' -%}
-      {{- chunk.text -}}
+    {%- for chunk in content -%}
+      {%- if chunk.get('type') == 'text' -%}
+        {{- chunk.text -}}
+      {%- else -%}
+        {{- chunk | tojson -}}
+      {%- endif -%}
     {%- endfor -%}
   {%- endif -%}
 {%- endmacro -%}

@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# Start, stop, or query the canonical headless desktop session on DISPLAY=:0 (1024x768x24).
+set -euo pipefail
+
+DISPLAY_NAME="${DISPLAY:-:0}"
+if [[ "$DISPLAY_NAME" != ":0" ]]; then
+  DISPLAY_NAME=":0"
+fi
+SCREEN="1024x768x24"
+EXPECTED_GEOMETRY="1024 768"
+READY=/tmp/cua-desktop.ready
+XVFB_PID=/tmp/cua-xvfb.pid
+DBUS_PID=/tmp/cua-dbus.pid
+OPENBOX_PID=/tmp/cua-openbox.pid
+DBUS_SOCKET=/tmp/cua-dbus.sock
+XVFB_LOG=/tmp/cua-xvfb.log
+DBUS_LOG=/tmp/cua-dbus.log
+OPENBOX_LOG=/tmp/cua-openbox.log
+PROBE=/tmp/cua-probe.png
+
+export HOME="${HOME:-/home/user}"
+export DISPLAY="$DISPLAY_NAME"
+export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/cua-dbus.sock"
+mkdir -p "$HOME" "$(dirname "$XAUTHORITY")"
+touch "$XAUTHORITY"
+
+log_tail() {
+  local file
+  for file in "$@"; do
+    if [[ -s "$file" ]]; then
+      echo "--- $file ---" >&2
+      tail -n 20 "$file" >&2 || true
+    fi
+  done
+}
+
+fail() {
+  echo "cua-desktop-session: $*" >&2
+  log_tail "$XVFB_LOG" "$DBUS_LOG" "$OPENBOX_LOG"
+  exit 1
+}
+
+pid_from_file() {
+  local file="$1" pid
+  [[ -r "$file" ]] || return 1
+  pid="$(tr -dc '0-9' < "$file")"
+  [[ -n "$pid" ]] || return 1
+  printf '%s' "$pid"
+}
+
+pid_alive() {
+  local pid
+  pid="$(pid_from_file "$1")" || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+stop_session() {
+  local file pid
+  for file in "$OPENBOX_PID" "$DBUS_PID" "$XVFB_PID"; do
+    if [[ -r "$file" ]]; then
+      pid="$(pid_from_file "$file" || true)"
+      if [[ -n "$pid" ]]; then
+        kill -TERM "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+      fi
+    fi
+  done
+  sleep 0.2
+  for file in "$OPENBOX_PID" "$DBUS_PID" "$XVFB_PID"; do
+    if [[ -r "$file" ]]; then
+      pid="$(pid_from_file "$file" || true)"
+      if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+        kill -KILL "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+      fi
+    fi
+  done
+  rm -f "$READY" "$XVFB_PID" "$DBUS_PID" "$OPENBOX_PID" "$DBUS_SOCKET"
+}
+
+start_session() {
+  if [[ -f "$READY" ]] && pid_alive "$XVFB_PID" && pid_alive "$DBUS_PID" && pid_alive "$OPENBOX_PID"; then
+    return 0
+  fi
+  stop_session
+  rm -f "$XVFB_LOG" "$DBUS_LOG" "$OPENBOX_LOG" "$PROBE"
+  setsid Xvfb "$DISPLAY_NAME" -screen 0 "$SCREEN" -ac -nolisten tcp -noreset +extension GLX +render \
+    >"$XVFB_LOG" 2>&1 </dev/null &
+  echo $! > "$XVFB_PID"
+  local ready=0 _
+  for _ in $(seq 1 20); do
+    if xdpyinfo -display "$DISPLAY_NAME" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    if ! pid_alive "$XVFB_PID"; then
+      fail "Xvfb exited before display $DISPLAY_NAME became ready"
+    fi
+    sleep 0.5
+  done
+  [[ "$ready" -eq 1 ]] || fail "timed out waiting for Xvfb display $DISPLAY_NAME"
+  rm -f "$DBUS_SOCKET"
+  dbus-daemon --session --address="unix:path=/tmp/cua-dbus.sock" --fork --print-address=3 --print-pid=1 \
+    3>"$DBUS_LOG" >"$DBUS_PID" 2>>"$DBUS_LOG" || fail "dbus-daemon failed to start"
+  sleep 0.1
+  pid_alive "$DBUS_PID" || fail "dbus-daemon did not stay alive"
+  setsid openbox --sm-disable >"$OPENBOX_LOG" 2>&1 </dev/null &
+  echo $! > "$OPENBOX_PID"
+  ready=0
+  for _ in $(seq 1 20); do
+    if xdotool search --onlyvisible --class openbox >/dev/null 2>&1 || pgrep -x openbox >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    if ! pid_alive "$OPENBOX_PID"; then
+      fail "openbox exited before it became ready"
+    fi
+    sleep 0.25
+  done
+  [[ "$ready" -eq 1 ]] || fail "timed out waiting for openbox"
+  xdpyinfo -display "$DISPLAY_NAME" >/dev/null 2>&1 || fail "xdpyinfo failed on $DISPLAY_NAME"
+  local geometry
+  geometry="$(xdotool getdisplaygeometry 2>/dev/null || true)"
+  [[ "$geometry" == "$EXPECTED_GEOMETRY" ]] || fail "display geometry is '$geometry', expected '$EXPECTED_GEOMETRY'"
+  scrot -o "$PROBE" >/dev/null 2>&1 || fail "scrot probe failed"
+  python3 -c 'import struct, sys
+data = open(sys.argv[1], "rb").read(24)
+if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+    raise SystemExit(1)
+if struct.unpack(">II", data[16:24]) != (1024, 768):
+    raise SystemExit(1)' "$PROBE" || fail "screenshot probe is not a 1024x768 PNG"
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$READY"
+}
+
+case "${1:-start}" in
+  start) start_session ;;
+  stop) stop_session ;;
+  status)
+    if [[ -f "$READY" ]] && pid_alive "$XVFB_PID" && pid_alive "$DBUS_PID" && pid_alive "$OPENBOX_PID"; then
+      echo "ready"
+    else
+      echo "stopped"
+      exit 1
+    fi
+    ;;
+  *)
+    echo "usage: cua-desktop-session {start|stop|status}" >&2
+    exit 2
+    ;;
+esac

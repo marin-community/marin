@@ -231,6 +231,8 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
 
 def render_instruction(task: TaskSpec) -> str:
     """Return readable instruction text for the task's answer format."""
+    if any(isinstance(event, TextMessage) and event.image_inputs for event in task.context.events):
+        raise ValueError("A text-only harness cannot render image inputs")
     require_submission_compatibility(task)
     if isinstance(visible_format(task.answer_format), FinalAction):
         return format_conversation(task.context.events)
@@ -246,7 +248,12 @@ def conversation_messages(events: tuple[ConversationEvent, ...]) -> list[dict[st
     messages: list[dict[str, Any]] = []
     for event in events:
         if isinstance(event, TextMessage):
-            messages.append({"role": event.role, "content": event.content})
+            content: str | list[dict[str, Any]] = event.content
+            if event.image_inputs:
+                content = [{"type": "text", "text": event.content}] if event.content else []
+                for image in event.image_inputs:
+                    content.append({"type": "image_url", "image_url": {"url": image.data_url()}})
+            messages.append({"role": event.role, "content": content})
         elif isinstance(event, AssistantToolCalls):
             messages.append(
                 {

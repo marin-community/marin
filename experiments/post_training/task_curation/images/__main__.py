@@ -35,9 +35,17 @@ from experiments.post_training.task_curation.images.build import (
     identity_digest,
     publish_image,
 )
+from experiments.post_training.task_curation.images.cua_desktop.recipes import (
+    CUA_DESKTOP_FULL,
+    CUA_DESKTOP_OFFICE,
+    RECIPE_CHECKS,
+    validate_recipe_image,
+)
 
 IMAGE_RECIPES: dict[str, Environment] = {
     "eval-mini-grader": EVAL_MINI_GRADER_RECIPE,
+    "cua-desktop-office": CUA_DESKTOP_OFFICE,
+    "cua-desktop-full": CUA_DESKTOP_FULL,
 }
 """Named image recipes published directly to GHCR for digest-pinned Placement.IMAGE graders."""
 
@@ -63,7 +71,8 @@ def declared_environments() -> dict[str, Environment]:
 def _publish_recipe(recipe_name: str, repository: str, output_file: Path | None) -> None:
     environment = IMAGE_RECIPES[recipe_name]
     tag = f"{recipe_name}-{identity_digest(environment)[:IDENTITY_CHARS]}"
-    image_ref = publish_image(environment, tag=tag, repository=repository)
+    validate = (lambda image: validate_recipe_image(recipe_name, image)) if recipe_name in RECIPE_CHECKS else None
+    image_ref = publish_image(environment, tag=tag, repository=repository, validate=validate)
     if output_file is not None:
         output_file.write_text(f"{image_ref}\n")
     click.echo(image_ref)

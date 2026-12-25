@@ -24,6 +24,7 @@ import subprocess
 import tarfile
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from importlib.metadata import requires
@@ -62,6 +63,7 @@ BASE_IMAGE = "ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd
 PLATFORM = "linux/amd64"
 PYTHON_VERSION = "3.12"
 PYTHON_PLATFORM = "x86_64-unknown-linux-gnu"
+UV_VERSION = "0.13.5"
 ENVIRONMENT_ARTIFACT_VERSION = "2026.10.08"
 IMAGE_COMPRESSION = "gzip"
 EXCLUDE_NEWER = "2026-10-14"
@@ -117,14 +119,24 @@ def environment_identity(environment: Environment) -> dict[str, Any]:
         },
         "env": dict(sorted(environment.env.items())),
         "dockerfile_sha256": _fragment_sha256(environment),
-        "exclude_newer": EXCLUDE_NEWER,
+        "exclude_newer": environment.exclude_newer or EXCLUDE_NEWER,
         "python": PYTHON_VERSION,
         "platform": PLATFORM,
-        "base_image": BASE_IMAGE,
+        "base_image": environment.base_image or BASE_IMAGE,
         "runtime": runtime_files(),
         "runtime_requirements": runtime_requirements(),
         "placement": placement(environment).value,
     }
+    if environment.context_files:
+        identity["context_files"] = {
+            path: {
+                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                "mode": source.stat().st_mode & 0o777,
+            }
+            for path, source in sorted(environment.context_files.items())
+        }
+    if environment.wheelhouse is not None:
+        identity["wheelhouse"] = environment.wheelhouse
     if placement(environment) == Placement.BUILT_IMAGE:
         identity["image_compression"] = IMAGE_COMPRESSION
     return identity
@@ -161,10 +173,10 @@ def environment_artifact(
     )
 
 
-def compile_lock(requirements: tuple[str, ...], output: Path) -> None:
+def compile_lock(requirements: tuple[str, ...], output: Path, *, exclude_newer: str = EXCLUDE_NEWER) -> None:
     """Compile exact pins into a lock with hashes for the workers' Python version and platform.
 
-    Transitive packages resolve to the newest release before ``EXCLUDE_NEWER``, so two builds of one
+    Transitive packages resolve to the newest release before ``exclude_newer``, so two builds of one
     identity resolve the same lock.
     """
     with TemporaryDirectory() as directory:
@@ -179,7 +191,7 @@ def compile_lock(requirements: tuple[str, ...], output: Path) -> None:
                 "--generate-hashes",
                 "--no-header",
                 "--exclude-newer",
-                EXCLUDE_NEWER,
+                exclude_newer,
                 "--python-version",
                 PYTHON_VERSION,
                 "--python-platform",
@@ -241,14 +253,17 @@ def dockerfile(environment: Environment) -> str:
 
     The runtime packages arrive as named build contexts, ``--build-context <name>=<directory>``.
     """
-    lines = [f"FROM {BASE_IMAGE}"]
+    base_image = environment.base_image or BASE_IMAGE
+    lines = [f"FROM {base_image}"]
     if environment.apt:
         lines.append(
             "RUN apt-get update"
             f" && apt-get install -y --no-install-recommends {' '.join(sorted(environment.apt))}"
             " && rm -rf /var/lib/apt/lists/*"
         )
-    if environment.files:
+    if base_image != BASE_IMAGE:
+        lines.append(f'RUN python3 -m pip install --no-cache-dir --disable-pip-version-check "uv=={UV_VERSION}"')
+    if environment.files or environment.context_files:
         # Before the fragment and the lock sync, so the files' layer stays cached across their changes.
         lines.append(f"COPY {FILES_DIRECTORY}/ /")
     lines.extend(f"ENV {name}={json.dumps(value)}" for name, value in sorted(environment.env.items()))
@@ -257,6 +272,15 @@ def dockerfile(environment: Environment) -> str:
         lines.append(environment.dockerfile.read_text().strip())
     lines.append(f"COPY {LOCK_FILE} /opt/task-curation/{LOCK_FILE}")
     lines.append(f"RUN uv pip sync --system --no-cache --require-hashes /opt/task-curation/{LOCK_FILE}")
+    if environment.wheelhouse is not None:
+        wheelhouse = environment.wheelhouse
+        lines.append(
+            "RUN python3 -m ensurepip --upgrade"
+            f" && mkdir -p {wheelhouse}"
+            f" && python3 -m pip wheel --wheel-dir {wheelhouse} --no-cache-dir --no-deps"
+            f" --require-hashes --requirement /opt/task-curation/{LOCK_FILE}"
+            " && rm -rf /root/.cache/pip"
+        )
     lines.extend(
         f"COPY --from={package.name} . /opt/task-curation/runtime/{package.name}" for package in RUNTIME_PACKAGES
     )
@@ -276,9 +300,18 @@ def write_context(environment: Environment, directory: Path) -> None:
     The files lie under ``files/`` at their guest paths, so ``COPY files/ /`` places them.
     """
     directory.mkdir(parents=True, exist_ok=True)
-    compile_lock(tuple(sorted({*environment.requirements, *runtime_requirements()})), directory / LOCK_FILE)
+    compile_lock(
+        tuple(sorted({*environment.requirements, *runtime_requirements()})),
+        directory / LOCK_FILE,
+        exclude_newer=environment.exclude_newer or EXCLUDE_NEWER,
+    )
     for path, archive in environment.files.items():
         materialize(archive, directory / FILES_DIRECTORY / path.removeprefix("/"))
+    for path, source in environment.context_files.items():
+        target = directory / FILES_DIRECTORY / path.removeprefix("/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        target.chmod(source.stat().st_mode & 0o777)
     (directory / "Dockerfile").write_text(dockerfile(environment))
 
 
@@ -344,8 +377,18 @@ def _buildx_command(context: Path, output: str, *, tag: str | None = None, label
     return command
 
 
-def _push_image(context: Path, tag: str, *, labels: tuple[str, ...] = ()) -> str:
-    """Build ``context`` for linux/amd64, secret-scan every layer, push ``tag``, and return its manifest digest."""
+def _push_image(
+    context: Path,
+    tag: str,
+    *,
+    labels: tuple[str, ...] = (),
+    validate: Callable[[str], None] | None = None,
+) -> str:
+    """Build ``context`` for linux/amd64, secret-scan every layer, push ``tag``, and return its manifest digest.
+
+    ``validate`` receives a locally loaded tag after the scan and before the push, so recipe gates run
+    without a registry write when they fail.
+    """
     with TemporaryDirectory() as scan_dir:
         layout = Path(scan_dir) / "oci"
         # Export inherited layers with the selected compression too, so OCI
@@ -353,6 +396,13 @@ def _push_image(context: Path, tag: str, *, labels: tuple[str, ...] = ()) -> str
         oci_output = f"type=oci,tar=false,dest={layout},compression={IMAGE_COMPRESSION},force-compression=true"
         subprocess.run(_buildx_command(context, oci_output, labels=labels), check=True)
         scan_image_layout(layout)
+    if validate is not None:
+        local_tag = "task-curation-validate:" + hashlib.sha256(tag.encode()).hexdigest()[:16]
+        subprocess.run(_buildx_command(context, "type=docker", tag=local_tag, labels=labels), check=True)
+        try:
+            validate(local_tag)
+        finally:
+            subprocess.run(["docker", "image", "rm", "-f", local_tag], check=False, capture_output=True)
     registry_output = f"type=registry,compression={IMAGE_COMPRESSION},force-compression=true"
     subprocess.run(_buildx_command(context, registry_output, tag=tag, labels=labels), check=True)
     inspected = subprocess.run(
@@ -364,14 +414,20 @@ def _push_image(context: Path, tag: str, *, labels: tuple[str, ...] = ()) -> str
     return json.loads(inspected)["digest"]
 
 
-def publish_image(environment: Environment, *, tag: str, repository: str = DEFAULT_REPOSITORY) -> str:
+def publish_image(
+    environment: Environment,
+    *,
+    tag: str,
+    repository: str = DEFAULT_REPOSITORY,
+    validate: Callable[[str], None] | None = None,
+) -> str:
     """Build, secret-scan, and push ``environment`` as ``repository:tag`` and return its digest reference."""
     _require_docker(repository)
     _reject_executable_runtime_files()
     with TemporaryDirectory() as directory:
         context = Path(directory)
         write_context(environment, context)
-        digest = _push_image(context, f"{repository}:{tag}", labels=(IMAGE_SOURCE_LABEL,))
+        digest = _push_image(context, f"{repository}:{tag}", labels=(IMAGE_SOURCE_LABEL,), validate=validate)
     return f"{repository}@{digest}"
 
 
@@ -388,7 +444,7 @@ def build_environment(environment: Environment, build: EnvironmentBuild) -> Envi
         context = Path(directory)
         write_context(environment, context)
         lock = (context / LOCK_FILE).read_bytes()
-        files = files_archive(context / FILES_DIRECTORY) if environment.files else None
+        files = files_archive(context / FILES_DIRECTORY) if environment.files or environment.context_files else None
         if builds_image:
             tag = image_tag(build.repository, build.identity)
             image = f"{build.repository}@{_push_image(context, tag)}"
@@ -396,9 +452,10 @@ def build_environment(environment: Environment, build: EnvironmentBuild) -> Envi
     (output / LOCK_FILE).write_bytes(lock, auto_mkdir=True)
     if files is not None:
         (output / FILES_ARCHIVE).write_bytes(files)
-    if environment.files or environment.env:
+    if environment.files or environment.context_files or environment.env:
         files_sha256 = hashlib.sha256(files).hexdigest() if files is not None else None
-        manifest = EnvironmentManifest(tuple(environment.files), files_sha256, environment.env)
+        placed = tuple(sorted({*environment.files, *environment.context_files}))
+        manifest = EnvironmentManifest(placed, files_sha256, environment.env)
         (output / ENVIRONMENT_MANIFEST).write_text(dump_manifest(manifest))
     return EnvironmentArtifact(path=build.output_path, identity=build.identity, image=image)
 
