@@ -5,15 +5,14 @@
 
 Each source imports a private release built from the approved chat manifest's
 distinct task keys under the canonical TaskSpec schema. License receipts quote the
-license line on the pinned release card. SFT-only sources carry the rl and sft tags
-and NoGrader tasks.
+license line on the pinned release card.
 """
 
 from functools import partial
 
 from experiments.post_training.task_curation.datasets.seed155_pins import REPAIR_COMMIT, release
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
-from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceOrigin
+from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
 
 RELEASE_VERSION = "2026.12.25.1"
 RESOLVED_AT = "2026-12-25T12:30:00+00:00"
@@ -33,51 +32,6 @@ def _repo(slug: str) -> str:
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
     return [
-        _release(
-            "Nvidia:Nemotron-SFT-Finance-Document-Grounded-Reasoning-v1",
-            SourceOrigin.NVIDIA,
-            "Nemotron-SFT-Finance-Document-Grounded-Reasoning-v1",
-            None,
-            None,
-            "nvidia/Nemotron-SFT-Finance-Document-Grounded-Reasoning-v1",
-            "finance-reasoning",
-            ("rl", "sft", "single-turn", "finance", EXCLUDED_TAG),
-            (
-                "SFT-only NoGrader chat tasks for nvidia/Nemotron-SFT-Finance-Document-Grounded-Reasoning-v1:"
-                " 20,000 approved keys from the #155 chat v69 manifest; Atlas Stage 3 records the stage-emitted"
-                " grader-missing exclusion. Upstream pin"
-                " ['nvidia/Nemotron-SFT-Finance-Document-Grounded-Reasoning-v1@"
-                "292812d664c918bcd2e9103a4b17ed6883ae8458']."
-            ),
-            _repo("nvidia-nemotron-sft-finance-doc-grounded-reasoning-v1"),
-            "f0926e6ce3d449c1ec750fb697e1f0191315cb53",
-            20000,
-            "b9364f787bc23e7ae9c65597ecc3315109f702c858698a8d0a0cabd46d52762e",
-            ["openmdw-1.1"],
-            "Upstream source license: openmdw-1.1",
-        ),
-        _release(
-            "OpenMed:Medical-Reasoning-SFT-Qwen3-Next-80B",
-            SourceOrigin.OPENMED,
-            "Medical-Reasoning-SFT-Qwen3-Next-80B",
-            None,
-            None,
-            "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B",
-            "medical-reasoning",
-            ("rl", "sft", "single-turn", "medical", EXCLUDED_TAG),
-            (
-                "SFT-only NoGrader chat tasks for OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B: 20,000"
-                " approved keys from the #155 chat v69 manifest; Atlas Stage 3 records the stage-emitted"
-                " grader-missing exclusion. Upstream pin"
-                " ['OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B@db51f6732de971c551ce6235a2c617ed8bc91a47']."
-            ),
-            _repo("openmed-medical-reasoning-sft-qwen3-next-80b"),
-            "4f063ccd5d57ccbf49d715332f74c2a8bfbe8733",
-            20000,
-            "b2a44f9ec90f4ebb121cd1127e3b5a956c17f6429c30e51dfb5dec0d1ab6db1c",
-            ["apache-2.0"],
-            "Upstream source license: apache-2.0",
-        ),
         _release(
             "Nvidia:Nemotron-Math-Proofs-v3-RL",
             SourceOrigin.NVIDIA,
@@ -99,27 +53,6 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "905e1203405f0c77bab3e7100870abe890b387638692f3bbf1f72b4f7b5267fc",
             ["cc-by-4.0"],
             "license: cc-by-4.0",
-        ),
-        _release(
-            "Nvidia:When2Call",
-            SourceOrigin.NVIDIA,
-            "When2Call",
-            None,
-            None,
-            "nvidia/When2Call",
-            "tool-use",
-            ("rl", "sft", "single-turn", "tool-use", EXCLUDED_TAG),
-            (
-                "SFT-only NoGrader chat tasks for nvidia/When2Call: 20,000 approved keys from the #155 chat"
-                " v69 manifest; Atlas Stage 3 records the stage-emitted grader-missing exclusion. Upstream pin"
-                " ['nvidia/When2Call@0582f7749df63a96fdc3070932e83e72396ace53']."
-            ),
-            _repo("nvidia-when2call"),
-            "b3bca96d37935c55abf1475663baa3cc7b6d8a1f",
-            20000,
-            "358a617c180ec639bf3827fddd895cf5f342c05160e9cfd904795ff2dc46a58f",
-            ["cc-by-4.0"],
-            "Upstream source license: cc-by-4.0",
         ),
         _release(
             "wanglab:bioreason-pro-rl-reasoning-data",
