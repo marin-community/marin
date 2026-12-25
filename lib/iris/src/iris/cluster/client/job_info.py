@@ -87,6 +87,15 @@ class JobInfo:
     def job_id(self) -> JobName:
         return self.task_id.parent or self.task_id
 
+    def job_scoped_endpoint_name(self, name: str) -> str:
+        """Return ``name`` made unique to this task's job.
+
+        Endpoint names are namespaced by the root job, so sibling jobs under one
+        root share them. A name that all tasks of one job register or poll, such as
+        a coordinator's, needs the job in it.
+        """
+        return f"{name}-{self.job_id.to_safe_token()}"
+
     @property
     def user(self) -> str:
         return self.task_id.user
