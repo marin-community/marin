@@ -122,7 +122,7 @@ def test_compose_sidecar_services_are_deferred():
     assert rejection.detail == "compose_sidecar_services"
 
 
-def test_network_setup_runs_online_and_preserves_declared_resources():
+def test_network_setup_runs_online_and_fits_the_sandbox_shape():
     files = {
         **PACKAGE,
         "task.toml": (
@@ -144,7 +144,11 @@ def test_network_setup_runs_online_and_preserves_declared_resources():
     requirements = task.environment_requirements
     assert requirements.network is NetworkPolicy.ALLOW
     assert requirements.offline_after_setup is True
-    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (8, 16384, 10240)
+    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (
+        terminalhorizon.RUNTIME_CPUS,
+        terminalhorizon.RUNTIME_MEMORY_MB,
+        terminalhorizon.RUNTIME_STORAGE_MB,
+    )
 
 
 def test_minio_copy_steps_become_binary_downloads():
