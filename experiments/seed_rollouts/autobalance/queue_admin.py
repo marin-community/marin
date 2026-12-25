@@ -25,6 +25,7 @@ import argparse
 import json
 import threading
 from collections import Counter
+from dataclasses import asdict
 
 import pyarrow.parquet as pq
 from marin.rollouts.shard_queue import TeacherQueue
@@ -43,15 +44,20 @@ def read_rows(manifest: str, teacher: str, columns: tuple[str, ...]) -> list[dic
 def publish(args: argparse.Namespace) -> None:
     columns = tuple(part.strip() for part in args.columns.split(",") if part.strip())
     rows = read_rows(args.manifest, args.teacher, columns)
+    if args.streams:
+        streams = {int(part) for part in args.streams.split(",") if part.strip()}
+        rows = [row for row in rows if int(row["runner_stream"]) in streams]
     if rows and "queue_position" in rows[0]:
         rows.sort(key=lambda row: row["queue_position"])
+    if not rows:
+        raise SystemExit("No rows selected; check --teacher and --streams")
     if args.limit:
         rows = rows[: args.limit]
     queue = TeacherQueue(args.queue_root, args.queue_teacher or args.teacher)
     receipt = queue.publish(
         rows, release=args.release, source=args.manifest, completed_root=args.rollout_root, replace=args.replace
     )
-    print(json.dumps(receipt, indent=1, sort_keys=True))
+    print(json.dumps(asdict(receipt), indent=1, sort_keys=True))
 
 
 def report(args: argparse.Namespace) -> None:
@@ -144,6 +150,11 @@ def main() -> int:
     publish_parser.add_argument("--release", required=True)
     publish_parser.add_argument("--columns", default=",".join(DEFAULT_COLUMNS))
     publish_parser.add_argument("--limit", type=int, default=None, help="publish only the first N rows")
+    publish_parser.add_argument(
+        "--streams",
+        default=None,
+        help="only these runner_stream values, so a queue can grow one converted stream at a time",
+    )
     publish_parser.add_argument("--replace", action="store_true", help="replace a different existing plan")
     publish_parser.add_argument(
         "--rollout-root",
