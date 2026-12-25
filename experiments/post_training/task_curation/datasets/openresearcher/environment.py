@@ -5,7 +5,8 @@
 
 The image carries the frozen Lucene index, its tokenizer and the tool runtime. A task pins them
 through ``openresearcher-bm25:v1``, so the same image and retrieval state serve every source that
-searches this corpus.
+searches this corpus. Its in-repo build recipe is ``runtime.py`` with ``RuntimeDockerfile`` for the
+runtime base and ``image_context.py`` for the state and index layers.
 """
 
 from taskcompendium.openresearcher import OpenResearcherState
@@ -14,7 +15,7 @@ ACTOR_IMAGE = (
     "cr.hf.co/open-athena/rl-data-openresearcher-websearch-mcqa"
     "@sha256:bb831465881deb10bd9433bc03bb95d43b4a640cb5499272e39ac6abf81bd2c6"
 )
-"""The published full-index retrieval image the research tasks already run."""
+"""The published full-index retrieval image built by this directory's recipe."""
 
 RETRIEVAL = OpenResearcherState(
     implementation_revision="036cceab31e06844720488fd29e504d479777f05",

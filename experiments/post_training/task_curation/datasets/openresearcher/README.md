@@ -31,6 +31,14 @@ file manifest is `index-manifest.json` beside the `bm25/` directory. The image d
 a commit, is what a task pins, so the served corpus stays byte-identical while this code is maintained.
 Its state names `implementation_revision 036cceab…`, the revision the contract was frozen at, and the
 runtime inside it carries this directory's snippet selection.
+The image is built from this directory's recipe: [`runtime.py`](runtime.py) builds the runtime base
+through the maintained environment builder from [`RuntimeDockerfile`](RuntimeDockerfile), fetching the
+runtime modules from `marin-community/marin` commit
+`036cceab31e06844720488fd29e504d479777f05` (archive SHA-256
+`461b10db82d9d021123c9f5da4c8790a5e89a1dd55166cc9aff87041289df236`) and the Qwen3-0.6B tokenizer at
+`c1899de289a04d12100db370d81485cdf75e47ca`; [`image_context.py`](image_context.py) verifies the index
+against the sealed manifest, writes the state below, and layers the index in bounded COPY steps over
+the runtime image digest `ghcr.io/marin-community/rl-data-openresearcher@sha256:6ccb79c34d3c1da34c6bd947b9a0206e852b2e00d79b671efade9af1f853e9cb`.
 The image's state file repeats the pin every task declares:
 
 ```json
@@ -88,6 +96,28 @@ a reason per task, in `evidence/unsupported.jsonl`; a converted task carries tha
 ```bash
 python -m experiments.post_training.task_curation.datasets.openresearcher.corpus \
   --output s3://marin-us-east-02a/marin/rl-data/atlas/offline-search/nemotron-web-search-mcqa/corpus/<VERSION>
+```
+
+Build the runtime base image from this directory's checked-in recipe (with the environment builder's
+`MARIN_PREFIX` and registry login):
+
+```bash
+uv run python -m experiments.post_training.task_curation.datasets.openresearcher.runtime \
+  --output runtime-artifact.json
+```
+
+Download and verify the pinned index, then prepare the indexed actor context over the built runtime
+image digest and build/push the final image from its reproducible archive:
+
+```bash
+uv run python -m experiments.post_training.task_curation.datasets.openresearcher.image_context \
+  --base-image ghcr.io/marin-community/rl-data-openresearcher@sha256:6ccb79c34d3c1da34c6bd947b9a0206e852b2e00d79b671efade9af1f853e9cb \
+  --index /scratch/openresearcher/bm25 \
+  --manifest /scratch/openresearcher/index-manifest.json \
+  --workdir /scratch/openresearcher-image
+docker buildx build --platform linux/amd64 --provenance=false --push \
+  --tag ghcr.io/marin-community/rl-data-openresearcher:openresearcher-index \
+  - < /scratch/openresearcher-image/context.tar.gz
 ```
 
 `index build` writes a Pyserini `JsonCollection` from the corpus parquet shards, indexes it, checks
