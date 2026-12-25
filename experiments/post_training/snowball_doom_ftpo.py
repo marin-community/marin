@@ -29,6 +29,7 @@ from skyrlrecipe import ContextBudget, RecipePatch, sections
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.sampling import EvalSamplingParams
 
+from experiments.models import ModelConfig, download_model
 from experiments.post_training import rl
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
@@ -49,9 +50,7 @@ from experiments.post_training.task_sets import task_set_ref
 DEFAULT_CHECKPOINT_PATH = (
     "s3://marin-rno2a/marin/checkpoints/snowball/packed-snowball-262k-16node/2026.12.17.2/hf/step-654"
 )
-ARM_A_CHECKPOINT_PATH = (
-    "s3://marin-rno2a/marin/checkpoints/snowball/packed-longctx-swap-262k-16node/2026.12.19.1/hf/step-654"
-)
+ARM_A_CHECKPOINT_PATH = "hf://open-athena/Marin-Snowball-67B-A2B-v0.2-SFT@d8bb05e65575df3270af16e842b883a6ec445ed7"
 RENO_CLUSTER = "cw-rno2a"
 MAX_PROMPT_TOKENS = 2048
 MINIMUM_LOOP_OCCURRENCES = 8
@@ -77,8 +76,24 @@ def adopt_snowball_checkpoint(
     name: str | None = None,
     version: str = "2026.12.19",
 ) -> ArtifactHfModel:
-    """Wrap any Snowball-architecture HF export URI as an immutable RL model source."""
+    """Wrap a Snowball-architecture checkpoint URI as an immutable RL model source.
+
+    Accepts either an ``hf://<repo_id>@<revision>`` reference (materialized lazily via
+    :func:`experiments.models.download_model`) or an object-store HF export URI.
+    """
     uri = checkpoint_path.rstrip("/")
+    if uri.startswith("hf://"):
+        repo_id, separator, revision = uri.removeprefix("hf://").partition("@")
+        if not repo_id or not separator or not revision:
+            raise ValueError(
+                f"HuggingFace checkpoint path must have form 'hf://<repo_id>@<revision>', got: {checkpoint_path!r}"
+            )
+        return ArtifactHfModel(
+            download_model(ModelConfig(hf_repo_id=repo_id, hf_revision=revision)),
+            MODEL_ID,
+            MODEL_REVISION,
+            relative_path="",
+        )
     digest = hashlib.sha256(uri.encode()).hexdigest()[:10]
     artifact_name = name or f"models/snowball-doom-init-{digest}"
     return ArtifactHfModel(
