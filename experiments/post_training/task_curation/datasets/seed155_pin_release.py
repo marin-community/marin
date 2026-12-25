@@ -25,10 +25,8 @@ UPSTREAM_RECIPE_BUILD_PATH = "Pinned upstream full-train CurationRecipe"
 class ReductionReason(StrEnum):
     """Why a full release holds fewer rows than its upstream source population.
 
-    Each value names a row-level, non-sampling reduction: user row exclusions, license
-    exclusions, deduplication, decontamination, content filters, failed repairs,
-    Atlas QC-rejected rows, or eval-split holdouts. A #155 rollout-manifest subset is
-    provenance only, never a population cap.
+    Every value names a row-level, non-sampling reduction; a #155 rollout-manifest
+    subset is provenance only, never a population cap.
     """
 
     USER_EXCLUDED_ROWS = "user_excluded_rows"

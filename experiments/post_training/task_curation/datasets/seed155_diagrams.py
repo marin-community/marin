@@ -246,7 +246,7 @@ def sources() -> list[RlDataSource]:
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.CRAWLSHARK,
                 upstream_dataset="text-to-svg",
-                upstream_name="crawlshark/text-to-svg",
+                upstream_name=CRAWLSHARK,
                 build_path=UPSTREAM_RECIPE_BUILD_PATH,
                 family="svg-rendering",
                 tags=("agentic", "svg", "drawing"),
