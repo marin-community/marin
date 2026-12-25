@@ -33,28 +33,6 @@ def _repo(slug: str) -> str:
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
     return [
         _release(
-            "Nvidia:Nemotron-Math-Proofs-v3-RL",
-            SourceOrigin.NVIDIA,
-            "Nemotron-Math-Proofs-v3-RL",
-            None,
-            None,
-            "nvidia/Nemotron-Math-Proofs-v3-RL",
-            "math-proof",
-            ("rlvr", "single-turn", "math", "proof"),
-            (
-                "Natural-language mathematical proof tasks for nvidia/Nemotron-Math-Proofs-v3-RL: 9,597"
-                " approved keys from the #155 chat v69 manifest with verifyit judge graders. The measured 77.7%"
-                " length-stop rate is a teacher-budget issue, not an Atlas admission blocker. Upstream pin"
-                " ['nvidia/Nemotron-Math-Proofs-v3-RL@b42e1606f73a60afc1f53352ec1d2545ba8b492b']."
-            ),
-            _repo("nvidia-nemotron-math-proofs-v3-rl"),
-            "a9f3c99ba790b0a6b5aa1a3379faba388907ddc0",
-            9597,
-            "905e1203405f0c77bab3e7100870abe890b387638692f3bbf1f72b4f7b5267fc",
-            ["cc-by-4.0"],
-            "license: cc-by-4.0",
-        ),
-        _release(
             "wanglab:bioreason-pro-rl-reasoning-data",
             SourceOrigin.WANGLAB,
             "bioreason-pro-rl-reasoning-data",

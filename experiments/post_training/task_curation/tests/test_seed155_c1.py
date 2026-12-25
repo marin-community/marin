@@ -12,7 +12,7 @@ from experiments.post_training.task_curation.sources import all_sources, runnabl
 def test_c1_sources_import_pinned_releases_with_permissive_license_receipts():
     declared = all_sources()
     sources = seed155_c1.sources()
-    assert len(sources) == 4
+    assert len(sources) == 3
     assert len({source.info.id for source in sources}) == len(sources)
     rules = Counter()
     for source in sources:
@@ -26,7 +26,7 @@ def test_c1_sources_import_pinned_releases_with_permissive_license_receipts():
         assert (receipt.dataset_id, receipt.revision) == (cohort.repo, cohort.revision)
         assert receipt.evidence[0].url.endswith(f"/{cohort.revision}/README.md")
         rules[check_license(receipt).rule_id] += 1
-    assert rules == Counter({LicenseCheckRule.PERMISSIVE: 4})
+    assert rules == Counter({LicenseCheckRule.PERMISSIVE: 3})
 
 
 def test_c1_sources_are_runnable():
