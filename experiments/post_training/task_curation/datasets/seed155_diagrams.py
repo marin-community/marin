@@ -1,21 +1,49 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Repaired seed-rollout datasets imported at their pinned canonical TaskSpec releases.
+"""Repaired seed-rollout diagram and graphics datasets at their pinned full-size releases.
 
-Each source imports the private open-athena release built from the approved rollout manifests'
-distinct eligible keys under the #155 repair commit. License receipts quote the
-license line on the pinned release card, recorded from the upstream source's license declaration.
+Prebuilt sources import the full upstream training population published in private open-athena
+releases under the #155 repair commit. The crawlshark source is a CurationRecipe directly over the
+pinned upstream train parquet files because its upstream split is much larger than a TaskSpec export.
+License receipts quote the license line recorded from the upstream source's license declaration.
 """
 
+import gzip
+import json
 from functools import partial
+from pathlib import Path
 
-from experiments.post_training.task_curation.datasets.seed155_pin_release import release
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
-from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
+from finestore.rl.curation import huggingface_dataset_url
+from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.convert.answers import source_defect
+from taskcompendium.models import (
+    AgentMachine,
+    AnswerType,
+    ConversationInput,
+    PlainText,
+    ResourceGroups,
+    ScriptGrader,
+    TaskSpec,
+    TextMessage,
+)
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from taskcompendium.runtime.resources import inline_resource
 
-RELEASE_VERSION = "2026.12.24.1"
-RESOLVED_AT = "2026-12-24T21:50:00+00:00"
+from experiments.post_training.task_curation.datasets import seed155_svg_figure as svg_figure
+from experiments.post_training.task_curation.datasets.seed155_pin_release import (
+    UPSTREAM_RECIPE_BUILD_PATH,
+    ReductionReason,
+    docker_environment,
+    license_receipt,
+    release,
+)
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+
+RELEASE_VERSION = "2026.12.25.1"
+RESOLVED_AT = "2026-12-25T18:00:00+00:00"
 BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 
 _release = partial(
@@ -25,8 +53,74 @@ _release = partial(
     build_path=BUILD_PATH,
 )
 
+CRAWLSHARK = "crawlshark/text-to-svg"
+CRAWLSHARK_PIN = "83cc50128306547b9cd57db5cf962f427dcb553b"
+CRAWLSHARK_README_SHA256 = "dcb7237c81a15f9ff572760faad221ffe215f58c29c9ea8a558a9a4480b84e12"
+CRAWLSHARK_DOCKERFILE = (
+    "FROM python:3.12-slim\n"
+    "RUN apt-get update && apt-get install -y --no-install-recommends librsvg2-bin "
+    "&& rm -rf /var/lib/apt/lists/*\n"
+    "RUN pip install --no-cache-dir svgpathtools numpy lxml pillow\n"
+    "WORKDIR /workspace\n"
+)
+CRAWLSHARK_PROMPT = (
+    "{task}\n\nUse a {width:g} by {height:g} unit SVG canvas. "
+    "Save the finished SVG at `{path}`. Build and render it with your tools in small edits. "
+    "Use your final message to confirm the file is ready."
+)
+CRAWLSHARK_ANSWER_PATH = "/workspace/drawing.svg"
+CRAWLSHARK_REFERENCE_RESOURCE = "reference.svg.gz"
+CRAWLSHARK_GRADER_SOURCE = Path(__file__).with_name("seed155_svg_figure.py").read_text()
 
-def sources() -> list[RlDataSource[PrebuiltCohort]]:
+
+def convert_crawlshark(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    """One drawn SVG task: the upstream prompt plus its reference drawing's grader."""
+    task = str(row.data.get("prompt") or "").strip()
+    reference = str(row.data.get("svg") or "").strip()
+    declared = svg_figure.canvas(reference)
+    if not task or not reference:
+        return source_defect("missing_prompt_or_svg", "prompt and svg are required")
+    if declared is None:
+        return source_defect("no_svg_canvas", "the reference SVG declares no canvas")
+    width, height = declared
+    config = {
+        "answer_path": CRAWLSHARK_ANSWER_PATH,
+        "canvas": [width, height],
+        "forbid_text": True,
+        "reference_path": f"/tests/{CRAWLSHARK_REFERENCE_RESOURCE}",
+    }
+    grader = ScriptGrader(
+        argv=("python3", "-c", CRAWLSHARK_GRADER_SOURCE),
+        cwd="/workspace",
+        env={"VERIFY_TASK_CONFIG": json.dumps(config, sort_keys=True)},
+        placement=AgentMachine(),
+        answer_path=None,
+        timeout=1800.0,
+    )
+    return TaskSpec(
+        id=row.id,
+        source=row.source,
+        context=ConversationInput(
+            events=(
+                TextMessage(
+                    role="user",
+                    content=CRAWLSHARK_PROMPT.format(task=task, width=width, height=height, path=CRAWLSHARK_ANSWER_PATH),
+                ),
+            )
+        ),
+        environment_requirements=docker_environment(CRAWLSHARK_DOCKERFILE),
+        resources=ResourceGroups(
+            verifier=(inline_resource(CRAWLSHARK_REFERENCE_RESOURCE, gzip.compress(reference.encode(), mtime=0)),)
+        ),
+        output_paths=(CRAWLSHARK_ANSWER_PATH,),
+        answer_type=AnswerType.FILE,
+        answer_format=PlainText(),
+        grader=grader,
+        tags=("agentic", "svg", "drawing"),
+    )
+
+
+def sources() -> list[RlDataSource]:
     return [
         _release(
             "Praha-Labs:tikz-qwen4-datikz-422k",
@@ -38,18 +132,23 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "diagram-rendering",
             ("agentic", "tikz", "latex"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for Praha-Labs/tikz-qwen4-datikz-422k: 20,000 distinct"
-                "eligible keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['Praha-Labs/tikz-qwen4-datikz-422k@e28d09cbdd717dfc0cb3e7b219135132fd446bf3']. Private"
-                "canonical release"
-                "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k@fad4884d86e5640236264a99ad991855929f5a9e."
+                "Full upstream training split of Praha-Labs/tikz-qwen4-datikz-422k converted to canonical"
+                " TaskSpecs with the #155 repair: 401,992 upstream rows, 401,978 published tasks, 14 dropped"
+                " by the content/leak screen. Upstream pin"
+                " ['Praha-Labs/tikz-qwen4-datikz-422k@e28d09cbdd717dfc0cb3e7b219135132fd446bf3']. Private"
+                " canonical release"
+                " open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repair-2fb25f65@"
+                "792949f0d7bcf406022d6334e766538fe2e574da."
             ),
-            "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k",
-            "fad4884d86e5640236264a99ad991855929f5a9e",
-            20000,
-            "87d10022fd1332daaae92719b544f572605f1d7df7e5d7613d9179a1a3021d9e",
+            "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repair-2fb25f65",
+            "792949f0d7bcf406022d6334e766538fe2e574da",
+            401978,
+            "e3490d0b05eb3623f89638d5aec886d55c71156850669450a90904a8440dbab1",
             ["apache-2.0"],
-            "Upstream source license: apache-2.0",
+            "license: apache-2.0",
+            upstream_rows=401992,
+            filter_reason=ReductionReason.CONTENT_FILTER,
+            manifest_subset_rows=20000,
         ),
         _release(
             "alea-institute:alea-web-svg",
@@ -61,18 +160,21 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "svg-rendering",
             ("agentic", "svg", "geometry"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for alea-institute/alea-web-svg: 20,000 distinct"
-                "eligible keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['alea-institute/alea-web-svg@f09291b2fc865ffaab910faa1ca96d64dbd18d4d']. Private canonical"
-                "release"
-                "open-athena/seed155-alea-institute-alea-web-svg@f9f05e4767f9c739c46c93817576874e8694e7e1."
+                "Full upstream training split of alea-institute/alea-web-svg converted to canonical TaskSpecs"
+                " with the #155 repair: 34,890 upstream rows, 34,890 published tasks, 0 dropped. Upstream pin"
+                " ['alea-institute/alea-web-svg@f09291b2fc865ffaab910faa1ca96d64dbd18d4d']. Private canonical"
+                " release"
+                " open-athena/seed155-alea-institute-alea-web-svg-repair-2fb25f65@"
+                "be5837e118373a739f505a6230266676b297cd16."
             ),
-            "open-athena/seed155-alea-institute-alea-web-svg",
-            "f9f05e4767f9c739c46c93817576874e8694e7e1",
-            20000,
-            "c428fc7ab691afd086f3b59b76f9c6ac0a9d1b08ec1719efca61b3dfba6afb5b",
+            "open-athena/seed155-alea-institute-alea-web-svg-repair-2fb25f65",
+            "be5837e118373a739f505a6230266676b297cd16",
+            34890,
+            "9474f056299e68daf9781ee54bea6202af237ac0257118d1d3a609c041e68e44",
             ["cc-by-4.0"],
-            "Upstream source license: cc-by-4.0",
+            "license: cc-by-4.0",
+            upstream_rows=34890,
+            manifest_subset_rows=20000,
         ),
         _release(
             "ccore:ThreeJS-3D-Scenes-v2",
@@ -84,39 +186,57 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "threejs",
             ("agentic", "threejs", "web"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for ccore/ThreeJS-3D-Scenes-v2: 5,000 distinct eligible"
-                "keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['370b2cf95727666a3ac570f7fdb3f63f4552d382']. Private canonical release"
-                "open-athena/seed155-ccore-threejs-3d-scenes-v2@02874d7a5f313879e6c76ad0880eb0ec38146cee."
+                "Full upstream default train split of ccore/ThreeJS-3D-Scenes-v2 converted to canonical"
+                " TaskSpecs with the #155 repair: 3,263 upstream train rows, 3,263 published tasks, 0 dropped;"
+                " the validation split (182) and duplicate previews config are held out. Upstream pin"
+                " ['ccore/ThreeJS-3D-Scenes-v2@370b2cf95727666a3ac570f7fdb3f63f4552d382']. Private canonical"
+                " release open-athena/seed155-ccore-threejs-3d-scenes-v2@abdb5830fa4dc8d50d2dc52dfe8e097cc48719de."
             ),
             "open-athena/seed155-ccore-threejs-3d-scenes-v2",
-            "02874d7a5f313879e6c76ad0880eb0ec38146cee",
-            5000,
-            "ec175348833a71430dfdcf60f8c2f2800c018d6a70eb09a9d8464299075c86d7",
+            "abdb5830fa4dc8d50d2dc52dfe8e097cc48719de",
+            3263,
+            "17509b3945a42f54aa65f54e3322f24e5d547f69e2ace73d31a801360c396216",
             ["mit"],
-            "Upstream source license: mit",
+            "license: mit",
+            upstream_rows=3263,
+            manifest_subset_rows=5000,
         ),
-        _release(
-            "crawlshark:text-to-svg",
-            SourceOrigin.CRAWLSHARK,
-            "text-to-svg",
-            None,
-            None,
-            "crawlshark/text-to-svg",
-            "svg-rendering",
-            ("agentic", "svg", "drawing"),
-            (
-                "Repaired seed-rollout agentic TaskSpecs for crawlshark/text-to-svg: 20,000 distinct eligible"
-                "keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['crawlshark/text-to-svg@83cc50128306547b9cd57db5cf962f427dcb553b']. Private canonical release"
-                "open-athena/seed155-crawlshark-text-to-svg@1739235ee81a8976c875a6766eebfdf0d3aad3e6."
+        RlDataSource(
+            pipeline=process_rows,
+            config=CurationRecipe(
+                name="crawlshark-text-to-svg",
+                source=HfSource(CRAWLSHARK, CRAWLSHARK_PIN, ("collections/**/train.parquet",), SourceFormat.PARQUET),
+                convert=convert_crawlshark,
+                version=RELEASE_VERSION,
+                intended_use=IntendedUse.TRAIN,
             ),
-            "open-athena/seed155-crawlshark-text-to-svg",
-            "1739235ee81a8976c875a6766eebfdf0d3aad3e6",
-            20000,
-            "02e3ff4c74cc2ef609cfb9daab5569cd88d37286e89b103a7212ae7c982ebc6d",
-            ["cc-by-sa-4.0"],
-            "Upstream source license: cc-by-sa-4.0",
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                origin=SourceOrigin.CRAWLSHARK,
+                upstream_dataset="text-to-svg",
+                upstream_name="crawlshark/text-to-svg",
+                build_path=UPSTREAM_RECIPE_BUILD_PATH,
+                family="svg-rendering",
+                tags=("agentic", "svg", "drawing"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                upstream_url=huggingface_dataset_url(CRAWLSHARK, CRAWLSHARK_PIN),
+                license_receipt=license_receipt(
+                    "crawlshark:text-to-svg",
+                    CRAWLSHARK,
+                    CRAWLSHARK_PIN,
+                    CRAWLSHARK_README_SHA256,
+                    ["cc-by-sa-4.0"],
+                    "license: cc-by-sa-4.0",
+                    resolved_at=RESOLVED_AT,
+                ),
+                notes=(
+                    "Full upstream training population of crawlshark/text-to-svg: every row in the pinned"
+                    " upstream train parquet files (all 20 configurations including the expanded icons"
+                    " collection; 1,603,138 train rows) is converted with the #155 SVG workspace repair and"
+                    " its reference drawing grader; validation/test splits are eval holdouts. #155 manifest"
+                    " subset provenance: provenance only, not a cap."
+                ),
+            ),
         ),
         _release(
             "dattasid:draftforge-cad-engineering-drawings",
@@ -128,18 +248,23 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "cad",
             ("agentic", "cad", "vision"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for dattasid/draftforge-cad-engineering-drawings: 32"
-                "distinct eligible keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['dattasid/draftforge-cad-engineering-drawings@c9bd71eaf44075f8a589f38297d5b4312cd9dafa']."
-                "Private canonical release"
-                "open-athena/seed155-dattasid-draftforge-cad-engineering-drawings@7d781e524347a835d6f34c24f91f80da12523fd6."
+                "Full upstream training split of dattasid/draftforge-cad-engineering-drawings converted to"
+                " canonical TaskSpecs with the #155 repair: 21,918 upstream train rows, 21,916 published tasks,"
+                " 2 dropped (oversized_image: 2). Upstream pin"
+                " ['dattasid/draftforge-cad-engineering-drawings@0bc085237c4abea45accacb01b27525e95417dc7']."
+                " Private canonical release"
+                " open-athena/seed155-dattasid-draftforge-cad-engineering-drawings-repair-2fb25f65@"
+                "28387cc4effafdb0ab785e89d18edacd970cdb8a."
             ),
-            "open-athena/seed155-dattasid-draftforge-cad-engineering-drawings",
-            "7d781e524347a835d6f34c24f91f80da12523fd6",
-            32,
-            "1c06a125ed77c64384d1279f2ac9554d7d367abcc3831dbb32cecc0701423fb5",
+            "open-athena/seed155-dattasid-draftforge-cad-engineering-drawings-repair-2fb25f65",
+            "28387cc4effafdb0ab785e89d18edacd970cdb8a",
+            21916,
+            "bb4064a5d1f66cb7f92f1b28bb9e4a6a451c172f1e22ab029896e24ea0cddff2",
             ["cc-by-4.0"],
-            "Upstream source license: cc-by-4.0",
+            "license: cc-by-4.0",
+            upstream_rows=21918,
+            filter_reason=ReductionReason.FAILED_REPAIR,
+            manifest_subset_rows=32,
         ),
         _release(
             "kyhe:spec-first-geometry-tikz",
@@ -151,18 +276,21 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "diagram-rendering",
             ("agentic", "tikz", "geometry"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for kyhe/spec-first-geometry-tikz: 16,242 distinct"
-                "eligible keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['kyhe/spec-first-geometry-tikz@7656a85f9dedd2338c310cf5c85f37064757f8bb']. Private canonical"
-                "release"
-                "open-athena/seed155-kyhe-spec-first-geometry-tikz@9eae2567bc20050b1a31f1023e4cd69a525223c1."
+                "Full upstream training configs of kyhe/spec-first-geometry-tikz converted to canonical"
+                " TaskSpecs with the #155 repair: 16,242 upstream train rows, 16,242 published tasks, 0 dropped;"
+                " evaluation configs are held out. Upstream pin"
+                " ['kyhe/spec-first-geometry-tikz@7656a85f9dedd2338c310cf5c85f37064757f8bb']. Private canonical"
+                " release"
+                " open-athena/seed155-kyhe-spec-first-geometry-tikz@9eae2567bc20050b1a31f1023e4cd69a525223c1."
             ),
             "open-athena/seed155-kyhe-spec-first-geometry-tikz",
             "9eae2567bc20050b1a31f1023e4cd69a525223c1",
             16242,
             "e65f6148d5f28d67239edbb45e40a3609c67a0302e1450af1a5be1ed55facd94",
             ["apache-2.0"],
-            "Upstream source license: apache-2.0",
+            "license: apache-2.0",
+            upstream_rows=16242,
+            manifest_subset_rows=16242,
         ),
         _release(
             "piyushgupta53:english-to-latex-notation-sft",
@@ -174,18 +302,22 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "math-notation",
             ("agentic", "latex", "math"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for piyushgupta53:english-to-latex-notation-sft: 20,000"
-                "distinct eligible keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['piyushgupta53/english-to-latex-notation-sft@9301953a5c7928b4a6cc34f1eb5ac580bf2228b9']."
-                "Private canonical release"
-                "open-athena/seed155-piyushgupta53-english-to-latex-notation-sft@dda21a1f3347ca6e4b0fb2a9eb49546a8a30a686."
+                "Full upstream training split of piyushgupta53:english-to-latex-notation-sft converted to"
+                " canonical TaskSpecs with the #155 repair: 22,460 upstream train rows, 22,460 published tasks,"
+                " 0 dropped; 2,496 validation rows held out as an eval split. Upstream pin"
+                " ['piyushgupta53/english-to-latex-notation-sft@9301953a5c7928b4a6cc34f1eb5ac580bf2228b9']."
+                " Private canonical release"
+                " open-athena/seed155-piyushgupta53-english-to-latex-notation-sft-repair-2fb25f65@"
+                "43bee40e6a72af291cb97f04d63e868d5a973b00."
             ),
-            "open-athena/seed155-piyushgupta53-english-to-latex-notation-sft",
-            "dda21a1f3347ca6e4b0fb2a9eb49546a8a30a686",
-            20000,
-            "b3d371f6a107bfb1af9454f1441e0d9ed7ee980bc613addd4cfc948463296c10",
+            "open-athena/seed155-piyushgupta53-english-to-latex-notation-sft-repair-2fb25f65",
+            "43bee40e6a72af291cb97f04d63e868d5a973b00",
+            22460,
+            "c37b1063b51a2c5bdfad3833fa0a40d253acc1c425956f5e7d99e4526ffb82ba",
             ["apache-2.0"],
-            "Upstream source license: apache-2.0",
+            "license: apache-2.0",
+            upstream_rows=22460,
+            manifest_subset_rows=20000,
         ),
         _release(
             "vinod-anbalagan:chart-reasoning-verified",
@@ -197,17 +329,21 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "chart-reasoning",
             ("agentic", "vision", "chart"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for vinod-anbalagan/chart-reasoning-verified: 32"
-                "distinct eligible keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['vinod-anbalagan/chart-reasoning-verified@05eaa0153e41abcdcc76879bbcc1f6b0db3e2f27']. Private"
-                "canonical release"
-                "open-athena/seed155-vinod-anbalagan-chart-reasoning-verified@00dffc18130f6b9c8ae2988df53516c1468fe290."
+                "Full upstream training split of vinod-anbalagan/chart-reasoning-verified converted to canonical"
+                " TaskSpecs with the #155 repair: 6,883 upstream train rows, 6,883 published tasks, 0 dropped;"
+                " validation (298) and test (319) rows held out. Upstream pin"
+                " ['vinod-anbalagan/chart-reasoning-verified@05eaa0153e41abcdcc76879bbcc1f6b0db3e2f27']."
+                " Private canonical release"
+                " open-athena/seed155-vinod-anbalagan-chart-reasoning-verified-repair-2fb25f65@"
+                "66b7f7e190e2df681472cc894bf616dbcb4285df."
             ),
-            "open-athena/seed155-vinod-anbalagan-chart-reasoning-verified",
-            "00dffc18130f6b9c8ae2988df53516c1468fe290",
-            32,
-            "396c7661c611abf74b0c588c1459e050b47f7905ac744d57fb7bd3bf7680e928",
+            "open-athena/seed155-vinod-anbalagan-chart-reasoning-verified-repair-2fb25f65",
+            "66b7f7e190e2df681472cc894bf616dbcb4285df",
+            6883,
+            "6cafb25541ce6e4be255eab9725445ddb95610376c89f986cbdbdb6cecc62f25",
             ["cc-by-4.0"],
-            "Upstream source license: cc-by-4.0",
+            "license: cc-by-4.0",
+            upstream_rows=6883,
+            manifest_subset_rows=32,
         ),
     ]
