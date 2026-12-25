@@ -22,8 +22,7 @@ pulls it, and the backends differ in what they can authenticate:
   `cr.hf.co/open-athena` container repository is pullable there. The sealed
   SWE-rebench cohort pins its base images that way
   ([`../datasets/swe_rebench_v2/sealed.py`](../datasets/swe_rebench_v2/sealed.py)).
-- An Iris worker sandbox pulls the image with the task pod's Kubernetes pull
-  policy, and the pod names no registry pull secret
+- An Iris worker sandbox pulls task images without registry credentials
   ([`../../../../lib/iris/src/iris/cluster/backends/k8s/tasks.py`](../../../../lib/iris/src/iris/cluster/backends/k8s/tasks.py)),
   so an image an Iris worker runs must be publicly pullable.
 
