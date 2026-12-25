@@ -272,13 +272,20 @@ def main(
         create_timeout=1800.0,
     )
     async def _probe_with_retry(self, target):
-        for attempt in range(3):
+        retryable = ("start_failed", "setup_failed", "timeout_undersized")
+        for attempt in range(4):
             try:
-                return await original_probe(self, target)
+                result = await original_probe(self, target)
             except ConnectionError:
-                if attempt == 2:
+                if attempt == 3:
                     raise
                 await asyncio.sleep(5 * (attempt + 1))
+                continue
+            if result.status in retryable and attempt < 3:
+                await asyncio.sleep(5 * (attempt + 1))
+                continue
+            return result
+        raise RuntimeError("Daytona start probe retries exhausted")
 
     from experiments.post_training.atlas_v2.adapters.daytona_env import DaytonaStartProber as _Prober  # noqa: PLC0415
 
