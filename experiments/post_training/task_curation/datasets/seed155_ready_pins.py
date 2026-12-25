@@ -14,15 +14,16 @@ from experiments.post_training.task_curation.datasets.seed155_pin_release import
 from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
 
 RELEASE_VERSION = "2026.12.24.2"
+REPIN_RELEASE_VERSION = "2026.12.25.1"
 RESOLVED_AT = "2026-12-25T05:05:00+00:00"
 BUILD_PATH = "Pinned repaired #155 rollout TaskSpec release"
 
 CLI_GYM_REPO = "open-athena/seed155-cli-gym-repair-2fb25f65"
-CLI_GYM_REVISION = "60b5274236787387c1904ad30fa43224d2dd6260"
+CLI_GYM_REVISION = "d0855ff5ba221e2596f09e8e372237e2ab521464"
 FINANCE_TOOL_CALLING_REPO = "open-athena/seed155-nvidia-nemotron-rl-finance-tool-calling-v1-repair-2fb25f65"
 FINANCE_TOOL_CALLING_REVISION = "fd5e1978a2d8fdafa49719207cb97562eb6db579"
 PROGRAMGYM_REPO = "open-athena/seed155-programgym-programgym-1648"
-PROGRAMGYM_REVISION = "3023ac5b2c13d7045c6fe75def94b017dacf5971"
+PROGRAMGYM_REVISION = "e11fe00318af3736b78c6e43ca42fb39ec2183ae"
 
 _release = partial(
     release,
@@ -55,6 +56,7 @@ def sources() -> list[RlDataSource]:
             "e5678e9e5433e7826c99231faa960627e9300772f9a582c645d21f67182df930",
             ["apache-2.0"],
             "Upstream source license: apache-2.0",
+            release_version=REPIN_RELEASE_VERSION,
         ),
         _release(
             "Nvidia:Nemotron-RL-Finance-Tool-Calling-v1",
@@ -99,8 +101,9 @@ def sources() -> list[RlDataSource]:
             PROGRAMGYM_REPO,
             PROGRAMGYM_REVISION,
             8,
-            "ddc48382f1266016c8b652c046095e36cf8ce28d85b8d4c132a1240fb5af6e61",
+            "37b829ba1a81e987f342a160e679268835be79d79369ee5b9b2d5233724c4e59",
             ["mit"],
             "Upstream source license: mit",
+            release_version=REPIN_RELEASE_VERSION,
         ),
     ]
