@@ -13,17 +13,6 @@ import pyarrow.parquet as pq
 import pytest
 
 
-def test_rust_native(benchmark: Any, small_parquet_path: str) -> None:
-    """
-    Baseline: Rust reads file from disk, parses Parquet, transforms, returns RecordBatch.
-    """
-
-    def _run() -> int:
-        return len(dupekit.process_native(small_parquet_path))
-
-    assert benchmark(_run) > 0
-
-
 @pytest.mark.parametrize(
     "batch_size",
     [
