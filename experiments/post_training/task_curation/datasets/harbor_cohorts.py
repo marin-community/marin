@@ -8,8 +8,11 @@ Harbor's instruction, environment, tests, solution and timeouts become the task 
 whose package declares something the importer cannot run is deferred as an unsupported feature. A
 release that stages package archives is read as one archive per row, in the shape
 ``harbor_packages.package_rows`` yields; ``laion/rts-1k-rootless-apptainer`` holds one package directory
-per task, so ``HarborRepoSource`` stages it. ``PrimeIntellect/Scale-SWE-Verified`` ships verified rows
-rather than packages, so its converter writes the package its row describes before lowering it.
+per task, so ``HarborRepoSource`` stages it. ``Zhongzhi1228/Recursive-Task-Synthesis`` shards its
+37,484 packages into repository tars, so ``HfSource`` reads one package archive per row through
+``harbor_packages.staged_tar_package_rows``.
+``PrimeIntellect/Scale-SWE-Verified`` ships verified rows rather than packages, so its converter writes
+the package its row describes before lowering it.
 
 Each image a package names is pinned to the digest the registry serves when the conversion runs, through
 the importer's ``resolve_image_digest``; ``image_digest`` keeps one resolution per reference per process.
@@ -17,6 +20,7 @@ A conversion job therefore needs egress to ``REGISTRY_HOSTS``, which the declara
 ``web_hosts``.
 """
 
+import base64
 import json
 from functools import cache
 from pathlib import Path
@@ -24,15 +28,31 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import tomlkit
+from finestore.rl.curation import huggingface_dataset_url
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
+from shellbox.image import InlineFile, TaskResource
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.images import resolve_image_digest
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, image_references, lower_package
-from taskcompendium.models import TaskSpec
+from taskcompendium.importers.harbor.sources import pinner
+from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
-from experiments.post_training.task_curation.harbor_packages import package_rows
+from experiments.post_training.task_curation.calibforge_fixtures import (
+    NORMALIZED_CPUS,
+    NORMALIZED_MEMORY_MB,
+    NORMALIZED_STORAGE_MB,
+    pack_tar,
+)
+from experiments.post_training.task_curation.environment_fidelity import (
+    SETUP_ROOT,
+    EnvironmentLoweringError,
+    PackageOverlay,
+    compile_package_environment,
+)
+from experiments.post_training.task_curation.harbor_packages import package_rows, staged_tar_package_rows
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 from experiments.post_training.task_curation.task_tars import open_task_tar
@@ -56,6 +76,26 @@ SCALE_SWE = "PrimeIntellect/Scale-SWE-Verified"
 SCALE_SWE_REVISION = "2c29b67e0ea4d7819f60d8a10d7475a7ad89ccd6"
 RST = "laion/rts-1k-rootless-apptainer"
 RST_REVISION = "6dbb24eedc0d7ffe5431e1b052b0de8e19eaf6fe"
+RTS_UPSTREAM = "Zhongzhi1228/Recursive-Task-Synthesis"
+RTS_UPSTREAM_REVISION = "be44f96808d5a9b599d5cb024341ff00091adeb7"
+RTS_UPSTREAM_SOURCE = f"Zhongzhi1228:{RTS_UPSTREAM}"
+"""The full upstream release the laion RTS-1K subset is drawn from."""
+RTS_UPSTREAM_LICENSE_SHA256 = "d557539df68e771cc1eedcc91d13f70fca930e508d11eedcafa4b15db49e3744"
+RTS_UPSTREAM_LICENSE_QUOTE = "Creative Commons Attribution 4.0 International"
+"""The pinned release's licence document, its digest and the line that names the licence."""
+RTS_UPSTREAM_SNAPSHOT_COUNT = 85
+RTS_UPSTREAM_SNAPSHOT_BASIS = (
+    "Shellbox snapshot_identity over the overlay-consolidated rows: distinct digest-pinned base "
+    f"images at the normalized {NORMALIZED_CPUS} CPU / {NORMALIZED_MEMORY_MB} MiB / "
+    f"{NORMALIZED_STORAGE_MB} MiB task shape"
+)
+RTS_UPSTREAM_RECIPE_VERSION = "2026.12.23.1"
+
+OVERLAY_ARCHIVE = "harbor-environment-fixtures.tar.gz"
+OVERLAY_SCRIPT = "harbor-environment-setup.sh"
+SETUP_RESOURCE_PREFIX = SETUP_ROOT.lstrip("/")
+"""The per-task setup archive and script staged under the Harbor setup root."""
+
 
 SCALE_SWE_SETUP_TIMEOUT = 1800.0
 SCALE_SWE_AGENT_TIMEOUT = 7200.0
@@ -185,6 +225,87 @@ def lower_directory(directory: Path, row: RawRow, job: JobSettings = JobSettings
         ).task
     except UnsupportedHarborFeature as error:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
+
+
+def _normalized_requirements(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
+    """Place the task on the cohort's one shape so each base image is one snapshot identity.
+
+    Shellbox names a snapshot after its image and its rounded resources, so the cohort
+    pins every task to ``NORMALIZED_CPUS``, ``NORMALIZED_MEMORY_MB`` and
+    ``NORMALIZED_STORAGE_MB`` and admits a package's larger declaration at that shape.
+    """
+    return requirements.model_copy(
+        update={
+            "cpus": NORMALIZED_CPUS,
+            "memory_mb": NORMALIZED_MEMORY_MB,
+            "storage_mb": NORMALIZED_STORAGE_MB,
+        }
+    )
+
+
+def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
+    requirements = task.environment_requirements
+    reference = overlay.base_reference
+    pinned = pinner({reference: image_digest(reference)})(reference)
+    setup_command = f"sh {SETUP_ROOT}/{OVERLAY_SCRIPT}"
+    contents = {name: fixture.content for name, fixture in overlay.fixture_files.items()}
+    modes = {name: fixture.mode for name, fixture in overlay.fixture_files.items()}
+    archive_resource = TaskResource(
+        path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_ARCHIVE}",
+        source=InlineFile(content_base64=base64.b64encode(pack_tar(contents, modes)).decode("ascii")),
+        mode="0644",
+    )
+    script_resource = TaskResource(
+        path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_SCRIPT}",
+        source=InlineFile(content_base64=base64.b64encode(overlay.setup_script.encode()).decode("ascii")),
+        mode="0644",
+    )
+    reserved = {archive_resource.path, script_resource.path}
+    if any(resource.path in reserved for resource in task.resources.worker):
+        raise EnvironmentLoweringError("requires_reserved_setup_path_support")
+    environment = _normalized_requirements(requirements).model_copy(
+        update={
+            "docker_image": pinned,
+            "docker_build": None,
+            "setup_commands": (setup_command, *requirements.setup_commands),
+            "environment_variables": {
+                **overlay.environment_variables,
+                **requirements.environment_variables,
+            },
+        }
+    )
+    resources = task.resources.model_copy(update={"worker": (*task.resources.worker, archive_resource, script_resource)})
+    return task.model_copy(update={"environment_requirements": environment, "resources": resources})
+
+
+def convert_package_with_shared_bases(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    """Lower one package onto its shared pinned base and per-task setup overlay.
+
+    A package that already names a prebuilt image keeps it and only normalizes the task shape.
+    """
+    with TemporaryDirectory(prefix="harbor-cohort-") as root:
+        directory = Path(root) / row.data["name"]
+        with open_task_tar(row.data["archive"]) as package:
+            package.extractall(directory, filter="data")
+        task = lower_directory(directory, row)
+        if isinstance(task, ImportRejection):
+            return task
+        if task.environment_requirements.docker_build is None:
+            environment = _normalized_requirements(task.environment_requirements)
+            return task.model_copy(update={"environment_requirements": environment})
+        try:
+            overlay = compile_package_environment(
+                directory / "environment",
+                archive_name=OVERLAY_ARCHIVE,
+                script_name=OVERLAY_SCRIPT,
+            )
+            return _overlay_task(task, overlay)
+        except EnvironmentLoweringError as error:
+            return ImportRejection(
+                kind=ImportFailureKind.UNSUPPORTED,
+                reason="harbor_feature",
+                detail=f"environment_overlay:{error}",
+            )
 
 
 def convert_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -377,10 +498,73 @@ def _rst() -> RlDataSource[CurationRecipe]:
     )
 
 
+def rts_upstream_license_receipt() -> LicenseReceipt:
+    """The upstream release's own CC BY 4.0 document at the pinned commit."""
+    return LicenseReceipt(
+        source_id=RTS_UPSTREAM_SOURCE,
+        dataset_id=RTS_UPSTREAM,
+        revision=RTS_UPSTREAM_REVISION,
+        resolved_at="2026-12-22T23:10:00+00:00",
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[
+            LicenseEvidence(
+                url=f"https://huggingface.co/datasets/{RTS_UPSTREAM}/blob/{RTS_UPSTREAM_REVISION}/LICENSE",
+                kind="licence_file",
+                sha256=RTS_UPSTREAM_LICENSE_SHA256,
+                license_ids=["cc-by-4.0"],
+                quoted_lines=[RTS_UPSTREAM_LICENSE_QUOTE],
+            )
+        ],
+        bundled_third_party=False,
+        model_generated_outputs=True,
+    )
+
+
+def _rts_upstream() -> RlDataSource[CurationRecipe]:
+    return RlDataSource(
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            origin=SourceOrigin.ZHONGZHI1228,
+            upstream_dataset=RTS_UPSTREAM,
+            upstream_name="Recursive Task Synthesis validated command-line tasks",
+            upstream_url=huggingface_dataset_url(RTS_UPSTREAM, RTS_UPSTREAM_REVISION),
+            family="terminal",
+            task_format=TaskFormat.HARBOR,
+            build_path="Harbor packages staged from each shard of the pinned repository tars",
+            tags=("agentic", "harbor", "recursive-task-synthesis"),
+            license_receipt=rts_upstream_license_receipt(),
+            daytona_snapshot_count=RTS_UPSTREAM_SNAPSHOT_COUNT,
+            daytona_count_basis=RTS_UPSTREAM_SNAPSHOT_BASIS,
+            notes=(
+                "The 37,484 command-line task packages the publisher released through recursive synthesis "
+                "and executable validation, each lowered exactly as the laion RTS-1K subset it contains. "
+                "Each Dockerfile build is replayed as a digest-pinned base image plus a per-task setup "
+                "overlay, collapsing the release's build contexts onto its shared base images."
+            ),
+        ),
+        config=CurationRecipe(
+            name="harbor-rts-upstream",
+            version=RTS_UPSTREAM_RECIPE_VERSION,
+            source=HfSource(
+                RTS_UPSTREAM,
+                RTS_UPSTREAM_REVISION,
+                ("data/tasks-*.tar",),
+                SourceFormat.GENERATED,
+                read=staged_tar_package_rows,
+            ),
+            convert=convert_package_with_shared_bases,
+            intended_use=IntendedUse.TRAIN,
+            web_hosts=REGISTRY_HOSTS,
+        ),
+        pipeline=process_rows,
+    )
+
+
 def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
         *(_fweindel_release(*release) for release in FWEINDEL_RELEASES),
         _pdbthink(),
         _scale_swe(),
         _rst(),
+        _rts_upstream(),
     ]
