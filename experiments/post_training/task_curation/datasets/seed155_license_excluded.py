@@ -14,10 +14,10 @@ whole card, which is where a reader confirms no license declaration.
 """
 
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.models import IntendedUse
 
-from experiments.post_training.task_curation.license_cards import readme_license_receipt
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -56,14 +56,23 @@ def _excluded_dataset(
             tags=(*tags, EXCLUDED_TAG),
             notes=notes,
             dataset=SourceReference(upstream_name, revision, huggingface_dataset_url(upstream_name, revision)),
-            license_receipt=readme_license_receipt(
-                source_id,
-                upstream_name,
-                revision,
+            license_receipt=LicenseReceipt(
+                source_id=source_id,
+                dataset_id=upstream_name,
+                revision=revision,
                 resolved_at=RESOLVED_AT,
-                readme_sha256=readme_sha256,
-                license_ids=license_ids,
-                readme_quote=license_line,
+                resolver_version=LICENSE_RESOLVER_VERSION,
+                evidence=[
+                    LicenseEvidence(
+                        url=f"https://huggingface.co/datasets/{upstream_name}/blob/{revision}/README.md",
+                        kind="readme_license",
+                        sha256=readme_sha256,
+                        license_ids=list(license_ids),
+                        quoted_lines=[license_line],
+                    )
+                ],
+                bundled_third_party=False,
+                model_generated_outputs=False,
             ),
         )
     )

@@ -11,15 +11,36 @@ license line on the pinned release card, recorded from the upstream source's lic
 from dataclasses import replace
 
 from finestore.rl.curation import huggingface_dataset_url
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.license_cards import readme_license_receipt
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
 RELEASE_VERSION = "2026.12.24.1"
 RESOLVED_AT = "2026-12-24T21:50:00+00:00"
+
+
+def _license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line):
+    return LicenseReceipt(
+        source_id=source_id,
+        dataset_id=repo,
+        revision=revision,
+        resolved_at=RESOLVED_AT,
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[
+            LicenseEvidence(
+                url=f"https://huggingface.co/datasets/{repo}/blob/{revision}/README.md",
+                kind="readme_license",
+                sha256=readme_sha256,
+                license_ids=list(license_ids),
+                quoted_lines=[license_line],
+            )
+        ],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
 
 
 def _release(
@@ -58,15 +79,7 @@ def _release(
         tags=tags,
         task_format=TaskFormat.TASKCOMPENDIUM,
         upstream_url=huggingface_dataset_url(repo, revision),
-        license_receipt=readme_license_receipt(
-            source_id,
-            repo,
-            revision,
-            resolved_at=RESOLVED_AT,
-            readme_sha256=readme_sha256,
-            license_ids=license_ids,
-            readme_quote=license_line,
-        ),
+        license_receipt=_license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line),
         notes=f"{notes} Repair commit {REPAIR_COMMIT}.",
     )
     return RlDataSource(info=replace(info, dataset=cohort.dataset), config=cohort, pipeline=import_canonical_prebuilt)
