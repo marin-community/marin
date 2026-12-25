@@ -472,8 +472,10 @@ revision that differs only in the image string.
 2. Build it in-region on `cw-us-east-02a` with a pinned Kaniko executor. Pods
    have no Docker daemon and reject the `DOCKER_ACCESS` profile, and `gcr.io`
    does not resolve there, so pin a GHCR-published executor. Without write
-   access to the destination, build with `--no-push --tar-path` and keep the
-   archive and its receipt under the campaign root.
+   access to the destination, build with `--no-push --tar-path=<archive>
+   --destination=<owner>/<name>:<tag>`: `--no-push` skips the push, and the
+   executor still requires a destination to name the image the archive carries.
+   Keep the archive and its receipt under the campaign root.
 3. Create the destination repository as private before pushing with
    `POST https://huggingface.co/api/containers/<owner>/<name>` and
    `{"private": true}`. A push does not create the repository: a push to a name
