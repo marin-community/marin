@@ -233,11 +233,38 @@ class EnvBuilder(Protocol):
     def build_and_time(self, env: UniqueEnvSpec) -> EnvBuildResult: ...
 
 
+_DOCKERFILE_HEREDOC_RE = re.compile(r"<<-?\s*(?P<quote>['\"]?)(?P<marker>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)")
+
+
+def _strip_dockerfile_heredoc_bodies(dockerfile: str) -> str:
+    """Drop Dockerfile heredoc bodies so embedded source lines are not parsed as instructions."""
+    kept: list[str] = []
+    terminator: str | None = None
+    pending_marker: str | None = None
+    for raw in dockerfile.splitlines():
+        if terminator is not None:
+            if raw.lstrip("\t").strip() == terminator:
+                terminator = None
+            continue
+        kept.append(raw)
+        if re.match(r"\s*(?:RUN|COPY|ADD)\s", raw, re.IGNORECASE):
+            match = _DOCKERFILE_HEREDOC_RE.search(raw)
+            if match is not None:
+                pending_marker = match.group("marker")
+        if raw.rstrip().endswith("\\"):
+            continue
+        if pending_marker is not None:
+            terminator = pending_marker
+            pending_marker = None
+    return "\n".join(kept)
+
+
 def static_check_dockerfile(env: UniqueEnvSpec) -> str | None:
     """Reject empty Dockerfiles, missing/unpinned/:latest FROM images, --privileged, or non-positive startup timeout."""
+    dockerfile = _strip_dockerfile_heredoc_bodies(env.dockerfile)
     try:
-        lines = dockerfile_lines(env.dockerfile)
-        instructions = dockerfile_instructions(env.dockerfile)
+        lines = dockerfile_lines(dockerfile)
+        instructions = dockerfile_instructions(dockerfile)
     except ValueError as exc:
         return str(exc)
 
