@@ -34,7 +34,6 @@ from marin.inference.config import (
     ServedModelConfig,
     VllmEngineConfig,
     VllmLauncherType,
-    VllmRouterConfig,
     VllmSource,
 )
 from marin.inference.vllm_backend import vllm_launcher
@@ -277,15 +276,12 @@ def _vllm_engine_config(
         raise ValueError("model-specific vLLM source and plugins require GPU serving")
     source = serve.vllm_source or (VllmSource.MARIN_FORK if platform is Platform.GPU else VllmSource.UPSTREAM)
     router = (
-        VllmRouterConfig(
-            request_timeout_seconds=(
-                max(VllmRouterConfig.request_timeout_seconds, math.ceil(request_timeout_seconds))
-                if request_timeout_seconds is not None
-                else VllmRouterConfig.request_timeout_seconds
-            )
+        replace(
+            serve.router,
+            request_timeout_seconds=max(serve.router.request_timeout_seconds, math.ceil(request_timeout_seconds)),
         )
-        if serve.session_router
-        else None
+        if serve.router is not None and request_timeout_seconds is not None
+        else serve.router
     )
     return VllmEngineConfig(
         launcher=launcher,
@@ -363,12 +359,7 @@ def inference_config_for_model(
     # while a broker worker runs one single-task server. Serve those directly; a failed
     # host stops the whole server, and the evaluator's retries are the recovery.
     multihost_tpu = accelerator.tpu_type is not None and get_tpu_topology(accelerator.tpu_type).vm_count > 1
-    if (
-        broker is None
-        and not serve.session_router
-        and not multihost_tpu
-        and (geometry is None or geometry.task_count == 1)
-    ):
+    if broker is None and serve.router is None and not multihost_tpu and (geometry is None or geometry.task_count == 1):
         # Keep downstream deadlines beyond the evaluator budget, with time to relay the response.
         broker = BrokerConfig(
             worker=InferenceWorkerConfig(
