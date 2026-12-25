@@ -961,7 +961,8 @@ def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
     is kept and fails validation rather than silently losing its meaning.
 
     For every schema version, a script grader's explicit null on a field whose declared type
-    cannot hold null is dropped so the field takes its default; nullable fields keep their null.
+    cannot hold null is dropped, so a field with a default takes it and a required field fails as
+    missing. Nullable fields keep their null.
     """
     if payload.get("schema_version") == UPGRADABLE_SCHEMA_VERSION:
         payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
