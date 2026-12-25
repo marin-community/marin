@@ -19,8 +19,10 @@ TARGET_BOOK = Path("/tests/target.xlsx")
 def _normalize(value: object) -> object:
     if value is None:
         return ""
-    if isinstance(value, float):
-        return round(value, 4)
+    if isinstance(value, bool):
+        return str(value).strip()
+    if isinstance(value, (int, float)):
+        return round(float(value), 4)
     return str(value).strip()
 
 

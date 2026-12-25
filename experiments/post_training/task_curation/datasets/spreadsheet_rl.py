@@ -22,11 +22,13 @@ from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.models import (
-    AgentMachine,
     AnswerType,
+    ArtifactKind,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
+    GraderMachine,
+    MissingArtifactPolicy,
     PlainText,
     ResourceGroups,
     RewardFile,
@@ -34,6 +36,7 @@ from taskcompendium.models import (
     ScriptGrader,
     TaskSpec,
     TextMessage,
+    VerifierArtifact,
 )
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
@@ -46,7 +49,7 @@ DATASET = "Spreadsheet-RL"
 REPO = "Spreadsheet-RL/Spreadsheet-RL"
 REVISION = "e6a1764ce3e0b34bbd5ddd08328d12ad3dc8c952"
 SOURCE_ID = source_identifier(SourceOrigin.SPREADSHEET_RL, DATASET, "train", None)
-VERSION = "2026.12.24.1"
+VERSION = "2026.12.25.1"
 GRADE_SCRIPT = Path(__file__).with_name("spreadsheet_rl_grade.py").read_text(encoding="utf-8")
 README_SHA256 = "9f318fb935f34ebce27a380798114aefb3dd7170bf6f11203bc5e60613baca5a"
 WORKSPACE = "/workspace"
@@ -74,7 +77,7 @@ WORKDIR {WORKSPACE}
 
 def _read_workbooks(context: ConversionContext, task_id: str) -> tuple[bytes, bytes]:
     path = context.inputs[SPREADSHEETS_INPUT] / WORKBOOK_ENTRY
-    with zipfile.ZipFile(str(path)) as archive:
+    with path.open("rb") as stream, zipfile.ZipFile(stream) as archive:
         return archive.read(f"{task_id}/input.xlsx"), archive.read(f"{task_id}/target.xlsx")
 
 
@@ -144,7 +147,20 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
         cwd="/",
-        placement=AgentMachine(),
+        placement=GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.encode()),)),
+            ),
+            artifacts=(
+                VerifierArtifact(
+                    source=f"{workspace}/{WORKBOOK_NAME}",
+                    target=f"{workspace}/{WORKBOOK_NAME}",
+                    kind=ArtifactKind.FILE,
+                    missing=MissingArtifactPolicy.SKIP,
+                ),
+            ),
+        ),
         answer_path=None,
         reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
         timeout=600.0,

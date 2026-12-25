@@ -5,7 +5,7 @@ import json
 import zipfile
 
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.models import AgentMachine, FileReward, ScriptGrader, Source, TaskSpec
+from taskcompendium.models import ArtifactKind, FileReward, GraderMachine, ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskcompendium.runtime.resources import resource_bytes
@@ -50,8 +50,11 @@ def test_conversion_stages_workbooks_and_preserves_messages(tmp_path):
     assert verifier["target.xlsx"] == b"target-book"
     assert json.loads(verifier["meta.json"])["answer_position"] == "Entries'!J2:J41,Summary'!B3:E12"
     assert isinstance(task.grader, ScriptGrader)
-    assert isinstance(task.grader.placement, AgentMachine)
+    assert isinstance(task.grader.placement, GraderMachine)
     assert isinstance(task.grader.reward, FileReward)
+    assert [(a.source, a.target, a.kind) for a in task.grader.placement.artifacts] == [
+        ("/workspace/data.xlsx", "/workspace/data.xlsx", ArtifactKind.FILE)
+    ]
 
 
 def test_missing_archive_entry_and_non_train_split_are_rejected(tmp_path):
