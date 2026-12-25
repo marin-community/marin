@@ -17,12 +17,12 @@ An eligible job alerts when either condition holds:
 
 The first case is labeled `training_stalled`; the second is `initializing_stale`. Missing and stale optimizer progress share one label so a delayed sample cannot replace one firing alert instance with another. Finished and progressing jobs emit zero-valued rows, which removes the firing series and resolves its original fingerprint. An idle fleet also emits an explicit zero.
 
-A run whose newest sample of these metrics is more than ten minutes old is labeled
-`telemetry_gone` and emits a zero. [`TrainingTelemetryGone`](hero-run-health-alerts.md)
-can page when the last phase was training. If the last phase was initializing, both
-rules stay quiet while that stale phase row is in the 24-hour lookback. Check Iris
-task state and logs for a run stuck in that window.
-[Startup alert coverage](https://github.com/marin-community/marin/issues/12479) tracks this gap.
+A run whose last phase was training and whose newest sample of these metrics is more than ten
+minutes old is labeled `telemetry_gone` and emits a zero, because
+[`TrainingTelemetryGone`](hero-run-health-alerts.md) pages that silence. A run that goes silent
+after any other phase stays under the two conditions above. If its last phase was initializing, it
+reaches `initializing_stale` once its attempt has run for 45 minutes, as a run that has published
+nothing does.
 
 The bridge derives `hero-20260819` from the root job, then queries the structured `run_id` column with exact equality from `levanter.metrics`. Finelog uses that predicate to prune exact run partitions. With concurrent hero runs the bridge emits one `run_id IN (...)` predicate rather than a broad pattern scan. The newest `phase` row in the trailing day selects one `execution_uid`; the indexed `step` column and `progress_time_seconds` from older task attempts cannot keep the run healthy. Iris derives `execution_uid` from the controller-minted `attempt_uid`, which stays unique if a new controller uses the same numeric task attempt. Progress spans 30 minutes so a sample remains observable after crossing the 15-minute stall threshold.
 

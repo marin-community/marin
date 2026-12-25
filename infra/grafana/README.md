@@ -652,8 +652,10 @@ run with no signal that it happened, which is what `iris_state_stale` reports.
 One `levanter.metrics` scan per cache interval feeds all three, reduced over the
 newest execution process zero reports so a retry cannot mix two attempts; the
 loss-jump check filters its two windows to that execution for the same reason.
-`TrainingProgressStalled` labels a silent run `telemetry_gone` and emits a zero
-rather than firing beside `TrainingTelemetryGone`, so one outage stays one page.
+`TrainingProgressStalled` labels a run that went silent while training
+`telemetry_gone` and emits a zero rather than firing beside `TrainingTelemetryGone`,
+so one outage stays one page. A run that went silent while initializing reaches the
+stall rule's 45-minute initialization timeout.
 A warning-only Zephyr rule reads fresh
 `progress_time_seconds` rows from `service=zephyr` telemetry. It waits 45 minutes after a
 stage start or shard completion, then remains pending for five minutes. The
