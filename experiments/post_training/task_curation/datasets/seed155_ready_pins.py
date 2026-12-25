@@ -14,16 +14,16 @@ from experiments.post_training.task_curation.datasets.seed155_pin_release import
 from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
 
 RELEASE_VERSION = "2026.12.24.2"
-REPIN_RELEASE_VERSION = "2026.12.25.1"
+REPIN_RELEASE_VERSION = "2026.12.25.2"
 RESOLVED_AT = "2026-12-25T05:05:00+00:00"
 BUILD_PATH = "Pinned repaired #155 rollout TaskSpec release"
 
 CLI_GYM_REPO = "open-athena/seed155-cli-gym-repair-2fb25f65"
-CLI_GYM_REVISION = "d0855ff5ba221e2596f09e8e372237e2ab521464"
+CLI_GYM_REVISION = "bab3d8f64b165d0387cd1bdd9bfc00953ab1dd3a"
 FINANCE_TOOL_CALLING_REPO = "open-athena/seed155-nvidia-nemotron-rl-finance-tool-calling-v1-repair-2fb25f65"
 FINANCE_TOOL_CALLING_REVISION = "fd5e1978a2d8fdafa49719207cb97562eb6db579"
 PROGRAMGYM_REPO = "open-athena/seed155-programgym-programgym-1648"
-PROGRAMGYM_REVISION = "e11fe00318af3736b78c6e43ca42fb39ec2183ae"
+PROGRAMGYM_REVISION = "e3e6e8101e71031054cd9fef4581cae621ff1d7b"
 
 _release = partial(
     release,
@@ -92,16 +92,16 @@ def sources() -> list[RlDataSource]:
             ("agentic", "terminal"),
             (
                 "Approved #155 seed rollout task bindings converted to canonical TaskSpecs for"
-                " ProgramGym/programgym-1648: 8 distinct eligible keys from the approved v59/v58 manifests,"
-                " 0 excluded keys; proof hold lifted after #155 closed 8/8 with 32 Hublot-confirmed grades."
-                " Upstream pin"
+                " ProgramGym/programgym-1648: the four native workspace cases proven by #155 across all"
+                " eight teachers, from the approved v59/v58 manifests; proof hold lifted after #155 closed"
+                " 8/8 with 32 Hublot-confirmed grades. Upstream pin"
                 " ['ProgramGym/programgym-1648@f5316a06083461745124f8e12b290b4733356402']. Private canonical"
                 f" release {PROGRAMGYM_REPO}@{PROGRAMGYM_REVISION}."
             ),
             PROGRAMGYM_REPO,
             PROGRAMGYM_REVISION,
-            8,
-            "37b829ba1a81e987f342a160e679268835be79d79369ee5b9b2d5233724c4e59",
+            4,
+            "b8cb21ee1095e499748f334a2a50b11de2bf97fda99258c37f78bf3a6cef25ce",
             ["mit"],
             "Upstream source license: mit",
             release_version=REPIN_RELEASE_VERSION,
