@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import json
 import logging
@@ -270,6 +271,19 @@ def main(
         image_build=DaytonaImageBuild(daytona_image_build),
         create_timeout=1800.0,
     )
+    async def _probe_with_retry(self, target):
+        for attempt in range(3):
+            try:
+                return await original_probe(self, target)
+            except ConnectionError:
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(5 * (attempt + 1))
+
+    from experiments.post_training.atlas_v2.adapters.daytona_env import DaytonaStartProber as _Prober  # noqa: PLC0415
+
+    original_probe = _Prober._probe_async
+    _Prober._probe_async = _probe_with_retry
     start_prober = DaytonaStartProber(daytona_factory)
     triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=MODEL_ID)
     qc_judge = QcPanelJudge(chat_client, model_id=MODEL_ID, max_concurrent=qc_max_concurrent)  # type: ignore[arg-type]
