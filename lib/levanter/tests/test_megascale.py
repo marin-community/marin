@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
-import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -10,9 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from iris.actor.resolver import ResolvedEndpoint, ResolveResult
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.types import JobName
+from iris.testing.endpoints import InMemoryEndpointNamespace
 from levanter import megascale
 
 # A gang whose tasks all start assembles within a few polls. The timeout only bounds one that never does.
@@ -20,34 +19,10 @@ _POLL_INTERVAL = 0.01
 _GANG_TIMEOUT = 30.0
 
 
-class _RootNamespace:
-    """Endpoints of every job under one Iris root job.
-
-    Iris prefixes endpoint names with the root job, so sibling jobs register and
-    resolve names in one space.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._endpoints: dict[str, list[ResolvedEndpoint]] = {}
-
-    def register(self, name: str, address: str) -> str:
-        with self._lock:
-            self._endpoints.setdefault(name, []).append(ResolvedEndpoint(url=address, actor_id=address))
-        return address
-
-    def unregister(self, endpoint_id: str) -> None:
-        pass
-
-    def resolve(self, name: str) -> ResolveResult:
-        with self._lock:
-            return ResolveResult(name=name, endpoints=list(self._endpoints.get(name, [])))
-
-
 @pytest.fixture(autouse=True)
 def root_namespace(monkeypatch) -> None:
     """Run every task of a test under one Iris root job."""
-    namespace = _RootNamespace()
+    namespace = InMemoryEndpointNamespace()
     monkeypatch.setattr(megascale, "iris_ctx", lambda: SimpleNamespace(registry=namespace, resolver=namespace))
 
 

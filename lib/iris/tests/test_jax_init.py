@@ -8,6 +8,7 @@ import os
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -31,6 +32,7 @@ from iris.cluster.types import JobName
 from iris.env_resources import _read_iris_resource_proto
 from iris.jax.compile_cache import configure_jax_compilation_cache
 from iris.jax.init import initialize_jax
+from iris.testing.endpoints import InMemoryEndpointNamespace
 
 JOB_ENDPOINT_NAME = f"jax_coordinator-{JobName.from_string('/testuser/testjob').to_safe_token()}"
 INITIAL_ATTEMPT_ENDPOINT_NAME = f"{JOB_ENDPOINT_NAME}-attempt-0"
@@ -91,42 +93,6 @@ class FakeContext:
 @dataclass
 class FakeTaskStatus:
     current_attempt_number: int
-
-
-@dataclass
-class RootNamespace:
-    """Endpoints and task status shared by every job under one Iris root job.
-
-    Iris prefixes endpoint names with the root job, so sibling jobs register and
-    resolve names in one space. Every task runs its first attempt.
-    """
-
-    endpoints: dict[str, list[ResolvedEndpoint]] = field(default_factory=dict)
-
-    @property
-    def registry(self) -> RootNamespace:
-        return self
-
-    @property
-    def resolver(self) -> RootNamespace:
-        return self
-
-    @property
-    def client(self) -> RootNamespace:
-        return self
-
-    def register(self, name: str, address: str, metadata: dict[str, str] | None = None) -> str:
-        self.endpoints.setdefault(name, []).append(ResolvedEndpoint(url=address, actor_id=address))
-        return address
-
-    def unregister(self, endpoint_id: str) -> None:
-        pass
-
-    def resolve(self, name: str) -> ResolveResult:
-        return ResolveResult(name=name, endpoints=list(self.endpoints.get(name, [])))
-
-    def task_status(self, task_id: JobName) -> FakeTaskStatus:
-        return FakeTaskStatus(current_attempt_number=0)
 
 
 class FakeClock:
@@ -348,7 +314,9 @@ def test_initialize_jax_sibling_jobs_under_one_root_join_their_own_coordinators(
     monkeypatch: pytest.MonkeyPatch,
     supervised: bool,
 ) -> None:
-    mock_iris_ctx.return_value = RootNamespace()
+    namespace = InMemoryEndpointNamespace()
+    first_attempt = SimpleNamespace(task_status=lambda task_id: FakeTaskStatus(current_attempt_number=0))
+    mock_iris_ctx.return_value = SimpleNamespace(registry=namespace, resolver=namespace, client=first_attempt)
     coordinator_hosts = {"train-a": "10.0.1.1", "train-b": "10.0.2.1"}
 
     def start_rank(child: str, rank: int) -> tuple[Any, ...]:
