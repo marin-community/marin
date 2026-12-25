@@ -26,9 +26,9 @@ class ReductionReason(StrEnum):
     """Why a full release holds fewer rows than its upstream source population.
 
     Each value names a row-level, non-sampling reduction: user row exclusions, license
-    exclusions, deduplication, decontamination, content filters, failed repairs, or
-    eval-split holdouts. A #155 rollout-manifest subset is provenance only, never a
-    population cap.
+    exclusions, deduplication, decontamination, content filters, failed repairs,
+    Atlas QC-rejected rows, or eval-split holdouts. A #155 rollout-manifest subset is
+    provenance only, never a population cap.
     """
 
     USER_EXCLUDED_ROWS = "user_excluded_rows"
@@ -37,6 +37,7 @@ class ReductionReason(StrEnum):
     DECONTAMINATION = "decontamination"
     CONTENT_FILTER = "content_filter"
     FAILED_REPAIR = "failed_repair"
+    QC_REJECTED_ROWS = "qc_rejected_rows"
     EVAL_SPLIT_HOLDOUT = "eval_split_holdout"
 
 

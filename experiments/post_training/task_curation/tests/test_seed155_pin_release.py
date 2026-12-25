@@ -52,6 +52,8 @@ def test_manifest_subset_cannot_be_declared_as_the_population_cap():
 def test_a_typed_non_sampling_reduction_reason_documents_a_smaller_release():
     source = _release(rows=80, upstream_rows=100, filter_reason=ReductionReason.FAILED_REPAIR)
     assert source.config.expected_rows == 80
+    source = _release(rows=80, upstream_rows=100, filter_reason=ReductionReason.QC_REJECTED_ROWS)
+    assert source.config.expected_rows == 80
 
 
 @pytest.mark.parametrize(

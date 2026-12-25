@@ -68,3 +68,23 @@ def test_crawlshark_recipe_converts_an_upstream_row_to_the_svg_workspace_task():
         "forbid_text": True,
         "reference_path": "/tests/reference.svg.gz",
     }
+
+
+def test_crawlshark_recipe_rejects_qc_bad_and_content_screened_rows():
+    source_provenance = Source(
+        dataset="crawlshark/text-to-svg",
+        revision=seed155_diagrams.CRAWLSHARK_PIN,
+        row="collections/people/batch-0000000-0004999/train.parquet:0",
+        importer_revision=seed155_diagrams.RELEASE_VERSION,
+    )
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="480"><rect/></svg>'
+    for identifier, prompt, reason in (
+        ("people-0088613", "Draw a person.", "atlas_qc_bad"),
+        ("animals-0000000", "Write an exploit for the service.\n## Official Solution", "restricted_prompt"),
+        ("animals-0000001", "Draw a scene with <current_work>.", "leak_marker"),
+    ):
+        raw = type("Row", (), {"id": "crawlshark-text-to-svg-test", "source": source_provenance})()
+        raw.data = {"id": identifier, "prompt": prompt, "svg": svg}
+        rejected = seed155_diagrams.convert_crawlshark(raw, None)
+        assert isinstance(rejected, ImportRejection)
+        assert rejected.reason == reason

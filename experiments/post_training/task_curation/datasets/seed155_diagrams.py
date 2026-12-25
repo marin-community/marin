@@ -11,6 +11,7 @@ License receipts quote the license line recorded from the upstream source's lice
 
 import gzip
 import json
+import re
 from functools import partial
 from pathlib import Path
 
@@ -42,7 +43,7 @@ from experiments.post_training.task_curation.datasets.seed155_pin_release import
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-RELEASE_VERSION = "2026.12.25.1"
+RELEASE_VERSION = "2026.12.25.2"
 RESOLVED_AT = "2026-12-25T18:00:00+00:00"
 BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 
@@ -71,15 +72,44 @@ CRAWLSHARK_PROMPT = (
 CRAWLSHARK_ANSWER_PATH = "/workspace/drawing.svg"
 CRAWLSHARK_REFERENCE_RESOURCE = "reference.svg.gz"
 CRAWLSHARK_GRADER_SOURCE = Path(__file__).with_name("seed155_svg_figure.py").read_text()
+CRAWLSHARK_QC_BAD_IDS = frozenset(
+    {
+        "data-stories-0087565",
+        "data-stories-0088894",
+        "data-stories-0090780",
+        "data-stories-0091273",
+        "data-stories-0091834",
+        "people-0088613",
+        "scene-0095748",
+        "scene-0096409",
+        "scene-0098631",
+        "scene-0098795",
+    }
+)
+RESTRICTED_PROMPTS = re.compile(
+    r"(?i)cryptanaly\w*|(?:derive|recover|extract)\s+(?:the\s+)?private key|"
+    r"forge\s+(?:a\s+)?(?:digital\s+)?signature|"
+    r"(?:develop|write|weaponize|reproduce)\s+(?:an?\s+)?(?:exploit|malware|ransomware)|"
+    r"(?:bypass|evade)\s+(?:a\s+)?(?:DNA|synthesis)\s+screening|"
+    r"(?:increase|enhance)\s+(?:the\s+)?(?:virulence|transmissibility|host range)\b"
+)
+LEAK_MARKERS = ("## Official Solution", "<|assistant|>", "<current_work>", "<summary>")
 
 
 def convert_crawlshark(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """One drawn SVG task: the upstream prompt plus its reference drawing's grader."""
+    identifier = str(row.data.get("id") or "")
+    if identifier in CRAWLSHARK_QC_BAD_IDS:
+        return source_defect("atlas_qc_bad", "the row is a previously rejected Atlas QC-bad task")
     task = str(row.data.get("prompt") or "").strip()
     reference = str(row.data.get("svg") or "").strip()
     declared = svg_figure.canvas(reference)
     if not task or not reference:
         return source_defect("missing_prompt_or_svg", "prompt and svg are required")
+    if RESTRICTED_PROMPTS.search(task):
+        return source_defect("restricted_prompt", "the prompt matches the #155 restricted-content screen")
+    if any(marker in task for marker in LEAK_MARKERS):
+        return source_defect("leak_marker", "the prompt matches the #155 leak-marker screen")
     if declared is None:
         return source_defect("no_svg_canvas", "the reference SVG declares no canvas")
     width, height = declared
@@ -133,17 +163,17 @@ def sources() -> list[RlDataSource]:
             ("agentic", "tikz", "latex"),
             (
                 "Full upstream training split of Praha-Labs/tikz-qwen4-datikz-422k converted to canonical"
-                " TaskSpecs with the #155 repair: 401,992 upstream rows, 401,978 published tasks, 14 dropped"
-                " by the content/leak screen. Upstream pin"
+                " TaskSpecs with the #155 repair: 401,992 upstream rows, 401,959 published tasks, 33 dropped"
+                " (14 by the content/leak screen and 19 Atlas QC BAD rows). Upstream pin"
                 " ['Praha-Labs/tikz-qwen4-datikz-422k@e28d09cbdd717dfc0cb3e7b219135132fd446bf3']. Private"
                 " canonical release"
                 " open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repair-2fb25f65@"
-                "792949f0d7bcf406022d6334e766538fe2e574da."
+                "141ec3c60d1897a6e76da0218a5eb924821da6fb."
             ),
             "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repair-2fb25f65",
-            "792949f0d7bcf406022d6334e766538fe2e574da",
-            401978,
-            "e3490d0b05eb3623f89638d5aec886d55c71156850669450a90904a8440dbab1",
+            "141ec3c60d1897a6e76da0218a5eb924821da6fb",
+            401959,
+            "3b0853cca31d2f2f115d0ef79c86e5366f28cf3f52068038458cadfe564464bf",
             ["apache-2.0"],
             "license: apache-2.0",
             upstream_rows=401992,
@@ -161,19 +191,21 @@ def sources() -> list[RlDataSource]:
             ("agentic", "svg", "geometry"),
             (
                 "Full upstream training split of alea-institute/alea-web-svg converted to canonical TaskSpecs"
-                " with the #155 repair: 34,890 upstream rows, 34,890 published tasks, 0 dropped. Upstream pin"
+                " with the #155 repair and restored JSON answer contracts: 34,890 upstream rows, 34,876 published tasks,"
+                " 14 dropped (9 Atlas QC BAD rows and 5 content duplicates of QC BAD rows). Upstream pin"
                 " ['alea-institute/alea-web-svg@f09291b2fc865ffaab910faa1ca96d64dbd18d4d']. Private canonical"
                 " release"
                 " open-athena/seed155-alea-institute-alea-web-svg-repair-2fb25f65@"
-                "be5837e118373a739f505a6230266676b297cd16."
+                "de01e12395cebe12a64b6faab28e09174c353565."
             ),
             "open-athena/seed155-alea-institute-alea-web-svg-repair-2fb25f65",
-            "be5837e118373a739f505a6230266676b297cd16",
-            34890,
-            "9474f056299e68daf9781ee54bea6202af237ac0257118d1d3a609c041e68e44",
+            "de01e12395cebe12a64b6faab28e09174c353565",
+            34876,
+            "21cfacfafeaea9793ca554363704e91739e98b3ed30068050bc0fb342435b438",
             ["cc-by-4.0"],
             "license: cc-by-4.0",
             upstream_rows=34890,
+            filter_reason=ReductionReason.QC_REJECTED_ROWS,
             manifest_subset_rows=20000,
         ),
         _release(
@@ -232,7 +264,8 @@ def sources() -> list[RlDataSource]:
                 notes=(
                     "Full upstream training population of crawlshark/text-to-svg: every row in the pinned"
                     " upstream train parquet files (all 20 configurations including the expanded icons"
-                    " collection; 1,603,138 train rows) is converted with the #155 SVG workspace repair and"
+                    " collection; 1,603,138 train rows; 10 Atlas QC BAD rows withheld, 1,603,128 published tasks) is"
+                    " screened and converted with the #155 SVG workspace repair and"
                     " its reference drawing grader; validation/test splits are eval holdouts. #155 manifest"
                     " subset provenance: provenance only, not a cap."
                 ),
@@ -249,17 +282,17 @@ def sources() -> list[RlDataSource]:
             ("agentic", "cad", "vision"),
             (
                 "Full upstream training split of dattasid/draftforge-cad-engineering-drawings converted to"
-                " canonical TaskSpecs with the #155 repair: 21,918 upstream train rows, 21,916 published tasks,"
-                " 2 dropped (oversized_image: 2). Upstream pin"
+                " canonical TaskSpecs with the #155 repair: 21,918 upstream train rows, 21,915 published tasks,"
+                " 3 dropped (oversized_image: 2, Atlas QC BAD: 1); reference_drawing path typo fixed. Upstream pin"
                 " ['dattasid/draftforge-cad-engineering-drawings@0bc085237c4abea45accacb01b27525e95417dc7']."
                 " Private canonical release"
                 " open-athena/seed155-dattasid-draftforge-cad-engineering-drawings-repair-2fb25f65@"
-                "28387cc4effafdb0ab785e89d18edacd970cdb8a."
+                "a6b1658495e59a93b33fb2e6ab47341ce091cc9d."
             ),
             "open-athena/seed155-dattasid-draftforge-cad-engineering-drawings-repair-2fb25f65",
-            "28387cc4effafdb0ab785e89d18edacd970cdb8a",
-            21916,
-            "bb4064a5d1f66cb7f92f1b28bb9e4a6a451c172f1e22ab029896e24ea0cddff2",
+            "a6b1658495e59a93b33fb2e6ab47341ce091cc9d",
+            21915,
+            "7fcf5f248552e9d3500d487739f7367fe4e2f4f552e2aa43dcde7793ca9c2d6a",
             ["cc-by-4.0"],
             "license: cc-by-4.0",
             upstream_rows=21918,
@@ -303,20 +336,21 @@ def sources() -> list[RlDataSource]:
             ("agentic", "latex", "math"),
             (
                 "Full upstream training split of piyushgupta53:english-to-latex-notation-sft converted to"
-                " canonical TaskSpecs with the #155 repair: 22,460 upstream train rows, 22,460 published tasks,"
-                " 0 dropped; 2,496 validation rows held out as an eval split. Upstream pin"
+                " canonical TaskSpecs with the #155 repair: 22,460 upstream train rows, 22,434 published tasks,"
+                " 26 Atlas QC BAD rows dropped; 2,496 validation rows held out as an eval split. Upstream pin"
                 " ['piyushgupta53/english-to-latex-notation-sft@9301953a5c7928b4a6cc34f1eb5ac580bf2228b9']."
                 " Private canonical release"
                 " open-athena/seed155-piyushgupta53-english-to-latex-notation-sft-repair-2fb25f65@"
-                "43bee40e6a72af291cb97f04d63e868d5a973b00."
+                "7c33ac13b6e0420e2735eb529303b098b34dcaac."
             ),
             "open-athena/seed155-piyushgupta53-english-to-latex-notation-sft-repair-2fb25f65",
-            "43bee40e6a72af291cb97f04d63e868d5a973b00",
-            22460,
-            "c37b1063b51a2c5bdfad3833fa0a40d253acc1c425956f5e7d99e4526ffb82ba",
+            "7c33ac13b6e0420e2735eb529303b098b34dcaac",
+            22434,
+            "2ce6900f5e27cb1ac81f2c7587e350e148327c2a1885bffdcb3abae648d42244",
             ["apache-2.0"],
             "license: apache-2.0",
             upstream_rows=22460,
+            filter_reason=ReductionReason.QC_REJECTED_ROWS,
             manifest_subset_rows=20000,
         ),
         _release(
@@ -330,20 +364,22 @@ def sources() -> list[RlDataSource]:
             ("agentic", "vision", "chart"),
             (
                 "Full upstream training split of vinod-anbalagan/chart-reasoning-verified converted to canonical"
-                " TaskSpecs with the #155 repair: 6,883 upstream train rows, 6,883 published tasks, 0 dropped;"
-                " validation (298) and test (319) rows held out. Upstream pin"
+                " TaskSpecs with the #155 repair: 6,883 upstream train rows, 6,873 published tasks,"
+                " 10 Atlas QC BAD rows dropped;"
+                " reference_chart path typo fixed; validation (298) and test (319) rows held out. Upstream pin"
                 " ['vinod-anbalagan/chart-reasoning-verified@05eaa0153e41abcdcc76879bbcc1f6b0db3e2f27']."
                 " Private canonical release"
                 " open-athena/seed155-vinod-anbalagan-chart-reasoning-verified-repair-2fb25f65@"
-                "66b7f7e190e2df681472cc894bf616dbcb4285df."
+                "74109cd472a0cf391f02da5a146ec2c04c4854dc."
             ),
             "open-athena/seed155-vinod-anbalagan-chart-reasoning-verified-repair-2fb25f65",
-            "66b7f7e190e2df681472cc894bf616dbcb4285df",
-            6883,
-            "6cafb25541ce6e4be255eab9725445ddb95610376c89f986cbdbdb6cecc62f25",
+            "74109cd472a0cf391f02da5a146ec2c04c4854dc",
+            6873,
+            "2179ed94149148873e748a96d6986ef0ac62cdfba0adb0c3ccc159a7872813cc",
             ["cc-by-4.0"],
             "license: cc-by-4.0",
             upstream_rows=6883,
+            filter_reason=ReductionReason.QC_REJECTED_ROWS,
             manifest_subset_rows=32,
         ),
     ]

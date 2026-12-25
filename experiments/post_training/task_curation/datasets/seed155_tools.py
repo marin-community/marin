@@ -261,16 +261,17 @@ def sources() -> list[RlDataSource]:
             ("agentic", "systemverilog", "verilog"),
             (
                 "Full eligible population of AI-Institute-BSC/SystemVerilog-RL-12k converted to canonical"
-                " TaskSpecs with the #155 repair: 11,902 upstream rows, 1,337 user-excluded rows withheld,"
-                " 10,565 published tasks. Upstream pin"
+                " TaskSpecs with the #155 repair: 11,902 upstream rows, 1,337 user-excluded rows and 2 Atlas QC BAD"
+                " rows withheld,"
+                " 10,563 published tasks. Upstream pin"
                 " ['AI-Institute-BSC/SystemVerilog-RL-12k@68e44713d828dd25867b00303439c4f7044f6e5f']. Private"
                 " canonical release"
-                " open-athena/seed155-ai-institute-bsc-systemverilog-rl-12k@b5f6588373601819a98003602afc98be29fd0b2c."
+                " open-athena/seed155-ai-institute-bsc-systemverilog-rl-12k@d20f2987a088fbf83fbc6b36a2a992d790e53903."
             ),
             "open-athena/seed155-ai-institute-bsc-systemverilog-rl-12k",
-            "b5f6588373601819a98003602afc98be29fd0b2c",
-            10565,
-            "8d4161c4033bf8a5ea3e2bd5a355d8bb74251136588c5e2d67a086e95c54d269",
+            "d20f2987a088fbf83fbc6b36a2a992d790e53903",
+            10563,
+            "65958632f416d9e5e02b2c5e53d4785ec58493150afa1ce0ebaf88e3f4d772f5",
             ["apache-2.0"],
             "Upstream source license: apache-2.0",
             upstream_rows=11902,

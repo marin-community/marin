@@ -66,15 +66,16 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ("agentic", "lean", "theorem-proving"),
             (
                 "Full upstream training trajectories of PrincetonPLI/Goedel-Prover-V3-train repaired with the"
-                " #155 Lean workspace transform: 3367 published tasks from 7,426 upstream train"
-                " rows; unrepairable trajectories are recorded in the receipt. Upstream pin"
+                " #155 Lean workspace transform: 3,241 published tasks from 7,426 upstream train"
+                " rows; unrepairable trajectories, 126 #155 excluded-key rows, and 2 Atlas QC BAD rows are withheld."
+                " Upstream pin"
                 " ['PrincetonPLI/Goedel-Prover-V3-train@2205e193110016515f81a5a799e2526910159add']. Private"
-                " canonical release open-athena/seed155-goedel-v3@a3a0ce15908a510b2808055741a5657320836507."
+                " canonical release open-athena/seed155-goedel-v3@a2e764036b72343ac0173efdd669d6bf20dd85a5."
             ),
             "open-athena/seed155-goedel-v3",
-            "a3a0ce15908a510b2808055741a5657320836507",
-            3367,
-            "d8b3a98ccd24740cf58c00d4fe12bad6bc0b1b270f030f6a27ff726096f84f9a",
+            "a2e764036b72343ac0173efdd669d6bf20dd85a5",
+            3241,
+            "86c925e564aa5cf204b38be615e8128246ff1bf0b01d2caebf1acd755da442c3",
             ["cc-by-sa-4.0"],
             "license: cc-by-sa-4.0",
             upstream_rows=7426,
@@ -92,15 +93,16 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ("agentic", "lean", "theorem-proving"),
             (
                 "Full upstream lean4_completion subset of Goedel-LM/RL_dataset_V2 converted to canonical"
-                " TaskSpecs with the #155 Lean workspace repair: 49,994 upstream rows, 49,880 published tasks;"
-                " 77 failed-contract rows, 31 user-excluded keys and 6 leak markers dropped. Upstream pin"
+                " TaskSpecs with the #155 Lean workspace repair: 49,994 upstream rows, 49,869 published tasks;"
+                " 77 failed-contract rows, 31 user-excluded keys, 6 leak markers and 11 Atlas QC BAD rows dropped."
+                " Upstream pin"
                 " ['Goedel-LM/RL_dataset_V2@5c99dce377f387bd271d726f205e69380b792a9d']. Private canonical release"
-                " open-athena/seed155-goedellm-rl-dataset-v2-lean4-completion@f934e82ea281439ae65b11b584aab44a2ed3dce0."
+                " open-athena/seed155-goedellm-rl-dataset-v2-lean4-completion@f9ce2a352d9a8fe40106870f9167ae2df36a856a."
             ),
             "open-athena/seed155-goedellm-rl-dataset-v2-lean4-completion",
-            "f934e82ea281439ae65b11b584aab44a2ed3dce0",
-            49880,
-            "9173387dd77c2369efdf5613ddc31c2b47c2502123842fa56a7698b38cd43584",
+            "f9ce2a352d9a8fe40106870f9167ae2df36a856a",
+            49869,
+            "5693926117ef607cb43381658d6d7bbb873d632bf801c1f8d9b506b46e448ba5",
             ["apache-2.0"],
             "license: apache-2.0",
             upstream_rows=49994,
@@ -118,15 +120,16 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ("agentic", "lean", "theorem-proving"),
             (
                 "Full upstream lean4_revision subset of Goedel-LM/RL_dataset_V2 converted to canonical TaskSpecs"
-                " with the #155 Lean workspace repair: 48,638 upstream rows, 48,509 published tasks; 96"
-                " failed-contract rows, 29 user-excluded keys and 4 leak markers dropped. Upstream pin"
+                " with the #155 Lean workspace repair: 48,638 upstream rows, 48,496 published tasks; 96"
+                " failed-contract rows, 29 user-excluded keys, 4 leak markers, 4 #155 excluded-content rows and"
+                " 9 Atlas QC BAD rows dropped. Upstream pin"
                 " ['Goedel-LM/RL_dataset_V2@5c99dce377f387bd271d726f205e69380b792a9d']. Private canonical release"
-                " open-athena/seed155-goedellm-rl-dataset-v2-lean4-revision@a2204d916749ef46d65df5b0638915c9035fc873."
+                " open-athena/seed155-goedellm-rl-dataset-v2-lean4-revision@ee81e28b184e7f8e89718c101252861421c4404e."
             ),
             "open-athena/seed155-goedellm-rl-dataset-v2-lean4-revision",
-            "a2204d916749ef46d65df5b0638915c9035fc873",
-            48509,
-            "0f33461d3d08f8f56e1600a850db59423a5571703bf45d7054e12d44e9f28b05",
+            "ee81e28b184e7f8e89718c101252861421c4404e",
+            48496,
+            "5e776dd70d42a49cffd651cab2835707727e1cee68b950ee74382140e38c40a8",
             ["apache-2.0"],
             "license: apache-2.0",
             upstream_rows=48638,
@@ -144,17 +147,18 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ("agentic", "math", "instruction-following"),
             (
                 "Full upstream training population (train + train_legacy) of TIGER-Lab/WebInstruct-verified"
-                " converted to canonical TaskSpecs with the #155 repair: 460,569 upstream rows, 460,549"
-                " published tasks; 18 missing-question/answer rows and 2 restricted prompts dropped; test 1,000"
+                " converted to canonical TaskSpecs with the #155 repair: 460,569 upstream rows, 460,532"
+                " published tasks; 18 missing-question/answer rows, 2 restricted prompts and 17 Atlas QC BAD rows"
+                " dropped; test 1,000"
                 " held out. Upstream pin"
                 " ['TIGER-Lab/WebInstruct-verified@3e8a350b3a935d68fe70bdf379692500abc9ff51']. Private canonical"
                 " release"
-                " open-athena/seed155-tiger-lab-webinstruct-verified@d55c58d06c0cc11b3a6a7ed3736261abb684665b."
+                " open-athena/seed155-tiger-lab-webinstruct-verified@633663c7002c289c72bfff232b110856fb48f108."
             ),
             "open-athena/seed155-tiger-lab-webinstruct-verified",
-            "d55c58d06c0cc11b3a6a7ed3736261abb684665b",
-            460549,
-            "478c86f4d74a1c9ef3d4ee0f3cea24f6ba490c4fff10017efe40961a55207972",
+            "633663c7002c289c72bfff232b110856fb48f108",
+            460532,
+            "dd307f3a6fa012bb6d64b4590a6a2c111443fb1f3252d3ee3bd2925da0503521",
             ["apache-2.0"],
             "license: apache-2.0",
             upstream_rows=460569,
@@ -198,16 +202,17 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ("agentic", "lean", "theorem-proving"),
             (
                 "Full upstream training split of project-numina/Kimina-Prover-Promptset converted to canonical"
-                " TaskSpecs with the #155 Lean workspace repair: 24,418 upstream rows, 24,244 published tasks;"
-                " 174 rows without a freezable Lean contract dropped. Upstream pin"
+                " TaskSpecs with the #155 Lean workspace repair: 24,418 upstream rows, 24,149 published tasks;"
+                " 174 rows without a freezable Lean contract and 95 rows matching #155 excluded Kimina keys dropped."
+                " Upstream pin"
                 " ['project-numina/Kimina-Prover-Promptset@3009c548d90160d0f5e963d72238610c6732f812']. Private"
                 " canonical release"
-                " open-athena/seed155-project-numina-kimina-prover-promptset@3c4cf22790bbe4432dbbe5966c861e3f61eef2c1."
+                " open-athena/seed155-project-numina-kimina-prover-promptset@ffe8c036cd6a831c3787d0816ba844ab75fe6f17."
             ),
             "open-athena/seed155-project-numina-kimina-prover-promptset",
-            "3c4cf22790bbe4432dbbe5966c861e3f61eef2c1",
-            24244,
-            "d6ee0930cb875c65f71327ab53c736d5ba0b05eb181cc1b1317c85c62dd0be0b",
+            "ffe8c036cd6a831c3787d0816ba844ab75fe6f17",
+            24149,
+            "363534c4caa90e7a65dac5e0c57d7612422e89d3a2528a1e71ae75d5516ddd56",
             ["apache-2.0"],
             "license: apache-2.0",
             upstream_rows=24418,
