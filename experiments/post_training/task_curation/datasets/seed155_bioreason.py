@@ -16,13 +16,13 @@ RELEASE_VERSION = "2026.12.25.2"
 RESOLVED_AT = "2026-12-25T18:20:00+00:00"
 BUILD_PATH = "Pinned #155 bioreason-pro repaired TaskSpec release"
 
+UPSTREAM_NAME = "wanglab/bioreason-pro-rl-reasoning-data"
+UPSTREAM_REVISION = "4afefce8a57f1c4af696bd3c02f8a7cf911d6626"
+UPSTREAM_URL = f"https://huggingface.co/datasets/{UPSTREAM_NAME}/tree/{UPSTREAM_REVISION}"
+
 REPO = "open-athena/seed155-wanglab-bioreason-pro-rl-reasoning-data-repair-2fb25f65"
 REVISION = "e17100373b9b18826ea0a2c1bca27819fd0883a9"
 README_SHA256 = "20cec2968b0277bd35d3f6801f8e446268a872b59568c5b79336d1c65c57e2f5"
-UPSTREAM_URL = (
-    "https://huggingface.co/datasets/wanglab/bioreason-pro-rl-reasoning-data/tree/"
-    "4afefce8a57f1c4af696bd3c02f8a7cf911d6626"
-)
 
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
@@ -33,15 +33,14 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "bioreason-pro-rl-reasoning-data",
             None,
             None,
-            "wanglab/bioreason-pro-rl-reasoning-data",
+            UPSTREAM_NAME,
             "biology-reasoning",
             ("rlvr", "single-turn", "biology", "protein", "judge"),
             (
-                "Biology reasoning tasks for wanglab/bioreason-pro-rl-reasoning-data: 9,197 approved keys from"
-                " the #155 chat v69 manifest, with the 36 empty-go_ids NoGrader rows omitted and 9,161"
-                " grader-covered tasks published with verifyit judge reference graders whose questions carry"
-                " the complete repaired task text. Upstream pin"
-                " ['wanglab/bioreason-pro-rl-reasoning-data@4afefce8a57f1c4af696bd3c02f8a7cf911d6626']."
+                f"Biology reasoning tasks for {UPSTREAM_NAME}: 9,197 approved keys from the #155 chat v69"
+                " manifest, with the 36 empty-go_ids NoGrader rows omitted and 9,161 grader-covered tasks"
+                " published with verifyit judge reference graders whose questions carry the complete repaired"
+                f" task text. Upstream pin ['{UPSTREAM_NAME}@{UPSTREAM_REVISION}']."
             ),
             REPO,
             REVISION,
