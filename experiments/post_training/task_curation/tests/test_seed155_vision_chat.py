@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
-import re
 from collections import Counter
 
 from finestore.rl.licenses import LicenseCheckRule, check_license
@@ -50,16 +49,51 @@ def _cua_gym_task() -> TaskSpec:
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
         grader=NoGrader(reason="test"),
-        source=Source(dataset="open-athena/test", revision="rev", row="0", importer_revision="2026.12.24.1"),
+        source=Source(dataset="open-athena/test", revision="rev", row="0", importer_revision="2026.12.24.2"),
         resources=ResourceGroups(worker=(inline_resource("home/user/initial_setup.py", b"print('init')"),)),
     )
 
 
-def test_vision_chat_sources_bind_pinned_canonical_releases_and_license_receipts():
+EXPECTED_RELEASES = {
+    "FineEnvs:geoguesser-tasks": (
+        "open-athena/seed155-fineenvs-geoguesser-tasks",
+        "0e9ad216eb5111a894a6f899a68a07077b568e67",
+        3448,
+        "6815290009c09925daa0f17072d33b212ebde68525695651207f3f749bb65563",
+    ),
+    "MBZUAI:medix-rl-data": (
+        "open-athena/seed155-mbzuai-medix-rl-data",
+        "24720f6b2835e10383f7d6de66113b13941b0f54",
+        51010,
+        "600797f8b691344c40d12071f4ecfb6c8289e6d09b81f6087a547fc2b7018869",
+    ),
+    "datajuicer:VeriSciQA": (
+        "open-athena/seed155-datajuicer-verisciqa",
+        "2eca1725bad66e6830aa6fee6cda64599effb613",
+        20090,
+        "b4f240ed6ecad805c5d4d4a9fd49c51a0e1f3919a82b36affc318ad16d872a57",
+    ),
+    "extreme1228:ScaleCUA": (
+        "open-athena/seed155-extreme1228-scalecua",
+        "f33f728736e79aecd7e0348c382bbd6df12e48c9",
+        3048,
+        "2d6a009c60e0b004a57f10b18bc048675fd6e6011a7d03307f80197fa6ab6618",
+    ),
+    "xlangai:CUA-Gym": (
+        "open-athena/seed155-xlangai-cua-gym-repair-2fb25f65",
+        "9ca94680c04e315958974026a6e2b8403ddce777",
+        1758,
+        "a9cf0d786176d13e6741140345ec437ea2f32b84e5785777349341189b2c6e3b",
+    ),
+}
+
+
+def test_vision_sources_bind_pinned_canonical_releases_and_license_receipts():
     declared = all_sources()
     sources = seed155_vision_chat.sources()
     assert len(sources) == 5
     assert len({source.info.id for source in sources}) == len(sources)
+    assert seed155_vision_chat.RELEASE_VERSION == "2026.12.24.2"
     rules = Counter()
     for source in sources:
         assert source.info.id in declared
@@ -67,10 +101,13 @@ def test_vision_chat_sources_bind_pinned_canonical_releases_and_license_receipts
         assert receipt is not None
         dataset = source.dataset
         assert dataset is not None
-        assert dataset.name.startswith("open-athena/seed155-")
-        assert re.fullmatch(r"[0-9a-f]{40}", dataset.revision)
+        expected_repo, expected_revision, expected_rows, expected_readme_sha256 = EXPECTED_RELEASES[source.info.id]
+        assert (dataset.name, dataset.revision) == (expected_repo, expected_revision)
         assert (receipt.dataset_id, receipt.revision) == (dataset.name, dataset.revision)
         assert receipt.evidence[0].url.endswith(f"/{dataset.revision}/README.md")
+        assert receipt.evidence[0].sha256 == expected_readme_sha256
+        assert source.config is not None
+        assert source.config.version == seed155_vision_chat.RELEASE_VERSION
         if source.info.id == "xlangai:CUA-Gym":
             recipe = source.config
             assert isinstance(recipe, CurationRecipe)
@@ -80,7 +117,7 @@ def test_vision_chat_sources_bind_pinned_canonical_releases_and_license_receipts
         else:
             cohort = source.config
             assert isinstance(cohort, PrebuiltCohort)
-            assert cohort.expected_rows > 0
+            assert cohort.expected_rows == expected_rows
         rules[check_license(receipt).rule_id] += 1
     assert rules == Counter({LicenseCheckRule.PERMISSIVE: 3, LicenseCheckRule.CUSTOM: 1, LicenseCheckRule.MISSING: 1})
 

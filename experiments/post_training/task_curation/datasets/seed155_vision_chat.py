@@ -1,11 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Repaired seed-rollout datasets imported at their pinned canonical TaskSpec releases.
+"""Repaired seed-rollout vision datasets imported at their pinned canonical TaskSpec releases.
 
-Each source imports the private open-athena release built from the approved rollout manifests'
-distinct eligible keys under the module's repair commit. License receipts quote the
-license line on the pinned release card, recorded from the upstream source's license declaration.
+Each source imports the private open-athena release built from its full upstream training split
+under the module's repair commit. License receipts quote the license line on the pinned release
+card, recorded from the upstream source's license declaration.
 """
 
 import base64
@@ -26,13 +26,13 @@ from experiments.post_training.task_curation.prebuilt import (
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
-RELEASE_VERSION = "2026.12.24.1"
-RESOLVED_AT = "2026-12-24T21:50:00+00:00"
+RELEASE_VERSION = "2026.12.24.2"
+RESOLVED_AT = "2026-12-25T05:05:00+00:00"
 RELEASE_BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 CUA_GYM_SOURCE_ID = source_identifier(SourceOrigin.XLANGAI, "CUA-Gym", None, None)
-CUA_GYM_REPO = "open-athena/seed155-xlangai-cua-gym"
-CUA_GYM_REVISION = "b967b82d24732eb0db1386f06d1751c6a791c240"
-CUA_GYM_README_SHA256 = "844c7a2083c236e470b1deac71a22da00a93993218bcc55afa085ed3b399a33a"
+CUA_GYM_REPO = "open-athena/seed155-xlangai-cua-gym-repair-2fb25f65"
+CUA_GYM_REVISION = "9ca94680c04e315958974026a6e2b8403ddce777"
+CUA_GYM_README_SHA256 = "a9cf0d786176d13e6741140345ec437ea2f32b84e5785777349341189b2c6e3b"
 CUA_GYM_SETUP_RESOURCE = "home/user/initial_setup.py"
 CUA_GYM_STAGED_SETUP_RESOURCE = "setup_files/initial_setup.py"
 CUA_GYM_SETUP_COMMAND = "python3 /home/user/initial_setup.py"
@@ -127,8 +127,10 @@ def _cua_gym_source() -> RlDataSource[CurationRecipe]:
             "Upstream source license: cc-by-4.0",
         ),
         notes=(
-            "Repaired seed-rollout agentic TaskSpecs for xlangai/CUA-Gym: 32 distinct eligible keys"
-            " from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
+            "Full upstream training split of xlangai/CUA-Gym converted to canonical TaskSpecs with the"
+            " #155 repair: 10,910 upstream train rows, 1,758 published tasks, 9,152 dropped"
+            " (unsupported_app_type: 8,334, needs_native_setup_adapter: 570, restricted_instruction:"
+            " 201, unsupported_reward_signature: 38, missing_verify_task: 9). Upstream pin"
             " ['3c021d06e2b01bbb6ad28cfddec41d856e4a78c5']."
             f" Private canonical release {CUA_GYM_REPO}@{CUA_GYM_REVISION}."
             f" Repair commit {REPAIR_COMMIT}. The declaration stages initial_setup.py under"
@@ -220,14 +222,15 @@ def sources() -> list[RlDataSource]:
             "vision-qa",
             ("agentic", "vision", "geo"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for FineEnvs/geoguesser-tasks: 32 distinct eligible"
-                "keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['FineEnvs/geoguesser-tasks@d47fbdf0a69bc0c32e1a5d7006144e47cf7f684b']."
+                "Full upstream training split of FineEnvs/geoguesser-tasks converted to canonical TaskSpecs"
+                " with the #155 repair: 3,452 upstream train rows, 3,448 published tasks, 4 dropped"
+                " (not_offline_ready: 4); 24.9 GB parquet with inline panoramas. Upstream pin"
+                " ['FineEnvs/geoguesser-tasks@d47fbdf0a69bc0c32e1a5d7006144e47cf7f684b']."
             ),
             "open-athena/seed155-fineenvs-geoguesser-tasks",
-            "05397a5258fe41b11dfbd569aa22cf8093432be6",
-            32,
-            "617c5bfe27f8062aac4f0dd8dec75ecdf6a2c4d93a6d0a6a2895b77a1f2fec0f",
+            "0e9ad216eb5111a894a6f899a68a07077b568e67",
+            3448,
+            "6815290009c09925daa0f17072d33b212ebde68525695651207f3f749bb65563",
             ["cc-by-sa-4.0"],
             "Upstream source license: cc-by-sa-4.0",
         ),
@@ -238,16 +241,17 @@ def sources() -> list[RlDataSource]:
             None,
             "MBZUAI/medix-rl-data",
             "medical-vision-qa",
-            ("vision", "medical", "chat"),
+            ("vision", "medical"),
             (
-                "Repaired seed-rollout chat TaskSpecs for MBZUAI/medix-rl-data: 32 distinct eligible keys from"
-                "the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['MBZUAI/medix-rl-data@1ab805fac30e50527e9ff8644ce5ba7a663a6057']."
+                "Full upstream training split of MBZUAI/medix-rl-data converted to canonical TaskSpecs with"
+                " the #155 repair: 51,335 upstream train rows, 51,010 published tasks, 325 dropped"
+                " (ineligible_medical_content: 313, image_bounds: 12); 22.8 GB parquet. Upstream pin"
+                " ['MBZUAI/medix-rl-data@1ab805fac30e50527e9ff8644ce5ba7a663a6057']."
             ),
             "open-athena/seed155-mbzuai-medix-rl-data",
-            "ec1563754bf4a9a30b315f70f50c00beb066eeaa",
-            32,
-            "2295cb8b042e7fcb9574a7ecd16aca1b8e0f4fc188f93b49b1f531a8ade61f81",
+            "24720f6b2835e10383f7d6de66113b13941b0f54",
+            51010,
+            "600797f8b691344c40d12071f4ecfb6c8289e6d09b81f6087a547fc2b7018869",
             ["cc"],
             "Upstream source license: cc",
         ),
@@ -258,16 +262,17 @@ def sources() -> list[RlDataSource]:
             None,
             "datajuicer/VeriSciQA",
             "science-vision-qa",
-            ("vision", "science", "chat"),
+            ("vision", "science"),
             (
-                "Repaired seed-rollout chat TaskSpecs for datajuicer/VeriSciQA: 32 distinct eligible keys from"
-                "the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['datajuicer/VeriSciQA@4bcedd981e57436242fa95ae07ef01ed90b52d65']."
+                "Full upstream training split of datajuicer/VeriSciQA converted to canonical TaskSpecs with"
+                " the #155 repair: 20,272 upstream train rows, 20,090 published tasks, 182 dropped"
+                " (ineligible_medical_or_leak_content: 182). Upstream pin"
+                " ['datajuicer/VeriSciQA@4bcedd981e57436242fa95ae07ef01ed90b52d65']."
             ),
             "open-athena/seed155-datajuicer-verisciqa",
-            "1d2c3c087718a191eb8d4994d73f87d5a0acc5a1",
-            32,
-            "50475f1fb7a77699726994851ebd649bd5a0d3baba256926f33156b1f020dfc3",
+            "2eca1725bad66e6830aa6fee6cda64599effb613",
+            20090,
+            "b4f240ed6ecad805c5d4d4a9fd49c51a0e1f3919a82b36affc318ad16d872a57",
             ["cc-by-sa-4.0"],
             "Upstream source license: cc-by-sa-4.0",
         ),
@@ -280,14 +285,16 @@ def sources() -> list[RlDataSource]:
             "computer-use",
             ("agentic", "computer-use"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for extreme1228/ScaleCUA: 4 distinct eligible keys from"
-                "the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['extreme1228/ScaleCUA@ca4266e614883a8bed5b8e9caf4f0fcbccb6a023']."
+                "Full upstream training split of extreme1228/ScaleCUA converted to canonical TaskSpecs with"
+                " the #155 repair: 4,552 upstream train rows, 3,048 published tasks, 1,504 dropped"
+                " (unsupported_setup: 1,348, missing_evaluator: 59, restricted_instruction: 56,"
+                " missing_evaluator_source: 41). Upstream pin"
+                " ['extreme1228/ScaleCUA@ca4266e614883a8bed5b8e9caf4f0fcbccb6a023']."
             ),
             "open-athena/seed155-extreme1228-scalecua",
-            "86563324afa7cbc4876981aef144c147f8193d0c",
-            4,
-            "b1397647f372068cde56297fe805398b2677bea832ba06b3974d0f24a5bca8e6",
+            "f33f728736e79aecd7e0348c382bbd6df12e48c9",
+            3048,
+            "2d6a009c60e0b004a57f10b18bc048675fd6e6011a7d03307f80197fa6ab6618",
             [],
             "Upstream source license: none declared at the pinned upstream card",
         ),
