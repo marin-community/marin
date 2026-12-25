@@ -66,9 +66,23 @@ def _stems(directory: StoragePath, suffix: str) -> set[str]:
     return {path.name.removesuffix(suffix) for path in directory.ls()} if directory.exists() else set()
 
 
+SHORT_LABELS = {
+    "deepseek": "deepseek-v4.1-flash-1214",
+    "ergo": "amazon-ergo-1.0",
+    "glm": "glm-5.3-awq-int4",
+    "hy4": "hy4-nvfp4-h100",
+    "inkling": "inkling-2-small-h100",
+    "kimi": "kimi-k3.1-pro-reap50-h100",
+    "mistral": "mistral-5-flash-preview",
+    "muse": "muse-spark-open-816b-a42b-nvfp4-h100",
+}
+
+
 def _teacher_matches(slot_teacher: str, teacher: str) -> bool:
-    """The live map may name a teacher by its short label (deepseek) or the pool label."""
-    return slot_teacher == teacher or teacher.startswith(f"{slot_teacher}-")
+    """A manifest or the live map may name a teacher by its short label or the pool label."""
+    return (
+        slot_teacher == teacher or SHORT_LABELS.get(slot_teacher) == teacher or SHORT_LABELS.get(teacher) == slot_teacher
+    )
 
 
 def retained_ledger_ids(ledger_dir: StoragePath, candidate_ids: set[str], live_roots: set[str]) -> set[str]:
@@ -136,13 +150,13 @@ def root_running(client: IrisClient, root: str) -> bool:
         raise
 
 
-def read_slice(manifest: str, teacher: str, stream: int) -> set[str]:
+def read_slice(manifest: str, labels: tuple[str, ...], stream: int) -> set[str]:
     """The shards a root walks.
 
     Stream 0 means the root reads the manifest's whole teacher slice; a nonzero stream means only that
     stream. Over-reserving is safe (a shard waits for its root), under-reserving is not (two owners).
     """
-    filters: list[tuple[str, str, object]] = [("teacher", "=", teacher)]
+    filters: list[tuple[str, str, object]] = [("teacher", "in", list(labels))]
     if stream != 0:
         filters.append(("runner_stream", "=", stream))
     with StoragePath(manifest).open("rb") as source:
@@ -172,8 +186,9 @@ def reserved_by_live_roots(
     ):
         if not _teacher_matches(slot_teacher, teacher):
             continue
-        slice_ids = read_slice(manifest, teacher, stream)
-        label = f"{manifest.rsplit('/', 1)[-1]}:{stream}"
+        labels = tuple({slot_teacher, teacher})
+        slice_ids = read_slice(manifest, labels, stream)
+        label = f"{manifest.rsplit('/', 1)[-1]}:{slot_teacher}:{stream}"
         by_slice[label] = len(slice_ids)
         reserved |= slice_ids
     return reserved, by_slice
@@ -272,6 +287,16 @@ def main() -> None:
     if clashes:
         print(json.dumps(receipt, indent=1, sort_keys=True), flush=True)
         raise SystemExit(2)
+    if args.apply and not kept:
+        # Nothing is unowned while the reserved slab is live: drop the plan so no claim can be made.
+        for name in ("plan.json", "plan.jsonl"):
+            path = queue.path / name
+            if path.exists():
+                path.rm()
+        receipt["applied"] = True
+        receipt["cleared"] = True
+        print(json.dumps(receipt, indent=1, sort_keys=True), flush=True)
+        return
     if args.apply:
         plan = queue.publish(
             kept,

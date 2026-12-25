@@ -28,7 +28,7 @@
       "endpoint": "/serve/teacher-ergo",
       "model_config": "Amazon-FMR/Ergo.yaml",
       "cluster": "cw-rno2a",
-      "queue": null,
+      "queue": "amazon-ergo-1.0",
       "min_replicas": 1,
       "max_replicas": 4
     },
@@ -38,7 +38,7 @@
       "endpoint": "/serve/teacher-kimi",
       "model_config": "penfever/Kimi-K3.1-Pro-REAP50.yaml",
       "cluster": "cw-rno2a",
-      "queue": null,
+      "queue": "kimi-k3.1-pro-reap50-h100",
       "model_location": "s3://marin-rno2a/marin/users/benfeuer/models/seed155/Kimi-K3.1-Pro-REAP50/c584c8fbee992c928998ada12efc605a34d0927e",
       "min_replicas": 1,
       "max_replicas": 6
@@ -49,8 +49,10 @@
       "endpoint": "/serve/teacher-glm-rno2a",
       "model_config": "cyankiwi/GLM-5.3-AWQ-INT4.yaml",
       "cluster": "cw-rno2a",
-      "queue": null,
-      "worker_env": ["MARIN_TEMP_PREFIX=s3://marin-rno2a/marin"],
+      "queue": "glm-5.3-awq-int4",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-rno2a/marin"
+      ],
       "min_replicas": 1,
       "max_replicas": 4
     },
@@ -60,8 +62,10 @@
       "endpoint": "/serve/teacher-hy4-rno2a",
       "model_config": "RedHatAI/Hy4-NVFP4.yaml",
       "cluster": "cw-rno2a",
-      "queue": null,
-      "worker_env": ["MARIN_TEMP_PREFIX=s3://marin-rno2a/marin"],
+      "queue": "hy4-nvfp4-h100",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-rno2a/marin"
+      ],
       "min_replicas": 1,
       "max_replicas": 6
     },
@@ -71,8 +75,10 @@
       "endpoint": "/serve/teacher-muse",
       "model_config": "unsloth/Muse-Spark-Open-816B-A42B-NVFP4.yaml",
       "cluster": "cw-us-east-02a",
-      "queue": null,
-      "worker_env": ["MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"],
+      "queue": "muse-spark-open-816b-a42b-nvfp4-h100",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
       "min_replicas": 1,
       "max_replicas": 4
     },
@@ -82,8 +88,10 @@
       "endpoint": "/serve/teacher-inkling",
       "model_config": "thinkingmachines/Inkling-2-Small-H100.yaml",
       "cluster": "cw-us-east-02a",
-      "queue": null,
-      "worker_env": ["MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"],
+      "queue": "inkling-2-small-h100",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
       "min_replicas": 1,
       "max_replicas": 4
     },
@@ -94,7 +102,9 @@
       "model_config": "cyankiwi/GLM-5.3-AWQ-INT4.yaml",
       "cluster": "cw-us-east-02a",
       "queue": null,
-      "worker_env": ["MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"],
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
       "min_replicas": 1,
       "max_replicas": 4
     },
@@ -105,7 +115,9 @@
       "model_config": "RedHatAI/Hy4-NVFP4.yaml",
       "cluster": "cw-us-east-02a",
       "queue": null,
-      "worker_env": ["MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"],
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
       "min_replicas": 1,
       "max_replicas": 6
     }
