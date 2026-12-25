@@ -175,6 +175,10 @@ class MathSpec:
     positive_symbols: tuple[str, ...] = field(default=(), kw_only=True)
 
 
+SECH_ZERO_ERROR = 40.0
+"""Scaled error at which a ``sech`` continuous numeric reward rounds to zero at four decimal places."""
+
+
 @dataclass(frozen=True)
 class NumericSpec:
     expected: str

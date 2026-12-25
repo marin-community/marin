@@ -45,6 +45,8 @@ def test_dataworld_uses_the_pinned_repaired_canonical_release():
     assert source.config.repo == "open-athena/seed155-zhanli-li-dataworld-train-2k-part1-repair-2fb25f65"
     receipt = source.info.license_receipt
     assert receipt is not None and check_license(receipt).rule_id is LicenseCheckRule.PERMISSIVE
+    assert (receipt.dataset_id, receipt.revision) == (source.config.repo, source.config.revision)
+    assert receipt.evidence[0].url.startswith(f"https://huggingface.co/datasets/{seed155_dataworld.UPSTREAM_REPO}/")
     assert EXCLUDED_TAG not in source.info.tags
     assert source.info.id in all_sources()
 
@@ -81,6 +83,17 @@ def test_six_gym_pg_conversion_keeps_verifier_contract_private_and_uses_database
     verifier = {item.path for item in task.resources.verifier}
     assert {"grade.py", "meta.json", "postgresql_utils.py", "single_instance_eval_postgresql.py"} <= verifier
     assert task.grader.placement.environment.docker_image == task.environment_requirements.docker_image
+
+
+def test_six_gym_pg_submissions_run_as_a_role_without_server_privileges():
+    setup = six_gym_pg._setup_command("movie_3")
+
+    assert "CREATE ROLE root WITH LOGIN CREATEDB PASSWORD '123123'" in setup
+    assert "SUPERUSER" not in setup
+    assert "GRANT pg_signal_backend TO root" in setup
+    # The template's objects belong to the submission's role, so its repairs can alter and drop them.
+    assert "REASSIGN OWNED BY postgres TO root" in setup
+    assert f"createdb -h 127.0.0.1 -U root movie_3 --template=movie_3_template" in setup
 
 
 def test_six_gym_pg_book_database_builds_from_its_pinned_console_dump(tmp_path):

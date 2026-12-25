@@ -150,8 +150,11 @@ def test_float_numeric_grader_preserves_binary_subtraction(expected, candidate, 
         ("10.0", "11.0", 3.0, 0.9566),
         ("10.0", "15.0", 3.0, 0.4251),
         ("10.0", "20.0", 3.0, 0.0993),
-        ("0", "0.5", 3.0, 0.4250960349422805),
+        ("0", "0.5", 3.0, 0.4251),
         ("1.0", "1e9", 3.0, 0.0),
+        # A tiny but nonzero reference keeps the relative branch, and a huge literal keeps an exact error.
+        ("1e-1000", "0", 3.0, 0.0993),
+        ("1.0", "1e3000", 3.0, 0.0),
     ],
 )
 def test_numeric_sech_scale_matches_envcommons_adme(tmp_path, expected, candidate, scale, want):
@@ -160,6 +163,15 @@ def test_numeric_sech_scale_matches_envcommons_adme(tmp_path, expected, candidat
     result = dispatch(spec, tmp_path, tmp_path)
     assert result.status == Status.SCORED
     assert result.reward == pytest.approx(want, abs=1e-6)
+
+
+@pytest.mark.parametrize("expected", ["42", "0", "1e-1000", "1e3000"])
+def test_numeric_sech_scale_negative_candidate_scores_zero(tmp_path, expected):
+    spec = NumericSpec(expected, tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=3.0)
+    candidate = negative_candidate(spec)
+    assert candidate is not None
+    _answer(tmp_path, candidate)
+    assert grade_math.grade(spec, tmp_path, tmp_path).reward == 0
 
 
 @pytest.mark.parametrize("bad_scale", [0.0, -3.0, float("inf"), float("nan")])

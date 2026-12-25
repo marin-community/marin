@@ -25,6 +25,7 @@ from verifyit.spec import (
     DEFAULT_WORKSPACE,
     MODE_DESCRIPTORS,
     RUBRIC_REFERENCE,
+    SECH_ZERO_ERROR,
     EmptyOutputPolicy,
     ExactSpec,
     JudgeSpec,
@@ -287,6 +288,22 @@ def positive_candidate(spec: Spec) -> str | None:
     return None
 
 
+def _negative_candidates(spec: NumericSpec, expected: Fraction, tolerance: Fraction) -> list[Fraction]:
+    """Wrong answers that score zero.
+
+    A continuous reward scores a nearby wrong number partially, so its perturbation is a relative error
+    past ``SECH_ZERO_ERROR`` scaled by the reward's scale; every other spec perturbs past the tolerance.
+    """
+    if spec.sech_scale is not None and math.isfinite(spec.sech_scale) and spec.sech_scale > 0:
+        distance = Fraction(math.ceil(SECH_ZERO_ERROR / spec.sech_scale) + 1)
+        if expected == 0:
+            return [distance, -distance]
+        offset = distance * abs(expected)
+        return [expected + offset, expected - offset]
+    step = max(2 * tolerance, 1)
+    return [expected + step, expected - step]
+
+
 def negative_candidate(spec: Spec) -> str | None:
     """Return a zero-scoring negative control when available."""
     if isinstance(spec, McqSpec):
@@ -298,9 +315,8 @@ def negative_candidate(spec: Spec) -> str | None:
         except InvalidTask:
             return None
         expected = numeric_literal(spec.expected)
-        step = max(2 * tolerance, 1)
         limit = 10**MAX_NUMERIC_DIGITS
-        for candidate in (expected + step, expected - step):
+        for candidate in _negative_candidates(spec, expected, tolerance):
             if abs(candidate.numerator) < limit and candidate.denominator < limit:
                 return f"\\boxed{{{candidate}}}"
         # If both perturbations exceed literal bounds, use a malformed submission as the negative control.

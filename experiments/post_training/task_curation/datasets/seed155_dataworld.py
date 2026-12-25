@@ -4,9 +4,10 @@
 """Repaired #155 DataWorld training slice on its pinned canonical TaskSpec release."""
 
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
-from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
+from finestore.rl.licenses import LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 
+from experiments.post_training.task_curation.license_cards import readme_license_receipt
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -22,24 +23,16 @@ VERSION = "2026.12.25.1"
 
 
 def license_receipt() -> LicenseReceipt:
-    """The upstream Apache-2.0 card at its pinned revision."""
-    return LicenseReceipt(
-        source_id=SOURCE_ID,
-        dataset_id=REPO,
-        revision=REVISION,
+    """The upstream Apache-2.0 card, bound to the canonical release's own pin."""
+    return readme_license_receipt(
+        SOURCE_ID,
+        REPO,
+        REVISION,
         resolved_at="2026-12-25T12:00:00+00:00",
-        resolver_version=LICENSE_RESOLVER_VERSION,
-        evidence=[
-            LicenseEvidence(
-                url=f"https://huggingface.co/datasets/{UPSTREAM_REPO}/blob/{UPSTREAM_REVISION}/README.md",
-                kind="readme_license",
-                sha256=UPSTREAM_README_SHA256,
-                license_ids=["apache-2.0"],
-                quoted_lines=["license: apache-2.0"],
-            )
-        ],
-        bundled_third_party=False,
-        model_generated_outputs=False,
+        readme_sha256=UPSTREAM_README_SHA256,
+        license_ids=("apache-2.0",),
+        readme_quote="license: apache-2.0",
+        readme_url=f"https://huggingface.co/datasets/{UPSTREAM_REPO}/blob/{UPSTREAM_REVISION}/README.md",
     )
 
 

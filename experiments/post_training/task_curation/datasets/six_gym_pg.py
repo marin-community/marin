@@ -41,6 +41,7 @@ from experiments.post_training.task_curation.datasets.six_gym_sqlite import (
     EVALUATOR_LICENSE_SHA256,
     EVALUATOR_LICENSE_URL,
 )
+from experiments.post_training.task_curation.license_cards import huggingface_readme_url, readme_evidence
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -107,7 +108,20 @@ DATABASES = set(DATABASE_IMAGES) | {BOOK_DB}
 EVALUATOR_RESOURCES = shipped_files(EVALUATOR_ROOT, *EVALUATOR_FILES)
 
 
+SETUP_ROLE_STATEMENTS = (
+    # The role every submission runs as: it owns the task's databases, and it holds no server-file,
+    # server-program, or role administration privilege, so submitted SQL cannot read the grader's staged
+    # oracle or run programs. pg_signal_backend lets the evaluator's own reset terminate its connections.
+    "CREATE ROLE root WITH LOGIN CREATEDB PASSWORD '123123'",
+    "GRANT pg_signal_backend TO root",
+)
+
+
 def _setup_command(db_id: str) -> str:
+    role_statements = " ".join(
+        f'psql -h 127.0.0.1 -U postgres -d postgres -c "{statement};" >/dev/null 2>&1 || true; '
+        for statement in SETUP_ROLE_STATEMENTS
+    )
     return (
         f"set -e; mkdir -p {DB_ROOT} {WORKSPACE}; "
         f'for f in {WORKSPACE}/*.sql; do [ -e "$f" ] || continue; '
@@ -119,19 +133,22 @@ def _setup_command(db_id: str) -> str:
         "su - postgres -c '/usr/lib/postgresql/16/bin/pg_ctl -D /tmp/pgdata "
         '-o "-c listen_addresses=127.0.0.1 -p 5432" -l /tmp/pg.log start\' >/dev/null 2>&1 || true; '
         "until psql -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1' >/dev/null 2>&1; do sleep 1; done; "
-        "psql -h 127.0.0.1 -U postgres -d postgres -c "
-        "\"CREATE ROLE root WITH SUPERUSER LOGIN PASSWORD '123123';\" >/dev/null 2>&1 || true; "
+        f"{role_statements}"
         "grep -q bird_critic_postgresql /etc/hosts 2>/dev/null || "
         "echo '127.0.0.1 bird_critic_postgresql' >> /etc/hosts || true; "
+        # Postgres loads the dumps, which can name their own owners, and the template's objects then belong to
+        # the submission's role, so a clone and its tables are the submission's to alter and drop.
         f"createdb -h 127.0.0.1 -U postgres {db_id}_template >/dev/null 2>&1 || true; "
         f"for f in {DB_ROOT}/*.sql; do psql -h 127.0.0.1 -U postgres "
         f'-d {db_id}_template -f "$f" -q >/dev/null 2>&1 || true; done; '
-        f"createdb -h 127.0.0.1 -U postgres {db_id} --template={db_id}_template >/dev/null 2>&1 || true"
+        "psql -h 127.0.0.1 -U postgres "
+        f"-d {db_id}_template -c 'REASSIGN OWNED BY postgres TO root' >/dev/null 2>&1 || true; "
+        f"createdb -h 127.0.0.1 -U root {db_id} --template={db_id}_template >/dev/null 2>&1 || true"
     )
 
 
 def license_receipt() -> LicenseReceipt:
-    """The dataset card's CC BY-SA 4.0 data license at the pinned revision."""
+    """The dataset card's CC BY-SA 4.0 data license and the MIT evaluator it vendors, at the pinned revision."""
     return LicenseReceipt(
         source_id=SOURCE_ID,
         dataset_id=REPO,
@@ -139,12 +156,11 @@ def license_receipt() -> LicenseReceipt:
         resolved_at="2026-12-25T12:00:00+00:00",
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
-            LicenseEvidence(
-                url=f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}/README.md",
-                kind="readme_license",
-                sha256=README_SHA256,
-                license_ids=["cc-by-sa-4.0"],
-                quoted_lines=["license: cc-by-sa-4.0"],
+            readme_evidence(
+                huggingface_readme_url(REPO, REVISION),
+                readme_sha256=README_SHA256,
+                license_ids=("cc-by-sa-4.0",),
+                readme_quotes=("license: cc-by-sa-4.0",),
             ),
             LicenseEvidence(
                 url=EVALUATOR_LICENSE_URL,
@@ -178,7 +194,7 @@ def _prompt(data: dict) -> str:
     parts += [
         "",
         f"PostgreSQL is running locally on 127.0.0.1:5432; database `{data['db_id']}` is ready "
-        "for user `root` with password `123123` (or user `postgres` without a password).",
+        "for user `root` with password `123123`.",
         f"Write your final SQL statements to `{SOLUTION_PATH}` (plain SQL, no markdown fences).",
     ]
     return "\n".join(parts)

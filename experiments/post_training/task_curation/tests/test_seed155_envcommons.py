@@ -35,6 +35,12 @@ def test_envcommons_sources_pin_github_cards_and_pass_license_checks():
         assert declared[source.info.id].version == source.version
         receipt = source.info.license_receipt
         assert receipt is not None
+        dataset = source.dataset
+        assert dataset is not None
+        # The receipt belongs to the tarball pin the source holds, and its evidence is the upstream card.
+        assert (receipt.dataset_id, receipt.revision) == (dataset.name, dataset.revision)
+        assert receipt.evidence[0].url.startswith("https://raw.githubusercontent.com/EnvCommons/")
+        source.require_license()
         check = check_license(receipt)
         assert check.rule_id is LicenseCheckRule.PERMISSIVE
         rules[check.rule_id] += 1

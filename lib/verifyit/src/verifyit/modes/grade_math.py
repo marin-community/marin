@@ -49,7 +49,7 @@ from verifyit.modes.extract import (
     strip_trailing_sentence_punctuation,
 )
 from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
-from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
+from verifyit.spec import SECH_ZERO_ERROR, MathProfile, MathSpec, MathType, NumericSpec
 
 SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
 
@@ -983,6 +983,19 @@ def _sech(x: float) -> float:
     return 2.0 * e / (1.0 + e * e)
 
 
+def _sech_reward(error: Fraction, reference: Fraction, scale: float) -> float:
+    """1/cosh(scale * error/reference), or the scaled absolute error when the reference is zero.
+
+    The exact error keeps a huge literal from overflowing a float conversion and keeps a tiny nonzero
+    reference from rounding to zero and taking the absolute-error branch. Past ``SECH_ZERO_ERROR`` the
+    reward is zero, so no candidate needs a float conversion that could overflow.
+    """
+    scaled = (abs(error / reference) if reference else abs(error)) * Fraction(scale)
+    if scaled >= SECH_ZERO_ERROR:
+        return 0.0
+    return _sech(float(scaled))
+
+
 def _validate_sech_scale(scale: float | None) -> None:
     if scale is not None and (not math.isfinite(scale) or scale <= 0):
         raise InvalidTask("sech_scale must be finite and positive")
@@ -997,15 +1010,8 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
     expected = numeric_literal(spec.expected)
     _validate_sech_scale(spec.sech_scale)
     if spec.sech_scale is not None:
-        predicted_f = float(value)
-        actual_f = float(expected)
-        if actual_f == 0.0:
-            reward = max(0.0, _sech(abs(predicted_f - actual_f) * spec.sech_scale))
-        else:
-            rel_error = abs(predicted_f - actual_f) / abs(actual_f)
-            reward = round(_sech(rel_error * spec.sech_scale), 4)
         return scored(
-            reward,
+            round(_sech_reward(value - expected, expected, spec.sech_scale), 4),
             extracted=str(value),
             expected=spec.expected,
             sech_scale=spec.sech_scale,
