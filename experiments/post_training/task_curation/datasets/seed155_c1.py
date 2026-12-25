@@ -33,28 +33,6 @@ def _repo(slug: str) -> str:
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
     return [
         _release(
-            "wanglab:bioreason-pro-rl-reasoning-data",
-            SourceOrigin.WANGLAB,
-            "bioreason-pro-rl-reasoning-data",
-            None,
-            None,
-            "wanglab/bioreason-pro-rl-reasoning-data",
-            "biology-reasoning",
-            ("rlvr", "single-turn", "biology", "protein", "judge"),
-            (
-                "Biology reasoning tasks for wanglab/bioreason-pro-rl-reasoning-data: 9,197 approved keys from"
-                " the #155 chat v69 manifest, with the 36 empty-go_ids NoGrader rows omitted and 9,161"
-                " grader-covered tasks published with verifyit judge reference graders. Upstream pin"
-                " ['wanglab/bioreason-pro-rl-reasoning-data@4afefce8a57f1c4af696bd3c02f8a7cf911d6626']."
-            ),
-            _repo("wanglab-bioreason-pro-rl-reasoning-data"),
-            "d6912ed3cba6136f187db690a23f42592950e809",
-            9161,
-            "7441ed6a27a67c6b2b21d180718133808416ba1d3e45a4048b22982fdb258df8",
-            ["apache-2.0"],
-            "Upstream source license: apache-2.0",
-        ),
-        _release(
             "ByteDance-Seed:DiscoX@fuzzed",
             SourceOrigin.BYTEDANCE_SEED,
             "DiscoX",
