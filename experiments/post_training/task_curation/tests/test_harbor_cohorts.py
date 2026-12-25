@@ -6,6 +6,7 @@
 import base64
 import io
 import json
+import subprocess
 import tarfile
 from collections.abc import Mapping
 
@@ -20,13 +21,20 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
+    NORMALIZED_CPUS,
+    NORMALIZED_MEMORY_MB,
+    NORMALIZED_STORAGE_MB,
+    OVERLAY_ARCHIVE,
+    OVERLAY_SCRIPT,
     RTS_UPSTREAM,
     RTS_UPSTREAM_REVISION,
     RTS_UPSTREAM_SOURCE,
     convert_package,
+    convert_package_with_shared_bases,
     convert_scale_swe,
     scale_swe_package,
 )
+from experiments.post_training.task_curation.environment_fidelity import SETUP_ROOT, PackageOverlay
 from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
 from experiments.post_training.task_curation.pipeline import HarborRepoSource
 from experiments.post_training.task_curation.source import TaskFormat
@@ -190,7 +198,7 @@ def test_an_unpinned_image_is_pinned_to_the_digest_the_registry_serves(monkeypat
     monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
     files = {
         **PACKAGE,
-        "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', ""),
+        "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', "").replace('\nworkdir = "/task"', ""),
         "environment/Dockerfile": "FROM ubuntu:22.04\nWORKDIR /task\n",
     }
 
@@ -210,3 +218,152 @@ def test_a_scale_swe_row_becomes_the_package_its_harness_describes(tmp_path):
     assert config["parent_commit"] == SCALE_SWE_ROW["parent_commit"]
     assert (package / "solution/solution.patch").read_text() == SCALE_SWE_ROW["patch"]
     assert (package / "instruction.md").read_text().endswith(SCALE_SWE_ROW["problem_statement"])
+
+
+def package_without_image(dockerfile: str, context: Mapping[str, bytes] | None = None) -> RawRow:
+    files = {
+        **PACKAGE,
+        "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', "").replace('\nworkdir = "/task"', ""),
+        "environment/Dockerfile": dockerfile,
+        **{f"environment/{path}": content.decode() for path, content in (context or {}).items()},
+    }
+    return package_row(files)
+
+
+def test_rts_packages_consolidate_onto_a_pinned_base_with_a_setup_overlay(monkeypatch, tmp_path):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    workdir = tmp_path / "task"
+    config_target = workdir / "config" / "config.sh"
+    dockerfile = (
+        "FROM ubuntu:22.04\n"
+        "ENV DEBIAN_FRONTEND=noninteractive\n"
+        f"WORKDIR {workdir}\n"
+        "RUN printf 'ran\\n' > run.txt\n"
+        f"COPY data/config.sh {config_target}\n"
+    )
+    task = convert_package_with_shared_bases(
+        package_without_image(dockerfile, {"data/config.sh": b"#!/bin/sh\necho fixture\n"}),
+        ConversionContext({}, None),
+    )
+
+    assert not isinstance(task, ImportRejection)
+    requirements = task.environment_requirements
+    assert requirements.docker_build is None
+    assert requirements.docker_image == f"ubuntu:22.04@{DIGEST}"
+    assert requirements.working_directory == str(workdir)
+    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (
+        NORMALIZED_CPUS,
+        NORMALIZED_MEMORY_MB,
+        NORMALIZED_STORAGE_MB,
+    )
+    assert requirements.setup_commands[0] == f"sh /setup_files/{OVERLAY_SCRIPT}"
+    assert requirements.environment_variables["DEBIAN_FRONTEND"] == "noninteractive"
+    worker = {resource.path: resource for resource in task.resources.worker}
+    assert f"setup_files/{OVERLAY_ARCHIVE}" in worker
+    assert f"setup_files/{OVERLAY_SCRIPT}" in worker
+    stage_root = tmp_path / "setup_files"
+    stage_root.mkdir()
+    for name in (OVERLAY_ARCHIVE, OVERLAY_SCRIPT):
+        (stage_root / name).write_bytes(base64.b64decode(worker[f"setup_files/{name}"].source.content_base64))
+    script = (stage_root / OVERLAY_SCRIPT).read_text().replace(SETUP_ROOT, str(stage_root))
+    subprocess.run(["sh"], input=script, text=True, check=True)
+    assert (workdir / "run.txt").read_text() == "ran\n"
+    assert config_target.read_bytes() == b"#!/bin/sh\necho fixture\n"
+    assert config_target.stat().st_mode & 0o111
+    assert not stage_root.exists()
+    assert [resource.path for resource in task.resources.verifier] == ["test.sh"]
+    assert [resource.path for resource in task.resources.oracle] == ["solution/solve.sh"]
+
+
+def test_packages_differing_only_in_dockerfile_share_one_snapshot_identity(monkeypatch):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    first = convert_package_with_shared_bases(
+        package_without_image("FROM ubuntu:22.04\nWORKDIR /task\nRUN echo first\n"),
+        ConversionContext({}, None),
+    )
+    second = convert_package_with_shared_bases(
+        package_without_image("FROM ubuntu:22.04\nWORKDIR /other\nRUN echo second\n"),
+        ConversionContext({}, None),
+    )
+
+    assert not isinstance(first, ImportRejection) and not isinstance(second, ImportRejection)
+    for task in (first, second):
+        requirements = task.environment_requirements
+        assert requirements.docker_image == f"ubuntu:22.04@{DIGEST}"
+        assert requirements.docker_build is None
+        assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (
+            NORMALIZED_CPUS,
+            NORMALIZED_MEMORY_MB,
+            NORMALIZED_STORAGE_MB,
+        )
+
+
+def test_the_overlay_replays_before_the_package_setup_command(monkeypatch):
+    """Harbor runs [environment].setup after building the image, so the replay leads the setup list."""
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    plain = convert_package(package_row(PACKAGE), ConversionContext({}, None))
+    assert not isinstance(plain, ImportRejection)
+    requirements = plain.environment_requirements.model_copy(
+        update={"setup_commands": (*plain.environment_requirements.setup_commands, "mkdir -p /task/configured")}
+    )
+    overlay = PackageOverlay(
+        base_reference="ubuntu:22.04",
+        workdir="/task",
+        environment_variables={},
+        setup_script="#!/bin/sh\n",
+        fixture_files={},
+    )
+
+    task = harbor_cohorts._overlay_task(plain.model_copy(update={"environment_requirements": requirements}), overlay)
+
+    assert task.environment_requirements.setup_commands == (
+        f"sh {SETUP_ROOT}/{OVERLAY_SCRIPT}",
+        *requirements.setup_commands,
+    )
+
+
+def test_overlay_fixtures_preserve_bytes_and_executable_mode(monkeypatch):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    dockerfile = "FROM ubuntu:22.04\nWORKDIR /app\nCOPY run.sh /usr/local/bin/run.sh\n"
+    task = convert_package_with_shared_bases(
+        package_without_image(dockerfile, {"run.sh": b"#!/bin/sh\necho ok\n"}),
+        ConversionContext({}, None),
+    )
+
+    assert not isinstance(task, ImportRejection)
+    archive_resource = next(
+        resource for resource in task.resources.worker if resource.path == f"setup_files/{OVERLAY_ARCHIVE}"
+    )
+    archive = base64.b64decode(archive_resource.source.content_base64)
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as fixtures:
+        member = fixtures.getmember("run.sh")
+        assert member.mode == 0o755
+        assert fixtures.extractfile(member).read() == b"#!/bin/sh\necho ok\n"
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "reason"),
+    [
+        ("FROM ubuntu:22.04 AS build\nFROM ubuntu:22.04\n", "requires_multistage_support"),
+        ("FROM ubuntu:22.04\nARG VERSION=1\n", "requires_arg_support"),
+        (
+            "FROM ubuntu:22.04\nCOPY --from=example.test/base@sha256:" + "b" * 64 + " /a /b\n",
+            "requires_copy_flags_support",
+        ),
+        (
+            "FROM ubuntu:22.04\nRUN --mount=type=cache,target=/root/.cache pip install fixture\n",
+            "requires_run_flags_support",
+        ),
+        (
+            "FROM ubuntu:22.04\nRUN --network=none pip install fixture\n",
+            "requires_run_flags_support",
+        ),
+    ],
+)
+def test_an_unreplayable_dockerfile_step_defers_with_its_reason(monkeypatch, dockerfile, reason):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    rejection = convert_package_with_shared_bases(package_without_image(dockerfile), ConversionContext({}, None))
+
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == "harbor_feature"
+    assert reason in rejection.detail
