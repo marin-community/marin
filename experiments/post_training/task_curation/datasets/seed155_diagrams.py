@@ -4,20 +4,16 @@
 """Repaired seed-rollout datasets imported at their pinned canonical TaskSpec releases.
 
 Each source imports the private open-athena release built from the approved rollout manifests'
-distinct eligible keys under the module's repair commit. License receipts quote the
+distinct eligible keys under the #155 repair commit. License receipts quote the
 license line on the pinned release card, recorded from the upstream source's license declaration.
 """
 
-from dataclasses import replace
+from functools import partial
 
-from finestore.rl.curation import huggingface_dataset_url
-from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
-from finestore.rl.status_taxonomy import DataRestriction
+from experiments.post_training.task_curation.datasets.seed155_pin_release import release
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
+from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
 
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
-
-REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
 RELEASE_VERSION = "2026.12.24.1"
 FULL_TRAIN_VERSION = "2026.12.24.2"
 """Artifact version for cohorts repinned from the starter subsets to the full upstream train split.
@@ -26,70 +22,21 @@ The artifact address is ``name@version``, and a step whose output already succee
 cache, so a repinned cohort keeps its old artifact unless its version changes.
 """
 RESOLVED_AT = "2026-12-24T21:50:00+00:00"
+BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 
+_release = partial(
+    release,
+    release_version=RELEASE_VERSION,
+    resolved_at=RESOLVED_AT,
+    build_path=BUILD_PATH,
+)
 
-def _license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line):
-    return LicenseReceipt(
-        source_id=source_id,
-        dataset_id=repo,
-        revision=revision,
-        resolved_at=RESOLVED_AT,
-        resolver_version=LICENSE_RESOLVER_VERSION,
-        evidence=[
-            LicenseEvidence(
-                url=f"https://huggingface.co/datasets/{repo}/blob/{revision}/README.md",
-                kind="readme_license",
-                sha256=readme_sha256,
-                license_ids=list(license_ids),
-                quoted_lines=[license_line],
-            )
-        ],
-        bundled_third_party=False,
-        model_generated_outputs=False,
-    )
-
-
-def _release(
-    source_id,
-    origin,
-    upstream_dataset,
-    subset,
-    variant,
-    upstream_name,
-    family,
-    tags,
-    notes,
-    repo,
-    revision,
-    rows,
-    readme_sha256,
-    license_ids,
-    license_line,
-    version=RELEASE_VERSION,
-):
-    cohort = PrebuiltCohort(
-        name=source_id.replace(":", "-").replace("/", "-").replace("@", "-").lower(),
-        version=version,
-        repo=repo,
-        revision=revision,
-        expected_rows=rows,
-    )
-    info = SourceInfo(
-        origin=origin,
-        upstream_dataset=upstream_dataset,
-        upstream_name=upstream_name,
-        subset=subset,
-        variant=variant,
-        build_path="Pinned repaired seed-rollout TaskSpec release",
-        data_restriction=DataRestriction.OPEN,
-        family=family,
-        tags=tags,
-        task_format=TaskFormat.TASKCOMPENDIUM,
-        upstream_url=huggingface_dataset_url(repo, revision),
-        license_receipt=_license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line),
-        notes=f"{notes} Repair commit {REPAIR_COMMIT}.",
-    )
-    return RlDataSource(info=replace(info, dataset=cohort.dataset), config=cohort, pipeline=import_canonical_prebuilt)
+_full_train_release = partial(
+    release,
+    release_version=FULL_TRAIN_VERSION,
+    resolved_at=RESOLVED_AT,
+    build_path=BUILD_PATH,
+)
 
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
@@ -184,7 +131,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ["cc-by-sa-4.0"],
             "Upstream source license: cc-by-sa-4.0",
         ),
-        _release(
+        _full_train_release(
             "dattasid:draftforge-cad-engineering-drawings",
             SourceOrigin.DATTASID,
             "draftforge-cad-engineering-drawings",
@@ -207,7 +154,6 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "bb4064a5d1f66cb7f92f1b28bb9e4a6a451c172f1e22ab029896e24ea0cddff2",
             ["cc-by-4.0"],
             "Upstream source license: cc-by-4.0",
-            version=FULL_TRAIN_VERSION,
         ),
         _release(
             "kyhe:spec-first-geometry-tikz",
@@ -255,7 +201,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ["apache-2.0"],
             "Upstream source license: apache-2.0",
         ),
-        _release(
+        _full_train_release(
             "vinod-anbalagan:chart-reasoning-verified",
             SourceOrigin.VINOD_ANBALAGAN,
             "chart-reasoning-verified",
@@ -277,6 +223,5 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "6cafb25541ce6e4be255eab9725445ddb95610376c89f986cbdbdb6cecc62f25",
             ["cc-by-4.0"],
             "Upstream source license: cc-by-4.0",
-            version=FULL_TRAIN_VERSION,
         ),
     ]
