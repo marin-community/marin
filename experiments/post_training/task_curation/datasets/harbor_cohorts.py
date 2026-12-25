@@ -374,11 +374,10 @@ def _single_container_environment(
 
 
 def _finalize_task(task: TaskSpec, runtime_shape: RuntimeShape, *, working_directory: str | None = None) -> TaskSpec:
-    """Normalize a task to the single-container shape.
+    """Return the task in the single-container shape, or unchanged for ``RuntimeShape.STANDARD``.
 
-    ``working_directory`` is the directory the overlay replayed from the package's Dockerfile. An
-    overlay's base image carries no such directory, so the caller passes it and the task keeps it; a
-    package that keeps its own image or build context passes None so the image's own workdir applies.
+    ``working_directory`` is the directory the overlay replays from the package's Dockerfile. A task
+    that keeps its own image or build context passes None and runs in that image's workdir.
     """
     if runtime_shape is RuntimeShape.STANDARD:
         return task
@@ -504,17 +503,6 @@ def convert_package_with_shared_bases(
     the release's declared resources. ``fold_setup_commands`` runs the declared environment setup
     commands at the end of the task's setup script so start probes only validate the base image.
     """
-    source_directory = row.data.get("directory")
-    if source_directory is not None:
-        return _lower_directory_package(
-            Path(source_directory),
-            row,
-            prepare=prepare,
-            external_image_copy=external_image_copy,
-            runtime_shape=runtime_shape,
-            normalize_resources=normalize_resources,
-            fold_setup_commands=fold_setup_commands,
-        )
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
         directory = Path(root) / row.data["name"]
         with open_task_tar(row.data["archive"]) as package:

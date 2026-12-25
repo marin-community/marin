@@ -604,7 +604,11 @@ def _prepare_package(directory: Path) -> None:
 
 
 def read_shard(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
-    """One row per package of one shard: its name and reproducible archive bytes."""
+    """One row per package directory of one shard, carrying its name and reproducible archive bytes.
+
+    A directory without ``task.toml`` still becomes a row, so the importer rejects it rather than the
+    reader dropping it silently.
+    """
     with TemporaryDirectory(prefix="terminalhorizon-shard-") as root:
         scratch = Path(root)
         for directory in staged_package_dirs(path, scratch, depth=0, materialize_symlinks=True):
