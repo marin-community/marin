@@ -3152,6 +3152,16 @@ def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimite
     )
     assert evaluation.episode_limits(config, unlimited_task, inputs).model_turn_timeout is None
 
+    tool_clock_config = config.model_copy(update={"agent_timeout_clock": "tool"})
+    tool_resolved = evaluation.episode_limits(tool_clock_config, operation, inputs)
+    assert tool_resolved.total_turn_timeout is None
+    assert tool_resolved.total_tool_time == 3600
+
+    capped_tool_config = config.model_copy(update={"agent_timeout": 1800, "agent_timeout_clock": "tool"})
+    capped_resolved = evaluation.episode_limits(capped_tool_config, operation, inputs)
+    assert capped_resolved.total_turn_timeout is None
+    assert capped_resolved.total_tool_time == 1800
+
 
 class UserTurnTokenizer(CharacterTokenizer):
     def __init__(self):

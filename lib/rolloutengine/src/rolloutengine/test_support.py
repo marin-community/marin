@@ -101,6 +101,7 @@ def rollout_limits(**overrides) -> RolloutLimits:
             "model_turn_timeout": None,
             "tool_turn_timeout": None,
             "total_turn_timeout": None,
+            "total_tool_time": None,
             "attempt_timeout": None,
             "verifier_timeout": 5,
             "cleanup_timeout": 5,

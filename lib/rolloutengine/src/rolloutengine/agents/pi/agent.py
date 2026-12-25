@@ -513,7 +513,7 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[
 
 def _relay_request_timeout(limits: RolloutLimits) -> float:
     """Return the relay request timeout, extending past any configured turn deadline so RolloutEngine fires first."""
-    budget = limits.model_turn_timeout or limits.total_turn_timeout or limits.attempt_timeout
+    budget = limits.model_turn_timeout or limits.total_turn_timeout or limits.total_tool_time or limits.attempt_timeout
     if budget is None:
         return http_service.REQUEST_TIMEOUT
     return max(http_service.REQUEST_TIMEOUT, budget + RELAY_TIMEOUT_MARGIN)
