@@ -52,6 +52,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.components 
     ULTRA_REVISION,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
+from experiments.post_training.task_curation.datasets.tasktrove.openswe_task_licenses import TaskLicensePolicy
 from experiments.post_training.task_curation.datasets.tasktrove.python_tests import (
     CURRICULUM_EASY_QC_COHORT,
     CURRICULUM_EASY_QC_RECIPE_REVISION,
@@ -1586,6 +1587,7 @@ def sources() -> list[RlDataSource]:
                 repo="open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1",
                 revision="f63e303750661a9172c1bbf9921c3fefab24ab78",
                 expected_rows=36715,
+                task_license_policy=TaskLicensePolicy.PERMISSIVE,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1596,7 +1598,14 @@ def sources() -> list[RlDataSource]:
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
                 family="swe",
-                tags=("agentic", "multi-turn", "license:other", "language:unknown", "campaign-release", "converted"),
+                tags=(
+                    "agentic",
+                    "multi-turn",
+                    "license:cc-by-4.0",
+                    "language:unknown",
+                    "campaign-release",
+                    "converted",
+                ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
@@ -1621,7 +1630,15 @@ def sources() -> list[RlDataSource]:
                     "whole upstream history and keeping its origin remote. Native runtime controls cover "
                     "one selected OSS task; a separate OTHER-configuration control reproduced a native "
                     "grading false positive in the shared harness, which is cross-configuration evidence "
-                    "rather than an executed OSS bypass or a prevalence estimate."
+                    "rather than an executed OSS bypass or a prevalence estimate. "
+                    "The cohort also aggregates about twelve thousand GitHub repositories under no single "
+                    "grant: GAIR/OpenSWE@a8db93af declares card `license: other` with "
+                    "`license_name: mixed-permissive-and-cc-by-4.0` and a zero-byte LICENSE, so the source "
+                    "is admitted only task by task on the repository license each task package records in "
+                    "`task.toml` metadata (`upstream_license`). `task_license_policy=permissive` keeps only "
+                    "MIT, Apache-2.0, BSD, ISC and 0BSD tasks, keeps CC-BY-4.0 tasks with the attribution "
+                    "their license requires, and drops every other task with its reason recorded. Kept "
+                    "tasks carry `license` (and, for CC-BY-4.0, `attribution`) in their labels and metadata."
                 ),
             ),
         ),

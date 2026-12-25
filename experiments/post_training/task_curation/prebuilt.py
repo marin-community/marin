@@ -37,6 +37,11 @@ from taskcompendium.pipeline.source_processing import SourceProcessingMode
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.campaign import CampaignArtifact, PipelineResult
 from experiments.post_training.task_curation.config import PipelineOptions
+from experiments.post_training.task_curation.datasets.tasktrove.openswe_task_licenses import (
+    TaskLicensePolicy,
+    decide_task_license,
+    with_task_license,
+)
 from experiments.post_training.task_curation.environment_fidelity import missing_environment
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
 from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceReference
@@ -51,6 +56,13 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
+    task_license_policy: TaskLicensePolicy | None = None
+    """The per-task repository-license rule this cohort's published tasks are admitted under.
+
+    A cohort that aggregates tasks from many repositories carries no single license its
+    card can grant, so its tasks are decided one at a time on the license each task
+    package records. A cohort without a policy admits every published task.
+    """
 
     @property
     def dataset(self) -> SourceReference:
@@ -148,13 +160,21 @@ def _lowered_rows(local: Path) -> Iterator[tuple[TaskSpec, str | None]]:
         yield LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row["path"]
 
 
-def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[TaskSpec, str | None]]:
-    """Each canonical task spec, with the package path it was published from if the cohort records one.
+def _canonical_rows(local: Path, read_task: ReadTask, config: PrebuiltCohort) -> Iterator[tuple[TaskSpec, str | None]]:
+    """Each admitted canonical task spec, with the package path it was published from if recorded.
 
-    ``canonical_cohort`` already validated the rows under the admission predicates.
+    ``canonical_cohort`` already validated the rows under the admission predicates. A cohort
+    with a per-task license policy yields only the tasks that policy keeps, each labeled with
+    the repository license it was kept under.
     """
     for row in _table_rows(local):
-        yield read_task(row[TASK_SPEC_COLUMN]), row.get("path")
+        task = read_task(row[TASK_SPEC_COLUMN])
+        if config.task_license_policy is not None:
+            decision = decide_task_license(task, config.task_license_policy)
+            if not decision.keep:
+                continue
+            task = with_task_license(task, decision)
+        yield task, row.get("path")
 
 
 def _table_rows(local: Path) -> Iterator[dict]:
@@ -164,6 +184,8 @@ def _table_rows(local: Path) -> Iterator[dict]:
 
 def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
     """Read a published lowered cohort back and admit its tasks."""
+    if source.config is not None and source.config.task_license_policy is not None:
+        raise ValueError(f"A per-task license policy needs the canonical reader: {source.name}")
     return _prebuilt_artifact(source, options, import_cohort, _lowered_rows, _qualified_name(_lowered_rows))
 
 
@@ -173,11 +195,12 @@ def import_canonical_prebuilt(
     read_task: ReadTask = TaskSpec.model_validate_json,
 ) -> ArtifactStep[CampaignArtifact]:
     """Read a cohort published as canonical task specs back and admit its tasks."""
+    assert source.config is not None
     return _prebuilt_artifact(
         source,
         options,
         partial(canonical_cohort, read_task=read_task),
-        partial(_canonical_rows, read_task=read_task),
+        partial(_canonical_rows, read_task=read_task, config=source.config),
         _qualified_name(read_task),
     )
 
@@ -227,6 +250,7 @@ def _prebuilt_artifact(
             "repo": config.repo,
             "revision": config.revision,
             "row_count": config.expected_rows,
+            "task_license_policy": config.task_license_policy.value if config.task_license_policy else None,
             "tasks_sha256": file_sha256(tasks_path),
         }
         (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
