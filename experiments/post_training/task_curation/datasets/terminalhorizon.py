@@ -580,6 +580,7 @@ def _prepare_package(directory: Path) -> None:
     dockerfile = environment_dir / DOCKERFILE
     if dockerfile.is_file():
         text = _adapt_dockerfile_text(dockerfile.read_text(encoding="utf-8"))
+        text = text.rstrip("\n") + "\nUSER root\n"
         dockerfile.write_text(pin_dockerfile(text, pinner(IMAGE_DIGESTS)), encoding="utf-8")
     for sidecar_dockerfile in _normalize_compose(environment_dir):
         if sidecar_dockerfile.is_file():

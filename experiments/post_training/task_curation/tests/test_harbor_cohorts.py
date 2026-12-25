@@ -363,6 +363,31 @@ def test_multistage_with_distinct_bases_keeps_the_complete_pinned_build_context(
     assert "FROM debian:bookworm-slim@" in rendered
 
 
+def test_multistage_copy_of_a_path_onto_itself_is_a_noop(monkeypatch, tmp_path):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    shared = tmp_path / "mod"
+    dockerfile_text = (
+        "FROM ubuntu:22.04 AS build\n"
+        f"RUN mkdir -p {shared} && echo ok > {shared}/file\n"
+        "FROM ubuntu:22.04\n"
+        f"COPY --from=build {shared} {shared}\n"
+    )
+    task = convert_package_with_shared_bases(
+        package_without_image(dockerfile_text, {"seed.txt": b"fixture\n"}),
+        ConversionContext({}, None),
+    )
+
+    assert isinstance(task, TaskSpec)
+    worker = {resource.path: resource for resource in task.resources.worker}
+    stage_root = tmp_path / "setup_files"
+    stage_root.mkdir()
+    for name in (OVERLAY_ARCHIVE, OVERLAY_SCRIPT):
+        (stage_root / name).write_bytes(base64.b64decode(worker[f"setup_files/{name}"].source.content_base64))
+    script = (stage_root / OVERLAY_SCRIPT).read_text().replace(SETUP_ROOT, str(stage_root))
+    subprocess.run(["sh"], input=script, text=True, check=True)
+    assert (shared / "file").read_text() == "ok\n"
+
+
 def test_multistage_args_users_and_globs_replay_on_the_shared_base(monkeypatch):
     monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
     dockerfile = (
