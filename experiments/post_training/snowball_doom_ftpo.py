@@ -70,19 +70,29 @@ _ARM_A_BATCH_MIX = BatchMix(
 )
 
 
+_DEFAULT_CHECKPOINT_VERSION = "2026.12.19"
+
+
 def adopt_snowball_checkpoint(
     checkpoint_path: str,
     *,
     name: str | None = None,
-    version: str = "2026.12.19",
+    version: str | None = None,
 ) -> ArtifactHfModel:
     """Wrap a Snowball-architecture checkpoint URI as an immutable RL model source.
 
-    Accepts either an ``hf://<repo_id>@<revision>`` reference (materialized lazily via
-    :func:`experiments.models.download_model`) or an object-store HF export URI.
+    Accepts ``hf://<repo_id>@<revision>`` (materialized lazily via
+    :func:`experiments.models.download_model`, where ``name`` and ``version`` must be
+    omitted) or an object-store HF export URI (adopted with optional ``name`` and
+    ``version``).
     """
     uri = checkpoint_path.rstrip("/")
     if uri.startswith("hf://"):
+        if name is not None or version is not None:
+            raise ValueError(
+                "name and version are only supported for object-store checkpoint URIs; "
+                "hf://<repo_id>@<revision> refs derive their artifact identity from the repo and revision"
+            )
         repo_id, separator, revision = uri.removeprefix("hf://").partition("@")
         if not repo_id or not separator or not revision:
             raise ValueError(
@@ -97,7 +107,7 @@ def adopt_snowball_checkpoint(
     digest = hashlib.sha256(uri.encode()).hexdigest()[:10]
     artifact_name = name or f"models/snowball-doom-init-{digest}"
     return ArtifactHfModel(
-        ArtifactStep.adopt(artifact_name, version, uri, kind=LevanterCheckpoint),
+        ArtifactStep.adopt(artifact_name, version or _DEFAULT_CHECKPOINT_VERSION, uri, kind=LevanterCheckpoint),
         MODEL_ID,
         MODEL_REVISION,
         relative_path="",
@@ -478,11 +488,11 @@ SNOWBALL_DOOM = ModelPresets(
 )
 
 
-def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, str, bool, list[str]]:
+def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, str | None, bool, list[str]]:
     """Strip --checkpoint-path / --checkpoint-name / --checkpoint-version / --in-iris before delegating."""
     checkpoint_path: str | None = None
     checkpoint_name: str | None = None
-    checkpoint_version = "2026.12.19"
+    checkpoint_version: str | None = None
     in_iris = False
     remaining: list[str] = []
     index = 0
