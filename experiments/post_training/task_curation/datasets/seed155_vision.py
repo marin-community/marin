@@ -26,7 +26,13 @@ from experiments.post_training.task_curation.prebuilt import (
     PrebuiltCohort,
     import_canonical_prebuilt,
 )
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+from experiments.post_training.task_curation.source import (
+    EXCLUDED_TAG,
+    RlDataSource,
+    SourceInfo,
+    SourceOrigin,
+    TaskFormat,
+)
 
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
 RELEASE_VERSION = "2026.12.24.2"
@@ -436,7 +442,7 @@ def sources() -> list[RlDataSource]:
             None,
             "MBZUAI/medix-rl-data",
             "medical-vision-qa",
-            ("vision", "medical"),
+            ("vision", "medical", EXCLUDED_TAG),
             (
                 "Full upstream training split of MBZUAI/medix-rl-data converted to canonical TaskSpecs with"
                 " the #155 repair: 51,335 upstream train rows, 51,010 published tasks, 325 dropped"
@@ -478,7 +484,7 @@ def sources() -> list[RlDataSource]:
             None,
             "extreme1228/ScaleCUA",
             "computer-use",
-            ("agentic", "computer-use"),
+            ("agentic", "computer-use", EXCLUDED_TAG),
             (
                 "Full upstream training split of extreme1228/ScaleCUA converted to canonical TaskSpecs with"
                 " the #155 repair: 4,552 upstream train rows, 3,048 published tasks, 1,504 dropped"

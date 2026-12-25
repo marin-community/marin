@@ -27,7 +27,8 @@ from taskcompendium.runtime.resources import inline_resource
 from experiments.post_training.task_curation.datasets import seed155_vision
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
-from experiments.post_training.task_curation.sources import all_sources
+from experiments.post_training.task_curation.source import EXCLUDED_TAG
+from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 DISPLAY_SETUP = "set -eu\nxdpyinfo >/dev/null\nnohup openbox >/tmp/cua-openbox.log 2>&1 </dev/null &\n"
 WORKBOOK_CAPTURE = "python3 - <<'CAPTURE_WORKBOOK_PY'\nprint('capture')\nCAPTURE_WORKBOOK_PY\n"
@@ -91,6 +92,25 @@ def test_vision_sources_bind_pinned_canonical_releases_and_license_receipts():
             assert cohort.expected_rows > 0
         rules[check_license(receipt).rule_id] += 1
     assert rules == Counter({LicenseCheckRule.PERMISSIVE: 3, LicenseCheckRule.CUSTOM: 1, LicenseCheckRule.MISSING: 1})
+
+
+def test_license_failing_sources_are_declared_but_never_selectable():
+    """A cohort whose upstream license fails admission stays declared and out of selection."""
+    runnable = runnable_sources()
+    declared = {source.info.id: source for source in seed155_vision.sources()}
+    excluded = {"MBZUAI:medix-rl-data", "extreme1228:ScaleCUA"}
+    admitted = {"datajuicer:VeriSciQA", "FineEnvs:geoguesser-tasks", "xlangai:CUA-Gym"}
+
+    for source_id in excluded:
+        source = declared[source_id]
+        assert EXCLUDED_TAG in source.info.tags
+        assert source.declaration.status == "Excluded"
+        assert source.name not in runnable
+    for source_id in admitted:
+        source = declared[source_id]
+        assert EXCLUDED_TAG not in source.info.tags
+        assert source.declaration.status == "Available"
+        assert source.name in runnable
 
 
 @pytest.mark.parametrize("has_workbook_capture", [False, True])
