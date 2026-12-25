@@ -14,6 +14,7 @@ from taskcompendium.pipeline.models import ImportRejection, RawRow
 from experiments.post_training.task_curation.datasets import terminalhorizon
 from experiments.post_training.task_curation.datasets.harbor_cohorts import convert_package
 from experiments.post_training.task_curation.datasets.terminalhorizon import sources
+from experiments.post_training.task_curation.environment import dockerfile_instructions
 from experiments.post_training.task_curation.environment_fidelity import parse_dockerfile_instructions
 from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
 from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar
@@ -173,6 +174,37 @@ def test_raw_build_packages_run_as_root_in_the_single_container_shape():
     dockerfile_resource = next(resource for resource in environment.docker_build.files if resource.path == "Dockerfile")
     dockerfile_text = base64.b64decode(dockerfile_resource.source.content_base64).decode("utf-8")
     assert dockerfile_text.rstrip().endswith("USER root")
+
+
+def test_heredoc_body_lines_are_not_dockerfile_instructions():
+    text = "FROM ubuntu:24.04\nRUN python3 - <<'PY'\nfrom pathlib import Path\nPY\nUSER root\n"
+
+    assert dockerfile_instructions(text) == ["FROM", "RUN", "USER"]
+
+
+def test_tar_extraction_does_not_restore_foreign_ownership():
+    adapted = terminalhorizon._adapt_dockerfile_text("FROM ubuntu:24.04\nRUN tar -xzf /tmp/archive.tgz -C /tmp\n")
+
+    assert "tar --no-same-owner -xzf /tmp/archive.tgz -C /tmp" in adapted
+
+
+def test_spark_base_images_are_deferred():
+    files = {
+        **PACKAGE,
+        "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', ""),
+        "environment/Dockerfile": "FROM apache/spark:3.5.3\nWORKDIR /app\n",
+    }
+    row = RawRow(
+        "0",
+        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        {"name": "task_0", "archive": _package_archive(files)},
+    )
+
+    rejection = terminalhorizon.convert(row, ConversionContext({}, None))
+
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == "harbor_feature"
+    assert rejection.detail == "unsupported_base_image:apache/spark:3.5.3"
 
 
 def test_minio_copy_steps_become_binary_downloads():
