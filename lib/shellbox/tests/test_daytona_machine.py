@@ -64,6 +64,7 @@ from shellbox.backends.daytona.machine import (
     DaytonaOutputUnavailable,
     _create_sandbox,
     _delete_named_sandbox,
+    _startup_command,
 )
 from shellbox.backends.daytona.snapshot import (
     SnapshotRequest,
@@ -3266,3 +3267,29 @@ def test_daytona_cut_whose_probe_cannot_run_fails_the_machine(tmp_path):
             await machine.close()
 
     asyncio.run(scenario())
+
+
+def test_startup_command_fails_promptly_instead_of_retrying_until_the_episode_deadline(monkeypatch) -> None:
+    """A sandbox that never answers hands the attempt back instead of retrying forever."""
+    attempts = {"count": 0}
+
+    class Unreachable:
+        id = "sandbox-unreachable"
+
+        class process:
+            @staticmethod
+            async def exec(*_args, **_kwargs):
+                attempts["count"] += 1
+                raise DaytonaConnectionError("connection reset by peer")
+
+    async def no_wait(_delay):
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", no_wait)
+    monkeypatch.setattr("shellbox.backends.daytona.machine.STARTUP_RETRY_BUDGET_SECONDS", 0.05)
+
+    with pytest.raises(ConnectionError) as caught:
+        asyncio.run(_startup_command(Unreachable(), "true"))
+
+    assert "did not answer its startup command" in str(caught.value)
+    assert attempts["count"] >= 1
