@@ -91,9 +91,11 @@ def repair_cua_gym_task(task: TaskSpec) -> TaskSpec:
 
     environment = _repair_cua_gym_dockerfile(task.environment_requirements)
     commands = list(environment.setup_commands)
-    if len(commands) != 3 or commands[1].strip() != CUA_GYM_SETUP_COMMAND:
+    if len(commands) not in (2, 3) or commands[1].strip() != CUA_GYM_SETUP_COMMAND:
         raise ValueError(f"{task.id}: unexpected CUA-Gym setup commands {commands!r}")
-    combined = f"set -eu\npython3 /{CUA_GYM_STAGED_SETUP_RESOURCE}\n{commands[2]}"
+    combined = f"set -eu\npython3 /{CUA_GYM_STAGED_SETUP_RESOURCE}"
+    if len(commands) == 3:
+        combined = f"{combined}\n{commands[2]}"
     updated_environment = environment.model_copy(update={"setup_commands": (commands[0], combined)})
     return task.model_copy(
         update={
