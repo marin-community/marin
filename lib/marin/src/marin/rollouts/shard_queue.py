@@ -246,7 +246,8 @@ class TeacherQueue:
         logger.info("Published teacher queue %s: %d shards from %s", self.teacher, len(ids), source)
         return plan
 
-    def _receipt_ids(self) -> set[str]:
+    def receipt_ids(self) -> set[str]:
+        """Shard ids with a completion receipt under the plan's release."""
         directory = self.path / DONE_DIR / self.plan.release
         if not directory.exists():
             return set()
@@ -265,7 +266,7 @@ class TeacherQueue:
         return {path.name.rsplit(".", 1)[0] for path in directory.ls() if path.name.rsplit(".", 1)[0] in planned}
 
     def _done_ids(self) -> set[str]:
-        return self._receipt_ids() | self._completed_ids()
+        return self.receipt_ids() | self._completed_ids()
 
     def _live_claims(self) -> dict[str, str]:
         """Claim id → owner for claims whose lease is still fresh; stale claims are available again."""
@@ -378,7 +379,7 @@ class TeacherQueue:
         done_by_owner: Counter[str] = Counter()
         claimed_by_owner: Counter[str] = Counter()
         if owners:
-            for shard_id in done_ids & self._receipt_ids():
+            for shard_id in done_ids & self.receipt_ids():
                 receipt = CompletionReceipt(**json.loads(self._receipt_file(shard_id).read_text()))
                 done_by_owner[_owner_name(receipt.owner)] += 1
             for shard_id in claimed_ids:
