@@ -151,6 +151,11 @@ def run_metrics(choice_root: str, run_id: str) -> dict[str, float]:
     run = _wandb_run(run_id)
     if run.state != "finished":
         raise ValueError(f"run {run_id} is {run.state}, not finished")
+    # A preempted run reads "finished" until it resumes, with the summary of its last eval.
+    last_step = (run.config.get("stop_after_steps") or run.config["trainer"]["trainer"]["num_train_steps"]) - 1
+    step = run.summary.get("global_step", -1)
+    if step < last_step:
+        raise ValueError(f"run {run_id} is at step {step}, not at its last step {last_step}; it can resume")
     path = choice_path(choice_root, run_id)
     if not run_scored(choice_root, run_id):
         raise ValueError(f"run {run_id} has no choice loss at {path}; `data-belay score` writes it")
