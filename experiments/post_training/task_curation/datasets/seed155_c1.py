@@ -10,7 +10,7 @@ license line on the pinned release card.
 
 from functools import partial
 
-from experiments.post_training.task_curation.datasets.seed155_pins import REPAIR_COMMIT, release
+from experiments.post_training.task_curation.datasets.seed155_pin_release import REPAIR_COMMIT, release
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
 
