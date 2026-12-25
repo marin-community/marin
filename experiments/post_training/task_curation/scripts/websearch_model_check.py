@@ -284,8 +284,12 @@ def main() -> None:
         "--checkpoint",
         help="JSONL of finished answers, appended every PROGRESS_EVERY answers; a failed request is re-asked on resume",
     )
-    parser.add_argument("--timeout", type=int, default=7200, help="per-request deadline; the teacher config allows two hours")
-    parser.add_argument("--max-tokens", type=int, default=MAX_OUTPUT_TOKENS, help="the reply cap the teacher serves with")
+    parser.add_argument(
+        "--timeout", type=int, default=7200, help="per-request deadline; the teacher config allows two hours"
+    )
+    parser.add_argument(
+        "--max-tokens", type=int, default=MAX_OUTPUT_TOKENS, help="the reply cap the teacher serves with"
+    )
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -319,9 +323,7 @@ def main() -> None:
 
     if pending:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-            futures = [
-                pool.submit(ask, base_url, model, request, args.timeout, args.max_tokens) for request in pending
-            ]
+            futures = [pool.submit(ask, base_url, model, request, args.timeout, args.max_tokens) for request in pending]
             for finished, future in enumerate(concurrent.futures.as_completed(futures), start=1):
                 record(future.result())
                 if finished % PROGRESS_EVERY == 0 or finished == len(pending):
