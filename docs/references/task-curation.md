@@ -264,6 +264,12 @@ Set `SHELL_SIMULATOR` explicitly for a simulated shell. Conversation-only
 tasks need no agent machine. See the [environment guide][environment-guide]
 for allowed build inputs, registration and the build command.
 
+A cohort may pin an image no builder can fetch, which admits but never starts.
+Rehost it into a private `cr.hf.co/open-athena` container repository, which a
+Daytona sandbox can pull, and repin the cohort at a revision that differs only in
+the image string. An image an Iris worker must run has to be public. The
+[Daytona runbook][image-rehost] keeps the procedure and its constraints.
+
 ## Graders and controls
 
 `VerifyitGrader` uses a stock grader in process, in a fresh grader machine or,
@@ -561,6 +567,7 @@ image for its grader.
 [config]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/config.py
 [datasets]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/README.md
 [daytona]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe
+[image-rehost]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#rehost-an-unreachable-task-image
 [snapshot-quota]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#snapshot-preflight-and-reclamation
 [driver]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/driver.py
 [embedding]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/embedding.py
