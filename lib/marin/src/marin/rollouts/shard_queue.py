@@ -282,6 +282,10 @@ class TeacherQueue:
                 claims[path.name.removesuffix(RECEIPT_SUFFIX)] = holder
         return claims
 
+    def live_claims(self) -> dict[str, str]:
+        """Claimed shard id → owner for claims whose lease is still fresh."""
+        return self._live_claims()
+
     def _cursor(self, total: int) -> int:
         path = self._file(CURSOR_FILE)
         if not path.exists():

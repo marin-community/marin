@@ -29,6 +29,11 @@ import base64
 import json
 
 import pyarrow.parquet as pq
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
+from iris.client.client import IrisClient, iris_ctx
+from iris.cluster.types import JobName
+from iris.resources.state import JobState
 from marin.rollouts.shard_queue import TeacherQueue
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -61,13 +66,41 @@ def _stems(directory: StoragePath, suffix: str) -> set[str]:
     return {path.name.removesuffix(suffix) for path in directory.ls()} if directory.exists() else set()
 
 
+def _teacher_matches(slot_teacher: str, teacher: str) -> bool:
+    """The live map may name a teacher by its short label (deepseek) or the pool label."""
+    return slot_teacher == teacher or teacher.startswith(f"{slot_teacher}-")
+
+
+def retained_ledger_ids(ledger_dir: StoragePath, candidate_ids: set[str], live_roots: set[str]) -> set[str]:
+    """Shards a runner still owns: every ledger row whose root is still live.
+
+    A runner writes a ledger row when it begins a shard. A row whose root is no longer running in Iris is
+    an abandoned attempt, so the shard returns to the queue; a row we cannot read or whose root we cannot
+    identify stays with its root, which is the safe direction.
+    """
+    retained: set[str] = set()
+    for shard_id in candidate_ids:
+        path = ledger_dir / f"{shard_id}.json"
+        try:
+            entry = json.loads(path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            retained.add(shard_id)
+            continue
+        root = entry.get("root")
+        if not root or str(root) in live_roots:
+            retained.add(shard_id)
+    return retained
+
+
 def read_pool(pool_manifest: str, teacher: str) -> list[dict]:
     with StoragePath(pool_manifest).open("rb") as stream:
         table = pq.read_table(stream, columns=list(PLAN_COLUMNS), filters=[("teacher", "=", teacher)])
     return table.to_pylist()
 
 
-def read_active_slots(path: str | None, inline_b64: str | None) -> list[tuple[str, str, int]]:
+def read_active_slots(
+    path: str | None, inline_b64: str | None, *, only_live_roots: bool
+) -> list[tuple[str, str, int, str | None]]:
     if inline_b64:
         document = base64.b64decode(inline_b64).decode()
     elif path:
@@ -78,27 +111,66 @@ def read_active_slots(path: str | None, inline_b64: str | None) -> list[tuple[st
         raise ValueError("pass --active-slots or --active-slots-b64")
     parsed = json.loads(document)
     slots = parsed["slots"] if isinstance(parsed, dict) else parsed
-    return [(str(manifest), str(teacher), int(stream)) for manifest, teacher, stream in slots]
+    entries: list[tuple[str, str, int, str | None]] = []
+    client = iris_ctx().client if only_live_roots else None
+    for slot in slots:
+        manifest, teacher, stream = str(slot[0]), str(slot[1]), int(slot[2])
+        root = str(slot[3]) if len(slot) > 3 else None
+        if client is not None and root is not None and not root_running(client, root):
+            continue
+        entries.append((manifest, teacher, stream, root))
+    return entries
+
+
+def root_running(client: IrisClient, root: str) -> bool:
+    """Whether a recorded static root is still live; a missing root is not a reservation."""
+    try:
+        return client.job_state(JobName.from_string(root)) in {
+            JobState.PENDING,
+            JobState.BUILDING,
+            JobState.RUNNING,
+        }
+    except ConnectError as error:
+        if error.code is Code.NOT_FOUND:
+            return False
+        raise
 
 
 def read_slice(manifest: str, teacher: str, stream: int) -> set[str]:
+    """The shards a root walks.
+
+    Stream 0 means the root reads the manifest's whole teacher slice; a nonzero stream means only that
+    stream. Over-reserving is safe (a shard waits for its root), under-reserving is not (two owners).
+    """
+    filters: list[tuple[str, str, object]] = [("teacher", "=", teacher)]
+    if stream != 0:
+        filters.append(("runner_stream", "=", stream))
     with StoragePath(manifest).open("rb") as source:
-        table = pq.read_table(
-            source,
-            columns=["shard_id"],
-            filters=[("teacher", "=", teacher), ("runner_stream", "=", stream)],
-        )
+        table = pq.read_table(source, columns=["shard_id"], filters=filters)
     return set(table.column("shard_id").to_pylist())
 
 
+def read_live_roots(path: str | None, inline_b64: str | None) -> set[str]:
+    """Roots the active-slots map records that are still running."""
+    client = iris_ctx().client
+    roots = set()
+    for slot in read_active_slots(path, inline_b64, only_live_roots=False):
+        root = slot[3]
+        if root is not None and root_running(client, root):
+            roots.add(root)
+    return roots
+
+
 def reserved_by_live_roots(
-    active_slots: str | None, inline_b64: str | None, teacher: str
+    active_slots: str | None, inline_b64: str | None, teacher: str, *, only_live_roots: bool
 ) -> tuple[set[str], dict[str, int]]:
     """Shards held by live static roots of this teacher, and the per-slice counts."""
     reserved: set[str] = set()
     by_slice: dict[str, int] = {}
-    for manifest, slot_teacher, stream in read_active_slots(active_slots, inline_b64):
-        if slot_teacher != teacher:
+    for manifest, slot_teacher, stream, _root in read_active_slots(
+        active_slots, inline_b64, only_live_roots=only_live_roots
+    ):
+        if not _teacher_matches(slot_teacher, teacher):
             continue
         slice_ids = read_slice(manifest, teacher, stream)
         label = f"{manifest.rsplit('/', 1)[-1]}:{stream}"
@@ -147,25 +219,51 @@ def main() -> None:
     parser.add_argument("--release", required=True, help="release label; receipts are namespaced by it")
     parser.add_argument("--replace", action="store_true", help="replace an existing plan")
     parser.add_argument("--apply", action="store_true", help="publish; otherwise only report")
+    parser.add_argument(
+        "--keep-existing",
+        action="store_true",
+        help="union with the shards already in the published plan, so a claimant is never dropped",
+    )
+    parser.add_argument(
+        "--only-live-roots",
+        action="store_true",
+        help="skip slices whose recorded root is no longer running (needs root names in the map)",
+    )
     args = parser.parse_args()
 
     configure_coreweave_s3()
     out_root = StoragePath(args.out_root)
     rows = read_pool(args.pool_manifest, args.teacher)
     finished = _stems(out_root / "rollouts", ".parquet")
-    started = _stems(out_root / "ledger", ".json")
+    ledger_ids = _stems(out_root / "ledger", ".json")
+    live_roots = read_live_roots(args.active_slots, args.active_slots_b64)
+    started = retained_ledger_ids(out_root / "ledger", ledger_ids - finished, live_roots)
     queue = TeacherQueue(args.queue_root, args.teacher)
     finished |= queue.receipt_ids() if queue.has_plan() else set()
-    reserved, by_slice = reserved_by_live_roots(args.active_slots, args.active_slots_b64, args.teacher)
-    kept, counts = select_rows(rows, finished=finished, started=started, reserved=reserved)
+    reserved, by_slice = reserved_by_live_roots(
+        args.active_slots, args.active_slots_b64, args.teacher, only_live_roots=args.only_live_roots
+    )
+    claimed = set(queue.live_claims()) if queue.has_plan() else set()
+    kept, counts = select_rows(rows, finished=finished, started=started - claimed, reserved=reserved - claimed)
+    if args.keep_existing and queue.has_plan():
+        # Never drop a shard a claimant may already hold; only add newly unowned work.
+        planned = {entry.shard_id for entry in queue.entries()}
+        have = {row["shard_id"] for row in kept}
+        by_id = {row["shard_id"]: row for row in rows}
+        # Keep only shards a claimant holds; an unclaimed shard that became owned again must drop out.
+        keep = (planned & claimed) - have - finished
+        kept.extend(by_id[shard_id] for shard_id in keep if shard_id in by_id)
+        kept.sort(key=lambda row: (int(row["pass"]), int(row["queue_position"]), row["shard_id"]))
+        counts["queued"] = len(kept)
 
     queued_ids = {row["shard_id"] for row in kept}
-    clashes = sorted(queued_ids & (finished | started | reserved))
+    clashes = sorted(queued_ids & (finished | (started - claimed) | (reserved - claimed)))
     receipt = {
         "teacher": args.teacher,
         "pool_manifest": args.pool_manifest,
         "release": args.release,
         "live_slices": by_slice,
+        "claimed": len(claimed),
         "counts": counts,
         "clashes": clashes[:20],
         "owner_check": "pass" if not clashes else "fail",
