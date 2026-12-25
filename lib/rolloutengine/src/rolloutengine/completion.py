@@ -9,7 +9,7 @@ from typing import Any
 from openai import AsyncOpenAI
 from openai.types.completion import Completion
 
-from rolloutengine.models import SESSION_ID_HEADER, ModelRequest, ModelResponseError, ModelTurn, TokenUsage
+from rolloutengine.models import ModelRequest, ModelResponseError, ModelTurn, TokenUsage, request_extra_headers
 
 RESERVED_OPTIONS = frozenset({"model", "prompt", "stream", "n"})
 
@@ -26,9 +26,7 @@ class CompletionModel:
         options: dict[str, Any] = dict(request.options)
         if RESERVED_OPTIONS & (options.keys() | options.get("extra_body", {}).keys()):
             raise ValueError("The completion transport owns model, prompt, stream and n")
-        extra_headers = dict(options.pop("extra_headers", None) or {})
-        if request.session_id is not None:
-            extra_headers[SESSION_ID_HEADER] = request.session_id
+        extra_headers = request_extra_headers(options, request.session_id)
         response = await self.client.completions.create(
             model=self.model,
             prompt=list(request.prompt_token_ids) if request.prompt_token_ids is not None else message["content"],

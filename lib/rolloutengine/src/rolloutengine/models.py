@@ -51,6 +51,14 @@ SESSION_ID_HEADER = "X-Session-ID"
 """HTTP header carrying the attempt's stable routing key for session-aware DP servers."""
 
 
+def request_extra_headers(options: dict[str, Any], session_id: str | None) -> dict[str, str]:
+    """Pop ``extra_headers`` from ``options`` and attach ``X-Session-ID`` when ``session_id`` is set."""
+    headers: dict[str, str] = dict(options.pop("extra_headers", None) or {})
+    if session_id is not None:
+        headers[SESSION_ID_HEADER] = session_id
+    return headers
+
+
 @dataclass(frozen=True)
 class ModelRequest:
     """One request to the model transport, of one of three kinds.

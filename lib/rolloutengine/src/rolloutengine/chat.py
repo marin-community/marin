@@ -11,12 +11,12 @@ import openai
 from openai.types.chat import ChatCompletion
 
 from rolloutengine.models import (
-    SESSION_ID_HEADER,
     ContextRejected,
     ModelRequest,
     ModelResponseError,
     ModelTurn,
     TokenUsage,
+    request_extra_headers,
 )
 
 RESERVED_OPTIONS = frozenset({"model", "messages", "stream", "n"})
@@ -67,9 +67,7 @@ class ChatModel:
         reserved = sorted(RESERVED_OPTIONS.intersection(options.keys() | extra_body.keys()))
         if reserved:
             raise ValueError(f"The chat model sets these request fields itself: {reserved}")
-        extra_headers = dict(options.pop("extra_headers", None) or {})
-        if request.session_id is not None:
-            extra_headers[SESSION_ID_HEADER] = request.session_id
+        extra_headers = request_extra_headers(options, request.session_id)
         arguments: dict[str, Any] = {
             **({} if self.max_tokens is None else {"max_tokens": self.max_tokens}),
             **options,
