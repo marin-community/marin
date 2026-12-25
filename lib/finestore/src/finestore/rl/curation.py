@@ -168,6 +168,7 @@ class SourceOrigin(StrEnum):
     HARBOR = "Harbor"
     HARBOR_HUB = "Harbor Hub"
     HUGGINGFACEBIO = "HuggingFaceBio"
+    HARNESS_HUB = "harness-hub"
     SILICON_EVOL = "silicon-evol"
     YIL384 = "yil384"
     HUGGINGFACEH4 = "HuggingFaceH4"
@@ -177,6 +178,7 @@ class SourceOrigin(StrEnum):
     LM_EVAL = "lm-eval"
     LIVECODEBENCH = "LiveCodeBench"
     LIVECODEBENCH_PRO = "LiveCodeBench-Pro"
+    LIBERCODERS = "LiberCoders"
     LITEFOLD = "LiteFold"
     MARCUSM117 = "marcusm117"
     MARIN = "Marin"
@@ -190,6 +192,7 @@ class SourceOrigin(StrEnum):
     POLARIS_PROJECT = "POLARIS-Project"
     PRIME_RL = "PRIME-RL"
     PRIME_INTELLECT = "PrimeIntellect"
+    PROGRAMGYM = "ProgramGym"
     PRINCETON_NLP = "princeton-nlp"
     PRINCETON_PLI = "PrincetonPLI"
     PROJECT_NUMINA = "project-numina"
@@ -234,6 +237,12 @@ class SourceOrigin(StrEnum):
     DATTASID = "dattasid"
     VINOD_ANBALAGAN = "vinod-anbalagan"
     BYTEDANCE_SEED = "ByteDance-Seed"
+    ALIBABA_NLP = "Alibaba-NLP"
+    ARTILLERYWU = "artillerywu"
+    CYBERAGENT = "cyberagent"
+    FACEBOOK = "facebook"
+    OPENSTELLARTEAM = "OpenStellarTeam"
+    RICDOMOLM = "ricdomolm"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
