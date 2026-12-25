@@ -19,6 +19,12 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
 RELEASE_VERSION = "2026.12.24.1"
+FULL_TRAIN_VERSION = "2026.12.24.2"
+"""Artifact version for cohorts repinned from the starter subsets to the full upstream train split.
+
+The artifact address is ``name@version``, and a step whose output already succeeded is served from
+cache, so a repinned cohort keeps its old artifact unless its version changes.
+"""
 RESOLVED_AT = "2026-12-24T21:50:00+00:00"
 
 
@@ -59,10 +65,11 @@ def _release(
     readme_sha256,
     license_ids,
     license_line,
+    version=RELEASE_VERSION,
 ):
     cohort = PrebuiltCohort(
         name=source_id.replace(":", "-").replace("/", "-").replace("@", "-").lower(),
-        version=RELEASE_VERSION,
+        version=version,
         repo=repo,
         revision=revision,
         expected_rows=rows,
@@ -200,6 +207,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "bb4064a5d1f66cb7f92f1b28bb9e4a6a451c172f1e22ab029896e24ea0cddff2",
             ["cc-by-4.0"],
             "Upstream source license: cc-by-4.0",
+            version=FULL_TRAIN_VERSION,
         ),
         _release(
             "kyhe:spec-first-geometry-tikz",
@@ -269,5 +277,6 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "6cafb25541ce6e4be255eab9725445ddb95610376c89f986cbdbdb6cecc62f25",
             ["cc-by-4.0"],
             "Upstream source license: cc-by-4.0",
+            version=FULL_TRAIN_VERSION,
         ),
     ]
