@@ -459,13 +459,13 @@ def test_uncheatable_suite_writes_each_subset_and_seals_its_manifest(tmp_path, m
     ]
     assert manifest["status"] == "complete"
     assert manifest["required"] is True
-    assert [entry["name"] for entry in manifest["benchmarks"]] == ["Uncheatable Eval bbc_news"]
+    assert [entry["name"] for entry in manifest["benchmarks"]] == ["uncheatable-bbc_news"]
 
 
 def test_uncheatable_record_count_mismatch_does_not_seal_manifest(tmp_path, monkeypatch):
     _use_fake_uncheatable(monkeypatch, tmp_path, {"bbc_news": ["Only article."]}, expected={"bbc_news": 2})
 
-    with pytest.raises(ValueError, match="Uncheatable Eval bbc_news: wrote 1 records, expected 2"):
+    with pytest.raises(ValueError, match="uncheatable-bbc_news: wrote 1 records, expected 2"):
         prepare_eval_corpus._prepare_uncheatable()
 
     manifest = json.loads((tmp_path / prepare_eval_corpus.UNCHEATABLE_MANIFEST_RELATIVE).read_text())

@@ -76,6 +76,7 @@ from experiments.datakit.decontam.prepare_eval_corpus import (
     _iter_aa_rows,
     _row_identifier,
     _uncheatable_records,
+    uncheatable_benchmark_name,
 )
 from experiments.datakit.decontam.required_binding import required_eval_binding
 
@@ -420,12 +421,12 @@ def aa_rows() -> Iterator[EvalRows]:
 
 def uncheatable_rows() -> Iterator[EvalRows]:
     for subset in UNCHEATABLE_RECORDS:
+        name = uncheatable_benchmark_name(subset)
         try:
             records = _uncheatable_records(subset)
         except Exception as error:
-            yield EvalRows(f"uncheatable-{subset}", [], f"load: {error!r}"[:300])
+            yield EvalRows(name, [], f"load: {error!r}"[:300])
             continue
-        name = f"uncheatable-{subset}"
         yield EvalRows(name, [item_row(record["id"], name, "uncheatable", record["text"]) for record in records], "")
 
 
@@ -518,7 +519,7 @@ def expected_records(lmh_manifest_path: str, coverage_manifest_path: str) -> dic
     records = {artifact["task"]: artifact["records"] for artifact in lmh["artifacts"]}
     expected = {leaf: records[leaf] for leaves in lmh["required_tasks"].values() for leaf in leaves}
     expected.update({cfg.name: cfg.expected_records for cfg in AA_EVALS})
-    expected.update({f"uncheatable-{subset}": count for subset, count in UNCHEATABLE_RECORDS.items()})
+    expected.update({uncheatable_benchmark_name(subset): count for subset, count in UNCHEATABLE_RECORDS.items()})
     coverage = json.loads(StoragePath(coverage_manifest_path).read_text())
     expected.update({entry["name"]: entry["expected_records"] for entry in coverage["benchmarks"]})
     return expected
