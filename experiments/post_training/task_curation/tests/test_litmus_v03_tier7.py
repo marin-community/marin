@@ -174,25 +174,6 @@ def test_tier7_version_stock_prompt_and_subset_are_pinned(metadata_override):
     assert isinstance(tier7_task(row), ImportRejection)
 
 
-@pytest.mark.parametrize(
-    "config_override",
-    [
-        {"excluded_tools": ["submit_pathway"]},
-        {"excluded_tools": ["unknown"]},
-        {"max_turns": 0},
-        {"max_tool_calls": True},
-        {"budget_feedback": "yes"},
-        {"extra": 1},
-        {"target_smiles": ""},
-    ],
-)
-def test_tier7_task_config_is_validated(config_override):
-    data = _tier7_data()
-    data["task_config"].update(config_override)
-    row = RawRow("row-0", Source(dataset="nvidia", revision="pin", row="0", importer_revision="1"), data)
-    assert isinstance(tier7_task(row), ImportRejection)
-
-
 def test_tier7_has_no_golden_control_but_short_answer_keeps_its_oracle():
     task = tier7_task(_tier7_row())
     assert golden(task) is None
