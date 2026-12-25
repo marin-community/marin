@@ -274,10 +274,13 @@ def dockerfile(environment: Environment) -> str:
     lines.append(f"RUN uv pip sync --system --no-cache --require-hashes /opt/task-curation/{LOCK_FILE}")
     if environment.wheelhouse is not None:
         wheelhouse = environment.wheelhouse
+        # The env above sets PIP_NO_INDEX and PIP_FIND_LINKS for the image's offline runtime; this command fills
+        # the wheelhouse itself, so it drops both settings and resolves from the index like the lock sync does.
         lines.append(
             "RUN python3 -m ensurepip --upgrade"
             f" && mkdir -p {wheelhouse}"
-            f" && python3 -m pip wheel --wheel-dir {wheelhouse} --no-cache-dir --no-deps"
+            " && env -u PIP_NO_INDEX -u PIP_FIND_LINKS"
+            f" python3 -m pip wheel --wheel-dir {wheelhouse} --no-cache-dir --no-deps"
             f" --require-hashes --requirement /opt/task-curation/{LOCK_FILE}"
             " && rm -rf /root/.cache/pip"
         )

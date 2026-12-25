@@ -10,7 +10,9 @@ from pathlib import Path
 from experiments.post_training.task_curation.environment import Environment
 
 LATEST_PIN_CUTOFF = "2026-12-25"
-BASE_IMAGE = "python:3.12.13-bookworm"
+BASE_IMAGE = "python:3.12.13-bookworm@sha256:3cd9086bdb30f7c9bc08a3fa621d9842e0d3f6f9291aeb4677e0547817c10b12"
+"""The bookworm Python 3.12 base, pinned to the tag's 2026-08-05 index digest so a moved tag cannot
+change the Python and OS layers under a published recipe."""
 WHEELHOUSE_PATH = "/opt/cua-wheelhouse"
 
 SCRIPT_DIRECTORY = Path(__file__).parent

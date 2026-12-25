@@ -19,7 +19,7 @@ def test_desktop_recipes_are_distinct_registered_leaf_images_with_full_as_supers
     office, full = recipes.CUA_DESKTOP_OFFICE, recipes.CUA_DESKTOP_FULL
     assert images.IMAGE_RECIPES["cua-desktop-office"] is office
     assert images.IMAGE_RECIPES["cua-desktop-full"] is full
-    assert office.base_image == full.base_image == "python:3.12.13-bookworm"
+    assert office.base_image == full.base_image == recipes.BASE_IMAGE
     assert office.image is None and full.image is None
     assert office.wheelhouse == full.wheelhouse == "/opt/cua-wheelhouse"
     assert office.dockerfile != full.dockerfile
@@ -45,14 +45,15 @@ def test_desktop_recipe_context_files_enter_the_build_context_with_modes(tmp_pat
     build.write_context(recipes.CUA_DESKTOP_OFFICE, context)
 
     dockerfile = (context / "Dockerfile").read_text()
-    assert "FROM python:3.12.13-bookworm" in dockerfile
+    assert f"FROM {recipes.BASE_IMAGE}" in dockerfile
     assert "COPY files/ /" in dockerfile
     assert 'ENV DISPLAY=":0"' in dockerfile
     assert 'ENV LIBGL_ALWAYS_SOFTWARE="1"' in dockerfile
     assert 'ENV PIP_NO_INDEX="1"' in dockerfile
     assert 'ENV PIP_FIND_LINKS="/opt/cua-wheelhouse"' in dockerfile
     assert "uv==0.13.5" in dockerfile
-    assert "/opt/cua-wheelhouse" in dockerfile and "pip wheel" in dockerfile
+    assert "/opt/cua-wheelhouse" in dockerfile
+    assert "env -u PIP_NO_INDEX -u PIP_FIND_LINKS python3 -m pip wheel" in dockerfile
     for guest_path, source in recipes.CONTEXT_FILES.items():
         staged = context / "files" / guest_path.removeprefix("/")
         assert staged.read_bytes() == source.read_bytes()
@@ -81,7 +82,8 @@ def test_desktop_recipe_identity_tracks_context_files_base_image_and_wheelhouse(
     changed_script["/usr/local/bin/cua-launch"] = Path(__file__)
     assert build.environment_identity(replace(office, context_files=changed_script)) != original
     assert build.environment_identity(replace(office, wheelhouse=None)) != original
-    assert build.environment_identity(replace(office, base_image="python:3.12.12-bookworm")) != original
+    other_base = recipes.BASE_IMAGE.replace("3.12.13-bookworm", "3.12.12-bookworm")
+    assert build.environment_identity(replace(office, base_image=other_base)) != original
 
 
 def test_validate_recipe_image_runs_size_smoke_and_session_gates(monkeypatch):

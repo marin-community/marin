@@ -8,9 +8,10 @@ from types import MappingProxyType
 
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE
 
-from rolloutengine.harness.desktop import DESKTOP_ACTION_INTERFACE, DesktopProvider
+from rolloutengine.harness.desktop import DesktopProvider
 from rolloutengine.harness.fetch import FetchProvider
 from rolloutengine.harness.shell import ToolProvider
+from rolloutengine.models import DESKTOP_ACTION_INTERFACE
 
 DEFAULT_TOOL_PROVIDERS: Mapping[str, ToolProvider] = MappingProxyType(
     {

@@ -13,6 +13,7 @@ from taskcompendium.models import (
     GraderMachine,
     NoGrader,
     TaskSpec,
+    TextMessage,
     VerifyitGrader,
     grader_collects_task_machine,
     grades_in_agent_machine,
@@ -39,6 +40,13 @@ def task_requires_image_observations(task: TaskSpec) -> bool:
         requirement.action_interface == DESKTOP_ACTION_INTERFACE
         for requirement in task.environment_requirements.tool_providers.values()
     )
+
+
+def task_requires_image_transport(task: TaskSpec) -> bool:
+    """Whether any image reaches the model: a tool provider's observations or a context image input."""
+    if task_requires_image_observations(task):
+        return True
+    return any(isinstance(event, TextMessage) and event.image_inputs for event in task.context.events)
 
 
 def task_machine_reason(task: TaskSpec) -> str | None:

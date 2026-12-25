@@ -15,7 +15,6 @@ from shellbox.machine import Command, Machine, Result
 from taskcompendium.models import FunctionDefinition, ImageInput, ProviderRequirement
 
 from rolloutengine.harness.shell import ToolCallResult, ToolContext
-from rolloutengine.models import DESKTOP_ACTION_INTERFACE
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 DEFAULT_DISPLAY = ":0"
@@ -35,11 +34,6 @@ class DesktopState(BaseModel):
     height: int = Field(default=DEFAULT_HEIGHT, gt=0)
 
 
-class Click(BaseModel):
-    x: int = Field(ge=0, lt=DEFAULT_WIDTH, strict=True)
-    y: int = Field(ge=0, lt=DEFAULT_HEIGHT, strict=True)
-
-
 class Key(BaseModel):
     keys: str = Field(pattern=r"^[A-Za-z0-9_+]{1,48}$")
 
@@ -48,29 +42,46 @@ class Text(BaseModel):
     text: str = Field(min_length=1, max_length=4096)
 
 
-SCREENSHOT_TOOL = FunctionDefinition(
-    name="screenshot",
-    description="View the isolated 1024 by 768 desktop.",
-    parameters={"type": "object", "properties": {}, "additionalProperties": False},
-)
-CLICK_TOOL = FunctionDefinition(
-    name="click", description="Click an absolute screenshot pixel.", parameters=Click.model_json_schema()
-)
-KEY_TOOL = FunctionDefinition(
-    name="key",
-    description="Press one key or key combination, for example ctrl+s.",
-    parameters=Key.model_json_schema(),
-)
-TYPE_TEXT_TOOL = FunctionDefinition(
-    name="type_text",
-    description="Type literal text into the focused desktop control.",
-    parameters=Text.model_json_schema(),
-)
-DESKTOP_TOOLS = (SCREENSHOT_TOOL, CLICK_TOOL, KEY_TOOL, TYPE_TEXT_TOOL)
+def desktop_tools(state: DesktopState) -> tuple[FunctionDefinition, ...]:
+    """The four desktop tools, with click bounds and screenshot size matching the declared screen."""
+    screenshot = FunctionDefinition(
+        name="screenshot",
+        description=f"View the isolated {state.width} by {state.height} desktop.",
+        parameters={"type": "object", "properties": {}, "additionalProperties": False},
+    )
+    click = FunctionDefinition(
+        name="click",
+        description="Click an absolute screenshot pixel.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer", "minimum": 0, "maximum": state.width - 1},
+                "y": {"type": "integer", "minimum": 0, "maximum": state.height - 1},
+            },
+            "required": ["x", "y"],
+            "additionalProperties": False,
+        },
+    )
+    key = FunctionDefinition(
+        name="key",
+        description="Press one key or key combination, for example ctrl+s.",
+        parameters=Key.model_json_schema(),
+    )
+    type_text = FunctionDefinition(
+        name="type_text",
+        description="Type literal text into the focused desktop control.",
+        parameters=Text.model_json_schema(),
+    )
+    return (screenshot, click, key, type_text)
 
 
 def _error(message: str) -> ToolCallResult:
     return ToolCallResult(json.dumps({"error": message}))
+
+
+def _desktop_state(requirement: ProviderRequirement) -> DesktopState:
+    """The screen a desktop requirement declares, defaulting to the standard display size."""
+    return DesktopState.model_validate(requirement.initial_state or {})
 
 
 def _png_dimensions(data: bytes) -> tuple[int, int]:
@@ -125,8 +136,10 @@ class DesktopSession:
             return ToolCallResult(json.dumps(ack), image=image)
 
         if name == "click":
-            if set(arguments) != {"x", "y"} or isinstance(arguments.get("x"), bool) or isinstance(
-                arguments.get("y"), bool
+            if (
+                set(arguments) != {"x", "y"}
+                or isinstance(arguments.get("x"), bool)
+                or isinstance(arguments.get("y"), bool)
             ):
                 return _error(
                     f"click requires integer x in [0, {self.state.width - 1}] and y in [0, {self.state.height - 1}]"
@@ -197,10 +210,9 @@ class DesktopProvider:
     """Serve screenshots and typed input for ``desktop-v1`` requirements on the task machine."""
 
     def tools(self, requirement: ProviderRequirement) -> tuple[FunctionDefinition, ...]:
-        return DESKTOP_TOOLS
+        return desktop_tools(_desktop_state(requirement))
 
     async def open(self, context: ToolContext) -> DesktopSession:
         if context.machine is None:
             raise ValueError("Desktop tools require a task machine")
-        state = DesktopState.model_validate(context.requirement.initial_state or {})
-        return DesktopSession(context.machine, state)
+        return DesktopSession(context.machine, _desktop_state(context.requirement))

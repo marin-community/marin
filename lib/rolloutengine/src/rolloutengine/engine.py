@@ -27,7 +27,6 @@ from rolloutengine.machines import _prepare_machine
 from rolloutengine.models import (
     ATTEMPT_SECONDS_METRIC,
     CLEANUP_ERRORS_DIAGNOSTIC,
-    DESKTOP_ACTION_INTERFACE,
     GRADING_SECONDS_METRIC,
     SETUP_COMPLETED_METRIC,
     SETUP_SECONDS_METRIC,
@@ -46,7 +45,7 @@ from rolloutengine.models import (
     model_supports_images,
 )
 from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness
-from rolloutengine.validation import agent_verifier_capabilities, task_requires_image_observations, validate_spec
+from rolloutengine.validation import agent_verifier_capabilities, task_requires_image_transport, validate_spec
 
 
 class _Interrupted(Exception):
@@ -115,10 +114,9 @@ class RolloutEngine:
         harness = self.harnesses[spec.harness]
         validate_spec(spec, self.machines, required_capabilities=harness.required_machine_capabilities)
         harness.check(spec.task, spec.limits)
-        if model is not None and task_requires_image_observations(spec.task) and not model_supports_images(model):
+        if model is not None and task_requires_image_transport(spec.task) and not model_supports_images(model):
             raise UnsupportedTask(
-                f"Task {spec.task.id!r} requires image observations from {DESKTOP_ACTION_INTERFACE!r}, "
-                "but the model transport is text-only"
+                f"Task {spec.task.id!r} sends image content to the model, but the model transport is text-only"
             )
 
     async def run_task(

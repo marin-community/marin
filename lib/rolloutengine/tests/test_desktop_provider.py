@@ -17,24 +17,21 @@ import pytest
 from shellbox.image import InlineFile
 from shellbox.machine import Command, ExitReason, Result
 from taskcompendium.models import (
+    ConversationInput,
     EnvironmentRequirements,
     FunctionDefinition,
     ImageInput,
     ProviderRequirement,
+    TextMessage,
 )
 
-from rolloutengine.chat import ChatModel
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import UnsupportedTask
-from rolloutengine.harness.desktop import (
-    CLICK_TOOL,
-    DESKTOP_ACTION_INTERFACE,
-    DESKTOP_TOOLS,
-    DesktopProvider,
-)
+from rolloutengine.harness.desktop import DesktopProvider, DesktopState, desktop_tools
 from rolloutengine.harness.providers import DEFAULT_TOOL_PROVIDERS
 from rolloutengine.harness.shell import ShellHarness, ToolCallResult, ToolContext
+from rolloutengine.models import DESKTOP_ACTION_INTERFACE
 from rolloutengine.test_support import (
     SHELL,
     ReplayModel,
@@ -49,10 +46,12 @@ pytestmark = pytest.mark.asyncio
 
 PNG_HEADER = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 1024, 768) + b"\x00" * 16
 PNG_BYTES = PNG_HEADER + b"fixture-png-payload"
+DESKTOP_STATE = DesktopState(display=":0", width=1024, height=768)
 DESKTOP_REQUIREMENT = ProviderRequirement(
     action_interface=DESKTOP_ACTION_INTERFACE,
-    initial_state={"display": ":0", "width": 1024, "height": 768},
+    initial_state=DESKTOP_STATE.model_dump(),
 )
+DESKTOP_TOOLS = desktop_tools(DESKTOP_STATE)
 DESKTOP_TASK_UPDATE = {
     "labels": {"interaction_mode": "desktop"},
     "interaction_tools": DESKTOP_TOOLS,
@@ -103,8 +102,22 @@ def desktop_task(**update):
 async def test_desktop_provider_advertises_the_four_pinned_tools_and_requires_a_machine():
     provider = DesktopProvider()
     assert provider.tools(DESKTOP_REQUIREMENT) == DESKTOP_TOOLS
+    assert tuple(tool.name for tool in DESKTOP_TOOLS) == ("screenshot", "click", "key", "type_text")
     with pytest.raises(ValueError, match="task machine"):
         await provider.open(ToolContext(None, DESKTOP_REQUIREMENT))
+
+
+async def test_desktop_provider_advertises_click_bounds_from_the_declared_screen():
+    wide = ProviderRequirement(
+        action_interface=DESKTOP_ACTION_INTERFACE,
+        initial_state={"display": ":0", "width": 1280, "height": 800},
+    )
+
+    screenshot, click, _, _ = DesktopProvider().tools(wide)
+
+    bounds = click.parameters["properties"]
+    assert (bounds["x"]["maximum"], bounds["y"]["maximum"]) == (1279, 799)
+    assert "1280 by 800" in screenshot.description
 
 
 async def test_desktop_screenshot_returns_a_png_data_uri_and_persisted_hash():
@@ -186,9 +199,7 @@ async def test_desktop_click_uses_the_declared_screen_size():
 
     assert "error" in json.loads(rejected.content)
     assert json.loads(accepted.content)["x"] == 799
-    assert [command.argv for command in machine.commands] == [
-        ("xdotool", "mousemove", "799", "599", "click", "1")
-    ]
+    assert [command.argv for command in machine.commands] == [("xdotool", "mousemove", "799", "599", "click", "1")]
 
 
 @pytest.mark.parametrize(
@@ -306,9 +317,9 @@ async def test_image_tool_result_adds_an_image_url_user_message_and_grades():
         ]
     )
 
-    graded = await engine(model, harnesses={SHELL: ShellHarness(command_timeout=None, tools={"image/v1": provider})}).run_task(
-        rollout_spec(image_provider_task())
-    )
+    graded = await engine(
+        model, harnesses={SHELL: ShellHarness(command_timeout=None, tools={"image/v1": provider})}
+    ).run_task(rollout_spec(image_provider_task()))
 
     messages = model.requests[1].messages
     assert messages[-2] == {"role": "tool", "tool_call_id": "view-1", "content": json.dumps({"ok": True})}
@@ -334,9 +345,9 @@ async def test_text_only_tool_result_observations_remain_plain_tool_messages():
         ]
     )
 
-    graded = await engine(model, harnesses={SHELL: ShellHarness(command_timeout=None, tools={"image/v1": provider})}).run_task(
-        rollout_spec(image_provider_task())
-    )
+    graded = await engine(
+        model, harnesses={SHELL: ShellHarness(command_timeout=None, tools={"image/v1": provider})}
+    ).run_task(rollout_spec(image_provider_task()))
 
     messages = model.requests[1].messages
     assert messages[-1] == {"role": "tool", "tool_call_id": "view-1", "content": "plain observation"}
@@ -355,10 +366,29 @@ class TextOnlyTransport:
 
 async def test_desktop_mode_task_rejects_a_text_only_transport_at_preflight():
     model = TextOnlyTransport()
-    task = desktop_task(environment_requirements=EnvironmentRequirements(tool_providers={"desktop": DESKTOP_REQUIREMENT}))
+    task = desktop_task(
+        environment_requirements=EnvironmentRequirements(tool_providers={"desktop": DESKTOP_REQUIREMENT})
+    )
 
     with pytest.raises(UnsupportedTask, match="text-only"):
         await engine(model, harnesses=DESKTOP_HARNESS).run_task(rollout_spec(task))
+    assert model.requests == []
+
+
+async def test_context_image_input_rejects_a_text_only_transport_at_preflight():
+    model = TextOnlyTransport()
+    image = ImageInput(
+        media_type="image/png",
+        file=InlineFile(content_base64=base64.b64encode(PNG_BYTES).decode("ascii")),
+    )
+    task = arithmetic_task(
+        context=ConversationInput(
+            events=(TextMessage(role="user", content="Describe this screenshot.", image_inputs=(image,)),)
+        )
+    )
+
+    with pytest.raises(UnsupportedTask, match="text-only"):
+        await engine(model).run_task(rollout_spec(task))
     assert model.requests == []
 
 
@@ -383,8 +413,10 @@ async def test_completion_transport_rejects_image_content_blocks_before_any_requ
 
 def _render_template(messages: list[dict[str, Any]]) -> str:
     template = re.sub(r"\{%-?\s*(?:generation|endgeneration)\s*-?%\}", "", MARIN_CHAT_TEMPLATE)
-    rendered = jinja2.Environment().from_string(template).render(
-        messages=messages, bos_token="<|begin_of_text|>", add_generation_prompt=False
+    rendered = (
+        jinja2.Environment()
+        .from_string(template)
+        .render(messages=messages, bos_token="<|begin_of_text|>", add_generation_prompt=False)
     )
     return rendered
 
