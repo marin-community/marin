@@ -400,6 +400,8 @@ def _copy_from_stage_commands(
                 commands.append(f"cp -a {resolved} {shlex.quote(target)}")
             continue
         resolved = source if source.startswith("/") else posixpath.normpath(posixpath.join(source_root, source))
+        if posixpath.normpath(resolved) == posixpath.normpath(target):
+            continue
         quoted = shlex.quote(resolved)
         quoted_target = shlex.quote(target)
         if directory_target or source.endswith("/"):

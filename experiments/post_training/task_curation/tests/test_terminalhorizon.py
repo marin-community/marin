@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
 import io
 import tarfile
 
@@ -149,6 +150,29 @@ def test_network_setup_runs_online_and_fits_the_sandbox_shape():
         terminalhorizon.RUNTIME_MEMORY_MB,
         terminalhorizon.RUNTIME_STORAGE_MB,
     )
+
+
+def test_raw_build_packages_run_as_root_in_the_single_container_shape():
+    files = {
+        **PACKAGE,
+        "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', ""),
+        "environment/Dockerfile": "FROM opensearchproject/opensearch:2.17.1\nUSER opensearch\n",
+    }
+    row = RawRow(
+        "0",
+        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        {"name": "task_0", "archive": _package_archive(files)},
+    )
+
+    task = terminalhorizon.convert(row, ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    environment = task.environment_requirements
+    assert environment.docker_build is not None
+    assert environment.execution_user == "root"
+    dockerfile_resource = next(resource for resource in environment.docker_build.files if resource.path == "Dockerfile")
+    dockerfile_text = base64.b64decode(dockerfile_resource.source.content_base64).decode("utf-8")
+    assert dockerfile_text.rstrip().endswith("USER root")
 
 
 def test_minio_copy_steps_become_binary_downloads():
