@@ -150,6 +150,12 @@ def root_running(client: IrisClient, root: str) -> bool:
         raise
 
 
+def manifest_teacher_labels(manifest: str) -> set[str]:
+    with StoragePath(manifest).open("rb") as source:
+        column = pq.read_table(source, columns=["teacher"]).column("teacher")
+    return {str(value) for value in column.unique().to_pylist()}
+
+
 def read_slice(manifest: str, labels: tuple[str, ...], stream: int) -> set[str]:
     """The shards a root walks.
 
@@ -188,6 +194,16 @@ def reserved_by_live_roots(
             continue
         labels = tuple({slot_teacher, teacher})
         slice_ids = read_slice(manifest, labels, stream)
+        if not slice_ids:
+            # A live root whose slice resolves to nothing is the under-reservation failure mode: either
+            # the manifest names the teacher under a label we do not resolve, or the map is wrong.
+            manifest_labels = manifest_teacher_labels(manifest)
+            if any(_teacher_matches(candidate, teacher) for candidate in manifest_labels):
+                raise ValueError(
+                    f"Live slice {manifest} for {slot_teacher} matched no rows but the manifest names "
+                    f"{sorted(manifest_labels)}; refusing to under-reserve"
+                )
+            raise ValueError(f"Live slice {manifest} for {slot_teacher} has no rows for {teacher}")
         label = f"{manifest.rsplit('/', 1)[-1]}:{slot_teacher}:{stream}"
         by_slice[label] = len(slice_ids)
         reserved |= slice_ids
@@ -272,14 +288,33 @@ def main() -> None:
         counts["queued"] = len(kept)
 
     queued_ids = {row["shard_id"] for row in kept}
-    clashes = sorted(queued_ids & (finished | (started - claimed) | (reserved - claimed)))
+    held = finished | (started - claimed) | (reserved - claimed)
+    clashes = sorted(queued_ids & held)
+    pool_ids = {row["shard_id"] for row in rows}
+    buckets = {
+        "finished": finished & pool_ids,
+        "started": (started - claimed - finished) & pool_ids,
+        "reserved": (reserved - claimed - started - finished) & pool_ids,
+        "queued": queued_ids,
+    }
+    accounted = sum(len(ids) for ids in buckets.values())
+    if accounted != len(pool_ids):
+        # A double-count or an unassigned shard: report the offenders instead of publishing a phantom.
+        assigned: dict[str, int] = {}
+        for ids in buckets.values():
+            for shard_id in ids:
+                assigned[shard_id] = assigned.get(shard_id, 0) + 1
+        raise ValueError(
+            f"Queue partition for {args.teacher} sums to {accounted} of {len(pool_ids)}; "
+            f"overlaps={sorted(k for k, n in assigned.items() if n > 1)[:5]}"
+        )
     receipt = {
         "teacher": args.teacher,
         "pool_manifest": args.pool_manifest,
         "release": args.release,
         "live_slices": by_slice,
         "claimed": len(claimed),
-        "counts": counts,
+        "counts": {**counts, **{f"bucket_{name}": len(ids) for name, ids in buckets.items()}},
         "clashes": clashes[:20],
         "owner_check": "pass" if not clashes else "fail",
         "applied": False,
