@@ -80,14 +80,16 @@ def test_sft_recipe_identities(monkeypatch):
         mochi_export,
     )
 
+    # The Snowball SFT recipes carry MARIN_CHAT_TEMPLATE, which now renders non-text content blocks as JSON so image
+    # observations survive rendering; the four Snowball steps below were re-pinned for that change.
     assert [(step.name, step.version, step.fingerprint()) for step in steps] == [
-        ("checkpoints/snowball-openthoughts-agent-sft", "2026.09.23", "fa196db1"),
-        ("checkpoints/snowball-openthoughts-agent-sft", "2026.11.19.1", "fff2b724"),
-        ("checkpoints/snowball/mixture-262k-32node", "2026.11.19.1", "80452e82"),
+        ("checkpoints/snowball-openthoughts-agent-sft", "2026.09.23", "a4e1452d"),
+        ("checkpoints/snowball-openthoughts-agent-sft", "2026.11.19.1", "0b632008"),
+        ("checkpoints/snowball/mixture-262k-32node", "2026.11.19.1", "f863dbb6"),
         ("checkpoints/delphi-1e22-magpie-warmup-levanter-sft", "2026.07.15", "72dd9435"),
         ("checkpoints/delphi-1e22-wc50m-warmup-levanter-sft", "2026.07.15", "0b4d0e44"),
         ("checkpoints/iceball-micro-sft", "2026.11.19.1", "d7ef5765"),
-        ("users/sft-fixture/checkpoints/curriculum-sft/1c980189d90b/snowball", "2026.11.19.1", "895d3bdf"),
+        ("users/sft-fixture/checkpoints/curriculum-sft/1c980189d90b/snowball", "2026.11.19.1", "1ed6b452"),
         (
             "checkpoints/hf-to-levanter/open-athena--Grug-67B-A2B-Datakit-SFT-262K-2026-09-20-snowball",
             "2026.09.25.2",
