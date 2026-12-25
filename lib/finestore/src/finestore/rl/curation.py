@@ -233,6 +233,9 @@ class SourceOrigin(StrEnum):
     DATTASID = "dattasid"
     VINOD_ANBALAGAN = "vinod-anbalagan"
     BYTEDANCE_SEED = "ByteDance-Seed"
+    OPENMED = "OpenMed"
+    WANGLAB = "wanglab"
+    ABACHAA = "abachaa"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
