@@ -249,6 +249,8 @@ def test_synclaw_contract_filters_tools_and_validates_state():
         SynClawTaskState.model_validate(state.model_dump() | {"excluded_tools": ("nope",)})
     with pytest.raises(ValueError, match="Required SynClaw tools"):
         SynClawTaskState.model_validate(state.model_dump() | {"excluded_tools": ("submit_pathway",)})
+    with pytest.raises(ValueError, match="pins max_similarity_reward"):
+        SynClawTaskState.model_validate(state.model_dump() | {"max_similarity_reward": 0.9})
     with pytest.raises(ValueError, match="Unsupported SynClaw interface"):
         synclaw_state(ProviderRequirement(action_interface="fetch-v1", initial_state=state.model_dump(mode="json")))
 

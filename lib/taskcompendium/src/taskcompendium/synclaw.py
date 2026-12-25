@@ -25,6 +25,8 @@ SYNCLAW_DB_PATH = "/opt/synclaw/synclaw.sqlite"
 SYNCLAW_PYTHONPATH = "/opt/synclaw/src:/opt/synclaw/runtime"
 SYNCLAW_PROMPT_FINGERPRINT = "aa06507088fa"
 """The v0.1.1 prompt fingerprint carried by every published Tier 7 row."""
+SYNCLAW_MAX_SIMILARITY_REWARD = 0.5
+"""The image's pinned partial credit for an accepted pathway that is not an exact reconstruction."""
 
 
 def _load_tool_schemas() -> tuple[dict[str, Any], ...]:
@@ -51,7 +53,14 @@ class SynClawImageState(BaseModel):
     database_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     prompt_fingerprint: Literal["aa06507088fa"]
     hide_target_building_block: Literal[True] = True
-    max_similarity_reward: Literal[0.5] = 0.5
+    max_similarity_reward: float = SYNCLAW_MAX_SIMILARITY_REWARD
+
+    @field_validator("max_similarity_reward")
+    @classmethod
+    def validate_max_similarity_reward(cls, value: float) -> float:
+        if value != SYNCLAW_MAX_SIMILARITY_REWARD:
+            raise ValueError(f"The SynClaw image pins max_similarity_reward to {SYNCLAW_MAX_SIMILARITY_REWARD}")
+        return value
 
 
 class SynClawTaskState(SynClawImageState):

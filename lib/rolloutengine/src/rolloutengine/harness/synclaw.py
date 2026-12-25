@@ -55,6 +55,7 @@ class SynClawSession:
         command_timeout: float | None,
     ) -> None:
         self.machine = machine
+        self.process_machine: ProcessMachine | None = machine if isinstance(machine, ProcessMachine) else None
         self.state = state
         self.tools = tools
         self.command_timeout = command_timeout
@@ -82,15 +83,16 @@ class SynClawSession:
             )
         payload = self.request(name, arguments)
         async with self._lock:
-            if isinstance(self.machine, ProcessMachine):
-                observation = await self._persistent_call(payload)
-            else:
+            process_machine = self.process_machine
+            if process_machine is None:
                 observation = await self._one_shot_call(payload)
+            else:
+                observation = await self._persistent_call(process_machine, payload)
         return ToolCallResult(json.dumps(observation, ensure_ascii=False))
 
-    async def _persistent_call(self, payload: bytes) -> Any:
+    async def _persistent_call(self, machine: ProcessMachine, payload: bytes) -> Any:
         if self._process is None:
-            self._process = await self.machine.open_process(
+            self._process = await machine.open_process(
                 Command(("python3", "-u", "-m", SYNCLAW_TOOL_MODULE), env=dict(TOOL_ENV))
             )
         timeout = nullcontext() if self.command_timeout is None else asyncio.timeout(self.command_timeout)
