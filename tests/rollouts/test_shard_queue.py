@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-import time
 from pathlib import Path
 
 import pytest
@@ -98,14 +97,13 @@ def test_completion_receipt_records_the_owner_and_release(tmp_path: Path) -> Non
 
 def test_publishing_the_same_plan_twice_is_a_no_op_but_a_different_plan_is_refused(tmp_path: Path) -> None:
     queue = make_queue(tmp_path)
-    publish(queue, ["s1", "s2"])
+    rows = [
+        {"shard_id": "s1", "teacher": "deepseek", "runner_stream": 2},
+        {"shard_id": "s2", "teacher": "deepseek", "runner_stream": 2},
+    ]
+    queue.publish(rows, release="v-test", source="s3://bucket/manifest.test.parquet")
 
-    assert (
-        queue.publish(
-            [{"shard_id": "s1"}, {"shard_id": "s2"}], release="v-test", source="s3://bucket/manifest.test.parquet"
-        ).shards
-        == 2
-    )
+    assert queue.publish(rows, release="v-test", source="s3://bucket/manifest.test.parquet").shards == 2
     assert (tmp_path / "queue" / "deepseek" / "plan.jsonl").read_text().count("\n") == 2
 
     with pytest.raises(QueueConflict):
@@ -138,19 +136,19 @@ def test_the_report_separates_done_claimed_and_unclaimed_work(tmp_path: Path) ->
     assert report.claimed_by_owner == {"/root/b": 1}
 
 
-def test_a_claim_lease_is_refreshed_without_losing_ownership(tmp_path: Path) -> None:
+def test_a_claim_lease_is_refreshed_without_losing_ownership(tmp_path: Path, monkeypatch) -> None:
     queue = make_queue(tmp_path)
     publish(queue, ["s1"])
     claim = queue.claim_next(owner="/root/a")
     claim_path = tmp_path / "queue" / "deepseek" / "claims" / "s1.json"
     before = json.loads(claim_path.read_text())
 
-    time.sleep(0.01)
+    monkeypatch.setattr("rigging.filesystem.distributed_lock.time.time", lambda: before["timestamp"] + 5)
     claim.refresh()
 
     after = json.loads(claim_path.read_text())
     assert Lease(**after).worker_id == claim.owner
-    assert after["timestamp"] > before["timestamp"]
+    assert after["timestamp"] == before["timestamp"] + 5
 
 
 def test_a_shard_finished_by_a_static_deal_runner_is_not_unclaimed(tmp_path: Path) -> None:

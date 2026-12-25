@@ -24,18 +24,12 @@ one region reads and writes only claim, lease and receipt objects in the queue's
 import hashlib
 import json
 import logging
-import time
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from rigging.filesystem.distributed_lock import (
-    HEARTBEAT_TIMEOUT,
-    DistributedLease,
-    create_lock,
-    default_worker_id,
-)
+from rigging.filesystem.distributed_lock import DistributedLease, create_lock, default_worker_id
 from rigging.filesystem.storage_path import StoragePath
 
 logger = logging.getLogger(__name__)
@@ -71,8 +65,8 @@ class QueuePlan:
     source: str
     shards: int
     digest: str
-    rollout_root: str | None
     created_at: str
+    rollout_root: str | None = None
 
 
 @dataclass(frozen=True)
@@ -154,7 +148,7 @@ class TeacherQueue:
     """A single teacher's shared shard queue under ``root/queue/<teacher>``."""
 
     def __init__(self, root: str, teacher: str, *, worker_id: str | None = None) -> None:
-        self.root = root.rstrip("/")
+        self.root = root
         self.teacher = teacher
         self.worker_id = worker_id or default_worker_id()
         self.path = StoragePath(self.root) / "queue" / teacher
@@ -204,10 +198,11 @@ class TeacherQueue:
     ) -> QueuePlan:
         """Write this teacher's plan once and return its receipt.
 
-        Every row must carry a unique ``shard_id``. The digest covers the ids in plan order, because the
-        order is the claim order; re-publishing the same release and rows is a no-op while a different
-        plan is refused unless ``replace`` is set. Rows should come from a manifest whose exclusion proof
-        already passed; the receipt keeps ``source`` and ``release`` beside the queue for that chain.
+        Every row must carry a unique ``shard_id``. The digest covers the full rows in plan order, because
+        both the claim order and each row's manifest fields are part of the plan; re-publishing the same
+        release, rows and rollout root is a no-op while anything else is refused unless ``replace`` is
+        set. Rows should come from a manifest whose exclusion proof already passed; the receipt keeps
+        ``source`` and ``release`` beside the queue for that chain.
         """
         rows = [dict(row) for row in entries]
         if not rows:
@@ -222,13 +217,13 @@ class TeacherQueue:
             release=release,
             source=source,
             shards=len(ids),
-            digest=hashlib.sha256("\n".join(ids).encode()).hexdigest(),
+            digest=hashlib.sha256("\n".join(json.dumps(row, sort_keys=True) for row in rows).encode()).hexdigest(),
             rollout_root=rollout_root,
             created_at=_now(),
         )
         if self.has_plan():
             existing = self.plan
-            if existing.digest == plan.digest and existing.release == release:
+            if existing.digest == plan.digest and existing.release == release and existing.rollout_root == rollout_root:
                 return existing
             if not replace:
                 raise QueueConflict(
@@ -251,11 +246,7 @@ class TeacherQueue:
         return {path.name.removesuffix(RECEIPT_SUFFIX) for path in directory.ls()}
 
     def _rollout_ids(self) -> set[str]:
-        """Shards finished by a runner still on its old static deal.
-
-        Those runners never write a queue receipt, but their rollout parquet is the same resume point a
-        queue consumer honours, so counting them keeps the unclaimed count honest during migration.
-        """
+        """Shards finished by a static-deal runner, whose rollout parquet is the same resume point."""
         rollout_root = self.plan.rollout_root
         if rollout_root is None:
             return set()
@@ -273,13 +264,12 @@ class TeacherQueue:
         if not directory.exists():
             return {}
         claims: dict[str, str] = {}
-        now = time.time()
         for path in directory.ls():
             if not path.name.endswith(RECEIPT_SUFFIX):
                 continue
-            lease = json.loads(path.read_text())
-            if now - float(lease.get("timestamp", 0.0)) < HEARTBEAT_TIMEOUT:
-                claims[path.name.removesuffix(RECEIPT_SUFFIX)] = str(lease.get("worker_id", "unknown"))
+            holder = create_lock(str(path)).active_holder_id()
+            if holder is not None:
+                claims[path.name.removesuffix(RECEIPT_SUFFIX)] = holder
         return claims
 
     def _cursor(self, total: int) -> int:
@@ -294,7 +284,7 @@ class TeacherQueue:
         return index % total if total else 0
 
     def claim_next(self, *, owner: str) -> Claim | None:
-        """Claim the next untouched shard in plan order, or return None when none is left."""
+        """Claim the next shard that is neither finished nor held by another live runner."""
         entries = self.entries()
         if not entries:
             return None
@@ -306,8 +296,8 @@ class TeacherQueue:
             if entry.shard_id in done:
                 continue
             lease = create_lock(str(self._claim_file(entry.shard_id)), worker_id=_owner(owner, self.worker_id))
-            # A lease held by another live runner (or by this same worker, resuming its own shard) wins the
-            # conditional write; a stale lease is taken over.
+            # This worker's own lease is returned immediately; another live holder fails the conditional
+            # write; a stale lease is taken over.
             if not lease.try_acquire():
                 continue
             self._write_cursor((index + 1) % len(entries))
@@ -375,7 +365,7 @@ class TeacherQueue:
         done_by_owner: Counter[str] = Counter()
         claimed_by_owner: Counter[str] = Counter()
         if owners:
-            for shard_id in done_ids:
+            for shard_id in done_ids & self._receipt_ids():
                 receipt = CompletionReceipt(**json.loads(self._receipt_file(shard_id).read_text()))
                 done_by_owner[_owner_name(receipt.owner)] += 1
             for shard_id in claimed_ids:

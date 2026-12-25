@@ -21,7 +21,7 @@ import json
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import httpx
 from iris.client.client import iris_ctx
@@ -31,9 +31,33 @@ PREFIX = "/serve/teacher"
 RUNNING = "vllm:num_requests_running"
 WAITING = "vllm:num_requests_waiting"
 KV_USAGE = "vllm:kv_cache_usage_perc"
-RUNNING_NAME = RUNNING.removeprefix("vllm:")
-WAITING_NAME = WAITING.removeprefix("vllm:")
-KV_NAME = KV_USAGE.removeprefix("vllm:")
+
+
+@dataclass(frozen=True)
+class ReplicaSummary:
+    """One replica's window means."""
+
+    task: str
+    address: str
+    samples: int
+    failures: int
+    running_mean: float
+    running_max: float
+    waiting_mean: float
+    kv_max: float
+
+
+@dataclass(frozen=True)
+class AliasSummary:
+    """One alias's replicas and how unevenly the window spread load across them."""
+
+    name: str
+    replicas: int
+    running_total_mean: float
+    running_spread: float
+    waiting_total_mean: float
+    replicas_zero: int
+    detail: list[ReplicaSummary]
 
 
 @dataclass(frozen=True)
@@ -76,12 +100,12 @@ def sample(endpoints) -> list[ReplicaSample]:
         return list(workers.map(measure, replicas.values()))
 
 
-def summarize(samples: list[ReplicaSample]) -> list[dict]:
+def summarize(samples: list[ReplicaSample]) -> list[AliasSummary]:
     """Per-replica means over the window plus a per-alias spread figure."""
     readings: dict[tuple[str, str], list[ReplicaSample]] = defaultdict(list)
     for row in samples:
         readings[(row.alias, row.address)].append(row)
-    per_alias: dict[str, list[dict]] = defaultdict(list)
+    per_alias: dict[str, list[ReplicaSummary]] = defaultdict(list)
     for (alias, _address), rows in sorted(readings.items()):
         answered = [row for row in rows if row.error is None]
         count = len(answered)
@@ -90,30 +114,30 @@ def summarize(samples: list[ReplicaSample]) -> list[dict]:
             return round(sum(values) / len(values), 2) if values else 0.0
 
         per_alias[alias].append(
-            {
-                "task": rows[0].task,
-                "address": rows[0].address,
-                "samples": len(rows),
-                "failures": len(rows) - count,
-                "running_mean": mean([row.running or 0.0 for row in answered]),
-                "running_max": max((row.running or 0.0 for row in answered), default=0.0),
-                "waiting_mean": mean([row.waiting or 0.0 for row in answered]),
-                "kv_max": max((row.kv_usage or 0.0 for row in answered), default=0.0),
-            }
+            ReplicaSummary(
+                task=rows[0].task,
+                address=rows[0].address,
+                samples=len(rows),
+                failures=len(rows) - count,
+                running_mean=mean([row.running or 0.0 for row in answered]),
+                running_max=max((row.running or 0.0 for row in answered), default=0.0),
+                waiting_mean=mean([row.waiting or 0.0 for row in answered]),
+                kv_max=max((row.kv_usage or 0.0 for row in answered), default=0.0),
+            )
         )
     summaries = []
     for alias, entries in sorted(per_alias.items()):
-        means = [entry["running_mean"] for entry in entries]
+        means = [entry.running_mean for entry in entries]
         summaries.append(
-            {
-                "name": alias,
-                "replicas": len(entries),
-                "running_total_mean": round(sum(means), 2),
-                "running_spread": round(max(means) - min(means), 2) if means else 0.0,
-                "waiting_total_mean": round(sum(entry["waiting_mean"] for entry in entries), 2),
-                "replicas_zero": sum(1 for value in means if value == 0),
-                "detail": entries,
-            }
+            AliasSummary(
+                name=alias,
+                replicas=len(entries),
+                running_total_mean=round(sum(means), 2),
+                running_spread=round(max(means) - min(means), 2) if means else 0.0,
+                waiting_total_mean=round(sum(entry.waiting_mean for entry in entries), 2),
+                replicas_zero=sum(1 for value in means if value == 0),
+                detail=entries,
+            )
         )
     return summaries
 
@@ -130,7 +154,7 @@ def main() -> None:
         if index < args.samples - 1:
             time.sleep(args.interval)
     for summary in summarize(samples):
-        print(json.dumps(summary), flush=True)
+        print(json.dumps(asdict(summary)), flush=True)
 
 
 if __name__ == "__main__":

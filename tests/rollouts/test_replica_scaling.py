@@ -3,7 +3,15 @@
 
 from dataclasses import replace
 
-from marin.rollouts.replica_scaling import ReplicaSignal, ScaleDecision, ScalePolicy, ScaleStreak, decide_scale
+import pytest
+from marin.rollouts.replica_scaling import (
+    ReplicaSignal,
+    ScaleDecision,
+    ScalePolicy,
+    ScaleStreak,
+    advance_streak,
+    decide_scale,
+)
 
 POLICY = ScalePolicy(min_replicas=1, max_replicas=3, action_cooldown_seconds=600)
 
@@ -38,25 +46,7 @@ def test_queue_time_share_alone_can_trigger_a_scale_up() -> None:
     assert decision is ScaleDecision.SCALE_UP
 
 
-def test_a_single_queueing_pass_waits() -> None:
-    decision, _ = decide(signal(waiting=9), streak=ScaleStreak(queueing_passes=1))
-
-    assert decision is ScaleDecision.HOLD
-
-
-def test_a_queueing_alias_with_no_unclaimed_work_does_not_grow() -> None:
-    decision, _ = decide(signal(waiting=9), unclaimed=0, streak=ScaleStreak(queueing_passes=5))
-
-    assert decision is ScaleDecision.HOLD
-
-
-def test_scale_up_stops_at_the_replica_ceiling() -> None:
-    decision, _ = decide(signal(replicas=3, waiting=9), streak=ScaleStreak(queueing_passes=9))
-
-    assert decision is ScaleDecision.HOLD
-
-
-def test_a_drained_and_fully_idle_alias_retires_a_replica() -> None:
+def test_a_drained_and_fully_idle_alias_with_no_unclaimed_work_retires_a_replica() -> None:
     decision, _ = decide(
         signal(running=0, waiting=0, generated_tokens=0),
         unclaimed=0,
@@ -66,31 +56,44 @@ def test_a_drained_and_fully_idle_alias_retires_a_replica() -> None:
     assert decision is ScaleDecision.SCALE_DOWN
 
 
-def test_idleness_with_any_generated_tokens_keeps_the_replica() -> None:
-    decision, _ = decide(
-        signal(running=0, waiting=0, generated_tokens=17), unclaimed=0, streak=ScaleStreak(idle_passes=5)
+@pytest.mark.parametrize(
+    "current, unclaimed, streak, since",
+    [
+        pytest.param(signal(waiting=9), 10, ScaleStreak(queueing_passes=1), 10_000, id="one-queueing-pass"),
+        pytest.param(signal(waiting=9), 0, ScaleStreak(queueing_passes=5), 10_000, id="no-unclaimed-work"),
+        pytest.param(signal(replicas=3, waiting=9), 10, ScaleStreak(queueing_passes=9), 10_000, id="at-ceiling"),
+        pytest.param(
+            signal(running=0, waiting=0, generated_tokens=17),
+            0,
+            ScaleStreak(idle_passes=5),
+            10_000,
+            id="still-generating",
+        ),
+        pytest.param(
+            signal(replicas=1, running=0, waiting=0, generated_tokens=0),
+            0,
+            ScaleStreak(idle_passes=9),
+            10_000,
+            id="at-floor",
+        ),
+        pytest.param(signal(waiting=9), 10, ScaleStreak(queueing_passes=9, idle_passes=9), 10, id="cooldown"),
+        pytest.param(signal(waiting=9), None, ScaleStreak(queueing_passes=9), 10_000, id="no-shared-queue"),
+    ],
+)
+def test_unmet_conditions_hold(current, unclaimed, streak, since) -> None:
+    decision, _ = decide(current, unclaimed=unclaimed, streak=streak, since=since)
+
+    assert decision is ScaleDecision.HOLD
+
+
+def test_the_streak_advances_and_resets_on_the_same_rule_as_the_decision() -> None:
+    queueing = signal(waiting=9)
+    assert advance_streak(ScaleStreak(queueing_passes=1), queueing, unclaimed=3, policy=POLICY).queueing_passes == 2
+    assert (
+        advance_streak(ScaleStreak(queueing_passes=1), signal(waiting=1), unclaimed=3, policy=POLICY).queueing_passes
+        == 0
     )
 
-    assert decision is ScaleDecision.HOLD
-
-
-def test_scale_down_stops_at_the_replica_floor() -> None:
-    decision, _ = decide(
-        signal(replicas=1, running=0, waiting=0, generated_tokens=0),
-        unclaimed=0,
-        streak=ScaleStreak(idle_passes=9),
-    )
-
-    assert decision is ScaleDecision.HOLD
-
-
-def test_the_cooldown_blocks_every_action() -> None:
-    decision, _ = decide(signal(waiting=9), streak=ScaleStreak(queueing_passes=9, idle_passes=9), since=10)
-
-    assert decision is ScaleDecision.HOLD
-
-
-def test_a_teacher_without_a_shared_queue_is_never_acted_on() -> None:
-    decision, _ = decide(signal(waiting=9), unclaimed=None, streak=ScaleStreak(queueing_passes=9))
-
-    assert decision is ScaleDecision.HOLD
+    idle_signal = signal(running=0, waiting=0, generated_tokens=0)
+    assert advance_streak(ScaleStreak(idle_passes=1), idle_signal, unclaimed=0, policy=POLICY).idle_passes == 2
+    assert advance_streak(ScaleStreak(idle_passes=1), idle_signal, unclaimed=4, policy=POLICY).idle_passes == 0

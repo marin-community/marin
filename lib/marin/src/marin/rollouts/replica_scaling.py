@@ -63,6 +63,16 @@ class ScaleStreak:
     idle_passes: int = 0
 
 
+def advance_streak(
+    streak: ScaleStreak, signal: ReplicaSignal, *, unclaimed: int | None, policy: ScalePolicy
+) -> ScaleStreak:
+    """Advance the streak counters for one observation, so a decision and its streak use one rule."""
+    return ScaleStreak(
+        queueing_passes=streak.queueing_passes + 1 if queued(signal, policy) else 0,
+        idle_passes=streak.idle_passes + 1 if unclaimed == 0 and idle(signal) else 0,
+    )
+
+
 def queued(signal: ReplicaSignal, policy: ScalePolicy) -> bool:
     """Whether the alias is queueing enough to justify another replica."""
     return signal.waiting > policy.waiting_trigger or signal.queue_time_share > policy.queue_share_trigger
