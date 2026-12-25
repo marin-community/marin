@@ -5,83 +5,104 @@
 
 One read is misleading: an idle worker can be between shards, and a busy one can be briefly drained
 while it packs a finished shard. This probe samples every registration of every ``/serve/teacher*`` alias
-several times and reports per-replica means, so a routing change can be compared before and after on the
-same window length.
+several times and prints one summary line per alias with per-replica means, so a routing change can be
+compared before and after on the same window length.
 
     uv run iris --cluster=marin job run --target-cluster cw-rno2a --job-name autobalance-load \
       --cpu 1 --memory 4GB --priority interactive --no-wait \
-      -- uv run --no-sync python -c "$(cat autobalance/load_probe.py)" --samples 12 --interval 10
+      -- uv run --no-sync python -c "$(cat experiments/seed_rollouts/autobalance/load_probe.py)" \
+         --samples 12 --interval 10
 
-Each `--json` line is one sample; the final line per alias is its summary. Read-only.
+Read-only.
 """
 
 import argparse
 import json
-import re
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import httpx
 from iris.client.client import iris_ctx
+from marin.inference.metrics import gauge_sum
 
 PREFIX = "/serve/teacher"
-NAMES = ("num_requests_running", "num_requests_waiting", "kv_cache_usage_perc")
+RUNNING = "vllm:num_requests_running"
+WAITING = "vllm:num_requests_waiting"
+KV_USAGE = "vllm:kv_cache_usage_perc"
+RUNNING_NAME = RUNNING.removeprefix("vllm:")
+WAITING_NAME = WAITING.removeprefix("vllm:")
+KV_NAME = KV_USAGE.removeprefix("vllm:")
 
 
-def measure(endpoint) -> dict:
-    """One replica's parsed counters, keyed by its serving address."""
+@dataclass(frozen=True)
+class ReplicaSample:
+    """One replica's identity and its gauges at one read."""
+
+    alias: str
+    task: str
+    address: str
+    running: float | None
+    waiting: float | None
+    kv_usage: float | None
+    error: str | None
+
+
+def measure(endpoint) -> ReplicaSample:
+    """Read one registration's own vLLM gauges."""
     address = endpoint.address.rstrip("/")
     if not address.startswith(("http://", "https://")):
         address = f"http://{address}"
-    row = {"name": endpoint.name, "task": endpoint.task_id, "address": address}
     try:
         response = httpx.get(f"{address}/metrics", timeout=15)
         response.raise_for_status()
     except httpx.HTTPError as error:
-        return {**row, "error": type(error).__name__}
-    for name in NAMES:
-        values = re.findall(rf"^vllm:{name}(?:\{{[^}}]*\}})?\s+([\d.eE+\-]+)\s*$", response.text, re.M)
-        if values:
-            row[name] = round(sum(map(float, values)), 3)
-    return row
+        return ReplicaSample(endpoint.name, endpoint.task_id, address, None, None, None, type(error).__name__)
+    return ReplicaSample(
+        alias=endpoint.name,
+        task=endpoint.task_id,
+        address=address,
+        running=gauge_sum(response.text, RUNNING),
+        waiting=gauge_sum(response.text, WAITING),
+        kv_usage=gauge_sum(response.text, KV_USAGE),
+        error=None,
+    )
 
 
-def sample(endpoints) -> list[dict]:
+def sample(endpoints) -> list[ReplicaSample]:
     replicas = {(endpoint.name, endpoint.address): endpoint for endpoint in endpoints}
     with ThreadPoolExecutor(max_workers=8) as workers:
         return list(workers.map(measure, replicas.values()))
 
 
-def summarize(samples: list[dict]) -> list[dict]:
-    """Per-replica means over the window plus a per-alias imbalance figure."""
-    by_replica: dict[tuple[str, str], dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
-    failures: dict[tuple[str, str], int] = defaultdict(int)
-    tasks: dict[tuple[str, str], str] = {}
+def summarize(samples: list[ReplicaSample]) -> list[dict]:
+    """Per-replica means over the window plus a per-alias spread figure."""
+    readings: dict[tuple[str, str], list[ReplicaSample]] = defaultdict(list)
     for row in samples:
-        key = (row["name"], row["address"])
-        tasks[key] = row.get("task", "")
-        if "error" in row:
-            failures[key] += 1
-            continue
-        for field in NAMES:
-            by_replica[key][field].append(row.get(field, 0.0))
-    replicas: dict[str, list[dict]] = defaultdict(list)
-    for (alias, address), fields in sorted(by_replica.items()):
-        entry = {
-            "name": alias,
-            "task": tasks[(alias, address)],
-            "address": address,
-            "samples": len(fields["num_requests_running"]),
-            "failures": failures[(alias, address)],
-            "running_mean": round(sum(fields["num_requests_running"]) / max(len(fields["num_requests_running"]), 1), 2),
-            "running_max": max(fields["num_requests_running"], default=0.0),
-            "waiting_mean": round(sum(fields["num_requests_waiting"]) / max(len(fields["num_requests_waiting"]), 1), 2),
-            "kv_max": max(fields["kv_cache_usage_perc"], default=0.0),
-        }
-        replicas[alias].append(entry)
+        readings[(row.alias, row.address)].append(row)
+    per_alias: dict[str, list[dict]] = defaultdict(list)
+    for (alias, _address), rows in sorted(readings.items()):
+        answered = [row for row in rows if row.error is None]
+        count = len(answered)
+
+        def mean(values: list[float]) -> float:
+            return round(sum(values) / len(values), 2) if values else 0.0
+
+        per_alias[alias].append(
+            {
+                "task": rows[0].task,
+                "address": rows[0].address,
+                "samples": len(rows),
+                "failures": len(rows) - count,
+                "running_mean": mean([row.running or 0.0 for row in answered]),
+                "running_max": max((row.running or 0.0 for row in answered), default=0.0),
+                "waiting_mean": mean([row.waiting or 0.0 for row in answered]),
+                "kv_max": max((row.kv_usage or 0.0 for row in answered), default=0.0),
+            }
+        )
     summaries = []
-    for alias, entries in sorted(replicas.items()):
+    for alias, entries in sorted(per_alias.items()):
         means = [entry["running_mean"] for entry in entries]
         summaries.append(
             {
@@ -90,7 +111,7 @@ def summarize(samples: list[dict]) -> list[dict]:
                 "running_total_mean": round(sum(means), 2),
                 "running_spread": round(max(means) - min(means), 2) if means else 0.0,
                 "waiting_total_mean": round(sum(entry["waiting_mean"] for entry in entries), 2),
-                "replicas_zero": sum(1 for mean in means if mean == 0),
+                "replicas_zero": sum(1 for value in means if value == 0),
                 "detail": entries,
             }
         )
@@ -103,10 +124,9 @@ def main() -> None:
     parser.add_argument("--interval", type=float, default=0.0, help="seconds between reads")
     args = parser.parse_args()
     endpoints = iris_ctx().client.list_endpoints(PREFIX)
-    samples: list[dict] = []
+    samples: list[ReplicaSample] = []
     for index in range(args.samples):
-        rows = sample(endpoints)
-        samples.extend(rows)
+        samples.extend(sample(endpoints))
         if index < args.samples - 1:
             time.sleep(args.interval)
     for summary in summarize(samples):

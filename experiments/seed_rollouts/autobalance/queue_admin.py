@@ -47,7 +47,7 @@ def publish(args: argparse.Namespace) -> None:
         rows.sort(key=lambda row: row["queue_position"])
     if args.limit:
         rows = rows[: args.limit]
-    queue = TeacherQueue(args.queue_root, args.teacher)
+    queue = TeacherQueue(args.queue_root, args.queue_teacher or args.teacher)
     receipt = queue.publish(
         rows, release=args.release, source=args.manifest, rollout_root=args.rollout_root, replace=args.replace
     )
@@ -82,6 +82,7 @@ def smoke(args: argparse.Namespace) -> None:
     """
     claimed: list[str] = []
     held = []
+    errors: list[str] = []
     lock = threading.Lock()
     barriered = threading.Barrier(args.workers)
 
@@ -89,7 +90,9 @@ def smoke(args: argparse.Namespace) -> None:
         worker = TeacherQueue(args.queue_root, args.teacher, worker_id=f"smoke-{index}")
         try:
             claim = worker.claim_next(owner=f"/smoke/{args.teacher}/{index}")
-        except BaseException:
+        except BaseException as error:
+            with lock:
+                errors.append(f"worker {index}: {type(error).__name__}: {error}")
             barriered.abort()
             raise
         with lock:
@@ -117,10 +120,11 @@ def smoke(args: argparse.Namespace) -> None:
         "claims": len(claimed),
         "distinct": len(counts),
         "duplicates": duplicates,
-        "verdict": "pass" if not duplicates else "fail",
+        "errors": errors,
+        "verdict": "pass" if not duplicates and not errors else "fail",
     }
     print(json.dumps(receipt, indent=1, sort_keys=True))
-    if duplicates:
+    if duplicates or errors:
         raise SystemExit(2)
 
 
@@ -130,7 +134,12 @@ def main() -> int:
 
     publish_parser = commands.add_parser("publish", help="write a teacher's plan from a proven manifest")
     publish_parser.add_argument("--manifest", required=True)
-    publish_parser.add_argument("--teacher", required=True)
+    publish_parser.add_argument("--teacher", required=True, help="the manifest's teacher label to publish")
+    publish_parser.add_argument(
+        "--queue-teacher",
+        default=None,
+        help="the fleet's queue key when it differs from the manifest label (defaults to --teacher)",
+    )
     publish_parser.add_argument("--queue-root", required=True)
     publish_parser.add_argument("--release", required=True)
     publish_parser.add_argument("--columns", default=",".join(DEFAULT_COLUMNS))

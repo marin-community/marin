@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Autoscale teacher-serving replicas in one region from live queueing and remaining work.
+"""Autoscale teacher-serving replicas in one region from queueing telemetry and remaining work.
 
 Runs as a small in-region CPU job on ``cw-rno2a`` or ``cw-us-east-02a``. Every pass it reads, per teacher:
 
@@ -13,29 +13,33 @@ Runs as a small in-region CPU job on ``cw-rno2a`` or ``cw-us-east-02a``. Every p
 
 It then applies ``marin.rollouts.replica_scaling.decide_scale``: add one replica of a teacher whose alias
 queues while unclaimed work remains, retire one replica of a teacher with no unclaimed work that has been
-completely idle for three passes. A replica is a whole single-instance root behind the same endpoint name
-(the overlap-root swap fleet-widen-2 uses), submitted at interactive priority so it settles on free nodes
-first and only preempts batch or scavenger work. The job never cancels a root it did not create: every
-auto root lives in this region's state object.
+completely idle for three passes. A replica is a whole single-instance root behind the same endpoint name,
+submitted at interactive priority so it settles on free nodes first and only preempts batch or scavenger
+work. The job never cancels a root it did not create: every auto root lives in this region's state object.
 
-    uv run iris --cluster=marin job run --target-cluster cw-rno2a --job-name autobalance-rno2a \
-      --cpu 2 --memory 8GB --disk 5g --priority interactive --enable-extra-resources --no-wait \
-      --secret-behavior isolate --secret-ref secret/tasks/users/me/hf \
-      -- uv run --no-sync python -c "$(cat logbooks/155-seed-task-rollouts/autobalance/autoscaler.py)" \
-         --cluster cw-rno2a --once --dry-run
+Example, from a checkout that carries both the Marin tree and the #155 logbooks tree::
+
+    uv run iris --cluster=marin job run --target-cluster cw-rno2a --job-name autobalance-rno2a \\
+      --cpu 2 --memory 8GB --disk 5g --priority interactive --enable-extra-resources --no-wait \\
+      --secret-behavior isolate --secret-ref secret/tasks/users/me/hf \\
+      -- uv run --no-sync python -c "$(cat experiments/seed_rollouts/autobalance/autoscaler.py)" \\
+         --cluster cw-rno2a \\
+         --serve-teacher logbooks/155-seed-task-rollouts/teacher_fleet/serve_teacher.py \\
+         --once --dry-run
 """
 
 import argparse
 import importlib.util
 import json
 import logging
-import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pyarrow as pa
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
 from finelog.client.log_client import LogClient
 from iris.client.client import IrisClient, iris_ctx
 from iris.cluster.types import JobName
@@ -59,22 +63,18 @@ HERE = Path(__file__).resolve().parent
 HF_SECRET_REF = "secret/tasks/users/me/hf"
 ACTION_PREFIX = "actions"
 STATE_FILE = "state.json"
-GAUGE_NAMES = (
-    "num_requests_running",
-    "num_requests_waiting",
-    "kv_cache_usage_perc",
-    "queue_depth",
-)
-COUNTER_NAMES = (
-    "generation_tokens_total",
-    "request_queue_time_seconds_sum",
-    "e2e_request_latency_seconds_sum",
-)
+RUNNING = "num_requests_running"
+WAITING = "num_requests_waiting"
+KV_USAGE = "kv_cache_usage_perc"
+BROKER_QUEUE = "queue_depth"
+GENERATED = "generation_tokens_total"
+QUEUE_TIME = "request_queue_time_seconds_sum"
+E2E_LATENCY = "e2e_request_latency_seconds_sum"
+GAUGE_NAMES = (RUNNING, WAITING, KV_USAGE, BROKER_QUEUE)
+COUNTER_NAMES = (GENERATED, QUEUE_TIME, E2E_LATENCY)
 GAUGE_WINDOW_MS = 5 * 60 * 1000
 COUNTER_WINDOW_MS = 10 * 60 * 1000
-# A submitted root needs this long before its registration can be expected; counting it twice would
-# over-scale during startup.
-STARTUP_GRACE_SECONDS = 900.0
+ALLOWED_CLUSTERS = ("cw-rno2a", "cw-us-east-02a")
 
 
 @dataclass(frozen=True)
@@ -86,9 +86,9 @@ class Teacher:
     endpoint: str
     model_config: str
     cluster: str
+    min_replicas: int
+    max_replicas: int
     queue: str | None = None
-    min_replicas: int = 1
-    max_replicas: int = 3
     model_location: str | None = None
     worker_env: tuple[str, ...] = ()
 
@@ -107,15 +107,26 @@ class TeacherState:
 
 
 @dataclass(frozen=True)
-class Config:
-    """The region's autoscaler configuration, read from ``fleet.json``."""
+class ActionRecord:
+    """One autoscaler action or decision, written to the action log."""
 
-    log_root: str
-    queue_root: str
-    teachers: tuple[Teacher, ...]
-
-    def for_cluster(self, cluster: str) -> "Config":
-        return Config(self.log_root, self.queue_root, tuple(t for t in self.teachers if t.cluster == cluster))
+    cluster: str
+    teacher: str
+    alias: str
+    decision: str
+    reason: str
+    replicas: int
+    running: float
+    waiting: float
+    kv_cache_usage: float
+    queue_time_share: float
+    generated_tokens: float
+    unclaimed_shards: int | None
+    auto_roots: tuple[str, ...]
+    dry_run: bool
+    observed_at: str
+    submitted: str | None = None
+    cancelled: str | None = None
 
 
 @dataclass(frozen=True)
@@ -131,6 +142,18 @@ class AliasLoad:
     generated_tokens: float
 
 
+@dataclass(frozen=True)
+class Config:
+    """The region's autoscaler configuration, read from ``fleet.json``."""
+
+    log_root: str
+    queue_root: str
+    teachers: tuple[Teacher, ...]
+
+    def for_cluster(self, cluster: str) -> "Config":
+        return Config(self.log_root, self.queue_root, tuple(t for t in self.teachers if t.cluster == cluster))
+
+
 def load_config(path: Path, cluster: str) -> Config:
     document = json.loads(path.read_text())
     teachers = tuple(
@@ -140,9 +163,9 @@ def load_config(path: Path, cluster: str) -> Config:
             endpoint=entry["endpoint"],
             model_config=entry["model_config"],
             cluster=entry["cluster"],
+            min_replicas=int(entry["min_replicas"]),
+            max_replicas=int(entry["max_replicas"]),
             queue=entry.get("queue"),
-            min_replicas=int(entry.get("min_replicas", 1)),
-            max_replicas=int(entry.get("max_replicas", 3)),
             model_location=entry.get("model_location"),
             worker_env=tuple(entry.get("worker_env", ())),
         )
@@ -161,8 +184,14 @@ def _rows(table: pa.Table) -> list[dict]:
     return table.to_pylist()
 
 
-def read_gauges(client: LogClient, cluster: str, model_names: tuple[str, ...], now_ms: int) -> dict[str, AliasLoad]:
-    """Latest gauge value per worker and metric, aggregated per alias."""
+def _quoted(names: tuple[str, ...]) -> str:
+    return ", ".join(repr(name) for name in names)
+
+
+def read_gauges(
+    client: LogClient, cluster: str, model_names: tuple[str, ...], now_ms: int
+) -> tuple[dict[str, dict[str, float]], dict[str, int]]:
+    """Latest gauge value per worker and metric, aggregated per alias, plus each alias's worker count."""
     sql = f"""
         WITH latest AS (
           SELECT json_get(attributes_json, 'model_name') AS model_name,
@@ -171,7 +200,7 @@ def read_gauges(client: LogClient, cluster: str, model_names: tuple[str, ...], n
           FROM "telemetry_v1.vllm"
           WHERE timestamp_ms >= {now_ms - GAUGE_WINDOW_MS}
             AND cluster = '{cluster}'
-            AND name IN ({", ".join(repr(name) for name in GAUGE_NAMES)})
+            AND name IN ({_quoted(GAUGE_NAMES)})
         )
         SELECT model_name, job_id, name, value FROM latest WHERE rn = 1
     """
@@ -181,34 +210,23 @@ def read_gauges(client: LogClient, cluster: str, model_names: tuple[str, ...], n
         alias = row["model_name"]
         if alias not in model_names:
             continue
-        loads.setdefault(alias, {}).setdefault(row["name"], 0.0)
-        loads[alias][row["name"]] += float(row["value"] or 0.0)
+        loads.setdefault(alias, {})
+        loads[alias][row["name"]] = loads[alias].get(row["name"], 0.0) + float(row["value"] or 0.0)
         workers.setdefault(alias, set()).add(row["job_id"])
-    return {
-        alias: AliasLoad(
-            workers=len(workers.get(alias, ())),
-            running=loads[alias].get("num_requests_running", 0.0),
-            waiting=loads[alias].get("num_requests_waiting", 0.0),
-            kv_cache_usage=loads[alias].get("kv_cache_usage_perc", 0.0),
-            broker_queue=loads[alias].get("queue_depth", 0.0),
-            queue_time_share=0.0,
-            generated_tokens=0.0,
-        )
-        for alias in loads
-    }
+    return loads, {alias: len(ids) for alias, ids in workers.items()}
 
 
 def read_counters(
-    client: LogClient, cluster: str, model_names: tuple[str, ...], now_ms: int, gauges: dict[str, AliasLoad]
-) -> dict[str, AliasLoad]:
-    """Counter deltas over the window, folded into queue-time share and generated tokens per alias."""
+    client: LogClient, cluster: str, model_names: tuple[str, ...], now_ms: int
+) -> dict[str, dict[str, float]]:
+    """Counter deltas over the window, per alias."""
     sql = f"""
         SELECT json_get(attributes_json, 'model_name') AS model_name, job_id, name,
                max(value) - min(value) AS delta
         FROM "telemetry_v1.vllm"
         WHERE timestamp_ms >= {now_ms - COUNTER_WINDOW_MS}
           AND cluster = '{cluster}'
-          AND name IN ({", ".join(repr(name) for name in COUNTER_NAMES)})
+          AND name IN ({_quoted(COUNTER_NAMES)})
         GROUP BY 1, 2, 3
     """
     totals: dict[str, dict[str, float]] = {}
@@ -216,22 +234,29 @@ def read_counters(
         alias = row["model_name"]
         if alias not in model_names:
             continue
-        totals.setdefault(alias, {}).setdefault(row["name"], 0.0)
-        totals[alias][row["name"]] += max(float(row["delta"] or 0.0), 0.0)
-    folded: dict[str, AliasLoad] = {}
-    for alias, load in gauges.items():
-        counters = totals.get(alias, {})
-        e2e = counters.get("e2e_request_latency_seconds_sum", 0.0)
-        folded[alias] = AliasLoad(
-            workers=load.workers,
-            running=load.running,
-            waiting=load.waiting,
-            kv_cache_usage=load.kv_cache_usage,
-            broker_queue=load.broker_queue,
-            queue_time_share=(counters.get("request_queue_time_seconds_sum", 0.0) / e2e) if e2e > 0 else 0.0,
-            generated_tokens=counters.get("generation_tokens_total", 0.0),
+        totals.setdefault(alias, {})
+        totals[alias][row["name"]] = totals[alias].get(row["name"], 0.0) + max(float(row["delta"] or 0.0), 0.0)
+    return totals
+
+
+def read_alias_loads(client: LogClient, cluster: str, model_names: tuple[str, ...], now_ms: int) -> dict[str, AliasLoad]:
+    """Combine the gauge snapshot and the counter deltas into one load per alias."""
+    gauges, workers = read_gauges(client, cluster, model_names, now_ms)
+    counters = read_counters(client, cluster, model_names, now_ms)
+    loads: dict[str, AliasLoad] = {}
+    for alias, values in gauges.items():
+        deltas = counters.get(alias, {})
+        e2e = deltas.get(E2E_LATENCY, 0.0)
+        loads[alias] = AliasLoad(
+            workers=workers[alias],
+            running=values.get(RUNNING, 0.0),
+            waiting=values.get(WAITING, 0.0),
+            kv_cache_usage=values.get(KV_USAGE, 0.0),
+            broker_queue=values.get(BROKER_QUEUE, 0.0),
+            queue_time_share=(deltas.get(QUEUE_TIME, 0.0) / e2e) if e2e > 0 else 0.0,
+            generated_tokens=deltas.get(GENERATED, 0.0),
         )
-    return folded
+    return loads
 
 
 def alias_roots(client: IrisClient, endpoint: str) -> set[str]:
@@ -245,55 +270,40 @@ def alias_roots(client: IrisClient, endpoint: str) -> set[str]:
 
 
 def read_queue(queue_root: str, teacher: Teacher) -> QueueReport | None:
+    """The teacher's queue report, or None when the teacher has no published shared queue."""
     if teacher.queue is None:
         return None
-    try:
-        return TeacherQueue(queue_root, teacher.queue).report()
-    except FileNotFoundError:
+    queue = TeacherQueue(queue_root, teacher.queue)
+    if not queue.has_plan():
+        logger.warning("%s: no published queue at %s/queue/%s", teacher.teacher, queue_root, teacher.queue)
         return None
+    return queue.report()
 
 
 def region_state_path(log_root: str, cluster: str) -> StoragePath:
-    return StoragePath(f"{log_root}/state/{cluster}.json")
+    return StoragePath(log_root) / "state" / f"{cluster}.json"
 
 
 def load_state(path: StoragePath) -> dict[str, TeacherState]:
     if not path.exists():
         return {}
     document = json.loads(path.read_text())
-    return {
-        teacher: TeacherState(
-            auto_roots=list(entry.get("auto_roots", [])),
-            queueing_passes=int(entry.get("queueing_passes", 0)),
-            idle_passes=int(entry.get("idle_passes", 0)),
-            last_action_at=float(entry.get("last_action_at", 0.0)),
-        )
-        for teacher, entry in document.get("teachers", {}).items()
-    }
+    return {teacher: TeacherState(**entry) for teacher, entry in document.get("teachers", {}).items()}
 
 
 def save_state(path: StoragePath, states: dict[str, TeacherState]) -> None:
     document = {
         "updated_at": datetime.now(UTC).isoformat(),
-        "teachers": {
-            teacher: {
-                "auto_roots": state.auto_roots,
-                "queueing_passes": state.queueing_passes,
-                "idle_passes": state.idle_passes,
-                "last_action_at": state.last_action_at,
-            }
-            for teacher, state in sorted(states.items())
-        },
+        "teachers": {teacher: asdict(state) for teacher, state in sorted(states.items())},
     }
     path.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n")
 
 
-def record_action(log_root: str, cluster: str, payload: dict) -> None:
-    """Write one immutable action record, so every change has a receipt."""
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    teacher = payload.get("teacher", "unknown")
-    path = StoragePath(f"{log_root}/{ACTION_PREFIX}/{cluster}/{stamp}-{teacher}-{payload['decision']}.json")
-    path.write_text(json.dumps(payload, indent=1, sort_keys=True) + "\n")
+def record_action(log_root: str, cluster: str, record: ActionRecord) -> None:
+    """Write one action record, so every change has a receipt."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    path = StoragePath(log_root) / ACTION_PREFIX / cluster / f"{stamp}-{record.teacher}-{record.decision}.json"
+    path.write_text(json.dumps(asdict(record), indent=1, sort_keys=True) + "\n")
 
 
 def load_serve_module(path: Path):
@@ -329,22 +339,72 @@ def submit_replica(client: IrisClient, teacher: Teacher, root_name: str, serve) 
         job_name=root_name,
         description=f"autobalance: {teacher.teacher} automatic replica ({teacher.cluster})",
     )
-    return str(job)
+    identifier = str(job)
+    return identifier if identifier.startswith("/") else f"/benfeuer/{identifier}"
 
 
 def retire_replica(client: IrisClient, root: str) -> None:
     client.cancel_job(JobName.from_string(root))
 
 
-def root_alive(client: IrisClient, root: str) -> bool:
+def root_gone(client: IrisClient, root: str) -> bool:
+    """Whether a root is known to be terminal; a lookup failure keeps ownership instead of dropping it."""
     try:
-        return client.job_state(JobName.from_string(root)) in {
-            JobState.PENDING,
-            JobState.BUILDING,
-            JobState.RUNNING,
-        }
-    except Exception:
+        state = client.job_state(JobName.from_string(root))
+    except ConnectError as error:
+        if error.code is Code.NOT_FOUND:
+            return True
+        logger.warning("Could not read %s while reconciling: %s", root, error)
         return False
+    except Exception as error:
+        logger.warning("Could not read %s while reconciling: %s", root, error)
+        return False
+    return state not in {JobState.PENDING, JobState.BUILDING, JobState.RUNNING}
+
+
+def reconcile_auto_roots(client: IrisClient, config: Config, states: dict[str, TeacherState]) -> None:
+    for teacher in config.teachers:
+        state = states.setdefault(teacher.teacher, TeacherState())
+        alive = [root for root in state.auto_roots if not root_gone(client, root)]
+        if alive != state.auto_roots:
+            logger.info("%s: dropped %d auto roots that are gone", teacher.teacher, len(state.auto_roots) - len(alive))
+            state.auto_roots = alive
+
+
+def apply_decision(
+    client: IrisClient,
+    teacher: Teacher,
+    state: TeacherState,
+    record: ActionRecord,
+    *,
+    now: float,
+    dry_run: bool,
+    serve,
+) -> ActionRecord:
+    """Turn one decision into a submitted or retired replica, and return the record to log."""
+    if record.decision == str(ScaleDecision.SCALE_UP):
+        root = f"{teacher.endpoint.rsplit('/', 1)[-1]}-auto-{datetime.now(UTC).strftime('%Y%m%d-%H%M')}"
+        if dry_run:
+            return replace_record(record, submitted=None)
+        submitted = submit_replica(client, teacher, root, serve)
+        state.auto_roots.append(submitted)
+        state.last_action_at = now
+        state.queueing_passes = 0
+        return replace_record(record, submitted=submitted)
+    if record.decision == str(ScaleDecision.SCALE_DOWN) and state.auto_roots:
+        root = state.auto_roots[0]
+        if dry_run:
+            return replace_record(record, cancelled=None)
+        retire_replica(client, root)
+        state.auto_roots.remove(root)
+        state.last_action_at = now
+        state.idle_passes = 0
+        return replace_record(record, cancelled=root)
+    return record
+
+
+def replace_record(record: ActionRecord, **changes) -> ActionRecord:
+    return replace(record, **changes)
 
 
 def autoscale_pass(
@@ -357,23 +417,12 @@ def autoscale_pass(
     now: float,
     dry_run: bool,
     serve,
-    reconcile: bool = True,
-) -> list[dict]:
+) -> list[ActionRecord]:
     """Run one autoscaler pass and return the action records it produced."""
-    if reconcile:
-        for teacher in config.teachers:
-            state = states.setdefault(teacher.teacher, TeacherState())
-            alive = [root for root in state.auto_roots if root_alive(client, root)]
-            if alive != state.auto_roots:
-                logger.info(
-                    "%s: dropped %d auto roots that are gone", teacher.teacher, len(state.auto_roots) - len(alive)
-                )
-                state.auto_roots = alive
+    reconcile_auto_roots(client, config, states)
     model_names = tuple(teacher.model_name for teacher in config.teachers)
-    now_ms = _now_ms()
-    gauges = read_gauges(log_client, cluster, model_names, now_ms)
-    loads = read_counters(log_client, cluster, model_names, now_ms, gauges)
-    actions: list[dict] = []
+    loads = read_alias_loads(log_client, cluster, model_names, _now_ms())
+    actions: list[ActionRecord] = []
     for teacher in config.teachers:
         load = loads.get(teacher.model_name)
         if load is None:
@@ -381,22 +430,21 @@ def autoscale_pass(
             continue
         report = read_queue(config.queue_root, teacher)
         roots = alias_roots(client, teacher.endpoint)
-        registrations = len(roots)
-        starting = sum(1 for root in states[teacher.teacher].auto_roots if root not in roots)
-        replicas = registrations + starting
+        state = states.setdefault(teacher.teacher, TeacherState())
+        starting = sum(1 for root in state.auto_roots if root not in roots)
         signal = ReplicaSignal(
             teacher=teacher.teacher,
             alias=teacher.endpoint,
-            replicas=replicas,
+            replicas=len(roots) + starting,
             running=load.running,
             waiting=load.waiting,
             kv_cache_usage=load.kv_cache_usage,
             queue_time_share=load.queue_time_share,
             generated_tokens=load.generated_tokens,
         )
-        state = states.setdefault(teacher.teacher, TeacherState())
+        policy = ScalePolicy(min_replicas=teacher.min_replicas, max_replicas=teacher.max_replicas)
         if not dry_run:
-            state.queueing_passes = state.queueing_passes + 1 if queued(signal, policy(teacher)) else 0
+            state.queueing_passes = state.queueing_passes + 1 if queued(signal, policy) else 0
             state.idle_passes = (
                 state.idle_passes + 1 if report is not None and report.unclaimed == 0 and idle(signal) else 0
             )
@@ -405,13 +453,13 @@ def autoscale_pass(
             signal,
             unclaimed=report.unclaimed if report is not None else None,
             streak=state.streak(),
-            policy=policy(teacher),
+            policy=policy,
             since_last_action_seconds=since,
         )
         logger.info(
             "%s: replicas=%d running=%.0f waiting=%.0f kv=%.2f queue_share=%.0f%% unclaimed=%s decision=%s (%s)",
             teacher.teacher,
-            replicas,
+            signal.replicas,
             load.running,
             load.waiting,
             load.kv_cache_usage,
@@ -420,53 +468,29 @@ def autoscale_pass(
             decision,
             reason,
         )
-        record = {
-            "cluster": cluster,
-            "teacher": teacher.teacher,
-            "alias": teacher.endpoint,
-            "decision": str(decision),
-            "reason": reason,
-            "replicas": replicas,
-            "running": load.running,
-            "waiting": load.waiting,
-            "kv_cache_usage": load.kv_cache_usage,
-            "queue_time_share": load.queue_time_share,
-            "generated_tokens": load.generated_tokens,
-            "unclaimed_shards": report.unclaimed if report is not None else None,
-            "auto_roots": list(state.auto_roots),
-            "dry_run": dry_run,
-            "observed_at": datetime.now(UTC).isoformat(),
-        }
-        if decision is ScaleDecision.SCALE_UP:
-            root = f"{teacher.endpoint.rsplit('/', 1)[-1]}-auto-{datetime.now(UTC).strftime('%Y%m%d-%H%M')}"
-            if dry_run:
-                record["would_submit"] = root
-            else:
-                record["submitted"] = submit_replica(client, teacher, root, serve)
-                state.auto_roots.append(f"/benfeuer/{root}")
-                state.last_action_at = now
-                state.queueing_passes = 0
-            actions.append(record)
-            record_action(config.log_root, cluster, record)
-        elif decision is ScaleDecision.SCALE_DOWN and state.auto_roots:
-            root = state.auto_roots[0]
-            if dry_run:
-                record["would_cancel"] = root
-            else:
-                retire_replica(client, root)
-                record["cancelled"] = root
-                state.auto_roots.remove(root)
-                state.last_action_at = now
-                state.idle_passes = 0
-            actions.append(record)
-            record_action(config.log_root, cluster, record)
-        elif decision is ScaleDecision.HOLD:
-            logger.debug("%s: hold", teacher.teacher)
+        record = ActionRecord(
+            cluster=cluster,
+            teacher=teacher.teacher,
+            alias=teacher.endpoint,
+            decision=str(decision),
+            reason=reason,
+            replicas=signal.replicas,
+            running=load.running,
+            waiting=load.waiting,
+            kv_cache_usage=load.kv_cache_usage,
+            queue_time_share=load.queue_time_share,
+            generated_tokens=load.generated_tokens,
+            unclaimed_shards=report.unclaimed if report is not None else None,
+            auto_roots=tuple(state.auto_roots),
+            dry_run=dry_run,
+            observed_at=datetime.now(UTC).isoformat(),
+        )
+        if decision is ScaleDecision.HOLD:
+            continue
+        record = apply_decision(client, teacher, state, record, now=now, dry_run=dry_run, serve=serve)
+        actions.append(record)
+        record_action(config.log_root, cluster, record)
     return actions
-
-
-def policy(teacher: Teacher) -> ScalePolicy:
-    return ScalePolicy(min_replicas=teacher.min_replicas, max_replicas=teacher.max_replicas)
 
 
 def main() -> int:
@@ -479,13 +503,18 @@ def main() -> int:
         required=True,
         help="the fleet's serve_teacher.py, so an automatic replica is lowered by the same launcher",
     )
+    parser.add_argument(
+        "--log-server-url",
+        default=None,
+        help="Finelog URL; defaults to this cluster's /system/log-server registration",
+    )
     parser.add_argument("--interval", type=float, default=180.0, help="seconds between passes")
     parser.add_argument("--once", action="store_true", help="run one pass and exit")
     parser.add_argument("--dry-run", action="store_true", help="report decisions without submitting or cancelling")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    if args.cluster not in ("cw-rno2a", "cw-us-east-02a"):
-        parser.error("autoscaling is limited to cw-rno2a and cw-us-east-02a")
+    if args.cluster not in ALLOWED_CLUSTERS:
+        parser.error(f"autoscaling is limited to {', '.join(ALLOWED_CLUSTERS)}")
 
     configure_coreweave_s3()
     config = load_config(args.config, args.cluster)
@@ -493,7 +522,7 @@ def main() -> int:
         parser.error(f"no teacher for {args.cluster} in {args.config}")
     state_path = region_state_path(config.log_root, args.cluster)
     client = iris_ctx().client
-    log_client = LogClient.connect(_log_server_url())
+    log_client = LogClient.connect(args.log_server_url or _log_server_url())
     serve = load_serve_module(args.serve_teacher)
     logger.info("autobalance %s: %d teachers, state at %s", args.cluster, len(config.teachers), state_path)
     try:
@@ -513,7 +542,7 @@ def main() -> int:
                 if not args.dry_run:
                     save_state(state_path, states)
                 for action in actions:
-                    print(json.dumps(action), flush=True)
+                    print(json.dumps(asdict(action), sort_keys=True), flush=True)
             except Exception:
                 logger.exception("autobalance pass failed; keeping the loop alive")
                 if args.once:
@@ -527,9 +556,6 @@ def main() -> int:
 
 def _log_server_url() -> str:
     """The regional Finelog endpoint, so the job reads telemetry without leaving the cluster."""
-    configured = os.environ.get("IRIS_LOG_SERVER_URL")
-    if configured:
-        return configured
     for instance in iris_ctx().client.list_endpoint_instances("/system/log-server"):
         return instance.address
     raise RuntimeError("No /system/log-server endpoint registered")

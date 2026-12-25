@@ -38,9 +38,15 @@ owner/rollout pairing `owner_check.py` already checks.
 uv run iris --cluster=marin job run --target-cluster cw-rno2a --cpu 2 --memory 8GB --disk 10g \
   --priority interactive --enable-extra-resources --no-wait --secret-behavior isolate \
   -- uv run --no-sync python -c "$(cat experiments/seed_rollouts/autobalance/queue_admin.py)" \
-     publish --manifest s3://.../manifest.redeal-driver-v4.parquet --teacher deepseek \
-     --queue-root s3://.../rollouts-20261222-autobalance --release redeal-driver-v4
+     publish --manifest s3://.../manifest.redeal-driver-v4.parquet \
+     --teacher deepseek-v4.1-flash-1214 --queue-teacher deepseek-v4.1-flash-1214 \
+     --queue-root s3://.../rollouts-20261222-autobalance --release redeal-driver-v4 \
+     --rollout-root s3://.../agentic-v2/rollouts
 ```
+
+`--teacher` is the manifest's label; `--queue-teacher` is the key `fleet.json` names. `--rollout-root`
+lets the queue count shards finished by runners still on their static deal, so the unclaimed count stays
+honest while a lane migrates.
 
 ## Scaling replicas (layer 3)
 

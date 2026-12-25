@@ -12,9 +12,9 @@ one queue per teacher:
 - ``claim_next`` hands the next untouched shard to one runner, atomically, with a lease that the runner
   heartbeats while it works. A runner that dies stops refreshing and another runner takes the shard over
   once the lease is stale.
-- ``complete`` writes the shard's completion receipt (owner root, region, rollout object, rows written)
-  before releasing the lease, so the queue's owner record matches the rollout parquet and ledger the
-  coordinator already reads.
+- ``complete`` writes the shard's completion receipt (owner, region, rollout object, rows written) before
+  releasing the lease, so the queue's owner record matches the rollout parquet and ledger the coordinator
+  already reads.
 
 The lease backend is :mod:`rigging.filesystem.distributed_lock`: S3 conditional writes on CoreWeave, so
 two runners cannot claim the same shard even from different clusters. Queue objects are tiny; a runner in
@@ -24,12 +24,18 @@ one region reads and writes only claim, lease and receipt objects in the queue's
 import hashlib
 import json
 import logging
+import time
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from rigging.filesystem.distributed_lock import DistributedLease, create_lock, default_worker_id
+from rigging.filesystem.distributed_lock import (
+    HEARTBEAT_TIMEOUT,
+    DistributedLease,
+    create_lock,
+    default_worker_id,
+)
 from rigging.filesystem.storage_path import StoragePath
 
 logger = logging.getLogger(__name__)
@@ -40,6 +46,8 @@ CLAIMS_DIR = "claims"
 DONE_DIR = "done"
 CURSOR_FILE = "cursor.json"
 OWNER_SEPARATOR = "|"
+ROLLOUT_SUFFIX = ".parquet"
+RECEIPT_SUFFIX = ".json"
 
 
 class QueueConflict(RuntimeError):
@@ -55,6 +63,19 @@ class QueueEntry:
 
 
 @dataclass(frozen=True)
+class QueuePlan:
+    """The published plan for one teacher, and the evidence it was published from."""
+
+    teacher: str
+    release: str
+    source: str
+    shards: int
+    digest: str
+    rollout_root: str | None
+    created_at: str
+
+
+@dataclass(frozen=True)
 class Claim:
     """A shard this runner now owns, with the lease that keeps the claim alive."""
 
@@ -64,6 +85,11 @@ class Claim:
     lease: DistributedLease
     owner: str
 
+    @property
+    def root(self) -> str:
+        """The root job that claimed the shard, as recorded in its receipts."""
+        return self.owner.split(OWNER_SEPARATOR, 1)[0]
+
     def refresh(self) -> None:
         """Renew the lease so no other runner treats this claim as abandoned."""
         self.lease.refresh()
@@ -71,6 +97,27 @@ class Claim:
     def release(self) -> None:
         """Drop the claim without a completion receipt; the shard returns to the queue."""
         self.lease.release()
+
+
+@dataclass(frozen=True)
+class CompletionReceipt:
+    """The durable record that one shard is finished.
+
+    ``owner`` and ``root`` describe the runner that finished it, and ``rollout_parquet`` is the resume
+    point the coordinator and owner check read independently.
+    """
+
+    shard_id: str
+    teacher: str
+    release: str | None
+    source: str | None
+    owner: str
+    root: str
+    region: str
+    rollout_parquet: str
+    rows_written: int
+    state: str
+    completed_at: str
 
 
 @dataclass(frozen=True)
@@ -107,29 +154,36 @@ class TeacherQueue:
     """A single teacher's shared shard queue under ``root/queue/<teacher>``."""
 
     def __init__(self, root: str, teacher: str, *, worker_id: str | None = None) -> None:
-        self.root = str(root).rstrip("/")
+        self.root = root.rstrip("/")
         self.teacher = teacher
         self.worker_id = worker_id or default_worker_id()
+        self.path = StoragePath(self.root) / "queue" / teacher
         self._entries: list[QueueEntry] | None = None
-        self._plan: dict[str, object] | None = None
+        self._plan: QueuePlan | None = None
 
     def _file(self, name: str) -> StoragePath:
-        return StoragePath(f"{self.root}/queue/{self.teacher}/{name}")
+        return self.path / name
 
-    def _claim_path(self, shard_id: str) -> str:
-        return f"{self.root}/queue/{self.teacher}/{CLAIMS_DIR}/{shard_id}.json"
+    def _claim_file(self, shard_id: str) -> StoragePath:
+        return self.path / CLAIMS_DIR / f"{shard_id}{RECEIPT_SUFFIX}"
+
+    def _receipt_file(self, shard_id: str) -> StoragePath:
+        return self.path / DONE_DIR / f"{shard_id}{RECEIPT_SUFFIX}"
+
+    def has_plan(self) -> bool:
+        return self._file(PLAN_FILE).exists()
 
     @property
-    def plan(self) -> dict[str, object]:
+    def plan(self) -> QueuePlan:
         if self._plan is None:
             path = self._file(PLAN_FILE)
             if not path.exists():
                 raise FileNotFoundError(f"Teacher queue {self.teacher} has no plan at {path}")
-            self._plan = json.loads(path.read_text())
+            self._plan = QueuePlan(**json.loads(path.read_text()))
         return self._plan
 
     def entries(self) -> list[QueueEntry]:
-        """The plan's ordered shard rows, read once per process."""
+        """The plan's ordered shard rows, read once per queue instance."""
         if self._entries is None:
             entries: list[QueueEntry] = []
             with self._file(PLAN_ROWS_FILE).open("r") as stream:
@@ -147,13 +201,13 @@ class TeacherQueue:
         source: str,
         rollout_root: str | None = None,
         replace: bool = False,
-    ) -> dict[str, object]:
+    ) -> QueuePlan:
         """Write this teacher's plan once and return its receipt.
 
-        Every row must carry a unique ``shard_id``; the receipt's digest covers the ordered ids, so a
-        re-publish of the same release and rows is a no-op while a different plan is refused unless
-        ``replace`` is set. The caller publishes rows from a manifest whose exclusion proof already
-        passed; the receipt keeps ``source`` and ``release`` beside the queue for that chain.
+        Every row must carry a unique ``shard_id``. The digest covers the ids in plan order, because the
+        order is the claim order; re-publishing the same release and rows is a no-op while a different
+        plan is refused unless ``replace`` is set. Rows should come from a manifest whose exclusion proof
+        already passed; the receipt keeps ``source`` and ``release`` beside the queue for that chain.
         """
         rows = [dict(row) for row in entries]
         if not rows:
@@ -163,57 +217,70 @@ class TeacherQueue:
             raise ValueError("Every queue row needs a shard_id")
         if len(set(ids)) != len(ids):
             raise ValueError(f"Teacher queue {self.teacher} plan repeats a shard id")
-        receipt: dict[str, object] = {
-            "teacher": self.teacher,
-            "release": release,
-            "source": source,
-            "shards": len(ids),
-            "digest": hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest(),
-            "rollout_root": rollout_root,
-            "created_at": _now(),
-        }
-        path = self._file(PLAN_FILE)
-        if path.exists():
-            existing = json.loads(path.read_text())
-            if existing.get("digest") == receipt["digest"] and existing.get("release") == release:
+        plan = QueuePlan(
+            teacher=self.teacher,
+            release=release,
+            source=source,
+            shards=len(ids),
+            digest=hashlib.sha256("\n".join(ids).encode()).hexdigest(),
+            rollout_root=rollout_root,
+            created_at=_now(),
+        )
+        if self.has_plan():
+            existing = self.plan
+            if existing.digest == plan.digest and existing.release == release:
                 return existing
             if not replace:
                 raise QueueConflict(
-                    f"Teacher queue {self.teacher} already holds release {existing.get('release')} "
-                    f"({existing.get('shards')} shards); refusing to publish {release}"
+                    f"Teacher queue {self.teacher} already holds release {existing.release} "
+                    f"({existing.shards} shards); refusing to publish {release}"
                 )
         with self._file(PLAN_ROWS_FILE).open("w") as stream:
             for row in rows:
                 stream.write(json.dumps(row, sort_keys=True) + "\n")
-        path.write_text(json.dumps(receipt, indent=1, sort_keys=True) + "\n")
+        self._file(PLAN_FILE).write_text(json.dumps(plan.__dict__, indent=1, sort_keys=True) + "\n")
         self._entries = None
         self._plan = None
         logger.info("Published teacher queue %s: %d shards from %s", self.teacher, len(ids), source)
-        return receipt
+        return plan
 
-    def _done_ids(self) -> set[str]:
-        """Shards with a completion receipt, plus shards finished by a static-deal runner.
-
-        A runner still working its old per-stream deal never writes a queue receipt, but its rollout
-        parquet is the same resume point the queue consumer would honour. Counting those parquets keeps
-        the unclaimed count honest while the fleet moves onto the queue.
-        """
-        done: set[str] = set()
+    def _receipt_ids(self) -> set[str]:
         directory = self._file(DONE_DIR)
-        if directory.exists():
-            done |= {path.name.removesuffix(".json") for path in directory.ls()}
-        rollout_root = self.plan.get("rollout_root")
-        if isinstance(rollout_root, str):
-            rollouts = StoragePath(rollout_root)
-            if rollouts.exists():
-                done |= {path.name.removesuffix(".parquet") for path in rollouts.ls() if path.name.endswith(".parquet")}
-        return done
-
-    def _claimed_ids(self) -> set[str]:
-        directory = self._file(CLAIMS_DIR)
         if not directory.exists():
             return set()
-        return {path.name.removesuffix(".json") for path in directory.ls() if path.name.endswith(".json")}
+        return {path.name.removesuffix(RECEIPT_SUFFIX) for path in directory.ls()}
+
+    def _rollout_ids(self) -> set[str]:
+        """Shards finished by a runner still on its old static deal.
+
+        Those runners never write a queue receipt, but their rollout parquet is the same resume point a
+        queue consumer honours, so counting them keeps the unclaimed count honest during migration.
+        """
+        rollout_root = self.plan.rollout_root
+        if rollout_root is None:
+            return set()
+        directory = StoragePath(rollout_root)
+        if not directory.exists():
+            return set()
+        return {path.name.removesuffix(ROLLOUT_SUFFIX) for path in directory.ls() if path.name.endswith(ROLLOUT_SUFFIX)}
+
+    def _done_ids(self) -> set[str]:
+        return self._receipt_ids() | self._rollout_ids()
+
+    def _live_claims(self) -> dict[str, str]:
+        """Claim id → owner for claims whose lease is still fresh; stale claims are available again."""
+        directory = self._file(CLAIMS_DIR)
+        if not directory.exists():
+            return {}
+        claims: dict[str, str] = {}
+        now = time.time()
+        for path in directory.ls():
+            if not path.name.endswith(RECEIPT_SUFFIX):
+                continue
+            lease = json.loads(path.read_text())
+            if now - float(lease.get("timestamp", 0.0)) < HEARTBEAT_TIMEOUT:
+                claims[path.name.removesuffix(RECEIPT_SUFFIX)] = str(lease.get("worker_id", "unknown"))
+        return claims
 
     def _cursor(self, total: int) -> int:
         path = self._file(CURSOR_FILE)
@@ -222,6 +289,7 @@ class TeacherQueue:
         try:
             index = int(json.loads(path.read_text()).get("next_index", 0))
         except (ValueError, json.JSONDecodeError):
+            logger.warning("Teacher queue %s has a malformed scan cursor; restarting the scan", self.teacher)
             return 0
         return index % total if total else 0
 
@@ -237,9 +305,9 @@ class TeacherQueue:
             entry = entries[index]
             if entry.shard_id in done:
                 continue
-            lease = create_lock(self._claim_path(entry.shard_id), worker_id=_owner(owner, self.worker_id))
-            # A fresh claim file means another runner holds it; try_acquire then fails and this runner
-            # moves on. An existing claim file whose lease is stale is taken over.
+            lease = create_lock(str(self._claim_file(entry.shard_id)), worker_id=_owner(owner, self.worker_id))
+            # A lease held by another live runner (or by this same worker, resuming its own shard) wins the
+            # conditional write; a stale lease is taken over.
             if not lease.try_acquire():
                 continue
             self._write_cursor((index + 1) % len(entries))
@@ -268,30 +336,29 @@ class TeacherQueue:
         rollout_parquet: str,
         rows_written: int,
         region: str,
-        root: str,
         state: str = "complete",
-    ) -> dict[str, object]:
+    ) -> CompletionReceipt:
         """Write the shard's completion receipt, then release its claim."""
         claim.refresh()  # raises LeaseLostError if the shard was taken over while this runner worked
-        receipt: dict[str, object] = {
-            "shard_id": claim.shard_id,
-            "teacher": self.teacher,
-            "release": self.plan.get("release"),
-            "source": self.plan.get("source"),
-            "owner": claim.owner,
-            "root": root,
-            "region": region,
-            "rollout_parquet": rollout_parquet,
-            "rows_written": rows_written,
-            "state": state,
-            "completed_at": _now(),
-        }
-        self._file(f"{DONE_DIR}/{claim.shard_id}.json").write_text(json.dumps(receipt, indent=1, sort_keys=True) + "\n")
+        receipt = CompletionReceipt(
+            shard_id=claim.shard_id,
+            teacher=self.teacher,
+            release=self.plan.release,
+            source=self.plan.source,
+            owner=claim.owner,
+            root=claim.root,
+            region=region,
+            rollout_parquet=rollout_parquet,
+            rows_written=rows_written,
+            state=state,
+            completed_at=_now(),
+        )
+        self._receipt_file(claim.shard_id).write_text(json.dumps(receipt.__dict__, indent=1, sort_keys=True) + "\n")
         claim.release()
         logger.info(
             "Teacher queue %s: %s finished shard %s (%d rows, %s)",
             self.teacher,
-            root,
+            claim.root,
             claim.shard_id,
             rows_written,
             state,
@@ -301,23 +368,24 @@ class TeacherQueue:
     def report(self, *, owners: bool = False) -> QueueReport:
         """Count planned, finished and still-claimed shards, optionally attributing them to owners."""
         entries = self.entries()
-        done_ids = self._done_ids() & {entry.shard_id for entry in entries}
-        claimed_ids = self._claimed_ids() - done_ids
+        planned = {entry.shard_id for entry in entries}
+        done_ids = self._done_ids() & planned
+        live_claims = self._live_claims()
+        claimed_ids = (set(live_claims) & planned) - done_ids
         done_by_owner: Counter[str] = Counter()
         claimed_by_owner: Counter[str] = Counter()
         if owners:
             for shard_id in done_ids:
-                receipt = json.loads(self._file(f"{DONE_DIR}/{shard_id}.json").read_text())
-                done_by_owner[_owner_name(str(receipt.get("owner", "unknown")))] += 1
+                receipt = CompletionReceipt(**json.loads(self._receipt_file(shard_id).read_text()))
+                done_by_owner[_owner_name(receipt.owner)] += 1
             for shard_id in claimed_ids:
-                holder = json.loads(self._file(f"{CLAIMS_DIR}/{shard_id}.json").read_text()).get("worker_id", "unknown")
-                claimed_by_owner[_owner_name(str(holder))] += 1
+                claimed_by_owner[_owner_name(live_claims[shard_id])] += 1
         return QueueReport(
             teacher=self.teacher,
-            planned=len(entries),
+            planned=len(planned),
             done=len(done_ids),
             claimed=len(claimed_ids),
-            unclaimed=max(len(entries) - len(done_ids) - len(claimed_ids), 0),
+            unclaimed=max(len(planned) - len(done_ids) - len(claimed_ids), 0),
             done_by_owner=dict(done_by_owner),
             claimed_by_owner=dict(claimed_by_owner),
         )
