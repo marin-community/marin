@@ -65,7 +65,7 @@ def completion(
 
 @dataclass
 class ChatServer:
-    """An OpenAI-compatible chat endpoint that answers with ``responses`` in order and keeps each request body."""
+    """An OpenAI-compatible chat endpoint answering ``responses`` in order and recording each body and headers."""
 
     responses: list[dict[str, Any]]
     requests: list[dict[str, Any]] = field(default_factory=list)
