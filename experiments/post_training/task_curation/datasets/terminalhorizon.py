@@ -50,6 +50,8 @@ SOURCE_ID = source_identifier(SourceOrigin.SHUNZOU05, DATASET, SUBSET, None)
 README_SHA256 = "0083fc096f15ac281cca3074920a7c460a6dca7bf8fde723b7f5ddb3ebdeb004"
 PHAIDRA_FROM = "registry.phaidra.org/flexpart/flexpart/rockylinux9:latest"
 PHAIDRA_PUBLIC_BASE = "rockylinux:9"
+DAEMON_START_UNSUPPORTED_BASES = ("apache/spark",)
+"""Image repositories whose declarative sandbox daemon times out at Daytona start."""
 RUNTIME_CPUS = 4
 RUNTIME_MEMORY_MB = 8192
 RUNTIME_STORAGE_MB = 10240
@@ -558,12 +560,21 @@ def _normalize_compose(environment_dir: Path) -> list[Path]:
     return built_dockerfiles
 
 
+def _unsupported_base_image(text: str) -> str | None:
+    for match in re.finditer(r"^\s*FROM\s+(\S+)", text, re.IGNORECASE | re.MULTILINE):
+        reference = match.group(1)
+        if reference.split("@", 1)[0].startswith(DAEMON_START_UNSUPPORTED_BASES):
+            return reference
+    return None
+
+
 def _adapt_dockerfile_text(text: str) -> str:
     text = text.replace(f"FROM {PHAIDRA_FROM}", f"FROM {PHAIDRA_PUBLIC_BASE}")
     if "FROM opensearchproject/opensearch:" in text:
         text = text.replace("yum install -y tmux", "yum install -y util-linux tmux")
     if "./configure PETSC_ARCH=" in text:
         text = text.replace("./configure PETSC_ARCH=", "./configure --with-make-np=8 PETSC_ARCH=")
+    text = re.sub(r"\btar\s+(-[A-Za-z]*[xX][A-Za-z]*)", r"tar --no-same-owner \1", text)
 
     def replace_minio(match: re.Match[str]) -> str:
         component, version, destination = match.groups()
@@ -579,7 +590,11 @@ def _prepare_package(directory: Path) -> None:
     environment_dir = directory / "environment"
     dockerfile = environment_dir / DOCKERFILE
     if dockerfile.is_file():
-        text = _adapt_dockerfile_text(dockerfile.read_text(encoding="utf-8"))
+        raw = dockerfile.read_text(encoding="utf-8")
+        unsupported = _unsupported_base_image(raw)
+        if unsupported is not None:
+            raise UnsupportedHarborFeature(f"unsupported_base_image:{unsupported.split('@', 1)[0]}")
+        text = _adapt_dockerfile_text(raw)
         text = text.rstrip("\n") + "\nUSER root\n"
         dockerfile.write_text(pin_dockerfile(text, pinner(IMAGE_DIGESTS)), encoding="utf-8")
     for sidecar_dockerfile in _normalize_compose(environment_dir):
