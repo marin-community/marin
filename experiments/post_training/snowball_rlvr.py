@@ -23,7 +23,7 @@ from skyrlrecipe import RecipePatch, sections
 from experiments.post_training import rl
 from experiments.post_training.rl_compose import recovery_checkpoint, selection_artifact
 from experiments.post_training.rl_presets import ModelPresets, Preset, StoredResume
-from experiments.post_training.snowball_doom_ftpo import adopt_snowball_checkpoint
+from experiments.post_training.snowball_doom_ftpo import adopt_snowball_checkpoint, extract_checkpoint_args
 from experiments.post_training.snowball_rl import _TRAIN_LONG_AGENTIC, _TRAIN_MEDIUM_AGENTIC
 from experiments.post_training.task_sets import task_set_ref
 
@@ -113,42 +113,6 @@ SNOWBALL_RLVR = ModelPresets(
 )
 
 
-def _extract_args(argv: list[str]) -> tuple[str | None, str | None, str | None, bool, list[str]]:
-    checkpoint_path: str | None = None
-    checkpoint_name: str | None = None
-    checkpoint_version: str | None = None
-    in_iris = False
-    remaining: list[str] = []
-    index = 0
-    while index < len(argv):
-        arg = argv[index]
-        if arg == "--checkpoint-path" and index + 1 < len(argv):
-            checkpoint_path = argv[index + 1]
-            index += 2
-        elif arg.startswith("--checkpoint-path="):
-            checkpoint_path = arg.split("=", 1)[1]
-            index += 1
-        elif arg == "--checkpoint-name" and index + 1 < len(argv):
-            checkpoint_name = argv[index + 1]
-            index += 2
-        elif arg.startswith("--checkpoint-name="):
-            checkpoint_name = arg.split("=", 1)[1]
-            index += 1
-        elif arg == "--checkpoint-version" and index + 1 < len(argv):
-            checkpoint_version = argv[index + 1]
-            index += 2
-        elif arg.startswith("--checkpoint-version="):
-            checkpoint_version = arg.split("=", 1)[1]
-            index += 1
-        elif arg == "--in-iris":
-            in_iris = True
-            index += 1
-        else:
-            remaining.append(arg)
-            index += 1
-    return checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining
-
-
 _ALLOWED_PRIORITIES = frozenset({"interactive", "batch"})
 
 
@@ -214,38 +178,41 @@ def _run_in_iris(
 
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining = _extract_args(raw)
-    if checkpoint_path is not None and not checkpoint_path.startswith("hf://") and checkpoint_version is None:
-        checkpoint_version = "2026.12.22"
+    parsed = extract_checkpoint_args(raw)
     init = (
-        adopt_snowball_checkpoint(checkpoint_path, name=checkpoint_name, version=checkpoint_version)
-        if checkpoint_path is not None
+        adopt_snowball_checkpoint(
+            parsed.checkpoint_path,
+            name=parsed.checkpoint_name,
+            version=parsed.checkpoint_version,
+            default_version="2026.12.22",
+        )
+        if parsed.checkpoint_path is not None
         else None
     )
-    if in_iris:
+    if parsed.in_iris:
         preset_name = "rlvr-pilot"
         tasks_ref: str | None = None
         priority: str | None = None
         resume_ref: str | None = None
-        for idx, token in enumerate(remaining):
-            if token == "--preset" and idx + 1 < len(remaining):
-                preset_name = remaining[idx + 1]
+        for idx, token in enumerate(parsed.remaining):
+            if token == "--preset" and idx + 1 < len(parsed.remaining):
+                preset_name = parsed.remaining[idx + 1]
             elif token.startswith("--preset="):
                 preset_name = token.split("=", 1)[1]
-            elif token == "--tasks" and idx + 1 < len(remaining):
-                tasks_ref = remaining[idx + 1]
+            elif token == "--tasks" and idx + 1 < len(parsed.remaining):
+                tasks_ref = parsed.remaining[idx + 1]
             elif token.startswith("--tasks="):
                 tasks_ref = token.split("=", 1)[1]
-            elif token == "--priority" and idx + 1 < len(remaining):
-                priority = remaining[idx + 1]
+            elif token == "--priority" and idx + 1 < len(parsed.remaining):
+                priority = parsed.remaining[idx + 1]
             elif token.startswith("--priority="):
                 priority = token.split("=", 1)[1]
-            elif token == "--resume" and idx + 1 < len(remaining):
-                resume_ref = remaining[idx + 1]
+            elif token == "--resume" and idx + 1 < len(parsed.remaining):
+                resume_ref = parsed.remaining[idx + 1]
             elif token.startswith("--resume="):
                 resume_ref = token.split("=", 1)[1]
         return _run_in_iris(preset_name, init, tasks_ref=tasks_ref, priority=priority, resume_ref=resume_ref)
-    sys.argv = [sys.argv[0], *remaining]
+    sys.argv = [sys.argv[0], *parsed.remaining]
     return rl.main(SNOWBALL_RLVR, init=init)
 
 
