@@ -292,7 +292,26 @@ def main(
     original_probe = _Prober._probe_async
     _Prober._probe_async = _probe_with_retry
     start_prober = DaytonaStartProber(daytona_factory)
-    triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=MODEL_ID)
+    inner_triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=MODEL_ID)
+
+    class _LoggingTriageJudge:
+        @property
+        def model_pin(self) -> str:
+            return inner_triage_judge.model_pin
+
+        def judge(self, *, failures, backend):
+            from dataclasses import asdict  # noqa: PLC0415
+
+            print(
+                "[m3:triage] backend="
+                + str(backend)
+                + " failures="
+                + json.dumps([asdict(failure) for failure in failures], sort_keys=True),
+                flush=True,
+            )
+            return inner_triage_judge.judge(failures=failures, backend=backend)
+
+    triage_judge = _LoggingTriageJudge()
     qc_judge = QcPanelJudge(chat_client, model_id=MODEL_ID, max_concurrent=qc_max_concurrent)  # type: ignore[arg-type]
     # Together GLM-5.3-Flash judge per 2026-11-23 judge substitution ruling (never silent transport alias).
     together_key = get_secret("TOGETHER_API_KEY") or os.environ.get("TOGETHER_API_KEY")
