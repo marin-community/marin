@@ -1,11 +1,15 @@
-from datetime import date, datetime
-from postgresql_utils import (
-    perform_query_on_postgresql_databases,
-    execute_queries,
-)
-import psycopg2
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 import json
 import re
+from datetime import date, datetime
+
+import psycopg2
+from postgresql_utils import (
+    execute_queries,
+    perform_query_on_postgresql_databases,
+)
 
 
 def preprocess_results(results):
@@ -50,7 +54,7 @@ def remove_distinct(sql_list):
     for query in sql_list:
         # Use regex to remove DISTINCT as a whole word (case-insensitive)
         # \b ensures word boundaries, so DISTINCTROW won't match
-        cleaned_query = re.sub(r'\bDISTINCT\b', '', query, flags=re.IGNORECASE)
+        cleaned_query = re.sub(r"\bDISTINCT\b", "", query, flags=re.IGNORECASE)
         cleaned_queries.append(cleaned_query)
     return cleaned_queries
 
@@ -96,22 +100,13 @@ def ex_base(pred_sqls, sol_sqls, db_name, conn):
         return 1 if set(predicted_res) == set(ground_truth_res) else 0
 
     # Execute predicted SQL list
-    predicted_res, pred_execution_error, pred_timeout_error = execute_queries(
-        pred_sqls, db_name, conn, None, ""
-    )
+    predicted_res, pred_execution_error, pred_timeout_error = execute_queries(pred_sqls, db_name, conn, None, "")
 
     # Execute ground truth SQL list
-    ground_truth_res, gt_execution_error, gt_timeout_error = execute_queries(
-        sol_sqls, db_name, conn, None, ""
-    )
+    ground_truth_res, gt_execution_error, gt_timeout_error = execute_queries(sol_sqls, db_name, conn, None, "")
 
     # If any execution or timeout error occurs, return 0
-    if (
-        gt_execution_error
-        or gt_timeout_error
-        or pred_execution_error
-        or pred_timeout_error
-    ):
+    if gt_execution_error or gt_timeout_error or pred_execution_error or pred_timeout_error:
         return 0
 
     # If results are None or empty, return 0
@@ -169,9 +164,7 @@ def performance_compare_by_qep(old_sqls, sol_sqls, db_name, conn):
 
             explain_sql = f"EXPLAIN (FORMAT JSON) {sql}"
             try:
-                result_rows, _ = perform_query_on_postgresql_databases(
-                    explain_sql, db_name, conn=conn
-                )
+                result_rows, _ = perform_query_on_postgresql_databases(explain_sql, db_name, conn=conn)
                 if not result_rows:
                     print(f"[measure_sqls_cost] No result returned for EXPLAIN: {sql}")
                     continue
@@ -184,9 +177,7 @@ def performance_compare_by_qep(old_sqls, sol_sqls, db_name, conn):
                     plan_info = explain_json[0].get("Plan", {})
                     total_cost_part = plan_info.get("Total Cost", 0.0)
                 else:
-                    print(
-                        f"[measure_sqls_cost] Unexpected EXPLAIN JSON format for {sql}, skip cost."
-                    )
+                    print(f"[measure_sqls_cost] Unexpected EXPLAIN JSON format for {sql}, skip cost.")
                     total_cost_part = 0.0
 
                 total_cost += float(total_cost_part)
@@ -215,7 +206,5 @@ def performance_compare_by_qep(old_sqls, sol_sqls, db_name, conn):
         perform_query_on_postgresql_databases("ROLLBACK", db_name, conn=conn)
 
     # Compare final costs
-    print(
-        f"[performance_compare_by_qep] Compare old({old_total_cost}) vs. sol({sol_total_cost})"
-    )
+    print(f"[performance_compare_by_qep] Compare old({old_total_cost}) vs. sol({sol_total_cost})")
     return 1 if sol_total_cost < old_total_cost else 0

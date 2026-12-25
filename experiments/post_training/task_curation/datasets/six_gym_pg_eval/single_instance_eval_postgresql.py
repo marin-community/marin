@@ -1,37 +1,39 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """
 Evaluation script for a single SQL instance (PostgreSQL version)
 This is designed to be called from wrapper_evaluation_postgresql.py
 """
 
 import argparse
-import json
-import sys
-import os
-import io
-import traceback
-import time
 import gc
+import io
+import json
+import os
+import sys
+import time
+import traceback
 from datetime import date
 
 # Local imports
-from logger import configure_logger, NullLogger
+from logger import NullLogger, configure_logger
+from postgresql_test_utils import (
+    check_sql_function_usage,
+    ex_base,
+    performance_compare_by_qep,
+    preprocess_results,
+    remove_distinct,
+)
 from postgresql_utils import (
-    perform_query_on_postgresql_databases,
     close_postgresql_connection,
     execute_queries,
     get_connection_for_phase,
-    reset_and_restore_database,
     load_jsonl,
+    perform_query_on_postgresql_databases,
+    reset_and_restore_database,
     split_field,
-)
-from postgresql_test_utils import (
-    check_sql_function_usage,
-    remove_distinct,
-    preprocess_results,
-    ex_base,
-    performance_compare_by_qep,
 )
 
 
@@ -58,7 +60,7 @@ def run_test_case(test_code, result, logger, conn, issue_sql, sol_sql, db_name):
         "db_name": db_name,
     }
 
-    logger.info(f"Executing test case")
+    logger.info("Executing test case")
     old_stdout = sys.stdout
     mystdout = io.StringIO()
     sys.stdout = mystdout
@@ -71,7 +73,7 @@ def run_test_case(test_code, result, logger, conn, issue_sql, sol_sql, db_name):
             global_env,
             local_env,
         )
-        logger.info(f"Test case passed.")
+        logger.info("Test case passed.")
         test_passed = True
         error_message = ""
     except AssertionError as e:
@@ -92,9 +94,7 @@ def run_test_case(test_code, result, logger, conn, issue_sql, sol_sql, db_name):
     return test_passed, error_message
 
 
-def execute_test_cases(
-    test_cases, sql_result, logger, conn, issue_sql, sol_sql, db_name
-):
+def execute_test_cases(test_cases, sql_result, logger, conn, issue_sql, sol_sql, db_name):
     """
     Execute test cases sequentially.
     Returns (passed_count, failed_tests, error_messages).
@@ -107,9 +107,7 @@ def execute_test_cases(
         logger.info(f"Starting test case {i}/{len(test_cases)}")
 
         try:
-            test_passed, error_message = run_test_case(
-                test_case, sql_result, logger, conn, issue_sql, sol_sql, db_name
-            )
+            test_passed, error_message = run_test_case(test_case, sql_result, logger, conn, issue_sql, sol_sql, db_name)
 
             if test_passed:
                 passed_count += 1
@@ -120,14 +118,12 @@ def execute_test_cases(
         except Exception as e:
             logger.error(f"Unexpected error executing test case {i}: {e}")
             failed_tests.append(f"test_{i}")
-            test_error_messages += f"Unexpected error in test case {i}: {str(e)}\n"
+            test_error_messages += f"Unexpected error in test case {i}: {e!s}\n"
 
     return passed_count, failed_tests, test_error_messages
 
 
-def run_evaluation_phase(
-    sol_sqls, gold_sqls, issue_sqls, db_name, test_cases, logger, efficiency, conn
-):
+def run_evaluation_phase(sol_sqls, gold_sqls, issue_sqls, db_name, test_cases, logger, efficiency, conn):
     """
     1. Execute 'sol_sqls'
     2. If no errors, run test cases.
@@ -182,9 +178,7 @@ def run_preprocessing(preprocess_sql, db_name, logger, conn):
     Execute any pre-processing SQL statements.
     """
     if preprocess_sql:
-        execute_queries(
-            preprocess_sql, db_name, conn, logger, section_title="Preprocess SQL"
-        )
+        execute_queries(preprocess_sql, db_name, conn, logger, section_title="Preprocess SQL")
 
 
 def evaluate_instance(data, args, logger):
@@ -310,7 +304,7 @@ def evaluate_instance(data, args, logger):
         return {
             "instance_id": instance_id,
             "status": "failed",
-            "error_message": f"Unexpected error: {str(e)}",
+            "error_message": f"Unexpected error: {e!s}",
             "total_test_cases": total_test_cases,
             "passed_test_cases": 0,
             "failed_test_cases": [],
@@ -338,11 +332,7 @@ def evaluate_instance(data, args, logger):
 
     # Determine overall status
     ret_status = "success"
-    if (
-        evaluation_phase_execution_error
-        or evaluation_phase_timeout_error
-        or evaluation_phase_assertion_error
-    ):
+    if evaluation_phase_execution_error or evaluation_phase_timeout_error or evaluation_phase_assertion_error:
         ret_status = "failed"
 
     # Return results
@@ -360,9 +350,7 @@ def evaluate_instance(data, args, logger):
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Execute a single SQL solution and test case (PostgreSQL)."
-    )
+    parser = argparse.ArgumentParser(description="Execute a single SQL solution and test case (PostgreSQL).")
     parser.add_argument(
         "--jsonl_file",
         help="Path to the JSONL file containing the dataset instance.",
@@ -373,9 +361,7 @@ def main():
         required=True,
         help="Path to the JSONL file for output with evaluation results.",
     )
-    parser.add_argument(
-        "--mode", help="gold or pred", choices=["gold", "pred"], default="gold"
-    )
+    parser.add_argument("--mode", help="gold or pred", choices=["gold", "pred"], default="gold")
     parser.add_argument(
         "--logging",
         type=str,
@@ -405,10 +391,7 @@ def main():
             if args.log_file:
                 log_filename = args.log_file
             else:
-                log_filename = (
-                    os.path.splitext(args.jsonl_file)[0]
-                    + f"_instance_{instance_id}.log"
-                )
+                log_filename = os.path.splitext(args.jsonl_file)[0] + f"_instance_{instance_id}.log"
             logger = configure_logger(log_filename)
             print(f"Logging to {log_filename}")
         else:

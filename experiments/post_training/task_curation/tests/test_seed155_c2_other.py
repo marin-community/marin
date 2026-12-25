@@ -4,8 +4,8 @@
 from collections import Counter
 
 from finestore.rl.licenses import LicenseCheckRule, check_license
-from shellbox.image import DockerBuildContext
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.image import DockerBuildContext
 from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -58,6 +58,7 @@ def test_other_license_sources_are_declared_but_never_selectable():
     runnable = runnable_sources()
     rules = Counter()
     for source_id, source in sources.items():
+        assert source.info.id == source_id
         assert EXCLUDED_TAG in source.info.tags
         assert source.declaration.status == "Excluded"
         assert source.name not in runnable

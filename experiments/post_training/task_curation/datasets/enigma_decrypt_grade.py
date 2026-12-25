@@ -10,6 +10,7 @@ ae1cf9aa01a71b38dff31d8c52eea60f5962a71b.
 import json
 import math
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -28,6 +29,15 @@ REFLECTORS = {
 RANDOM_MATCH_P = 1 / 25
 REWARD_PATH = Path("/logs/verifier/reward.txt")
 SUBMISSION_PATH = Path("/workspace/submit_key.json")
+
+
+@dataclass(frozen=True)
+class EnigmaKey:
+    rotor_order: list[str]
+    reflector: str
+    ring_settings: list[int]
+    initial_positions: list[int]
+    plugboard: list[str]
 
 
 class Rotor:
@@ -138,7 +148,7 @@ def _settings(value, name: str) -> list[int]:
     return out
 
 
-def parse_key(data: dict) -> dict:
+def parse_key(data: dict) -> EnigmaKey:
     if not isinstance(data, dict):
         raise ValueError("submission must be a JSON object")
     order = [part.strip("'\"").upper() for part in re.split(r"[\s,;]+", str(data["rotor_order"]).strip("[]'\"")) if part]
@@ -160,22 +170,22 @@ def parse_key(data: dict) -> dict:
         if seen & set(pair):
             raise ValueError(f"letter used in more than one plugboard pair: {pair!r}")
         seen |= set(pair)
-    return {
-        "rotor_order": order,
-        "reflector": reflector,
-        "ring_settings": _settings(data["ring_settings"], "ring_settings"),
-        "initial_positions": _settings(data["initial_positions"], "initial_positions"),
-        "plugboard": sorted(plugs),
-    }
+    return EnigmaKey(
+        rotor_order=order,
+        reflector=reflector,
+        ring_settings=_settings(data["ring_settings"], "ring_settings"),
+        initial_positions=_settings(data["initial_positions"], "initial_positions"),
+        plugboard=sorted(plugs),
+    )
 
 
-def _score(task: dict, key: dict) -> float:
+def _score(task: dict, key: EnigmaKey) -> float:
     machine = EnigmaMachine(
-        key["rotor_order"],
-        key["ring_settings"],
-        key["initial_positions"],
-        key["reflector"],
-        [(pair[0], pair[1]) for pair in key["plugboard"]],
+        key.rotor_order,
+        key.ring_settings,
+        key.initial_positions,
+        key.reflector,
+        [(pair[0], pair[1]) for pair in key.plugboard],
     )
     decrypted = machine.encrypt(task["ciphertext"])
     crib = {c["position"] + i for c in task.get("cribs", []) for i in range(len(c["text"]))}
