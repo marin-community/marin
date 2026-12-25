@@ -15,13 +15,10 @@ with its own package environment. The shared machine still permits root access.
 
 import argparse
 import base64
-import gzip
 import hashlib
-import io
 import json
 import re
 import shlex
-import tarfile
 import tomllib
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -51,22 +48,25 @@ from tomlkit.items import Table
 
 from experiments.post_training.task_curation.calibforge_fixtures import (
     FIXTURE_ARCHIVE,
+    NORMALIZED_CPUS,
+    NORMALIZED_MEMORY_MB,
+    NORMALIZED_STORAGE_MB,
     SETUP_ROOT,
     SETUP_SCRIPT,
     SETUP_SCRIPT_PREAMBLE,
     SHELL_METACHARACTERS,
-    copy_commands,
-    copy_target,
     fixture_generator,
+    pack_tar,
     setup_script_name,
     teardown_commands,
 )
-from experiments.post_training.task_curation.environment import dockerfile_lines
 from experiments.post_training.task_curation.environment_fidelity import (
     ENVIRONMENT_DOCKERFILE,
     ENVIRONMENT_PREFIX,
     PINNED_BASES,
-    dynamic_copy_error,
+    EnvironmentLoweringError,
+    parse_dockerfile_instructions,
+    stage_copy_files,
 )
 from experiments.post_training.task_curation.lowered_envelope import (
     LOWERED_TASK_SPEC_COLUMN,
@@ -82,15 +82,6 @@ EXCLUDED_SETUP_FAILURE = "excluded_setup_failure"
 EXCLUDED_VERIFIER_FAILURE = "excluded_verifier_failure"
 EXCLUDED_PRE_SOLVED = "excluded_pre_solved"
 
-
-NORMALIZED_CPUS = 2
-NORMALIZED_MEMORY_MB = 4096
-NORMALIZED_STORAGE_MB = 10240
-"""One machine shape for the rebuilt cohort.
-
-Snapshot identity includes the resource shape, so leaving each task's declared
-shape in place multiplies the cohort's snapshots by every distinct size. Tasks
-that need more than this shape are deferred rather than silently shrunk."""
 
 UVX_BATCH_WARMS = 24
 """Warm tool environments per batch image; one chained RUN stores the interpreter once."""
@@ -1121,17 +1112,14 @@ def parse_instructions(dockerfile: str) -> list[Instruction]:
     """
     instructions: list[Instruction] = []
     try:
-        lines = dockerfile_lines(dockerfile)
-    except ValueError as error:
-        raise DeferredRebuild("requires_continuation_terminator") from error
-    for line in lines:
-        if "<<" in line:
+        parsed_lines = parse_dockerfile_instructions(dockerfile)
+    except EnvironmentLoweringError as error:
+        raise DeferredRebuild(str(error)) from error
+    for parsed in parsed_lines:
+        if parsed.heredoc or "<<" in parsed.arguments:
             raise DeferredRebuild("requires_heredoc_support")
-        words = line.split(None, 1)
-        if not words:
-            continue
-        command = words[0].lower()
-        raw_args = words[1] if len(words) > 1 else ""
+        command = parsed.keyword.lower()
+        raw_args = parsed.arguments
         json_form = False
         # Dockerfile instruction flags lead the line; anything after content begins
         # (e.g. apt-get's --no-install-recommends) is a shell argument, not a flag.
@@ -1142,11 +1130,11 @@ def parse_instructions(dockerfile: str) -> list[Instruction]:
             raw_args = raw_args[len(flag) :].lstrip()
         if command == "run" and raw_args.lstrip().startswith("["):
             try:
-                parsed = json.loads(raw_args)
+                parsed_run = json.loads(raw_args)
             except json.JSONDecodeError as error:
                 raise DeferredRebuild("requires_run_json_support") from error
             json_form = True
-            args = [str(item) for item in parsed]
+            args = [str(item) for item in parsed_run]
         else:
             try:
                 parts = shlex.split(raw_args, comments=True, posix=True)
@@ -1184,22 +1172,6 @@ class CompiledRecipe:
     agent_path: str | None = None
 
 
-def _pack_tar(files: dict[str, bytes], modes: dict[str, int]) -> bytes:
-    """Pack sorted files with native integer modes and zero gzip modification time.
-
-    The default gzip compression level preserves payload digests across rebuilds.
-    """
-    payload = io.BytesIO()
-    with tarfile.open(fileobj=payload, mode="w") as archive:
-        for name in sorted(files):
-            content = files[name]
-            info = tarfile.TarInfo(name)
-            info.size = len(content)
-            info.mode = modes.get(name, 0o644)
-            archive.addfile(info, io.BytesIO(content))
-    return gzip.compress(payload.getvalue(), mtime=0)
-
-
 def _single_from(instructions: list[Instruction]) -> Instruction:
     """The recipe's one FROM instruction; zero or several defer."""
     froms = [item for item in instructions if item.command == "from"]
@@ -1221,7 +1193,7 @@ def compile_recipe(
     defer with the reason admission records.
     """
     base_ref = _resolved_base(_single_from(instructions))
-    workdir, steps = _recipe_body(instructions, files)
+    workdir, steps = _recipe_body(instructions, files, modes)
     if base_ref.startswith(TB2_BASE):
         steps.commands.append("rm -f /usr/local/bin/tb2-verifier-smoke")
     steps.commands.extend(teardown_commands())
@@ -1231,7 +1203,7 @@ def compile_recipe(
         base_ref,
         workdir,
         "\n".join(steps.commands) + "\n",
-        _pack_tar(steps.resources, modes),
+        pack_tar(steps.resources, modes),
         steps.setup_uses_network,
         steps.agent_path,
     )
@@ -1261,7 +1233,9 @@ class _RecipeSteps:
     agent_path: str | None = None
 
 
-def _recipe_body(instructions: list[Instruction], files: dict[str, bytes]) -> tuple[str, _RecipeSteps]:
+def _recipe_body(
+    instructions: list[Instruction], files: dict[str, bytes], modes: dict[str, int]
+) -> tuple[str, _RecipeSteps]:
     """Lower the recipe's steps, returning the final workdir and accumulated steps."""
     steps = _RecipeSteps(commands=list(SETUP_SCRIPT_PREAMBLE))
     workdir = "/"
@@ -1279,7 +1253,7 @@ def _recipe_body(instructions: list[Instruction], files: dict[str, bytes]) -> tu
                 steps.setup_uses_network |= segment.is_dependency
                 steps.commands.append(segment.setup)
         elif item.command == "copy":
-            _stage_copy(item, workdir, files, steps)
+            _stage_copy(item, workdir, files, modes, steps)
         else:
             raise DeferredRebuild("requires_instruction_support:" + item.command)
     return workdir, steps
@@ -1362,44 +1336,25 @@ def _run_commands(item: Instruction, workdir: str, copied_files: set[str]) -> li
     ]
 
 
-def _stage_copy(item: Instruction, workdir: str, files: dict[str, bytes], steps: _RecipeSteps) -> None:
-    """Stage one COPY's sources into the fixture payload and emit its copy commands.
-
-    The rebuild must faithfully reproduce every COPY the recipe makes: sources
-    come from the tar's bytes, the destination resolves against the recipe's
-    active workdir, and every staged file lands in the fixture archive the
-    setup script unpacks. A COPY that cannot be expressed defers.
-    """
+def _stage_copy(
+    item: Instruction,
+    workdir: str,
+    files: dict[str, bytes],
+    modes: dict[str, int],
+    steps: _RecipeSteps,
+) -> None:
+    """Stage one COPY's sources into the fixture payload and emit its copy commands."""
     if item.flags:
         raise DeferredRebuild("requires_copy_flags_support")
     *sources, destination = item.args
-    for source_name in sources:
-        dynamic = dynamic_copy_error(destination, source_name)
-        if dynamic is not None:
-            raise DeferredRebuild(dynamic)
-    target, directory_target = copy_target(workdir, destination, len(sources))
-    for source_name in sources:
-        prefix = source_name.rstrip("/") + "/"
-        matches = [name for name in files if name == source_name or name.startswith(prefix)]
-        if not matches:
-            raise DeferredRebuild("missing_source:" + source_name)
-        is_directory = any(name != source_name and name.startswith(prefix) for name in matches)
-        if is_directory:
-            directory_source = source_name.rstrip("/")
-            for name in matches:
-                # Every file under a directory source must reach the setup payload;
-                # the script copies the staged directory, not the build context.
-                steps.resources[name] = files[name]
-                steps.copied_files.add(str(PurePosixPath(target) / name[len(prefix) :]))
-            steps.commands.extend(
-                copy_commands('"$stage"/' + shlex.quote(directory_source), target, into_directory=True)
-            )
-            continue
-        name = matches[0]
-        steps.resources[name] = files[name]
-        file_target = str(PurePosixPath(target) / PurePosixPath(name).name) if directory_target else target
-        steps.copied_files.add(file_target)
-        steps.commands.extend(copy_commands('"$stage"/' + shlex.quote(name), file_target, into_directory=False))
+    try:
+        commands, staged, copied = stage_copy_files(sources, destination, workdir, files, modes)
+    except EnvironmentLoweringError as error:
+        raise DeferredRebuild(str(error)) from error
+    for name, fixture in staged.items():
+        steps.resources[name] = fixture.content
+    steps.copied_files.update(copied)
+    steps.commands.extend(commands)
 
 
 def rebuild_task(task_binary: bytes) -> RebuiltTask:
@@ -1435,7 +1390,7 @@ def rebuild_task(task_binary: bytes) -> RebuiltTask:
     output_files[f"setup_files/{FIXTURE_ARCHIVE}"] = payload
     output_files[f"setup_files/{SETUP_SCRIPT}"] = setup_script.encode()
     return RebuiltTask(
-        task_binary=_pack_tar(output_files, modes),
+        task_binary=pack_tar(output_files, modes),
         base_ref=base_ref,
         workdir=workdir,
         payload_sha256=hashlib.sha256(payload).hexdigest(),
