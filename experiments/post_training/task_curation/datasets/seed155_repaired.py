@@ -384,10 +384,12 @@ def _release(
     readme_sha256,
     license_ids,
     license_line,
+    *,
+    release_version=RELEASE_VERSION,
 ):
     cohort = PrebuiltCohort(
         name=source_id.replace(":", "-").replace("/", "-").replace("@", "-").lower(),
-        version=RELEASE_VERSION,
+        version=release_version,
         repo=repo,
         revision=revision,
         expected_rows=rows,
@@ -852,14 +854,15 @@ def sources() -> list[RlDataSource]:
                 f" {REPAIR_COMMIT}. Upstream pin"
                 " ['LiberCoders/CLI-Gym@552945c5aaf07d9715549a798c98ee13bb5b7f06']."
                 " Private canonical release"
-                " open-athena/seed155-cli-gym-repair-2fb25f65@60b5274236787387c1904ad30fa43224d2dd6260."
+                " open-athena/seed155-cli-gym-repair-2fb25f65@d0855ff5ba221e2596f09e8e372237e2ab521464."
             ),
             "open-athena/seed155-cli-gym-repair-2fb25f65",
-            "60b5274236787387c1904ad30fa43224d2dd6260",
+            "d0855ff5ba221e2596f09e8e372237e2ab521464",
             1655,
             "e5678e9e5433e7826c99231faa960627e9300772f9a582c645d21f67182df930",
             ["apache-2.0"],
             "Upstream source license: apache-2.0",
+            release_version="2026.12.25.1",
         ),
         _release(
             "Nvidia:Nemotron-RL-Finance-Tool-Calling-v1",
@@ -902,14 +905,15 @@ def sources() -> list[RlDataSource]:
                 " 0 excluded keys; proof hold lifted after #155 closed 8/8 with 32 Hublot-confirmed grades;"
                 f" repair commit {REPAIR_COMMIT}. Upstream pin"
                 " ['ProgramGym/programgym-1648@f5316a06083461745124f8e12b290b4733356402']. Private canonical"
-                " release open-athena/seed155-programgym-programgym-1648@3023ac5b2c13d7045c6fe75def94b017dacf5971."
+                " release open-athena/seed155-programgym-programgym-1648@e11fe00318af3736b78c6e43ca42fb39ec2183ae."
             ),
             "open-athena/seed155-programgym-programgym-1648",
-            "3023ac5b2c13d7045c6fe75def94b017dacf5971",
+            "e11fe00318af3736b78c6e43ca42fb39ec2183ae",
             8,
-            "ddc48382f1266016c8b652c046095e36cf8ce28d85b8d4c132a1240fb5af6e61",
+            "37b829ba1a81e987f342a160e679268835be79d79369ee5b9b2d5233724c4e59",
             ["mit"],
             "Upstream source license: mit",
+            release_version="2026.12.25.1",
         ),
         _cua_gym_source(),
     ]
