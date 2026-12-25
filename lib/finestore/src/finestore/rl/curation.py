@@ -175,6 +175,7 @@ class SourceOrigin(StrEnum):
     LM_EVAL = "lm-eval"
     LIVECODEBENCH = "LiveCodeBench"
     LIVECODEBENCH_PRO = "LiveCodeBench-Pro"
+    LITEFOLD = "LiteFold"
     MARCUSM117 = "marcusm117"
     MARIN = "Marin"
     MARIN_COMMUNITY = "marin-community"
