@@ -5927,7 +5927,7 @@
         "RLVR",
         "RLOO-N"
       ],
-      "summary": "Selected step-40 checkpoint from 50-step multi-domain RLVR (POLARIS-53K, Nemotron Reasoning Gym v11, Dolci Precise IF, SWE-Smith base-only) with #115 structure-closure sidecar. Leads Snowball v0.1 by +4.06 pp mean across 18 completed December-policy benchmarks (32.55% vs 28.50%).",
+      "summary": "Selected step-40 checkpoint from 50-step multi-domain RLVR (POLARIS-53K, Nemotron Reasoning Gym v11, Dolci Precise IF, SWE-Smith base-only) with #115 structure-closure sidecar. Leads Snowball v0.1 by +4.35 pp mean across all 23 December-policy benchmarks (34.88% vs 30.53%; 6/6 agent sweep +5.43 pp) and Arm A SFT start by +8.04 pp (26.84%).",
       "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.2",
       "flops": "FLOPs unknown",
       "notes": "HF weight revision a77a78b47c7d23932a3a042f0535d8bfc5afba19. Selected by highest cumulative in-run eval score (7.9655) across Steps 2-50.",
