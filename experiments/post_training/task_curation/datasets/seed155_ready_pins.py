@@ -19,11 +19,21 @@ RESOLVED_AT = "2026-12-25T05:05:00+00:00"
 BUILD_PATH = "Pinned repaired #155 rollout TaskSpec release"
 
 CLI_GYM_REPO = "open-athena/seed155-cli-gym-repair-2fb25f65"
-CLI_GYM_REVISION = "bab3d8f64b165d0387cd1bdd9bfc00953ab1dd3a"
+CLI_GYM_REVISION = "0e6494f16758511a5399747e9294b87cb437b0e6"
+CLI_GYM_UPSTREAM_URL = (
+    "https://huggingface.co/datasets/LiberCoders/CLI-Gym/tree/552945c5aaf07d9715549a798c98ee13bb5b7f06"
+)
 FINANCE_TOOL_CALLING_REPO = "open-athena/seed155-nvidia-nemotron-rl-finance-tool-calling-v1-repair-2fb25f65"
 FINANCE_TOOL_CALLING_REVISION = "fd5e1978a2d8fdafa49719207cb97562eb6db579"
+FINANCE_TOOL_CALLING_UPSTREAM_URL = (
+    "https://huggingface.co/datasets/nvidia/Nemotron-RL-Finance-Tool-Calling-v1/tree/"
+    "1df6491d013a39359d94eeaccf993f4f31cdb742"
+)
 PROGRAMGYM_REPO = "open-athena/seed155-programgym-programgym-1648"
 PROGRAMGYM_REVISION = "e3e6e8101e71031054cd9fef4581cae621ff1d7b"
+PROGRAMGYM_UPSTREAM_URL = (
+    "https://huggingface.co/datasets/ProgramGym/programgym-1648/tree/f5316a06083461745124f8e12b290b4733356402"
+)
 
 _release = partial(
     release,
@@ -57,6 +67,7 @@ def sources() -> list[RlDataSource]:
             ["apache-2.0"],
             "Upstream source license: apache-2.0",
             release_version=REPIN_RELEASE_VERSION,
+            upstream_url=CLI_GYM_UPSTREAM_URL,
         ),
         _release(
             "Nvidia:Nemotron-RL-Finance-Tool-Calling-v1",
@@ -80,6 +91,7 @@ def sources() -> list[RlDataSource]:
             "ebedf9ea9b8b48e753a0bccc510cb960ace68035c133dffb4a5f039fdf957861",
             ["openmdw-1.1"],
             "Upstream source license: openmdw-1.1",
+            upstream_url=FINANCE_TOOL_CALLING_UPSTREAM_URL,
         ),
         _release(
             "ProgramGym:programgym-1648",
@@ -105,5 +117,6 @@ def sources() -> list[RlDataSource]:
             ["mit"],
             "Upstream source license: mit",
             release_version=REPIN_RELEASE_VERSION,
+            upstream_url=PROGRAMGYM_UPSTREAM_URL,
         ),
     ]

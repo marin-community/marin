@@ -13,6 +13,7 @@ from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, imp
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, TaskFormat
 
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
+PRODUCER_REF = "marin-community/marin-logbooks#155"
 
 
 def license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line, *, resolved_at):
@@ -56,6 +57,7 @@ def release(
     release_version,
     resolved_at,
     build_path,
+    upstream_url: str | None = None,
 ):
     cohort = PrebuiltCohort(
         name=source_id.replace(":", "-").replace("/", "-").replace("@", "-").lower(),
@@ -75,10 +77,10 @@ def release(
         family=family,
         tags=tags,
         task_format=TaskFormat.TASKCOMPENDIUM,
-        upstream_url=huggingface_dataset_url(repo, revision),
+        upstream_url=upstream_url or huggingface_dataset_url(repo, revision),
         license_receipt=license_receipt(
             source_id, repo, revision, readme_sha256, license_ids, license_line, resolved_at=resolved_at
         ),
-        notes=f"{notes} Repair commit {REPAIR_COMMIT}.",
+        notes=f"{notes} Repair commit {REPAIR_COMMIT}; producer {PRODUCER_REF}.",
     )
     return RlDataSource(info=replace(info, dataset=cohort.dataset), config=cohort, pipeline=import_canonical_prebuilt)
