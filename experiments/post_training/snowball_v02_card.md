@@ -77,7 +77,7 @@ Evaluated under Marin's full 23-benchmark December policy (`marin-2026-12-10` fo
 
 ### Evaluation Traces
 
-All **23 / 23** December-policy evaluation records (`record.json` with canonical scores) and compacted Zstd Parquet trace tables (`samples.parquet`, `evaluation_attempts.parquet`, `rollouts_v1.parquet`) are archived at [`open-athena/Marin-Snowball-67B-A2B-v0.2-eval-traces`](https://huggingface.co/datasets/open-athena/Marin-Snowball-67B-A2B-v0.2-eval-traces) *(private for now)*.
+All **23 / 23** December-policy evaluation records (`record.json` with canonical scores) and compacted trace tables are archived internally and will be published separately.
 
 ## Known Regressions & Caveats
 
