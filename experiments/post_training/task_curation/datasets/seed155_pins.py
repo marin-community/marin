@@ -6,9 +6,10 @@
 from dataclasses import replace
 
 from finestore.rl.curation import huggingface_dataset_url
-from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
+from finestore.rl.licenses import LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 
+from experiments.post_training.task_curation.license_cards import readme_license_receipt
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, TaskFormat
 
@@ -17,24 +18,18 @@ RELEASE_VERSION = "2026.12.24.1"
 RESOLVED_AT = "2026-12-24T21:50:00+00:00"
 
 
-def license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line, *, resolved_at):
-    return LicenseReceipt(
-        source_id=source_id,
-        dataset_id=repo,
-        revision=revision,
+def license_receipt(
+    source_id, repo, revision, readme_sha256, license_ids, license_line, *, resolved_at
+) -> LicenseReceipt:
+    """The pinned release's receipt, in the shared pinned-README evidence shape."""
+    return readme_license_receipt(
+        source_id,
+        repo,
+        revision,
         resolved_at=resolved_at,
-        resolver_version=LICENSE_RESOLVER_VERSION,
-        evidence=[
-            LicenseEvidence(
-                url=f"https://huggingface.co/datasets/{repo}/blob/{revision}/README.md",
-                kind="readme_license",
-                sha256=readme_sha256,
-                license_ids=list(license_ids),
-                quoted_lines=[license_line],
-            )
-        ],
-        bundled_third_party=False,
-        model_generated_outputs=False,
+        readme_sha256=readme_sha256,
+        license_ids=license_ids,
+        readme_quote=license_line,
     )
 
 
