@@ -28,6 +28,7 @@ from experiments.post_training.task_curation.datasets import (
     openresearcher_retained,
     pdbthink_rl,
     retroenv_curated,
+    rtl_single_rl_pool,
     seed155_diagrams,
     seed155_lean_math,
     seed155_tools,
@@ -154,6 +155,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *officerl_500.sources(),
         *campaign_releases.sources(),
         *judged_sources.sources(),
+        *rtl_single_rl_pool.sources(),
         *unconverted.sources(),
     ]
     identifiers = [source.info.id for source in sources]
