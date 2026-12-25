@@ -5,6 +5,7 @@ import base64
 import re
 from collections import Counter
 
+import pytest
 from finestore.rl.licenses import LicenseCheckRule, check_license
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
@@ -38,14 +39,17 @@ CUA_GYM_DOCKERFILE = (
 )
 
 
-def _cua_gym_task() -> TaskSpec:
+CUA_GYM_COMMANDS = (DISPLAY_SETUP, "python3 /home/user/initial_setup.py")
+
+
+def _cua_gym_task(setup_commands: tuple[str, ...] = (*CUA_GYM_COMMANDS, WORKBOOK_CAPTURE)) -> TaskSpec:
     return TaskSpec(
         id="xlangai_cua_gym:test",
         context=ConversationInput(events=(TextMessage(role="user", content="Use the desktop tools."),)),
         environment_requirements=EnvironmentRequirements(
             command_semantics=CommandSemantics.LINUX_PROCESS,
             docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", CUA_GYM_DOCKERFILE.encode()),)),
-            setup_commands=(DISPLAY_SETUP, "python3 /home/user/initial_setup.py", WORKBOOK_CAPTURE),
+            setup_commands=setup_commands,
         ),
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
@@ -85,8 +89,10 @@ def test_vision_sources_bind_pinned_canonical_releases_and_license_receipts():
     assert rules == Counter({LicenseCheckRule.PERMISSIVE: 3, LicenseCheckRule.CUSTOM: 1, LicenseCheckRule.MISSING: 1})
 
 
-def test_cua_gym_setup_is_staged_under_setup_files_for_the_start_probe():
-    task = _cua_gym_task()
+@pytest.mark.parametrize("has_workbook_capture", [False, True])
+def test_cua_gym_setup_is_staged_under_setup_files_for_the_start_probe(has_workbook_capture):
+    setup_commands = (*CUA_GYM_COMMANDS, WORKBOOK_CAPTURE) if has_workbook_capture else CUA_GYM_COMMANDS
+    task = _cua_gym_task(setup_commands)
     repaired = seed155_vision.convert_cua_gym_row(
         RawRow(id="0", source=task.source, data={"task_spec": task.model_dump_json()}),
         ConversionContext(inputs={}, grader_environment=None),
@@ -97,7 +103,10 @@ def test_cua_gym_setup_is_staged_under_setup_files_for_the_start_probe():
     assert len(commands) == 2
     assert commands[0] == DISPLAY_SETUP
     assert "python3 /setup_files/initial_setup.py" in commands[1]
-    assert commands[1].endswith(WORKBOOK_CAPTURE)
+    if has_workbook_capture:
+        assert commands[1].endswith(WORKBOOK_CAPTURE)
+    else:
+        assert commands[1] == "set -eu\npython3 /setup_files/initial_setup.py"
     assert "/setup_files/" not in commands[0]
     dockerfile = next(
         resource for resource in repaired.environment_requirements.docker_build.files if resource.path == "Dockerfile"
