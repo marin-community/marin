@@ -221,6 +221,14 @@ class SourceOrigin(StrEnum):
     ZHONGZHI1228 = "Zhongzhi1228"
     AI_INSTITUTE_BSC = "AI-Institute-BSC"
     SAGAWA = "sagawa"
+    PRAHA_LABS = "Praha-Labs"
+    KYHE = "kyhe"
+    ALEA_INSTITUTE = "alea-institute"
+    CRAWLSHARK = "crawlshark"
+    CCORE = "ccore"
+    PIYUSHGUPTA53 = "piyushgupta53"
+    DATTASID = "dattasid"
+    VINOD_ANBALAGAN = "vinod-anbalagan"
     BYTEDANCE_SEED = "ByteDance-Seed"
 
 
