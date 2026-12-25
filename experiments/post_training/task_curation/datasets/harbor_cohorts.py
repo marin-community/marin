@@ -255,6 +255,12 @@ def lower_directory(directory: Path, row: RawRow, job: JobSettings = JobSettings
 
 
 def _normalized_requirements(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
+    """Place the task on the cohort's one shape so each base image is one snapshot identity.
+
+    Shellbox names a snapshot after its image and its rounded resources, so the cohort
+    pins every task to ``NORMALIZED_CPUS``, ``NORMALIZED_MEMORY_MB`` and
+    ``NORMALIZED_STORAGE_MB`` and admits a package's larger declaration at that shape.
+    """
     return requirements.model_copy(
         update={
             "cpus": NORMALIZED_CPUS,
@@ -296,9 +302,12 @@ def _overlay_task(
     setup_command = f"sh {SETUP_ROOT}/{OVERLAY_SCRIPT}"
     setup_commands = tuple(requirements.setup_commands)
     setup_script = overlay.setup_script
-    if fold_setup_commands and setup_commands:
-        setup_script = setup_script.rstrip("\n") + "\n" + "\n".join(setup_commands) + "\n"
-        setup_commands = ()
+    if fold_setup_commands:
+        if setup_commands:
+            setup_script = setup_script.rstrip("\n") + "\n" + "\n".join(setup_commands) + "\n"
+        setup_commands = (setup_command,)
+    else:
+        setup_commands = (setup_command, *setup_commands)
     needs_network = overlay.needs_network or any(
         SETUP_NETWORK_RE.search(command) for command in requirements.setup_commands
     )
@@ -318,13 +327,13 @@ def _overlay_task(
     reserved = {archive_resource.path, script_resource.path}
     if any(resource.path in reserved for resource in task.resources.worker):
         raise EnvironmentLoweringError("requires_reserved_setup_path_support")
-    base_environment = requirements if not normalize_resources else _normalized_requirements(requirements)
+    base_environment = _prepare_resources(requirements, normalize_resources=normalize_resources)
     environment = base_environment.model_copy(
         update={
             "docker_image": pinned,
             "docker_build": None,
             "working_directory": requirements.working_directory or overlay.workdir,
-            "setup_commands": (*setup_commands, setup_command),
+            "setup_commands": setup_commands,
             "environment_variables": {
                 **overlay.environment_variables,
                 **requirements.environment_variables,
@@ -478,9 +487,9 @@ def convert_package_with_shared_bases(
     ``prepare`` rewrites the extracted package before lowering. ``external_image_copy`` chooses
     whether an external-image COPY keeps its pinned build context or defers the row, and
     ``runtime_shape`` chooses whether services, readiness and non-root execution are kept.
-    ``normalize_resources`` keeps the release's declared machine resources instead of the cohort's
-    normalized shape. ``fold_setup_commands`` runs the declared environment setup commands at the
-    end of the task's setup script so start probes only validate the base image.
+    ``normalize_resources`` pins the task to the cohort's normalized machine shape; False keeps
+    the release's declared resources. ``fold_setup_commands`` runs the declared environment setup
+    commands at the end of the task's setup script so start probes only validate the base image.
     """
     source_directory = row.data.get("directory")
     if source_directory is not None:

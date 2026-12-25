@@ -8,6 +8,20 @@ A task must run in the environment its archive specifies.
 spec does not carry, which happens when a conversion replaces it.
 
 The rule applies to agentic tasks: a conversation-only task needs no machine.
+
+``compile_package_environment`` replays a Dockerfile that no builder can fetch as
+its digest-pinned base image plus a start-time overlay, so one base image serves
+every package built from it. ``ENV``, ``WORKDIR``, ``RUN`` and ``COPY`` replay in
+Dockerfile order; the overlay runs before the package's own setup command, the way
+Harbor runs ``[environment].setup`` after building the image.
+
+Three replay details follow the overlay's generic reading of the Dockerfile rather
+than the base image's own configuration: the replay starts in ``/``, ``ENV``
+expansion reads ``ENVIRONMENT_EXPANSION_DEFAULTS`` until the Dockerfile sets a
+variable, and a replayed ``RUN`` executes under the task's network policy. A
+Dockerfile whose build depends on its base's workdir or ``PATH``, or on network
+access the task declares off, replays with those values instead; a package that
+cannot replay at all raises ``EnvironmentLoweringError`` and defers.
 """
 
 import json
@@ -75,6 +89,8 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
 _META_INSTRUCTIONS = frozenset({"CMD", "ENTRYPOINT", "LABEL", "EXPOSE", "STOPSIGNAL", "HEALTHCHECK", "MAINTAINER"})
+DOCKERFILE_RUN_FLAGS = ("--mount", "--network", "--security")
+"""BuildKit's ``RUN`` flags, which carry build-time credentials and mounts no overlay reproduces."""
 _ROOT_USERS = frozenset({"root", "0", "0:0"})
 
 
@@ -247,7 +263,6 @@ def stage_copy_files(
     destination: str,
     workdir: str,
     files: Mapping[str, FixtureFile],
-    modes: Mapping[str, int] | None = None,
     directories: set[str] | None = None,
 ) -> StagedCopy:
     """Stage Docker COPY sources and emit commands that materialize them at their destination.
@@ -301,35 +316,6 @@ def stage_copy_files(
         copied_files.add(file_target)
         commands.extend(copy_commands('"$stage"/' + shlex.quote(name), file_target, into_directory=False))
     return StagedCopy(commands, staged, copied_files)
-
-
-def _dockerignore_patterns(text: str) -> list[tuple[str, bool]]:
-    patterns: list[tuple[str, bool]] = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        negated = line.startswith("!")
-        pattern = line[1:].strip() if negated else line
-        patterns.append((pattern, negated))
-    return patterns
-
-
-def _dockerignored(relative: str, patterns: Sequence[tuple[str, bool]]) -> bool:
-    ignored = False
-    for pattern, negated in patterns:
-        directory_only = pattern.endswith("/")
-        normalized = pattern.strip("/")
-        if not normalized:
-            continue
-        matched = fnmatchcase(relative, normalized) or relative.startswith(normalized + "/")
-        if not matched and "/" not in normalized:
-            matched = any(fnmatchcase(part, normalized) for part in relative.split("/"))
-        if matched and directory_only and relative == normalized:
-            matched = False
-        if matched:
-            ignored = not negated
-    return ignored
 
 
 def _parse_copy_tokens(arguments: str) -> tuple[dict[str, str], list[str]]:
@@ -492,56 +478,20 @@ def _is_tar_archive(name: str) -> bool:
     return name.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"))
 
 
-def _collect_context(
-    environment_dir: Path,
-    ignore_patterns: Sequence[tuple[str, bool]],
-) -> tuple[dict[str, FixtureFile], set[str]]:
+def _collect_context(environment_dir: Path) -> tuple[dict[str, FixtureFile], set[str]]:
     context: dict[str, FixtureFile] = {}
     directories: set[str] = set()
-    stack: list[tuple[Path, str, tuple[str, ...]]] = [(environment_dir, "", ())]
-    while stack:
-        directory, prefix, ancestors = stack.pop()
-        resolved_directory = directory.resolve()
-        if str(resolved_directory) in ancestors:
+    for path in sorted(environment_dir.rglob("*")):
+        if path.is_symlink():
+            raise EnvironmentLoweringError("requires_symlink_support")
+        relative = path.relative_to(environment_dir).as_posix()
+        if path.is_dir():
+            directories.add(relative)
             continue
-        next_ancestors = (*ancestors, str(resolved_directory))
-        entries = sorted(directory.iterdir(), key=lambda item: item.name)
-        for path in entries:
-            relative = f"{prefix}{path.name}" if not prefix else f"{prefix}/{path.name}"
-            if relative == ".dockerignore":
-                continue
-            if path.is_symlink():
-                resolved = path.resolve()
-                if resolved.is_dir():
-                    source_directory = resolved
-                elif resolved.is_file():
-                    if _dockerignored(relative, ignore_patterns):
-                        continue
-                    mode = 0o755 if resolved.stat().st_mode & 0o111 else 0o644
-                    context[relative] = FixtureFile(b"", mode, resolved)
-                    continue
-                else:
-                    continue
-                if _dockerignored(relative, ignore_patterns):
-                    continue
-                directories.add(relative)
-                stack.append((source_directory, relative, next_ancestors))
-                continue
-            if _dockerignored(relative, ignore_patterns):
-                continue
-            if path.is_dir():
-                directories.add(relative)
-                stack.append((path, relative, next_ancestors))
-                continue
-            if not path.is_file():
-                continue
-            if relative == "Dockerfile":
-                continue
-            mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
-            context[relative] = FixtureFile(b"", mode, path)
-    dockerfile = environment_dir / "Dockerfile"
-    if dockerfile.is_file() and not _dockerignored("Dockerfile", ignore_patterns):
-        context["Dockerfile"] = FixtureFile(b"", 0o644, dockerfile)
+        if not path.is_file() or relative in {"Dockerfile", ".dockerignore"}:
+            continue
+        mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+        context[relative] = FixtureFile(b"", mode, path)
     return context, directories
 
 
@@ -575,8 +525,9 @@ def compile_package_environment(
     if not dockerfile.is_file():
         raise EnvironmentLoweringError("missing_environment_dockerfile")
     ignore = environment_dir / ".dockerignore"
-    ignore_patterns = _dockerignore_patterns(ignore.read_text(encoding="utf-8")) if ignore.is_file() else []
-    context, directories = _collect_context(environment_dir, ignore_patterns)
+    if ignore.is_file() and ignore.read_text().strip():
+        raise EnvironmentLoweringError("requires_dockerignore_support")
+    context, directories = _collect_context(environment_dir)
 
     instructions = parse_dockerfile_instructions(dockerfile.read_text())
     from_instructions = [instruction for instruction in instructions if instruction.keyword == "FROM"]
@@ -586,14 +537,14 @@ def compile_package_environment(
     base_reference = first_base
     from_positions = [index for index, instruction in enumerate(instructions) if instruction.keyword == "FROM"]
     stage_bases = [_parse_from_arguments(instruction.arguments)[0] for instruction in from_instructions]
-    if len(from_positions) > 1 and (
-        any(base != first_base for base in stage_bases)
-        or not any(
+    if len(from_positions) > 1:
+        if any(base != first_base for base in stage_bases):
+            raise EnvironmentLoweringError(RAW_BUILD_REQUIRED)
+        if not any(
             instruction.keyword in {"RUN", "COPY", "ADD"}
             for instruction in instructions[from_positions[0] + 1 : from_positions[1]]
-        )
-    ):
-        raise EnvironmentLoweringError(RAW_BUILD_REQUIRED)
+        ):
+            raise EnvironmentLoweringError("requires_multistage_support")
     if first_base.split("@", 1)[0].startswith(UNSAFE_SETSID_BASES):
         raise EnvironmentLoweringError(RAW_BUILD_REQUIRED)
 
@@ -683,11 +634,14 @@ def compile_package_environment(
         elif keyword == "RUN":
             if SETUP_ROOT in instruction.script_arguments:
                 raise EnvironmentLoweringError("requires_reserved_setup_path_support")
-            raw = instruction.script_arguments.replace(
+            raw = instruction.script_arguments
+            stripped = raw.lstrip()
+            if stripped.startswith(DOCKERFILE_RUN_FLAGS):
+                raise EnvironmentLoweringError("requires_run_flags_support")
+            raw = raw.replace(
                 "--retry 5 --retry-delay 2",
                 "--retry 10 --retry-delay 10",
             )
-            stripped = raw.lstrip()
             if stripped.startswith("["):
                 try:
                     parsed_run = json.loads(stripped)
