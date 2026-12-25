@@ -86,14 +86,15 @@ def test_six_gym_pg_conversion_keeps_verifier_contract_private_and_uses_database
 
 
 def test_six_gym_pg_submissions_run_as_a_role_without_server_privileges():
-    setup = six_gym_pg._setup_command("movie_3")
+    db_id = "movie_3"
+    setup = six_gym_pg._setup_command(db_id)
 
     assert "CREATE ROLE root WITH LOGIN CREATEDB PASSWORD '123123'" in setup
     assert "SUPERUSER" not in setup
     assert "GRANT pg_signal_backend TO root" in setup
     # The template's objects belong to the submission's role, so its repairs can alter and drop them.
     assert "REASSIGN OWNED BY postgres TO root" in setup
-    assert f"createdb -h 127.0.0.1 -U root movie_3 --template=movie_3_template" in setup
+    assert f"createdb -h 127.0.0.1 -U root {db_id} --template={db_id}_template" in setup
 
 
 def test_six_gym_pg_book_database_builds_from_its_pinned_console_dump(tmp_path):
