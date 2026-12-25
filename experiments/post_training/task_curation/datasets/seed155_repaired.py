@@ -854,10 +854,10 @@ def sources() -> list[RlDataSource]:
                 f" {REPAIR_COMMIT}. Upstream pin"
                 " ['LiberCoders/CLI-Gym@552945c5aaf07d9715549a798c98ee13bb5b7f06']."
                 " Private canonical release"
-                " open-athena/seed155-cli-gym-repair-2fb25f65@bab3d8f64b165d0387cd1bdd9bfc00953ab1dd3a."
+                " open-athena/seed155-cli-gym-repair-2fb25f65@0e6494f16758511a5399747e9294b87cb437b0e6."
             ),
             "open-athena/seed155-cli-gym-repair-2fb25f65",
-            "bab3d8f64b165d0387cd1bdd9bfc00953ab1dd3a",
+            "0e6494f16758511a5399747e9294b87cb437b0e6",
             1655,
             "e5678e9e5433e7826c99231faa960627e9300772f9a582c645d21f67182df930",
             ["apache-2.0"],
