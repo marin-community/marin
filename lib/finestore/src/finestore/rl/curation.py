@@ -168,6 +168,7 @@ class SourceOrigin(StrEnum):
     HARBOR = "Harbor"
     HARBOR_HUB = "Harbor Hub"
     HUGGINGFACEBIO = "HuggingFaceBio"
+    HARNESS_HUB = "harness-hub"
     SILICON_EVOL = "silicon-evol"
     YIL384 = "yil384"
     HUGGINGFACEH4 = "HuggingFaceH4"
@@ -235,6 +236,12 @@ class SourceOrigin(StrEnum):
     DATTASID = "dattasid"
     VINOD_ANBALAGAN = "vinod-anbalagan"
     BYTEDANCE_SEED = "ByteDance-Seed"
+    ALIBABA_NLP = "Alibaba-NLP"
+    ARTILLERYWU = "artillerywu"
+    CYBERAGENT = "cyberagent"
+    FACEBOOK = "facebook"
+    OPENSTELLARTEAM = "OpenStellarTeam"
+    RICDOMOLM = "ricdomolm"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
