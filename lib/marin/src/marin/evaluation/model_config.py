@@ -294,7 +294,7 @@ def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | No
         if not has_vllm_option(explicit, option):
             derived.extend((option, *values))
 
-    if serve.data_parallel_size is not None and not uses_native_vllm_group(geometry):
+    if serve.data_parallel_size is not None and serve.router is None and not uses_native_vllm_group(geometry):
         add("--data-parallel-size", str(serve.data_parallel_size))
     if serve.gpu_memory_utilization is not None:
         add("--gpu-memory-utilization", str(serve.gpu_memory_utilization))
