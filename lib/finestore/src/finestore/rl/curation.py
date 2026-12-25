@@ -224,6 +224,14 @@ class SourceOrigin(StrEnum):
     EXTREME1228 = "extreme1228"
     FINEENVS = "FineEnvs"
     XLANGAI = "xlangai"
+    PRAHA_LABS = "Praha-Labs"
+    KYHE = "kyhe"
+    ALEA_INSTITUTE = "alea-institute"
+    CRAWLSHARK = "crawlshark"
+    CCORE = "ccore"
+    PIYUSHGUPTA53 = "piyushgupta53"
+    DATTASID = "dattasid"
+    VINOD_ANBALAGAN = "vinod-anbalagan"
     BYTEDANCE_SEED = "ByteDance-Seed"
 
 
