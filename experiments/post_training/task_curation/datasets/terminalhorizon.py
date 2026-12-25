@@ -50,6 +50,10 @@ SOURCE_ID = source_identifier(SourceOrigin.SHUNZOU05, DATASET, SUBSET, None)
 README_SHA256 = "0083fc096f15ac281cca3074920a7c460a6dca7bf8fde723b7f5ddb3ebdeb004"
 PHAIDRA_FROM = "registry.phaidra.org/flexpart/flexpart/rockylinux9:latest"
 PHAIDRA_PUBLIC_BASE = "rockylinux:9"
+RUNTIME_CPUS = 4
+RUNTIME_MEMORY_MB = 8192
+RUNTIME_STORAGE_MB = 10240
+"""Daytona's largest per-sandbox machine shape, used for the release's shared environments."""
 MINIO_COPY = re.compile(r"COPY\s+--from=minio/(mc|minio):(\S+)\s+/usr/bin/(?:mc|minio)\s+(\S+)")
 _WHOLE_TEMPLATE = re.compile(r"\$\{[^}:]+(?::-.*)?\}")
 _DURATION = re.compile(r"([0-9]+(?:\.[0-9]+)?)(ms|s|m|h)")
@@ -597,7 +601,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
 
     Packages whose Dockerfile copies from an external image stage keep their pinned build context.
     """
-    return harbor_cohorts.convert_package_with_shared_bases(
+    result = harbor_cohorts.convert_package_with_shared_bases(
         row,
         _context,
         prepare=_prepare_package,
@@ -606,6 +610,16 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         normalize_resources=False,
         fold_setup_commands=True,
     )
+    if isinstance(result, TaskSpec):
+        environment = result.environment_requirements.model_copy(
+            update={
+                "cpus": RUNTIME_CPUS,
+                "memory_mb": RUNTIME_MEMORY_MB,
+                "storage_mb": RUNTIME_STORAGE_MB,
+            }
+        )
+        result = result.model_copy(update={"environment_requirements": environment})
+    return result
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
