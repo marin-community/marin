@@ -158,9 +158,9 @@ def test_a_claim_lease_is_refreshed_without_losing_ownership(tmp_path: Path, mon
 def test_a_shard_finished_by_a_static_deal_runner_is_not_unclaimed(tmp_path: Path) -> None:
     rollouts = tmp_path / "rollouts"
     rollouts.mkdir()
-    (rollouts / "s1.parquet").write_bytes(b"")
+    (rollouts / "v39-model-v4.1__deepseek__003.parquet").write_bytes(b"")
     queue = TeacherQueue(str(tmp_path), "deepseek", worker_id="w1")
-    publish(queue, ["s1", "s2"], completed_root=str(rollouts))
+    publish(queue, ["v39-model-v4.1__deepseek__003", "s2"], completed_root=str(rollouts))
 
     claim = make_queue(tmp_path, worker_id="b").claim_next(owner="/root/b")
 

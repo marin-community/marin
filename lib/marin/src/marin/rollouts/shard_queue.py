@@ -257,7 +257,8 @@ class TeacherQueue:
         if not directory.exists():
             return set()
         planned = {entry.shard_id for entry in self.entries()}
-        return {path.name.split(".", 1)[0] for path in directory.ls() if path.name.split(".", 1)[0] in planned}
+        # A shard id may itself contain dots, so only the marker's final suffix is removed.
+        return {path.name.rsplit(".", 1)[0] for path in directory.ls() if path.name.rsplit(".", 1)[0] in planned}
 
     def _done_ids(self) -> set[str]:
         return self._receipt_ids() | self._completed_ids()
