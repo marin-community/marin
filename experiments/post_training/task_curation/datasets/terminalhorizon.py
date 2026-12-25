@@ -513,6 +513,8 @@ def _normalize_compose(environment_dir: Path) -> list[Path]:
     services = document.get("services")
     if not isinstance(services, dict):
         services = {}
+    if any(name != MAIN_SERVICE for name in services):
+        raise UnsupportedHarborFeature("compose_sidecar_services")
     main_image = _local_main_image(services)
     sidecars: dict[str, Any] = {}
     built_dockerfiles: list[Path] = []
@@ -601,6 +603,8 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         prepare=_prepare_package,
         external_image_copy=ExternalImageCopy.KEEP_PINNED_BUILD,
         runtime_shape=RuntimeShape.SINGLE_CONTAINER,
+        normalize_resources=False,
+        fold_setup_commands=True,
     )
 
 

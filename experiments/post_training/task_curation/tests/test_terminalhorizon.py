@@ -5,9 +5,10 @@ import io
 import tarfile
 
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import NetworkPolicy
 from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import RawRow
+from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets import terminalhorizon
 from experiments.post_training.task_curation.datasets.harbor_cohorts import convert_package
@@ -66,7 +67,7 @@ def _package_archive(files: dict[str, str]) -> bytes:
     )
 
 
-def test_conversion_normalizes_compose_and_pins_images():
+def test_conversion_normalizes_single_service_compose_and_pins_images():
     files = {
         **PACKAGE,
         "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', ""),
@@ -79,11 +80,6 @@ def test_conversion_normalizes_compose_and_pins_images():
             "    privileged: true\n"
             "    environment:\n"
             "      MAIN_FLAG: ok\n"
-            "  db:\n"
-            "    image: postgres:16-bookworm\n"
-            "    expose: ['5432']\n"
-            "    environment:\n"
-            "      PARTIAL: '${HOME}/x'\n"
         ),
     }
     row = RawRow(
@@ -101,6 +97,54 @@ def test_conversion_normalizes_compose_and_pins_images():
     assert requirements.services == ()
     assert requirements.readiness is None
     assert requirements.execution_user == "root"
+    assert requirements.environment_variables["MAIN_FLAG"] == "ok"
+
+
+def test_compose_sidecar_services_are_deferred():
+    files = {
+        **PACKAGE,
+        "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', ""),
+        "environment/Dockerfile": "FROM python:3.11-slim\nWORKDIR /app\n",
+        "environment/docker-compose.yaml": (
+            "services:\n" "  main:\n" "    build: .\n" "  db:\n" "    image: postgres:16-bookworm\n"
+        ),
+    }
+    row = RawRow(
+        "0",
+        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        {"name": "task_0", "archive": _package_archive(files)},
+    )
+
+    rejection = terminalhorizon.convert(row, ConversionContext({}, None))
+
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == "harbor_feature"
+    assert rejection.detail == "compose_sidecar_services"
+
+
+def test_network_setup_runs_online_and_preserves_declared_resources():
+    files = {
+        **PACKAGE,
+        "task.toml": (
+            'version = "1.0"\n\n[verifier]\ntimeout_sec = 90.0\n\n[agent]\ntimeout_sec = 30.0\n\n'
+            '[environment]\nworkdir = "/task"\nallow_internet = false\n'
+            "cpus = 8\nmemory_mb = 16384\nstorage_mb = 10240\n"
+        ),
+        "environment/Dockerfile": "FROM python:3.11-slim\nWORKDIR /task\nRUN apt-get update && pip install example\n",
+    }
+    row = RawRow(
+        "0",
+        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        {"name": "task_0", "archive": _package_archive(files)},
+    )
+
+    task = terminalhorizon.convert(row, ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    requirements = task.environment_requirements
+    assert requirements.network is NetworkPolicy.ALLOW
+    assert requirements.offline_after_setup is True
+    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (8, 16384, 10240)
 
 
 def test_minio_copy_steps_become_binary_downloads():

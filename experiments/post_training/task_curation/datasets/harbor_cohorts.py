@@ -39,6 +39,7 @@ from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import InlineFile, TaskResource
+from shellbox.machine import NetworkPolicy
 from taskcompendium.importers.harbor.compose import COMPOSE_FILENAMES, read_compose
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.images import resolve_image_digest
@@ -57,6 +58,7 @@ from experiments.post_training.task_curation.calibforge_fixtures import (
 from experiments.post_training.task_curation.environment_fidelity import (
     EXTERNAL_IMAGE_COPY_SUPPORT,
     RAW_BUILD_REQUIRED,
+    SETUP_NETWORK_RE,
     SETUP_ROOT,
     EnvironmentLoweringError,
     FixtureFile,
@@ -281,11 +283,28 @@ def _fixture_archive(files: Mapping[str, FixtureFile]) -> bytes:
     return write_tar_gz(fill)
 
 
-def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
+def _overlay_task(
+    task: TaskSpec,
+    overlay: PackageOverlay,
+    *,
+    normalize_resources: bool = True,
+    fold_setup_commands: bool = False,
+) -> TaskSpec:
     requirements = task.environment_requirements
     reference = overlay.base_reference
     pinned = pinner({reference: image_digest(reference)})(reference)
     setup_command = f"sh {SETUP_ROOT}/{OVERLAY_SCRIPT}"
+    setup_commands = tuple(requirements.setup_commands)
+    setup_script = overlay.setup_script
+    if fold_setup_commands and setup_commands:
+        setup_script = setup_script.rstrip("\n") + "\n" + "\n".join(setup_commands) + "\n"
+        setup_commands = ()
+    needs_network = overlay.needs_network or any(
+        SETUP_NETWORK_RE.search(command) for command in requirements.setup_commands
+    )
+    network_update: dict[str, Any] = {}
+    if needs_network and requirements.network is NetworkPolicy.DENY:
+        network_update = {"network": NetworkPolicy.ALLOW, "offline_after_setup": True}
     archive_resource = TaskResource(
         path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_ARCHIVE}",
         source=InlineFile(content_base64=base64.b64encode(_fixture_archive(overlay.fixture_files)).decode("ascii")),
@@ -293,18 +312,19 @@ def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
     )
     script_resource = TaskResource(
         path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_SCRIPT}",
-        source=InlineFile(content_base64=base64.b64encode(overlay.setup_script.encode()).decode("ascii")),
+        source=InlineFile(content_base64=base64.b64encode(setup_script.encode()).decode("ascii")),
         mode="0644",
     )
     reserved = {archive_resource.path, script_resource.path}
     if any(resource.path in reserved for resource in task.resources.worker):
         raise EnvironmentLoweringError("requires_reserved_setup_path_support")
-    environment = _normalized_requirements(requirements).model_copy(
+    base_environment = requirements if not normalize_resources else _normalized_requirements(requirements)
+    environment = base_environment.model_copy(
         update={
             "docker_image": pinned,
             "docker_build": None,
             "working_directory": requirements.working_directory or overlay.workdir,
-            "setup_commands": (*requirements.setup_commands, setup_command),
+            "setup_commands": (*setup_commands, setup_command),
             "environment_variables": {
                 **overlay.environment_variables,
                 **requirements.environment_variables,
@@ -312,6 +332,7 @@ def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
             "execution_user": (
                 overlay.execution_user if overlay.execution_user is not None else requirements.execution_user
             ),
+            **network_update,
         }
     )
     resources = task.resources.model_copy(update={"worker": (*task.resources.worker, archive_resource, script_resource)})
@@ -384,6 +405,10 @@ def _stash_environment_context(environment_dir: Path):
             shutil.move(str(source), str(destination))
 
 
+def _prepare_resources(requirements: EnvironmentRequirements, *, normalize_resources: bool) -> EnvironmentRequirements:
+    return _normalized_requirements(requirements) if normalize_resources else requirements
+
+
 def _lower_directory_package(
     directory: Path,
     row: RawRow,
@@ -391,15 +416,20 @@ def _lower_directory_package(
     prepare: Callable[[Path], None] | None,
     external_image_copy: ExternalImageCopy,
     runtime_shape: RuntimeShape,
+    normalize_resources: bool,
+    fold_setup_commands: bool = False,
 ) -> TaskSpec | ImportRejection:
     if prepare is not None:
-        prepare(directory)
+        try:
+            prepare(directory)
+        except UnsupportedHarborFeature as error:
+            return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
     with _stash_environment_context(directory / "environment"):
         task = lower_directory(directory, row)
     if isinstance(task, ImportRejection):
         return task
     if task.environment_requirements.docker_build is None:
-        environment = _normalized_requirements(task.environment_requirements)
+        environment = _prepare_resources(task.environment_requirements, normalize_resources=normalize_resources)
         return _finalize_task(task.model_copy(update={"environment_requirements": environment}), runtime_shape)
     try:
         overlay = compile_package_environment(
@@ -407,14 +437,22 @@ def _lower_directory_package(
             archive_name=OVERLAY_ARCHIVE,
             script_name=OVERLAY_SCRIPT,
         )
-        result = _overlay_task(task, overlay)
+        result = _overlay_task(
+            task,
+            overlay,
+            normalize_resources=normalize_resources,
+            fold_setup_commands=fold_setup_commands,
+        )
     except EnvironmentLoweringError as error:
         if external_image_copy is ExternalImageCopy.KEEP_PINNED_BUILD and str(error) in {
             EXTERNAL_IMAGE_COPY_SUPPORT,
             RAW_BUILD_REQUIRED,
         }:
-            environment = _normalized_requirements(task.environment_requirements)
-            result = task.model_copy(update={"environment_requirements": environment})
+            raw = lower_directory(directory, row)
+            if isinstance(raw, ImportRejection):
+                return raw
+            environment = _prepare_resources(raw.environment_requirements, normalize_resources=normalize_resources)
+            result = raw.model_copy(update={"environment_requirements": environment})
         else:
             return ImportRejection(
                 kind=ImportFailureKind.UNSUPPORTED,
@@ -431,6 +469,8 @@ def convert_package_with_shared_bases(
     prepare: Callable[[Path], None] | None = None,
     external_image_copy: ExternalImageCopy = ExternalImageCopy.DEFER,
     runtime_shape: RuntimeShape = RuntimeShape.STANDARD,
+    normalize_resources: bool = True,
+    fold_setup_commands: bool = False,
 ) -> TaskSpec | ImportRejection:
     """Lower one package onto its shared pinned base and per-task setup overlay.
 
@@ -438,6 +478,9 @@ def convert_package_with_shared_bases(
     ``prepare`` rewrites the extracted package before lowering. ``external_image_copy`` chooses
     whether an external-image COPY keeps its pinned build context or defers the row, and
     ``runtime_shape`` chooses whether services, readiness and non-root execution are kept.
+    ``normalize_resources`` keeps the release's declared machine resources instead of the cohort's
+    normalized shape. ``fold_setup_commands`` runs the declared environment setup commands at the
+    end of the task's setup script so start probes only validate the base image.
     """
     source_directory = row.data.get("directory")
     if source_directory is not None:
@@ -447,6 +490,8 @@ def convert_package_with_shared_bases(
             prepare=prepare,
             external_image_copy=external_image_copy,
             runtime_shape=runtime_shape,
+            normalize_resources=normalize_resources,
+            fold_setup_commands=fold_setup_commands,
         )
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
         directory = Path(root) / row.data["name"]
@@ -458,6 +503,8 @@ def convert_package_with_shared_bases(
             prepare=prepare,
             external_image_copy=external_image_copy,
             runtime_shape=runtime_shape,
+            normalize_resources=normalize_resources,
+            fold_setup_commands=fold_setup_commands,
         )
 
 
