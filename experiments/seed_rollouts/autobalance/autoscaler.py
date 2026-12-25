@@ -52,6 +52,7 @@ from marin.rollouts.replica_scaling import (
     decide_scale,
 )
 from marin.rollouts.shard_queue import QueueReport, TeacherQueue
+from rigging import telemetry
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
@@ -72,6 +73,8 @@ COUNTER_NAMES = (GENERATED, QUEUE_TIME, E2E_LATENCY)
 GAUGE_WINDOW_MS = 5 * 60 * 1000
 COUNTER_WINDOW_MS = 10 * 60 * 1000
 ALLOWED_CLUSTERS = ("cw-rno2a", "cw-us-east-02a")
+VLLM_TABLE = "telemetry_v1.vllm"
+PASS_FAILURES = telemetry.counter("autobalance_pass_failures", unit="{failure}")
 
 
 @dataclass(frozen=True)
@@ -95,16 +98,8 @@ class TeacherState:
     """Durable per-teacher autoscaler state."""
 
     auto_roots: list[str] = field(default_factory=list)
-    queueing_passes: int = 0
-    idle_passes: int = 0
+    streak: ScaleStreak = field(default_factory=ScaleStreak)
     last_action_at: float = 0.0
-
-    def streak(self) -> ScaleStreak:
-        return ScaleStreak(queueing_passes=self.queueing_passes, idle_passes=self.idle_passes)
-
-    def set_streak(self, streak: ScaleStreak) -> None:
-        self.queueing_passes = streak.queueing_passes
-        self.idle_passes = streak.idle_passes
 
 
 @dataclass(frozen=True)
@@ -194,7 +189,7 @@ class TelemetrySnapshot:
               SELECT json_get(attributes_json, 'model_name') AS model_name,
                      job_id, name, value,
                      row_number() OVER (PARTITION BY job_id, name ORDER BY timestamp_ms DESC, seq DESC) AS rn
-              FROM "telemetry_v1.vllm"
+              FROM "{VLLM_TABLE}"
               WHERE timestamp_ms >= {self._now_ms - GAUGE_WINDOW_MS}
                 AND (cluster = '{self._cluster}' OR coalesce(cluster, '') = '')
                 AND name IN ({_quoted(GAUGE_NAMES)})
@@ -219,7 +214,7 @@ class TelemetrySnapshot:
             f"""
             SELECT json_get(attributes_json, 'model_name') AS model_name, job_id, name,
                    max(value) - min(value) AS delta
-            FROM "telemetry_v1.vllm"
+            FROM "{VLLM_TABLE}"
             WHERE timestamp_ms >= {self._now_ms - COUNTER_WINDOW_MS}
               AND (cluster = '{self._cluster}' OR coalesce(cluster, '') = '')
               AND name IN ({_quoted(COUNTER_NAMES)})
@@ -257,12 +252,9 @@ class TelemetrySnapshot:
 
 def alias_roots(client: IrisClient, endpoint: str) -> set[str]:
     """Root jobs registering the alias in this cluster, from the endpoint rows' task ids."""
-    roots = set()
-    for instance in client.list_endpoint_instances(endpoint):
-        parts = str(instance.task_id).strip("/").split("/")
-        if len(parts) >= 2:
-            roots.add("/" + "/".join(parts[:2]))
-    return roots
+    return {
+        str(JobName.from_string(str(instance.task_id)).root_job) for instance in client.list_endpoint_instances(endpoint)
+    }
 
 
 def read_queue(queue_root: str, teacher: Teacher) -> QueueReport | None:
@@ -284,7 +276,11 @@ def load_state(path: StoragePath) -> dict[str, TeacherState]:
     if not path.exists():
         return {}
     document = json.loads(path.read_text())
-    return {teacher: TeacherState(**entry) for teacher, entry in document.get("teachers", {}).items()}
+    states: dict[str, TeacherState] = {}
+    for teacher, entry in document.get("teachers", {}).items():
+        streak = ScaleStreak(**entry.pop("streak", {}))
+        states[teacher] = TeacherState(streak=streak, **entry)
+    return states
 
 
 def save_state(path: StoragePath, states: dict[str, TeacherState]) -> None:
@@ -403,7 +399,7 @@ def apply_decision(
         submitted = submit_replica(client, teacher, root, serve)
         state.auto_roots.append(submitted)
         state.last_action_at = now
-        state.queueing_passes = 0
+        state.streak = replace(state.streak, queueing_passes=0)
         return replace(record, submitted=submitted)
     if record.decision == str(ScaleDecision.SCALE_DOWN) and state.auto_roots:
         if dry_run:
@@ -412,7 +408,7 @@ def apply_decision(
         client.cancel_job(JobName.from_string(root))
         state.auto_roots.remove(root)
         state.last_action_at = now
-        state.idle_passes = 0
+        state.streak = replace(state.streak, idle_passes=0)
         return replace(record, cancelled=root)
     return record
 
@@ -427,6 +423,7 @@ def autoscale_pass(
     now: float,
     dry_run: bool,
     serve,
+    on_action=lambda: None,
 ) -> list[ActionRecord]:
     """Run one autoscaler pass and return the action records it produced."""
     reconcile_auto_roots(client, config, states)
@@ -443,12 +440,12 @@ def autoscale_pass(
         signal, report = observe(client, config, teacher, load, state)
         policy = ScalePolicy(min_replicas=teacher.min_replicas, max_replicas=teacher.max_replicas)
         unclaimed = report.unclaimed if report is not None else None
-        state.set_streak(advance_streak(state.streak(), signal, unclaimed=unclaimed, policy=policy))
+        state.streak = advance_streak(state.streak, signal, unclaimed=unclaimed, policy=policy)
         since = now - state.last_action_at if state.last_action_at else float("inf")
         decision, reason = decide_scale(
             signal,
             unclaimed=unclaimed,
-            streak=state.streak(),
+            streak=state.streak,
             policy=policy,
             since_last_action_seconds=since,
         )
@@ -479,6 +476,8 @@ def autoscale_pass(
         record = apply_decision(client, teacher, state, record, now=now, dry_run=dry_run, serve=serve)
         actions.append(record)
         record_action(config.log_root, cluster, record)
+        if not dry_run:
+            on_action()
     return actions
 
 
@@ -523,32 +522,60 @@ def main() -> int:
     serve = None if args.serve_teacher is None else load_serve_module(args.serve_teacher)
     logger.info("autobalance %s: %d teachers, state at %s", args.cluster, len(config.teachers), state_path)
     try:
-        while True:
-            states = load_state(state_path)
-            try:
-                actions = autoscale_pass(
-                    client,
-                    log_client,
-                    config,
-                    states,
-                    cluster=args.cluster,
-                    now=time.time(),
-                    dry_run=args.dry_run,
-                    serve=serve,
-                )
-                if not args.dry_run:
-                    save_state(state_path, states)
-                for action in actions:
-                    print(json.dumps(asdict(action), sort_keys=True), flush=True)
-            except Exception:
-                logger.exception("autobalance pass failed; keeping the loop alive")
-                if args.once:
-                    raise
-            if args.once:
-                return 0
-            time.sleep(args.interval)
+        return run_loop(
+            client,
+            log_client,
+            config,
+            state_path,
+            cluster=args.cluster,
+            interval=args.interval,
+            once=args.once,
+            dry_run=args.dry_run,
+            serve=serve,
+        )
     finally:
         log_client.close()
+
+
+def run_loop(
+    client: IrisClient,
+    log_client: LogClient,
+    config: Config,
+    state_path: StoragePath,
+    *,
+    cluster: str,
+    interval: float,
+    once: bool,
+    dry_run: bool,
+    serve,
+) -> int:
+    """Poll the fleet until stopped, persisting ownership after every applied action."""
+    while True:
+        states = load_state(state_path)
+        try:
+            actions = autoscale_pass(
+                client,
+                log_client,
+                config,
+                states,
+                cluster=cluster,
+                now=time.time(),
+                dry_run=dry_run,
+                serve=serve,
+                on_action=lambda current=states: save_state(state_path, current),
+            )
+            if not dry_run:
+                save_state(state_path, states)
+            for action in actions:
+                print(json.dumps(asdict(action), sort_keys=True), flush=True)
+        except Exception:
+            PASS_FAILURES.add(1, attributes={"cluster": cluster})
+            logger.exception("autobalance pass failed; keeping the loop alive")
+            if once:
+                raise
+        if once:
+            return 0
+        time.sleep(interval)
 
 
 def _log_server_url(client: IrisClient) -> str:

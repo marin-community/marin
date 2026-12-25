@@ -45,8 +45,8 @@ uv run iris --cluster=marin job run --target-cluster cw-rno2a --cpu 2 --memory 8
 ```
 
 `--teacher` is the manifest's label; `--queue-teacher` is the key `fleet.json` names. `--rollout-root`
-lets the queue count shards finished by runners still on their static deal, so the unclaimed count stays
-honest while a lane migrates.
+names the directory of completion markers (the lane's rollout objects) so the queue counts shards finished
+by runners still on their static deal, and the unclaimed count stays honest while a lane migrates.
 
 ## Scaling replicas (layer 3)
 

@@ -8,7 +8,7 @@ while another region's replicas idle, and moving work needs a re-deal. This modu
 one queue per teacher:
 
 - ``publish`` writes the teacher's ordered plan once, from an already exclusion-proofed manifest, and
-  records the plan's release, source object and id digest so the receipt chain stays checkable.
+  records the plan's release, source object and row digest so the receipt chain stays checkable.
 - ``claim_next`` hands the next untouched shard to one runner, atomically, with a lease that the runner
   heartbeats while it works. A runner that dies stops refreshing and another runner takes the shard over
   once the lease is stale.
@@ -40,7 +40,6 @@ CLAIMS_DIR = "claims"
 DONE_DIR = "done"
 CURSOR_FILE = "cursor.json"
 OWNER_SEPARATOR = "|"
-ROLLOUT_SUFFIX = ".parquet"
 RECEIPT_SUFFIX = ".json"
 
 
@@ -66,7 +65,7 @@ class QueuePlan:
     shards: int
     digest: str
     created_at: str
-    rollout_root: str | None = None
+    completed_root: str | None = None
 
 
 @dataclass(frozen=True)
@@ -82,7 +81,7 @@ class Claim:
     @property
     def root(self) -> str:
         """The root job that claimed the shard, as recorded in its receipts."""
-        return self.owner.split(OWNER_SEPARATOR, 1)[0]
+        return _owner_name(self.owner)
 
     def refresh(self) -> None:
         """Renew the lease so no other runner treats this claim as abandoned."""
@@ -193,16 +192,16 @@ class TeacherQueue:
         *,
         release: str,
         source: str,
-        rollout_root: str | None = None,
+        completed_root: str | None = None,
         replace: bool = False,
     ) -> QueuePlan:
         """Write this teacher's plan once and return its receipt.
 
         Every row must carry a unique ``shard_id``. The digest covers the full rows in plan order, because
         both the claim order and each row's manifest fields are part of the plan; re-publishing the same
-        release, rows and rollout root is a no-op while anything else is refused unless ``replace`` is
-        set. Rows should come from a manifest whose exclusion proof already passed; the receipt keeps
-        ``source`` and ``release`` beside the queue for that chain.
+        release, rows and completion directory is a no-op while anything else is refused unless
+        ``replace`` is set. Rows should come from a manifest whose exclusion proof already passed; the
+        receipt keeps ``source`` and ``release`` beside the queue for that chain.
         """
         rows = [dict(row) for row in entries]
         if not rows:
@@ -218,12 +217,16 @@ class TeacherQueue:
             source=source,
             shards=len(ids),
             digest=hashlib.sha256("\n".join(json.dumps(row, sort_keys=True) for row in rows).encode()).hexdigest(),
-            rollout_root=rollout_root,
+            completed_root=completed_root,
             created_at=_now(),
         )
         if self.has_plan():
             existing = self.plan
-            if existing.digest == plan.digest and existing.release == release and existing.rollout_root == rollout_root:
+            if (
+                existing.digest == plan.digest
+                and existing.release == release
+                and existing.completed_root == completed_root
+            ):
                 return existing
             if not replace:
                 raise QueueConflict(
@@ -245,18 +248,19 @@ class TeacherQueue:
             return set()
         return {path.name.removesuffix(RECEIPT_SUFFIX) for path in directory.ls()}
 
-    def _rollout_ids(self) -> set[str]:
-        """Shards finished by a static-deal runner, whose rollout parquet is the same resume point."""
-        rollout_root = self.plan.rollout_root
-        if rollout_root is None:
+    def _completed_ids(self) -> set[str]:
+        """Shards another producer marked complete in ``completed_root``, keyed by file stem."""
+        completed_root = self.plan.completed_root
+        if completed_root is None:
             return set()
-        directory = StoragePath(rollout_root)
+        directory = StoragePath(completed_root)
         if not directory.exists():
             return set()
-        return {path.name.removesuffix(ROLLOUT_SUFFIX) for path in directory.ls() if path.name.endswith(ROLLOUT_SUFFIX)}
+        planned = {entry.shard_id for entry in self.entries()}
+        return {path.name.split(".", 1)[0] for path in directory.ls() if path.name.split(".", 1)[0] in planned}
 
     def _done_ids(self) -> set[str]:
-        return self._receipt_ids() | self._rollout_ids()
+        return self._receipt_ids() | self._completed_ids()
 
     def _live_claims(self) -> dict[str, str]:
         """Claim id → owner for claims whose lease is still fresh; stale claims are available again."""
@@ -296,9 +300,13 @@ class TeacherQueue:
             if entry.shard_id in done:
                 continue
             lease = create_lock(str(self._claim_file(entry.shard_id)), worker_id=_owner(owner, self.worker_id))
-            # This worker's own lease is returned immediately; another live holder fails the conditional
-            # write; a stale lease is taken over.
+            # This worker's own lease is returned immediately; a lease held by another live runner is
+            # refused on read; a stale lease passes the conditional write and is taken over.
             if not lease.try_acquire():
+                continue
+            if entry.shard_id in self._done_ids():
+                # Another producer finished the shard between the initial snapshot and the acquisition.
+                lease.release()
                 continue
             self._write_cursor((index + 1) % len(entries))
             logger.info("Teacher queue %s: %s claimed shard %s", self.teacher, owner, entry.shard_id)

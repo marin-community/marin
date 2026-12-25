@@ -113,10 +113,14 @@ def test_publishing_the_same_plan_twice_is_a_no_op_but_a_different_plan_is_refus
 def test_plan_order_is_part_of_the_plan(tmp_path: Path) -> None:
     queue = make_queue(tmp_path)
     publish(queue, ["s1", "s2"])
+    rows = [
+        {"shard_id": "s1", "teacher": "deepseek", "runner_stream": 2},
+        {"shard_id": "s2", "teacher": "deepseek", "runner_stream": 2},
+    ]
 
     with pytest.raises(QueueConflict):
         queue.publish(
-            [{"shard_id": "s2"}, {"shard_id": "s1"}],
+            list(reversed(rows)),
             release="v-test",
             source="s3://bucket/manifest.test.parquet",
         )
@@ -156,7 +160,7 @@ def test_a_shard_finished_by_a_static_deal_runner_is_not_unclaimed(tmp_path: Pat
     rollouts.mkdir()
     (rollouts / "s1.parquet").write_bytes(b"")
     queue = TeacherQueue(str(tmp_path), "deepseek", worker_id="w1")
-    publish(queue, ["s1", "s2"], rollout_root=str(rollouts))
+    publish(queue, ["s1", "s2"], completed_root=str(rollouts))
 
     claim = make_queue(tmp_path, worker_id="b").claim_next(owner="/root/b")
 

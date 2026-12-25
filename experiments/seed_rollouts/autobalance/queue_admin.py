@@ -49,7 +49,7 @@ def publish(args: argparse.Namespace) -> None:
         rows = rows[: args.limit]
     queue = TeacherQueue(args.queue_root, args.queue_teacher or args.teacher)
     receipt = queue.publish(
-        rows, release=args.release, source=args.manifest, rollout_root=args.rollout_root, replace=args.replace
+        rows, release=args.release, source=args.manifest, completed_root=args.rollout_root, replace=args.replace
     )
     print(json.dumps(receipt, indent=1, sort_keys=True))
 
