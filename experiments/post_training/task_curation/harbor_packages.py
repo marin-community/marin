@@ -14,7 +14,7 @@ import tarfile
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 from huggingface_hub import snapshot_download
 from rigging.filesystem.storage_path import StoragePath
@@ -133,25 +133,33 @@ def package_archive_row(directory: Path) -> dict[str, Any] | None:
     return {"name": directory.name, "archive": package_archive(directory)}
 
 
+class PackageLink(NamedTuple):
+    """An archived link member's staged path, target, and whether it is symbolic."""
+
+    path: str
+    target: str
+    symbolic: bool
+
+
 def _materialize_package_links(
     scratch: Path,
     package: str,
-    links: list[tuple[str, str, bool]],
+    links: list[PackageLink],
 ) -> None:
-    """Replace archived symlinks and hardlinks with regular files or directories inside ``package``."""
+    """Copy archived links that stay inside ``package`` from their targets; escaping or missing targets are dropped."""
     package_root = (scratch / package).resolve()
-    for relative, linkname, symbolic in links:
-        link_path = scratch / relative
-        if symbolic:
-            if linkname.startswith("/"):
+    for link in links:
+        link_path = scratch / link.path
+        if link.symbolic:
+            if link.target.startswith("/"):
                 continue
-            target = (link_path.parent / linkname).resolve()
+            target = (link_path.parent / link.target).resolve()
             if not target.is_relative_to(package_root) or not target.exists():
                 continue
             if target == link_path or target.is_relative_to(link_path):
                 continue
         else:
-            target = (scratch / linkname).resolve()
+            target = (scratch / link.target).resolve()
             if not target.is_relative_to(package_root) or not target.exists():
                 continue
         link_path.parent.mkdir(parents=True, exist_ok=True)
@@ -177,18 +185,19 @@ def staged_package_dirs(
     scratch: Path,
     *,
     depth: int = 1,
-    materialize_symlinks: bool = False,
+    materialize_links: bool = False,
 ) -> Iterator[Path]:
     """Each package directory of one tar, written under ``scratch`` and yielded once complete.
 
     A sharded release keeps its packages under a top-level directory (``depth=1``), or directly at the
-    tar root (``depth=0``). The tar is read as a stream, so one package's files are written at a time.
+    tar root (``depth=0``). With ``materialize_links``, symlinks and hardlinks inside a package become
+    regular files. The tar is read as a stream, so one package's files are written at a time.
     """
     if depth not in (0, 1):
         raise ValueError(f"Unsupported package depth: {depth}")
     staged: str | None = None
     seen: set[str] = set()
-    links: list[tuple[str, str, bool]] = []
+    links: list[PackageLink] = []
     with path.open("rb") as stream, tarfile.open(fileobj=stream, mode="r|*") as repository:
         for member in repository:
             relative = _package_member_path(member.name).as_posix()
@@ -210,20 +219,18 @@ def staged_package_dirs(
                 (scratch / name / rest).mkdir(parents=True, exist_ok=True)
             elif member.isfile():
                 repository.extract(member.replace(name=f"{name}/{rest}"), scratch, filter="data")
-            elif materialize_symlinks and (member.issym() or member.islnk()):
-                links.append((relative, member.linkname, member.issym()))
+            elif materialize_links and (member.issym() or member.islnk()):
+                links.append(PackageLink(relative, member.linkname, member.issym()))
         if staged is not None:
             _materialize_package_links(scratch, staged, links)
             yield scratch / staged
 
 
-def staged_tar_package_rows(
-    path: StoragePath, _context: ConversionContext, *, depth: int = 1
-) -> Iterator[dict[str, Any]]:
+def staged_tar_package_rows(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
     """One row per package directory inside one tar, in the shape ``package_rows`` yields."""
     with TemporaryDirectory(prefix="harbor-tar-packages-") as root:
         scratch = Path(root)
-        for directory in staged_package_dirs(path, scratch, depth=depth):
+        for directory in staged_package_dirs(path, scratch):
             row = package_archive_row(directory)
             shutil.rmtree(directory)
             if row is not None:

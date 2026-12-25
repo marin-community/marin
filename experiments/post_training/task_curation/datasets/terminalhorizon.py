@@ -5,12 +5,12 @@
 
 The eight data/tasks-*.tar.gz shards hold one task directory per top-level package. Each package
 is lowered with the Harbor importer into a TaskSpec carrying its instruction, environment,
-verifier and solution. Dockerfiles and Compose service images are pinned to the digests recorded
-below so conversion never reads a mutable tag, and Dockerfile environments are consolidated onto
-their digest-pinned public bases with a per-task setup overlay.
+verifier and solution. Dockerfile base images are pinned to the digests recorded below so
+conversion never reads a mutable tag. Replayable Dockerfile environments are consolidated onto
+their digest-pinned public bases with a per-task setup overlay; unreplayable ones keep their
+pinned build context.
 """
 
-import posixpath
 import re
 import shutil
 from collections.abc import Iterator
@@ -25,7 +25,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.importers.harbor.compose import COMPOSE_FILENAMES, MAIN_SERVICE
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
-from taskcompendium.importers.harbor.dockerfile import PINNED_IMAGE, pin_dockerfile
+from taskcompendium.importers.harbor.dockerfile import pin_dockerfile
 from taskcompendium.importers.harbor.sources import DOCKERFILE, pinner
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
@@ -33,11 +33,14 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
+    OVERLAY_SCRIPT,
     REGISTRY_HOSTS,
+    SETUP_RESOURCE_PREFIX,
     VERSION,
-    ExternalImageCopy,
-    RuntimeShape,
+    OverlayFallback,
+    SetupCommandPlacement,
 )
+from experiments.post_training.task_curation.environment_fidelity import DOCKERFILE_FROM
 from experiments.post_training.task_curation.harbor_packages import package_archive, staged_package_dirs
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -56,19 +59,10 @@ RUNTIME_CPUS = 4
 RUNTIME_MEMORY_MB = 8192
 RUNTIME_STORAGE_MB = 10240
 """Daytona's largest per-sandbox machine shape, used for the release's shared environments."""
+BUILD_JOBS = 8
+"""Parallel make and CMake workers for replayed package builds."""
 MINIO_COPY = re.compile(r"COPY\s+--from=minio/(mc|minio):(\S+)\s+/usr/bin/(?:mc|minio)\s+(\S+)")
 _WHOLE_TEMPLATE = re.compile(r"\$\{[^}:]+(?::-.*)?\}")
-_DURATION = re.compile(r"([0-9]+(?:\.[0-9]+)?)(ms|s|m|h)")
-IMAGE_REWRITES = {
-    "docker.redpanda.com/redpandadata/redpanda:v24.3.6": "redpandadata/redpanda:v24.3.6",
-    "docker.redpanda.com/redpandadata/redpanda:v24.1.21": "redpandadata/redpanda:v24.1.21",
-    "minio/minio:RELEASE.2025-04-22T22-12-26Z@sha256:a1ea29fa28355559ef137d71fc570e508a214ec84ff8083e39bc5428980b015e": (
-        "pgsty/minio:latest"
-    ),
-    "minio/minio:RELEASE.2025-04-22T22-12-26Z": "pgsty/minio:latest",
-    "minio/minio:RELEASE.2025-07-23T15-54-02Z": "pgsty/minio:latest",
-    "minio/minio:RELEASE.2025-07-21T05-28-08Z": "pgsty/minio:latest",
-}
 IMAGE_DIGESTS = {
     "almalinux:8": "sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342",
     "alpine:3.20": "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
@@ -339,17 +333,6 @@ def license_receipt() -> LicenseReceipt:
     )
 
 
-def _pinned_image(reference: str) -> str:
-    reference = reference.strip()
-    reference = IMAGE_REWRITES.get(reference, reference)
-    if PINNED_IMAGE.fullmatch(reference):
-        return reference
-    digest = IMAGE_DIGESTS.get(reference)
-    if digest is None:
-        raise UnsupportedHarborFeature(f"image {reference!r} has no recorded TerminalHorizon digest")
-    return f"{reference}@{digest}"
-
-
 def _sanitize_environment(value: Any) -> dict[str, str]:
     if isinstance(value, list):
         entries = {}
@@ -375,133 +358,11 @@ def _sanitize_environment(value: Any) -> dict[str, str]:
     return sanitized
 
 
-def _sanitize_healthcheck(value: Any) -> dict[str, Any] | None:
-    if not isinstance(value, dict):
-        return None
-    test = value.get("test")
-    if isinstance(test, str):
-        arguments = [test]
-        if "${" in test:
-            return None
-    elif isinstance(test, list) and test and test[0] in {"CMD", "CMD-SHELL"}:
-        arguments = [str(item) for item in test[1:]]
-        if any("${" in item for item in arguments):
-            return None
-    else:
-        return None
-    for key in ("interval", "timeout", "start_period"):
-        raw = value.get(key)
-        if raw is not None and (not isinstance(raw, str) or _DURATION.fullmatch(raw) is None):
-            return None
-    retries = value.get("retries", 3)
-    if not isinstance(retries, int) or retries <= 0:
-        return None
-    return value
-
-
-def _sanitize_argv(value: Any) -> Any:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        if not value.strip() or "${" in value:
-            return None
-        return value
-    if isinstance(value, list):
-        if not value or any("${" in str(item) for item in value):
-            return None
-        return value
-    return None
-
-
-def _local_main_image(services: dict[str, Any]) -> str | None:
-    main = services.get(MAIN_SERVICE)
-    if not isinstance(main, dict):
-        return None
-    image = main.get("image")
-    if isinstance(image, str) and image not in {"${MAIN_IMAGE_NAME}"}:
-        if not PINNED_IMAGE.fullmatch(image):
-            return image
-    return None
-
-
-def _normalize_sidecar(
-    service: dict[str, Any],
-    environment_dir: Path,
-    *,
-    main_image: str | None,
-    seen_ports: set[str],
-) -> dict[str, Any] | None:
-    normalized: dict[str, Any] = {}
-    if service.get("working_dir") is not None:
-        normalized["working_dir"] = service["working_dir"]
-    environment = _sanitize_environment(service.get("environment"))
-    if environment:
-        normalized["environment"] = environment
-    command = _sanitize_argv(service.get("command"))
-    if command is not None:
-        normalized["command"] = command
-    entrypoint = _sanitize_argv(service.get("entrypoint"))
-    if entrypoint is not None:
-        normalized["entrypoint"] = entrypoint
-    healthcheck = _sanitize_healthcheck(service.get("healthcheck"))
-    if healthcheck is not None:
-        normalized["healthcheck"] = healthcheck
-    expose = []
-    for port in service.get("expose") or []:
-        text = str(port)
-        if not text.isdecimal() or not 0 < int(text) < 65536:
-            continue
-        if text in seen_ports:
-            continue
-        seen_ports.add(text)
-        expose.append(text)
-    if expose:
-        normalized["expose"] = expose
-    build = service.get("build")
-    if build is not None:
-        if isinstance(build, str):
-            context, dockerfile = (build or "."), DOCKERFILE
-        elif isinstance(build, dict):
-            context = str(build.get("context") or ".")
-            dockerfile = str(build.get("dockerfile") or DOCKERFILE)
-        else:
-            context, dockerfile = ".", DOCKERFILE
-        context = context.replace("${CONTEXT_DIR}", ".")
-        context = posixpath.normpath(context)
-        if dockerfile != DOCKERFILE:
-            directory = posixpath.dirname(dockerfile)
-            if directory:
-                context = posixpath.normpath(posixpath.join(context, directory))
-                dockerfile = DOCKERFILE
-            else:
-                build = None
-        if build is not None:
-            candidate = (environment_dir / context / dockerfile).resolve()
-            if candidate.is_relative_to(environment_dir.resolve()) and candidate.is_file():
-                normalized["build"] = {"context": context, "dockerfile": DOCKERFILE}
-                return normalized
-    image = service.get("image")
-    if image:
-        text = str(image).strip()
-        if main_image is not None and text == main_image:
-            if (environment_dir / DOCKERFILE).is_file():
-                normalized["build"] = {"context": ".", "dockerfile": DOCKERFILE}
-                return normalized
-        if text.startswith("${"):
-            return None
-        rewritten = IMAGE_REWRITES.get(text, text)
-        if not PINNED_IMAGE.fullmatch(rewritten) and rewritten not in IMAGE_DIGESTS:
-            return None
-        normalized["image"] = _pinned_image(rewritten)
-        return normalized
-    return None
-
-
-def _normalize_compose(environment_dir: Path) -> list[Path]:
-    """Rewrite the package's Compose file and return the sidecar Dockerfiles it builds."""
+def _normalize_compose(environment_dir: Path) -> None:
+    """Rewrite the package's Compose file to Harbor's single main-service shape."""
     compose_paths = [environment_dir / name for name in COMPOSE_FILENAMES if (environment_dir / name).is_file()]
     if not compose_paths:
-        return []
+        return
     compose_path = compose_paths[0]
     for duplicate in compose_paths[1:]:
         duplicate.unlink()
@@ -521,25 +382,6 @@ def _normalize_compose(environment_dir: Path) -> list[Path]:
         services = {}
     if any(name != MAIN_SERVICE for name in services):
         raise UnsupportedHarborFeature("compose_sidecar_services")
-    main_image = _local_main_image(services)
-    sidecars: dict[str, Any] = {}
-    built_dockerfiles: list[Path] = []
-    seen_ports: set[str] = set()
-    for name, service in services.items():
-        if name == MAIN_SERVICE or not isinstance(service, dict):
-            continue
-        normalized = _normalize_sidecar(
-            service,
-            environment_dir,
-            main_image=main_image,
-            seen_ports=seen_ports,
-        )
-        if normalized is None:
-            continue
-        sidecars[name] = normalized
-        if "build" in normalized:
-            build = normalized["build"]
-            built_dockerfiles.append(environment_dir / build["context"] / build["dockerfile"])
     normalized_services: dict[str, Any] = {}
     main = services.get(MAIN_SERVICE)
     if isinstance(main, dict):
@@ -549,20 +391,17 @@ def _normalize_compose(environment_dir: Path) -> list[Path]:
             main_normalized["environment"] = environment
         if main.get("working_dir") is not None:
             main_normalized["working_dir"] = main["working_dir"]
-        if main.get("network_mode") == "none" and not sidecars:
+        if main.get("network_mode") == "none":
             main_normalized["network_mode"] = "none"
         normalized_services[MAIN_SERVICE] = main_normalized
-    normalized_services.update(sidecars)
     compose_path.write_text(
         yaml.safe_dump({"services": normalized_services}, sort_keys=False),
         encoding="utf-8",
     )
-    return built_dockerfiles
 
 
 def _unsupported_base_image(text: str) -> str | None:
-    for match in re.finditer(r"^\s*FROM\s+(\S+)", text, re.IGNORECASE | re.MULTILINE):
-        reference = match.group(1)
+    for reference in DOCKERFILE_FROM.findall(text):
         if reference.split("@", 1)[0].startswith(DAEMON_START_UNSUPPORTED_BASES):
             return reference
     return None
@@ -573,7 +412,7 @@ def _adapt_dockerfile_text(text: str) -> str:
     if "FROM opensearchproject/opensearch:" in text:
         text = text.replace("yum install -y tmux", "yum install -y util-linux tmux")
     if "./configure PETSC_ARCH=" in text:
-        text = text.replace("./configure PETSC_ARCH=", "./configure --with-make-np=8 PETSC_ARCH=")
+        text = text.replace("./configure PETSC_ARCH=", f"./configure --with-make-np={BUILD_JOBS} PETSC_ARCH=")
     text = re.sub(r"\btar\s+(-[A-Za-z]*[xX][A-Za-z]*)", r"tar --no-same-owner \1", text)
 
     def replace_minio(match: re.Match[str]) -> str:
@@ -594,13 +433,9 @@ def _prepare_package(directory: Path) -> None:
         unsupported = _unsupported_base_image(raw)
         if unsupported is not None:
             raise UnsupportedHarborFeature(f"unsupported_base_image:{unsupported.split('@', 1)[0]}")
-        text = _adapt_dockerfile_text(raw)
-        text = text.rstrip("\n") + "\nUSER root\n"
+        text = _adapt_dockerfile_text(raw).rstrip("\n") + "\nUSER root\n"
         dockerfile.write_text(pin_dockerfile(text, pinner(IMAGE_DIGESTS)), encoding="utf-8")
-    for sidecar_dockerfile in _normalize_compose(environment_dir):
-        if sidecar_dockerfile.is_file():
-            text = _adapt_dockerfile_text(sidecar_dockerfile.read_text(encoding="utf-8"))
-            sidecar_dockerfile.write_text(pin_dockerfile(text, pinner(IMAGE_DIGESTS)), encoding="utf-8")
+    _normalize_compose(environment_dir)
 
 
 def read_shard(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
@@ -611,35 +446,55 @@ def read_shard(path: StoragePath, _context: ConversionContext) -> Iterator[dict[
     """
     with TemporaryDirectory(prefix="terminalhorizon-shard-") as root:
         scratch = Path(root)
-        for directory in staged_package_dirs(path, scratch, depth=0, materialize_symlinks=True):
+        for directory in staged_package_dirs(path, scratch, depth=0, materialize_links=True):
             archive = package_archive(directory)
             shutil.rmtree(directory)
             yield {"name": directory.name, "archive": archive}
 
 
+def _normalize_single_container(task: TaskSpec, *, overlay_backed: bool) -> TaskSpec:
+    requirements = task.environment_requirements
+    environment_variables = dict(requirements.environment_variables)
+    for service in requirements.services:
+        pattern = re.compile(rf"(?<=//){re.escape(service.name)}(?=[:/]|$)|^{re.escape(service.name)}(?=:)")
+        for key, value in environment_variables.items():
+            environment_variables[key] = pattern.sub("127.0.0.1", value)
+    environment_variables.setdefault("MAKEFLAGS", f"-j{BUILD_JOBS}")
+    environment_variables.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", str(BUILD_JOBS))
+    environment_variables.setdefault("AWS_MAX_ATTEMPTS", "1")
+    environment_variables.setdefault("AWS_METADATA_SERVICE_TIMEOUT", "1")
+    environment_variables.setdefault("AWS_METADATA_SERVICE_NUM_ATTEMPTS", "1")
+    environment = requirements.model_copy(
+        update={
+            "services": (),
+            "readiness": None,
+            "execution_user": "root",
+            "working_directory": requirements.working_directory if overlay_backed else None,
+            "environment_variables": environment_variables,
+            "cpus": RUNTIME_CPUS,
+            "memory_mb": RUNTIME_MEMORY_MB,
+            "storage_mb": RUNTIME_STORAGE_MB,
+        }
+    )
+    return task.model_copy(update={"environment_requirements": environment})
+
+
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower a package onto its pinned public base and setup overlay after preparing its files.
 
-    Packages whose Dockerfile copies from an external image stage keep their pinned build context.
+    Packages whose Dockerfile needs an external image stage or a raw build keep their pinned build context.
     """
     result = harbor_cohorts.convert_package_with_shared_bases(
         row,
         _context,
         prepare=_prepare_package,
-        external_image_copy=ExternalImageCopy.KEEP_PINNED_BUILD,
-        runtime_shape=RuntimeShape.SINGLE_CONTAINER,
-        normalize_resources=False,
-        fold_setup_commands=True,
+        overlay_fallback=OverlayFallback.KEEP_PINNED_BUILD,
+        setup_command_placement=SetupCommandPlacement.IN_OVERLAY,
     )
     if isinstance(result, TaskSpec):
-        environment = result.environment_requirements.model_copy(
-            update={
-                "cpus": RUNTIME_CPUS,
-                "memory_mb": RUNTIME_MEMORY_MB,
-                "storage_mb": RUNTIME_STORAGE_MB,
-            }
-        )
-        result = result.model_copy(update={"environment_requirements": environment})
+        worker_paths = {resource.path for resource in result.resources.worker}
+        overlay_backed = f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_SCRIPT}" in worker_paths
+        result = _normalize_single_container(result, overlay_backed=overlay_backed)
     return result
 
 
@@ -660,10 +515,11 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 license_receipt=license_receipt(),
                 notes=(
                     "1,535 Harbor task packages from the eight data/tasks-*.tar.gz shards, each lowered with "
-                    "its own instruction, environment, verifier and solution. Dockerfile environments replay "
-                    "on their digest-pinned public bases with a per-task setup overlay and are normalized to "
-                    "the single-container Shellbox admission shape; Compose service images are pinned to "
-                    "recorded digests before sidecars are reduced to that shape."
+                    "its own instruction, environment, verifier and solution. Replayable Dockerfile "
+                    "environments run on their digest-pinned public bases with a per-task setup overlay and are "
+                    "normalized to the single-container Shellbox admission shape; packages that cannot replay "
+                    "keep their pinned build context, and packages declaring sidecar services or apache/spark "
+                    "bases are deferred as unsupported Harbor features."
                 ),
             ),
             config=CurationRecipe(

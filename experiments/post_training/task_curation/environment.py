@@ -147,7 +147,8 @@ def dockerfile_instructions(text: str) -> list[str]:
     return [line.split(maxsplit=1)[0].upper() for line in dockerfile_lines(text)]
 
 
-_HEREDOC = re.compile(r"<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
+HEREDOC = re.compile(r"<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
+"""A Dockerfile heredoc marker with its optional strip-tabs flag and delimiter."""
 
 
 def dockerfile_lines(dockerfile: str) -> list[str]:
@@ -174,7 +175,7 @@ def dockerfile_lines(dockerfile: str) -> list[str]:
         logical = buffer.strip()
         lines.append(logical)
         buffer = None
-        for match in _HEREDOC.finditer(logical):
+        for match in HEREDOC.finditer(logical):
             delimiter = match.group(2) or match.group(3) or match.group(4)
             heredocs.append((delimiter, match.group(1) == "-"))
     if buffer:

@@ -11,17 +11,21 @@ The rule applies to agentic tasks: a conversation-only task needs no machine.
 
 ``compile_package_environment`` replays a Dockerfile that no builder can fetch as
 its digest-pinned base image plus a start-time overlay, so one base image serves
-every package built from it. ``ENV``, ``WORKDIR``, ``RUN`` and ``COPY`` replay in
-Dockerfile order; the overlay runs before the package's own setup command, the way
-Harbor runs ``[environment].setup`` after building the image.
+every package built from it. ``ENV``, ``ARG``, ``WORKDIR``, ``RUN``, ``COPY``,
+``ADD`` and ``USER`` replay in Dockerfile order; the overlay runs before the
+package's own setup command, the way Harbor runs ``[environment].setup`` after
+building the image.
 
 Three replay details follow the overlay's generic reading of the Dockerfile rather
-than the base image's own configuration: the replay starts in ``/``, ``ENV``
-expansion reads ``ENVIRONMENT_EXPANSION_DEFAULTS`` until the Dockerfile sets a
-variable, and a replayed ``RUN`` executes under the task's network policy. A
-Dockerfile whose build depends on its base's workdir or ``PATH``, or on network
-access the task declares off, replays with those values instead; a package that
-cannot replay at all raises ``EnvironmentLoweringError`` and defers.
+than the base image's own configuration: the replay starts in ``/``, environment
+expansion reads ``ENVIRONMENT_EXPANSION_DEFAULTS`` and recorded base-image
+variables until the Dockerfile overrides them (unresolved references expand to an
+empty string), and a replayed ``RUN`` executes under the task's network policy.
+When setup needs network and the task denies it, the task allows network during
+setup and goes offline afterward. A Dockerfile whose build depends on its base's
+workdir or ``PATH`` replays with those values instead; a package that cannot
+replay at all raises ``EnvironmentLoweringError`` so its caller can defer it or
+keep its pinned build context.
 """
 
 import json
@@ -38,9 +42,9 @@ from typing import NamedTuple
 from shellbox.machine import CommandSemantics
 from taskcompendium.models import EnvironmentRequirements, TaskSpec
 
-from experiments.post_training.task_curation.environment import dockerfile_lines
+from experiments.post_training.task_curation.environment import HEREDOC, dockerfile_lines
 
-FROM = re.compile(r"^\s*FROM\s+(\S+)", re.IGNORECASE | re.MULTILINE)
+DOCKERFILE_FROM = re.compile(r"^\s*FROM\s+(\S+)", re.IGNORECASE | re.MULTILINE)
 ENVIRONMENT_PREFIX = "environment/"
 """The tar prefix under which a native task archive carries its environment."""
 
@@ -87,11 +91,9 @@ _BASE_IMAGE_ENVIRONMENTS = MappingProxyType(
 _ENV_VARIABLE = re.compile(r"(?<!\\)\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|(?<!\\)\$([A-Za-z_][A-Za-z0-9_]*)")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
-_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
 _META_INSTRUCTIONS = frozenset({"CMD", "ENTRYPOINT", "LABEL", "EXPOSE", "STOPSIGNAL", "HEALTHCHECK", "MAINTAINER"})
 DOCKERFILE_RUN_FLAGS = ("--mount", "--network", "--security")
 """BuildKit's ``RUN`` flags, which carry build-time credentials and mounts no overlay reproduces."""
-_ROOT_USERS = frozenset({"root", "0", "0:0"})
 
 
 class EnvironmentLoweringError(ValueError):
@@ -186,7 +188,7 @@ def parse_dockerfile_instructions(text: str) -> tuple[DockerfileInstruction, ...
         keyword = keyword.upper()
         bodies: list[str] = []
         if keyword in {"RUN", "COPY", "ADD"}:
-            for match in _HEREDOC.finditer(arguments):
+            for match in HEREDOC.finditer(arguments):
                 dash, single, double, bare = match.groups()
                 marker = single or double or bare
                 collected: list[str] = []
@@ -373,27 +375,24 @@ def _copy_from_stage_commands(
     _reject_reserved_target(target)
     commands: list[str] = []
     for source in sources:
-        if any(character in source for character in COPY_GLOB_CHARACTERS):
-            resolved = source if source.startswith("/") else posixpath.normpath(posixpath.join(source_root, source))
-            if directory_target or source.endswith("/"):
-                commands.append(f"mkdir -p {shlex.quote(target)}")
-                commands.append(f"cp -a {resolved} {shlex.quote(target + '/')}")
-            else:
-                commands.append(f"mkdir -p {shlex.quote(str(PurePosixPath(target).parent))}")
-                commands.append(f"cp -a {resolved} {shlex.quote(target)}")
-            continue
         resolved = source if source.startswith("/") else posixpath.normpath(posixpath.join(source_root, source))
+        into_directory = directory_target or source.endswith("/")
+        quoted_target = shlex.quote(target)
+        parent = shlex.quote(str(PurePosixPath(target).parent))
+        if any(character in source for character in COPY_GLOB_CHARACTERS):
+            destination = shlex.quote(target + "/") if into_directory else quoted_target
+            commands.append(f"mkdir -p {quoted_target if into_directory else parent}")
+            commands.append(f"cp -a {resolved} {destination}")
+            continue
         if posixpath.normpath(resolved) == posixpath.normpath(target):
             continue
         quoted = shlex.quote(resolved)
-        quoted_target = shlex.quote(target)
-        if directory_target or source.endswith("/"):
+        if into_directory:
             commands.append(
                 f"if [ -d {quoted} ]; then mkdir -p {quoted_target} && cp -a {quoted}/. {quoted_target}/; "
                 f"else mkdir -p {quoted_target} && cp -a {quoted} {quoted_target}/; fi"
             )
         else:
-            parent = shlex.quote(str(PurePosixPath(target).parent))
             commands.append(
                 f"if [ -d {quoted} ]; then mkdir -p {quoted_target} && cp -a {quoted}/. {quoted_target}/; "
                 f"else mkdir -p {parent} && cp -a {quoted} {quoted_target}; fi"
@@ -404,7 +403,7 @@ def _copy_from_stage_commands(
 
 def _expand_context_globs(
     sources: Sequence[str],
-    files: Mapping[str, bytes],
+    context: Mapping[str, FixtureFile],
     directories: set[str],
 ) -> list[str]:
     expanded: list[str] = []
@@ -415,7 +414,7 @@ def _expand_context_globs(
         if PurePosixPath(source).is_absolute() or ".." in PurePosixPath(source).parts:
             raise EnvironmentLoweringError("requires_dynamic_source_support")
         prefix = source.rstrip("/") + "/"
-        candidates = [*sorted(files), *sorted(directories)]
+        candidates = [*sorted(context), *sorted(directories)]
         matches = sorted({name for name in candidates if fnmatchcase(name, source) or name.startswith(prefix)})
         expanded.extend(matches)
     return expanded
@@ -427,19 +426,17 @@ def _copy_overlay_commands(
     context: Mapping[str, FixtureFile],
     fixture_files: dict[str, FixtureFile],
     *,
-    environment: Mapping[str, str] | None = None,
-    directories: set[str] | None = None,
-    stage_workdirs: Mapping[int, str] | None = None,
-    stage_aliases: Mapping[str, int] | None = None,
-    extract_archives: bool = False,
+    environment: Mapping[str, str],
+    directories: set[str],
+    stage_workdirs: Mapping[int, str],
+    stage_aliases: Mapping[str, int],
+    instruction: str,
 ) -> list[str]:
-    if environment is not None:
-        arguments = _expand_overlay_environment(arguments, environment)
+    arguments = _expand_overlay_environment(arguments, environment)
     flags, tokens = _parse_copy_tokens(arguments)
     if len(tokens) < 2:
         raise EnvironmentLoweringError("requires_copy_support")
     *sources, destination = tokens
-    known_directories = directories or set()
     if "from" in flags:
         return _copy_from_stage_commands(
             flags.pop("from"),
@@ -447,13 +444,13 @@ def _copy_overlay_commands(
             destination,
             workdir,
             flags,
-            stage_workdirs or {},
-            stage_aliases or {},
+            stage_workdirs,
+            stage_aliases,
         )
-    sources = _expand_context_globs(sources, {name: b"" for name in context}, known_directories)
+    sources = _expand_context_globs(sources, context, directories)
     if not sources:
         raise EnvironmentLoweringError("requires_copy_support")
-    if extract_archives and len(sources) == 1 and sources[0] in context and _is_tar_archive(sources[0]):
+    if instruction == "ADD" and len(sources) == 1 and sources[0] in context and _is_tar_archive(sources[0]):
         source = sources[0]
         target, _ = copy_target(workdir, destination, 1)
         _reject_reserved_target(target)
@@ -464,7 +461,7 @@ def _copy_overlay_commands(
         ]
         _apply_copy_flags(commands, target, flags)
         return commands
-    commands, staged, _ = stage_copy_files(sources, destination, workdir, context, directories=known_directories)
+    commands, staged, _ = stage_copy_files(sources, destination, workdir, context, directories=directories)
     fixture_files.update(staged)
     target, _ = copy_target(workdir, destination, len(sources))
     _apply_copy_flags(commands, target, flags)
@@ -527,27 +524,26 @@ def compile_package_environment(
     context, directories = _collect_context(environment_dir)
 
     instructions = parse_dockerfile_instructions(dockerfile.read_text())
-    from_instructions = [instruction for instruction in instructions if instruction.keyword == "FROM"]
-    if not from_instructions:
-        raise EnvironmentLoweringError("requires_multistage_support")
-    first_base, _ = _parse_from_arguments(from_instructions[0].arguments)
-    base_reference = first_base
     from_positions = [index for index, instruction in enumerate(instructions) if instruction.keyword == "FROM"]
-    stage_bases = [_parse_from_arguments(instruction.arguments)[0] for instruction in from_instructions]
+    if not from_positions:
+        raise EnvironmentLoweringError("requires_multistage_support")
+    parsed_from = [_parse_from_arguments(instructions[index].arguments) for index in from_positions]
+    base_reference, _ = parsed_from[0]
     if len(from_positions) > 1:
-        if any(base != first_base for base in stage_bases):
+        if any(base != base_reference for base, _ in parsed_from):
             raise EnvironmentLoweringError(RAW_BUILD_REQUIRED)
         if not any(
             instruction.keyword in {"RUN", "COPY", "ADD"}
             for instruction in instructions[from_positions[0] + 1 : from_positions[1]]
         ):
             raise EnvironmentLoweringError("requires_multistage_support")
-    if first_base.split("@", 1)[0].startswith(UNSAFE_SETSID_BASES):
+    base_name = base_reference.split("@", 1)[0]
+    if base_name.startswith(UNSAFE_SETSID_BASES):
         raise EnvironmentLoweringError(RAW_BUILD_REQUIRED)
 
     expansion_environment = {
         **ENVIRONMENT_EXPANSION_DEFAULTS,
-        **_BASE_IMAGE_ENVIRONMENTS.get(first_base.split("@", 1)[0], {}),
+        **_BASE_IMAGE_ENVIRONMENTS.get(base_name, {}),
     }
     explicit_environment: dict[str, str] = {}
     workdir = "/"
@@ -569,8 +565,8 @@ def compile_package_environment(
         keyword = instruction.keyword
         arguments = instruction.arguments
         if keyword == "FROM":
-            _, alias = _parse_from_arguments(arguments)
             stage_index += 1
+            _, alias = parsed_from[stage_index]
             workdir = "/"
             stage_workdirs[stage_index] = workdir
             if alias:
@@ -662,17 +658,15 @@ def compile_package_environment(
                     directories=directories,
                     stage_workdirs=stage_workdirs,
                     stage_aliases=stage_aliases,
-                    extract_archives=keyword == "ADD",
+                    instruction=keyword,
                 )
             )
         elif keyword == "USER":
             raw_user = _expand_overlay_environment(arguments.strip(), expansion_environment)
             if not raw_user:
                 raise EnvironmentLoweringError("requires_non_root_user")
-            if raw_user in _ROOT_USERS or raw_user.split(":", 1)[0] in {"root", "0"}:
-                execution_user = None
-            else:
-                execution_user = raw_user.split(":", 1)[0]
+            user = raw_user.split(":", 1)[0]
+            execution_user = None if user in {"root", "0"} else user
         elif keyword in _META_INSTRUCTIONS or keyword == "VOLUME":
             continue
         else:
@@ -832,7 +826,7 @@ def lower_environment(dockerfile: str, bases: Mapping[str, str]) -> LoweredEnvir
     user or declares an entrypoint is refused: expressing it as a command would change
     what the task's environment is.
     """
-    froms = FROM.findall(dockerfile)
+    froms = DOCKERFILE_FROM.findall(dockerfile)
     if len(froms) != 1:
         raise UnlowerableRecipe(f"expected one FROM, found {len(froms)}")
     base = froms[0]

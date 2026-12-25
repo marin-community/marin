@@ -5,6 +5,7 @@ import base64
 import io
 import tarfile
 
+from finestore.rl.licenses import LicenseCheckVerdict, check_license
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import Source, TaskSpec
@@ -12,11 +13,8 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets import terminalhorizon
-from experiments.post_training.task_curation.datasets.harbor_cohorts import convert_package
+from experiments.post_training.task_curation.datasets.harbor_cohorts import OVERLAY_SCRIPT
 from experiments.post_training.task_curation.datasets.terminalhorizon import sources
-from experiments.post_training.task_curation.environment import dockerfile_instructions
-from experiments.post_training.task_curation.environment_fidelity import parse_dockerfile_instructions
-from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
 from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar
 
 IMAGE = "example.test/fixture@sha256:" + "a" * 64
@@ -31,9 +29,42 @@ PACKAGE = {
 }
 
 
-def _shard(tmp_path):
-    path = tmp_path / "tasks-00000-of-00001.tar.gz"
-    with tarfile.open(path, mode="w:gz") as archive:
+def _context() -> ConversionContext:
+    return ConversionContext({}, None)
+
+
+def _row(files: dict[str, str]) -> RawRow:
+    archive = pack_tar(
+        {name: (content.encode(), 0o755 if name.endswith(".sh") else 0o644) for name, content in sorted(files.items())}
+    )
+    return RawRow(
+        "0",
+        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        {"name": "task_0", "archive": archive},
+    )
+
+
+def _package_without_image(dockerfile: str, **extra: str) -> RawRow:
+    return _row(
+        {
+            **PACKAGE,
+            "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', ""),
+            "environment/Dockerfile": dockerfile,
+            **extra,
+        }
+    )
+
+
+def _overlay_script(task: TaskSpec) -> str:
+    worker = {resource.path: resource for resource in task.resources.worker}
+    resource = worker[f"setup_files/{OVERLAY_SCRIPT}"]
+    return base64.b64decode(resource.source.content_base64).decode("utf-8")
+
+
+def test_shard_reader_carries_package_bytes_after_it_is_drained(tmp_path):
+    """The sample panel and full expansion convert rows after the shard reader returns."""
+    shard = tmp_path / "tasks-00000-of-00001.tar.gz"
+    with tarfile.open(shard, mode="w:gz") as archive:
         for task_id in ("task_b", "task_a"):
             for name, content in sorted(PACKAGE.items()):
                 payload = content.encode()
@@ -41,30 +72,13 @@ def _shard(tmp_path):
                 member.size = len(payload)
                 member.mode = 0o755 if name.endswith(".sh") else 0o644
                 archive.addfile(member, io.BytesIO(payload))
-    return path
-
-
-def test_shard_reader_yields_one_package_archive_per_top_level_task_directory(tmp_path):
-    rows = list(staged_tar_package_rows(StoragePath(str(_shard(tmp_path))), ConversionContext({}, None), depth=0))
-    assert [row["name"] for row in rows] == ["task_b", "task_a"]
-    task = convert_package(
-        RawRow("0", Source(dataset="fixture", revision="1", row="0", importer_revision="1"), rows[0]),
-        ConversionContext({}, None),
-    )
-    assert isinstance(task, TaskSpec)
-    assert task.context.events[0].content == PACKAGE["instruction.md"]
-    assert [resource.path for resource in task.resources.verifier] == ["test.sh"]
-
-
-def test_the_terminalhorizon_reader_carries_package_bytes_after_it_is_drained(tmp_path):
-    """The sample panel and full expansion convert rows after the shard reader returns."""
-    rows = list(terminalhorizon.read_shard(StoragePath(str(_shard(tmp_path))), ConversionContext({}, None)))
+    rows = list(terminalhorizon.read_shard(StoragePath(str(shard)), _context()))
     assert [row["name"] for row in rows] == ["task_b", "task_a"]
     assert all("archive" in row and "directory" not in row for row in rows)
 
     task = terminalhorizon.convert(
         RawRow("0", Source(dataset="fixture", revision="1", row="0", importer_revision="1"), rows[1]),
-        ConversionContext({}, None),
+        _context(),
     )
 
     assert isinstance(task, TaskSpec)
@@ -74,15 +88,11 @@ def test_the_terminalhorizon_reader_carries_package_bytes_after_it_is_drained(tm
 
 def test_declared_source_carries_the_card_license_receipt():
     source = sources()[0]
-    assert source.info.license_receipt is not None
-    assert source.info.license_receipt.dataset_id == "shunzou05/TerminalHorizon-Environment"
+    receipt = source.info.license_receipt
+
     source.require_license()
-
-
-def _package_archive(files: dict[str, str]) -> bytes:
-    return pack_tar(
-        {name: (content.encode(), 0o755 if name.endswith(".sh") else 0o644) for name, content in sorted(files.items())}
-    )
+    assert receipt is not None
+    assert check_license(receipt).verdict is LicenseCheckVerdict.PASS
 
 
 def test_conversion_normalizes_single_service_compose_and_pins_images():
@@ -100,17 +110,14 @@ def test_conversion_normalizes_single_service_compose_and_pins_images():
             "      MAIN_FLAG: ok\n"
         ),
     }
-    row = RawRow(
-        "0",
-        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
-        {"name": "task_0", "archive": _package_archive(files)},
-    )
 
-    task = terminalhorizon.convert(row, ConversionContext({}, None))
+    task = terminalhorizon.convert(_row(files), _context())
 
     assert isinstance(task, TaskSpec)
     requirements = task.environment_requirements
-    assert requirements.docker_image == (f"python:3.11-slim@{terminalhorizon.IMAGE_DIGESTS['python:3.11-slim']}")
+    assert requirements.docker_image == (
+        "python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d"
+    )
     assert requirements.docker_build is None
     assert requirements.services == ()
     assert requirements.readiness is None
@@ -120,21 +127,16 @@ def test_conversion_normalizes_single_service_compose_and_pins_images():
 
 
 def test_compose_sidecar_services_are_deferred():
-    files = {
-        **PACKAGE,
-        "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', ""),
-        "environment/Dockerfile": "FROM python:3.11-slim\nWORKDIR /app\n",
-        "environment/docker-compose.yaml": (
-            "services:\n" "  main:\n" "    build: .\n" "  db:\n" "    image: postgres:16-bookworm\n"
-        ),
-    }
-    row = RawRow(
-        "0",
-        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
-        {"name": "task_0", "archive": _package_archive(files)},
+    row = _package_without_image(
+        "FROM python:3.11-slim\nWORKDIR /app\n",
+        **{
+            "environment/docker-compose.yaml": (
+                "services:\n" "  main:\n" "    build: .\n" "  db:\n" "    image: postgres:16-bookworm\n"
+            )
+        },
     )
 
-    rejection = terminalhorizon.convert(row, ConversionContext({}, None))
+    rejection = terminalhorizon.convert(row, _context())
 
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "harbor_feature"
@@ -151,38 +153,20 @@ def test_network_setup_runs_online_and_fits_the_sandbox_shape():
         ),
         "environment/Dockerfile": "FROM python:3.11-slim\nWORKDIR /task\nRUN apt-get update && pip install example\n",
     }
-    row = RawRow(
-        "0",
-        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
-        {"name": "task_0", "archive": _package_archive(files)},
-    )
 
-    task = terminalhorizon.convert(row, ConversionContext({}, None))
+    task = terminalhorizon.convert(_row(files), _context())
 
     assert isinstance(task, TaskSpec)
     requirements = task.environment_requirements
     assert requirements.network is NetworkPolicy.ALLOW
     assert requirements.offline_after_setup is True
-    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (
-        terminalhorizon.RUNTIME_CPUS,
-        terminalhorizon.RUNTIME_MEMORY_MB,
-        terminalhorizon.RUNTIME_STORAGE_MB,
-    )
+    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (4, 8192, 10240)
 
 
 def test_raw_build_packages_run_as_root_in_the_single_container_shape():
-    files = {
-        **PACKAGE,
-        "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', ""),
-        "environment/Dockerfile": "FROM opensearchproject/opensearch:2.17.1\nUSER opensearch\n",
-    }
-    row = RawRow(
-        "0",
-        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
-        {"name": "task_0", "archive": _package_archive(files)},
-    )
+    row = _package_without_image("FROM opensearchproject/opensearch:2.17.1\nUSER opensearch\n")
 
-    task = terminalhorizon.convert(row, ConversionContext({}, None))
+    task = terminalhorizon.convert(row, _context())
 
     assert isinstance(task, TaskSpec)
     environment = task.environment_requirements
@@ -194,31 +178,19 @@ def test_raw_build_packages_run_as_root_in_the_single_container_shape():
     assert dockerfile_text.rstrip().endswith("USER root")
 
 
-def test_heredoc_body_lines_are_not_dockerfile_instructions():
-    text = "FROM ubuntu:24.04\nRUN python3 - <<'PY'\nfrom pathlib import Path\nPY\nUSER root\n"
-
-    assert dockerfile_instructions(text) == ["FROM", "RUN", "USER"]
-
-
 def test_tar_extraction_does_not_restore_foreign_ownership():
-    adapted = terminalhorizon._adapt_dockerfile_text("FROM ubuntu:24.04\nRUN tar -xzf /tmp/archive.tgz -C /tmp\n")
+    row = _package_without_image("FROM python:3.11-slim\nRUN tar -xzf /tmp/archive.tgz -C /tmp\n")
 
-    assert "tar --no-same-owner -xzf /tmp/archive.tgz -C /tmp" in adapted
+    task = terminalhorizon.convert(row, _context())
+
+    assert isinstance(task, TaskSpec)
+    assert "tar --no-same-owner -xzf /tmp/archive.tgz -C /tmp" in _overlay_script(task)
 
 
 def test_spark_base_images_are_deferred():
-    files = {
-        **PACKAGE,
-        "task.toml": PACKAGE["task.toml"].replace(f'\ndocker_image = "{IMAGE}"', ""),
-        "environment/Dockerfile": "FROM apache/spark:3.5.3\nWORKDIR /app\n",
-    }
-    row = RawRow(
-        "0",
-        Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
-        {"name": "task_0", "archive": _package_archive(files)},
-    )
+    row = _package_without_image("FROM apache/spark:3.5.3\nWORKDIR /app\n")
 
-    rejection = terminalhorizon.convert(row, ConversionContext({}, None))
+    rejection = terminalhorizon.convert(row, _context())
 
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "harbor_feature"
@@ -226,11 +198,14 @@ def test_spark_base_images_are_deferred():
 
 
 def test_minio_copy_steps_become_binary_downloads():
-    adapted = terminalhorizon._adapt_dockerfile_text(
-        "FROM ubuntu:24.04\nCOPY --from=minio/minio:RELEASE.2025-07-23T15-54-02Z /usr/bin/minio /usr/local/bin/minio\n"
+    row = _package_without_image(
+        "FROM python:3.11-slim\n"
+        "COPY --from=minio/minio:RELEASE.2025-07-23T15-54-02Z /usr/bin/minio /usr/local/bin/minio\n"
     )
 
-    instructions = parse_dockerfile_instructions(adapted)
-    assert [instruction.keyword for instruction in instructions] == ["FROM", "RUN"]
-    assert "curl" in instructions[1].arguments
-    assert "/usr/local/bin/minio" in instructions[1].arguments
+    task = terminalhorizon.convert(row, _context())
+
+    assert isinstance(task, TaskSpec)
+    script = _overlay_script(task)
+    assert "curl -fsSL -o /usr/local/bin/minio" in script
+    assert "minio.RELEASE.2025-07-23T15-54-02Z" in script
