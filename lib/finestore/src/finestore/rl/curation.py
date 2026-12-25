@@ -239,6 +239,9 @@ class SourceOrigin(StrEnum):
     ZHANLI_LI = "Zhanli-Li"
     WEBUNIVERSE_NSL = "WebUniverse-NSL"
     HARNESS_HUB = "harness-hub"
+    OPENMED = "OpenMed"
+    WANGLAB = "wanglab"
+    ABACHAA = "abachaa"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
