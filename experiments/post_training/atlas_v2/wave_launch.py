@@ -154,6 +154,7 @@ def submit_wave_launch(
                 container_profile=job_pb2.ContainerProfile.Value(spec.container_profile.upper()),
                 egress_policy=job_pb2.EgressPolicy.Value(spec.egress_policy.upper()),
                 egress_allow=spec.egress_allow,
+                priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
                 description=spec.description,
             )
     job_id = str(job.job_id)
