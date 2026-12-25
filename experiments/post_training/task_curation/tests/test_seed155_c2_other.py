@@ -84,8 +84,10 @@ def test_six_gym_pg_conversion_keeps_verifier_contract_private_and_uses_database
 
 
 def test_six_gym_pg_book_database_builds_from_its_pinned_console_dump(tmp_path):
+    book_root = tmp_path / "databases" / f"{six_gym_pg.BOOK_DB}_template"
+    book_root.mkdir(parents=True)
     for name in six_gym_pg.BOOK_FILES:
-        (tmp_path / name).write_text("SELECT 1;\n", encoding="utf-8")
+        (book_root / name).write_text("SELECT 1;\n", encoding="utf-8")
     context = ConversionContext({six_gym_pg.BOOK_INPUT: StoragePath(str(tmp_path))}, None)
     task = six_gym_pg.convert(_row(_pg_row(db_id=six_gym_pg.BOOK_DB)), context)
     assert isinstance(task, TaskSpec)

@@ -186,9 +186,8 @@ def _prompt(data: dict) -> str:
 
 def _environment(db_id: str, context: ConversionContext) -> EnvironmentRequirements:
     if db_id == BOOK_DB:
-        files = [
-            inline_resource(f"databases/{name}", (context.inputs[BOOK_INPUT] / name).read_bytes()) for name in BOOK_FILES
-        ]
+        book_root = context.inputs[BOOK_INPUT] / "databases" / f"{BOOK_DB}_template"
+        files = [inline_resource(f"databases/{name}", (book_root / name).read_bytes()) for name in BOOK_FILES]
         docker_build = DockerBuildContext(files=(inline_resource("Dockerfile", BOOK_DOCKERFILE.encode()), *files))
         machine = {"docker_build": docker_build}
     else:
