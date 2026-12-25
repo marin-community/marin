@@ -120,6 +120,20 @@ def test_the_load_sample_is_reused_within_its_refresh_window() -> None:
     assert len(fleet.probes) == probes
 
 
+def test_a_reset_forces_a_new_sample() -> None:
+    fleet = Fleet({"a:1": (5, 0), "b:2": (0, 0)})
+    router = make_router(fleet, Clock(), refresh_seconds=60.0)
+
+    assert router.base_url(wait_seconds=0) == "http://b:2/v1"
+    fleet.loads["a:1"] = (0, 0)
+    fleet.loads["b:2"] = (9, 0)
+    assert router.base_url(wait_seconds=0) == "http://b:2/v1"
+
+    router.reset()
+
+    assert router.base_url(wait_seconds=0) == "http://a:1/v1"
+
+
 def test_an_unregistered_alias_raises_after_its_budget() -> None:
     fleet = Fleet({})
     router = make_router(fleet, Clock())

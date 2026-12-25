@@ -155,6 +155,11 @@ class EndpointRouter:
         self._picks[chosen.address] += 1
         return chosen.address
 
+    def reset(self) -> None:
+        """Discard the cached sample, so the next resolution probes every registration again."""
+        with self._lock:
+            self._sampled_at = float("-inf")
+
     def base_url(self, *, wait_seconds: float = DEFAULT_REGISTRATION_WAIT_SECONDS) -> str:
         """The OpenAI base URL of the least-outstanding live replica, waiting for one to register."""
         deadline = self._clock() + wait_seconds
@@ -198,6 +203,12 @@ def router_for(name: str) -> EndpointRouter:
         return entry[1]
 
 
-def openai_base_url(name: str, *, wait_seconds: float = DEFAULT_REGISTRATION_WAIT_SECONDS) -> str:
-    """Resolve an alias to the OpenAI base URL of its least-outstanding live replica."""
-    return router_for(name).base_url(wait_seconds=wait_seconds)
+def openai_base_url(name: str, *, wait_seconds: float = DEFAULT_REGISTRATION_WAIT_SECONDS, fresh: bool = False) -> str:
+    """Resolve an alias to the OpenAI base URL of its least-outstanding live replica.
+
+    ``fresh`` discards the cached sample first, for a caller retrying after a failed request.
+    """
+    router = router_for(name)
+    if fresh:
+        router.reset()
+    return router.base_url(wait_seconds=wait_seconds)
