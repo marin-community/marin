@@ -983,6 +983,11 @@ def _sech(x: float) -> float:
     return 2.0 * e / (1.0 + e * e)
 
 
+def _validate_sech_scale(scale: float | None) -> None:
+    if scale is not None and (not math.isfinite(scale) or scale <= 0):
+        raise InvalidTask("sech_scale must be finite and positive")
+
+
 def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
     """Compare an exact scalar against validated private literals and tolerances."""
     empty_output_policy(spec)
@@ -990,9 +995,8 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
     if not isinstance(value, Fraction):
         raise TypeError("numeric candidate must be an exact Fraction")
     expected = numeric_literal(spec.expected)
+    _validate_sech_scale(spec.sech_scale)
     if spec.sech_scale is not None:
-        if not math.isfinite(spec.sech_scale) or spec.sech_scale <= 0:
-            raise InvalidTask("sech_scale must be finite and positive")
         predicted_f = float(value)
         actual_f = float(expected)
         if actual_f == 0.0:
@@ -1019,8 +1023,7 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
 def validate_numeric(spec: NumericSpec) -> None:
     empty_output_policy(spec)
     numeric_tolerance(spec)
-    if spec.sech_scale is not None and (not math.isfinite(spec.sech_scale) or spec.sech_scale <= 0):
-        raise InvalidTask("sech_scale must be finite and positive")
+    _validate_sech_scale(spec.sech_scale)
 
 
 def grade_numeric_text_candidate(spec: NumericSpec, text: str) -> Reward:

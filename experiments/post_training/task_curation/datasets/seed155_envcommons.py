@@ -285,12 +285,8 @@ def _enigma_task_text(task: dict, machine_spec: str) -> str:
 def _enigma_prompt(task: dict, machine_spec: str) -> str:
     attack = (
         "You have known plaintext (cribs) to work from."
-        if task["known"].get("attack") != "ciphertext_only"
+        if task.get("cribs")
         else "There is no known plaintext: you will need a statistical attack."
-    )
-    # The upstream level dictionary carries attack in the config rather than in the task; infer from cribs.
-    attack = "You have known plaintext (cribs) to work from." if task.get("cribs") else (
-        "There is no known plaintext: you will need a statistical attack."
     )
     task_text = _enigma_task_text(task, machine_spec)
     return f"""Recover the Enigma key for an intercepted German military message.
@@ -448,9 +444,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 convert=convert_adme,
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,
-                inputs={
-                    TDC_INPUT: HfSource(TDC_REPO, TDC_REVISION, ("adme_train.json",), SourceFormat.GENERATED)
-                },
+                inputs={TDC_INPUT: HfSource(TDC_REPO, TDC_REVISION, ("adme_train.json",), SourceFormat.GENERATED)},
             ),
         ),
         RlDataSource(
@@ -486,9 +480,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 convert=convert_bioactive,
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,
-                inputs={
-                    TDC_INPUT: HfSource(TDC_REPO, TDC_REVISION, ("bio_train.json",), SourceFormat.GENERATED)
-                },
+                inputs={TDC_INPUT: HfSource(TDC_REPO, TDC_REVISION, ("bio_train.json",), SourceFormat.GENERATED)},
             ),
         ),
         RlDataSource(

@@ -1,3 +1,6 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Input and report helpers used by the SQLite evaluation commands."""
 
 import json
@@ -50,7 +53,7 @@ def save_report_and_status(
             f"Overall Accuracy: {overall_accuracy:.2f}%\n"
             f"Timestamp: {timestamp}\n\n"
         )
-        for data, result in zip(data_list, question_test_case_results):
+        for data, result in zip(data_list, question_test_case_results, strict=True):
             failed = ", ".join(result["failed_test_cases"]) or "None"
             errors = "".join(f" | Eval Phase: {label}" for flag, label in error_types if result.get(flag))
             report.write(
@@ -62,8 +65,7 @@ def save_report_and_status(
             data["error_message"] = result.get("error_message")
 
         executable = [
-            result for result in question_test_case_results
-            if not any(result.get(flag) for flag, _ in error_types[:2])
+            result for result in question_test_case_results if not any(result.get(flag) for flag, _ in error_types[:2])
         ]
         assertion_errors = [r for r in executable if r.get("evaluation_phase_assertion_error")]
         successes = [r for r in executable if r["status"] == "success"]

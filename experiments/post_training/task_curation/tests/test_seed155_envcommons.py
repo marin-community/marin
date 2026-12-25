@@ -46,8 +46,10 @@ def test_adme_and_bioactive_convert_to_in_process_numeric_graders():
         _row(
             {
                 "task_id": "adme_train_100",
-                "question": "Predict the LogP for SMILES CCO. Submit your prediction as a single floating-point "
-                "number using the submit_prediction tool.",
+                "question": (
+                    "Predict the LogP for SMILES CCO. Submit your prediction as a single floating-point "
+                    "number using the submit_prediction tool."
+                ),
                 "answer": 1.25,
                 "smiles": "CCO",
                 "property_name": "Lipophilicity",
@@ -68,8 +70,10 @@ def test_adme_and_bioactive_convert_to_in_process_numeric_graders():
         _row(
             {
                 "task_id": "bio_train_101",
-                "question": "Predict HIV activity for SMILES CCO. Submit your prediction as 0 or 1 using the "
-                "submit_prediction tool.",
+                "question": (
+                    "Predict HIV activity for SMILES CCO. Submit your prediction as 0 or 1 using the "
+                    "submit_prediction tool."
+                ),
                 "answer": 1,
                 "smiles": "CCO",
             }
@@ -142,7 +146,5 @@ def test_enigma_grader_scores_matching_key_one_and_rejects_noop():
         }
     )
     assert enigma_decrypt_grade._score(task, key) == 1.0
-    machine = enigma_decrypt_grade.EnigmaMachine(
-        ["I", "II", "III"], [1, 1, 1], [1, 1, 1], "UKW-B", []
-    )
+    machine = enigma_decrypt_grade.EnigmaMachine(["I", "II", "III"], [1, 1, 1], [1, 1, 1], "UKW-B", [])
     assert machine.encrypt("AAAAAAAAAA") == "BDZGOWCXLT"

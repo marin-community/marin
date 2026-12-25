@@ -19,7 +19,6 @@ ROWS = 589
 DATASET = "DataWorld-Train-2k-part1"
 SOURCE_ID = source_identifier(SourceOrigin.ZHANLI_LI, DATASET, None, None)
 VERSION = "2026.12.25.1"
-REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
 
 
 def license_receipt() -> LicenseReceipt:
@@ -68,8 +67,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 license_receipt=license_receipt(),
                 notes=(
                     "589 repaired #155 agentic TaskSpecs from the DataWorld part-1 training slice, pinned to "
-                    f"{UPSTREAM_REPO}@{UPSTREAM_REVISION} and published privately at {REPO}@{REVISION}. "
-                    f"Repair commit {REPAIR_COMMIT}."
+                    f"{UPSTREAM_REPO}@{UPSTREAM_REVISION} and published privately at {REPO}@{REVISION}."
                 ),
             ),
         )

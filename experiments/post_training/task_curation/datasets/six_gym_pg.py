@@ -21,12 +21,10 @@ from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, shipped_files
 from taskcompendium.models import (
     AnswerType,
-    ArtifactKind,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
-    MissingArtifactPolicy,
     PlainText,
     ResourceGroups,
     RewardFile,
@@ -34,12 +32,15 @@ from taskcompendium.models import (
     ScriptGrader,
     TaskSpec,
     TextMessage,
-    VerifierArtifact,
 )
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.datasets.six_gym_sqlite import (
+    EVALUATOR_LICENSE_SHA256,
+    EVALUATOR_LICENSE_URL,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -58,11 +59,6 @@ FAMILY = "sql-repair"
 MACHINE_CPUS = 2
 MACHINE_MEMORY_MB = 4096
 MACHINE_STORAGE_MB = 10240
-EVALUATOR_REPO = "https://github.com/bird-bench/BIRD-CRITIC-1"
-EVALUATOR_COMMIT = "2dd89b629c3849fb1eb549dabebca127445a208a"
-EVALUATOR_ARCHIVE_URL = f"https://codeload.github.com/bird-bench/BIRD-CRITIC-1/tar.gz/{EVALUATOR_COMMIT}"
-EVALUATOR_LICENSE_URL = f"https://raw.githubusercontent.com/bird-bench/BIRD-CRITIC-1/{EVALUATOR_COMMIT}/LICENSE"
-EVALUATOR_LICENSE_SHA256 = "fc8aef2000733079c37d42876179d928ae1634dbe088b81bf54e0f14c68aa1a3"
 EVALUATOR_FILES = (
     "logger.py",
     "postgresql_test_utils.py",
@@ -114,14 +110,14 @@ EVALUATOR_RESOURCES = shipped_files(EVALUATOR_ROOT, *EVALUATOR_FILES)
 def _setup_command(db_id: str) -> str:
     return (
         f"set -e; mkdir -p {DB_ROOT} {WORKSPACE}; "
-        f"for f in {WORKSPACE}/*.sql; do [ -e \"$f\" ] || continue; "
-        "[ \"$(basename \"$f\")\" = solution.sql ] && continue; "
-        f"mv \"$f\" {DB_ROOT}/; done; "
+        f'for f in {WORKSPACE}/*.sql; do [ -e "$f" ] || continue; '
+        '[ "$(basename "$f")" = solution.sql ] && continue; '
+        f'mv "$f" {DB_ROOT}/; done; '
         "python3 -c 'import psycopg2' 2>/dev/null || "
         "python3 -m pip install --no-cache-dir --quiet --break-system-packages psycopg2-binary; "
         "su - postgres -c '/usr/lib/postgresql/16/bin/initdb -D /tmp/pgdata -A trust' >/dev/null 2>&1 || true; "
         "su - postgres -c '/usr/lib/postgresql/16/bin/pg_ctl -D /tmp/pgdata "
-        "-o \"-c listen_addresses=127.0.0.1 -p 5432\" -l /tmp/pg.log start' >/dev/null 2>&1 || true; "
+        '-o "-c listen_addresses=127.0.0.1 -p 5432" -l /tmp/pg.log start\' >/dev/null 2>&1 || true; '
         "until psql -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1' >/dev/null 2>&1; do sleep 1; done; "
         "psql -h 127.0.0.1 -U postgres -d postgres -c "
         "\"CREATE ROLE root WITH SUPERUSER LOGIN PASSWORD '123123';\" >/dev/null 2>&1 || true; "
@@ -129,7 +125,7 @@ def _setup_command(db_id: str) -> str:
         "echo '127.0.0.1 bird_critic_postgresql' >> /etc/hosts || true; "
         f"createdb -h 127.0.0.1 -U postgres {db_id}_template >/dev/null 2>&1 || true; "
         f"for f in {DB_ROOT}/*.sql; do psql -h 127.0.0.1 -U postgres "
-        f"-d {db_id}_template -f \"$f\" -q >/dev/null 2>&1 || true; done; "
+        f'-d {db_id}_template -f "$f" -q >/dev/null 2>&1 || true; done; '
         f"createdb -h 127.0.0.1 -U postgres {db_id} --template={db_id}_template >/dev/null 2>&1 || true"
     )
 
@@ -191,8 +187,7 @@ def _prompt(data: dict) -> str:
 def _environment(db_id: str, context: ConversionContext) -> EnvironmentRequirements:
     if db_id == BOOK_DB:
         files = [
-            inline_resource(f"databases/{name}", (context.inputs[BOOK_INPUT] / name).read_bytes())
-            for name in BOOK_FILES
+            inline_resource(f"databases/{name}", (context.inputs[BOOK_INPUT] / name).read_bytes()) for name in BOOK_FILES
         ]
         docker_build = DockerBuildContext(files=(inline_resource("Dockerfile", BOOK_DOCKERFILE.encode()), *files))
         machine = {"docker_build": docker_build}

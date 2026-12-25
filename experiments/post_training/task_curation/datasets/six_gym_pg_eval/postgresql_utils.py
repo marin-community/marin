@@ -1,14 +1,19 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 # db_utils.py
+import csv
+import json
+import os
+import re
 import subprocess
+import sys
+import time
+
 import psycopg2
+from logger import PrintLogger, log_section_footer, log_section_header
 from psycopg2 import OperationalError
 from psycopg2.pool import SimpleConnectionPool
-from logger import log_section_header, log_section_footer, PrintLogger
-import time
-import sys
-import json
-import re
-import os, csv
 
 _postgresql_pools = {}
 
@@ -61,7 +66,7 @@ def perform_query_on_postgresql_databases(query, db_name, conn=None):
         try:
             cursor.execute("SET max_recursive_iterations = 100;")
             cursor.execute("SET statement_timeout = '15s';")
-        except Exception as e:
+        except Exception:
             conn.rollback()
             cursor.execute("SET statement_timeout = '15s';")
     else:
@@ -90,7 +95,7 @@ def perform_query_on_postgresql_databases(query, db_name, conn=None):
             if "WITH RECURSIVE" in upper_query:
                 # cursor.execute("RESET max_recursive_iterations;")
                 pass
-        except:
+        except Exception:
             pass
         cursor.close()
         if need_to_put_back:
@@ -129,7 +134,7 @@ def get_connection_for_phase(db_name, logger):
     Acquire a new connection (borrowed from the connection pool) for a specific phase.
     """
     logger.info(f"Acquiring dedicated connection for phase on db: {db_name}")
-    result, conn = perform_query_on_postgresql_databases("SELECT 1", db_name, conn=None)
+    _result, conn = perform_query_on_postgresql_databases("SELECT 1", db_name, conn=None)
     return conn
 
 
@@ -227,14 +232,10 @@ def reset_and_restore_database(db_name, pg_password, logger):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    logger.info(
-        f"Database {db_name} created from template {template_db_name} successfully."
-    )
+    logger.info(f"Database {db_name} created from template {template_db_name} successfully.")
 
 
-def create_ephemeral_db_copies(
-    base_db_names, num_copies, pg_password, logger, max_retries=3
-):
+def create_ephemeral_db_copies(base_db_names, num_copies, pg_password, logger, max_retries=3):
     pg_host = "bird_critic_postgresql"
     pg_port = 5432
     pg_user = "root"
@@ -254,9 +255,7 @@ def create_ephemeral_db_copies(
 
             for attempt in range(max_retries):
                 try:
-                    logger.info(
-                        f"Attempt {attempt+1}/{max_retries}: Dropping existing db {ephemeral_name} if exists"
-                    )
+                    logger.info(f"Attempt {attempt+1}/{max_retries}: Dropping existing db {ephemeral_name} if exists")
                     drop_cmd = [
                         "dropdb",
                         "--if-exists",
@@ -308,23 +307,17 @@ def create_ephemeral_db_copies(
                 except subprocess.SubprocessError as e:
                     logger.error(f"Attempt {attempt+1}/{max_retries} failed: {e}")
                     if attempt == max_retries - 1:
-                        logger.error(
-                            f"Failed to create {ephemeral_name} after {max_retries} attempts"
-                        )
+                        logger.error(f"Failed to create {ephemeral_name} after {max_retries} attempts")
                     else:
-                        logger.info(f"Waiting before retry...")
+                        logger.info("Waiting before retry...")
                         time.sleep(5)
             if success:
                 ephemeral_db_pool[base_db].append(ephemeral_name)
 
         if not ephemeral_db_pool[base_db]:
-            logger.warning(
-                f"No ephemeral copies could be created for {base_db}, will skip items using this database"
-            )
+            logger.warning(f"No ephemeral copies could be created for {base_db}, will skip items using this database")
         else:
-            logger.info(
-                f"For base_db={base_db}, ephemeral db list = {ephemeral_db_pool[base_db]}"
-            )
+            logger.info(f"For base_db={base_db}, ephemeral db list = {ephemeral_db_pool[base_db]}")
 
     return ephemeral_db_pool
 
@@ -340,7 +333,7 @@ def drop_ephemeral_dbs(ephemeral_db_pool_dict, pg_password, logger):
     env_vars["PGPASSWORD"] = pg_password
 
     logger.info("=== Cleaning up ephemeral databases ===")
-    for base_db, ephemeral_list in ephemeral_db_pool_dict.items():
+    for _base_db, ephemeral_list in ephemeral_db_pool_dict.items():
         for ephemeral_db in ephemeral_list:
             logger.info(f"Dropping ephemeral db: {ephemeral_db}")
             drop_cmd = [
@@ -383,9 +376,7 @@ def execute_queries(queries, db_name, conn, logger=None, section_title=""):
     for i, query in enumerate(queries):
         try:
             logger.info(f"Executing query {i+1}/{len(queries)}: {query}")
-            query_result, conn = perform_query_on_postgresql_databases(
-                query, db_name, conn=conn
-            )
+            query_result, conn = perform_query_on_postgresql_databases(query, db_name, conn=conn)
             # logger.info(f"Query result: {query_result}")
 
         except psycopg2.errors.QueryCanceled as e:
@@ -445,11 +436,7 @@ def split_field(data, field_name):
         return []
     if isinstance(field_value, str):
         # Use [split] as the delimiter with optional surrounding whitespace
-        sql_statements = [
-            stmt.strip()
-            for stmt in re.split(r"\[split\]\s*", field_value)
-            if stmt.strip()
-        ]
+        sql_statements = [stmt.strip() for stmt in re.split(r"\[split\]\s*", field_value) if stmt.strip()]
         return sql_statements
     elif isinstance(field_value, list):
         return field_value
@@ -476,22 +463,12 @@ def save_report_and_status(
     try:
         with open(report_file_path, "w") as report_file:
             report_file.write("--------------------------------------------------\n")
-            report_file.write(
-                "BIRD CRITIC Stack Overflow Result Statistics (Postgres, Multi-Thread):\n"
-            )
+            report_file.write("BIRD CRITIC Stack Overflow Result Statistics (Postgres, Multi-Thread):\n")
             report_file.write(f"Number of Instances: {total_instances}\n")
-            report_file.write(
-                f"Number of Execution Errors: {number_of_execution_errors}\n"
-            )
+            report_file.write(f"Number of Execution Errors: {number_of_execution_errors}\n")
             report_file.write(f"Number of Timeouts: {number_of_timeouts}\n")
-            report_file.write(
-                f"Number of Assertion Errors: {number_of_assertion_errors}\n"
-            )
-            total_errors = (
-                number_of_execution_errors
-                + number_of_timeouts
-                + number_of_assertion_errors
-            )
+            report_file.write(f"Number of Assertion Errors: {number_of_assertion_errors}\n")
+            total_errors = number_of_execution_errors + number_of_timeouts + number_of_assertion_errors
             report_file.write(f"Total Errors: {total_errors}\n")
             report_file.write(f"Overall Accuracy: {overall_accuracy:.2f}%\n")
             report_file.write(f"Timestamp: {timestamp}\n\n")
@@ -502,9 +479,7 @@ def save_report_and_status(
                 t_total = q_res["total_test_cases"]
                 t_pass = q_res["passed_test_cases"]
                 t_fail = t_total - t_pass
-                failed_list_str = (
-                    ", ".join(q_res["failed_test_cases"]) if t_fail > 0 else "None"
-                )
+                failed_list_str = ", ".join(q_res["failed_test_cases"]) if t_fail > 0 else "None"
 
                 eval_phase_note = ""
                 if q_res.get("evaluation_phase_execution_error"):
@@ -607,21 +582,12 @@ def generate_category_report(
             # Print the header (blank space + 5 levels)
             rep_file.write("{:20} {:20} {:20} {:20} {:20} {:20}\n".format("", *levels))
             # Print the count row
-            rep_file.write(
-                "{:20} {:<20} {:<20} {:<20} {:<20} {:<20}\n".format(
-                    "count", *count_list
-                )
-            )
+            rep_file.write("{:20} {:<20} {:<20} {:<20} {:<20} {:<20}\n".format("count", *count_list))
             # Separator line with metric name in the middle
-            rep_file.write(
-                f"===============================================    {metric_name}    ===============================================\n"
-            )
+            separator = "=" * 47
+            rep_file.write(f"{separator}    {metric_name}    {separator}\n")
             # Print the accuracy row with 2 decimals
-            rep_file.write(
-                "{:20} {:<20.2f} {:<20.2f} {:<20.2f} {:<20.2f} {:<20.2f}\n".format(
-                    "", *score_list
-                )
-            )
+            rep_file.write("{:20} {:<20.2f} {:<20.2f} {:<20.2f} {:<20.2f} {:<20.2f}\n".format("", *score_list))
             rep_file.write(
                 "================================================================================================================\n"
             )
