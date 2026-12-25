@@ -37,12 +37,14 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from finelog.client.log_client import LogClient
 from iris.client.client import IrisClient, iris_ctx
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
+from marin.inference.metrics import gauge_max, gauge_sum
 from marin.rollouts.replica_scaling import (
     ReplicaSignal,
     ScaleDecision,
@@ -59,6 +61,7 @@ from rigging.filesystem.storage_path import StoragePath
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG = Path("experiments/seed_rollouts/autobalance/fleet.json")
+MODEL_CONFIG_DIR = Path("experiments/evaluation/serve/models")
 HF_SECRET_REF = "secret/tasks/users/me/hf"
 ACTION_PREFIX = "actions"
 RUNNING = "num_requests_running"
@@ -70,8 +73,8 @@ QUEUE_TIME = "request_queue_time_seconds_sum"
 E2E_LATENCY = "e2e_request_latency_seconds_sum"
 GAUGE_NAMES = (RUNNING, WAITING, KV_USAGE, BROKER_QUEUE)
 COUNTER_NAMES = (GENERATED, QUEUE_TIME, E2E_LATENCY)
-GAUGE_WINDOW_MS = 5 * 60 * 1000
-COUNTER_WINDOW_MS = 10 * 60 * 1000
+GAUGE_WINDOW_MS = 15 * 60 * 1000
+COUNTER_WINDOW_MS = 20 * 60 * 1000
 ALLOWED_CLUSTERS = ("cw-rno2a", "cw-us-east-02a")
 VLLM_TABLE = "telemetry_v1.vllm"
 PASS_FAILURES = telemetry.counter("autobalance_pass_failures", unit="{failure}")
@@ -250,6 +253,38 @@ class TelemetrySnapshot:
         return loads
 
 
+def probe_alias(client: IrisClient, endpoint: str) -> AliasLoad | None:
+    """Read an alias's registrations directly when Finelog has no recent series for it.
+
+    Works for direct registrations only; a brokered alias exposes one proxy, so its numbers describe the
+    proxy. The fallback keeps the controller useful on a cluster whose Finelog export is sparse.
+    """
+    loads = []
+    for instance in client.list_endpoint_instances(endpoint):
+        address = instance.address.rstrip("/")
+        if not address.startswith(("http://", "https://")):
+            address = f"http://{address}"
+        try:
+            text = httpx.get(f"{address}/metrics", timeout=5.0).text
+        except httpx.HTTPError:
+            continue
+        running = gauge_sum(text, "vllm:num_requests_running") or 0.0
+        waiting = gauge_sum(text, "vllm:num_requests_waiting") or 0.0
+        kv = gauge_max(text, "vllm:kv_cache_usage_perc") or 0.0
+        loads.append((running, waiting, kv))
+    if not loads:
+        return None
+    return AliasLoad(
+        workers=len(loads),
+        running=sum(item[0] for item in loads),
+        waiting=sum(item[1] for item in loads),
+        kv_cache_usage=max(item[2] for item in loads),
+        broker_queue=0.0,
+        queue_time_share=0.0,
+        generated_tokens=0.0,
+    )
+
+
 def alias_roots(client: IrisClient, endpoint: str) -> set[str]:
     """Root jobs registering the alias in this cluster, from the endpoint rows' task ids."""
     return {
@@ -310,7 +345,7 @@ def load_serve_module(path: Path):
 
 def submit_replica(client: IrisClient, teacher: Teacher, root_name: str, serve) -> str:
     """Submit one single-instance replica behind the teacher's existing endpoint name."""
-    model_config = Path(serve.MODELS) / teacher.model_config
+    model_config = MODEL_CONFIG_DIR / teacher.model_config
     service, submission = serve._service_for(
         model_config,
         cluster=teacher.cluster,
@@ -432,9 +467,9 @@ def autoscale_pass(
     ).loads()
     actions: list[ActionRecord] = []
     for teacher in config.teachers:
-        load = loads.get(teacher.model_name)
+        load = loads.get(teacher.model_name) or probe_alias(client, teacher.endpoint)
         if load is None:
-            logger.info("%s: no telemetry in this region", teacher.teacher)
+            logger.info("%s: no telemetry and no answering registration in this region", teacher.teacher)
             continue
         state = states.setdefault(teacher.teacher, TeacherState())
         signal, report = observe(client, config, teacher, load, state)
