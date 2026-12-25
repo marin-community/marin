@@ -199,6 +199,16 @@ def s3_upload_bytes(uri: str, data: bytes, *, attempts: int = 4) -> None:
 )
 @click.option("--stop-after", default="commit_db", show_default=True)
 @click.option("--qc-max-concurrent", default=8, show_default=True, type=int)
+@click.option(
+    "--daytona-image-build",
+    type=click.Choice(["snapshot", "declarative"]),
+    default="snapshot",
+    show_default=True,
+    help=(
+        "How a sandbox gets its image. `snapshot` builds one named account snapshot per distinct image, which "
+        "counts against the account's snapshot quota; `declarative` builds per sandbox and creates no snapshot."
+    ),
+)
 def main(
     batch_name: str,
     base_db_uri: str,
@@ -213,6 +223,7 @@ def main(
     llm_wait_seconds: float,
     stop_after: str,
     qc_max_concurrent: int,
+    daytona_image_build: str,
 ) -> None:
     gc.callbacks.clear()  # Prevent jax _xla_gc_callback from swallowing math_verify SIGALRM TimeoutException
     # Shellbox logs why a backend declines a spec at INFO, which is the only record of an admission refusal.
@@ -250,9 +261,12 @@ def main(
     )
     daytona_client_factory = DaytonaConnection(api_key=daytona_key).client_factory()
     env_builder = DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=daytona_client_factory))
-    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
+    from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory  # noqa: PLC0415
 
-    daytona_factory = DaytonaMachineFactory(client_factory=daytona_client_factory)
+    daytona_factory = DaytonaMachineFactory(
+        client_factory=daytona_client_factory,
+        image_build=DaytonaImageBuild(daytona_image_build),
+    )
     start_prober = DaytonaStartProber(daytona_factory)
     triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=MODEL_ID)
     qc_judge = QcPanelJudge(chat_client, model_id=MODEL_ID, max_concurrent=qc_max_concurrent)  # type: ignore[arg-type]
