@@ -32,6 +32,7 @@ from experiments.post_training.task_curation.datasets import (
     seed155_diagrams,
     seed155_lean_math,
     seed155_tools,
+    silicon_gym,
     six_gym_sqlite,
     spreadsheet_rl,
     structeval,
@@ -158,6 +159,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *campaign_releases.sources(),
         *judged_sources.sources(),
         *rtl_single_rl_pool.sources(),
+        *silicon_gym.sources(),
         *unconverted.sources(),
     ]
     identifiers = [source.info.id for source in sources]

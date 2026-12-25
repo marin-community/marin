@@ -168,6 +168,7 @@ class SourceOrigin(StrEnum):
     HARBOR = "Harbor"
     HARBOR_HUB = "Harbor Hub"
     HUGGINGFACEBIO = "HuggingFaceBio"
+    SILICON_EVOL = "silicon-evol"
     YIL384 = "yil384"
     HUGGINGFACEH4 = "HuggingFaceH4"
     IMOBENCH = "IMOBench"
