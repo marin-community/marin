@@ -23,7 +23,8 @@ from fractions import Fraction
 REGIME_ANSWER_INSTRUCTION = (
     "Put your final answer within \\boxed{} as one comma-separated list holding two formulas, in the "
     "order asked: the leading term as $\\epsilon \\to 0$ first, then the leading term as "
-    "$\\epsilon \\to \\infty$."
+    "$\\epsilon \\to \\infty$. Write every constant exactly, as a fraction, $\\pi$, or a power of the "
+    "printed coefficients; a decimal approximation is graded wrong."
 )
 ROOT_ANSWER_INSTRUCTION = (
     "Put your final answer within \\boxed{} as two comma-separated lists, in the order asked: the roots "
@@ -93,8 +94,9 @@ REJECTION_DETAILS: Mapping[Rejection, str] = {
     ),
     Rejection.INTEGRAL_NOT_DERIVABLE: "The integral's leading terms cannot be read from the printed prompt",
     Rejection.LAPLACE_NOT_DERIVABLE: (
-        "The Laplace-method maximum of the transcendental exponent has no closed form, so the shipped fit "
-        "cannot be replaced by an exact leading term"
+        "The shipped Laplace reference is a two-decimal fit: where the exponent's maximum lies inside the "
+        "interval it has no closed form, and where it lies at an interval end the exact leading term cannot "
+        "accept the source's rounded constants because formulas are compared exactly"
     ),
     Rejection.ODE_NOT_DERIVABLE: (
         "The large-x expression crosses the ODE's singularities with no continuation condition, and the "
