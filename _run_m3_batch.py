@@ -85,6 +85,7 @@ def wait_for_llm_endpoint(wait_seconds: float) -> str:
     resolver = client.resolver_for_job(JobName.from_string(SERVE_JOB))
     started = time.time()
     last_log = 0.0
+    last_error = "no endpoints registered"
     while True:
         try:
             eps = resolver.resolve(SERVE_ENDPOINT).endpoints
@@ -96,11 +97,15 @@ def wait_for_llm_endpoint(wait_seconds: float) -> str:
                     if resp.status == 200:
                         print(f"[m3] Self-hosted vLLM ready at {base_v1}", flush=True)
                         return base_v1
+                last_error = f"endpoint answered {resp.status}"
+            else:
+                last_error = "no endpoints registered"
         except Exception as exc:
-            if time.time() - last_log >= 60:
-                waited = int(time.time() - started)
-                print(f"[m3] Waiting {waited}s for {SERVE_ENDPOINT} ({type(exc).__name__}: {exc})", flush=True)
-                last_log = time.time()
+            last_error = f"{type(exc).__name__}: {exc}"
+        if time.time() - last_log >= 60:
+            waited = int(time.time() - started)
+            print(f"[m3] Waiting {waited}s for {SERVE_ENDPOINT} ({last_error})", flush=True)
+            last_log = time.time()
         if wait_seconds and time.time() - started >= wait_seconds:
             raise RuntimeError(
                 f"LLM endpoint {SERVE_ENDPOINT} did not answer within {int(wait_seconds)}s; "

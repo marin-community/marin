@@ -9,7 +9,10 @@ production pools' repaired TaskSpecs (task content, environment, tools and grade
 quote the upstream source license at the pinned upstream revision.
 """
 
+import ast
 import base64
+import re
+import sys
 from dataclasses import replace
 
 from finestore.rl.curation import huggingface_dataset_url
@@ -21,7 +24,7 @@ from finestore.rl.licenses import (
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import IntendedUse, RawRow
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.prebuilt import (
@@ -46,6 +49,193 @@ CUA_GYM_REPAIRED_APT_INSTALL = f"{CUA_GYM_APT_INSTALL} {' '.join(CUA_GYM_EXTRA_A
 CUA_GYM_PIP_INSTALL = "RUN pip install --no-cache-dir openpyxl==3.1.5 pyautogui==0.9.54"
 CUA_GYM_REPAIRED_PIP_INSTALL = f"{CUA_GYM_PIP_INSTALL} ezodf==0.3.2 lxml==6.2.1"
 CUA_GYM_CHROME_SYMLINK = "RUN ln -sf /usr/bin/chromium /usr/local/bin/google-chrome"
+CUA_GYM_ALLOWED_PYTHON_MODULES = frozenset(sys.stdlib_module_names) | frozenset({"openpyxl", "ezodf", "lxml"})
+CUA_GYM_UNAVAILABLE_EXECUTABLES = frozenset(
+    {
+        "apt",
+        "apt-get",
+        "cargo",
+        "chromium-browser",
+        "code",
+        "curl",
+        "docker",
+        "evince",
+        "ffmpeg",
+        "ffprobe",
+        "gedit",
+        "gimp",
+        "git",
+        "gnome-terminal",
+        "java",
+        "javac",
+        "lsb_release",
+        "nautilus",
+        "node",
+        "npm",
+        "okular",
+        "pip",
+        "pip3",
+        "rustc",
+        "socat",
+        "ssh-keygen",
+        "sudo",
+        "terraform",
+        "vlc",
+        "wget",
+    }
+)
+CUA_GYM_SETUP_COMMAND_COUNTS = frozenset({2, 3})
+CUA_GYM_CAPTURE_SETUP_COMMANDS = 3
+CUA_GYM_BLOCKING_SETUP_CALLS = frozenset({"input"})
+CUA_GYM_BLOCKING_SETUP_ATTRIBUTES = frozenset({"mainloop", "serve_forever"})
+CUA_GYM_COMMAND_TOKEN_RE = re.compile(r"""^\s*(?:"([^"]+)"|'([^']+)'|([^\s]+))""")
+CUA_GYM_COMMAND_SEPARATOR_RE = re.compile(r"(?:^|[;&|]\s*)([A-Za-z0-9_.-]+)\b")
+CUA_GYM_WORKBOOK_PATH_RE = re.compile(r"""['"]([^'"\n]+\.(?:ods|xlsx|xls|csv))['"]""", re.IGNORECASE)
+CUA_GYM_WORKBOOK_WRITE_RE = re.compile(
+    r"\.save\s*\(|\.to_excel\s*\(|\.to_csv\s*\(|csv\.writer|DictWriter|writerow|writerows|shutil\.copy|\.write\s*\("
+)
+
+
+def _cua_gym_setup_resource_index(task: TaskSpec) -> int:
+    matches = [index for index, resource in enumerate(task.resources.worker) if resource.path == CUA_GYM_SETUP_RESOURCE]
+    if len(matches) != 1:
+        raise ValueError(f"{task.id}: expected one {CUA_GYM_SETUP_RESOURCE} worker resource, found {len(matches)}")
+    return matches[0]
+
+
+def _cua_gym_setup_source(task: TaskSpec) -> str:
+    resource = task.resources.worker[_cua_gym_setup_resource_index(task)]
+    return base64.b64decode(resource.source.content_base64).decode("utf-8")
+
+
+def _cua_gym_ast_string(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
+            value.value for value in node.values if isinstance(value, ast.Constant) and isinstance(value.value, str)
+        )
+    return None
+
+
+def _cua_gym_first_command_token(text: str) -> str | None:
+    match = CUA_GYM_COMMAND_TOKEN_RE.match(text)
+    if match is None:
+        return None
+    return next(group for group in match.groups() if group is not None)
+
+
+def _cua_gym_missing_modules(tree: ast.AST) -> set[str]:
+    missing: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root not in CUA_GYM_ALLOWED_PYTHON_MODULES:
+                    missing.add(root)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            root = node.module.split(".")[0]
+            if root not in CUA_GYM_ALLOWED_PYTHON_MODULES:
+                missing.add(root)
+    return missing
+
+
+def _cua_gym_unavailable_executables(tree: ast.AST) -> set[str]:
+    unavailable: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            for argument in node.args:
+                if isinstance(argument, ast.List | ast.Tuple) and argument.elts:
+                    token = _cua_gym_ast_string(argument.elts[0])
+                    if token in CUA_GYM_UNAVAILABLE_EXECUTABLES:
+                        unavailable.add(token)
+                value = _cua_gym_ast_string(argument)
+                if value is not None and "\n" not in value.strip():
+                    token = _cua_gym_first_command_token(value)
+                    if token in CUA_GYM_UNAVAILABLE_EXECUTABLES:
+                        unavailable.add(token)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            for match in CUA_GYM_COMMAND_SEPARATOR_RE.finditer(node.value):
+                token = match.group(1)
+                if token in CUA_GYM_UNAVAILABLE_EXECUTABLES:
+                    unavailable.add(token)
+    return unavailable
+
+
+def _cua_gym_blocking_interactions(tree: ast.AST) -> set[str]:
+    blocking: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            function = node.func
+            name = (
+                function.id
+                if isinstance(function, ast.Name)
+                else (function.attr if isinstance(function, ast.Attribute) else None)
+            )
+            if name in CUA_GYM_BLOCKING_SETUP_CALLS or name in CUA_GYM_BLOCKING_SETUP_ATTRIBUTES:
+                blocking.add(name)
+        elif isinstance(node, ast.While) and isinstance(node.test, ast.Constant) and node.test.value is True:
+            blocking.add("while_true")
+    return blocking
+
+
+def _cua_gym_workbook_capture_rejection(task: TaskSpec, source: str) -> ImportRejection | None:
+    if len(task.environment_requirements.setup_commands) != CUA_GYM_CAPTURE_SETUP_COMMANDS:
+        return None
+    workbook_paths = set(CUA_GYM_WORKBOOK_PATH_RE.findall(source))
+    if len(workbook_paths) != 1:
+        return ImportRejection(
+            kind=ImportFailureKind.UNSUPPORTED,
+            reason="ambiguous_workbook_capture",
+            detail=f"{task.id}: workbook capture requires one spreadsheet path, found {len(workbook_paths)}",
+        )
+    if CUA_GYM_WORKBOOK_WRITE_RE.search(source) is None:
+        return ImportRejection(
+            kind=ImportFailureKind.UNSUPPORTED,
+            reason="missing_workbook_creation",
+            detail=f"{task.id}: setup creates no spreadsheet for workbook capture",
+        )
+    return None
+
+
+def _cua_gym_setup_rejection(task: TaskSpec) -> ImportRejection | None:
+    """Reject setup scripts that the pinned offline CUA-Gym image cannot run."""
+
+    source = _cua_gym_setup_source(task)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as error:
+        return ImportRejection(
+            kind=ImportFailureKind.SOURCE_DEFECT, reason="invalid_setup_script", detail=f"{task.id}: {error}"
+        )
+    missing_modules = _cua_gym_missing_modules(tree)
+    if missing_modules:
+        return ImportRejection(
+            kind=ImportFailureKind.UNSUPPORTED,
+            reason="unsupported_setup_dependencies",
+            detail=(
+                f"{task.id}: setup imports modules not installed in the pinned image:"
+                f" {', '.join(sorted(missing_modules))}"
+            ),
+        )
+    unavailable_executables = _cua_gym_unavailable_executables(tree)
+    if unavailable_executables:
+        return ImportRejection(
+            kind=ImportFailureKind.UNSUPPORTED,
+            reason="unsupported_setup_binary",
+            detail=(
+                f"{task.id}: setup references executables not installed in the pinned image:"
+                f" {', '.join(sorted(unavailable_executables))}"
+            ),
+        )
+    blocking_interactions = _cua_gym_blocking_interactions(tree)
+    if blocking_interactions:
+        return ImportRejection(
+            kind=ImportFailureKind.UNSUPPORTED,
+            reason="unsupported_setup_interaction",
+            detail=f"{task.id}: setup blocks on interactive work: {', '.join(sorted(blocking_interactions))}",
+        )
+    return _cua_gym_workbook_capture_rejection(task, source)
 
 
 def _repair_cua_gym_dockerfile(environment: EnvironmentRequirements) -> EnvironmentRequirements:
@@ -83,18 +273,17 @@ def _repair_cua_gym_dockerfile(environment: EnvironmentRequirements) -> Environm
 
 def repair_cua_gym_task(task: TaskSpec) -> TaskSpec:
     """Stage the desktop setup script under /setup_files and install missing image packages."""
+
+    setup_index = _cua_gym_setup_resource_index(task)
     worker = list(task.resources.worker)
-    matches = [index for index, resource in enumerate(worker) if resource.path == CUA_GYM_SETUP_RESOURCE]
-    if len(matches) != 1:
-        raise ValueError(f"{task.id}: expected one {CUA_GYM_SETUP_RESOURCE} worker resource, found {len(matches)}")
-    worker[matches[0]] = worker[matches[0]].model_copy(update={"path": CUA_GYM_STAGED_SETUP_RESOURCE})
+    worker[setup_index] = worker[setup_index].model_copy(update={"path": CUA_GYM_STAGED_SETUP_RESOURCE})
 
     environment = _repair_cua_gym_dockerfile(task.environment_requirements)
     commands = list(environment.setup_commands)
-    if len(commands) not in (2, 3) or commands[1].strip() != CUA_GYM_SETUP_COMMAND:
+    if len(commands) not in CUA_GYM_SETUP_COMMAND_COUNTS or commands[1].strip() != CUA_GYM_SETUP_COMMAND:
         raise ValueError(f"{task.id}: unexpected CUA-Gym setup commands {commands!r}")
     combined = f"set -eu\npython3 /{CUA_GYM_STAGED_SETUP_RESOURCE}"
-    if len(commands) == 3:
+    if len(commands) == CUA_GYM_CAPTURE_SETUP_COMMANDS:
         combined = f"{combined}\n{commands[2]}"
     updated_environment = environment.model_copy(update={"setup_commands": (commands[0], combined)})
     return task.model_copy(
@@ -105,9 +294,12 @@ def repair_cua_gym_task(task: TaskSpec) -> TaskSpec:
     )
 
 
-def convert_cua_gym_row(row: RawRow, _context: ConversionContext) -> TaskSpec:
-    """Read a CUA-Gym canonical TaskSpec and repair its resource-dependent setup command."""
-    return repair_cua_gym_task(TaskSpec.model_validate_json(row.data[TASK_SPEC_COLUMN]))
+def convert_cua_gym_row(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    """Read a CUA-Gym canonical TaskSpec, drop unrunnable setups, and repair the rest."""
+    task = TaskSpec.model_validate_json(row.data[TASK_SPEC_COLUMN])
+    if rejection := _cua_gym_setup_rejection(task):
+        return rejection
+    return repair_cua_gym_task(task)
 
 
 def _cua_gym_source() -> RlDataSource[CurationRecipe]:
@@ -140,7 +332,9 @@ def _cua_gym_source() -> RlDataSource[CurationRecipe]:
             " ['3c021d06e2b01bbb6ad28cfddec41d856e4a78c5']. Private canonical release"
             f" {CUA_GYM_REPO}@{CUA_GYM_REVISION}. The declaration stages initial_setup.py under"
             " /setup_files and runs it with the workbook capture, so the build_env start probe"
-            " skips only the resource-dependent command."
+            " skips only the resource-dependent command. Conversion rejects tasks whose setup script"
+            " imports modules, invokes executables, or requests interactive or ambiguous workbook"
+            " capture that the pinned offline CUA-Gym image cannot run."
         ),
     )
     recipe = CurationRecipe(
