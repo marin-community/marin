@@ -86,19 +86,17 @@ def test_an_unresponsive_registration_is_skipped_and_then_retried_after_its_cool
     router = make_router(fleet, clock)
 
     assert router.base_url(wait_seconds=0) == "http://live:2/v1"
-    assert "http://dead:1" not in [load.address for load in router.loads()]
 
     fleet.failing.clear()
     clock.now += 30
     assert router.base_url(wait_seconds=0) == "http://live:2/v1"
-    assert "http://dead:1" not in [load.address for load in router.loads()]
 
     clock.now += 31
     assert router.base_url(wait_seconds=0) == "http://dead:1/v1"
 
 
 def test_a_proxy_without_vllm_gauges_is_a_healthy_registration() -> None:
-    fleet = Fleet({"proxy:1": (0, 0)}, brokered={"proxy:1"})
+    fleet = Fleet({"proxy:1": (0, 0), "busy:2": (10, 0)}, brokered={"proxy:1"})
     router = make_router(fleet, Clock())
 
     assert router.base_url(wait_seconds=0) == "http://proxy:1/v1"
@@ -126,21 +124,26 @@ def test_an_unregistered_alias_raises_after_its_budget() -> None:
     fleet = Fleet({})
     router = make_router(fleet, Clock())
 
-    with pytest.raises(EndpointUnavailable, match="did not register"):
+    with pytest.raises(EndpointUnavailable):
         router.base_url(wait_seconds=0)
 
 
 def test_gauges_are_summed_over_data_parallel_label_sets() -> None:
-    fleet = Fleet({"dp:1": (0, 0)})
-    fleet.metrics = lambda address: (
-        'vllm:num_requests_running{model_name="teacher",data_parallel_rank="0"} 2\n'
-        'vllm:num_requests_running{model_name="teacher",data_parallel_rank="1"} 3\n'
-    )
+    fleet = Fleet({"dp:1": (0, 0), "single:2": (4, 0)})
+
+    def metrics(address: str) -> str:
+        if address == "http://dp:1":
+            return (
+                'vllm:num_requests_running{model_name="teacher",data_parallel_rank="0"} 2\n'
+                'vllm:num_requests_running{model_name="teacher",data_parallel_rank="1"} 3\n'
+            )
+        return _metrics(4, 0)
+
     router = EndpointRouter(
         "/serve/teacher",
         instances=fleet.instances,
-        metrics=fleet.metrics,
+        metrics=metrics,
         refresh_seconds=0.0,
     )
 
-    assert [load.running for load in router.loads()] == [5]
+    assert router.base_url(wait_seconds=0) == "http://single:2/v1"

@@ -3,7 +3,6 @@
 
 import json
 import logging
-import re
 import threading
 import time
 from collections import Counter
@@ -16,6 +15,7 @@ import httpx
 from rigging.timing import ExponentialBackoff, Timer
 
 from marin.inference.http_proxy import forwardable_response_headers
+from marin.inference.metrics import gauge_max
 from marin.inference.types import (
     WORKER_HEARTBEAT_SECONDS,
     InferenceRequest,
@@ -38,14 +38,15 @@ logger = logging.getLogger(__name__)
 KV_CACHE_GATE = 0.95
 KV_CACHE_RESUME = 0.85
 KV_CACHE_PROBE_SECONDS = 5.0
-_KV_CACHE_METRIC = re.compile(r"^vllm:kv_cache_usage_perc(?:\{[^}]*\})?\s+([\d.eE+\-]+)\s*$", re.M)
+KV_CACHE_METRIC = "vllm:kv_cache_usage_perc"
 
 
 class KvCacheGate:
     """Admission gate that closes a worker's fetch loop while its engine KV cache is nearly full.
 
-    The gate is probed at most once per ``interval`` so it stays off the fetch path; a probe that fails
-    or reports no gauge opens the gate, because a diagnostic problem must never starve the fleet.
+    The probe runs at most once per ``interval``; once the interval has elapsed it runs synchronously
+    before the next fetch. A probe that fails or reports no gauge opens the gate, because a diagnostic
+    problem must never starve the fleet.
     """
 
     def __init__(
@@ -78,15 +79,11 @@ class KvCacheGate:
         except (httpx.HTTPError, OSError, ValueError):
             self._closed = False
             return True
-        values = [float(value) for value in _KV_CACHE_METRIC.findall(metrics)]
-        if not values:
+        usage = gauge_max(metrics, KV_CACHE_METRIC)
+        if usage is None or usage <= self._resume:
             self._closed = False
-            return True
-        usage = max(values)
-        if usage >= self._gate:
+        elif usage >= self._gate:
             self._closed = True
-        elif usage <= self._resume:
-            self._closed = False
         return not self._closed
 
 
@@ -165,9 +162,7 @@ class InferenceWorker:
                             backoff.reset()
 
                     if not in_flight:
-                        # A gated worker revisits its KV cache sooner than an idle one revisits the broker.
-                        wake = KV_CACHE_PROBE_SECONDS if available_slots and not admitted else WORKER_HEARTBEAT_SECONDS
-                        stop_event.wait(min(wake, backoff.next_interval()))
+                        stop_event.wait(min(WORKER_HEARTBEAT_SECONDS, backoff.next_interval()))
                         continue
 
                     done, _ = wait(

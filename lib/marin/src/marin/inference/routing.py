@@ -19,12 +19,11 @@ A registration that answers ``/metrics`` is healthy even when the response holds
 brokered endpoint's proxy is such a registration, and it balances across its own workers.
 
 The load sample is cached for ``refresh_seconds`` per process, so a client that resolves once per request
-does not scrape the fleet on every request. ``openai_base_url`` is the drop-in replacement for the
-rollout clients' ``resolve_endpoint``.
+scrapes once per window rather than once per request. ``openai_base_url`` is the drop-in replacement for
+the rollout clients' ``resolve_endpoint``.
 """
 
 import logging
-import re
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -34,23 +33,25 @@ from dataclasses import dataclass
 import httpx
 from iris.client.client import iris_ctx
 
+from marin.inference.metrics import gauge_sum
+
 logger = logging.getLogger(__name__)
 
-# A load sample is reused for this long; long enough to keep scrapes off the request path, short enough
-# that a replica that just drained is noticed.
+# A load sample is reused for this long; long enough to keep scrapes rare, short enough that a replica
+# that just drained is noticed.
 DEFAULT_REFRESH_SECONDS = 5.0
 # One replica's /metrics must answer within this budget or it is treated as unhealthy.
 DEFAULT_PROBE_TIMEOUT_SECONDS = 3.0
 # An unresponsive registration is skipped this long; a dead pod's lease can take minutes to lapse.
 DEFAULT_FAILURE_COOLDOWN_SECONDS = 60.0
+DEFAULT_REGISTRATION_WAIT_SECONDS = 300.0
 # Added to a replica's load per choice this process made since the last sample, so concurrent requests
 # from one client spread over the replicas that looked equally idle at sample time.
 LOCAL_PICK_PENALTY = 0.5
 ENDPOINT_POLL_SECONDS = 5.0
 RUNNING_METRIC = "vllm:num_requests_running"
 WAITING_METRIC = "vllm:num_requests_waiting"
-_METRIC_VALUE = r"([\d.eE+\-]+)"
-_API_SUFFIX = "/v1"
+API_SUFFIX = "/v1"
 PROBE_WORKERS = 8
 
 
@@ -68,14 +69,7 @@ class ReplicaLoad:
 
 
 class EndpointUnavailable(TimeoutError):
-    """No registration of an alias answered within the caller's budget."""
-
-
-def _sum_metric(metrics: str, name: str) -> float | None:
-    """Sum one vLLM gauge over every label set, or return None when it is absent."""
-    pattern = re.escape(name) + r"(?:\{[^}]*\})?\s+" + _METRIC_VALUE
-    values = re.findall(rf"^{pattern}\s*$", metrics, re.M)
-    return sum(map(float, values)) if values else None
+    """No registration of the alias was listed within the caller's budget."""
 
 
 def _normalized(address: str) -> str:
@@ -84,7 +78,7 @@ def _normalized(address: str) -> str:
 
 
 class EndpointRouter:
-    """Least-outstanding selection across one alias's live registrations."""
+    """Least-outstanding selection across one alias's live registrations in one Iris cluster."""
 
     def __init__(
         self,
@@ -120,15 +114,15 @@ class EndpointRouter:
         except (httpx.HTTPError, OSError, ValueError) as error:
             logger.warning("Endpoint %s replica %s did not answer its metrics probe: %s", self.name, address, error)
             return None
-        running = _sum_metric(metrics, RUNNING_METRIC)
-        waiting = _sum_metric(metrics, WAITING_METRIC)
+        running = gauge_sum(metrics, RUNNING_METRIC)
+        waiting = gauge_sum(metrics, WAITING_METRIC)
         if running is None and waiting is None:
             # A brokered endpoint's proxy answers /metrics without vLLM gauges; it is healthy and its
             # own broker balances the workers behind it.
             return ReplicaLoad(address, 0.0, 0.0)
         return ReplicaLoad(address, running or 0.0, waiting or 0.0)
 
-    def _refresh(self, addresses: list[str], now: float) -> tuple[ReplicaLoad, ...]:
+    def _refresh(self, addresses: list[str], now: float) -> None:
         probing = [address for address in addresses if self._cooldown_until.get(address, float("-inf")) <= now]
         with ThreadPoolExecutor(max_workers=min(PROBE_WORKERS, max(len(probing), 1))) as workers:
             probed = list(zip(probing, workers.map(self._probe, probing), strict=True))
@@ -142,23 +136,17 @@ class EndpointRouter:
         self._loads = tuple(loads)
         self._sampled_at = now
         self._picks = {load.address: 0 for load in loads}
-        return self._loads
 
     def _choose(self, addresses: list[str], now: float) -> str:
-        if not addresses:
-            raise EndpointUnavailable(f"Endpoint {self.name} has no live registration")
+        """Pick one address; ``addresses`` is non-empty."""
         if now - self._sampled_at >= self._refresh_seconds:
             self._refresh(addresses, now)
         candidates = [load for load in self._loads if load.address in addresses]
         if not candidates:
-            # Every registration is in cooldown: prefer the one whose cooldown ends first so a fleet that
-            # is briefly unreadable still routes somewhere instead of stalling every client.
+            # Either every registration is cooling down or a registration appeared after the last sample.
+            # Route to the one whose cooldown ends first so a briefly unreadable fleet still serves.
             address = min(addresses, key=lambda candidate: (self._cooldown_until.get(candidate, 0.0), candidate))
-            logger.warning(
-                "Endpoint %s has no readable replica; routing to %s while probes are cooling down",
-                self.name,
-                address,
-            )
+            logger.warning("Endpoint %s has no readable replica in its sample; routing to %s", self.name, address)
             return address
         chosen = min(
             candidates,
@@ -167,25 +155,17 @@ class EndpointRouter:
         self._picks[chosen.address] += 1
         return chosen.address
 
-    def base_url(self, *, wait_seconds: float = 300.0) -> str:
+    def base_url(self, *, wait_seconds: float = DEFAULT_REGISTRATION_WAIT_SECONDS) -> str:
         """The OpenAI base URL of the least-outstanding live replica, waiting for one to register."""
         deadline = self._clock() + wait_seconds
         while True:
             with self._lock:
                 addresses = self._registered()
                 if addresses:
-                    return self._choose(addresses, self._clock()) + _API_SUFFIX
+                    return self._choose(addresses, self._clock()) + API_SUFFIX
             if self._clock() >= deadline:
                 raise EndpointUnavailable(f"Endpoint {self.name} did not register within {wait_seconds:.0f} seconds")
             time.sleep(ENDPOINT_POLL_SECONDS)
-
-    def loads(self) -> tuple[ReplicaLoad, ...]:
-        """The current sample, refreshing it if stale. Used by callers that report fleet state."""
-        with self._lock:
-            addresses = self._registered()
-            if self._clock() - self._sampled_at >= self._refresh_seconds:
-                self._refresh(addresses, self._clock())
-            return self._loads
 
 
 def _registered_instances(name: str) -> Sequence[object]:
@@ -201,20 +181,23 @@ def _fetch_metrics(timeout_seconds: float) -> Callable[[str], str]:
     return fetch
 
 
-_ROUTERS: dict[str, EndpointRouter] = {}
+_ROUTERS: dict[tuple[str, int], tuple[object, EndpointRouter]] = {}
 _ROUTERS_LOCK = threading.Lock()
 
 
 def router_for(name: str) -> EndpointRouter:
-    """The process-wide router for one alias, so its load sample and cooldowns are shared."""
+    """The process-wide router for one alias and Iris client, so its sample and cooldowns are shared."""
+    client = iris_ctx().client
+    key = (name, id(client))
     with _ROUTERS_LOCK:
-        router = _ROUTERS.get(name)
-        if router is None:
+        entry = _ROUTERS.get(key)
+        if entry is None or entry[0] is not client:
             router = EndpointRouter(name)
-            _ROUTERS[name] = router
-        return router
+            _ROUTERS[key] = (client, router)
+            return router
+        return entry[1]
 
 
-def openai_base_url(name: str, *, wait_seconds: float = 300.0) -> str:
+def openai_base_url(name: str, *, wait_seconds: float = DEFAULT_REGISTRATION_WAIT_SECONDS) -> str:
     """Resolve an alias to the OpenAI base URL of its least-outstanding live replica."""
     return router_for(name).base_url(wait_seconds=wait_seconds)
