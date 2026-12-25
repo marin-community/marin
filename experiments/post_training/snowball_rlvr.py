@@ -25,8 +25,10 @@ from experiments.post_training.rl_compose import recovery_checkpoint, selection_
 from experiments.post_training.rl_presets import ModelPresets, Preset, StoredResume
 from experiments.post_training.snowball_doom_ftpo import adopt_snowball_checkpoint
 from experiments.post_training.snowball_rl import _TRAIN_LONG_AGENTIC, _TRAIN_MEDIUM_AGENTIC
+from experiments.post_training.task_sets import task_set_ref
 
-DEFAULT_RLVR_TASKS = "arm-a-rlvr@2026.12.22.1"
+DEFAULT_RLVR_TASKS = task_set_ref("arm-a-rlvr")
+_HELD_OUT_TASKS = task_set_ref("eval-lite", "eval_lite")
 
 # #115 structure-closure sidecar + approved Step 5 optimizations:
 # - reasoning_span.penalty=0.0: mandatory when closure_compiler owns unclosed spans (reward_shaping.py:199).
@@ -75,9 +77,9 @@ _RLVR_PILOT = replace(
     _TRAIN_MEDIUM_AGENTIC,
     name="rlvr-pilot",
     tasks=DEFAULT_RLVR_TASKS,
+    held_out_tasks=_HELD_OUT_TASKS,
     tasks_input="optional",
     accepts_init=True,
-    allow_remote_judge=True,
     recipe=replace(
         _TRAIN_MEDIUM_AGENTIC.recipe,
         layout=replace(_TRAIN_MEDIUM_AGENTIC.recipe.layout, priority="interactive"),
@@ -91,9 +93,9 @@ _RLVR_LONG = replace(
     _TRAIN_LONG_AGENTIC.with_updates(50),
     name="rlvr-long",
     tasks=DEFAULT_RLVR_TASKS,
+    held_out_tasks=_HELD_OUT_TASKS,
     tasks_input="optional",
     accepts_init=True,
-    allow_remote_judge=True,
     keep_every=2,
     recipe=replace(
         _TRAIN_LONG_AGENTIC.recipe,
