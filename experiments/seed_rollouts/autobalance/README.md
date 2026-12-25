@@ -24,7 +24,7 @@ if claim is None:
     return
 with lease_refresh(claim.lease):                   # heartbeat while the shard runs
     rows = run_shard(claim.row)
-queue.complete(claim, rollout_parquet=..., rows_written=rows, region=region, root=current_root)
+queue.complete(claim, rollout_parquet=..., rows_written=rows, region=region)
 ```
 
 `claim_next` uses S3 conditional writes, so a claim is never handed to two runners, including runners in

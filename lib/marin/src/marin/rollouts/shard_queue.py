@@ -161,7 +161,8 @@ class TeacherQueue:
         return self.path / CLAIMS_DIR / f"{shard_id}{RECEIPT_SUFFIX}"
 
     def _receipt_file(self, shard_id: str) -> StoragePath:
-        return self.path / DONE_DIR / f"{shard_id}{RECEIPT_SUFFIX}"
+        """Receipts live under the plan's release, so a replaced plan cannot inherit stale completions."""
+        return self.path / DONE_DIR / self.plan.release / f"{shard_id}{RECEIPT_SUFFIX}"
 
     def has_plan(self) -> bool:
         return self._file(PLAN_FILE).exists()
@@ -203,6 +204,8 @@ class TeacherQueue:
         ``replace`` is set. Rows should come from a manifest whose exclusion proof already passed; the
         receipt keeps ``source`` and ``release`` beside the queue for that chain.
         """
+        if "/" in release or not release.strip():
+            raise ValueError("A queue release must be a non-empty path segment")
         rows = [dict(row) for row in entries]
         if not rows:
             raise ValueError(f"Teacher queue {self.teacher} needs at least one shard")
@@ -243,7 +246,7 @@ class TeacherQueue:
         return plan
 
     def _receipt_ids(self) -> set[str]:
-        directory = self._file(DONE_DIR)
+        directory = self.path / DONE_DIR / self.plan.release
         if not directory.exists():
             return set()
         return {path.name.removesuffix(RECEIPT_SUFFIX) for path in directory.ls()}

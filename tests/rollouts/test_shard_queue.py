@@ -86,7 +86,7 @@ def test_completion_receipt_records_the_owner_and_release(tmp_path: Path) -> Non
 
     receipt = queue.complete(claim, rollout_parquet="s3://bucket/rollouts/s1.parquet", rows_written=3, region="02a")
 
-    stored = json.loads((tmp_path / "queue" / "deepseek" / "done" / "s1.json").read_text())
+    stored = json.loads((tmp_path / "queue" / "deepseek" / "done" / "v-test" / "s1.json").read_text())
     assert receipt.root == stored["root"] == "/root/a"
     assert stored["owner"] == claim.owner
     assert stored["release"] == "v-test"
@@ -153,6 +153,22 @@ def test_a_claim_lease_is_refreshed_without_losing_ownership(tmp_path: Path, mon
     after = json.loads(claim_path.read_text())
     assert Lease(**after).worker_id == claim.owner
     assert after["timestamp"] == before["timestamp"] + 5
+
+
+def test_a_replaced_plan_does_not_inherit_completions_from_the_previous_release(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1"])
+    claim = queue.claim_next(owner="/root/a")
+    queue.complete(claim, rollout_parquet="s3://bucket/s1.parquet", rows_written=3, region="rno2a")
+
+    queue.publish(
+        [{"shard_id": "s1", "teacher": "deepseek", "runner_stream": 3}],
+        release="v-next",
+        source="s3://bucket/manifest.next.parquet",
+        replace=True,
+    )
+
+    assert make_queue(tmp_path, worker_id="b").claim_next(owner="/root/b").shard_id == "s1"
 
 
 def test_a_shard_finished_by_a_static_deal_runner_is_not_unclaimed(tmp_path: Path) -> None:
