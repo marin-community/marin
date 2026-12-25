@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""#155 sources excluded at Stage 1 for non-commercial or undeclared upstream licenses.
+"""Sources excluded at Stage 1 for non-commercial or undeclared upstream licenses.
 
 Each declaration pins the upstream dataset revision and quotes the dataset card's
 license line recorded in its receipt. Stage 1 license_check emits the authoritative
@@ -10,10 +10,10 @@ licenses are license-missing. All seven carry EXCLUDED_TAG so none can be select
 """
 
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
-from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.models import IntendedUse
 
+from experiments.post_training.task_curation.license_cards import readme_license_receipt
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -24,27 +24,6 @@ from experiments.post_training.task_curation.source import (
 
 RESOLVED_AT = "2026-12-25T12:00:00+00:00"
 MISSING_LICENSE_LINE = "Upstream source license: none declared at the pinned upstream card"
-
-
-def _license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line):
-    return LicenseReceipt(
-        source_id=source_id,
-        dataset_id=repo,
-        revision=revision,
-        resolved_at=RESOLVED_AT,
-        resolver_version=LICENSE_RESOLVER_VERSION,
-        evidence=[
-            LicenseEvidence(
-                url=f"https://huggingface.co/datasets/{repo}/blob/{revision}/README.md",
-                kind="readme_license",
-                sha256=readme_sha256,
-                license_ids=list(license_ids),
-                quoted_lines=[license_line],
-            )
-        ],
-        bundled_third_party=False,
-        model_generated_outputs=False,
-    )
 
 
 def _excluded_dataset(
@@ -74,8 +53,14 @@ def _excluded_dataset(
             tags=(*tags, EXCLUDED_TAG),
             notes=notes,
             dataset=SourceReference(upstream_name, revision, huggingface_dataset_url(upstream_name, revision)),
-            license_receipt=_license_receipt(
-                source_id, upstream_name, revision, readme_sha256, license_ids, license_line
+            license_receipt=readme_license_receipt(
+                source_id,
+                upstream_name,
+                revision,
+                resolved_at=RESOLVED_AT,
+                readme_sha256=readme_sha256,
+                license_ids=license_ids,
+                license_line=license_line,
             ),
         )
     )
