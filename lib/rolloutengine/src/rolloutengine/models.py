@@ -47,6 +47,10 @@ class Continuation:
     """Where the served tokens end in ``messages``: the last assistant message."""
 
 
+SESSION_ID_HEADER = "X-Session-ID"
+"""HTTP header carrying the attempt's stable routing key for session-aware DP servers."""
+
+
 @dataclass(frozen=True)
 class ModelRequest:
     """One request to the model transport, of one of three kinds.
@@ -67,6 +71,8 @@ class ModelRequest:
     """A full prompt that the harness pinned. Serve it unchanged."""
     submission_schema: dict[str, Any] | None = None
     """The harness's advertised raw JSON contract, for diagnostics rather than constrained decoding."""
+    session_id: str | None = None
+    """Stable routing key for the attempt, forwarded as ``X-Session-ID`` by HTTP model transports."""
 
 
 @dataclass(frozen=True)

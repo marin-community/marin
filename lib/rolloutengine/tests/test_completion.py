@@ -20,7 +20,7 @@ async def test_completion_transport_sends_exact_input_without_chat_template(toke
     requests = []
 
     def serve(request):
-        requests.append((request.url.path, json.loads(request.content)))
+        requests.append((request.url.path, request.headers.get("x-session-id"), json.loads(request.content)))
         return httpx.Response(
             200,
             json={
@@ -34,7 +34,9 @@ async def test_completion_transport_sends_exact_input_without_chat_template(toke
         )
 
     options = {"temperature": 0, "top_p": 1, "max_tokens": 3, "stop": ["END"], "seed": 7, "extra_body": {"top_k": 11}}
-    request = ModelRequest(({"role": "user", "content": "  café\n\nAnswer:"},), options, prompt_token_ids=token_ids)
+    request = ModelRequest(
+        ({"role": "user", "content": "  café\n\nAnswer:"},), options, prompt_token_ids=token_ids, session_id="attempt-1"
+    )
     async with openai.AsyncOpenAI(
         api_key="test",
         base_url="http://completion.test/v1",
@@ -45,6 +47,7 @@ async def test_completion_transport_sends_exact_input_without_chat_template(toke
     assert requests == [
         (
             "/v1/completions",
+            "attempt-1",
             {
                 "model": "fixture",
                 "prompt": list(token_ids) if token_ids is not None else "  café\n\nAnswer:",

@@ -10,7 +10,14 @@ from typing import Any
 import openai
 from openai.types.chat import ChatCompletion
 
-from rolloutengine.models import ContextRejected, ModelRequest, ModelResponseError, ModelTurn, TokenUsage
+from rolloutengine.models import (
+    SESSION_ID_HEADER,
+    ContextRejected,
+    ModelRequest,
+    ModelResponseError,
+    ModelTurn,
+    TokenUsage,
+)
 
 RESERVED_OPTIONS = frozenset({"model", "messages", "stream", "n"})
 """Request fields that the adapter sets itself. A prompt option or ``extra_body`` key with one of these names fails."""
@@ -60,9 +67,13 @@ class ChatModel:
         reserved = sorted(RESERVED_OPTIONS.intersection(options.keys() | extra_body.keys()))
         if reserved:
             raise ValueError(f"The chat model sets these request fields itself: {reserved}")
+        extra_headers = dict(options.pop("extra_headers", None) or {})
+        if request.session_id is not None:
+            extra_headers[SESSION_ID_HEADER] = request.session_id
         arguments: dict[str, Any] = {
             **({} if self.max_tokens is None else {"max_tokens": self.max_tokens}),
             **options,
+            **({"extra_headers": extra_headers} if extra_headers else {}),
             "model": self.model,
             "messages": list(request.messages),
             "extra_body": extra_body,
