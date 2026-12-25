@@ -11,7 +11,8 @@ one queue per teacher:
   records the plan's release, source object and row digest so the receipt chain stays checkable.
 - ``claim_next`` hands the next untouched shard to one runner, atomically, with a lease that the runner
   heartbeats while it works. A runner that dies stops refreshing and another runner takes the shard over
-  once the lease is stale.
+  once the lease is stale. One runner may hold several claims at once, each with its own lease, so a
+  stream can overlap the next shard instead of waiting for the current one to finish.
 - ``complete`` writes the shard's completion receipt (owner, region, rollout object, rows written) before
   releasing the lease, so the queue's owner record matches the rollout parquet and ledger the coordinator
   already reads.

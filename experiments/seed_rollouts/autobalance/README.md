@@ -27,6 +27,10 @@ with lease_refresh(claim.lease):                   # heartbeat while the shard r
 queue.complete(claim, rollout_parquet=..., rows_written=rows, region=region)
 ```
 
+A stream may hold more than one claim at a time: claim the next shard while the current one drains, start
+it when in-flight falls below the stream's threshold, and refresh each claim's lease. Keep the number of
+overlapping claims small so a dead runner only strands a bounded amount of work.
+
 `claim_next` uses S3 conditional writes, so a claim is never handed to two runners, including runners in
 different clusters. A runner that dies stops refreshing and its shard is taken over once the lease is
 stale. The completion receipt records the owner root, region, rollout object and rows, which is the same

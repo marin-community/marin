@@ -33,6 +33,17 @@ def test_two_runners_claim_distinct_shards_in_plan_order(tmp_path: Path) -> None
     assert make_queue(tmp_path, worker_id="d").claim_next(owner="/root/d") is None
 
 
+def test_one_runner_may_overlap_two_claims_with_independent_leases(tmp_path: Path) -> None:
+    publish(make_queue(tmp_path), ["s1", "s2"])
+    first = make_queue(tmp_path, worker_id="stream").claim_next(owner="/root/a")
+    second = make_queue(tmp_path, worker_id="stream").claim_next(owner="/root/a")
+
+    assert (first.shard_id, second.shard_id) == ("s1", "s2")
+    first.refresh()
+    second.refresh()
+    assert make_queue(tmp_path, worker_id="other").claim_next(owner="/root/b") is None
+
+
 def test_a_finished_shard_is_never_handed_out_again(tmp_path: Path) -> None:
     queue = make_queue(tmp_path)
     publish(queue, ["s1", "s2"])
