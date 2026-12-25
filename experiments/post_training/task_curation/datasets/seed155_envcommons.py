@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from finestore.rl.curation import source_identifier
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics, NetworkPolicy
@@ -42,7 +43,6 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import NumericSpec
 
-from experiments.post_training.task_curation.license_cards import readme_license_receipt
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, UrlSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -112,15 +112,23 @@ def _license_receipt(
     quote: str,
 ):
     """The pinned upstream card's receipt, bound to the URL source's own filename and digest."""
-    return readme_license_receipt(
-        source_id,
-        filename,
-        tarball_sha256,
+    return LicenseReceipt(
+        source_id=source_id,
+        dataset_id=filename,
+        revision=tarball_sha256,
         resolved_at=RESOLVED_AT,
-        readme_sha256=readme_sha256,
-        license_ids=(license_id,),
-        readme_quote=quote,
-        readme_url=f"https://raw.githubusercontent.com/{repo}/{revision}/README.md",
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[
+            LicenseEvidence(
+                url=f"https://raw.githubusercontent.com/{repo}/{revision}/README.md",
+                kind="readme_license",
+                sha256=readme_sha256,
+                license_ids=[license_id],
+                quoted_lines=[quote],
+            )
+        ],
+        bundled_third_party=False,
+        model_generated_outputs=False,
     )
 
 

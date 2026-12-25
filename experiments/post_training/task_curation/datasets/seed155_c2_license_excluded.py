@@ -8,7 +8,6 @@ from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, Lic
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.models import IntendedUse
 
-from experiments.post_training.task_curation.license_cards import readme_evidence
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -71,12 +70,15 @@ def sources() -> list[RlDataSource]:
             family="web-development",
             tags=("agentic", "multi-turn", "web-development"),
             evidence=(
-                readme_evidence(
-                    "https://huggingface.co/datasets/WebUniverse-NSL/WebUniverse-Env/blob/"
-                    "73fb5c769e43d91720a913828f655e6d95fa553f/README.md",
-                    readme_sha256="a24b2b4737c1ee0afc3367dc4a8e27abf3ad930244cac1aec97d6052b3f28d26",
-                    license_ids=("other",),
-                    readme_quotes=("license: other", "license_name: webuniverse-env-license"),
+                LicenseEvidence(
+                    url=(
+                        "https://huggingface.co/datasets/WebUniverse-NSL/WebUniverse-Env/blob/"
+                        "73fb5c769e43d91720a913828f655e6d95fa553f/README.md"
+                    ),
+                    kind="readme_license",
+                    sha256="a24b2b4737c1ee0afc3367dc4a8e27abf3ad930244cac1aec97d6052b3f28d26",
+                    license_ids=["other"],
+                    quoted_lines=["license: other", "license_name: webuniverse-env-license"],
                 ),
                 LicenseEvidence(
                     url=(
@@ -109,12 +111,15 @@ def sources() -> list[RlDataSource]:
             family="knowledge-work",
             tags=("agentic", "multi-turn", "knowledge-work", "automation"),
             evidence=(
-                readme_evidence(
-                    "https://huggingface.co/datasets/harness-hub/automation-adapter-envs/blob/"
-                    "7e3c1fefe791bc43901d93fbd4a11d6d39d851b5/README.md",
-                    readme_sha256="88f8ccd90d50f98f7019dc27c1b2591a335c76b6df7807ef3786d1a75894a82a",
-                    license_ids=("other",),
-                    readme_quotes=("license: other", "license_name: mixed-per-task"),
+                LicenseEvidence(
+                    url=(
+                        "https://huggingface.co/datasets/harness-hub/automation-adapter-envs/blob/"
+                        "7e3c1fefe791bc43901d93fbd4a11d6d39d851b5/README.md"
+                    ),
+                    kind="readme_license",
+                    sha256="88f8ccd90d50f98f7019dc27c1b2591a335c76b6df7807ef3786d1a75894a82a",
+                    license_ids=["other"],
+                    quoted_lines=["license: other", "license_name: mixed-per-task"],
                 ),
                 LicenseEvidence(
                     url=(

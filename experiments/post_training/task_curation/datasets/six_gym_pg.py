@@ -41,7 +41,6 @@ from experiments.post_training.task_curation.datasets.six_gym_sqlite import (
     EVALUATOR_LICENSE_SHA256,
     EVALUATOR_LICENSE_URL,
 )
-from experiments.post_training.task_curation.license_cards import huggingface_readme_url, readme_evidence
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -156,11 +155,12 @@ def license_receipt() -> LicenseReceipt:
         resolved_at="2026-12-25T12:00:00+00:00",
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
-            readme_evidence(
-                huggingface_readme_url(REPO, REVISION),
-                readme_sha256=README_SHA256,
-                license_ids=("cc-by-sa-4.0",),
-                readme_quotes=("license: cc-by-sa-4.0",),
+            LicenseEvidence(
+                url=f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}/README.md",
+                kind="readme_license",
+                sha256=README_SHA256,
+                license_ids=["cc-by-sa-4.0"],
+                quoted_lines=["license: cc-by-sa-4.0"],
             ),
             LicenseEvidence(
                 url=EVALUATOR_LICENSE_URL,
