@@ -35,7 +35,7 @@ from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
 from taskcompendium.submission import submission_instruction
 
-from experiments.post_training.task_curation.datasets.skyrl import code, ifeval, math, mcq, preference
+from experiments.post_training.task_curation.datasets.skyrl import code, hardmath, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files
 from experiments.post_training.task_curation.tests.conversion import (
     convert_row,
@@ -45,7 +45,7 @@ from experiments.post_training.task_curation.tests.conversion import (
 
 RECIPES = {
     source.name: cast(CurationRecipe, source.config)
-    for module in (math, code, ifeval, mcq, preference)
+    for module in (math, hardmath, code, ifeval, mcq, preference)
     for source in module.sources()
 }
 

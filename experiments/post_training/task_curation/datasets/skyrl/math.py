@@ -23,13 +23,12 @@ from taskcompendium.convert.answers import (
     source_defect,
     unsupported,
 )
-from taskcompendium.models import ConversationInput, PlainText, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, RawRow
 from verifyit.modes.extract import extract_boxed
 
-from experiments.post_training.task_curation.datasets.skyrl import hardmath
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, UrlSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
@@ -38,11 +37,6 @@ SOLUTION_FIELDS = ("solution", "answer_type", "extracted_answer", "source")
 ASDIV_REVISION = "883f90a9a65bf00304ba8f37423910fe743abc47"
 NUMINA_INEQUALITY = re.compile(r"[<>≤≥]|\\(?:leqslant|geqslant|leq|geq|le|ge|lt|gt)\b")
 ASDIV_UNITS = re.compile(r"\s*\([^)]*\)\s*$")
-HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
-HARDMATH_SYMBOLIC_TYPE = "nondimensionalization_symbolic"
-HARDMATH_SYMBOLIC_COEFFICIENTS = ("a_1", "a_2", "a_3")
-HARDMATH_POSITIVE_PREMISE = "Assume $a_1$, $a_2$, and $a_3$ are positive."
-
 
 REFERENCE_CHECK = (
     "Check that the reference answer solves the complete public problem. Difficulty alone is not a quality defect."
@@ -95,19 +89,6 @@ against the question.
 {REFERENCE_CHECK}
 """
 
-HARDMATH_RUBRIC = """
-Check the question, reference solution, and ground_truths together. Symbolic regimes, approximations, boundary
-conditions, and equations are part of the task.
-
-Compare every requested regime or deliverable with the reference list. A key omitting a requested asymptotic regime is
-a concrete mismatch.
-
-Check limiting powers and coefficients before certifying asymptotic formulas; do not confuse necessary and sufficient
-regimes or invent precision requirements.
-
-This training source is not an evaluation benchmark. Hard mathematics alone is not a defect.
-"""
-
 HENDRYCKS_MATH_RUBRIC = """
 Preserve the complete algebra problem, domains, quantifiers, units, and requested answer form.
 
@@ -147,7 +128,7 @@ Flag contradictions or missing quantities that prevent a unique numeric answer.
 """
 
 
-def _fields(row: RawRow, keys: Sequence[str]) -> dict[str, Any]:
+def extract_fields(row: RawRow, keys: Sequence[str]) -> dict[str, Any]:
     return {key: row.data[key] for key in keys if key in row.data}
 
 
@@ -174,7 +155,7 @@ def convert_aime_1983_2024(row: RawRow, _context: ConversionContext) -> TaskSpec
         row,
         prompt=row.data.get("Question"),
         answer=row.data.get("Answer"),
-        evidence=_fields(row, ("ID", "Year", "Problem Number", "Part")),
+        evidence=extract_fields(row, ("ID", "Year", "Problem Number", "Part")),
     )
 
 
@@ -194,7 +175,7 @@ def convert_asdiv(row: RawRow, _context: ConversionContext) -> TaskSpec | Import
         row,
         prompt=f"{body}\n\n{question}",
         answer=ASDIV_UNITS.sub("", str(answer)),
-        evidence=_fields(row, ("Answer", "Formula", "Solution-Type", "Source", "Grade", "ID")),
+        evidence=extract_fields(row, ("Answer", "Formula", "Solution-Type", "Source", "Grade", "ID")),
     )
 
 
@@ -202,7 +183,7 @@ def convert_dapo_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     messages, reward = row.data.get("prompt"), row.data.get("reward_model")
     if not isinstance(messages, list) or not messages or not isinstance(reward, dict) or "ground_truth" not in reward:
         return source_defect("missing_prompt_or_reference", "prompt messages and reward_model ground_truth are required")
-    evidence = _fields(row, ("reward_model", "data_source", "ability", "extra_info"))
+    evidence = extract_fields(row, ("reward_model", "data_source", "ability", "extra_info"))
     return _message_math_task(row, messages, str(reward["ground_truth"]), evidence)
 
 
@@ -263,7 +244,7 @@ DEEPSCALER_REJECTED_PROBLEMS: frozenset[str] = frozenset(
 def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     problem, reference = row.data.get("problem"), row.data.get("answer")
     if not isinstance(problem, str):
-        return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
+        return math_answer_task(row, prompt=problem, answer=reference, evidence=extract_fields(row, SOLUTION_FIELDS))
     key = _problem_key(problem)
     if key in DEEPSCALER_REJECTED_PROBLEMS:
         return source_defect(
@@ -271,13 +252,13 @@ def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | I
         )
     corrected = DEEPSCALER_REFERENCE_FIXES.get(key)
     if corrected is None or corrected == reference:
-        return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
+        return math_answer_task(row, prompt=problem, answer=reference, evidence=extract_fields(row, SOLUTION_FIELDS))
     # A hand-verified wrong label: grade against the corrected value and keep the shipped label as evidence.
     return math_answer_task(
         row,
         prompt=problem,
         answer=corrected,
-        evidence={**_fields(row, SOLUTION_FIELDS), "shipped_reference": reference},
+        evidence={**extract_fields(row, SOLUTION_FIELDS), "shipped_reference": reference},
     )
 
 
@@ -288,56 +269,6 @@ def convert_gsm8k(row: RawRow, _context: ConversionContext) -> TaskSpec | Import
     return math_answer_task(row, prompt=question, answer=answer.rsplit("####", 1)[-1], evidence={"answer": answer})
 
 
-def convert_hardmath(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    question, shipped = row.data.get("question"), row.data.get("ground_truths")
-    if not isinstance(question, str) or not isinstance(shipped, str):
-        return source_defect("missing_prompt_or_reference", "question and ground_truths strings are required")
-    kind = row.data.get("question_type")
-    if kind == HARDMATH_SYMBOLIC_TYPE and row.data.get("source") == HARDMATH_SYMBOLIC_SOURCE:
-        answer = shipped
-        if not all(name in question for name in ("a_{1}", "a_{2}", "a_{3}")):
-            return source_defect("invalid_question", "Symbolic nondimensionalization requires the three coefficients")
-        if not hardmath.symbolic_target_matches(question):
-            rejection = hardmath.Rejection.NONDIMENSIONALIZATION_TARGET_MISMATCH
-            return source_defect(rejection.value, hardmath.REJECTION_DETAILS[rejection])
-        boxed = extract_boxed(answer)
-        if not boxed or not boxed.startswith(r"\epsilon="):
-            return source_defect("invalid_reference", "Symbolic nondimensionalization requires an epsilon equation")
-        return math_answer_task(
-            row,
-            prompt=f"{question}\n\n{HARDMATH_POSITIVE_PREMISE}",
-            answer=boxed.removeprefix(r"\epsilon="),
-            evidence=_fields(row, ("question", *SOLUTION_FIELDS)),
-            positive_symbols=HARDMATH_SYMBOLIC_COEFFICIENTS,
-        )
-    if kind == HARDMATH_SYMBOLIC_TYPE:
-        return source_defect("invalid_question", "Symbolic nondimensionalization requires the poly1_train source")
-    extracted = row.data.get("extracted_answer")
-    derivation = hardmath.repair(kind, question, shipped, extracted if isinstance(extracted, str) else "")
-    if isinstance(derivation, hardmath.Rejection):
-        reject = unsupported if derivation in hardmath.UNSUPPORTED_REJECTIONS else source_defect
-        return reject(derivation.value, hardmath.REJECTION_DETAILS[derivation])
-    # The shipped answer is a numerical fit over a finite window, so it is kept as evidence only.
-    evidence = {**_fields(row, SOLUTION_FIELDS), "shipped_reference": shipped, "derived_reference": derivation.detail}
-    if kind == "nondimensionalization_numeric":
-        return numeric_answer_task(
-            row,
-            prompt=question,
-            answer=derivation.reference,
-            tolerance_abs=hardmath.DECIMAL_TOLERANCE,
-            tolerance_rel=0.0,
-            evidence=evidence,
-        )
-    instruction = hardmath.ROOT_ANSWER_INSTRUCTION if kind == "polynomial_roots" else hardmath.REGIME_ANSWER_INSTRUCTION
-    return math_answer_task(
-        row,
-        prompt=question,
-        answer=derivation.reference,
-        evidence=evidence,
-        answer_format=PlainText(instruction=instruction),
-    )
-
-
 def convert_hendrycks_math(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     solution = row.data.get("solution")
     if isinstance(solution, str) and r"\boxed" not in solution:
@@ -346,7 +277,7 @@ def convert_hendrycks_math(row: RawRow, _context: ConversionContext) -> TaskSpec
         row,
         prompt=row.data.get("problem"),
         answer=solution,
-        evidence=_fields(row, SOLUTION_FIELDS),
+        evidence=extract_fields(row, SOLUTION_FIELDS),
         answer_format=BOXED_ANSWER_FORMAT,
     )
 
@@ -381,7 +312,7 @@ def convert_rlvr_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     messages, expected = row.data.get("messages"), row.data.get("ground_truth")
     if not isinstance(messages, list) or not messages or not isinstance(expected, str):
         return source_defect("missing_prompt_or_reference", "messages and ground_truth strings are required")
-    return _message_math_task(row, messages, expected, _fields(row, ("dataset", "constraint_type", "constraint")))
+    return _message_math_task(row, messages, expected, extract_fields(row, ("dataset", "constraint_type", "constraint")))
 
 
 def convert_svamp(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -546,31 +477,6 @@ SOURCES = (
             origin=SourceOrigin.OPENAI,
             family="math-answer",
             tags=("rlvr", "single-turn", "benchmark", "license:mit", "gym/gsm8k"),
-        ),
-    ),
-    MathSource(
-        "hardmath",
-        HfSource(
-            "pafitis/HARDMath_processed_training",
-            "937e9f10356e31e854f6efb9a2507f1e200c8b25",
-            ("data/train-00000-of-00001.parquet",),
-            SourceFormat.PARQUET,
-        ),
-        convert_hardmath,
-        IntendedUse.TRAIN,
-        HARDMATH_RUBRIC,
-        # Version 2 derives each reference from the printed question instead of keeping the source's
-        # numerical fit, and drops the rows whose reference cannot be derived.
-        version="2",
-        info=SourceInfo(
-            data_restriction=DataRestriction.OPEN,
-            upstream_dataset="hardmath",
-            upstream_name="pafitis/HARDMath_processed_training",
-            subset=None,
-            build_path="MarinSkyRL",
-            origin=SourceOrigin.PAFITIS,
-            family="math-answer",
-            tags=("rlvr", "single-turn", "gym/aime"),
         ),
     ),
     MathSource(

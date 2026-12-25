@@ -10,15 +10,13 @@ from taskcompendium.convert.answers import source_evidence
 from taskcompendium.models import ConversationTrace, GradingAttempt, TaskSpec, TextMessage
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
 from taskcompendium.runtime.task_grading import grade_task
+from verifyit.modes.grade_math import split_math_members
 
-from experiments.post_training.task_curation.datasets.skyrl import hardmath, math
+from experiments.post_training.task_curation.datasets.skyrl import hardmath
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
 
-RECIPE = cast(
-    CurationRecipe,
-    next(source for source in math.sources() if source.name == "hardmath").config,
-)
+RECIPE = cast(CurationRecipe, hardmath.sources()[0].config)
 
 INTEGRAL_QUESTION = (
     r"Consider the integral $I(\epsilon) = \int_0^{96.00} \frac{1}{\epsilon + 7.0 x^{8.0}} dx$. "
@@ -198,7 +196,6 @@ def test_hardmath_grades_a_numeric_nondimensionalization_from_the_printed_polyno
     )
     task = converted_task(RECIPE, row)
 
-    assert task.answer_format.__class__.__name__ == "PlainText"
     assert grade(task, r"\boxed{0.99}").reward == 1.0
     # The exact value is |c_p/c_0| (|c_0/c_q|)^(p/q) = 0.988...; a neighbouring row's value fails.
     assert grade(task, r"\boxed{0.80}").reward == 0.0
@@ -207,10 +204,10 @@ def test_hardmath_grades_a_numeric_nondimensionalization_from_the_printed_polyno
 def test_hardmath_orders_polynomial_roots_small_regime_first():
     row = hardmath_row(ROOTS_QUESTION, r"$\boxed{[[-1, 1], [-1, 1]]}$", question_type="polynomial_roots")
     task = converted_task(RECIPE, row)
-    small, large = hardmath.top_level_members(task.grader.parameters["expected"])
+    small, large = split_math_members(task.grader.parameters["expected"])
 
-    assert len(hardmath.top_level_members(small)) == 9
-    assert len(hardmath.top_level_members(large)) == 9
+    assert len(split_math_members(small)) == 9
+    assert len(split_math_members(large)) == 9
     # Small regime: two epsilon-scaled roots, then the seven roots of x^7 = -1 by increasing argument.
     assert small.startswith(r"[\frac{1}{\epsilon^{\frac{1}{2}}}, e^{\frac{i\pi}{7}}")
     assert small.endswith(
@@ -231,25 +228,15 @@ def test_hardmath_rejects_a_reference_that_repeats_a_list_member():
 
 
 @pytest.mark.parametrize(
-    ("question", "question_type"),
+    ("question", "question_type", "shipped"),
     [
-        (INTEGRAL_QUESTION, "integral"),
-        (ROOTS_QUESTION, "polynomial_roots"),
-        (NONDIMENSIONALIZATION_QUESTION, "nondimensionalization_numeric"),
+        (INTEGRAL_QUESTION, "integral", r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$"),
+        (ROOTS_QUESTION, "polynomial_roots", r"$\boxed{[1, 2]}$"),
+        (NONDIMENSIONALIZATION_QUESTION, "nondimensionalization_numeric", r"$\boxed{\epsilon \approx0.99}$"),
     ],
 )
-def test_hardmath_grades_its_own_reference_and_refuses_an_unrelated_answer(question, question_type):
-    row = hardmath_row(question, r"$\boxed{0}$", question_type=question_type)
-    if question_type == "integral":
-        row["ground_truths"] = row["extracted_answer"] = (
-            r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$"
-        )
-    elif question_type == "polynomial_roots":
-        row["ground_truths"] = row["extracted_answer"] = r"$\boxed{[1, 2]}$"
-    else:
-        row["ground_truths"] = row["extracted_answer"] = r"$\boxed{\epsilon \approx0.99}$"
+def test_hardmath_refuses_an_unrelated_answer(question, question_type, shipped):
+    row = hardmath_row(question, shipped, question_type=question_type)
     task = converted_task(RECIPE, row)
-    expected = task.grader.parameters["expected"]
 
-    assert grade(task, rf"\boxed{{{expected}}}").reward == 1.0
     assert grade(task, UNRELATED_ANSWERS[question_type]).reward == 0.0

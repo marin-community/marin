@@ -1,12 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exact asymptotic references for the HARDMath RHS task families.
+"""Exact asymptotic references and the SkyRL source for the HARDMath RHS task families.
 
 ``pafitis/HARDMath_processed_training`` ships ground truths that are numerical fits over a
 finite parameter window rather than the asymptotes its prompts ask for. This module reads the
 public question text, derives the leading-order answer for the families where a closed form
-exists, and names the reason for every row whose reference cannot be derived.
+exists, names the reason for every row whose reference cannot be derived, and declares the
+SkyRL source that grades those references.
 """
 
 import math
@@ -15,6 +16,53 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from fractions import Fraction
+from typing import Any
+
+from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.convert.answers import math_answer_task, numeric_answer_task, source_defect, unsupported
+from taskcompendium.models import PlainText, TaskSpec
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from verifyit.modes.extract import extract_boxed
+from verifyit.modes.grade_math import split_math_members
+
+from experiments.post_training.task_curation.datasets.skyrl.math import (
+    SOLUTION_FIELDS,
+    MathSource,
+    extract_fields,
+    math_source,
+)
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
+
+
+class QuestionType(StrEnum):
+    """Upstream HARDMath ``question_type`` values the converter dispatches on."""
+
+    INTEGRAL = "integral"
+    POLYNOMIAL_ROOTS = "polynomial_roots"
+    NONDIMENSIONALIZATION_NUMERIC = "nondimensionalization_numeric"
+    NONDIMENSIONALIZATION_SYMBOLIC = "nondimensionalization_symbolic"
+    ODE = "ODE"
+
+
+HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
+HARDMATH_SYMBOLIC_TYPE = QuestionType.NONDIMENSIONALIZATION_SYMBOLIC.value
+HARDMATH_SYMBOLIC_COEFFICIENTS = ("a_1", "a_2", "a_3")
+HARDMATH_POSITIVE_PREMISE = "Assume $a_1$, $a_2$, and $a_3$ are positive."
+
+HARDMATH_RUBRIC = """
+Check the question, reference solution, and ground_truths together. Symbolic regimes, approximations, boundary
+conditions, and equations are part of the task.
+
+Compare every requested regime or deliverable with the reference list. A key omitting a requested asymptotic regime is
+a concrete mismatch.
+
+Check limiting powers and coefficients before certifying asymptotic formulas; do not confuse necessary and sufficient
+regimes or invent precision requirements.
+
+This training source is not an evaluation benchmark. Hard mathematics alone is not a defect.
+"""
 
 # Answer-contract instructions. The comparator splits a list reference at its top-level commas
 # and matches members in order, so the task must state the order and the delimiter. The integral
@@ -380,45 +428,35 @@ def derive_polynomial_roots(question: str) -> Derivation | Rejection:
     )
 
 
-def top_level_members(text: str) -> list[str]:
-    """Comma-separated members of a bracketed LaTeX list, ignoring commas nested in brackets."""
-    if not (text.startswith("[") and text.endswith("]")):
-        return [text]
-    depth = 0
-    members, start = [], 1
-    for index, character in enumerate(text[:-1]):
-        if index == 0:
-            depth = 1
-            continue
-        if character in "[{":
-            depth += 1
-        elif character in "]}":
-            depth -= 1
-        elif character == "," and depth == 1:
-            members.append(text[start:index].strip())
-            start = index + 1
-    members.append(text[start:-1].strip())
-    return members
+def _question_type(value: object) -> QuestionType | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return QuestionType(value)
+    except ValueError:
+        return None
 
 
 def duplicates_reference(reference: str) -> bool:
-    """Whether a list reference repeats a member, which ``_members_match`` can never satisfy."""
-    members = top_level_members(reference)
+    """Whether an ordered list reference repeats a member, which the list grader cannot satisfy."""
+    members = split_math_members(reference)
     return len(members) != len(set(members))
 
 
-def repair(kind: str, question: str, shipped: str, extracted: str = "") -> Derivation | Rejection:
+def repair(
+    question_type: QuestionType | None, question: str, shipped: str, extracted: str = ""
+) -> Derivation | Rejection:
     """Dispatch one row by its upstream ``question_type``; a ``Rejection`` names why it was dropped."""
-    if kind == "integral":
+    if question_type is QuestionType.INTEGRAL:
         derivation = derive_integral(question)
-    elif kind == "polynomial_roots":
+    elif question_type is QuestionType.POLYNOMIAL_ROOTS:
         derivation = derive_polynomial_roots(question)
-    elif kind == "nondimensionalization_numeric":
+    elif question_type is QuestionType.NONDIMENSIONALIZATION_NUMERIC:
         derivation = derive_nondimensionalization(question, shipped)
         if derivation is Rejection.NONDIMENSIONALIZATION_DISAGREES and extracted:
             # A few rows ship a truncated reference whose value survives in the extracted answer.
             derivation = derive_nondimensionalization(question, extracted)
-    elif kind == "ODE":
+    elif question_type is QuestionType.ODE:
         # The ODE prompts ask for a large-x expression past singularities that the ODE supplies no
         # continuation for, so the shipped pairs are unrelated fits joined together.
         return Rejection.ODE_NOT_DERIVABLE
@@ -429,3 +467,104 @@ def repair(kind: str, question: str, shipped: str, extracted: str = "") -> Deriv
     if duplicates_reference(derivation.reference):
         return Rejection.DUPLICATE_MEMBERS
     return derivation
+
+
+def _symbolic_nondimensionalization_task(row: RawRow, question: str, shipped: str) -> TaskSpec | ImportRejection:
+    if not all(name in question for name in ("a_{1}", "a_{2}", "a_{3}")):
+        return source_defect("invalid_question", "Symbolic nondimensionalization requires the three coefficients")
+    if not symbolic_target_matches(question):
+        rejection = Rejection.NONDIMENSIONALIZATION_TARGET_MISMATCH
+        return source_defect(rejection.value, REJECTION_DETAILS[rejection])
+    boxed = extract_boxed(shipped)
+    if not boxed or not boxed.startswith(r"\epsilon="):
+        return source_defect("invalid_reference", "Symbolic nondimensionalization requires an epsilon equation")
+    return math_answer_task(
+        row,
+        prompt=f"{question}\n\n{HARDMATH_POSITIVE_PREMISE}",
+        answer=boxed.removeprefix(r"\epsilon="),
+        evidence=extract_fields(row, ("question", *SOLUTION_FIELDS)),
+        positive_symbols=HARDMATH_SYMBOLIC_COEFFICIENTS,
+    )
+
+
+def _derived_task(
+    row: RawRow,
+    question: str,
+    question_type: QuestionType,
+    derivation: Derivation,
+    evidence: Mapping[str, Any],
+) -> TaskSpec | ImportRejection:
+    if question_type is QuestionType.NONDIMENSIONALIZATION_NUMERIC:
+        return numeric_answer_task(
+            row,
+            prompt=question,
+            answer=derivation.reference,
+            tolerance_abs=DECIMAL_TOLERANCE,
+            tolerance_rel=0.0,
+            evidence=evidence,
+        )
+    instruction = (
+        ROOT_ANSWER_INSTRUCTION if question_type is QuestionType.POLYNOMIAL_ROOTS else REGIME_ANSWER_INSTRUCTION
+    )
+    return math_answer_task(
+        row,
+        prompt=question,
+        answer=derivation.reference,
+        evidence=evidence,
+        answer_format=PlainText(instruction=instruction),
+    )
+
+
+def convert_hardmath(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    question, shipped = row.data.get("question"), row.data.get("ground_truths")
+    if not isinstance(question, str) or not isinstance(shipped, str):
+        return source_defect("missing_prompt_or_reference", "question and ground_truths strings are required")
+    question_type = _question_type(row.data.get("question_type"))
+    if question_type is QuestionType.NONDIMENSIONALIZATION_SYMBOLIC:
+        if row.data.get("source") != HARDMATH_SYMBOLIC_SOURCE:
+            return source_defect("invalid_question", "Symbolic nondimensionalization requires the poly1_train source")
+        return _symbolic_nondimensionalization_task(row, question, shipped)
+    extracted = row.data.get("extracted_answer")
+    derivation = repair(question_type, question, shipped, extracted if isinstance(extracted, str) else "")
+    if isinstance(derivation, Rejection):
+        reject = unsupported if derivation in UNSUPPORTED_REJECTIONS else source_defect
+        return reject(derivation.value, REJECTION_DETAILS[derivation])
+    assert question_type is not None
+    # The shipped answer is a numerical fit over a finite window, so it is kept as evidence only.
+    evidence = {
+        **extract_fields(row, SOLUTION_FIELDS),
+        "shipped_reference": shipped,
+        "derived_reference": derivation.detail,
+    }
+    return _derived_task(row, question, question_type, derivation, evidence)
+
+
+HARDMATH_SOURCE = MathSource(
+    "hardmath",
+    HfSource(
+        "pafitis/HARDMath_processed_training",
+        "937e9f10356e31e854f6efb9a2507f1e200c8b25",
+        ("data/train-00000-of-00001.parquet",),
+        SourceFormat.PARQUET,
+    ),
+    convert_hardmath,
+    IntendedUse.TRAIN,
+    HARDMATH_RUBRIC,
+    # Version 2 derives each reference from the printed question instead of keeping the source's
+    # numerical fit, and drops the rows whose reference cannot be derived.
+    version="2",
+    info=SourceInfo(
+        data_restriction=DataRestriction.OPEN,
+        upstream_dataset="hardmath",
+        upstream_name="pafitis/HARDMath_processed_training",
+        subset=None,
+        build_path="MarinSkyRL",
+        origin=SourceOrigin.PAFITIS,
+        family="math-answer",
+        tags=("rlvr", "single-turn", "gym/aime"),
+    ),
+)
+
+
+def sources() -> list[RlDataSource[CurationRecipe]]:
+    return [math_source(HARDMATH_SOURCE)]
