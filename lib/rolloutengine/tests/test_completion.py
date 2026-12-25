@@ -11,7 +11,7 @@ import pytest
 
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
-from rolloutengine.models import ModelRequest, ModelResponseError, TokenUsage
+from rolloutengine.models import ModelRequest, ModelResponseError, TokenUsage, session_id_scope
 
 
 @pytest.mark.asyncio
@@ -34,16 +34,15 @@ async def test_completion_transport_sends_exact_input_without_chat_template(toke
         )
 
     options = {"temperature": 0, "top_p": 1, "max_tokens": 3, "stop": ["END"], "seed": 7, "extra_body": {"top_k": 11}}
-    request = ModelRequest(
-        ({"role": "user", "content": "  café\n\nAnswer:"},), options, prompt_token_ids=token_ids, session_id="attempt-1"
-    )
+    request = ModelRequest(({"role": "user", "content": "  café\n\nAnswer:"},), options, prompt_token_ids=token_ids)
     async with openai.AsyncOpenAI(
         api_key="test",
         base_url="http://completion.test/v1",
         max_retries=0,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
     ) as client:
-        turn = await CompletionModel(client, "fixture")(request)
+        with session_id_scope("attempt-1"):
+            turn = await CompletionModel(client, "fixture")(request)
     assert requests == [
         (
             "/v1/completions",

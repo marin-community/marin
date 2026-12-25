@@ -67,7 +67,7 @@ class ChatModel:
         reserved = sorted(RESERVED_OPTIONS.intersection(options.keys() | extra_body.keys()))
         if reserved:
             raise ValueError(f"The chat model sets these request fields itself: {reserved}")
-        extra_headers = pop_request_extra_headers(options, request.session_id)
+        extra_headers = pop_request_extra_headers(options)
         arguments: dict[str, Any] = {
             **({} if self.max_tokens is None else {"max_tokens": self.max_tokens}),
             **options,

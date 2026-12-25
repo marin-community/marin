@@ -4,7 +4,9 @@
 """The core types: model requests and turns, rollout records and events, exceptions, and the task rollout spec."""
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
@@ -50,10 +52,23 @@ class Continuation:
 SESSION_ID_HEADER = "X-Session-ID"
 """HTTP header carrying the attempt's stable routing key for session-aware DP servers."""
 
+_SESSION_ID: ContextVar[str | None] = ContextVar("rolloutengine_session_id", default=None)
 
-def pop_request_extra_headers(options: dict[str, Any], session_id: str | None) -> dict[str, str]:
-    """Pop ``extra_headers`` from ``options`` and attach ``X-Session-ID`` when ``session_id`` is set."""
+
+@contextmanager
+def session_id_scope(session_id: str) -> Iterator[None]:
+    """Bind ``session_id`` for all model requests issued within the current async task tree."""
+    token = _SESSION_ID.set(session_id)
+    try:
+        yield
+    finally:
+        _SESSION_ID.reset(token)
+
+
+def pop_request_extra_headers(options: dict[str, Any]) -> dict[str, str]:
+    """Pop ``extra_headers`` from ``options`` and attach ``X-Session-ID`` when a rollout session is active."""
     headers: dict[str, str] = dict(options.pop("extra_headers", None) or {})
+    session_id = _SESSION_ID.get()
     if session_id is not None:
         headers[SESSION_ID_HEADER] = session_id
     return headers
@@ -79,8 +94,6 @@ class ModelRequest:
     """A full prompt that the harness pinned. Serve it unchanged."""
     submission_schema: dict[str, Any] | None = None
     """The harness's advertised raw JSON contract, for diagnostics rather than constrained decoding."""
-    session_id: str | None = None
-    """Stable routing key for the attempt, forwarded as ``X-Session-ID`` by HTTP model transports."""
 
 
 @dataclass(frozen=True)
