@@ -196,6 +196,7 @@ class SourceOrigin(StrEnum):
     RST = "RST"
     SCALE_AI = "ScaleAI"
     SHUNZOU05 = "shunzou05"
+    SPREADSHEET_RL = "Spreadsheet-RL"
     SWE_REBENCH = "SWE-rebench"
     SYNTHLABS = "SynthLabs"
     TRL = "TRL"
