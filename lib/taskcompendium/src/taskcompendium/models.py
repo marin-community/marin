@@ -936,20 +936,18 @@ _SCRIPT_GRADER_NULLABLE_FIELDS = frozenset(
 """Script grader fields whose declared type admits null, so a serialized null is data for them."""
 
 
-def _without_unrepresentable_grader_nulls(grader: dict[str, Any]) -> dict[str, Any]:
-    """Drop an explicit null a script grader carries on a field whose declared type cannot hold it.
+_SCRIPT_GRADER_KIND: str = ScriptGrader.model_fields["kind"].default
 
-    Publishers in a sibling schema serialize fields they left unset as explicit nulls. A null carries
-    no data, so a field the schema declares non-nullable is treated as absent and takes its default.
-    Nullable fields keep their null: ``answer_path: null`` is a grader that reads no answer file.
-    """
-    if grader.get("kind", "script") != "script":
+
+def _without_unrepresentable_grader_nulls(grader: dict[str, Any]) -> dict[str, Any]:
+    """Drop explicit nulls on non-nullable script-grader fields while keeping nullable nulls."""
+    if grader.get("kind", _SCRIPT_GRADER_KIND) != _SCRIPT_GRADER_KIND:
         return grader
     return {key: value for key, value in grader.items() if value is not None or key in _SCRIPT_GRADER_NULLABLE_FIELDS}
 
 
 def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema; return others unchanged.
+    """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema.
 
     Schema 0.30 is the only upgradable version. Its graders named a fresh grading machine with
     ``environment``, ``collect`` and ``artifacts``; the upgrade moves them into a ``GraderMachine``
@@ -961,6 +959,9 @@ def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
     Populations published from a sibling schema also serialize fields this schema never defined
     as explicit nulls. A null carries no data, so the upgrade drops it; a non-null unknown value
     is kept and fails validation rather than silently losing its meaning.
+
+    For every schema version, a script grader's explicit null on a field whose declared type
+    cannot hold null is dropped so the field takes its default; nullable fields keep their null.
     """
     if payload.get("schema_version") == UPGRADABLE_SCHEMA_VERSION:
         payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
