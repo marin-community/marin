@@ -8,6 +8,20 @@ A task must run in the environment its archive specifies.
 spec does not carry, which happens when a conversion replaces it.
 
 The rule applies to agentic tasks: a conversation-only task needs no machine.
+
+``compile_package_environment`` replays a Dockerfile that no builder can fetch as
+its digest-pinned base image plus a start-time overlay, so one base image serves
+every package built from it. ``ENV``, ``WORKDIR``, ``RUN`` and ``COPY`` replay in
+Dockerfile order; the overlay runs before the package's own setup command, the way
+Harbor runs ``[environment].setup`` after building the image.
+
+Three replay details follow the overlay's generic reading of the Dockerfile rather
+than the base image's own configuration: the replay starts in ``/``, ``ENV``
+expansion reads ``ENVIRONMENT_EXPANSION_DEFAULTS`` until the Dockerfile sets a
+variable, and a replayed ``RUN`` executes under the task's network policy. A
+Dockerfile whose build depends on its base's workdir or ``PATH``, or on network
+access the task declares off, replays with those values instead; a package that
+cannot replay at all raises ``EnvironmentLoweringError`` and defers.
 """
 
 import json
@@ -46,6 +60,8 @@ _ENV_VARIABLE = re.compile(r"(?<!\\)\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
 _META_INSTRUCTIONS = frozenset({"CMD", "ENTRYPOINT", "LABEL", "EXPOSE", "STOPSIGNAL", "HEALTHCHECK", "MAINTAINER"})
+DOCKERFILE_RUN_FLAGS = ("--mount", "--network", "--security")
+"""BuildKit's ``RUN`` flags, which carry build-time credentials and mounts no overlay reproduces."""
 _ROOT_USERS = frozenset({"root", "0", "0:0"})
 
 
@@ -349,6 +365,8 @@ def compile_package_environment(
                 raise EnvironmentLoweringError("requires_reserved_setup_path_support")
             raw = instruction.script_arguments
             stripped = raw.lstrip()
+            if stripped.startswith(DOCKERFILE_RUN_FLAGS):
+                raise EnvironmentLoweringError("requires_run_flags_support")
             if stripped.startswith("["):
                 try:
                     parsed_run = json.loads(stripped)

@@ -34,7 +34,7 @@ from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     convert_scale_swe,
     scale_swe_package,
 )
-from experiments.post_training.task_curation.environment_fidelity import SETUP_ROOT
+from experiments.post_training.task_curation.environment_fidelity import SETUP_ROOT, PackageOverlay
 from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
 from experiments.post_training.task_curation.pipeline import HarborRepoSource
 from experiments.post_training.task_curation.source import TaskFormat
@@ -256,7 +256,7 @@ def test_rts_packages_consolidate_onto_a_pinned_base_with_a_setup_overlay(monkey
         NORMALIZED_MEMORY_MB,
         NORMALIZED_STORAGE_MB,
     )
-    assert requirements.setup_commands[-1] == f"sh /setup_files/{OVERLAY_SCRIPT}"
+    assert requirements.setup_commands[0] == f"sh /setup_files/{OVERLAY_SCRIPT}"
     assert requirements.environment_variables["DEBIAN_FRONTEND"] == "noninteractive"
     worker = {resource.path: resource for resource in task.resources.worker}
     assert f"setup_files/{OVERLAY_ARCHIVE}" in worker
@@ -298,6 +298,30 @@ def test_packages_differing_only_in_dockerfile_share_one_snapshot_identity(monke
         )
 
 
+def test_the_overlay_replays_before_the_package_setup_command(monkeypatch):
+    """Harbor runs [environment].setup after building the image, so the replay leads the setup list."""
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    plain = convert_package(package_row(PACKAGE), ConversionContext({}, None))
+    assert not isinstance(plain, ImportRejection)
+    requirements = plain.environment_requirements.model_copy(
+        update={"setup_commands": (*plain.environment_requirements.setup_commands, "mkdir -p /task/configured")}
+    )
+    overlay = PackageOverlay(
+        base_reference="ubuntu:22.04",
+        workdir="/task",
+        environment_variables={},
+        setup_script="#!/bin/sh\n",
+        fixture_files={},
+    )
+
+    task = harbor_cohorts._overlay_task(plain.model_copy(update={"environment_requirements": requirements}), overlay)
+
+    assert task.environment_requirements.setup_commands == (
+        f"sh {SETUP_ROOT}/{OVERLAY_SCRIPT}",
+        *requirements.setup_commands,
+    )
+
+
 def test_overlay_fixtures_preserve_bytes_and_executable_mode(monkeypatch):
     monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
     dockerfile = "FROM ubuntu:22.04\nWORKDIR /app\nCOPY run.sh /usr/local/bin/run.sh\n"
@@ -325,6 +349,14 @@ def test_overlay_fixtures_preserve_bytes_and_executable_mode(monkeypatch):
         (
             "FROM ubuntu:22.04\nCOPY --from=example.test/base@sha256:" + "b" * 64 + " /a /b\n",
             "requires_copy_flags_support",
+        ),
+        (
+            "FROM ubuntu:22.04\nRUN --mount=type=cache,target=/root/.cache pip install fixture\n",
+            "requires_run_flags_support",
+        ),
+        (
+            "FROM ubuntu:22.04\nRUN --network=none pip install fixture\n",
+            "requires_run_flags_support",
         ),
     ],
 )

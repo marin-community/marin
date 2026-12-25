@@ -228,6 +228,12 @@ def lower_directory(directory: Path, row: RawRow, job: JobSettings = JobSettings
 
 
 def _normalized_requirements(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
+    """Place the task on the cohort's one shape so each base image is one snapshot identity.
+
+    Shellbox names a snapshot after its image and its rounded resources, so the cohort
+    pins every task to ``NORMALIZED_CPUS``, ``NORMALIZED_MEMORY_MB`` and
+    ``NORMALIZED_STORAGE_MB`` and admits a package's larger declaration at that shape.
+    """
     return requirements.model_copy(
         update={
             "cpus": NORMALIZED_CPUS,
@@ -261,7 +267,7 @@ def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
         update={
             "docker_image": pinned,
             "docker_build": None,
-            "setup_commands": (*requirements.setup_commands, setup_command),
+            "setup_commands": (setup_command, *requirements.setup_commands),
             "environment_variables": {
                 **overlay.environment_variables,
                 **requirements.environment_variables,
