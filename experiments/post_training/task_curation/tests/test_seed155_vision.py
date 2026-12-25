@@ -21,7 +21,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import RawRow
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.datasets import seed155_vision
@@ -40,9 +40,13 @@ CUA_GYM_DOCKERFILE = (
 
 
 CUA_GYM_COMMANDS = (DISPLAY_SETUP, "python3 /home/user/initial_setup.py")
+CUA_GYM_VALID_SETUP = "import openpyxl\nopenpyxl.Workbook().save('/home/user/out.xlsx')\n"
 
 
-def _cua_gym_task(setup_commands: tuple[str, ...] = (*CUA_GYM_COMMANDS, WORKBOOK_CAPTURE)) -> TaskSpec:
+def _cua_gym_task(
+    setup_commands: tuple[str, ...] = (*CUA_GYM_COMMANDS, WORKBOOK_CAPTURE),
+    setup_script: str = CUA_GYM_VALID_SETUP,
+) -> TaskSpec:
     return TaskSpec(
         id="xlangai_cua_gym:test",
         context=ConversationInput(events=(TextMessage(role="user", content="Use the desktop tools."),)),
@@ -55,7 +59,7 @@ def _cua_gym_task(setup_commands: tuple[str, ...] = (*CUA_GYM_COMMANDS, WORKBOOK
         answer_format=PlainText(),
         grader=NoGrader(reason="test"),
         source=Source(dataset="open-athena/test", revision="rev", row="0", importer_revision="2026.12.24.2"),
-        resources=ResourceGroups(worker=(inline_resource("home/user/initial_setup.py", b"print('init')"),)),
+        resources=ResourceGroups(worker=(inline_resource("home/user/initial_setup.py", setup_script.encode()),)),
     )
 
 
@@ -117,3 +121,26 @@ def test_cua_gym_setup_is_staged_under_setup_files_for_the_start_probe(has_workb
     )
     assert "python3-tk fonts-dejavu-core dbus-x11 procps chromium" in dockerfile_text
     assert "RUN ln -sf /usr/bin/chromium /usr/local/bin/google-chrome" in dockerfile_text
+
+
+@pytest.mark.parametrize(
+    ("setup_script", "expected_reason"),
+    [
+        ("import pymupdf\nprint('missing module')\n", "unsupported_setup_dependencies"),
+        ("import subprocess\nsubprocess.Popen(['code', '/home/user'])\n", "unsupported_setup_binary"),
+        ("while True:\n    pass\n", "unsupported_setup_interaction"),
+        ("path = '/home/user/out.xlsx'\nprint(path)\n", "missing_workbook_creation"),
+        ("print('/home/user/one.xlsx', '/home/user/two.xlsx')\n", "ambiguous_workbook_capture"),
+    ],
+)
+def test_cua_gym_conversion_rejects_setups_the_image_cannot_run(setup_script, expected_reason):
+    task = _cua_gym_task(setup_script=setup_script)
+    rejected = seed155_vision.convert_cua_gym_row(
+        RawRow(id="0", source=task.source, data={"task_spec": task.model_dump_json()}),
+        ConversionContext(inputs={}, grader_environment=None),
+    )
+
+    assert isinstance(rejected, ImportRejection)
+    assert rejected.kind == ImportFailureKind.UNSUPPORTED
+    assert rejected.reason == expected_reason
+    assert task.id in rejected.detail
