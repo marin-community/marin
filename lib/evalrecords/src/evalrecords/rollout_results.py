@@ -37,7 +37,8 @@ SCORE_REVISION = "2026.12.14.1"
 # rolloutengine's stop reasons for rollouts that hit a token limit or turn-time limit.
 LENGTH_STOP_REASON = "length"
 TIMEOUT_STOP_REASON = "total_turn_timeout"
-TIMEOUT_STOP_REASONS = frozenset({TIMEOUT_STOP_REASON, "total_tool_time"})
+TOOL_TIME_STOP_REASON = "total_tool_time"
+TIMEOUT_STOP_REASONS = frozenset({TIMEOUT_STOP_REASON, TOOL_TIME_STOP_REASON})
 
 
 def upgraded_protocol(payload: Any) -> Any:

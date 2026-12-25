@@ -175,16 +175,13 @@ class EpisodeLimits(EvaluationModel):
     model_turn_timeout: float | None = Field(gt=0)
     total_turn_timeout: float | None = Field(gt=0)
     """The agent's wall-clock time budget. Reaching it ends the episode, which is still graded."""
-    total_tool_time: float | None = Field(default=None, gt=0)
-    """The agent's cumulative tool-turn time budget, excluding model inference time. Reaching it still grades."""
     verifier_timeout: float | None = Field(gt=0)
     attempt_timeout: float | None = Field(gt=0)
     """The infrastructure backstop. An expired attempt is an infrastructure failure, retried on resume."""
 
     @model_validator(mode="after")
     def check_backstop(self) -> "EpisodeLimits":
-        agent = self.total_turn_timeout if self.total_turn_timeout is not None else self.total_tool_time
-        verifier, attempt = self.verifier_timeout, self.attempt_timeout
+        agent, verifier, attempt = self.total_turn_timeout, self.verifier_timeout, self.attempt_timeout
         if agent is not None and verifier is not None and attempt is not None and agent + verifier >= attempt:
             raise ValueError("The attempt timeout must exceed the agent and verifier timeouts")
         return self

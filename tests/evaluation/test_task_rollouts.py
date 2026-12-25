@@ -20,6 +20,7 @@ import httpx
 import openai
 import pytest
 from evalrecords.records import (
+    AgentTimeoutClock,
     CuratedRef,
     CuratedSettings,
     EvalRef,
@@ -3152,7 +3153,7 @@ def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimite
     )
     assert evaluation.episode_limits(config, unlimited_task, inputs).model_turn_timeout is None
 
-    tool_clock_config = config.model_copy(update={"agent_timeout_clock": "tool"})
+    tool_clock_config = config.model_copy(update={"agent_timeout_clock": AgentTimeoutClock.TOOL})
     tool_resolved = evaluation.episode_limits(tool_clock_config, operation, inputs)
     assert tool_resolved.total_turn_timeout is None
     assert tool_resolved.total_tool_time == 3600

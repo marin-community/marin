@@ -603,19 +603,12 @@ class _Recorder:
     def finish(self) -> None:
         self._end_step(done=True, observations=self.step_observations, token_ids=None, waited=self._waited())
 
-    def stop_at_turn_deadline(self) -> None:
+    def stop_at_deadline(self, *, reason: str, no_response_reason: str) -> None:
         if not self.stopped:
-            self.stop_reason = TOTAL_TURN_TIMEOUT_STOP_REASON
+            self.stop_reason = reason
         self.stopped = True
         if not self.has_response:
-            self.no_response_reason = "Turn deadline expired before the first response"
-
-    def stop_at_tool_time_limit(self) -> None:
-        if not self.stopped:
-            self.stop_reason = TOTAL_TOOL_TIME_STOP_REASON
-        self.stopped = True
-        if not self.has_response:
-            self.no_response_reason = "Tool-time limit expired before the first response"
+            self.no_response_reason = no_response_reason
 
     def rollout(self, rollout_id: str, outputs: dict[str, bytes]) -> Rollout:
         conversations = list(self.earlier)
@@ -668,10 +661,16 @@ async def _run_harness(
     if recorder.model_error is not None and refused:
         return RolloutOperation.MODEL, recorder.model_error
     if refused and total.expired():
-        recorder.stop_at_turn_deadline()
+        recorder.stop_at_deadline(
+            reason=TOTAL_TURN_TIMEOUT_STOP_REASON,
+            no_response_reason="Turn deadline expired before the first response",
+        )
         return None
     if refused and total_tool.expired():
-        recorder.stop_at_tool_time_limit()
+        recorder.stop_at_deadline(
+            reason=TOTAL_TOOL_TIME_STOP_REASON,
+            no_response_reason="Tool-time limit expired before the first response",
+        )
         return None
     if failure is None or (refused and recorder.stopped):
         # A limit, or a model that rejected a request for its context, can end the attempt before the first turn.

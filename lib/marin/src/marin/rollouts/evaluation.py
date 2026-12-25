@@ -673,14 +673,14 @@ def episode_limits(config: EvaluationRunConfig, operation: AgentEpisode, inputs:
     run_timeout = config.limits.model_turn_timeout
     if limits.model_turn_timeout is not None and run_timeout is not None:
         overrides["model_turn_timeout"] = max(limits.model_turn_timeout, run_timeout)
-    if config.agent_timeout_clock is AgentTimeoutClock.TOOL:
-        budget = limits.total_turn_timeout if limits.total_turn_timeout is not None else limits.total_tool_time
-        if config.agent_timeout is not None:
-            budget = min(budget or config.agent_timeout, config.agent_timeout)
+    budget = limits.total_turn_timeout
+    if config.agent_timeout is not None:
+        budget = min(budget or config.agent_timeout, config.agent_timeout)
+    if config.agent_timeout_clock == AgentTimeoutClock.TOOL:
         overrides["total_turn_timeout"] = None
         overrides["total_tool_time"] = budget
     elif config.agent_timeout is not None:
-        overrides["total_turn_timeout"] = min(limits.total_turn_timeout or config.agent_timeout, config.agent_timeout)
+        overrides["total_turn_timeout"] = budget
     return config.limits.model_copy(update=overrides)
 
 
