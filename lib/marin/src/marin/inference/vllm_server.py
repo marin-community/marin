@@ -185,9 +185,9 @@ _LINUX_PROC_ROOT = "/proc"
 _HOST_PLATFORM = sys.platform
 _LINUX_DEAD_PROCESS_STATES = frozenset({"X", "Z"})
 _VLLM_METRICS_SERVICE = "vllm"
-# The representative eight-engine standard contract contains 1,024 samples. Keep
-# optional additions bounded by the same post-selection envelope.
-_VLLM_METRIC_SAMPLE_LIMIT = 2048
+# A 16-engine DP server emits ~2,080 standard samples per scrape (~130 per engine).
+# 8,192 leaves headroom for up to 32+ DP engines plus speculative-decoding families.
+_VLLM_METRIC_SAMPLE_LIMIT = 8192
 
 
 class _ProcessGroupStatus(StrEnum):
