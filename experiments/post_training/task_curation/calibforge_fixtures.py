@@ -10,14 +10,38 @@ import io
 import json
 import shlex
 import tarfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from experiments.post_training.task_curation.environment_fidelity import dynamic_copy_error
+from experiments.post_training.task_curation.environment_fidelity import (
+    SETUP_ROOT,
+    copy_commands,
+    copy_target,
+    dynamic_copy_error,
+)
 
 FIXTURE_ARCHIVE = "calibforge-fixtures.tar.gz"
 SETUP_SCRIPT = "calibforge-initialize.sh"
-SETUP_ROOT = "/setup_files"
+
+NORMALIZED_CPUS = 2
+NORMALIZED_MEMORY_MB = 4096
+NORMALIZED_STORAGE_MB = 10240
+"""One machine shape for snapshot-safe cohorts, so one base image is one snapshot."""
+
+
+def pack_tar(files: Mapping[str, bytes], modes: Mapping[str, int]) -> bytes:
+    """Pack sorted files with native integer modes and zero gzip modification time."""
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode="w") as archive:
+        for name in sorted(files):
+            content = files[name]
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            info.mode = modes.get(name, 0o644)
+            archive.addfile(info, io.BytesIO(content))
+    return gzip.compress(payload.getvalue(), mtime=0)
+
 
 SHELL_METACHARACTERS = "$`;&|<>()*?[~"
 """Shell syntax a conservative setup step may not carry."""
@@ -44,26 +68,6 @@ class FixtureBundle:
 
 class DeferredEnvironment(ValueError):
     """A native recipe needs a lowering contract not yet qualified."""
-
-
-def copy_target(workdir: str, destination: str, source_count: int) -> tuple[str, bool]:
-    """Where Docker places one COPY inside the workdir, and whether it fills a directory.
-
-    A trailing slash or more than one source means Docker copies into the
-    destination directory rather than onto the destination path.
-    """
-    target = str(PurePosixPath(workdir) / destination)
-    return target, destination.endswith("/") or source_count > 1
-
-
-def copy_commands(staged: str, target: str, *, into_directory: bool) -> tuple[str, ...]:
-    """The setup lines that place one staged source at its target."""
-    if into_directory:
-        return ("mkdir -p " + shlex.quote(target), "cp -a " + staged + "/. " + shlex.quote(target + "/"))
-    return (
-        "mkdir -p " + shlex.quote(str(PurePosixPath(target).parent)),
-        "cp -a " + staged + " " + shlex.quote(target),
-    )
 
 
 def teardown_commands() -> tuple[str, str]:
