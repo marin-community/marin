@@ -224,6 +224,7 @@ class SourceOrigin(StrEnum):
     EXTREME1228 = "extreme1228"
     FINEENVS = "FineEnvs"
     XLANGAI = "xlangai"
+    BYTEDANCE_SEED = "ByteDance-Seed"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:

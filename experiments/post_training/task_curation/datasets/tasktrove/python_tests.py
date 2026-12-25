@@ -38,6 +38,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.execu
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.python_unit_tests import (
     convert as convert_unit_tests,
 )
+from experiments.post_training.task_curation.datasets.tasktrove.source_defects import MULTIFILE_SOURCE_ID
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
@@ -295,9 +296,10 @@ SOURCES = {
         ),
     ),
     "multifile": PythonTestsSource(
-        "DCAgent__exp_rpt_multifile-v3",
+        MULTIFILE_SOURCE_ID,
         convert_python_tests,
         MULTIFILE_RUBRIC,
+        version="10",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="DCAgent__exp_rpt_multifile-v3",
