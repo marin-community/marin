@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import sys
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -29,6 +29,7 @@ from skyrlrecipe import ContextBudget, RecipePatch, sections
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.sampling import EvalSamplingParams
 
+from experiments.models import ModelConfig, download_model
 from experiments.post_training import rl
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
@@ -49,16 +50,14 @@ from experiments.post_training.task_sets import task_set_ref
 DEFAULT_CHECKPOINT_PATH = (
     "s3://marin-rno2a/marin/checkpoints/snowball/packed-snowball-262k-16node/2026.12.17.2/hf/step-654"
 )
-ARM_A_CHECKPOINT_PATH = (
-    "s3://marin-rno2a/marin/checkpoints/snowball/packed-longctx-swap-262k-16node/2026.12.19.1/hf/step-654"
-)
+ARM_A_CHECKPOINT_PATH = "hf://open-athena/Marin-Snowball-67B-A2B-v0.2-SFT@d8bb05e65575df3270af16e842b883a6ec445ed7"
 RENO_CLUSTER = "cw-rno2a"
 MAX_PROMPT_TOKENS = 2048
 MINIMUM_LOOP_OCCURRENCES = 8
 
 _SMOKE_TASKS = task_set_ref("snowball-2k")
-_ARM_A_MATH_TASKS = "arm-a-doom-math@2026.12.22.1"
-_ARM_A_MIXED_TASKS = "arm-a-doom-mixed@2026.12.22.2"
+_ARM_A_MATH_TASKS = task_set_ref("arm-a-doom-math")
+_ARM_A_MIXED_TASKS = task_set_ref("arm-a-doom-mixed")
 _HELD_OUT = task_set_ref("eval-lite", "eval_lite")
 _ARM_A_BATCH_MIX = BatchMix(
     {
@@ -71,18 +70,45 @@ _ARM_A_BATCH_MIX = BatchMix(
 )
 
 
+_DEFAULT_CHECKPOINT_VERSION = "2026.12.19"
+
+
 def adopt_snowball_checkpoint(
     checkpoint_path: str,
     *,
     name: str | None = None,
-    version: str = "2026.12.19",
+    version: str | None = None,
+    default_version: str = _DEFAULT_CHECKPOINT_VERSION,
 ) -> ArtifactHfModel:
-    """Wrap any Snowball-architecture HF export URI as an immutable RL model source."""
+    """Wrap a Snowball-architecture checkpoint URI as an immutable RL model source.
+
+    Accepts ``hf://<repo_id>@<revision>`` (materialized lazily via
+    :func:`experiments.models.download_model`, where ``name`` and ``version`` must be
+    omitted) or an object-store HF export URI (adopted with optional ``name`` and
+    ``version``, defaulting to ``default_version``).
+    """
     uri = checkpoint_path.rstrip("/")
+    if uri.startswith("hf://"):
+        if name is not None or version is not None:
+            raise ValueError(
+                "name and version are only supported for object-store checkpoint URIs; "
+                "hf://<repo_id>@<revision> refs derive their artifact identity from the repo and revision"
+            )
+        repo_id, separator, revision = uri.removeprefix("hf://").partition("@")
+        if not repo_id or not separator or not revision:
+            raise ValueError(
+                f"HuggingFace checkpoint path must have form 'hf://<repo_id>@<revision>', got: {checkpoint_path!r}"
+            )
+        return ArtifactHfModel(
+            download_model(ModelConfig(hf_repo_id=repo_id, hf_revision=revision)),
+            MODEL_ID,
+            MODEL_REVISION,
+            relative_path="",
+        )
     digest = hashlib.sha256(uri.encode()).hexdigest()[:10]
     artifact_name = name or f"models/snowball-doom-init-{digest}"
     return ArtifactHfModel(
-        ArtifactStep.adopt(artifact_name, version, uri, kind=LevanterCheckpoint),
+        ArtifactStep.adopt(artifact_name, version or default_version, uri, kind=LevanterCheckpoint),
         MODEL_ID,
         MODEL_REVISION,
         relative_path="",
@@ -94,6 +120,7 @@ _DEFAULT_MODEL = adopt_snowball_checkpoint(
     name="models/packed-snowball-262k-16node-step654",
     version="2026.12.17.2",
 )
+_ARM_A_MODEL = adopt_snowball_checkpoint(ARM_A_CHECKPOINT_PATH)
 
 _CPU_OPTIMIZER_OFFLOAD = RecipePatch(
     trainer=sections.Trainer(
@@ -350,7 +377,7 @@ _PRESETS = (
     Preset(
         name="doom-math-16k",
         tasks=_ARM_A_MATH_TASKS,
-        model=_DEFAULT_MODEL,
+        model=_ARM_A_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
         wandb_entity="marin-community",
@@ -376,7 +403,7 @@ _PRESETS = (
         name="doom-mixed-16k",
         tasks=_ARM_A_MIXED_TASKS,
         batch_mix=_ARM_A_BATCH_MIX,
-        model=_DEFAULT_MODEL,
+        model=_ARM_A_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
         wandb_entity="marin-community",
@@ -402,7 +429,7 @@ _PRESETS = (
         name="doom-long-32k",
         tasks=_ARM_A_MIXED_TASKS,
         batch_mix=_ARM_A_BATCH_MIX,
-        model=_DEFAULT_MODEL,
+        model=_ARM_A_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
         wandb_entity="marin-community",
@@ -430,7 +457,7 @@ _PRESETS = (
     Preset(
         name="doom-eval-32k",
         tasks=_ARM_A_MIXED_TASKS,
-        model=_DEFAULT_MODEL,
+        model=_ARM_A_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
         wandb_entity="marin-community",
@@ -463,11 +490,20 @@ SNOWBALL_DOOM = ModelPresets(
 )
 
 
-def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, str, bool, list[str]]:
+@dataclass(frozen=True)
+class CheckpointCliArgs:
+    checkpoint_path: str | None
+    checkpoint_name: str | None
+    checkpoint_version: str | None
+    in_iris: bool
+    remaining: list[str]
+
+
+def extract_checkpoint_args(argv: list[str]) -> CheckpointCliArgs:
     """Strip --checkpoint-path / --checkpoint-name / --checkpoint-version / --in-iris before delegating."""
     checkpoint_path: str | None = None
     checkpoint_name: str | None = None
-    checkpoint_version = "2026.12.19"
+    checkpoint_version: str | None = None
     in_iris = False
     remaining: list[str] = []
     index = 0
@@ -497,7 +533,13 @@ def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, s
         else:
             remaining.append(arg)
             index += 1
-    return checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining
+    return CheckpointCliArgs(
+        checkpoint_path=checkpoint_path,
+        checkpoint_name=checkpoint_name,
+        checkpoint_version=checkpoint_version,
+        in_iris=in_iris,
+        remaining=remaining,
+    )
 
 
 _ALLOWED_PRIORITIES = frozenset({"interactive", "batch"})
@@ -521,26 +563,30 @@ def _run_in_iris(preset_name: str, init: ArtifactHfModel | None, *, priority: st
 
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining = _extract_checkpoint_args(raw)
+    parsed = extract_checkpoint_args(raw)
     init = (
-        adopt_snowball_checkpoint(checkpoint_path, name=checkpoint_name, version=checkpoint_version)
-        if checkpoint_path is not None
+        adopt_snowball_checkpoint(
+            parsed.checkpoint_path,
+            name=parsed.checkpoint_name,
+            version=parsed.checkpoint_version,
+        )
+        if parsed.checkpoint_path is not None
         else None
     )
-    if in_iris:
+    if parsed.in_iris:
         preset_name = "doom-smoke"
         priority: str | None = None
-        for idx, token in enumerate(remaining):
-            if token == "--preset" and idx + 1 < len(remaining):
-                preset_name = remaining[idx + 1]
+        for idx, token in enumerate(parsed.remaining):
+            if token == "--preset" and idx + 1 < len(parsed.remaining):
+                preset_name = parsed.remaining[idx + 1]
             elif token.startswith("--preset="):
                 preset_name = token.split("=", 1)[1]
-            elif token == "--priority" and idx + 1 < len(remaining):
-                priority = remaining[idx + 1]
+            elif token == "--priority" and idx + 1 < len(parsed.remaining):
+                priority = parsed.remaining[idx + 1]
             elif token.startswith("--priority="):
                 priority = token.split("=", 1)[1]
         return _run_in_iris(preset_name, init, priority=priority)
-    sys.argv = [sys.argv[0], *remaining]
+    sys.argv = [sys.argv[0], *parsed.remaining]
     return rl.main(SNOWBALL_DOOM, init=init)
 
 
