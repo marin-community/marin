@@ -854,15 +854,15 @@ def sources() -> list[RlDataSource]:
                 f" {REPAIR_COMMIT}. Upstream pin"
                 " ['LiberCoders/CLI-Gym@552945c5aaf07d9715549a798c98ee13bb5b7f06']."
                 " Private canonical release"
-                " open-athena/seed155-cli-gym-repair-2fb25f65@d0855ff5ba221e2596f09e8e372237e2ab521464."
+                " open-athena/seed155-cli-gym-repair-2fb25f65@bab3d8f64b165d0387cd1bdd9bfc00953ab1dd3a."
             ),
             "open-athena/seed155-cli-gym-repair-2fb25f65",
-            "d0855ff5ba221e2596f09e8e372237e2ab521464",
+            "bab3d8f64b165d0387cd1bdd9bfc00953ab1dd3a",
             1655,
             "e5678e9e5433e7826c99231faa960627e9300772f9a582c645d21f67182df930",
             ["apache-2.0"],
             "Upstream source license: apache-2.0",
-            release_version="2026.12.25.1",
+            release_version="2026.12.25.2",
         ),
         _release(
             "Nvidia:Nemotron-RL-Finance-Tool-Calling-v1",
@@ -901,19 +901,20 @@ def sources() -> list[RlDataSource]:
             ("agentic", "terminal"),
             (
                 "Approved #155 seed rollout task bindings converted to canonical TaskSpecs for"
-                " ProgramGym/programgym-1648: 8 distinct eligible keys from the approved v59/v58 manifests,"
-                " 0 excluded keys; proof hold lifted after #155 closed 8/8 with 32 Hublot-confirmed grades;"
-                f" repair commit {REPAIR_COMMIT}. Upstream pin"
+                " ProgramGym/programgym-1648: the four native workspace cases proven by #155 across all"
+                " eight teachers, from the approved v59/v58 manifests; proof hold lifted after #155 closed"
+                " 8/8 with 32 Hublot-confirmed grades; repair commit"
+                f" {REPAIR_COMMIT}. Upstream pin"
                 " ['ProgramGym/programgym-1648@f5316a06083461745124f8e12b290b4733356402']. Private canonical"
-                " release open-athena/seed155-programgym-programgym-1648@e11fe00318af3736b78c6e43ca42fb39ec2183ae."
+                " release open-athena/seed155-programgym-programgym-1648@e3e6e8101e71031054cd9fef4581cae621ff1d7b."
             ),
             "open-athena/seed155-programgym-programgym-1648",
-            "e11fe00318af3736b78c6e43ca42fb39ec2183ae",
-            8,
-            "37b829ba1a81e987f342a160e679268835be79d79369ee5b9b2d5233724c4e59",
+            "e3e6e8101e71031054cd9fef4581cae621ff1d7b",
+            4,
+            "b8cb21ee1095e499748f334a2a50b11de2bf97fda99258c37f78bf3a6cef25ce",
             ["mit"],
             "Upstream source license: mit",
-            release_version="2026.12.25.1",
+            release_version="2026.12.25.2",
         ),
         _cua_gym_source(),
     ]
