@@ -18,6 +18,7 @@ from taskcompendium.convert.answers import source_defect
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
+    GraderMachine,
     PlainText,
     ResourceGroups,
     TaskSpec,
@@ -227,17 +228,21 @@ def convert_zinc(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportR
     formula = heavy_atom_formula(smiles)
     if formula is None:
         return source_defect("invalid_smiles", "row has no parseable SMILES")
+    environment = docker_environment(ZINC_DOCKERFILE)
     return TaskSpec(
         id=row.id,
         source=row.source,
         context=ConversationInput(events=(TextMessage(role="user", content=ZINC_PROMPT.format(formula=formula)),)),
-        environment_requirements=docker_environment(ZINC_DOCKERFILE),
+        environment_requirements=environment,
         resources=ResourceGroups(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
+        # The SMILES verifier imports RDKit, which only this image provides; grading in process would
+        # raise a grading-infrastructure error for every row.
         grader=VerifyitGrader(
             mode="smiles",
             parameters={"heavy_atom_formula": formula, "require_canonical": True},
+            placement=GraderMachine(environment=environment),
         ),
         tags=("agentic", "chemistry", "smiles"),
     )

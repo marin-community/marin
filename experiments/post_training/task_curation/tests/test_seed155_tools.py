@@ -6,7 +6,7 @@ from collections import Counter
 
 from finestore.rl.licenses import LicenseCheckRule, check_license
 from taskcompendium.convert.answers import ImportRejection
-from taskcompendium.models import Source
+from taskcompendium.models import GraderMachine, Source
 
 from experiments.post_training.task_curation.datasets import seed155_tools
 from experiments.post_training.task_curation.pipeline import CurationRecipe
@@ -70,3 +70,7 @@ def test_zinc_recipe_converts_a_molecule_to_its_composition_prompt_and_grader():
     assert task.context.events[0].content.endswith("C2O")
     assert task.grader.mode == "smiles"
     assert task.grader.parameters == {"heavy_atom_formula": "C2O", "require_canonical": True}
+    # The verifier imports RDKit, so it grades in the image that carries it, not in process.
+    placement = task.grader.placement
+    assert isinstance(placement, GraderMachine)
+    assert placement.environment.docker_build == task.environment_requirements.docker_build
