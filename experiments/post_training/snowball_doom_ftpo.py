@@ -119,6 +119,7 @@ _DEFAULT_MODEL = adopt_snowball_checkpoint(
     name="models/packed-snowball-262k-16node-step654",
     version="2026.12.17.2",
 )
+_ARM_A_MODEL = adopt_snowball_checkpoint(ARM_A_CHECKPOINT_PATH)
 
 _CPU_OPTIMIZER_OFFLOAD = RecipePatch(
     trainer=sections.Trainer(
@@ -375,7 +376,7 @@ _PRESETS = (
     Preset(
         name="doom-math-16k",
         tasks=_ARM_A_MATH_TASKS,
-        model=_DEFAULT_MODEL,
+        model=_ARM_A_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
         wandb_entity="marin-community",
@@ -401,7 +402,7 @@ _PRESETS = (
         name="doom-mixed-16k",
         tasks=_ARM_A_MIXED_TASKS,
         batch_mix=_ARM_A_BATCH_MIX,
-        model=_DEFAULT_MODEL,
+        model=_ARM_A_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
         wandb_entity="marin-community",
@@ -427,7 +428,7 @@ _PRESETS = (
         name="doom-long-32k",
         tasks=_ARM_A_MIXED_TASKS,
         batch_mix=_ARM_A_BATCH_MIX,
-        model=_DEFAULT_MODEL,
+        model=_ARM_A_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
         wandb_entity="marin-community",
@@ -455,7 +456,7 @@ _PRESETS = (
     Preset(
         name="doom-eval-32k",
         tasks=_ARM_A_MIXED_TASKS,
-        model=_DEFAULT_MODEL,
+        model=_ARM_A_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
         wandb_entity="marin-community",

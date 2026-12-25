@@ -111,10 +111,10 @@ SNOWBALL_RLVR = ModelPresets(
 )
 
 
-def _extract_args(argv: list[str]) -> tuple[str | None, str | None, str, bool, list[str]]:
+def _extract_args(argv: list[str]) -> tuple[str | None, str | None, str | None, bool, list[str]]:
     checkpoint_path: str | None = None
     checkpoint_name: str | None = None
-    checkpoint_version = "2026.12.22"
+    checkpoint_version: str | None = None
     in_iris = False
     remaining: list[str] = []
     index = 0
@@ -213,6 +213,8 @@ def _run_in_iris(
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining = _extract_args(raw)
+    if checkpoint_path is not None and not checkpoint_path.startswith("hf://") and checkpoint_version is None:
+        checkpoint_version = "2026.12.22"
     init = (
         adopt_snowball_checkpoint(checkpoint_path, name=checkpoint_name, version=checkpoint_version)
         if checkpoint_path is not None
