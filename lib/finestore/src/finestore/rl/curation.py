@@ -219,6 +219,8 @@ class SourceOrigin(StrEnum):
     SCIENCE_ONE = "ScienceOne"
     YATIN = "Yatin"
     ZHONGZHI1228 = "Zhongzhi1228"
+    AI_INSTITUTE_BSC = "AI-Institute-BSC"
+    SAGAWA = "sagawa"
     PRAHA_LABS = "Praha-Labs"
     KYHE = "kyhe"
     ALEA_INSTITUTE = "alea-institute"
