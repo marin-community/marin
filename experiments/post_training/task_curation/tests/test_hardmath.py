@@ -40,6 +40,14 @@ MULTINOMIAL_QUESTION = (
     r"Consider the integral $I(\epsilon) = \int_0^{25.00} \frac{1}{\epsilon + 6.0 x^{7.0} + 6.0 x^{17.0}} dx$. "
     r"Develop analytical formulas that approximate $I(\epsilon)$ for different regimes of $\epsilon$."
 )
+MULTINOMIAL_REFERENCE = (
+    r"[\frac{\pi}{7\sin\left(\frac{\pi}{7}\right)}6^{-\frac{1}{7}}\epsilon^{-\frac{6}{7}}, \frac{25}{\epsilon}]"
+)
+LINEAR_TERM_QUESTION = (
+    r"Consider the integral $I(\epsilon) = \int_0^{84.00} \frac{1}{\epsilon + 9.0 x^{1.0} + 5.0 x^{7.0} + 1.0 x^{9.0} "
+    r"+ 6.0 x^{10.0}} dx$. "
+    r"Develop analytical formulas that approximate $I(\epsilon)$ for different regimes of $\epsilon$."
+)
 LAPLACE_QUESTION = (
     r"Consider the integral \par \begin{equation} I(x) = \int_{-0.5}^{-0.0} (-2.2) e^{+ x (- 0.8 t^{2} - 0.6 t)} "
     r"\, dt \end{equation} \par Develop an analytical formula for $I(x)$ that is accurate as $x \to \infty$."
@@ -117,19 +125,28 @@ def test_hardmath_accepts_an_equivalent_regrouping_of_the_integral_answer():
     assert grade(task, regrouped).reward == 1.0
 
 
-def test_hardmath_refuses_a_multinomial_integral_whose_small_limit_is_not_a_power():
+def test_hardmath_derives_a_multinomial_integrals_small_regime_from_its_lowest_degree_term():
+    row = hardmath_row(
+        MULTINOMIAL_QUESTION,
+        r"$\boxed{[\frac{0.9}{\epsilon^{0.94}}, \frac{0.77}{\epsilon^{0.86}}]}$",
+        question_type="integral",
+    )
+    task = converted_task(RECIPE, row)
+
+    assert grade(task, rf"\boxed{{{MULTINOMIAL_REFERENCE}}}").reward == 1.0
+    # The shipped pair puts the estimate from 6 x^17 first; near x = 0, 6 x^7 sets the small-epsilon term.
+    assert grade(task, r"\boxed{[\frac{0.9}{\epsilon^{0.94}}, \frac{0.77}{\epsilon^{0.86}}]}").reward == 0.0
+
+
+def test_hardmath_refuses_an_integral_whose_lowest_degree_term_is_linear():
     result = convert_row(
         RECIPE,
-        hardmath_row(
-            MULTINOMIAL_QUESTION,
-            r"$\boxed{[\frac{0.9}{\epsilon^{0.94}}, \frac{0.77}{\epsilon^{0.86}}]}$",
-            question_type="integral",
-        ),
+        hardmath_row(LINEAR_TERM_QUESTION, r"$\boxed{[\frac{1.0}{\epsilon^{0.9}}, 0.17]}$", question_type="integral"),
     )
     rejected = rejection(result)
 
     assert rejected.kind is ImportFailureKind.SOURCE_DEFECT
-    assert rejected.reason == "integral_small_epsilon_limit_is_constant"
+    assert rejected.reason == "integral_small_epsilon_limit_is_logarithmic"
 
 
 def test_hardmath_refuses_a_laplace_integral_without_a_closed_form_maximum():

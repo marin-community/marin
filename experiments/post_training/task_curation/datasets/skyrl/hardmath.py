@@ -17,12 +17,14 @@ from enum import StrEnum
 from fractions import Fraction
 
 # Answer-contract instructions. The comparator splits a list reference at its top-level commas
-# and matches members in order, so the task must state the order and the delimiter.
+# and matches members in order, so the task must state the order and the delimiter. The integral
+# instruction names both limits because the source's solutions call an intermediate regime
+# "large epsilon" and give L/epsilon only for "very large epsilon".
 REGIME_ANSWER_INSTRUCTION = (
     "Put your final answer within \\boxed{} as one comma-separated list holding two formulas, in the "
-    "order asked: the small-$\\epsilon$ regime first, then the large-$\\epsilon$ regime. Write every "
-    "constant exactly, as a fraction, $\\pi$, or a power of the printed coefficients; a decimal "
-    "approximation is graded wrong."
+    "order asked: the leading term as $\\epsilon \\to 0$ first, then the leading term as "
+    "$\\epsilon \\to \\infty$. Write every constant exactly, as a fraction, $\\pi$, or a power of the "
+    "printed coefficients; a decimal approximation is graded wrong."
 )
 ROOT_ANSWER_INSTRUCTION = (
     "Put your final answer within \\boxed{} as two comma-separated lists, in the order asked: the roots "
@@ -54,7 +56,8 @@ _CONSTANT = re.compile(r"[0-9]+(?:\.[0-9]+)?$")
 _REPORTED_NUMBER = re.compile(r"[-+]?[0-9]*\.?[0-9]+")
 
 MINIMUM_INTEGRAL_EXPONENT = 2
-"""``int_0^L dx/(epsilon + a x^q)`` needs ``q > 1``; otherwise the small-epsilon integral diverges."""
+"""The small-epsilon term of ``int_0^L dx/(epsilon + a x^q)`` is a power of epsilon for ``q > 1``; at ``q = 1`` it is
+``ln(1/epsilon)/a``."""
 
 DECIMAL_PLACES = 2
 """The source reports its fitted epsilon to two decimals; a repaired reference keeps that precision."""
@@ -72,7 +75,7 @@ CONSTANT_RANK = 1
 class Rejection(StrEnum):
     """Why a row's reference cannot be derived from the printed question."""
 
-    INTEGRAL_SMALL_LIMIT_IS_CONSTANT = "integral_small_epsilon_limit_is_constant"
+    INTEGRAL_SMALL_LIMIT_IS_LOGARITHMIC = "integral_small_epsilon_limit_is_logarithmic"
     INTEGRAL_NOT_DERIVABLE = "integral_reference_not_derivable"
     LAPLACE_NOT_DERIVABLE = "laplace_reference_not_derivable"
     ODE_NOT_DERIVABLE = "ode_large_x_reference_not_derivable"
@@ -85,9 +88,9 @@ class Rejection(StrEnum):
 
 
 REJECTION_DETAILS: Mapping[Rejection, str] = {
-    Rejection.INTEGRAL_SMALL_LIMIT_IS_CONSTANT: (
-        "The small-epsilon limit is the finite constant int_0^L dx/P(x), not a power of epsilon, so the "
-        "requested regime formula does not exist"
+    Rejection.INTEGRAL_SMALL_LIMIT_IS_LOGARITHMIC: (
+        "The lowest-degree term a x of P is linear, so the integral grows like ln(1/epsilon)/a as epsilon -> 0; "
+        "ln(c/epsilon)/a has that leading term for every c > 0, so one stored formula cannot grade it"
     ),
     Rejection.INTEGRAL_NOT_DERIVABLE: "The integral's leading terms cannot be read from the printed prompt",
     Rejection.LAPLACE_NOT_DERIVABLE: (
@@ -220,14 +223,14 @@ def _integral_monomial(limit: Fraction, coefficient: Fraction, exponent: int) ->
     return Derivation(
         reference=f"[{small}, {large}]",
         detail=(
-            "small epsilon: a^(-1/q) (pi/q)/sin(pi/q) epsilon^(1/q-1) from x = epsilon^(1/q) u; "
-            "large epsilon: L/epsilon from the bounded integrand"
+            "small epsilon: a^(-1/q) (pi/q)/sin(pi/q) epsilon^(1/q-1) from x = epsilon^(1/q) u, where a x^q is "
+            "the lowest-degree term of P; large epsilon: L/epsilon from the bounded integrand"
         ),
     )
 
 
 def derive_integral(question: str) -> Derivation | Rejection:
-    """The two power-law regimes of ``int_0^L dx/(epsilon + a x^q)``, or the rejection reason."""
+    """The two power-law regimes of ``int_0^L dx/(epsilon + P(x))``, or the rejection reason."""
     match = INTEGRAL_POWER.search(question)
     if match is None:
         # The remaining integral prompts are Laplace-type integrals over a transcendental exponent.
@@ -240,12 +243,15 @@ def derive_integral(question: str) -> Derivation | Rejection:
     if polynomial is None or not polynomial.exponents:
         return Rejection.INTEGRAL_NOT_DERIVABLE
     exponents = polynomial.exponents
-    if len(exponents) > 1:
-        # The epsilon -> 0 limit is the finite constant int_0^L dx/P(x), not a power of epsilon, so the
-        # requested regime formula does not exist and no solver can reproduce an unstable fit.
-        return Rejection.INTEGRAL_SMALL_LIMIT_IS_CONSTANT
-    (exponent,) = exponents
-    derivation = _integral_monomial(limit, polynomial.term(exponent), exponent)
+    # With positive coefficients, P(x) vanishes on [0, L] only at x = 0.
+    if any(polynomial.term(exponent) <= 0 for exponent in exponents):
+        return Rejection.INTEGRAL_NOT_DERIVABLE
+    lowest = min(exponents)
+    if lowest == 1:
+        return Rejection.INTEGRAL_SMALL_LIMIT_IS_LOGARITHMIC
+    # As epsilon -> 0 the integral is set by x near the point where P(x) = epsilon, which tends to 0, and there
+    # the lowest-degree term of P dominates the others, so that term alone gives the small-epsilon formula.
+    derivation = _integral_monomial(limit, polynomial.term(lowest), lowest)
     return derivation if derivation is not None else Rejection.INTEGRAL_NOT_DERIVABLE
 
 
