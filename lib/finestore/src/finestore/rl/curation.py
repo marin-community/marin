@@ -235,6 +235,10 @@ class SourceOrigin(StrEnum):
     SAGAWA = "sagawa"
     VINOD_ANBALAGAN = "vinod-anbalagan"
     XLANGAI = "xlangai"
+    ENVCOMMONS = "EnvCommons"
+    ZHANLI_LI = "Zhanli-Li"
+    WEBUNIVERSE_NSL = "WebUniverse-NSL"
+    HARNESS_HUB = "harness-hub"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
