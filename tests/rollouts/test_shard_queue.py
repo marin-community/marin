@@ -1,0 +1,148 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+from pathlib import Path
+
+import pytest
+from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
+from rigging.filesystem.distributed_lock import Lease, LeaseLostError
+
+
+def make_queue(tmp_path: Path, *, teacher: str = "deepseek", worker_id: str = "w1") -> TeacherQueue:
+    return TeacherQueue(str(tmp_path), teacher, worker_id=worker_id)
+
+
+def publish(queue: TeacherQueue, shard_ids: list[str]) -> None:
+    queue.publish(
+        [{"shard_id": shard_id, "teacher": queue.teacher, "runner_stream": 2} for shard_id in shard_ids],
+        release="v-test",
+        source="s3://bucket/manifest.test.parquet",
+    )
+
+
+def test_two_runners_claim_distinct_shards_in_plan_order(tmp_path: Path) -> None:
+    publish(make_queue(tmp_path), ["s1", "s2", "s3"])
+
+    first = make_queue(tmp_path, worker_id="a").claim_next(owner="/root/a")
+    second = make_queue(tmp_path, worker_id="b").claim_next(owner="/root/b")
+    third = make_queue(tmp_path, worker_id="c").claim_next(owner="/root/c")
+
+    assert [first.shard_id, second.shard_id, third.shard_id] == ["s1", "s2", "s3"]
+    assert make_queue(tmp_path, worker_id="d").claim_next(owner="/root/d") is None
+
+
+def test_a_finished_shard_is_never_handed_out_again(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1", "s2"])
+    claim = queue.claim_next(owner="/root/a")
+    queue.complete(claim, rollout_parquet="s3://bucket/rollouts/s1.parquet", rows_written=7, region="rno2a", root="/root/a")
+
+    nxt = queue.claim_next(owner="/root/b")
+
+    assert nxt.shard_id == "s2"
+    assert queue.report().done == 1
+
+
+def test_a_dead_runners_claim_is_taken_over_after_its_lease_goes_stale(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1"])
+    claim = queue.claim_next(owner="/root/dead")
+    claim_path = tmp_path / "queue" / "deepseek" / "claims" / "s1.json"
+    claim_path.write_text(json.dumps({"worker_id": claim.owner, "timestamp": 1.0}))
+
+    takeover = make_queue(tmp_path, worker_id="alive").claim_next(owner="/root/alive")
+
+    assert takeover.shard_id == "s1"
+    assert takeover.owner.startswith("/root/alive")
+
+
+def test_a_live_claim_is_not_taken_over(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1"])
+    queue.claim_next(owner="/root/a")
+
+    assert make_queue(tmp_path, worker_id="b").claim_next(owner="/root/b") is None
+
+
+def test_a_runner_that_lost_its_claim_cannot_write_a_completion_receipt(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1"])
+    lost = queue.claim_next(owner="/root/a")
+    claim_path = tmp_path / "queue" / "deepseek" / "claims" / "s1.json"
+    claim_path.write_text(json.dumps({"worker_id": "/root/b|w1", "timestamp": 1e12}))
+
+    with pytest.raises(LeaseLostError):
+        queue.complete(lost, rollout_parquet="s3://bucket/s1.parquet", rows_written=1, region="rno2a", root="/root/a")
+
+
+def test_completion_receipt_records_the_owner_and_release(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1"])
+    claim = queue.claim_next(owner="/root/a")
+
+    receipt = queue.complete(
+        claim, rollout_parquet="s3://bucket/rollouts/s1.parquet", rows_written=3, region="02a", root="/root/a"
+    )
+
+    stored = json.loads((tmp_path / "queue" / "deepseek" / "done" / "s1.json").read_text())
+    assert receipt["owner"] == stored["owner"] == claim.owner
+    assert stored["release"] == "v-test"
+    assert stored["source"] == "s3://bucket/manifest.test.parquet"
+    assert stored["region"] == "02a"
+    assert stored["rows_written"] == 3
+
+
+def test_publishing_the_same_plan_twice_is_a_no_op_but_a_different_plan_is_refused(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1", "s2"])
+
+    assert queue.publish(
+        [{"shard_id": "s2"}, {"shard_id": "s1"}], release="v-test", source="s3://bucket/manifest.test.parquet"
+    )["shards"] == 2
+
+    with pytest.raises(QueueConflict):
+        queue.publish([{"shard_id": "s3"}], release="v-other", source="s3://bucket/other.parquet")
+
+
+def test_the_report_separates_done_claimed_and_unclaimed_work(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1", "s2", "s3", "s4"])
+    claim = queue.claim_next(owner="/root/a")
+    queue.complete(claim, rollout_parquet="s3://bucket/s1.parquet", rows_written=3, region="rno2a", root="/root/a")
+    make_queue(tmp_path, worker_id="b").claim_next(owner="/root/b")
+
+    report = queue.report(owners=True)
+
+    assert (report.planned, report.done, report.claimed, report.unclaimed) == (4, 1, 1, 2)
+    assert report.done_by_owner == {"/root/a": 1}
+    assert report.claimed_by_owner == {"/root/b": 1}
+
+
+def test_a_claim_lease_is_refreshable_without_losing_ownership(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1"])
+    claim = queue.claim_next(owner="/root/a")
+
+    claim.refresh()
+
+    stored = json.loads((tmp_path / "queue" / "deepseek" / "claims" / "s1.json").read_text())
+    assert Lease(**stored).worker_id == claim.owner
+
+
+def test_a_shard_finished_by_a_static_deal_runner_is_not_unclaimed(tmp_path: Path) -> None:
+    rollouts = tmp_path / "rollouts"
+    rollouts.mkdir()
+    (rollouts / "s1.parquet").write_bytes(b"")
+    queue = TeacherQueue(str(tmp_path), "deepseek", worker_id="w1")
+    queue.publish(
+        [{"shard_id": "s1"}, {"shard_id": "s2"}],
+        release="v-test",
+        source="s3://bucket/manifest.test.parquet",
+        rollout_root=str(rollouts),
+    )
+
+    claim = make_queue(tmp_path, worker_id="b").claim_next(owner="/root/b")
+
+    assert claim.shard_id == "s2"
+    assert queue.report().done == 1
