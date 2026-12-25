@@ -49,7 +49,6 @@ from marinskyrl.runtime_options import PolicyLossType
 from skyrl_train.training_batch import (
     TrainingBatchIterator,
     TrainingOutputBatch,
-    gradient_accumulation_steps,
 )
 from skyrl_train.utils.metrics import policy_progress_metrics, policy_training_metrics
 from skyrl_train.utils.profiler import Profiler
@@ -748,17 +747,12 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                 chunk.zero_grad_buffer()
         return publish()
 
-    def _ppo_train_impl(self, train_data, timing: PhaseBreakdown) -> "TrainingOutputBatch":
+    def _ppo_train_impl(self, train_data, timing: PhaseBreakdown, mini_batch_size: int) -> "TrainingOutputBatch":
         """Train through Megatron Core's pipeline scheduler."""
         self._drain_r3_decentral_stagger(train_data)
         if self.model.router_replay is not None and train_data.routed_experts is None:
             raise ValueError("moe_router_replay is on but the batch carries no rollout_routed_experts")
         dataloader = TrainingBatchIterator(train_data, self.cfg.trainer.micro_train_batch_size_per_gpu)
-
-        micro_batches_per_mini_batch = gradient_accumulation_steps(
-            self.policy_mini_batch_size_per_gpu,
-            self.cfg.trainer.micro_train_batch_size_per_gpu,
-        )
 
         status_list = []
         all_metrics = defaultdict(list)
@@ -769,41 +763,40 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
 
         for epoch in range(self.cfg.trainer.update_epochs_per_batch):
             self.optimizer.zero_grad()
-            pbar = tqdm(
-                dataloader,
+            with tqdm(
+                total=len(dataloader),
                 desc=f"Policy Train epoch [{epoch + 1}/{self.cfg.trainer.update_epochs_per_batch}]",
                 disable=not self.strategy.is_rank_0(),
-            )
+            ) as pbar:
+                for mini_batch in dataloader.mini_batches(mini_batch_size):
+                    micro_buffer = []
+                    for experience in mini_batch:
+                        experience.to_device(torch.cuda.current_device())
+                        sequences = experience.sequences
+                        attention_mask = experience.attention_mask
+                        position_ids = attention_mask.long().cumsum(-1) - 1
+                        position_ids.masked_fill_(attention_mask == 0, 0)
 
-            micro_buffer = []
-            for local_step, experience in enumerate(pbar):
-                experience.to_device(torch.cuda.current_device())
-                sequences = experience.sequences
-                attention_mask = experience.attention_mask
-                position_ids = attention_mask.long().cumsum(-1) - 1
-                position_ids.masked_fill_(attention_mask == 0, 0)
+                        micro_buffer.append(
+                            MegatronPolicyMicroBatch(
+                                sequences=sequences,
+                                attention_mask=attention_mask,
+                                position_ids=position_ids,
+                                num_actions=experience.num_actions,
+                                old_action_log_probs=experience.action_log_probs,
+                                base_action_log_probs=experience.base_action_log_probs,
+                                advantages=experience.advantages,
+                                loss_mask=experience.loss_mask,
+                                rollout_action_logprobs=experience.rollout_logprobs,
+                                correction_weights=experience.correction_weights,
+                                response_span_tags=experience.response_span_tags,
+                                distillation=experience.distillation,
+                                ftpo=experience.ftpo,
+                                rollout_routed_experts=experience.rollout_routed_experts,
+                            )
+                        )
 
-                micro_buffer.append(
-                    MegatronPolicyMicroBatch(
-                        sequences=sequences,
-                        attention_mask=attention_mask,
-                        position_ids=position_ids,
-                        num_actions=experience.num_actions,
-                        old_action_log_probs=experience.action_log_probs,
-                        base_action_log_probs=experience.base_action_log_probs,
-                        advantages=experience.advantages,
-                        loss_mask=experience.loss_mask,
-                        rollout_action_logprobs=experience.rollout_logprobs,
-                        correction_weights=experience.correction_weights,
-                        response_span_tags=experience.response_span_tags,
-                        distillation=experience.distillation,
-                        ftpo=experience.ftpo,
-                        rollout_routed_experts=experience.rollout_routed_experts,
-                    )
-                )
-
-                if len(micro_buffer) == micro_batches_per_mini_batch:
-                    if experience.ftpo is not None:
+                    if micro_buffer[0].ftpo is not None:
                         active = torch.stack([micro.loss_mask.sum() for micro in micro_buffer]).sum()
                         for micro in micro_buffer:
                             if micro.ftpo.weights is not None:
@@ -813,7 +806,8 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                         )
                         if active.item() == 0:
                             # Adam momentum/weight decay must not update an empty FTPO mini-batch.
-                            micro_buffer = []
+                            pbar.update(len(micro_buffer))
+                            del micro_buffer
                             continue
                     if self.cfg.trainer.policy.megatron_config.check_train_eval_parity:
                         self._log_train_eval_parity_probe(micro_buffer)
@@ -884,10 +878,8 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                     pbar.set_postfix(policy_progress_metrics(status_list[-1]))
 
                     policy_update_steps += int(step_result.applied)
-                    micro_buffer = []
-
-            # drop any trailing micros that don't fill a mini-batch (keep behavior consistent)
-            micro_buffer = []
+                    pbar.update(len(micro_buffer))
+                    del micro_buffer
 
         with timing.span("megatron_final_barrier"):
             torch.distributed.barrier()
