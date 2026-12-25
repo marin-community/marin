@@ -358,6 +358,10 @@ def submit_replica(client: IrisClient, teacher: Teacher, root_name: str, serve) 
         model_location=teacher.model_location,
         worker_env=dict(pair.split("=", 1) for pair in teacher.worker_env),
     )
+    # A task token can only launch descendants, so an automatic replica is a child of this controller.
+    # Drop the submission's cluster/region pins: a child of a job that is already on this peer must
+    # inherit its placement rather than pin it again.
+    submission = replace(submission, target_cluster=None, regions=None)
     job = serve.submit_service(
         client,
         service,

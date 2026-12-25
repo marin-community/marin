@@ -34,6 +34,12 @@ def decide(current, *, unclaimed=10, streak=ScaleStreak(), since=10_000):
     return decide_scale(current, unclaimed=unclaimed, streak=streak, policy=POLICY, since_last_action_seconds=since)
 
 
+def test_a_queueing_teacher_with_too_little_queued_work_does_not_grow() -> None:
+    decision, _ = decide(signal(replicas=5, waiting=4), unclaimed=5, streak=ScaleStreak(queueing_passes=2))
+
+    assert decision is ScaleDecision.HOLD
+
+
 def test_queueing_for_two_passes_with_unclaimed_work_scales_up() -> None:
     decision, _ = decide(signal(waiting=5), streak=ScaleStreak(queueing_passes=2))
 
