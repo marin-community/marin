@@ -29,6 +29,7 @@ from experiments.post_training.task_curation.datasets import (
     pdbthink_rl,
     retroenv_curated,
     rtl_single_rl_pool,
+    seed155_lean_math,
     six_gym_sqlite,
     structeval,
     structure_closure,
@@ -46,7 +47,6 @@ from experiments.post_training.task_curation.datasets import (
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
-from experiments.post_training.task_curation.datasets.lean import goedel as lean_goedel
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
@@ -113,7 +113,6 @@ def all_sources() -> dict[str, RlDataSource]:
         *tasktrove_identity_following.sources(),
         *lean_proofs.sources(),
         *lean_numina.sources(),
-        *lean_goedel.sources(),
         *lean_goedel_prover_v3.sources(),
         *arc.sources(),
         *reasoning_gym.sources(),
@@ -146,6 +145,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *bixbench_instruction_following_fixes.sources(),
         *pdbthink_rl.sources(),
         *retroenv_curated.sources(),
+        *seed155_lean_math.sources(),
         *six_gym_sqlite.sources(),
         *nemo_tool_calls.sources(),
         *officerl_500.sources(),
