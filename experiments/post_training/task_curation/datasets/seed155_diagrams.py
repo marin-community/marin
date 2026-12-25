@@ -4,13 +4,26 @@
 """Repaired seed-rollout datasets imported at their pinned canonical TaskSpec releases.
 
 Each source imports the private open-athena release built from the approved rollout manifests'
-distinct eligible keys under the module's repair commit. License receipts quote the
+distinct eligible keys under the #155 repair commit. License receipts quote the
 license line on the pinned release card, recorded from the upstream source's license declaration.
 """
 
-from experiments.post_training.task_curation.datasets.seed155_pin_release import release as _release
+from functools import partial
+
+from experiments.post_training.task_curation.datasets.seed155_pin_release import release
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
+
+RELEASE_VERSION = "2026.12.24.1"
+RESOLVED_AT = "2026-12-24T21:50:00+00:00"
+BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
+
+_release = partial(
+    release,
+    release_version=RELEASE_VERSION,
+    resolved_at=RESOLVED_AT,
+    build_path=BUILD_PATH,
+)
 
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:

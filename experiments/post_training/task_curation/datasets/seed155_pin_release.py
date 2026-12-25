@@ -13,9 +13,6 @@ from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, imp
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, TaskFormat
 
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
-RELEASE_VERSION = "2026.12.24.1"
-RESOLVED_AT = "2026-12-24T21:50:00+00:00"
-BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 
 
 def license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line, *, resolved_at):
@@ -56,10 +53,9 @@ def release(
     license_ids,
     license_line,
     *,
-    release_version=RELEASE_VERSION,
-    resolved_at=RESOLVED_AT,
-    build_path=BUILD_PATH,
-    append_repair_commit=True,
+    release_version,
+    resolved_at,
+    build_path,
 ):
     cohort = PrebuiltCohort(
         name=source_id.replace(":", "-").replace("/", "-").replace("@", "-").lower(),
@@ -83,6 +79,6 @@ def release(
         license_receipt=license_receipt(
             source_id, repo, revision, readme_sha256, license_ids, license_line, resolved_at=resolved_at
         ),
-        notes=f"{notes} Repair commit {REPAIR_COMMIT}." if append_repair_commit else notes,
+        notes=f"{notes} Repair commit {REPAIR_COMMIT}.",
     )
     return RlDataSource(info=replace(info, dataset=cohort.dataset), config=cohort, pipeline=import_canonical_prebuilt)
