@@ -348,7 +348,9 @@ def _overlay_task(
     return task.model_copy(update={"environment_requirements": environment, "resources": resources})
 
 
-def _single_container_environment(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
+def _single_container_environment(
+    requirements: EnvironmentRequirements, *, working_directory: str | None
+) -> EnvironmentRequirements:
     service_names = [service.name for service in requirements.services]
     environment_variables = dict(requirements.environment_variables)
     for name in service_names:
@@ -365,17 +367,27 @@ def _single_container_environment(requirements: EnvironmentRequirements) -> Envi
             "services": (),
             "readiness": None,
             "execution_user": "root",
-            "working_directory": None,
+            "working_directory": working_directory,
             "environment_variables": environment_variables,
         }
     )
 
 
-def _finalize_task(task: TaskSpec, runtime_shape: RuntimeShape) -> TaskSpec:
+def _finalize_task(task: TaskSpec, runtime_shape: RuntimeShape, *, working_directory: str | None = None) -> TaskSpec:
+    """Normalize a task to the single-container shape.
+
+    ``working_directory`` is the directory the overlay replayed from the package's Dockerfile. An
+    overlay's base image carries no such directory, so the caller passes it and the task keeps it; a
+    package that keeps its own image or build context passes None so the image's own workdir applies.
+    """
     if runtime_shape is RuntimeShape.STANDARD:
         return task
     return task.model_copy(
-        update={"environment_requirements": _single_container_environment(task.environment_requirements)}
+        update={
+            "environment_requirements": _single_container_environment(
+                task.environment_requirements, working_directory=working_directory
+            )
+        }
     )
 
 
@@ -468,7 +480,8 @@ def _lower_directory_package(
                 reason="harbor_feature",
                 detail=f"environment_overlay:{error}",
             )
-    return _finalize_task(result, runtime_shape)
+        return _finalize_task(result, runtime_shape)
+    return _finalize_task(result, runtime_shape, working_directory=result.environment_requirements.working_directory)
 
 
 def convert_package_with_shared_bases(

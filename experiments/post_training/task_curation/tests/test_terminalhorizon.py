@@ -56,6 +56,22 @@ def test_shard_reader_yields_one_package_archive_per_top_level_task_directory(tm
     assert [resource.path for resource in task.resources.verifier] == ["test.sh"]
 
 
+def test_the_terminalhorizon_reader_carries_package_bytes_after_it_is_drained(tmp_path):
+    """The sample panel and full expansion convert rows after the shard reader returns."""
+    rows = list(terminalhorizon.read_shard(StoragePath(str(_shard(tmp_path))), ConversionContext({}, None)))
+    assert [row["name"] for row in rows] == ["task_b", "task_a"]
+    assert all("archive" in row and "directory" not in row for row in rows)
+
+    task = terminalhorizon.convert(
+        RawRow("0", Source(dataset="fixture", revision="1", row="0", importer_revision="1"), rows[1]),
+        ConversionContext({}, None),
+    )
+
+    assert isinstance(task, TaskSpec)
+    assert task.context.events[0].content == PACKAGE["instruction.md"]
+    assert [resource.path for resource in task.resources.verifier] == ["test.sh"]
+
+
 def test_declared_source_carries_the_card_license_receipt():
     source = sources()[0]
     assert source.info.license_receipt is not None
@@ -99,6 +115,7 @@ def test_conversion_normalizes_single_service_compose_and_pins_images():
     assert requirements.services == ()
     assert requirements.readiness is None
     assert requirements.execution_user == "root"
+    assert requirements.working_directory == "/task"
     assert requirements.environment_variables["MAIN_FLAG"] == "ok"
 
 
@@ -171,6 +188,7 @@ def test_raw_build_packages_run_as_root_in_the_single_container_shape():
     environment = task.environment_requirements
     assert environment.docker_build is not None
     assert environment.execution_user == "root"
+    assert environment.working_directory is None
     dockerfile_resource = next(resource for resource in environment.docker_build.files if resource.path == "Dockerfile")
     dockerfile_text = base64.b64decode(dockerfile_resource.source.content_base64).decode("utf-8")
     assert dockerfile_text.rstrip().endswith("USER root")

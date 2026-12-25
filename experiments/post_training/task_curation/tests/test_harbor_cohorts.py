@@ -36,7 +36,7 @@ from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     scale_swe_package,
 )
 from experiments.post_training.task_curation.environment_fidelity import SETUP_ROOT, PackageOverlay
-from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
+from experiments.post_training.task_curation.harbor_packages import staged_package_dirs, staged_tar_package_rows
 from experiments.post_training.task_curation.pipeline import HarborRepoSource
 from experiments.post_training.task_curation.source import TaskFormat
 from experiments.post_training.task_curation.tests.conversion import converted_task
@@ -184,6 +184,24 @@ def test_a_shard_tar_is_read_as_one_package_archive_per_directory(tmp_path):
     assert [row["name"] for row in rows] == [package.removeprefix("tasks/") for package, _ in members]
     task = convert_package(RawRow("0", SOURCE, rows[0]), ConversionContext({}, None))
     assert task.context.events[0].content == PACKAGE["instruction.md"]
+
+
+def test_a_shard_tar_rejects_a_member_that_escapes_the_staging_root(tmp_path):
+    shard = tmp_path / "tasks-00000.tar"
+    with tarfile.open(shard, mode="w") as archive:
+        for path in ("tasks/rts_task/../escape.txt", "tasks/rts_task/instruction.md"):
+            payload = b"escaped\n"
+            member = tarfile.TarInfo(path)
+            member.size = len(payload)
+            member.mode = 0o644
+            archive.addfile(member, io.BytesIO(payload))
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    with pytest.raises(ValueError, match="escapes the package staging root"):
+        list(staged_package_dirs(StoragePath(str(shard)), staging))
+    assert list(staging.iterdir()) == []
+    assert not (tmp_path / "escape.txt").exists()
 
 
 def test_a_package_with_an_unsupported_feature_is_deferred():

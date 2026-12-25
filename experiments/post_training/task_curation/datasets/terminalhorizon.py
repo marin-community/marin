@@ -38,7 +38,7 @@ from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     ExternalImageCopy,
     RuntimeShape,
 )
-from experiments.post_training.task_curation.harbor_packages import staged_package_dirs
+from experiments.post_training.task_curation.harbor_packages import package_archive, staged_package_dirs
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -604,12 +604,13 @@ def _prepare_package(directory: Path) -> None:
 
 
 def read_shard(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
-    """Stage each package directory of one shard and yield it until conversion returns."""
+    """One row per package of one shard: its name and reproducible archive bytes."""
     with TemporaryDirectory(prefix="terminalhorizon-shard-") as root:
         scratch = Path(root)
         for directory in staged_package_dirs(path, scratch, depth=0, materialize_symlinks=True):
-            yield {"name": directory.name, "directory": str(directory)}
+            archive = package_archive(directory)
             shutil.rmtree(directory)
+            yield {"name": directory.name, "archive": archive}
 
 
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:

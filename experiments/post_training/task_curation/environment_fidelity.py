@@ -141,19 +141,20 @@ def copy_target(workdir: str, destination: str, source_count: int) -> tuple[str,
 
 
 def copy_commands(staged: str, target: str, *, into_directory: bool) -> tuple[str, ...]:
-    """The setup lines that place one staged source at its target, hard-linking when possible."""
+    """The setup lines that place one staged source at its target with independent copies.
+
+    A hard link would let a later RUN that rewrites the copied path, or a ``COPY --chmod``, change
+    the staged build-context file that a later COPY places.
+    """
     if into_directory:
         source = staged + "/."
         destination = shlex.quote(target + "/")
-        return (
-            "mkdir -p " + shlex.quote(target),
-            f"cp -al {source} {destination} 2>/dev/null || cp -a {source} {destination}",
-        )
+        return ("mkdir -p " + shlex.quote(target), f"cp -a {source} {destination}")
     source = staged
     destination = shlex.quote(target)
     return (
         "mkdir -p " + shlex.quote(str(PurePosixPath(target).parent)),
-        f"cp -al {source} {destination} 2>/dev/null || cp -a {source} {destination}",
+        f"cp -a {source} {destination}",
     )
 
 

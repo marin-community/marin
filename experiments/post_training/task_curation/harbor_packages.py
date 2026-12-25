@@ -12,7 +12,7 @@ import io
 import shutil
 import tarfile
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO
 
@@ -164,6 +164,14 @@ def _materialize_package_links(
             link_path.chmod(target.stat().st_mode & 0o777)
 
 
+def _package_member_path(name: str) -> PurePosixPath:
+    """A tar member's path, rejecting absolute or parent-traversing names before staging writes."""
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"{name!r} escapes the package staging root")
+    return path
+
+
 def staged_package_dirs(
     path: StoragePath,
     scratch: Path,
@@ -183,7 +191,7 @@ def staged_package_dirs(
     links: list[tuple[str, str, bool]] = []
     with path.open("rb") as stream, tarfile.open(fileobj=stream, mode="r|*") as repository:
         for member in repository:
-            relative = member.name
+            relative = _package_member_path(member.name).as_posix()
             if depth:
                 _, _, relative = relative.partition("/")
             name, _, rest = relative.partition("/")
