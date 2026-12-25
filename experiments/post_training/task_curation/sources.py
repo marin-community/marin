@@ -24,6 +24,7 @@ from experiments.post_training.task_curation.datasets import (
     nemo_mcqa,
     nemo_structured,
     nemo_tool_calls,
+    nemotron_math_proofs,
     officerl_500,
     openresearcher_retained,
     pdbthink_rl,
@@ -161,6 +162,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *campaign_releases.sources(),
         *judged_sources.sources(),
         *rtl_single_rl_pool.sources(),
+        *nemotron_math_proofs.sources(),
         *silicon_gym.sources(),
         *unconverted.sources(),
     ]
