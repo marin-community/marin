@@ -8,13 +8,30 @@ A task must run in the environment its archive specifies.
 spec does not carry, which happens when a conversion replaces it.
 
 The rule applies to agentic tasks: a conversation-only task needs no machine.
+
+``compile_package_environment`` replays a Dockerfile that no builder can fetch as
+its digest-pinned base image plus a start-time overlay, so one base image serves
+every package built from it. ``ENV``, ``WORKDIR``, ``RUN`` and ``COPY`` replay in
+Dockerfile order; the overlay runs before the package's own setup command, the way
+Harbor runs ``[environment].setup`` after building the image.
+
+Three replay details follow the overlay's generic reading of the Dockerfile rather
+than the base image's own configuration: the replay starts in ``/``, ``ENV``
+expansion reads ``ENVIRONMENT_EXPANSION_DEFAULTS`` until the Dockerfile sets a
+variable, and a replayed ``RUN`` executes under the task's network policy. A
+Dockerfile whose build depends on its base's workdir or ``PATH``, or on network
+access the task declares off, replays with those values instead; a package that
+cannot replay at all raises ``EnvironmentLoweringError`` and defers.
 """
 
+import json
+import posixpath
 import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 
 from shellbox.machine import CommandSemantics
 from taskcompendium.models import EnvironmentRequirements, TaskSpec
@@ -29,6 +46,366 @@ ENVIRONMENT_DOCKERFILE = f"{ENVIRONMENT_PREFIX}Dockerfile"
 
 COPY_GLOB_CHARACTERS = "$*?["
 """Shell glob syntax a Docker COPY treats as a pattern rather than a literal path."""
+SETUP_ROOT = "/setup_files"
+"""Where Harbor and TaskCompendium stage per-task setup files."""
+
+ENVIRONMENT_EXPANSION_DEFAULTS = MappingProxyType(
+    {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "PYTHONPATH": "",
+        "HOME": "/root",
+    }
+)
+_ENV_VARIABLE = re.compile(r"(?<!\\)\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|(?<!\\)\$([A-Za-z_][A-Za-z0-9_]*)")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
+_META_INSTRUCTIONS = frozenset({"CMD", "ENTRYPOINT", "LABEL", "EXPOSE", "STOPSIGNAL", "HEALTHCHECK", "MAINTAINER"})
+DOCKERFILE_RUN_FLAGS = ("--mount", "--network", "--security")
+"""BuildKit's ``RUN`` flags, which carry build-time credentials and mounts no overlay reproduces."""
+_ROOT_USERS = frozenset({"root", "0", "0:0"})
+
+
+class EnvironmentLoweringError(ValueError):
+    """A Dockerfile step that cannot be reproduced as a base image plus start-time setup."""
+
+
+@dataclass(frozen=True)
+class DockerfileInstruction:
+    """One logical Dockerfile instruction, with any heredoc body kept on ``script_arguments``."""
+
+    keyword: str
+    arguments: str
+    script_arguments: str
+    heredoc: bool
+
+
+@dataclass(frozen=True)
+class FixtureFile:
+    """One build-context file staged for a COPY command."""
+
+    content: bytes
+    mode: int
+
+
+@dataclass(frozen=True)
+class PackageOverlay:
+    """A Dockerfile lowered to a shared base image plus a start-time setup overlay."""
+
+    base_reference: str
+    workdir: str
+    environment_variables: Mapping[str, str]
+    setup_script: str
+    fixture_files: Mapping[str, FixtureFile]
+
+
+def copy_target(workdir: str, destination: str, source_count: int) -> tuple[str, bool]:
+    """Where Docker places one COPY inside the workdir, and whether it fills a directory.
+
+    A trailing slash or more than one source means Docker copies into the
+    destination directory rather than onto the destination path.
+    """
+    target = str(PurePosixPath(workdir) / destination)
+    return target, destination.endswith("/") or source_count > 1
+
+
+def copy_commands(staged: str, target: str, *, into_directory: bool) -> tuple[str, ...]:
+    """The setup lines that place one staged source at its target."""
+    if into_directory:
+        return ("mkdir -p " + shlex.quote(target), "cp -a " + staged + "/. " + shlex.quote(target + "/"))
+    return (
+        "mkdir -p " + shlex.quote(str(PurePosixPath(target).parent)),
+        "cp -a " + staged + " " + shlex.quote(target),
+    )
+
+
+def parse_dockerfile_instructions(text: str) -> tuple[DockerfileInstruction, ...]:
+    """Split a Dockerfile into instructions, dropping comments and keeping shell heredoc bodies."""
+    lines = text.splitlines()
+    instructions: list[DockerfileInstruction] = []
+    index = 0
+    while index < len(lines):
+        stripped = lines[index].strip()
+        if not stripped or stripped.startswith("#"):
+            index += 1
+            continue
+        parts: list[str] = []
+        while index < len(lines):
+            line = lines[index].rstrip("\r")
+            if line.lstrip().startswith("#"):
+                index += 1
+                continue
+            index += 1
+            line = line.rstrip()
+            if line.endswith("\\"):
+                parts.append(line[:-1])
+                continue
+            parts.append(line)
+            break
+        else:
+            raise EnvironmentLoweringError("requires_continuation_terminator")
+        logical = "".join(parts).strip()
+        if not logical:
+            continue
+        keyword, _, arguments = logical.partition(" ")
+        keyword = keyword.upper()
+        bodies: list[str] = []
+        if keyword in {"RUN", "COPY", "ADD"}:
+            for match in _HEREDOC.finditer(arguments):
+                dash, single, double, bare = match.groups()
+                marker = single or double or bare
+                collected: list[str] = []
+                while index < len(lines):
+                    body_line = lines[index].rstrip("\r")
+                    index += 1
+                    collected.append(body_line)
+                    candidate = body_line.lstrip("\t") if dash else body_line
+                    if candidate == marker:
+                        break
+                else:
+                    raise EnvironmentLoweringError("requires_heredoc_terminator")
+                bodies.append("\n".join(collected))
+        script_arguments = arguments if not bodies else arguments + "\n" + "\n".join(bodies)
+        instructions.append(DockerfileInstruction(keyword, arguments, script_arguments, bool(bodies)))
+    return tuple(instructions)
+
+
+def _expand_overlay_environment(value: str, environment: Mapping[str, str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(3)
+        default = match.group(2)
+        if name in environment:
+            return environment[name]
+        if default is not None:
+            return default
+        raise EnvironmentLoweringError("requires_unresolved_env:" + name)
+
+    return _ENV_VARIABLE.sub(replace, value)
+
+
+def _parse_overlay_environment(arguments: str) -> list[tuple[str, str]]:
+    try:
+        tokens = shlex.split(arguments, comments=False, posix=True)
+    except ValueError as error:
+        raise EnvironmentLoweringError("requires_balanced_quotation") from error
+    if not tokens:
+        raise EnvironmentLoweringError("requires_env_support")
+    if "=" in tokens[0]:
+        pairs: list[tuple[str, str]] = []
+        for token in tokens:
+            key, separator, value = token.partition("=")
+            if not separator or _ENV_NAME.fullmatch(key) is None:
+                raise EnvironmentLoweringError("requires_env_support")
+            pairs.append((key, value))
+        return pairs
+    key = tokens[0]
+    if _ENV_NAME.fullmatch(key) is None:
+        raise EnvironmentLoweringError("requires_env_support")
+    value = arguments.strip()[len(key) :].strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        value = value[1:-1]
+    return [(key, value)]
+
+
+def stage_copy_files(
+    sources: Sequence[str],
+    destination: str,
+    workdir: str,
+    files: Mapping[str, bytes],
+    modes: Mapping[str, int] | None = None,
+) -> tuple[list[str], dict[str, FixtureFile], set[str]]:
+    """Stage Docker COPY sources from the build context and emit their setup commands."""
+    for source in sources:
+        deferred = dynamic_copy_error(destination, source)
+        if deferred is not None:
+            raise EnvironmentLoweringError(deferred)
+    target, directory_target = copy_target(workdir, destination, len(sources))
+    if target == SETUP_ROOT or target.startswith(SETUP_ROOT + "/"):
+        raise EnvironmentLoweringError("requires_reserved_setup_path_support")
+    commands: list[str] = []
+    staged: dict[str, FixtureFile] = {}
+    copied_files: set[str] = set()
+    for source in sources:
+        prefix = source.rstrip("/") + "/"
+        matches = sorted(name for name in files if name == source or name.startswith(prefix))
+        if not matches:
+            raise EnvironmentLoweringError("missing_source:" + source)
+        is_directory = any(name != source and name.startswith(prefix) for name in matches)
+        if is_directory:
+            directory_source = source.rstrip("/")
+            for name in matches:
+                staged[name] = FixtureFile(files[name], (modes or {}).get(name, 0o644))
+                copied_files.add(str(PurePosixPath(target) / name[len(prefix) :]))
+            commands.extend(copy_commands('"$stage"/' + shlex.quote(directory_source), target, into_directory=True))
+            continue
+        name = matches[0]
+        staged[name] = FixtureFile(files[name], (modes or {}).get(name, 0o644))
+        file_target = str(PurePosixPath(target) / PurePosixPath(name).name) if directory_target else target
+        copied_files.add(file_target)
+        commands.extend(copy_commands('"$stage"/' + shlex.quote(name), file_target, into_directory=False))
+    return commands, staged, copied_files
+
+
+def _copy_overlay_commands(
+    arguments: str,
+    workdir: str,
+    context: Mapping[str, FixtureFile],
+    fixture_files: dict[str, FixtureFile],
+) -> list[str]:
+    stripped = arguments.lstrip()
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError as error:
+            raise EnvironmentLoweringError("requires_balanced_quotation") from error
+        if not isinstance(parsed, list) or any(not isinstance(item, str) for item in parsed):
+            raise EnvironmentLoweringError("requires_copy_support")
+        tokens = list(parsed)
+    else:
+        try:
+            tokens = shlex.split(arguments)
+        except ValueError as error:
+            raise EnvironmentLoweringError("requires_balanced_quotation") from error
+        if any(token.startswith("--") for token in tokens):
+            raise EnvironmentLoweringError("requires_copy_flags_support")
+    if len(tokens) < 2:
+        raise EnvironmentLoweringError("requires_copy_support")
+    *sources, destination = tokens
+    contents = {name: fixture.content for name, fixture in context.items()}
+    modes = {name: fixture.mode for name, fixture in context.items()}
+    commands, staged, _ = stage_copy_files(sources, destination, workdir, contents, modes)
+    fixture_files.update(staged)
+    return commands
+
+
+def compile_package_environment(
+    environment_dir: Path,
+    *,
+    archive_name: str,
+    script_name: str,
+) -> PackageOverlay:
+    """Compile a Harbor package's Dockerfile into a base reference, setup script and fixtures."""
+    dockerfile = environment_dir / "Dockerfile"
+    if not dockerfile.is_file():
+        raise EnvironmentLoweringError("missing_environment_dockerfile")
+    ignore = environment_dir / ".dockerignore"
+    if ignore.is_file() and ignore.read_text().strip():
+        raise EnvironmentLoweringError("requires_dockerignore_support")
+    context: dict[str, FixtureFile] = {}
+    for path in sorted(environment_dir.rglob("*")):
+        if path.is_symlink():
+            raise EnvironmentLoweringError("requires_symlink_support")
+        if not path.is_file():
+            continue
+        relative = path.relative_to(environment_dir).as_posix()
+        if relative == "Dockerfile":
+            continue
+        mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+        context[relative] = FixtureFile(path.read_bytes(), mode)
+
+    instructions = parse_dockerfile_instructions(dockerfile.read_text())
+    froms = [instruction for instruction in instructions if instruction.keyword == "FROM"]
+    if len(froms) != 1 or len(froms[0].arguments.split()) != 1:
+        raise EnvironmentLoweringError("requires_multistage_support")
+    base_reference = froms[0].arguments.strip()
+    if "$" in base_reference:
+        raise EnvironmentLoweringError("requires_base_arg_support")
+
+    expansion_environment = dict(ENVIRONMENT_EXPANSION_DEFAULTS)
+    explicit_environment: dict[str, str] = {}
+    workdir = "/"
+    shell = ["/bin/sh", "-c"]
+    commands = [
+        "#!/bin/sh",
+        "set -eu",
+        "stage=$(mktemp -d /tmp/harbor-overlay.XXXXXXXX)",
+        "trap 'rm -rf \"$stage\"' EXIT",
+        f'tar -xzf {SETUP_ROOT}/{archive_name} -C "$stage"',
+    ]
+    fixture_files: dict[str, FixtureFile] = {}
+
+    for instruction in instructions:
+        keyword = instruction.keyword
+        arguments = instruction.arguments
+        if keyword == "FROM":
+            if arguments.strip() != base_reference:
+                raise EnvironmentLoweringError("requires_multistage_support")
+        elif keyword == "SHELL":
+            if not arguments.lstrip().startswith("["):
+                raise EnvironmentLoweringError("requires_shell_support")
+            try:
+                parsed_shell = json.loads(arguments)
+            except json.JSONDecodeError as error:
+                raise EnvironmentLoweringError("requires_shell_support") from error
+            if (
+                not isinstance(parsed_shell, list)
+                or not parsed_shell
+                or any(not isinstance(item, str) or not item for item in parsed_shell)
+            ):
+                raise EnvironmentLoweringError("requires_shell_support")
+            shell = list(parsed_shell)
+        elif keyword == "ENV":
+            for key, raw_value in _parse_overlay_environment(arguments):
+                value = _expand_overlay_environment(raw_value, expansion_environment)
+                expansion_environment[key] = value
+                explicit_environment[key] = value
+                commands.append(f"export {key}={shlex.quote(value)}")
+        elif keyword == "WORKDIR":
+            try:
+                tokens = shlex.split(arguments)
+            except ValueError as error:
+                raise EnvironmentLoweringError("requires_balanced_quotation") from error
+            value = tokens[0] if len(tokens) == 1 else arguments.strip()
+            value = _expand_overlay_environment(value, expansion_environment)
+            if not value or ".." in PurePosixPath(value).parts:
+                raise EnvironmentLoweringError("requires_dynamic_workdir_support")
+            workdir = posixpath.normpath(posixpath.join(workdir, value))
+            commands.append(f"mkdir -p {shlex.quote(workdir)}")
+        elif keyword == "RUN":
+            if SETUP_ROOT in instruction.script_arguments:
+                raise EnvironmentLoweringError("requires_reserved_setup_path_support")
+            raw = instruction.script_arguments
+            stripped = raw.lstrip()
+            if stripped.startswith(DOCKERFILE_RUN_FLAGS):
+                raise EnvironmentLoweringError("requires_run_flags_support")
+            if stripped.startswith("["):
+                try:
+                    parsed_run = json.loads(stripped)
+                except json.JSONDecodeError:
+                    parsed_run = None
+                if isinstance(parsed_run, list) and parsed_run and all(isinstance(item, str) for item in parsed_run):
+                    command = shlex.join(parsed_run)
+                else:
+                    command = shlex.join([*shell, raw])
+            else:
+                command = shlex.join([*shell, raw])
+            commands.append(f"(cd {shlex.quote(workdir)} && {command})")
+        elif keyword == "COPY":
+            commands.extend(_copy_overlay_commands(arguments, workdir, context, fixture_files))
+        elif keyword == "USER":
+            if arguments.strip() not in _ROOT_USERS:
+                raise EnvironmentLoweringError("requires_non_root_user")
+        elif keyword in _META_INSTRUCTIONS:
+            continue
+        elif keyword == "ARG":
+            raise EnvironmentLoweringError("requires_arg_support")
+        elif keyword == "VOLUME":
+            raise EnvironmentLoweringError("requires_volume_support")
+        else:
+            raise EnvironmentLoweringError("requires_instruction_support:" + keyword.lower())
+
+    commands.extend(
+        (
+            f"rm -f {SETUP_ROOT}/{archive_name} {SETUP_ROOT}/{script_name}",
+            f"rmdir {SETUP_ROOT} 2>/dev/null || true",
+        )
+    )
+    return PackageOverlay(
+        base_reference=base_reference,
+        workdir=workdir,
+        environment_variables=explicit_environment,
+        setup_script="\n".join(commands) + "\n",
+        fixture_files=fixture_files,
+    )
 
 
 def dynamic_copy_error(destination: str, source: str) -> str | None:
