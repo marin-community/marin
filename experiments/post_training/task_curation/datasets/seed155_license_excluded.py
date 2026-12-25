@@ -3,10 +3,14 @@
 
 """Sources excluded at Stage 1 for non-commercial or undeclared upstream licenses.
 
-Each declaration pins the upstream dataset revision and quotes the dataset card's
-license line recorded in its receipt. Stage 1 license_check emits the authoritative
-Excluded receipt for every source: restricted licenses are license-ban and missing
-licenses are license-missing. All seven carry EXCLUDED_TAG so none can be selected.
+Each declaration pins the upstream dataset revision and quotes a line the pinned dataset card
+carries. Stage 1 license_check emits the authoritative Excluded receipt for every source:
+restricted licenses are license-ban and missing licenses are license-missing. All seven carry
+EXCLUDED_TAG so none can be selected.
+
+A card that declares no license has no license line to quote, so those two receipts quote the
+card's metadata opener and state the absence in ``notes``; the receipt's README SHA-256 pins the
+whole card, which is where a reader confirms no license declaration.
 """
 
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
@@ -23,7 +27,6 @@ from experiments.post_training.task_curation.source import (
 )
 
 RESOLVED_AT = "2026-12-25T12:00:00+00:00"
-MISSING_LICENSE_LINE = "Upstream source license: none declared at the pinned upstream card"
 
 
 def _excluded_dataset(
@@ -60,7 +63,7 @@ def _excluded_dataset(
                 resolved_at=RESOLVED_AT,
                 readme_sha256=readme_sha256,
                 license_ids=license_ids,
-                license_line=license_line,
+                readme_quote=license_line,
             ),
         )
     )
@@ -161,7 +164,8 @@ def sources() -> list[RlDataSource]:
             revision="9eaf02da8608b91dc9440503ce10889160c14347",
             readme_sha256="0e3099eb83af66d2b59fdc52e2360a56dffd922397dd4d49e5ef19e302efab22",
             license_ids=(),
-            license_line=MISSING_LICENSE_LINE,
+            # The card carries no metadata block, so its top line is the quote; the SHA-256 pins the whole card.
+            license_line="#### Data Splits",
             intended_use=IntendedUse.TRAIN,
         ),
         _excluded_dataset(
@@ -177,7 +181,8 @@ def sources() -> list[RlDataSource]:
             revision="2cf6113b00220ef83343de87e46479a4c2214522",
             readme_sha256="899c8dc96c5f3956a7a67bf6b1b430af4a9483923846e85ab07e3d0c44e206d5",
             license_ids=(),
-            license_line=MISSING_LICENSE_LINE,
+            # The card's metadata block opens here and declares no license; the SHA-256 pins the whole card.
+            license_line="dataset_info:",
             intended_use=IntendedUse.TRAIN,
         ),
     ]

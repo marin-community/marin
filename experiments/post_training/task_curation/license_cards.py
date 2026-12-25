@@ -23,9 +23,13 @@ def readme_license_receipt(
     resolved_at: str,
     readme_sha256: str,
     license_ids: Sequence[str],
-    license_line: str,
+    readme_quote: str,
 ) -> LicenseReceipt:
-    """A receipt whose primary evidence is a pinned dataset card's README."""
+    """A receipt whose primary evidence is a pinned dataset card's README.
+
+    ``readme_quote`` is one line the pinned card carries, such as its license line; the
+    SHA-256 pins the whole card.
+    """
     return LicenseReceipt(
         source_id=source_id,
         dataset_id=repo,
@@ -38,7 +42,7 @@ def readme_license_receipt(
                 kind="readme_license",
                 sha256=readme_sha256,
                 license_ids=list(license_ids),
-                quoted_lines=[license_line],
+                quoted_lines=[readme_quote],
             )
         ],
         bundled_third_party=False,

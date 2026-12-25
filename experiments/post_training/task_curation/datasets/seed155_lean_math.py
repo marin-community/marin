@@ -65,7 +65,7 @@ def _release(
             resolved_at=RESOLVED_AT,
             readme_sha256=readme_sha256,
             license_ids=license_ids,
-            license_line=license_line,
+            readme_quote=license_line,
         ),
         notes=f"{notes} Repair commit {REPAIR_COMMIT}.",
     )
