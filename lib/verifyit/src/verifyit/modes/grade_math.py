@@ -977,6 +977,12 @@ def grade_numeric_candidate_float(expected: float, value: float | None, *, toler
     return scored(float(abs(value - expected) <= tolerance_abs), extracted=value, expected=expected)
 
 
+def _sech(x: float) -> float:
+    """1/cosh(x), written so large |x| underflows to 0.0 instead of raising OverflowError."""
+    e = math.exp(-abs(x))
+    return 2.0 * e / (1.0 + e * e)
+
+
 def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
     """Compare an exact scalar against validated private literals and tolerances."""
     empty_output_policy(spec)
@@ -984,6 +990,22 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
     if not isinstance(value, Fraction):
         raise TypeError("numeric candidate must be an exact Fraction")
     expected = numeric_literal(spec.expected)
+    if spec.sech_scale is not None:
+        if not math.isfinite(spec.sech_scale) or spec.sech_scale <= 0:
+            raise InvalidTask("sech_scale must be finite and positive")
+        predicted_f = float(value)
+        actual_f = float(expected)
+        if actual_f == 0.0:
+            reward = max(0.0, _sech(abs(predicted_f - actual_f) * spec.sech_scale))
+        else:
+            rel_error = abs(predicted_f - actual_f) / abs(actual_f)
+            reward = round(_sech(rel_error * spec.sech_scale), 4)
+        return scored(
+            reward,
+            extracted=str(value),
+            expected=spec.expected,
+            sech_scale=spec.sech_scale,
+        )
     match = abs(value - expected) <= tolerance
     return scored(
         float(match),
@@ -997,6 +1019,8 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
 def validate_numeric(spec: NumericSpec) -> None:
     empty_output_policy(spec)
     numeric_tolerance(spec)
+    if spec.sech_scale is not None and (not math.isfinite(spec.sech_scale) or spec.sech_scale <= 0):
+        raise InvalidTask("sech_scale must be finite and positive")
 
 
 def grade_numeric_text_candidate(spec: NumericSpec, text: str) -> Reward:
