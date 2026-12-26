@@ -15,7 +15,13 @@ import asyncio
 import sys
 
 import pytest
-from shellbox.backends.local.machine import LocalMachineFactory, MachineAdmission, admission_limit, try_lock
+from shellbox.backends.local.machine import (
+    LocalMachineFactory,
+    MachineAdmission,
+    admission_limit,
+    close_group_members,
+    try_lock,
+)
 from shellbox.machine import HostImage, MachineSpec
 from shellbox.task import single_container_task
 
@@ -187,3 +193,29 @@ def test_machine_creation_failure_releases_the_admission_slot(tmp_path, monkeypa
 async def _start_and_expect_failure(factory, spec):
     with pytest.raises(RuntimeError, match="simulated creation failure"):
         await factory.create_task(spec)
+
+
+def test_group_slot_is_held_until_every_member_teardown_returns():
+    """A raising teardown must not free the slot while a peer's teardown still runs."""
+    order: list[str] = []
+
+    class SlowMember:
+        async def _close_local(self) -> None:
+            await asyncio.sleep(0.01)
+            order.append("slow done")
+
+    class RaisingMember:
+        async def _close_local(self) -> None:
+            order.append("raising")
+            raise RuntimeError("teardown failed")
+
+    class RecordingAdmission:
+        def release(self, handle) -> None:
+            order.append("slot released")
+
+    async def scenario():
+        with pytest.raises(BaseExceptionGroup):
+            await close_group_members([RaisingMember(), SlowMember()], (), RecordingAdmission(), object())
+
+    asyncio.run(scenario())
+    assert order == ["raising", "slow done", "slot released"], order
