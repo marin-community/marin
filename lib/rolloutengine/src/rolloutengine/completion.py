@@ -10,6 +10,7 @@ from openai import AsyncOpenAI
 from openai.types.completion import Completion
 
 from rolloutengine.models import ModelRequest, ModelResponseError, ModelTurn, TokenUsage
+from rolloutengine.session import pop_request_extra_headers
 
 RESERVED_OPTIONS = frozenset({"model", "prompt", "stream", "n"})
 
@@ -26,10 +27,12 @@ class CompletionModel:
         options: dict[str, Any] = dict(request.options)
         if RESERVED_OPTIONS & (options.keys() | options.get("extra_body", {}).keys()):
             raise ValueError("The completion transport owns model, prompt, stream and n")
+        extra_headers = pop_request_extra_headers(options)
         response = await self.client.completions.create(
             model=self.model,
             prompt=list(request.prompt_token_ids) if request.prompt_token_ids is not None else message["content"],
             stream=False,
+            extra_headers=extra_headers or None,
             **options,
         )
         assert isinstance(response, Completion)
