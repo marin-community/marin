@@ -172,7 +172,6 @@ def main() -> None:
 def probe(args) -> None:
     cfg = model_config()
     keys = asyncio.run(_list_ocdbt_keys(args.checkpoint))
-    param_keys = sorted(k for k in keys if k.startswith("params/") and not k.endswith(("zarr.json", "/c")))
     print("ATTN_RES/EMBED KEYS", [k for k in keys if "attn_res" in k or "embed" in k][:80])
 
     abstract = eqx.filter_eval_shape(Transformer.init, cfg, key=jax.random.PRNGKey(0))
