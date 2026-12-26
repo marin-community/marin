@@ -16,8 +16,7 @@ from taskcompendium.models import (
     GradingAttempt,
     NoGrader,
     TaskSpec,
-    VerifyitGrader,
-    grades_with_judge,
+    grades_with_host_judge,
 )
 from taskcompendium.runtime.grading import grade_empty_in_sandbox, grade_in_sandbox
 
@@ -38,7 +37,7 @@ def grade_task(
     grader = task.grader
     if isinstance(grader, NoGrader):
         return GradeResult(Outcome.UNAVAILABLE, None, grader.reason)
-    if isinstance(grader, VerifyitGrader) and grades_with_judge(grader):
+    if grades_with_host_judge(grader):
         return grade_remote_judge_answer(task, attempt, judge_connection)
     if grader.placement is None:
         return grade_answer(task, attempt)

@@ -34,7 +34,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
     grader_environment,
-    grades_with_judge,
+    grades_with_host_judge,
     task_subset,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
@@ -312,7 +312,7 @@ def _task_machine_settings(
 def _verifier_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
     """The verifier's machine settings, overridden when the grader declares a backend."""
     grader_build = grader_environment(task.grader)
-    if grader_build is None or grades_with_judge(task.grader):
+    if grader_build is None or grades_with_host_judge(task.grader):
         return None
     # The verifier's backend comes from the grader's own declaration, not the actor's.
     if grader_build.required_backend is not None:
