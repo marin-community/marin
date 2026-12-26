@@ -75,10 +75,10 @@ kept in the URL hash as `chart`, each panel offers **Show as table**, and the
 status tiles filter the table.
 
 **Ingest history** reads `/api/catalog-history`. An Atlas v2 deployment reports
-`atlas_v2_loads`, where each frozen load records its own source and task totals;
-a legacy catalog reports the retained `atlas_loads` rows with the status counts
-and admitted tasks those loads froze. Per-source ingest dates are not stored, so
-no panel claims a per-source time series.
+the source and task totals each frozen catalog load recorded; an older catalog
+reports the loads it retains together with the status counts and admitted tasks
+those loads froze. Per-source ingest dates are not stored, so no panel claims a
+per-source time series.
 
 **By source** lists individual sources with their catalog, converted example
 count, training/evaluation use, current sampled quality, any independent QC the
