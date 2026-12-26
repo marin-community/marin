@@ -6,6 +6,14 @@
 The pinned cohort is read as canonical TaskSpec rows. The converter ingests each
 published task unchanged under its staged row identity, so pinning a repaired
 FACET-Terminal release requires only the source pin below.
+
+The repair campaign that produced this release ran from tooling kept outside this
+repository, so there is no in-repo builder to point at. The published release
+carries the provenance instead: its receipt at
+``s3://marin-rno2a/marin/users/benfeuer/facet-repair/atlas_release_v2/receipt.json``
+records the row count, the withheld-row check and the per-row TaskSpec hashes
+that the publish and audit steps re-verify, and the per-row v2 delta behind those
+rows stays at ``s3://marin-rno2a/marin/users/benfeuer/facet-repair/dataset/v2/``.
 """
 
 import hashlib
@@ -57,7 +65,9 @@ def license_receipt() -> LicenseReceipt:
             ),
         ],
         bundled_third_party=False,
-        model_generated_outputs=False,
+        # The v1 campaign repaired the task text with a model, and the v2 delta rewrites 24 more
+        # instructions, so the published rows carry model-generated content.
+        model_generated_outputs=True,
     )
 
 
