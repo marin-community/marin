@@ -5,7 +5,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import openai
 from openai.types.chat import ChatCompletion
@@ -51,6 +51,8 @@ class ChatModel:
     max_tokens: int | None
     extra_body: Mapping[str, Any] = field(default_factory=dict)
     context_window: int | None = None
+    supports_images: ClassVar[bool] = True
+    """Chat messages carry OpenAI ``image_url`` content blocks unchanged."""
 
     async def __call__(self, request: ModelRequest) -> ModelTurn:
         if request.continuation is not None or request.prompt_token_ids is not None:

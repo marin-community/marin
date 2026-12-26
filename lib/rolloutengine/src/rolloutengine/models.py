@@ -7,7 +7,7 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.task_errors import ErrorIdentity, RetryDisposition
@@ -25,6 +25,10 @@ ATTEMPT_SECONDS_METRIC = "timing/attempt"
 SETUP_COMPLETED_METRIC = "setup_completed"
 TASK_TIMING_KEYS = (GRADING_SECONDS_METRIC, SETUP_SECONDS_METRIC)
 TASK_ROLLOUT_COLUMN = "task_rollout_spec"
+DESKTOP_ACTION_INTERFACE = "desktop-v1"
+"""Action interface of the headless desktop screenshot and input tool provider."""
+INTERACTION_MODE_LABEL = "interaction_mode"
+DESKTOP_INTERACTION_MODE = "desktop"
 
 LENGTH_STOP_REASON = "length"
 REPETITION_STOP_REASON = "repetition"
@@ -174,6 +178,18 @@ class ModelTurn:
 
 Model = Callable[[ModelRequest], Awaitable[ModelTurn]]
 """The policy under rollout: it serves one model request and returns the exact turn."""
+
+
+@runtime_checkable
+class ImageTransport(Protocol):
+    """A model transport that declares whether it carries OpenAI image content blocks."""
+
+    supports_images: bool
+
+
+def model_supports_images(model: object) -> bool:
+    """Whether ``model`` declares that its transport carries OpenAI image content blocks."""
+    return isinstance(model, ImageTransport) and bool(model.supports_images)
 
 
 class ContextWindowExceeded(RuntimeError):

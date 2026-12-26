@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Launch a desktop application in the background on DISPLAY=:0 with logs under /tmp/cua-app-*.log.
+set -euo pipefail
+
+DISPLAY_NAME="${DISPLAY:-:0}"
+if [[ "$DISPLAY_NAME" != ":0" ]]; then
+  DISPLAY_NAME=":0"
+fi
+HOME="${HOME:-/home/user}"
+NAME="app"
+WAIT_SECONDS=1
+
+if [[ "${1:-}" == "--name" ]]; then
+  NAME="${2:-app}"
+  shift 2
+fi
+if [[ "${1:-}" == "--wait" ]]; then
+  WAIT_SECONDS="${2:-1}"
+  shift 2
+fi
+if [[ $# -eq 0 ]]; then
+  echo "usage: cua-launch [--name NAME] [--wait SECONDS] {open PATH | launch COMMAND... | COMMAND...}" >&2
+  exit 2
+fi
+if [[ "$1" == "launch" ]]; then
+  shift
+  if [[ $# -eq 0 ]]; then
+    echo "cua-launch: launch requires a command" >&2
+    exit 2
+  fi
+fi
+if [[ "$1" == "open" ]]; then
+  shift
+  if [[ $# -ne 1 ]]; then
+    echo "cua-launch: open requires one path" >&2
+    exit 2
+  fi
+  path="$1"
+  if [[ ! -e "$path" ]]; then
+    echo "cua-launch: path does not exist: $path" >&2
+    exit 1
+  fi
+  if [[ "$NAME" == "app" ]]; then
+    NAME="$(basename "$path")"
+  fi
+  lower="${path,,}"
+  case "$lower" in
+    *.xlsx|*.xls|*.ods|*.csv)
+      set -- libreoffice --calc "$path"
+      ;;
+    *.docx|*.doc|*.odt)
+      set -- libreoffice --writer "$path"
+      ;;
+    *.pptx|*.ppt|*.odp)
+      set -- libreoffice --impress "$path"
+      ;;
+    *.pdf)
+      if command -v evince >/dev/null 2>&1; then
+        set -- evince "$path"
+      elif command -v okular >/dev/null 2>&1; then
+        set -- okular "$path"
+      else
+        set -- xdg-open "$path"
+      fi
+      ;;
+    *.xcf)
+      set -- gimp "$path"
+      ;;
+    *)
+      set -- xdg-open "$path"
+      ;;
+  esac
+fi
+
+safe_name="$(printf '%s' "$NAME" | tr -c 'A-Za-z0-9_.-' '_')"
+log="/tmp/cua-app-${safe_name}-$$.log"
+setsid env DISPLAY=:0 HOME="$HOME" LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}" \
+  "$@" >"$log" 2>&1 </dev/null &
+pid=$!
+
+# Bounded readiness window: fail setup only when the launched process exits nonzero immediately.
+steps=$((WAIT_SECONDS * 10))
+if [[ "$steps" -lt 1 ]]; then
+  steps=1
+fi
+for _ in $(seq 1 "$steps"); do
+  if ! kill -0 "$pid" 2>/dev/null; then
+    status=0
+    wait "$pid" || status=$?
+    if [[ "$status" -ne 0 ]]; then
+      echo "cua-launch: command exited immediately with status $status: $*" >&2
+      tail -n 40 "$log" >&2 || true
+      exit 1
+    fi
+    exit 0
+  fi
+  sleep 0.1
+done
+echo "cua-launch: started pid=$pid log=$log"

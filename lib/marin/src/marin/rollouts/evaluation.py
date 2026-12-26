@@ -68,6 +68,7 @@ from rolloutengine.models import (
     TaskRolloutSpec,
     TokenUsage,
     TraceMode,
+    model_supports_images,
 )
 from rolloutengine.validation import task_machine_reason
 from shellbox.context import ShellboxContext
@@ -632,6 +633,25 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     return await model(dataclasses.replace(request, options=merged))
 
 
+@dataclasses.dataclass(frozen=True)
+class _TransportTurn:
+    """A turn wrapper that keeps the underlying transport's declared capabilities.
+
+    Preflight reads the capability from the model the engine is given, and the run's sampling and retry
+    wrappers are opaque to it, so each wrapper names the transport it ultimately calls.
+    """
+
+    turn: Model
+    transport: Model
+
+    @property
+    def supports_images(self) -> bool:
+        return model_supports_images(self.transport)
+
+    async def __call__(self, request: ModelRequest) -> ModelTurn:
+        return await self.turn(request)
+
+
 def episode_runtime(
     runtime: MachineRuntimeSpec, inputs: EpisodeInputs, requirements: EnvironmentRequirements
 ) -> MachineRuntimeSpec:
@@ -1001,7 +1021,7 @@ async def _score_rollout(
         policy_model = (
             model
             if isinstance(operation.harness, PiAgent | MiniSweAgent)
-            else partial(episode_turn, model=model, options=agent_options)
+            else _TransportTurn(partial(episode_turn, model=model, options=agent_options), model)
         )
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
@@ -1011,12 +1031,14 @@ async def _score_rollout(
         task_machine = config.task_machine if task_machine_reason(task) is not None else None
         limits = config.limits
         transport = (
-            model if stored is None else partial(_stored_or_model_turn, stored=stored[1], source=stored[0], model=model)
+            model
+            if stored is None
+            else _TransportTurn(partial(_stored_or_model_turn, stored=stored[1], source=stored[0], model=model), model)
         )
         policy_model = (
-            partial(_saved_model_turn, turn=retry_turn)
+            _TransportTurn(partial(_saved_model_turn, turn=retry_turn), transport)
             if retry_turn is not None
-            else partial(generation_turn, model=transport, operation=operation)
+            else _TransportTurn(partial(generation_turn, model=transport, operation=operation), transport)
         )
     engine = RolloutEngine(machines, {harness: runner}, host_environment=task_secrets)
     # A host judge grades without a machine; an agent-machine grader uses the task machine and its network.
