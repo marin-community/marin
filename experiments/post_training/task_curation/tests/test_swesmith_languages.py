@@ -3,6 +3,7 @@
 
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -71,7 +72,8 @@ def test_java_task_runs_on_the_released_image_with_the_repository_suite():
     )
     assert environment.working_directory == "/testbed"
     setup = environment.setup_commands[0]
-    assert f"git checkout --force --quiet {INSTANCE}" in setup
+    assert f"if ! git checkout --force --quiet {INSTANCE} 2>/dev/null; then" in setup
+    assert f"git fetch --quiet --no-tags origin {INSTANCE}" in setup
     assert "git checkout --force --quiet HEAD~1" in setup
     assert isinstance(task.grader, ScriptGrader)
     assert isinstance(task.grader.placement, AgentMachine)
@@ -140,9 +142,12 @@ def test_golden_control_reverses_the_released_mutation():
     task = _convert("java", _row())
     command = golden_fix(task)
     assert command is not None
-    assert "git apply --reverse --verbose /tmp/swesmith-fix.patch" in command.command
+    assert "git apply --reverse --verbose /tmp/swesmith-fix.patch ||" in command.command
     assert "-a\n+b" in command.command
     assert command.command.startswith("set -u\ncd /testbed\n")
+    script = Path(tempfile.mkdtemp()) / "golden.sh"
+    script.write_text(command.command)
+    assert subprocess.run(("bash", "-n", str(script)), capture_output=True).returncode == 0
 
 
 def test_each_receipt_is_pinned_to_the_payload_the_recipe_downloads():

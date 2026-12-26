@@ -199,9 +199,9 @@ def _golden_command(bug_patch: str, workdir: str) -> str:
             bug_patch.rstrip("\n"),
             delimiter,
             "(\n"
-            "  git apply --reverse --verbose /tmp/swesmith-fix.patch\n"
-            "  || git apply --reverse --verbose --ignore-space-change --ignore-whitespace /tmp/swesmith-fix.patch\n"
-            "  || patch -p1 -R --batch --fuzz=5 -i /tmp/swesmith-fix.patch\n"
+            "  git apply --reverse --verbose /tmp/swesmith-fix.patch ||\n"
+            "    git apply --reverse --verbose --ignore-space-change --ignore-whitespace /tmp/swesmith-fix.patch ||\n"
+            "    patch -p1 -R --batch --fuzz=5 -i /tmp/swesmith-fix.patch\n"
             ") > /tmp/swesmith-fix.log 2>&1 || { cat /tmp/swesmith-fix.log >&2; exit 1; }",
         ]
     )
@@ -321,9 +321,14 @@ def _setup_command(instance_id: str) -> str:
             "set -eu",
             f"cd {WORKDIR}",
             f"git config --global --add safe.directory {WORKDIR} || true",
-            f"git checkout --force --quiet {instance_id}",
+            # The release's images were cloned before the instance branches were pushed, which is why
+            # the source's own harness fetches the branch before it checks the instance out.
+            f"if ! git checkout --force --quiet {instance_id} 2>/dev/null; then",
+            f"  git fetch --quiet --no-tags origin {instance_id} || git fetch --quiet --no-tags origin",
+            f"  git checkout --force --quiet {instance_id} 2>/dev/null || git checkout --force --quiet FETCH_HEAD",
+            "fi",
             "git checkout --force --quiet HEAD~1",
-            "git rev-parse HEAD > /tmp/swesmith-bug-commit",
+            f"git rev-parse HEAD > {BUG_COMMIT_FILE}",
         ]
     )
 
