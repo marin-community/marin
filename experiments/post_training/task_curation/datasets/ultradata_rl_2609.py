@@ -25,6 +25,10 @@ grader rather than a reference answer.
 
 The release card declares Apache-2.0 and keeps the upstream MIT, CC BY 4.0 and
 CC BY-SA 4.0 terms for derived content; every one of those licenses is permitted.
+The same card also forbids reposting, mirroring or re-hosting its artifacts
+without prior written permission, so both sources declare ``PRIVATE_ALWAYS``:
+the rows serve training, and the Atlas shows their counts, statuses and receipts
+instead of ever republishing task text, prompts, answers or samples.
 """
 
 from collections.abc import Callable, Mapping
@@ -55,6 +59,13 @@ UPSTREAM_TERMS_QUOTE = (
     "Upstream datasets are licensed under MIT, CC BY 4.0 and CC BY-SA 4.0, which continue to apply to content "
     "derived from them.",
     "Apache 2.0 does not override those terms.",
+)
+REDISTRIBUTION_TERMS_KIND = "readme_redistribution_terms"
+REDISTRIBUTION_TERMS_QUOTE = (
+    "No unauthorized unchanged redistribution: Without prior written permission from the original authors (or this "
+    "organization), any institution, organization, or third-party platform is strictly prohibited from directly "
+    "reposting, mirroring, re-hosting, or commercially repackaging and republishing any artifacts of this project in "
+    "any form.",
 )
 VERSION = "2026.12.26.1"
 RESOLVED_AT = "2026-12-26T12:00:00+00:00"
@@ -92,14 +103,16 @@ Difficulty is not a defect. A reference that does not answer the question is a c
 
 NOTES = (
     "TRAIN {config} config of the pinned openbmb/UltraData-RL-2609 RL release: the row's own query is the solver "
-    "prompt and its ground_truth the reference. {grading} No source solution or assistant turn is reproduced."
+    "prompt and its ground_truth the reference. {grading} No source solution or assistant turn is reproduced. The "
+    "card forbids reposting or re-hosting its artifacts without written permission, so the source is private-always: "
+    "Marin never republishes its content."
 )
 MATH_GRADING = "The verifyit math comparator grades the last boxed answer against that reference."
 JUDGE_GRADING = "The standard judge compares the reply with that reference and returns the verdict."
 
 
 def license_receipt(source_id: str) -> LicenseReceipt:
-    """The pinned card's Apache-2.0 release license and the upstream terms it keeps."""
+    """The pinned card's Apache-2.0 release license, the upstream terms it keeps, and its no-reposting clause."""
     return LicenseReceipt(
         source_id=source_id,
         dataset_id=REPO,
@@ -120,6 +133,17 @@ def license_receipt(source_id: str) -> LicenseReceipt:
                 sha256=README_SHA256,
                 license_ids=list(UPSTREAM_LICENSE_IDS),
                 quoted_lines=list(UPSTREAM_TERMS_QUOTE),
+            ),
+            # The card's separate no-reposting clause governs publication, not the
+            # training use the licenses above grant. It is recorded here so the
+            # receipt carries it, and the sources declare PRIVATE_ALWAYS so no
+            # content of theirs is ever republished.
+            LicenseEvidence(
+                url=README_URL,
+                kind=REDISTRIBUTION_TERMS_KIND,
+                sha256=README_SHA256,
+                license_ids=[],
+                quoted_lines=list(REDISTRIBUTION_TERMS_QUOTE),
             ),
         ],
         bundled_third_party=False,
@@ -212,7 +236,7 @@ def _source(
             upstream_name=REPO,
             subset=config,
             build_path=VERSION,
-            data_restriction=DataRestriction.OPEN,
+            data_restriction=DataRestriction.PRIVATE_ALWAYS,
             upstream_url=huggingface_dataset_url(REPO, REVISION),
             license_receipt=license_receipt(source_identifier(SourceOrigin.OPENBMB, DATASET, config, None)),
             family=family,

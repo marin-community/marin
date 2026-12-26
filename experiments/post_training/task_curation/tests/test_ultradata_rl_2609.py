@@ -3,6 +3,7 @@
 
 import pytest
 from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, check_license
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.models import Source, TaskSpec, verifyit_spec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -98,3 +99,16 @@ def test_each_config_passes_the_pinned_card_license_check() -> None:
         assert check.rule_id is LicenseCheckRule.PERMISSIVE
         assert check.verdict is LicenseCheckVerdict.PASS
         source.require_license()
+
+
+def test_each_config_records_the_cards_no_reposting_clause_and_stays_private() -> None:
+    """The card's separate redistribution clause is carried by the receipt, and no content is republished."""
+    for source in ultradata_rl_2609.sources():
+        receipt = source.info.license_receipt
+        assert receipt is not None
+        terms = [item for item in receipt.evidence if item.kind == ultradata_rl_2609.REDISTRIBUTION_TERMS_KIND]
+        assert len(terms) == 1
+        assert terms[0].url == receipt.evidence[0].url
+        assert terms[0].sha256 == receipt.evidence[0].sha256
+        assert "strictly prohibited from directly reposting, mirroring, re-hosting" in terms[0].quoted_lines[0]
+        assert source.info.data_restriction is DataRestriction.PRIVATE_ALWAYS
