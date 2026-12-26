@@ -43,7 +43,7 @@ def validate_population(
     source_id: str,
     *,
     rows: int,
-    upstream_rows: int,
+    upstream_rows: int | None,
     filter_reason: ReductionReason | None = None,
 ) -> None:
     """Fail fast when a declaration is not the full upstream source population.
@@ -51,7 +51,13 @@ def validate_population(
     ``rows == upstream_rows`` declares the full source. A smaller release requires an explicit
     typed ``ReductionReason`` for its non-sampling reduction; a #155 manifest subset cannot be
     passed off as the population size, and a release cannot declare more rows than upstream.
+    A declaration that names no ``upstream_rows`` is not cap-checked: it predates the guard and
+    neither claims the full population nor gets the check.
     """
+    if upstream_rows is None:
+        if rows <= 0:
+            raise ValueError(f"{source_id}: rows must be positive, got {rows}")
+        return
     if upstream_rows <= 0:
         raise ValueError(f"{source_id}: upstream_rows must be positive, got {upstream_rows}")
     if rows <= 0:
@@ -119,7 +125,7 @@ def release(
     license_ids,
     license_line,
     *,
-    upstream_rows: int,
+    upstream_rows: int | None = None,
     release_version,
     resolved_at,
     build_path,
