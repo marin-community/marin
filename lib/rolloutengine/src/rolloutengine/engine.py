@@ -42,7 +42,6 @@ from rolloutengine.models import (
     RolloutOperation,
     TaskGradeSource,
     TaskRolloutSpec,
-    session_id_scope,
 )
 from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness
 from rolloutengine.validation import agent_verifier_capabilities, validate_spec
@@ -153,8 +152,7 @@ class RolloutEngine:
         started = time.monotonic()
         try:
             events.emit(AttemptStarted(spec.harness, spec.trace, spec.task.source.dataset))
-            with session_id_scope(rollout_id):
-                failure = await self._attempt(attempt)
+            failure = await self._attempt(attempt)
             duration = time.monotonic() - started
             turns, total_tokens = attempt.recorder.turns, attempt.recorder.spent_tokens
             if failure is None:

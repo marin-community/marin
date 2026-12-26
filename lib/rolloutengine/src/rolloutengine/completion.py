@@ -9,7 +9,8 @@ from typing import Any
 from openai import AsyncOpenAI
 from openai.types.completion import Completion
 
-from rolloutengine.models import ModelRequest, ModelResponseError, ModelTurn, TokenUsage, pop_request_extra_headers
+from rolloutengine.models import ModelRequest, ModelResponseError, ModelTurn, TokenUsage
+from rolloutengine.session import pop_request_extra_headers
 
 RESERVED_OPTIONS = frozenset({"model", "prompt", "stream", "n"})
 
