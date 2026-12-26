@@ -1727,7 +1727,7 @@ def test_a_clipping_run_restores_a_checkpoint_saved_without_clipping(tmp_path, m
     def large_gradients(current_params, batch, mp, z_loss):
         del batch, mp, z_loss
         grads = jax.tree.map(lambda p: jnp.full_like(p, 10.0), current_params)
-        return (jnp.array(0.0), {"qb_beta_per_layer": jnp.zeros((1, 1))}), grads
+        return (jnp.array(0.0), {"qb_beta_per_layer": jnp.zeros((cfg.num_layers, cfg.num_experts))}), grads
 
     monkeypatch.setattr(train, "_loss_and_grads", large_gradients)
 
