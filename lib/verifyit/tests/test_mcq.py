@@ -32,6 +32,36 @@ def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detai
 
 
 @pytest.mark.parametrize(
+    "candidate, expected_reward",
+    [("A", 1.0), ("E", 0.25), ("B", 0.0), ("", 0.0)],
+)
+def test_mcq_scores_the_abstention_option_at_its_declared_share(candidate, expected_reward):
+    """A five-option task keeps the key at full credit, pays the declared share for abstaining, and
+    pays nothing for a distractor."""
+    spec = McqSpec(expected="A", options=5, abstention="E", abstention_reward=0.25)
+    assert grade_mcq.grade_mcq_candidate(spec, candidate).reward == expected_reward
+
+
+@pytest.mark.parametrize(
+    "spec, reason",
+    [
+        (McqSpec(expected="A", options=4, abstention="E"), "not one of"),
+        (McqSpec(expected="A", options=5, abstention="A"), "another option"),
+        (McqSpec(expected="A", options=5, abstention="E", abstention_reward=1.0), "abstention reward must be in"),
+    ],
+)
+def test_mcq_rejects_an_abstention_that_is_not_a_separate_credit_option(spec, reason):
+    with pytest.raises(InvalidTask, match=reason):
+        grade_mcq.grade_mcq_candidate(spec, "A")
+
+
+def test_mcq_rejects_an_abstention_reward_without_an_abstention_option():
+    spec = McqSpec(expected="A", options=5, abstention_reward=0.25)
+    with pytest.raises(InvalidTask, match="requires an abstention option"):
+        grade_mcq.grade_mcq_candidate(spec, "A")
+
+
+@pytest.mark.parametrize(
     "text, reward",
     [
         ("C", 1.0),

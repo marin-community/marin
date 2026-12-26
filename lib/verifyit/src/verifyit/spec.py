@@ -162,6 +162,11 @@ class McqSpec:
     extraction: McqExtraction = field(default=McqExtraction.ANSWER_LINE, kw_only=True)
     # The text of each option, in letter order; used by SUPERGPQA_REFERENCE and FINAL_CHOICE.
     option_texts: tuple[str, ...] = field(default=(), kw_only=True)
+    # The letter of the option that states the evidence does not determine the answer, and the share a
+    # reply that selects it earns. Charging less than the key lets a task reward a calibrated abstention
+    # instead of a guess; the task chooses the share.
+    abstention: str | None = field(default=None, kw_only=True)
+    abstention_reward: float = field(default=0.0, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -245,11 +250,23 @@ class Constraint:
     params: dict = field(default_factory=dict)
 
 
+class IfevalAggregation(StrEnum):
+    """How an instruction-following task turns its checks into one reward.
+
+    ``ALL`` scores 1.0 only when every constraint holds. ``FRACTION`` scores the share
+    that hold, for a task where partial compliance is meaningful.
+    """
+
+    ALL = "all"
+    FRACTION = "fraction"
+
+
 @dataclass(frozen=True)
 class IfevalSpec:
     constraints: tuple[Constraint, ...]
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+    aggregation: IfevalAggregation = field(default=IfevalAggregation.ALL, kw_only=True)
 
 
 @dataclass(frozen=True)
