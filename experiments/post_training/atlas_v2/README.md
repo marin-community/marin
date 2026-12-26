@@ -51,6 +51,62 @@ verdicts or per-task math grader controls. The command queues the downstream sta
 process over the retained tasks. Other enrichment commands report shared graders,
 calculate cross-source overlap, or derive a source with a smaller environment.
 
+## Drift reports
+
+`drift-report` compares the specs declared on `origin/main` against the
+component digests stored in `atlas_v2_source_registry`. It is report-only: it
+opens no write transaction and never revokes stages, updates digests, or
+registers a pending source, so it is safe to run against the live catalog on a
+schedule. A registered source whose declared spec changed reports each differing
+component digest (`upstream_digest`, `converter_digest`, `env_digest`,
+`grader_digest`, `modes_digest`), the old and new digest, and the stages a real
+`spec_sync` would revoke. Sources declared on `main` but absent from the
+registry are listed as `new_sources`. Registry rows absent from `main` are
+listed as `undeclared_sources`: sources still in service that the checked-out
+main no longer declares. The bucket excludes derived rows and rows in the
+`Removed`, `Excluded` or `Deprecated` statuses, so it reports a declaration
+gap rather than restating sources the catalog already took out of service.
+Rows whose digests were never stamped report `uninitialized_digest` instead of
+drift, so backfilled rows are not confused with post-stamp changes. The command
+exits 0 whether or not it finds drift; read the `drift` field or the summary
+line.
+
+```bash
+uv run python -m experiments.post_training.atlas_v2.cli drift-report \
+  --dsn /tmp/atlas_v2.db --commit-sha "$(git rev-parse origin/main)" --json
+```
+
+Without `--commit-sha` the command requires `HEAD` to be on `origin/main`, the
+same rule as `spec-sync`. Pass `--commit-sha` explicitly when the checkout has
+no `origin/main` ref.
+
+On Iris the report runs as a short CPU job in the catalog's region. The command
+reads the DSN from the `ATLAS_DSN` secret, which Iris unpacks from
+`--secret-ref` into `/run/rigging/secrets`, so the credential never appears in
+the job command or its description. Reference the OpenBao entry that holds
+`ATLAS_DSN`:
+
+```bash
+uv run iris --cluster=cw-us-east-02a job run \
+  --job-name atlas-drift-report \
+  --tracking-category data-processing \
+  --description "Atlas v2 spec drift report" \
+  --enable-extra-resources --cpu 1 --memory 4GB --timeout 300 --max-retries 1 \
+  --secret-behavior isolate --secret-ref "$ATLAS_SECRET_REF" \
+  -- python -m experiments.post_training.atlas_v2.cli drift-report --json \
+  --output-uri "s3://marin-us-east-02a/atlas/atlas_v2/drift/$(date -u +%Y%m%dT%H%M%SZ).json"
+```
+
+`--output-uri` writes the JSON report once to object storage; the store refuses
+to overwrite an existing report with different content.
+
+Iris schedules no repeating jobs, so the recurring trigger comes from an
+existing Marin schedule mechanism: a watch under `infra/loom/watches/` wired
+into `infra/loom-cw/Pulumi.cw-us-east-02a.yaml`, or a runner in
+`infra/marina/runtime.toml` when the trigger belongs to an app. Both run a
+command on a cron, so neither needs extra job code: point the trigger at the
+`iris job run` command above.
+
 ## Local commands
 
 Run a local preview with fixture data, service stubs, in-memory SQLite and

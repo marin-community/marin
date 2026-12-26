@@ -1,17 +1,289 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage 0: spec_sync front-boundary reconciler."""
+"""Stage 0: spec_sync front-boundary reconciler and report-only drift detection."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
+    PER_SOURCE_STAGES,
+    RegistryRow,
     RevocationEvent,
     RLSource,
     SourceStatus,
     StageName,
 )
+
+# Component digests that one spec change invalidates; `modes_digest` resolves per changed mode.
+_COMPONENT_STAGES: dict[str, tuple[StageName, ...]] = {
+    "upstream_digest": (StageName.LICENSE_CHECK,),
+    "converter_digest": (StageName.CONVERT,),
+    "env_digest": (StageName.BUILD_ENV,),
+    "grader_digest": (StageName.RUNTIME_CHECK,),
+}
+
+_COMPONENT_REASONS: dict[str, str] = {
+    "upstream_digest": "upstream pin changed",
+    "converter_digest": "converter changed",
+    "env_digest": "env_spec changed",
+    "grader_digest": "grader changed",
+}
+
+_COMPONENT_DIGESTS: tuple[str, ...] = (*_COMPONENT_STAGES, "modes_digest")
+
+# `env_spec` is optional, so a NULL stored env digest is a declared value rather than a missing stamp.
+_NULLABLE_COMPONENTS = frozenset({"env_digest"})
+
+_MODE_STAGES: tuple[tuple[str, StageName], ...] = (
+    ("build_mode", StageName.BUILD_ENV),
+    ("runtime_mode", StageName.RUNTIME_CHECK),
+    ("qc_mode", StageName.QC_REVIEW),
+    ("qc_tier", StageName.QC_REVIEW),
+    ("decontam_mode", StageName.DECONTAMINATE),
+)
+
+_MODE_REASONS: dict[StageName, str] = {
+    StageName.BUILD_ENV: "build_mode changed",
+    StageName.RUNTIME_CHECK: "runtime_mode changed",
+    StageName.QC_REVIEW: "qc_mode/qc_tier changed",
+    StageName.DECONTAMINATE: "decontam_mode changed",
+}
+
+_SHORT_DIGEST_CHARS = 12
+
+# Statuses that already take a source out of service, so its row is not a declaration gap to chase.
+_OUT_OF_SERVICE_STATUSES = frozenset({SourceStatus.REMOVED, SourceStatus.EXCLUDED, SourceStatus.DEPRECATED})
+
+
+class DigestDriftKind(StrEnum):
+    """Why a stored component digest differs from the digest declared on main."""
+
+    CHANGED = "changed_digest"
+    UNINITIALIZED = "uninitialized_digest"
+
+
+@dataclass(frozen=True)
+class ComponentDrift:
+    """One component digest difference between a declared spec and its registry row."""
+
+    component: str
+    kind: DigestDriftKind
+    old_digest: str | None
+    new_digest: str | None
+    affected_stages: tuple[StageName, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "component": self.component,
+            "kind": self.kind.value,
+            "old_digest": self.old_digest,
+            "new_digest": self.new_digest,
+            "affected_stages": [stage.value for stage in self.affected_stages],
+        }
+
+
+@dataclass(frozen=True)
+class SourceDrift:
+    """Component drift for one registered source, including rows that were never stamped."""
+
+    source_id: str
+    status: SourceStatus
+    uninitialized: bool
+    changed_components: tuple[ComponentDrift, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source_id": self.source_id,
+            "status": self.status.value,
+            "uninitialized": self.uninitialized,
+            "changed_components": [change.to_dict() for change in self.changed_components],
+        }
+
+
+@dataclass(frozen=True)
+class SpecDriftReport:
+    """Report-only result of comparing main's declarations against the stored registry digests.
+
+    ``new_sources`` are declared on the checked-out main with no registry row.
+    ``undeclared_sources`` are in the catalog but not declared on the checked-out main. The bucket
+    excludes derived rows and rows in the ``Removed``, ``Excluded`` or ``Deprecated`` statuses, so it
+    names sources still in service that main no longer declares.
+    """
+
+    git_commit_sha: str
+    detected_at: datetime
+    sources_checked: int
+    source_drifts: tuple[SourceDrift, ...] = ()
+    new_sources: tuple[str, ...] = ()
+    undeclared_sources: tuple[str, ...] = ()
+
+    @property
+    def has_drift(self) -> bool:
+        """True when a stored digest changed, or the catalog and main disagree about which sources exist.
+
+        Unstamped digests are reported for visibility but do not count as drift: they carry no
+        baseline, so they cannot show that main moved away from what was ingested.
+        """
+        return bool(
+            self.new_sources
+            or self.undeclared_sources
+            or any(
+                change.kind == DigestDriftKind.CHANGED
+                for source in self.source_drifts
+                for change in source.changed_components
+            )
+        )
+
+    @property
+    def uninitialized_sources(self) -> tuple[str, ...]:
+        """Registered sources whose digests were never stamped, so they carry no drift baseline."""
+        return tuple(source.source_id for source in self.source_drifts if source.uninitialized)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "git_commit_sha": self.git_commit_sha,
+            "detected_at": self.detected_at.isoformat(),
+            "drift": self.has_drift,
+            "sources_checked": self.sources_checked,
+            "source_drifts": [source.to_dict() for source in self.source_drifts],
+            "new_sources": list(self.new_sources),
+            "undeclared_sources": list(self.undeclared_sources),
+            "uninitialized_sources": list(self.uninitialized_sources),
+        }
+
+
+def _short(digest: str | None) -> str:
+    return "unset" if digest is None else digest[:_SHORT_DIGEST_CHARS]
+
+
+def _changed_mode_stages(old_modes: dict[str, str], new_modes: dict[str, str]) -> tuple[tuple[StageName, str], ...]:
+    """Return the mode-gated stages whose mode keys changed, with the reason to record."""
+    changed: dict[StageName, str] = {}
+    for key, stage in _MODE_STAGES:
+        if old_modes.get(key) != new_modes.get(key):
+            changed.setdefault(stage, _MODE_REASONS[stage])
+    return tuple(changed.items())
+
+
+def _modes_affected_stages(old_modes: dict[str, str], new_modes: dict[str, str]) -> tuple[StageName, ...]:
+    """Map a modes digest difference to the stages it touches, in pipeline order."""
+    changed = {stage for stage, _ in _changed_mode_stages(old_modes, new_modes)}
+    if not changed:
+        # The stored row carries no recognizable mode keys, so every mode-gated stage is a candidate.
+        changed = set(_MODE_REASONS)
+    return tuple(stage for stage in PER_SOURCE_STAGES if stage in changed)
+
+
+def _component_stages(component: str, old_modes: dict[str, str], new_modes: dict[str, str]) -> tuple[StageName, ...]:
+    if component == "modes_digest":
+        return _modes_affected_stages(old_modes, new_modes)
+    return _COMPONENT_STAGES[component]
+
+
+def _source_drift(source: RLSource, row: RegistryRow) -> SourceDrift | None:
+    new = source.component_digests()
+    changes: list[ComponentDrift] = []
+    for component in _COMPONENT_DIGESTS:
+        old_digest = getattr(row, component)
+        new_digest = new.modes_digest if component == "modes_digest" else getattr(new, component)
+        if old_digest == new_digest:
+            continue
+        unstamped = old_digest is None and component not in _NULLABLE_COMPONENTS
+        changes.append(
+            ComponentDrift(
+                component=component,
+                kind=DigestDriftKind.UNINITIALIZED if unstamped else DigestDriftKind.CHANGED,
+                old_digest=old_digest,
+                new_digest=new_digest,
+                affected_stages=_component_stages(component, row.modes, new.modes),
+            )
+        )
+    uninitialized = row.spec_digest is None
+    if not changes and not uninitialized:
+        return None
+    return SourceDrift(
+        source_id=source.source_id,
+        status=row.status,
+        uninitialized=uninitialized,
+        changed_components=tuple(changes),
+    )
+
+
+def _is_undeclared_row(row: RegistryRow, desired: Mapping[str, RLSource]) -> bool:
+    """A registered row is undeclared when main does not declare it and it is neither derived nor retired.
+
+    ``Removed``, ``Excluded`` and ``Deprecated`` rows are already out of service, so they never count
+    as a declaration gap and a full sync leaves their status alone.
+    """
+    return row.source_id not in desired and row.parent_source_id is None and row.status not in _OUT_OF_SERVICE_STATUSES
+
+
+def detect_spec_drift(
+    db: AtlasDb,
+    specs: Sequence[RLSource],
+    git_commit_sha: str,
+    *,
+    detected_at: datetime | None = None,
+) -> SpecDriftReport:
+    """Return how main's declared specs differ from the component digests stored in the registry.
+
+    The comparison only reads: it opens no write transaction and leaves digests, receipts,
+    statuses, and audit events unchanged.
+    """
+    desired = {spec.source_id: spec for spec in specs}
+    # get_registry_digests would drop spec_digest IS NULL rows and stringify NULL component
+    # digests, hiding the backfilled rows this report distinguishes from real drift.
+    stored = {row.source_id: row for row in db.list_registry_rows()}
+
+    source_drifts: list[SourceDrift] = []
+    for source_id in sorted(desired):
+        row = stored.get(source_id)
+        if row is None:
+            continue
+        drift = _source_drift(desired[source_id], row)
+        if drift is not None:
+            source_drifts.append(drift)
+    new_sources = tuple(sorted(source_id for source_id in desired if source_id not in stored))
+    undeclared_sources = tuple(sorted(row.source_id for row in stored.values() if _is_undeclared_row(row, desired)))
+    return SpecDriftReport(
+        git_commit_sha=git_commit_sha,
+        detected_at=detected_at if detected_at is not None else datetime.now(UTC),
+        sources_checked=len(desired),
+        source_drifts=tuple(source_drifts),
+        new_sources=new_sources,
+        undeclared_sources=undeclared_sources,
+    )
+
+
+def format_drift_summary(report: SpecDriftReport) -> str:
+    """Render a drift report as operator-readable lines (the CLI default without ``--json``)."""
+    lines = [
+        f"spec drift at {report.git_commit_sha[:10]} ({report.detected_at.isoformat()})",
+        f"sources checked: {report.sources_checked}",
+    ]
+    if not report.has_drift:
+        lines.append("no drift: stored registry digests match the declared specs")
+    for source in report.source_drifts:
+        if source.uninitialized:
+            lines.append(f"{source.source_id} [{source.status.value}]: digests never stamped")
+        for change in source.changed_components:
+            stages = ",".join(stage.value for stage in change.affected_stages)
+            lines.append(
+                f"{source.source_id} [{source.status.value}]: {change.component} {change.kind.value} "
+                f"{_short(change.old_digest)} -> {_short(change.new_digest)} (revokes {stages})"
+            )
+    for source_id in report.new_sources:
+        lines.append(f"{source_id}: declared on main, missing from the registry")
+    for source_id in report.undeclared_sources:
+        lines.append(f"{source_id}: in the catalog, not declared on main")
+    if report.uninitialized_sources:
+        lines.append(f"unstamped registered sources: {len(report.uninitialized_sources)}")
+    return "\n".join(lines)
 
 
 def run_spec_sync(
@@ -26,7 +298,8 @@ def run_spec_sync(
 
     No-op fast path performs zero DB writes when stored digests match desired specs.
     When ``reconcile_removals`` is True (for full-catalog syncs like ``snapshot_db``),
-    non-derived registry rows absent from ``specs`` are marked ``Removed`` and revoked.
+    non-derived registry rows absent from ``specs`` that are still in service are marked
+    ``Removed`` and revoked.
     """
     desired = {source.source_id: source for source in specs}
     stored = db.get_registry_digests(list(desired))
@@ -45,35 +318,16 @@ def run_spec_sync(
         stages_to_revoke: set[StageName] = set()
         reasons: list[str] = []
 
-        if old.upstream_digest != new.upstream_digest:
-            stages_to_revoke.add(StageName.LICENSE_CHECK)
-            reasons.append("upstream pin changed")
-        if old.converter_digest != new.converter_digest:
-            stages_to_revoke.add(StageName.CONVERT)
-            reasons.append("converter changed")
-        if old.env_digest != new.env_digest:
-            stages_to_revoke.add(StageName.BUILD_ENV)
-            reasons.append("env_spec changed")
-        if old.grader_digest != new.grader_digest:
-            stages_to_revoke.add(StageName.RUNTIME_CHECK)
-            reasons.append("grader changed")
+        for component, stages in _COMPONENT_STAGES.items():
+            if getattr(old, component) != getattr(new, component):
+                stages_to_revoke.update(stages)
+                reasons.append(_COMPONENT_REASONS[component])
         if old.modes_digest != new.modes_digest:
-            old_modes = old.modes
-            new_modes = new.modes
-            if old_modes.get("build_mode") != new_modes.get("build_mode"):
-                stages_to_revoke.add(StageName.BUILD_ENV)
-                reasons.append("build_mode changed")
-            if old_modes.get("runtime_mode") != new_modes.get("runtime_mode"):
-                stages_to_revoke.add(StageName.RUNTIME_CHECK)
-                reasons.append("runtime_mode changed")
-            if old_modes.get("qc_mode") != new_modes.get("qc_mode") or old_modes.get("qc_tier") != new_modes.get(
-                "qc_tier"
-            ):
-                stages_to_revoke.add(StageName.QC_REVIEW)
-                reasons.append("qc_mode/qc_tier changed")
-            if old_modes.get("decontam_mode") != new_modes.get("decontam_mode"):
-                stages_to_revoke.add(StageName.DECONTAMINATE)
-                reasons.append("decontam_mode changed")
+            # Only recognizable mode keys revoke here; a row stored without modes has no
+            # baseline for the stages its modes gate, and the drift report shows that gap.
+            for stage, reason in _changed_mode_stages(old.modes, new.modes):
+                stages_to_revoke.add(stage)
+                reasons.append(reason)
 
         with db.transaction() as tx:
             if stages_to_revoke:
@@ -96,7 +350,7 @@ def run_spec_sync(
 
     if reconcile_removals and desired:
         for row in db.list_registry_rows():
-            if row.source_id in desired or row.status == SourceStatus.REMOVED or row.parent_source_id is not None:
+            if not _is_undeclared_row(row, desired):
                 continue
             with db.transaction() as tx:
                 event = tx.revoke_stages(
