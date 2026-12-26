@@ -1,11 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Nemotron post-training SFT exports as structured Harmony chat sources."""
+"""Nemotron post-training SFT exports as structured Harmony chat sources.
+
+The math-proofs v3 export interleaves its four task types in one train split, so each of its
+partitions selects rows by ``metadata.data_type`` from one shared pinned download instead of by
+file. The other families split by file.
+"""
 
 import json
 from collections.abc import Iterator, Mapping
-from functools import cache
+from functools import cache, partial
 from types import MappingProxyType
 
 import msgspec
@@ -23,6 +28,7 @@ from zephyr.worker_context import zephyr_worker_ctx
 
 from marin.datakit.chat_normalize import (
     CHAT_SCHEMA,
+    ConvertedChatData,
     normalize_chat_step,
     validate_chat_messages,
     validate_tool_definitions,
@@ -35,7 +41,7 @@ from marin.datakit.download.rollout_transforms import load_parquet_batched, open
 from marin.datakit.multilingual_math import MULTILINGUAL_V2_LANGUAGES, multilingual_math_defect
 from marin.execution.step_spec import StepSpec
 
-TRANSFORM_VERSION = "2026.09.17.chat-v4"
+TRANSFORM_VERSION = "2026.12.17.chat-v5"
 MULTILINGUAL_MATH_FILTER_VERSION = "2026.12.03.v1"
 TRAIN_MESSAGES_VERSION = "2026.12.05"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
@@ -78,6 +84,10 @@ _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
 
 _MULTILINGUAL_V1_LANGUAGES = ("de", "es", "fr", "it", "ja", "zh")
 _MULTILINGUAL_V2_FAMILY = "multilingual_v2"
+_MATH_PROOFS_V3_FAMILY = "math_proofs_v3"
+# The math-proofs v3 export writes every task type into the same split, so its partitions filter rows
+# by this metadata field instead of by file.
+_MATH_PROOFS_V3_DATA_TYPES = ("proof", "refinement", "verification", "meta_verification")
 _ARC_AGI_CONFIGS = (
     "small_reasoning_and_tools",
     "small_reasoning_no_tools",
@@ -187,6 +197,11 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
                 "nvidia/Nemotron-Math-Proofs-v2",
                 "7665d7f1d006fd89aa852a9dab8060c60b63f814",
                 {"train": "data/train.jsonl"},
+            ),
+            _MATH_PROOFS_V3_FAMILY: (
+                "nvidia/Nemotron-Math-Proofs-v3-SFT",
+                "bdfde42d2d75c5f8fcc3e295bc150b15b42eaf17",
+                {data_type: "data/train-*.jsonl" for data_type in _MATH_PROOFS_V3_DATA_TYPES},
             ),
             "multilingual_v2": (
                 "nvidia/Nemotron-SFT-Multilingual-v2",
@@ -421,6 +436,21 @@ def _is_multilingual_math(family: str, partition_name: str) -> bool:
     return family == _MULTILINGUAL_V2_FAMILY and partition_name.startswith("math_")
 
 
+def select_row_type(row: dict, *, partition_name: str) -> list[dict]:
+    """Keep a math-proofs v3 row whose ``metadata.data_type`` names this partition.
+
+    A missing or non-string value fails the run: the row would belong to no partition.
+    """
+    metadata = row.get("metadata")
+    data_type = metadata.get("data_type") if isinstance(metadata, Mapping) else None
+    if not isinstance(data_type, str) or not data_type:
+        raise ValueError("Source row has no data_type metadata value")
+    if data_type != partition_name:
+        counters.pipeline.update_counter(f"nemotron_sft_v3/{_MATH_PROOFS_V3_FAMILY}/other_data_type_skipped", 1)
+        return []
+    return [row]
+
+
 def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict]:
     """Convert a self-contained source row to validated Harmony chat."""
     hf_dataset_id, _, _ = NEMOTRON_SFT_V3_REPOSITORIES[family]
@@ -562,7 +592,7 @@ def transform_chat(
     partition_name: str,
     excluded_uuids: frozenset[str] = frozenset(),
     lean_upgrade: LeanUpgrade | None = None,
-) -> None:
+) -> ConvertedChatData:
     """Convert one pinned partition to chat documents.
 
     Rows whose `uuid` is in `excluded_uuids` are dropped. With `lean_upgrade`, only the rows it keeps remain, with its
@@ -577,6 +607,8 @@ def transform_chat(
         rows = files.flat_map(lambda path: load_jsonl_with_skips(path, skipped_lines))
     else:
         rows = files.load_jsonl()
+    if family == _MATH_PROOFS_V3_FAMILY:
+        rows = rows.flat_map(partial(select_row_type, partition_name=partition_name))
 
     context = ZephyrContext(
         name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
@@ -595,7 +627,8 @@ def transform_chat(
         schema=_source_chat_schema(family),
         skip_existing=True,
     )
-    context.execute(pipeline)
+    outcome = context.execute(pipeline)
+    return ConvertedChatData(output_dir=output_path, counters=dict(outcome.counters))
 
 
 def _source_chat_schema(family: str) -> pa.Schema:
