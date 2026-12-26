@@ -178,6 +178,9 @@ PROFILE_NUM_STEPS = 5
 MP_POLICY = "params=float32,compute=bfloat16,output=bfloat16"
 # H100 node resources per task.
 H100_CPU, H100_RAM, H100_DISK = 32, "600g", "900g"
+# A whole GB200 node (4 GPUs) per task, as the GB200 hero runs request it.
+GB200_CPU, GB200_RAM, GB200_DISK = 120, "890g", "1t"
+GB200_GPUS_PER_NODE = 4
 
 
 class ThroughputResult(Artifact):
@@ -391,6 +394,7 @@ def build_h100_ladder_run(
     nodes: int | None = None,
     expert_axis_size: int | None = None,
     output_path: str | None = None,
+    device: str = "H100",
 ) -> ArtifactStep[ThroughputResult]:
     """Build one H100 scaling-ladder rung.
 
@@ -413,6 +417,8 @@ def build_h100_ladder_run(
     rung = _h100_ladder_rung(size)
     if nodes is not None:
         rung = dataclasses.replace(rung, nodes=nodes)
+    if device == "GB200":
+        rung = dataclasses.replace(rung, gpus_per_task=GB200_GPUS_PER_NODE)
     model = dataclasses.replace(_h100_ladder_model(rung, dense=dense), vocab_size=vocab_size)
     if recipe is Recipe.KMA:
         model = _kma_model(model)
@@ -481,8 +487,9 @@ def build_h100_ladder_run(
         replica_axis_size=replica_axis_size,
         grad_accum_microbatches=grad_accum_microbatches,
     )
+    cpu, ram, disk = (GB200_CPU, GB200_RAM, GB200_DISK) if device == "GB200" else (H100_CPU, H100_RAM, H100_DISK)
     train_resources = ResourceConfig.with_gpu(
-        "H100", count=rung.gpus_per_task, cpu=H100_CPU, ram=H100_RAM, disk=H100_DISK, replicas=rung.nodes
+        device, count=rung.gpus_per_task, cpu=cpu, ram=ram, disk=disk, replicas=rung.nodes
     )
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
@@ -822,6 +829,12 @@ def _layer_skip_rule(
     help="Nodes for the run (default: the rung's; H100 rungs use one 8-GPU node).",
 )
 @click.option(
+    "--device",
+    type=click.Choice(["H100", "GB200"]),
+    default="H100",
+    help="Accelerator: H100 (one 8-GPU node per rung node) or GB200 (one 4-GPU node per rung node).",
+)
+@click.option(
     "--output-path",
     default=None,
     help="Write the run under this path (relative to the cluster prefix) instead of grug/<run-id>/<version>.",
@@ -916,6 +929,7 @@ def main(
     nodes: int | None,
     expert_axis_size: int | None,
     train_cache: str,
+    device: str,
     output_path: str | None,
     model_set: tuple[str, ...],
     opt_set: tuple[str, ...],
@@ -964,6 +978,7 @@ def main(
         expert_axis_size=expert_axis_size,
         train_cache_dir=train_cache,
         output_path=output_path,
+        device=device,
     )
 
 
