@@ -83,6 +83,32 @@ def agentic_limits(
     )
 
 
+# The rollout timeout default: each 30-minute trial attempt is the only clock, including grading.
+ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT = 1800
+ROLLOUT_DEFAULT_STALL_TIMEOUT = 3600
+ROLLOUT_DEFAULT_LIMITS = agentic_limits(
+    trial_timeout=ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT,
+    agent_timeout=ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT,
+    stall_timeout=ROLLOUT_DEFAULT_STALL_TIMEOUT,
+).merge(
+    RecipePatch(
+        environment=sections.Environment(
+            task_sessions={
+                "task_spec": {
+                    "session": {
+                        "model_turn_timeout": None,
+                        "tool_turn_timeout": None,
+                        "total_turn_timeout": None,
+                        "command_timeout": None,
+                        "verifier_timeout": None,
+                    }
+                }
+            }
+        )
+    )
+)
+
+
 def _task_recipe(recipe: Recipe, *patches: RecipePatch, max_turns: int) -> Recipe:
     """Merge task settings into a recipe and set the turn limit of its context budget."""
     config = recipe.config
