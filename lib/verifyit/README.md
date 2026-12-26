@@ -171,15 +171,17 @@ markers, and decides when a completed attempt can be scored.
 `candidate_spec(mode, parameters)` builds and validates the specification of an in-process mode
 from a JSON table. `grade_candidate(spec, candidate, resources)` scores an answer the caller
 already extracted, with no filesystem or harness operations. `IN_PROCESS_MODES` lists the modes it
-accepts: `unsolvable`, `exact`, `numeric`, `mcq`, `math`, `ifeval`, `json-schema`, `xml-elements`, `csv-columns`,
-`structured_exact`, `structure_closure`, `reasoning_markup` and `predicted_action`. Text modes take a string, `structured_exact` takes a
-decoded JSON value, `predicted_action` takes a tuple of `FunctionCall`, and `reasoning_markup`
-takes a `ReasoningReply` of the reply text and its stop reason. A file the specification
-names, such as the `json-schema` schema, comes from `resources`, keyed by its path relative to the
-tests directory. A specification the mode rejects yields an `invalid_task` reward; a candidate of
-the wrong type raises `TypeError`. Judge, Reasoning Gym, execution and script modes run only
-through the file grader. Predicted-action matching preserves duplicate calls and requires all calls
-to match one to one. Argument objects stay decoded in JSON tables; `render_spec` encodes each
+accepts: `unsolvable`, `exact`, `numeric`, `mcq`, `math`, `ifeval`, `json-schema`, `xml-elements`,
+`csv-columns`, `structured_exact`, `structure_closure`, `reasoning_markup`, `reasoning-gym` and
+`predicted_action`. Text modes take a string, `structured_exact` takes a decoded JSON value,
+`predicted_action` takes a tuple of `FunctionCall`, and `reasoning_markup` takes a
+`ReasoningReply` of the reply text and its stop reason. A file the specification names, such as the
+`json-schema` schema or the `reasoning-gym` entry, comes from `resources`, keyed by its path
+relative to the tests directory. A specification the mode rejects yields an `invalid_task` reward;
+a candidate of the wrong type raises `TypeError`. Judge, execution and script modes run only
+through the file grader. In-process `reasoning-gym` grading scores with the dataset's own defaults,
+so a spec that names a `params` file is an invalid task; the file grader still decodes params.
+Predicted-action matching preserves duplicate calls and requires all calls to match one to one. Argument objects stay decoded in JSON tables; `render_spec` encodes each
 argument object as a JSON string in TOML so nested JSON null values survive `parse_spec`.
 
 `grade_ejection_candidate(spec)` scores a validated terminal ejection using the private
