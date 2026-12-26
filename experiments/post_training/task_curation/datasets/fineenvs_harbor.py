@@ -393,7 +393,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             notes=(
                 "100 runtime-defect environments mined from merged commits in 22 permissively licensed "
                 "Python and Go repositories, graded by fail-to-pass and pass-to-pass test execution. Each "
-                "task's Compose anti-contamination host pins are written to /etc/hosts by its setup step."
+                "task's Compose anti-contamination host pins are written to /etc/hosts by its setup step, and "
+                "the Go packages that name a toolchain path their base image never creates build with the "
+                "image's Go and the toolchain their go.mod requests."
             ),
             recipe_name="fineenvs-repo2rlenv-commit-runtime",
             version=REPO2RLENV_VERSION,
