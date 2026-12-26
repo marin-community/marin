@@ -85,6 +85,7 @@ from experiments.post_training.task_curation.datasets.tasktrove import python_te
 from experiments.post_training.task_curation.datasets.tasktrove import qa as tasktrove_qa
 from experiments.post_training.task_curation.datasets.tasktrove import repositories as tasktrove_repositories
 from experiments.post_training.task_curation.datasets.tasktrove import structured_outputs as tasktrove_structured_outputs
+from experiments.post_training.task_curation.datasets.upstream_licenses import with_declared_upstream_license
 from experiments.post_training.task_curation.source import GRANDFATHERED_MARINSKYRL_SOURCES, RlDataSource, TaskFormat
 
 
@@ -183,7 +184,7 @@ def all_sources() -> dict[str, RlDataSource]:
     identifiers = [source.info.id for source in sources]
     if len(set(identifiers)) != len(identifiers):
         raise ValueError("Duplicate RL source identifiers")
-    return {source.info.id: source for source in sources}
+    return {source.info.id: with_declared_upstream_license(source) for source in sources}
 
 
 def require_accepted_task_format(source: RlDataSource) -> None:

@@ -142,8 +142,8 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
     ),
     ExclusionReason.LICENSE_MISSING: ReasonExplanation(
         label="License missing",
-        meaning="No license declaration exists in the pinned upstream primary evidence.",
-        clears="A recorded permissive grant or license receipt established at the pin.",
+        meaning="The source's own pinned evidence declares no license, so the row escalates to a person.",
+        clears="A permissive upstream lineage receipt, or a recorded permissive grant established at the pin.",
     ),
     ExclusionReason.NOT_RL_TASK_DATA: ReasonExplanation(
         label="Not RL task data",

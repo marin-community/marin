@@ -228,6 +228,31 @@ the exact `current_release` and its `license_receipt`. Keep `PRIVATE_ALWAYS`
 data in its private store. An entry with no pipeline appears in Atlas as
 inventory and cannot supply admitted tasks.
 
+A repackaging or aggregation source ships other projects' tasks and may name no
+license on its own card. Declare its original upstream in `license_lineage`, with
+the upstream dataset or repository at an exact pin and the evidence read there.
+The license check then decides the row on that upstream: a permissive upstream
+permits it, a restrictive upstream bans it, and an unresolved upstream escalates
+to a person. A missing card license on its own never bans a source. A restrictive
+license the repackager itself declares still overrides a permissive upstream, and
+a card that declares its own custom terms escalates before any upstream is
+followed.
+
+An upstream verified at an exact pin is declared once and shared by every source
+that ships that payload, so a source whose pin changes returns to review rather
+than inheriting a stale license. Declare an upstream only after reading its
+license document at that pin without credentials. A reciprocity or shared-model
+condition on training restricts the use even when the rest of the card is
+permissive, and fails the row as restricted.
+
+A card that declares `license: other` while naming a permissive license keeps that
+license only when the terms it adds are a notice, attribution or copyright
+obligation. Added terms that reserve rights, carve a use out, condition the grant,
+or defer to terms the card does not state leave the row on custom terms, and the
+check fails it (`F5`). A card whose readme names a permissive variant resolves
+through that variant: "Modified MIT" is the MIT grant plus a request to credit
+GPT-2, so it permits use.
+
 SFT-only sources — datasets with no verifiable RL reward or grader — are not
 `grader-missing` exclusions in Atlas. Register them in Datakit through the SFT
 registration workflow in the [chat dataset guide][chat-dataset] and the
