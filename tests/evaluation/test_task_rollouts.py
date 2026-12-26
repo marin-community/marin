@@ -55,7 +55,7 @@ from marin.rollouts.evaluation import (
     run_identity,
 )
 from rolloutengine.agents.environment import ExecResult
-from rolloutengine.agents.pi.agent import AgentKilledBySignalError
+from rolloutengine.agents.installed import AgentKilledBySignalError
 from rolloutengine.agents.terminus.tmux_session import TmuxCommandError
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel

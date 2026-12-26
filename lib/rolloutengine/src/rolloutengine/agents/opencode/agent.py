@@ -1,0 +1,328 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Harbor's installed OpenCode agent as a RolloutEngine harness.
+
+The agent keeps Harbor's installed-OpenCode behavior (``harbor.agents.installed.opencode``, Apache-2.0; see
+``rolloutengine.agents.opencode``): the OpenAI-compatible provider it registers for the policy model, the
+per-model context and output limits it compacts and asks for, its ``opencode run --format=json`` command line,
+and its classification of context-window and authentication failures. The task machine replaces Harbor's
+environment, and the harness's ``complete`` replaces the host-authenticated endpoint behind Harbor's model
+relay, so the rollout records every request OpenCode sends.
+"""
+
+import json
+import shlex
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from rolloutengine.agents.bundle import NodeBundle, bin_directory, install_bundle
+from rolloutengine.agents.environment import MachineEnvironment
+from rolloutengine.agents.installed import (
+    AGENT_LOGS_DIR,
+    API_KEY,
+    PROVIDER,
+    RELAY_PORT,
+    AgentCommands,
+    InstalledAgentHarness,
+    NonZeroAgentExitCodeError,
+    check_agent_version,
+    raise_classified_agent_failure,
+    run_agent_setup,
+    run_installed_agent,
+)
+from rolloutengine.agents.taskcontext import McpServer, mcp_servers, task_instruction
+from rolloutengine.harness.core import HarnessContext
+from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
+
+OPENCODE_HARNESS = "opencode"
+PROVIDER_DISPLAY_NAME = "Hosted vLLM"
+OPENAI_COMPATIBLE_PACKAGE = "@ai-sdk/openai-compatible"
+"""The provider package OpenCode installs to call an OpenAI-compatible endpoint with chat completions."""
+INSTALLED_AGENT_DIR = "/opt/harbor-opencode"
+"""Where the pinned bundle lands, with its ``bin`` holding OpenCode and Node."""
+OUTPUT_FILENAME = "opencode.txt"
+CONFIG_RELATIVE_PATH = ".config/opencode/opencode.json"
+TITLE_AGENT = "title"
+"""OpenCode's session-title agent. It asks the model for a name beside the episode's first request, which the model
+relay refuses as an overlapping request, and a run keeps no session to name, so every configuration disables it."""
+CONFIG_MARGIN_TOKENS = 1024
+"""Room left in a model's context limit for the chat template's own tokens, above the prompt OpenCode keeps."""
+AUTHENTICATION_FAILURE_MARKER = "HARBOR_OPENCODE_MODEL_AUTHENTICATION_ERROR"
+CONTEXT_LENGTH_FAILURE_MARKER = "HARBOR_OPENCODE_CONTEXT_LENGTH_EXCEEDED"
+CONNECTION_FAILURE_MARKER = "HARBOR_OPENCODE_MODEL_CONNECTION_ERROR"
+ERROR_MESSAGE_PREFIX = "HARBOR_OPENCODE_ERROR"
+NODE_URL = "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz"
+NODE_SHA256 = "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
+OPENCODE_INSTALL = NodeBundle(node_url=NODE_URL, node_sha256=NODE_SHA256, package="opencode-ai@1.19.6", version="1.19.6")
+"""The pinned OpenCode bundle a task image that ships none receives, as Harbor installs it with npm."""
+MCP_OAUTH = False
+"""OpenCode's browser OAuth for a remote MCP server, which a benchmark run cannot complete."""
+VALIDATE_OUTPUT_SCRIPT = (
+    """
+const readline = require("readline");
+let lastError;
+const lines = readline.createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  process.stdout.write(line + "\\n");
+  try {
+    const event = JSON.parse(line);
+    if (event.type !== "error") return;
+    const error = event.error;
+    if (typeof error === "string") {
+      lastError = { name: "", message: error };
+    } else if (error && typeof error === "object") {
+      const data = error.data && typeof error.data === "object" ? error.data : {};
+      lastError = {
+        name: String(error.name ?? ""),
+        message: String(data.message ?? data.responseBody ?? ""),
+      };
+    } else {
+      lastError = { name: "", message: String(error) };
+    }
+  } catch {
+    // OpenCode can mix diagnostics into its JSON stream. Preserve them without
+    // treating unstructured text as an error event.
+  }
+});
+lines.on("close", () => {
+  if (lastError === undefined) return;
+  const haystack = `${lastError.name} ${lastError.message}`.toLowerCase();
+  process.stderr.write("__ERROR_PREFIX__: " + `${lastError.name}: ${lastError.message}`.slice(0, 500) + "\\n");
+  if (/contextoverflow|maximum context length|context_length_exceeded/.test(haystack)) {
+    process.stderr.write("__CONTEXT_LENGTH_FAILURE_MARKER__\\n");
+  } else if (/authenticationerror|authentication error|invalid api key|unauthorized/.test(haystack)) {
+    process.stderr.write("__AUTHENTICATION_FAILURE_MARKER__\\n");
+  } else if (/cannot connect|econn|connection error|fetch failed|request timed out|socket/.test(haystack)) {
+    process.stderr.write("__CONNECTION_FAILURE_MARKER__\\n");
+  }
+  process.exitCode = 1;
+});
+""".replace(
+        "__ERROR_PREFIX__", ERROR_MESSAGE_PREFIX
+    )
+    .replace("__CONTEXT_LENGTH_FAILURE_MARKER__", CONTEXT_LENGTH_FAILURE_MARKER)
+    .replace("__AUTHENTICATION_FAILURE_MARKER__", AUTHENTICATION_FAILURE_MARKER)
+    .replace("__CONNECTION_FAILURE_MARKER__", CONNECTION_FAILURE_MARKER)
+    .strip()
+)
+REGISTER_CONFIG_SCRIPT = """
+const fs = require("fs");
+const path = require("path");
+const updates = JSON.parse(process.argv[1]);
+const configPath = path.join(process.env.HOME, process.argv[2]);
+let config = {};
+if (fs.existsSync(configPath)) config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+config.provider = { ...config.provider, ...updates.provider };
+if (updates.mcp) config.mcp = { ...config.mcp, ...updates.mcp };
+for (const [key, value] of Object.entries(updates)) {
+  if (key !== "provider" && key !== "mcp") config[key] = value;
+}
+fs.mkdirSync(path.dirname(configPath), { recursive: true });
+fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+""".strip()
+
+
+@dataclass(frozen=True)
+class OpencodeOptions:
+    """OpenCode's settings, as Harbor's agent arguments name them.
+
+    ``model`` is the served model name that OpenCode reports; the relay serves every request with the policy
+    model. ``max_input_tokens`` is the context window and ``max_output_tokens`` each request's output limit,
+    Harbor's ``model_info`` limits: OpenCode compacts its history to fit the first and asks for the second.
+    ``version``, when set, must equal the version of the image's or the installed OpenCode. ``install``
+    provides OpenCode when the task image ships none. ``setup_timeout`` bounds the version check and the
+    install, Harbor's agent setup. ``relay_port`` is the model relay's loopback port in the task machine.
+    """
+
+    model: str
+    max_input_tokens: int
+    max_output_tokens: int
+    version: str | None = None
+    install: NodeBundle | None = None
+    setup_timeout: float | None = None
+    relay_port: int = RELAY_PORT
+
+    def __post_init__(self) -> None:
+        if not self.model:
+            raise ValueError("OpenCode requires the served model name")
+        if min(self.max_input_tokens, self.max_output_tokens) < 1:
+            raise ValueError("OpenCode token limits must be positive")
+        if self.max_output_tokens > self.max_input_tokens:
+            raise ValueError("max_output_tokens must not exceed max_input_tokens")
+        if self.install is not None and self.version is not None and self.version != self.install.version:
+            raise ValueError(
+                f"The pinned OpenCode install provides {self.install.version}, but the options require "
+                f"{self.version}"
+            )
+
+    @property
+    def api_base(self) -> str:
+        return f"http://127.0.0.1:{self.relay_port}/v1"
+
+    @property
+    def version_pin(self) -> str:
+        """The version setup checks: the options' own, or the install's."""
+        return self.version or ("" if self.install is None else self.install.version)
+
+    def model_limit(self) -> dict[str, int]:
+        """OpenCode's per-model limits: the prompt it compacts to, and the output it reserves in the window.
+
+        OpenCode requests ``limit.output`` tokens per reply and compacts its history to ``limit.context``, so a
+        request can never exceed the served window, and the margin leaves room for a chat template's own tokens.
+        """
+        output = self.max_output_tokens
+        margin = min(CONFIG_MARGIN_TOKENS, max(0, self.max_input_tokens - output - 1))
+        return {"context": max(1, self.max_input_tokens - output - margin), "output": output}
+
+    def config_document(self, servers: Mapping[str, McpServer]) -> dict[str, Any]:
+        """OpenCode's configuration: the relay as the model's provider, and the task's MCP servers."""
+        document: dict[str, Any] = {
+            "$schema": "https://opencode.ai/config.json",
+            "agent": {TITLE_AGENT: {"disable": True}},
+            "provider": {
+                PROVIDER: {
+                    "npm": OPENAI_COMPATIBLE_PACKAGE,
+                    "name": PROVIDER_DISPLAY_NAME,
+                    "options": {"baseURL": self.api_base, "apiKey": API_KEY},
+                    "models": {self.model: {"name": self.model, "limit": self.model_limit()}},
+                }
+            },
+        }
+        if servers:
+            document["mcp"] = {
+                name: {"type": "remote", "url": server.url, "oauth": MCP_OAUTH} for name, server in servers.items()
+            }
+        return document
+
+
+def opencode_harness(options: OpencodeOptions) -> InstalledAgentHarness:
+    """A harness that runs OpenCode with ``options`` through the model relay.
+
+    OpenCode decides what to do after a reply cut by its output limit, so the harness never ends the attempt
+    there: such a request starts a new conversation. It re-serializes its history between turns, so a prompt
+    that repeats the conversation continues it after normalization.
+    """
+
+    async def run(context: HarnessContext, complete: AgentCompletion) -> None:
+        await run_opencode(options, context, complete)
+
+    return InstalledAgentHarness(
+        name="OpenCode",
+        mcp_filter=mcp_servers,
+        harness=AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.NORMALIZED),
+    )
+
+
+async def run_opencode(options: OpencodeOptions, context: HarnessContext, complete: AgentCompletion) -> None:
+    """Install the pinned bundle when the options name one, check OpenCode, then run it on the instruction.
+
+    Signal kills, authentication errors, and host failures that the relay recorded fail the attempt. A
+    context-length exit and an ordinary non-zero exit after a completed turn let the engine grade OpenCode's
+    work. A transport failure before a completed turn raises ``ConnectionError``.
+
+    Raises:
+        UnsupportedTask: The task is not one user instruction.
+    """
+    instruction = task_instruction(context.task, agent="OpenCode")
+    if context.machine is None:
+        raise ValueError("OpenCode requires a task machine")
+    agent = OpencodeAgent(
+        options,
+        MachineEnvironment(context.machine, context.rollout_id),
+        mcp_servers(context.task.environment_requirements.tool_providers),
+    )
+    await run_installed_agent(
+        "OpenCode",
+        agent=agent,
+        context=context,
+        machine=context.machine,
+        instruction=instruction,
+        complete=complete,
+        tokenize=_no_tokenization,
+        relay_port=options.relay_port,
+        setup_timeout=options.setup_timeout,
+        connection_marker=CONNECTION_FAILURE_MARKER,
+    )
+
+
+async def _no_tokenization(payload: dict[str, Any]) -> Any:
+    """Refuse a tokenization request: OpenCode bounds its own requests with its configured model limits."""
+    raise AssertionError("OpenCode's harness does not tokenize: its model limits bound each request")
+
+
+class OpencodeAgent:
+    """Harbor's OpenCode agent over the task machine: its setup, which checks the version, and its run."""
+
+    def __init__(self, options: OpencodeOptions, environment: MachineEnvironment, mcp_servers: Mapping[str, McpServer]):
+        self.options = options
+        self.environment = environment
+        self.mcp_servers = mcp_servers
+        self.version: str | None = options.version_pin or None
+        extra_env = {
+            "OPENCODE_FAKE_VCS": "git",
+            "OPENCODE_DISABLE_FFF": "1",
+        }
+        if options.install is not None:
+            # The bundle's own Node comes before any image copy for a launcher that is a Node script.
+            extra_env["PATH"] = f"{bin_directory(INSTALLED_AGENT_DIR)}:/usr/local/bin:/usr/bin:/bin"
+        self.commands = AgentCommands(environment, extra_env, redactions=(API_KEY,))
+
+    async def setup(self) -> None:
+        """Create the agent directory, install OpenCode when the options pin one, and check its version."""
+
+        async def steps() -> None:
+            await self.commands.exec_as_root(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}")
+            if self.options.install is not None:
+                await install_bundle(self.options.install, self.environment, INSTALLED_AGENT_DIR)
+            await self.check_version()
+
+        await run_agent_setup("OpenCode", setup_timeout=self.options.setup_timeout, steps=steps)
+
+    async def check_version(self) -> None:
+        """Check that the image's or the installed OpenCode has the pinned version, and record that version."""
+        self.version = await check_agent_version(
+            "OpenCode", self.commands, command="opencode --version", version=self.version
+        )
+
+    def register_config_command(self) -> str:
+        """A shell command that registers the relay as OpenCode's provider of the model."""
+        document = self.options.config_document(self.mcp_servers)
+        serialized = json.dumps(document, separators=(",", ":"))
+        return (
+            f"node -e {shlex.quote(REGISTER_CONFIG_SCRIPT)} "
+            f"{shlex.quote(serialized)} {shlex.quote(CONFIG_RELATIVE_PATH)}"
+        )
+
+    async def run(self, instruction: str) -> None:
+        """Run OpenCode on ``instruction`` until it exits.
+
+        Raises:
+            ModelAuthenticationError: OpenCode could not authenticate to the relay.
+            ContextLengthExceededError: OpenCode's last request exceeded the context window.
+            AgentKilledBySignalError: A signal ended a command.
+            NonZeroAgentExitCodeError: A command, or OpenCode, failed otherwise.
+        """
+        escaped_instruction = shlex.quote(instruction)
+        config_path = f'"$HOME/{CONFIG_RELATIVE_PATH}"'
+        runtime_prelude = "set -e; " f"trap 'rm -f {config_path}' EXIT; " f"{self.register_config_command()}; "
+        try:
+            await self.commands.exec_as_agent(
+                command=(
+                    f"{runtime_prelude}"
+                    f"opencode --model={PROVIDER}/{self.options.model} "
+                    f"run --format=json --thinking --auto -- {escaped_instruction} "
+                    "2>&1 </dev/null | "
+                    f"node -e {shlex.quote(VALIDATE_OUTPUT_SCRIPT)} | "
+                    f"stdbuf -oL tee {AGENT_LOGS_DIR}/{OUTPUT_FILENAME}"
+                ),
+                env={},
+            )
+        except NonZeroAgentExitCodeError as error:
+            raise_classified_agent_failure(
+                "OpenCode",
+                error,
+                authentication_marker=AUTHENTICATION_FAILURE_MARKER,
+                context_marker=CONTEXT_LENGTH_FAILURE_MARKER,
+            )

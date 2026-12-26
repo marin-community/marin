@@ -42,23 +42,25 @@ from taskcompendium.models import (
 )
 
 from rolloutengine.agents.environment import MachineEnvironment
-from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
-from rolloutengine.agents.pi import agent as pi_agent
-from rolloutengine.agents.pi.agent import (
-    CONNECTION_FAILURE_MARKER,
-    MCP_INTERFACE,
+from rolloutengine.agents.installed import (
     AgentKilledBySignalError,
     ContextLengthExceededError,
     ModelAuthenticationError,
     NonZeroAgentExitCodeError,
+)
+from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
+from rolloutengine.agents.pi import agent as pi_agent
+from rolloutengine.agents.pi.agent import (
+    CONNECTION_FAILURE_MARKER,
     PiAgent,
     PiOptions,
     PiThinking,
     PiThinkingFormat,
-    mcp_servers,
     pi_harness,
+    pi_mcp_servers,
 )
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
+from rolloutengine.agents.taskcontext import MCP_INTERFACE
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import (
@@ -175,7 +177,7 @@ async def test_pi_launch_and_error_classification(local_pi_environment, tmp_path
     mcp_extension.touch()
     monkeypatch.setattr(pi_agent, "MCP_EXTENSION_PATH", str(mcp_extension))
     server_url = "http://127.0.0.1:8000/sse"
-    servers = mcp_servers({"search": mcp_provider("sse", server_url)})
+    servers = pi_mcp_servers({"search": mcp_provider("sse", server_url)})
     settings_path = tmp_path / ".pi" / "agent" / "settings.json"
     settings_path.parent.mkdir(parents=True)
     settings_path.write_text(
@@ -902,7 +904,7 @@ async def test_worker_pi_reports_provider_diagnostics_on_first_turn_failure():
 
 async def test_pi_relay_extends_request_timeout_beyond_default_for_slow_model_turns(monkeypatch):
     monkeypatch.setattr("shellbox.http_service.REQUEST_TIMEOUT", 0.05)
-    monkeypatch.setattr("rolloutengine.agents.pi.agent.RELAY_TIMEOUT_MARGIN", 0.5)
+    monkeypatch.setattr("rolloutengine.agents.installed.RELAY_TIMEOUT_MARGIN", 0.5)
 
     async def tokenize(_payload):
         return {"count": 2, "tokens": [1, 2]}
