@@ -22,6 +22,7 @@ from finestore.rl.licenses import (
     LicenseReceipt,
 )
 from finestore.rl.licenses import LicenseEvidence as PinnedLicenseEvidence
+from shellbox.image import DockerfileSource
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.models import Source
 from taskcompendium.pipeline.models import RawRow
@@ -32,6 +33,7 @@ from experiments.post_training.atlas_v2.adapters.daytona_env import (
     ConcurrentRuntimeControlExecutor,
     DaytonaBuildOutcome,
     DaytonaEnvBuilder,
+    DaytonaSandboxClient,
     DaytonaSdkBuildBackend,
     GradeExecutionResult,
 )
@@ -94,7 +96,12 @@ from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.sources import all_sources
-from tests.post_training.atlas_v2.support import make_per_source_deps, make_source, write_jsonl_fixture
+from tests.post_training.atlas_v2.support import (
+    make_per_source_deps,
+    make_source,
+    record_available_receipts,
+    write_jsonl_fixture,
+)
 
 
 class _FakeCompletionClient:
@@ -128,7 +135,7 @@ class _FakeGraderBackend:
         return self._rewards[submission]
 
 
-def test_real_origin_main_source_conversion_and_spec_sync_idempotency(
+def test_checkout_declaration_conversion_and_spec_sync_idempotency(
     atlas_db: LocalAtlasDb,
 ) -> None:
     raw_sources = skyrl_math.sources()
@@ -663,7 +670,7 @@ def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -
     async def _factory() -> AsyncIterator[_FakeDaytonaClient]:
         yield fake_client
 
-    async def _fake_ensurer(client: Any, source: Any) -> str:
+    async def _fake_ensurer(client: DaytonaSandboxClient, source: DockerfileSource) -> str:
         assert source.dockerfile.is_file()
         return "shellbox-test-snap"
 
@@ -741,40 +748,7 @@ def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_
     sha = "c" * 40
     src = make_source(source_id="org/frontend-contract", spec_commit_sha=sha)
     with atlas_db.transaction() as tx:
-        tx.upsert_registry_status(
-            source_id=src.source_id,
-            status=SourceStatus.AVAILABLE,
-            upstream=src.upstream,
-            digests=src.component_digests(),
-            spec_commit_sha=sha,
-            on_main=True,
-        )
-        tx.insert_stage_receipt(
-            source_id=src.source_id,
-            stage=StageName.DEDUP,
-            stage_commit_sha=sha,
-            input_pin={},
-            output_ref={
-                "disposition": "pass",
-                "grader_type": "rule_based",
-                "shared_vs_separate_grader": "shared",
-            },
-        )
-        tx.insert_stage_receipt(
-            source_id=src.source_id,
-            stage=StageName.QC_REVIEW,
-            stage_commit_sha=sha,
-            input_pin={},
-            output_ref={
-                "disposition": "pass",
-                "qc_tier": "SAMPLE",
-                "verdict": "Good",
-                "qc_result": "GOOD",
-                "issue_rate": 0.0,
-                "panel_uri": "s3://bucket/qc/frontend-contract/sample/panel.parquet",
-                "panel_sha256": "a" * 64,
-            },
-        )
+        record_available_receipts(tx, source=src, stage_commit_sha=sha)
     snap = run_snapshot_db(
         db=atlas_db,
         specs=[src],
