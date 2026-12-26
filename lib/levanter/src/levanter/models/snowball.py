@@ -979,11 +979,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     transformer: SnowballTransformer
     _config: SnowballConfig = eqx.field(static=True)
+    _selected_ep_decode: bool = eqx.field(static=True, default=False)
     _paged_attention: PagedAttentionImplementation | None = eqx.field(static=True, default=None)
 
     def with_paged_attention(self, implementation: PagedAttentionImplementation) -> "SnowballLMHeadModel":
         """Select the attention backend for cache-based generation."""
         return dataclasses.replace(self, _paged_attention=implementation)
+
+    def with_selected_ep_decode(self) -> "SnowballLMHeadModel":
+        """Enable selected expert dispatch for eligible paged decode batches."""
+        return dataclasses.replace(self, _selected_ep_decode=True)
 
     @property
     def config(self) -> SnowballConfig:
@@ -1211,7 +1216,9 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         # A receiver can get every sender's assignments. Reserve that worst-case
         # capacity so expert dispatch cannot drop tokens at serving time.
         experts = dataclasses.replace(
-            stacked.mlp.expert_mlp, implementation="ring", capacity_factor=float(expert_size)
+            stacked.mlp.expert_mlp,
+            implementation="selected_ep_decode" if self._selected_ep_decode else "ring",
+            capacity_factor=float(expert_size),
         )
         return eqx.tree_at(lambda block: block.mlp.expert_mlp, stacked, experts)
 
