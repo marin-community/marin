@@ -23,8 +23,9 @@ from haliax.partitioning import ResourceMapping
 
 from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import AsyncDataset
-from levanter.layers.attention import AttentionMask
-from levanter.models.lm_model import LmExample
+from levanter.grug.attention import AttentionMask
+from levanter.data.text.examples import LabeledLmExample, LmExample
+from levanter.data.text.named_examples import lm_batch_pspecs
 from levanter.schedule import IntSchedule
 from levanter.utils.mesh import local_cpu_mesh
 
@@ -74,7 +75,14 @@ class DataLoader(ArrayDataLoader[Ex]):
     def _batch_template(self, example: Ex, size: int):
         batch = hax.Axis(self.batch_axis_name, size)
 
+        def array_template(array, spec):
+            return jax.ShapeDtypeStruct((size, *array.shape), array.dtype, sharding=NamedSharding(self.mesh, spec))
+
         def template(leaf):
+            if isinstance(leaf, (LmExample, LabeledLmExample)):
+                pos = hax.Axis("position", leaf.tokens.shape[-1])
+                specs = lm_batch_pspecs(leaf, batch, pos, self.axis_resources)
+                return jax.tree.map(array_template, leaf, specs)
             if not is_named_array(leaf):
                 return jax.ShapeDtypeStruct((size, *leaf.shape), leaf.dtype, sharding=self._batch_sharding)
             axes = (batch, *leaf.axes)
@@ -82,7 +90,9 @@ class DataLoader(ArrayDataLoader[Ex]):
             shape = jax.ShapeDtypeStruct((size, *leaf.array.shape), leaf.dtype, sharding=sharding)
             return hax.NamedArray(shape, axes)
 
-        return jax.tree.map(template, example, is_leaf=is_named_array)
+        return jax.tree.map(
+            template, example, is_leaf=lambda x: is_named_array(x) or isinstance(x, (LmExample, LabeledLmExample))
+        )
 
 
 def _make_dummy_instance(batch, Pos):
@@ -93,7 +103,7 @@ def _make_dummy_instance(batch, Pos):
     instance does not contribute to the loss during training.
     """
     dummy_instance: LmExample = tree_zeros_like(batch[0])
-    dummy_segment_mask = hax.full(Pos, -1, dtype=jnp.int32)
+    dummy_segment_mask = jnp.full(Pos.size, -1, dtype=jnp.int32)
     dummy_attn = AttentionMask.causal().with_segment_ids(dummy_segment_mask)
     dummy_instance = dataclasses.replace(dummy_instance, attn_mask=dummy_attn)
     return dummy_instance

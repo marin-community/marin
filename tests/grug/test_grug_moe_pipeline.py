@@ -12,7 +12,7 @@ import pytest
 from jax.sharding import AxisType, Mesh
 from levanter.checkpoint import load_checkpoint
 from levanter.checkpoint import save_checkpoint as save_levanter_checkpoint
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 
 from experiments.grug.moe_pipeline.benchmark import _resolve_benchmark_config
 from experiments.grug.moe_pipeline.checkpoint import checkpoint_state, restore_checkpoint, save_checkpoint
@@ -56,8 +56,8 @@ def _tiny_model(*, num_layers: int = 2) -> tuple[Mesh, Transformer]:
     return mesh, model
 
 
-def _batch() -> GrugLmExample:
-    return GrugLmExample(
+def _batch() -> LmExample:
+    return LmExample(
         tokens=jnp.array([[1, 2, 3, 4], [4, 3, 2, 1]], dtype=jnp.int32),
         loss_weight=jnp.ones((2, 4), dtype=jnp.float32),
     )
@@ -71,7 +71,7 @@ def _assert_trees_close(actual, expected) -> None:
         np.testing.assert_allclose(actual_leaf, expected_leaf, rtol=1e-5, atol=1e-5)
 
 
-def _staged_loss(stages, batch: GrugLmExample, *, logsumexp_weight: float | None = None):
+def _staged_loss(stages, batch: LmExample, *, logsumexp_weight: float | None = None):
     hidden = stages[0].embed(batch.tokens)
     router_loss = jnp.array(0.0, dtype=jnp.float32)
     for stage in stages:

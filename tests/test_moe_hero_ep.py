@@ -29,7 +29,7 @@ from levanter.callbacks.state_adapter import StateCallbackRunner
 from levanter.callbacks.watch import WatchConfig, compute_watch_stats
 from levanter.checkpoint import CheckpointerConfig, discover_checkpoint_candidates, load_checkpoint, save_checkpoint
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import AttentionMask
 from levanter.grug.grug_moe import (
@@ -411,7 +411,7 @@ def test_balance_attention_rows_spreads_long_documents_across_shards(context_siz
 
         def balance(select):
             batch = jax.device_put(
-                GrugLmExample(
+                LmExample(
                     tokens=jnp.asarray(tokens[select], dtype=jnp.int32),
                     loss_weight=jnp.asarray(loss_weight[select]),
                     attn_mask=AttentionMask.causal().with_segment_ids(jnp.asarray(segment_ids[select], dtype=jnp.int32)),

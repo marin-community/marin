@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.sharding import AxisType, Mesh
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.grug.attention import AttentionMask
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, QbEstimator, Transformer
@@ -81,9 +81,9 @@ def tiny_hero(
     return mesh, model
 
 
-def packed_batch() -> GrugLmExample:
+def packed_batch() -> LmExample:
     segments = jnp.array([[0, 0, 0, 1, 1, 1], [0, 0, 1, 1, 1, 1]], dtype=jnp.int32)
-    return GrugLmExample(
+    return LmExample(
         tokens=jnp.array([[1, 2, 3, 4, 5, 6], [6, 5, 4, 3, 2, 1]], dtype=jnp.int32),
         loss_weight=jnp.array([[1.0, 0.5, 0.0, 1.0, 1.0, 0.0], [1.0, 0.0, 1.0, 1.0, 0.5, 0.0]]),
         attn_mask=AttentionMask.causal().with_segment_ids(segments),

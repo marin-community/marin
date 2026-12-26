@@ -35,18 +35,14 @@ import jax.random as jrandom
 import jmp
 import levanter.trainer
 import numpy as np
-from haliax import Axis
 from levanter import callbacks
 from levanter.callbacks._metrics import log_throughput_summary
 from levanter.callbacks.profiler import ProfileOptionsConfig, ProfilerConfig, XprofUploadConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.data.dataset import ListAsyncDataset
-from levanter.data.text.datasets import NamedLmDataset
-from levanter.data.text.examples import GrugLmExample
-from levanter.data.text.named_examples import grug_lm_example_from_named
+from levanter.data.text.examples import LmExample
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import GrugAttentionImplementation
-from levanter.models.lm_model import LmExample
 from levanter.optim.config import AdamConfig
 from levanter.tracker.json_logger import JsonLoggerConfig
 from levanter.trainer import StepInfo, Trainer, TrainerConfig
@@ -149,12 +145,12 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def synthetic_examples(count: int, seq_len: int, vocab_size: int, seed: int = 0) -> list[GrugLmExample]:
+def synthetic_examples(count: int, seq_len: int, vocab_size: int, seed: int = 0) -> list[LmExample]:
     rng = np.random.default_rng(seed)
     loss_weight = np.ones(seq_len, dtype=np.float32)
     loss_weight[-1] = 0
     return [
-        GrugLmExample(tokens=rng.integers(0, vocab_size, seq_len, dtype=np.int32), loss_weight=loss_weight)
+        LmExample(tokens=rng.integers(0, vocab_size, seq_len, dtype=np.int32), loss_weight=loss_weight)
         for _ in range(count)
     ]
 
@@ -238,8 +234,7 @@ def main() -> None:
     trainer_cfg = build_trainer_config(args, run_id, batch_size)
     profile = args.profile_steps > 0
 
-    def loss_function(model: Transformer, example: LmExample, *, key=None):
-        batch = grug_lm_example_from_named(example)
+    def loss_function(model: Transformer, batch: LmExample, *, key=None):
         return model.next_token_loss(batch.tokens, batch.loss_weight, mask=batch.attn_mask)
 
     levanter.trainer.initialize(trainer_cfg)
@@ -268,7 +263,6 @@ def main() -> None:
             step_durations.append(info.step_duration)
 
     with Trainer(trainer_cfg, optimizer, loss_function, add_default_hooks=False) as trainer:
-        Pos = Axis("position", seq_len)
         model_key, training_key = jrandom.split(jrandom.PRNGKey(trainer_cfg.seed))
         flops_per_example = 3 * dense_flops_per_token(model_cfg, seq_len) * seq_len
         log_model_flops(flops_per_example, dense_attention_flops_per_token(model_cfg, seq_len), seq_len)
@@ -289,7 +283,7 @@ def main() -> None:
         # Straight to the loader, not through LmDataConfig's mixer: the mixer draws in blocks of 2048 and
         # wraps a shorter dataset back to its start, which would repeat examples and let the model memorize.
         examples = synthetic_examples(args.steps * batch_size, seq_len, model_cfg.vocab_size)
-        train_dataset = NamedLmDataset(ListAsyncDataset(examples), Pos)
+        train_dataset = ListAsyncDataset(examples)
         start = time.perf_counter()
         state = trainer.initial_state(training_key, model_init=lambda: Transformer.init(model_cfg, key=model_key))
         logger.info("initialized trainer state in %.1f s", time.perf_counter() - start)

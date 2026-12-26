@@ -108,8 +108,11 @@ def loss_labels_from_spans(
 
 @register_dataclass
 @dataclass(frozen=True)
-class GrugLmExample:
-    """A grug-conformant LM example that stores raw JAX arrays."""
+class LmExample:
+    """Token IDs, next-token weights and attention metadata as JAX arrays.
+
+    The final dimension is position. Weight i scores the prediction of token i + 1.
+    """
 
     tokens: jax.Array
     loss_weight: jax.Array
@@ -125,7 +128,7 @@ class GrugLmExample:
         segment_ids: jax.Array | None = None,
         sliding_window: int | None = None,
         block_cross_document_attention: bool = True,
-    ) -> "GrugLmExample":
+    ) -> "LmExample":
         if tokens.ndim != 1:
             raise ValueError("tokens must be a 1D array")
 
@@ -133,7 +136,7 @@ class GrugLmExample:
             raise ValueError("tokens must be an integer array")
 
         seq_len = tokens.shape[0]
-        causal_loss_mask = GrugLmExample.causal_loss_mask(seq_len)
+        causal_loss_mask = LmExample.causal_loss_mask(seq_len)
 
         if loss_weight is not None:
             dtype = jnp.result_type(loss_weight.dtype, jnp.float32)
@@ -167,7 +170,7 @@ class GrugLmExample:
             elif segment_ids is not None:
                 attn_mask = attn_mask.with_segment_ids(segment_ids)
 
-        return GrugLmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask)
+        return LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask)
 
     @staticmethod
     def from_prompt_and_completion(
@@ -177,19 +180,19 @@ class GrugLmExample:
         ignore_id: int | None = None,
         all_causal: bool = True,
         sliding_window: int | None = None,
-    ) -> "GrugLmExample":
+    ) -> "LmExample":
         if all_causal:
             attn_mask = GrugAttentionMask.causal(sliding_window=sliding_window)
         else:
             raise NotImplementedError("Not implemented yet")
 
-        loss_weight = GrugLmExample.causal_loss_mask(tokens.shape[0], prompt_length=prompt_length).astype(jnp.float32)
+        loss_weight = LmExample.causal_loss_mask(tokens.shape[0], prompt_length=prompt_length).astype(jnp.float32)
 
         if ignore_id is not None:
             ignore_mask = jnp.roll(tokens, -1) != ignore_id
             loss_weight = loss_weight * ignore_mask.astype(loss_weight.dtype)
 
-        return GrugLmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask)
+        return LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask)
 
     @staticmethod
     def causal_loss_mask(seq_len: int, prompt_length: int | jax.Array | None = None) -> jax.Array:
@@ -207,7 +210,7 @@ class GrugLmExample:
 @register_dataclass
 @dataclass(frozen=True)
 class LabeledLmExample:
-    """A grug-conformant LM example with exclusive labels for loss evaluation.
+    """An LM example with exclusive labels for loss evaluation.
 
     Use this when an eval needs to report loss by token or span type, such as
     assistant text, tool calls, observations, or derived answer spans.

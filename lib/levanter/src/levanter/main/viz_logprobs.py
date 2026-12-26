@@ -19,7 +19,9 @@ from levanter.data.loader import DataLoader
 from levanter.data.text.datasets import LmDataConfig
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.models.llama import LlamaConfig
-from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, split_activations
+from levanter.models.lm_model import LmConfig, LmHeadModel, split_activations
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import named_lm_inputs
 from levanter.models.loss import next_token_loss
 from levanter.trainer import TrainerConfig
 from levanter.utils.tree_utils import inference_mode
@@ -79,15 +81,16 @@ def main(config: VizLmConfig):
             model = inference_mode(model, True)
             model = mp.cast_to_compute(model)
 
-            activations, _ = split_activations(model.activations(example.tokens, example.attn_mask, key=key))
+            tokens, mask = named_lm_inputs(example, model.Pos, config.trainer.EvalBatch)
+            activations, _ = split_activations(model.activations(tokens, mask, key=key))
             logits = hax.dot(activations, model.get_lm_head(), axis=model.Embed)
 
             loss = next_token_loss(
                 model.Pos,
                 model.Vocab,
                 logits=logits,
-                true_ids=example.tokens,
-                loss_weight=example.loss_weight,
+                true_ids=tokens,
+                loss_weight=hax.named(example.loss_weight, tokens.axes),
                 reduction=None,
             )
             logprobs = -loss

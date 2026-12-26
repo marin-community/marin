@@ -64,7 +64,9 @@ from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
 from levanter.layers.kv_cache import KvPageCache, StackedKvPageCache
 from levanter.layers.paged_attention import PagedAttentionImplementation, ragged_paged_attention_append
 from levanter.metrics import Metric, ReductionType
-from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
+from levanter.models.lm_model import LmConfig, LmHeadModel
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import named_lm_inputs
 from levanter.sharding import partition_spec_of
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.logging import silence_transformer_nag
@@ -1092,20 +1094,20 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         out_axes = (*input_ids.axes, self.Embed) if lead else (Pos, self.Embed)
         return hax.named(hidden, out_axes), result.routes, result.counts
 
-    def next_token_loss_and_metrics(self, example: LmExample, *, key=None, **kwargs):
+    def next_token_loss_and_metrics(self, example: LmExample, *, key=None, batch_axis="batch", **kwargs):
         """Return loss and the dropped fraction of real tokens' assignments.
 
         Padding (negative segment ids) is routed nowhere, so it is neither a drop nor in the denominator.
         """
-        activations, _, counts = self._activations(example.tokens, False, example.attn_mask, collect_counts=True)
+        tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
+        activations, _, counts = self._activations(tokens, False, mask, collect_counts=True)
         assert counts is not None
-        loss = self._loss_from_activations(example, activations, **kwargs)
-        mask = example.attn_mask
-        if isinstance(mask, LmHeadAttentionMask) and mask.segment_ids is not None:
-            query_segments = mask.segment_ids[0].broadcast_to(example.tokens.axes).array
+        loss = self._loss_from_activations(tokens, example.loss_weight, activations, **kwargs)
+        if mask.segment_ids is not None:
+            query_segments = mask.segment_ids[0].broadcast_to(tokens.axes).array
             real_tokens = jnp.sum(query_segments >= 0, dtype=jnp.float32)
         else:
-            real_tokens = float(example.tokens.array.size)
+            real_tokens = float(example.tokens.size)
         assignments = real_tokens * (self.config.num_experts_per_token * self.config.num_layers)
         return loss, {
             "moe/dropped_assignment_fraction": Metric.from_value(

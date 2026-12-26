@@ -43,7 +43,8 @@ from levanter.compat.hf_checkpoints import _load_pretrained_model
 from levanter.field_dtype_overrides import with_field_dtype_overrides
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.grug.sharding import compact_grug_mesh
@@ -54,7 +55,7 @@ from levanter.layers.attention import AttentionMask
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
 from levanter.metrics import ReductionType
-from levanter.models.lm_model import LmConfig, LmExample
+from levanter.models.lm_model import LmConfig
 from levanter.models.snowball import (
     GRUG_MOE_ARCHITECTURE,
     GRUG_MOE_MODEL_TYPE,
@@ -361,11 +362,11 @@ def test_snowball_training_reports_capacity_drops():
             )
             axes = (Axis("batch", 2), Axis("position", 8))
             tokens = hax.named(jnp.arange(16, dtype=jnp.int32).reshape(2, 8), axes)
-            example = LmExample(tokens, hax.ones(axes))
+            example = LmExample(tokens.array, jnp.ones(tokens.array.shape))
             loss_kwargs = dict(reduction=None, logsumexp_weight=1e-4, logit_soft_cap=2.0)
             loss, metrics = hax.named_jit(lambda m, e: m.next_token_loss_and_metrics(e, **loss_kwargs))(model, example)
             plain = hax.named_jit(lambda m, e: m.compute_next_token_loss(e, **loss_kwargs))(model, example)
-            np.testing.assert_allclose(loss.array, plain.array, rtol=1e-6)
+            np.testing.assert_allclose(loss, plain, rtol=1e-6)
             # All assignments target the same shard. It has half of the configured capacity.
             metric = metrics["moe/dropped_assignment_fraction"]
             assert metric.reduction is ReductionType.MEAN
@@ -375,14 +376,15 @@ def test_snowball_training_reports_capacity_drops():
 def test_snowball_drop_fraction_supports_large_batches():
     # The 32-node SFT batch has 6,979,321,856 possible assignments across the layers.
     config = _tiny_config(num_layers=26, num_experts_per_token=4)
-    tokens = SimpleNamespace(array=jax.ShapeDtypeStruct((256, 262_144), jnp.int32))
-    example = SimpleNamespace(tokens=tokens, attn_mask=None)
 
     @jax.jit
     def fraction(dropped):
+        shape = (256, 262_144)
+        example = LmExample(jnp.zeros(shape, dtype=jnp.int32), jnp.ones(shape))
         # Stub the activation and loss helpers to isolate the large-batch metric.
         model = SimpleNamespace(
             config=config,
+            Pos=config.max_Pos,
             _activations=lambda *args, **kwargs: (None, None, SimpleNamespace(dropped=dropped)),
             _loss_from_activations=lambda *args, **kwargs: jnp.float32(0),
         )
@@ -934,7 +936,7 @@ def test_snowball_hf_init_trains_with_context_and_expert_parallelism():
                     "expert" in spec and ("data", "context") in spec for spec in moment_specs
                 ), moment_specs
             with local_cpu_mesh():
-                examples = [GrugLmExample.causal(jnp.arange(8, dtype=jnp.int32) + 2) for _ in range(16)]
+                examples = [LmExample.causal(jnp.arange(8, dtype=jnp.int32) + 2) for _ in range(16)]
             data = LmDataConfig(
                 components={
                     "direct": DirectDatasetComponent(
@@ -1029,7 +1031,7 @@ def test_hf_config_reload_keeps_fp32_router_settings(tmp_path):
                 save_reference_code=False,
             )
         with local_cpu_mesh():
-            examples = [GrugLmExample.causal(jnp.arange(128, dtype=jnp.int32) % 62 + 2) for _ in range(16)]
+            examples = [LmExample.causal(jnp.arange(128, dtype=jnp.int32) % 62 + 2) for _ in range(16)]
         main(
             TrainLmConfig(
                 data=LmDataConfig(
@@ -1138,8 +1140,9 @@ def test_snowball_packed_context_parallel_hidden_states_and_loss_are_isolated(
                 @eqx.filter_jit(compiler_options={"xla_gpu_exclude_nondeterministic_ops": True})
                 def forward(model, tokens, mask):
                     hidden = model.activations(tokens, mask).array
-                    loss = model.compute_next_token_loss(LmExample(tokens, weights, mask), reduction=None)
-                    return hidden, loss.array
+                    attn = GrugAttentionMask.causal() if mask is None else grug_attention_mask_from_named(mask)
+                    loss = model.compute_next_token_loss(LmExample(tokens.array, weights.array, attn), reduction=None)
+                    return hidden, loss
 
                 before = tuple(np.asarray(x) for x in forward(model, ids, packed))
                 repeated = forward(model, ids, packed)

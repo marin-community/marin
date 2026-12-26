@@ -3,17 +3,33 @@
 
 """Conversions between raw LM examples and Haliax model inputs."""
 
-from typing import Sequence
+
+import dataclasses
 
 import haliax as hax
 import jax
 import jax.numpy as jnp
 from haliax import Axis, AxisSelector, NamedArray
 
-from levanter.data.text.examples import LOSS_IGNORE_LABEL, GrugLmExample, LabeledLmExample
+from haliax.partitioning import ResourceMapping
+
+from levanter.data.text.examples import LabeledLmExample, LmExample
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.layers.attention import AttentionMask
-from levanter.models.lm_model import LmExample
+
+
+def lm_batch_pspecs(
+    example: LmExample | LabeledLmExample, Batch: Axis, Pos: Axis, axis_resources: ResourceMapping | None
+):
+    """Place token fields on position and the key segments on key_position."""
+    token_spec = hax.partitioning.pspec_for_axis((Batch, Pos), axis_resources)
+    batch_spec = hax.partitioning.pspec_for_axis(Batch, axis_resources)
+    specs = jax.tree.map(lambda array: token_spec if array.ndim else batch_spec, example)
+    if example.attn_mask.segment_ids is None:
+        return specs
+    key_spec = hax.partitioning.pspec_for_axis((Batch, Pos.alias("key_position")), axis_resources)
+    mask = dataclasses.replace(specs.attn_mask, segment_ids=(token_spec, key_spec))
+    return dataclasses.replace(specs, attn_mask=mask)
 
 
 def grug_attention_mask_from_named(mask: AttentionMask) -> GrugAttentionMask:
@@ -47,30 +63,6 @@ def _resolve_batch_axis(batch_axis: AxisSelector | None, batch_size: int) -> Axi
     if isinstance(batch_axis, str):
         return Axis(batch_axis, batch_size)
     raise TypeError(f"Unsupported batch axis selector: {batch_axis!r}")
-
-
-def _resolve_token_axes(
-    tokens: jax.Array,
-    Pos: Axis,
-    batch_axis: AxisSelector | None,
-    *,
-    kind: str,
-) -> tuple[tuple[Axis, ...], AxisSelector | None]:
-    """Resolve axes for a rank-1 ``(Pos,)`` or rank-2 ``(Batch, Pos)`` example array.
-
-    ``kind`` names the example type (e.g. ``"GrugLmExample"``) so validation errors point at
-    the caller's data. Returns the token axes and the resolved batch axis (``None`` when rank-1).
-    """
-    if tokens.ndim == 1:
-        if tokens.shape[0] != Pos.size:
-            raise ValueError(f"{kind} token length ({tokens.shape[0]}) must match Pos axis size ({Pos.size})")
-        return (Pos,), None
-    if tokens.ndim == 2:
-        Batch = _resolve_batch_axis(batch_axis, tokens.shape[0])
-        if tokens.shape[1] != Pos.size:
-            raise ValueError(f"{kind} position length ({tokens.shape[1]}) must match Pos axis size ({Pos.size})")
-        return (Batch, Pos), Batch
-    raise ValueError(f"{kind} tokens must be rank-1 or rank-2, got rank={tokens.ndim}")
 
 
 def named_attention_mask_from_grug(
@@ -115,63 +107,15 @@ def named_attention_mask_from_grug(
     )
 
 
-def grug_lm_example_from_named(example: LmExample) -> GrugLmExample:
-    if isinstance(example.attn_mask, NamedArray):
-        raise NotImplementedError("NamedArray attention masks are not supported for Grug conversion.")
-
-    return GrugLmExample(
-        tokens=example.tokens.array,
-        loss_weight=example.loss_weight.array,
-        attn_mask=grug_attention_mask_from_named(example.attn_mask),
-    )
-
-
-def named_lm_example_from_labeled(
-    example: LabeledLmExample,
-    Pos: Axis,
-    batch_axis: AxisSelector | None = None,
-    *,
-    scored_labels: Sequence[int] | None = None,
-) -> tuple[LmExample, NamedArray]:
-    if example.tokens.shape != example.loss_labels.shape:
+def named_lm_inputs(
+    example: LmExample, Pos: Axis, batch_axis: AxisSelector = "batch"
+) -> tuple[NamedArray, AttentionMask]:
+    """Attach the model's logical axes to an unbatched or batched LM input."""
+    tokens = example.tokens
+    if tokens.ndim not in (1, 2) or tokens.shape != example.loss_weight.shape:
         raise ValueError(
-            f"LabeledLmExample token shape {example.tokens.shape} must match loss_labels shape "
-            f"{example.loss_labels.shape}."
+            f"Expected matching [position] or [batch, position] arrays, got {tokens.shape} and {example.loss_weight.shape}"
         )
-
-    token_axes, resolved_batch_axis = _resolve_token_axes(example.tokens, Pos, batch_axis, kind="LabeledLmExample")
-
-    labels = hax.named(example.loss_labels.astype(jnp.int32), token_axes)
-    if scored_labels is None:
-        loss_weight_array = example.loss_labels != LOSS_IGNORE_LABEL
-    else:
-        label_ids = jnp.asarray(tuple(scored_labels), dtype=example.loss_labels.dtype)
-        if label_ids.size == 0:
-            raise ValueError("scored_labels must contain at least one label id")
-        loss_weight_array = jnp.isin(example.loss_labels, label_ids)
-
-    lm_example = LmExample(
-        tokens=hax.named(example.tokens, token_axes),
-        loss_weight=hax.named(loss_weight_array.astype(jnp.float32), token_axes),
-        attn_mask=named_attention_mask_from_grug(example.attn_mask, Pos, batch_axis=resolved_batch_axis),
-    )
-    return lm_example, labels
-
-
-def named_lm_example_from_grug(
-    example: GrugLmExample,
-    Pos: Axis,
-    batch_axis: AxisSelector | None = None,
-) -> LmExample:
-    if example.tokens.shape != example.loss_weight.shape:
-        raise ValueError(
-            f"GrugLmExample token shape {example.tokens.shape} must match loss_weight shape {example.loss_weight.shape}."
-        )
-
-    token_axes, resolved_batch_axis = _resolve_token_axes(example.tokens, Pos, batch_axis, kind="GrugLmExample")
-
-    return LmExample(
-        tokens=hax.named(example.tokens, token_axes),
-        loss_weight=hax.named(example.loss_weight, token_axes),
-        attn_mask=named_attention_mask_from_grug(example.attn_mask, Pos, batch_axis=resolved_batch_axis),
-    )
+    Pos = Pos.resize(tokens.shape[-1])
+    axes = (Pos,) if tokens.ndim == 1 else (_resolve_batch_axis(batch_axis, tokens.shape[0]), Pos)
+    return hax.named(tokens, axes), named_attention_mask_from_grug(example.attn_mask, Pos, batch_axis)

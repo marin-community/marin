@@ -14,7 +14,7 @@ from jax.sharding import AxisType, NamedSharding, PartitionSpec
 from levanter.checkpoint import load_checkpoint_or_initialize, save_checkpoint
 from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import ListAsyncDataset
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.grad_accum import microbatched_arrays
 from levanter.models.llama_native import NativeLlamaConfig, NativeLlamaSharding
 from levanter.optim.config import AdamConfig
@@ -32,7 +32,7 @@ def main():
     with jax.set_mesh(mesh), jax.default_matmul_precision("highest"):
         model = config.build(key=jax.random.key(42), sharding=layout)
         sequences = np.array([[3, 87, 3, 121], [2, 7, 90, 7]], dtype=np.int32)
-        dataset = ListAsyncDataset(list(sequences)).map(GrugLmExample.causal)
+        dataset = ListAsyncDataset(list(sequences)).map(LmExample.causal)
         loader = ArrayDataLoader(dataset, 2, batch_sharding=NamedSharding(mesh, PartitionSpec(layout.batch)))
         (batch,) = loader
         tokens = batch.tokens

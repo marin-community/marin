@@ -21,6 +21,12 @@ from levanter.sharding import partition_spec_of
 from levanter.utils.profiling import named_call
 
 
+def next_token_ids(tokens: jax.Array) -> jax.Array:
+    """Shift targets along the last axis, wrapping the unscored final position."""
+    # A roll can drop a unit batch mesh axis on only one of its two slices.
+    return jnp.take(tokens, jnp.arange(1, tokens.shape[-1] + 1), axis=-1, mode="wrap")
+
+
 def _token_dim_specs(x: jax.Array) -> tuple:
     """Preserve all token dimensions so sequence shards need no activation all-gather."""
     spec = partition_spec_of(x)

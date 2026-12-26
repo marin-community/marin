@@ -64,7 +64,7 @@ from levanter.main.train_dpo import (
 )
 from levanter.metrics import Metric
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
-from levanter.models.lm_model import LmExample
+from levanter.data.text.examples import LmExample
 from levanter.optim.config import AdamConfig
 from levanter.optim.model_averaging import ModelAveraging
 from levanter.store.cache import SerialCacheWriter
@@ -99,10 +99,9 @@ def _build_policy_model(config: Gpt2Config):
 
 
 def _make_dpo_example(*, seq_len: int = 8, vocab_size: int = 32, key=jrandom.PRNGKey(0)) -> DpoExample:
-    Pos = hax.Axis("position", seq_len)
     chosen_key, rejected_key = jrandom.split(key)
-    chosen = LmExample.causal(hax.random.randint(chosen_key, Pos, 0, vocab_size))
-    rejected = LmExample.causal(hax.random.randint(rejected_key, Pos, 0, vocab_size))
+    chosen = LmExample.causal(jrandom.randint(chosen_key, (seq_len,), 0, vocab_size))
+    rejected = LmExample.causal(jrandom.randint(rejected_key, (seq_len,), 0, vocab_size))
     return DpoExample(chosen=chosen, rejected=rejected)
 
 
@@ -382,11 +381,10 @@ def test_build_dpo_dataset_with_strict_preference_config(monkeypatch):
 
 
 def test_dpo_loss_decreases_with_margin():
-    Batch = hax.Axis("batch", 2)
-    delta_ref = hax.zeros(Batch)
+    delta_ref = jnp.zeros(2)
 
-    delta_small = hax.named(jnp.array([0.1, 0.2], dtype=jnp.float32), Batch)
-    delta_large = hax.named(jnp.array([1.0, 1.2], dtype=jnp.float32), Batch)
+    delta_small = jnp.array([0.1, 0.2], dtype=jnp.float32)
+    delta_large = jnp.array([1.0, 1.2], dtype=jnp.float32)
 
     loss_small, metrics_small = dpo_loss_from_logps(delta_small, delta_ref, beta=1.0)
     loss_large, metrics_large = dpo_loss_from_logps(delta_large, delta_ref, beta=1.0)
@@ -396,9 +394,8 @@ def test_dpo_loss_decreases_with_margin():
 
 
 def test_dpo_metrics_are_explicit_metrics():
-    Batch = hax.Axis("batch", 2)
-    delta_ref = hax.zeros(Batch)
-    delta_pi = hax.named(jnp.array([0.4, 0.8], dtype=jnp.float32), Batch)
+    delta_ref = jnp.zeros(2)
+    delta_pi = jnp.array([0.4, 0.8], dtype=jnp.float32)
 
     _, metrics = dpo_loss_from_logps(delta_pi, delta_ref, beta=1.0)
 
@@ -423,8 +420,8 @@ def test_dpo_loss_matches_cached_reference_values():
     cached_example = CachedDpoExample(
         chosen=example.chosen,
         rejected=example.rejected,
-        logp_ref_chosen=float(np.asarray(logp_ref_chosen.array)),
-        logp_ref_rejected=float(np.asarray(logp_ref_rejected.array)),
+        logp_ref_chosen=float(np.asarray(logp_ref_chosen)),
+        logp_ref_rejected=float(np.asarray(logp_ref_rejected)),
     )
 
     uncached_loss, uncached_metrics = dpo_loss(policy_model, reference_model, example, beta=0.1)
@@ -529,10 +526,10 @@ def test_build_or_load_reference_eval_cache_matches_direct_logps(tmp_path: Path)
         )
 
     expected_chosen = np.asarray(
-        [float(np.asarray(logp_sum(reference_model, ex.chosen, key=None).array)) for ex in examples], dtype=np.float32
+        [float(np.asarray(logp_sum(reference_model, ex.chosen, key=None))) for ex in examples], dtype=np.float32
     )
     expected_rejected = np.asarray(
-        [float(np.asarray(logp_sum(reference_model, ex.rejected, key=None).array)) for ex in examples],
+        [float(np.asarray(logp_sum(reference_model, ex.rejected, key=None))) for ex in examples],
         dtype=np.float32,
     )
 
@@ -550,12 +547,10 @@ def test_logp_sum_passes_key_for_dropout():
     model = config.build(Vocab, key=jrandom.PRNGKey(0))
     model = inference_mode(model, False)
 
-    Pos = hax.Axis("position", 8)
-    tokens = hax.named(jnp.arange(Pos.size, dtype=jnp.int32) % Vocab.size, Pos)
-    example = LmExample.causal(tokens)
+    example = LmExample.causal(jnp.arange(8, dtype=jnp.int32) % Vocab.size)
 
     out = logp_sum(model, example, key=jrandom.PRNGKey(1))
-    assert isinstance(out, hax.NamedArray)
+    assert out.shape == () and jnp.isfinite(out)
 
 
 def test_preference_chat_processor_outputs_masks(tokenizer_path: Path):
@@ -613,10 +608,10 @@ def test_preference_pair_dataset_builds_example(tokenizer_path: Path):
         example = dataset.as_sync_dataset()[0]
 
         assert isinstance(example, DpoExample)
-        assert example.chosen.tokens.axes == (Pos,)
-        assert example.rejected.tokens.axes == (Pos,)
-        assert example.chosen.loss_weight.array.sum() > 0
-        assert example.rejected.loss_weight.array.sum() > 0
+        assert example.chosen.tokens.shape == (Pos.size,)
+        assert example.rejected.tokens.shape == (Pos.size,)
+        assert example.chosen.loss_weight.sum() > 0
+        assert example.rejected.loss_weight.sum() > 0
 
 
 def test_apply_updates_handles_none_updates_for_namedarrays():
@@ -692,9 +687,9 @@ def test_restore_policy_model_from_partial_checkpoint_recovers_base_model():
     )
 
     example = _make_dpo_example(seq_len=8, vocab_size=Vocab.size, key=example_key)
-    trained_logp = logp_sum(inference_mode(trained_policy, True), example.chosen).scalar()
-    wrong_logp = logp_sum(inference_mode(wrong_resumed_policy, True), example.chosen).scalar()
-    restored_logp = logp_sum(inference_mode(restored_policy, True), example.chosen).scalar()
+    trained_logp = logp_sum(inference_mode(trained_policy, True), example.chosen)
+    wrong_logp = logp_sum(inference_mode(wrong_resumed_policy, True), example.chosen)
+    restored_logp = logp_sum(inference_mode(restored_policy, True), example.chosen)
 
     assert wrong_logp != pytest.approx(trained_logp)
     assert restored_logp == pytest.approx(trained_logp)

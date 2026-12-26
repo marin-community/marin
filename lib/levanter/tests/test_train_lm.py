@@ -27,7 +27,7 @@ from levanter.adaptor import LoraAdaptorConfig
 from levanter.checkpoint import CheckpointerConfig, latest_checkpoint_path, load_checkpoint_metadata
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.distributed import DistributedConfig
 from levanter.layers.attention import AttentionBackend
 from levanter.models.llama_native_lm import NativeLlamaLmConfig
@@ -187,7 +187,7 @@ def test_train_lm_direct_dataset():
         data = []
         for i in range(8):
             tokens = jnp.full((seq_len,), i % vocab_size, dtype=jnp.int32)
-            data.append(GrugLmExample.causal(tokens))
+            data.append(LmExample.causal(tokens))
         dataset = ListAsyncDataset(data)
 
         component = DirectDatasetComponent(datasets={"train": dataset})
@@ -225,7 +225,7 @@ def test_train_lm_native_rounds_odd_vocab_for_tensor_parallelism_and_resumes(tmp
 
     vocab_size = 31
     seq_len = 16
-    examples = [GrugLmExample.causal((jnp.arange(seq_len) + i) % vocab_size) for i in range(12)]
+    examples = [LmExample.causal((jnp.arange(seq_len) + i) % vocab_size) for i in range(12)]
     component = DirectDatasetComponent(datasets={"train": ListAsyncDataset(examples)})
     config = train_lm.TrainLmConfig(
         data=LmDataConfig(components={"direct": component}, vocab_size=vocab_size, tokenizer="passthrough"),
@@ -342,11 +342,11 @@ def test_train_lm_token_weighted_accumulation_matches_full_batch(tmp_path):
     tokens = jnp.arange(64, dtype=jnp.int32)
     # A last-position weight cannot supervise a next token, leaving the first microbatch fully masked.
     last_position_only = jnp.zeros_like(tokens, dtype=jnp.float32).at[-1].set(1.0)
-    masked = GrugLmExample(tokens, last_position_only)
+    masked = LmExample(tokens, last_position_only)
     # Two supervised microbatches with different total weight and different mean loss, so the batch
     # total cannot cancel against a single nonzero microbatch weight.
-    lightly_supervised = GrugLmExample(tokens, jnp.where(tokens < 8, 0.25, 0.0))
-    supervised = GrugLmExample(tokens, jnp.where(tokens < 8, 0.25, 1.0))
+    lightly_supervised = LmExample(tokens, jnp.where(tokens < 8, 0.25, 0.0))
+    supervised = LmExample(tokens, jnp.where(tokens < 8, 0.25, 1.0))
     examples = [masked, lightly_supervised, supervised]
     dataset = ListAsyncDataset([example for example in examples for _ in range(device_count)])
     component = DirectDatasetComponent(datasets={"train": dataset})
