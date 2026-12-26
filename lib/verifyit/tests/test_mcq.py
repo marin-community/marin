@@ -331,6 +331,19 @@ FINAL_CHOICE_SPEC = McqSpec(
         ("Answer: I think it could be any of them.", 0.0, None),
         ("no idea", 0.0, None),
         ("", 0.0, None),
+        # Prose that opens with an option letter, or boxes a non-choice, states no choice.
+        ("A careful reading does not settle it.", 0.0, None),
+        ("D is incorrect.", 0.0, None),
+        ("A proton has positive charge.", 0.0, None),
+        (r"\boxed{A + 1}", 0.0, None),
+        # A claimed letter may take a rationale, but not a second choice, even one out of range.
+        ("Answer: d because 182 is even.", 1.0, "D"),
+        ("Answer: D. The other options are smaller.", 1.0, "D"),
+        ("Answer: B and E", 0.0, None),
+        # An answer stated first keeps its choice when the rest only explains it.
+        ("Answer: D\n\nExplanation: 182 is even.", 1.0, "D"),
+        # A box the reply never returns to is not a final choice.
+        ("\\boxed{D}\n\nI cannot decide.", 0.0, None),
     ],
 )
 def test_final_choice_extraction_accepts_wrapped_answers_and_fails_closed(response, reward, extracted):
@@ -344,3 +357,15 @@ def test_final_choice_grades_answer_file_through_dispatch(tmp_path):
     _answer(tmp_path, r"The answer is \boxed{\textbf{(D)}~182}")
     result = dispatch(FINAL_CHOICE_SPEC, tmp_path, tmp_path)
     assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 1.0, "D")
+
+
+def test_a_pronoun_or_article_is_not_a_choice_on_a_ten_option_task():
+    spec = McqSpec(expected="I", options=10, extraction=McqExtraction.FINAL_CHOICE)
+    for response, reward in [
+        ("Answer: I think it could be any of them.", 0.0),
+        ("I am not sure.", 0.0),
+        ("A careful reading does not settle it.", 0.0),
+        ("Answer: I", 1.0),
+    ]:
+        result = grade_mcq.grade_mcq_candidate(spec, response)
+        assert (result.status, result.reward) == (Status.SCORED, reward), response

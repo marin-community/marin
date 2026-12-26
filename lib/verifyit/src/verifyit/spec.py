@@ -51,7 +51,6 @@ class Mode(StrEnum):
     SCRIPT = "script"
     CASCADE = "cascade"
     LITMUS = "litmus"
-    CALENDAR = "calendar"
 
 
 class MathType(StrEnum):
@@ -78,7 +77,7 @@ class SchemaFormat(StrEnum):
 
 
 class SchemaResponse(StrEnum):
-    """Where the instance comes from: the answer document or the reply's single typed tool call."""
+    """Where the instance comes from: the answer document or one typed tool call."""
 
     DOCUMENT = "document"
     TOOL_CALL = "tool_call"
@@ -232,11 +231,10 @@ class JsonSchemaSpec:
     """Validate an answer document, or one typed tool call's payload, against a JSON Schema.
 
     ``format`` reads the answer document as JSON, YAML, TOML, XML or CSV. ``response=tool_call``
-    grades the reply's final action, which the answer file carries as the runtime serializes it
-    (``{"type": "function_call", "name": …, "arguments": …}``), optionally requiring ``tool`` and
-    taking ``payload_key`` from its arguments; a text reply, no call, or several calls scores zero.
-    XML and CSV are text-only formats: their leaf values are coerced to the schema's declared types
-    before validation.
+    grades the reply's single call to ``tool`` (any name when blank) from the conversation the task
+    stages at ``conversation``, optionally taking ``payload_key`` from its arguments; a reply with
+    no call or more than one scores zero. XML and CSV are text-only formats: their leaf values are
+    coerced to the schema's declared types before validation.
     """
 
     schema: str = "schema.json"
@@ -246,6 +244,7 @@ class JsonSchemaSpec:
     response: SchemaResponse = field(default=SchemaResponse.DOCUMENT, kw_only=True)
     tool: str = field(default="", kw_only=True)
     payload_key: str = field(default="", kw_only=True)
+    conversation: str = field(default="", kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -519,20 +518,6 @@ class CascadeSpec:
 
 
 @dataclass(frozen=True)
-class CalendarSpec:
-    """Grade a JSON event schedule against the expected events in a tests-directory contract.
-
-    The contract is an object mapping each event id to its ``duration``, ``min_time``, ``max_time``
-    and optional ``constraint`` (``before HH:MM``, ``after HH:MM``, ``between HH:MM and HH:MM`` or
-    ``at HH:MM``). The answer must carry one event per id, with no pair overlapping.
-    """
-
-    contract: str = CONTRACT_FILENAME
-    output: str = DEFAULT_OUTPUT
-    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
-
-
-@dataclass(frozen=True)
 class LitmusSpec:
     """A Nemotron litmus-bench answer contract graded by its source scorer.
 
@@ -568,7 +553,6 @@ Spec = (
     | ScriptSpec
     | CascadeSpec
     | LitmusSpec
-    | CalendarSpec
 )
 
 
@@ -624,7 +608,7 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.JSON_SCHEMA: ModeDescriptor(
         JsonSchemaSpec,
         "grade_json_schema",
-        CandidateEntrypoints("validate_json_schema", "grade_json_resource_candidate"),
+        CandidateEntrypoints("validate_json_schema_in_process", "grade_json_resource_candidate"),
     ),
     Mode.XML_ELEMENTS: ModeDescriptor(
         XmlElementsSpec, "grade_xml", CandidateEntrypoints("validate_xml_elements", "grade_xml_candidate")
@@ -644,7 +628,6 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.SCRIPT: ModeDescriptor(ScriptSpec, "grade_script"),
     Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
     Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
-    Mode.CALENDAR: ModeDescriptor(CalendarSpec, "grade_calendar"),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
 
@@ -703,6 +686,10 @@ def _coerce(name: str, annotation: Any, value: Any) -> Any:
             raise ValueError(f"field {name!r} is outside the float range") from error
     if annotation == (str | None):
         return value
+    if annotation == (int | None):
+        if value is not None and type(value) is not int:
+            raise ValueError(f"field {name!r} expects an integer or null")
+        return value
     if annotation == (float | None):
         if value is not None and type(value) not in (int, float):
             raise ValueError(f"field {name!r} expects a number or null")
@@ -725,6 +712,22 @@ def _step_from_table(name: str, table: Any) -> CandidateStep:
     if set(table) != declared or any(not isinstance(value, str) for value in table.values()):
         raise ValueError(f"step {table['kind']!r} takes exactly the string fields {sorted(declared)}")
     return step_type(**table)
+
+
+MCQ_EXTRACTION_UPGRADES = {
+    "answer_line": McqExtraction.FINAL_CHOICE.value,
+    "supergpqa_reference": McqExtraction.SUPERGPQA_BENCHMARK.value,
+    "medmcqa_cot_reference": McqExtraction.MEDMCQA_BENCHMARK.value,
+}
+"""Extraction names an already staged MCQ spec may hold, mapped to the current names."""
+
+
+def upgrade_mcq_table(table: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade the extraction name of an MCQ spec staged before the fail-closed default."""
+    extraction = table.get("extraction")
+    if extraction not in MCQ_EXTRACTION_UPGRADES:
+        return table
+    return {**table, "extraction": MCQ_EXTRACTION_UPGRADES[extraction]}
 
 
 def upgrade_judge_table(table: dict[str, Any]) -> dict[str, Any]:
@@ -764,6 +767,8 @@ def spec_from_table(table: dict[str, Any]) -> Spec:
     mode = Mode(table["mode"])
     if mode is Mode.JUDGE:
         table = upgrade_judge_table(table)
+    elif mode is Mode.MCQ:
+        table = upgrade_mcq_table(table)
     spec_type = MODE_DESCRIPTORS[mode].spec_type
     declared = {f.name: f for f in fields(spec_type)}
     unknown = sorted(set(table) - set(declared) - {"mode"})

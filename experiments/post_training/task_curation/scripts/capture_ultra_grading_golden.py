@@ -3,8 +3,7 @@
 
 """Capture the Nemotron Ultra graders' rewards and verifier specs before the verifyit fold.
 
-Run before the fold that deletes the source graders this script imports, with the local
-grader image built (see
+Run against the pre-fold checkout, with the local grader image built (see
 ``tests/local_grader.py``), passing the lock that image was built from::
 
     uv run python -m experiments.post_training.task_curation.scripts.capture_ultra_grading_golden \
@@ -86,6 +85,7 @@ def lean_rows() -> list[dict[str, Any]]:
         {
             "component": LEAN,
             "reply": content,
+            "tool_call": None,
             "status": Outcome.GRADED.value,
             "reward": reward,
             "source": (
@@ -126,6 +126,7 @@ def reply_matrix() -> dict[str, list[Reply]]:
             reply("\\boxed{A}"),
             reply("Answer: B"),
             reply("\\boxed{B} or A"),
+            reply("\\boxed{B} \\boxed{A}"),
             reply(""),
         ],
         "ultra_sft_step3200_comp_coding": [

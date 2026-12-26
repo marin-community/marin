@@ -988,32 +988,38 @@ def round_fraction(value: Fraction, places: int) -> Fraction:
 
 def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
     """Compare an exact scalar against validated private literals and tolerances."""
-    empty_output_policy(spec)
+    validate_numeric(spec)
     tolerance = numeric_tolerance(spec)
     if not isinstance(value, Fraction):
         raise TypeError("numeric candidate must be an exact Fraction")
     expected = numeric_literal(spec.expected)
     rounding = spec.rounding
+    detail: dict[str, Any] = {"extracted": str(value), "expected": spec.expected}
     if rounding is not None:
         value = round_fraction(value, rounding)
-        expected = round_fraction(expected, rounding)
+        detail |= {"rounded": str(value), "rounding": rounding}
     match = abs(value - expected) <= tolerance
     return scored(
         float(match),
-        extracted=str(value),
-        expected=spec.expected,
         tolerance_abs=spec.tolerance_abs,
         tolerance_rel=spec.tolerance_rel,
-        **({"rounding": rounding} if rounding is not None else {}),
+        **detail,
     )
 
 
 def validate_numeric(spec: NumericSpec) -> None:
+    """Validate the tolerances, the rounding range, and that the reference is already rounded."""
     empty_output_policy(spec)
     numeric_tolerance(spec)
     if spec.rounding is not None:
         if type(spec.rounding) is not int or not 0 <= spec.rounding <= MAX_ROUNDING_DIGITS:
             raise InvalidTask(f"numeric rounding must be 0..{MAX_ROUNDING_DIGITS} decimal places")
+        expected = numeric_literal(spec.expected)
+        if round_fraction(expected, spec.rounding) != expected:
+            raise InvalidTask(
+                f"numeric reference {spec.expected!r} is not at {spec.rounding} decimal places; "
+                "declare the rounded target"
+            )
 
 
 def grade_numeric_text_candidate(spec: NumericSpec, text: str) -> Reward:
