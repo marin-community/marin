@@ -400,6 +400,13 @@ class TaskMachineSettings(BaseModel):
     image_build: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class AgentTimeoutClock(StrEnum):
+    """Which clock an episode's agent timeout measures."""
+
+    WALL = "wall"
+    TOOL = "tool"
+
+
 class EvaluationOverrides(BaseModel):
     """Run policy supplied by a suite or campaign."""
 
@@ -410,6 +417,10 @@ class EvaluationOverrides(BaseModel):
     """A fixed item subset: the corpus source rows the run selects, in place of every row."""
     max_tokens: int | None = Field(default=None, gt=0)
     agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    agent_timeout_clock: AgentTimeoutClock = Field(
+        default=AgentTimeoutClock.WALL, exclude_if=lambda value: value is AgentTimeoutClock.WALL
+    )
+    """Measure ``agent_timeout`` (and each package's own agent timeout) on wall time or cumulative tool time."""
     max_attempts: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     concurrency: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     """The most attempts that run at once; a model's ``evaluation_num_concurrent`` also bounds them.
@@ -495,6 +506,9 @@ class CuratedSettings(BaseModel):
 
     max_tokens: int | None = Field(default=None, gt=0)
     agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    agent_timeout_clock: AgentTimeoutClock = Field(
+        default=AgentTimeoutClock.WALL, exclude_if=lambda value: value is AgentTimeoutClock.WALL
+    )
     max_attempts: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     source_limit: int | None = Field(default=None, gt=0)
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
@@ -509,7 +523,7 @@ class CuratedSettings(BaseModel):
 # Request scheduling and how much of each task an attempt saves; neither changes a score.
 NON_SCORING_SETTINGS = frozenset({"concurrency", "task_evidence"})
 # The launcher's request deadline bounds retryable infrastructure failures, not scored token or turn budgets.
-NON_SCORING_DEADLINES = frozenset({"model_turn_timeout", "total_turn_timeout", "attempt_timeout"})
+NON_SCORING_DEADLINES = frozenset({"model_turn_timeout", "total_turn_timeout", "total_tool_time", "attempt_timeout"})
 
 
 def scoring_settings(settings: Mapping[str, Any]) -> dict[str, Any]:

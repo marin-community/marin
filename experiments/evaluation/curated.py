@@ -286,6 +286,7 @@ def settings_for(
         concurrency=min(concurrency_bounds, default=DEFAULT_EVALUATION_CONCURRENCY),
         max_tokens=run.max_tokens,
         agent_timeout=run.agent_timeout,
+        agent_timeout_clock=run.agent_timeout_clock,
         max_attempts=run.max_attempts,
         source_limit=limit if limit is not None else run.limit,
         source_rows=run.source_rows,

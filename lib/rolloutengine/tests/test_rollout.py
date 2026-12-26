@@ -4256,6 +4256,72 @@ async def test_an_agent_that_repeats_its_last_prompt_in_a_loop_cannot_block_a_de
     assert (record.rollout.stop_reason, record.grade.reward) == ("total_turn_timeout", 1.0)
 
 
+async def test_total_tool_time_excludes_model_latency_for_slow_model_with_fast_tools():
+    class SlowModel(ReplayModel):
+        async def complete(self, request):
+            await asyncio.sleep(0.06)
+            return await super().complete(request)
+
+    async def agent(_context, complete):
+        prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
+        t1 = await complete(prompt)
+        t2 = await complete(Prompt((*prompt.messages, t1.message, {"role": "user", "content": "Continue."}), {}))
+        await complete(
+            Prompt(
+                (
+                    *prompt.messages,
+                    t1.message,
+                    {"role": "user", "content": "Continue."},
+                    t2.message,
+                    {"role": "user", "content": "Done."},
+                ),
+                {},
+            )
+        )
+
+    # 3 model calls x 0.06s = 0.18s model time (> 0.10s), while tool time is near zero.
+    record = await engine(
+        SlowModel(
+            [
+                {"role": "assistant", "content": "step 1"},
+                {"role": "assistant", "content": "step 2"},
+                {"role": "assistant", "content": "12"},
+            ]
+        ),
+        harnesses={"agent": AgentHarness(agent)},
+    ).run_task(rollout_spec(arithmetic_task(), harness="agent", total_tool_time=0.10))
+    assert (record.rollout.stop_reason, record.grade.reward) == ("stop", 1.0)
+
+
+async def test_total_tool_time_accumulates_across_turns_and_still_grades():
+    async def agent(_context, complete):
+        prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
+        t1 = await complete(prompt)
+        await asyncio.sleep(0.08)
+        t2 = await complete(Prompt((*prompt.messages, t1.message, {"role": "user", "content": "Step 2."}), {}))
+        await asyncio.sleep(0.08)
+        await complete(
+            Prompt(
+                (
+                    *prompt.messages,
+                    t1.message,
+                    {"role": "user", "content": "Step 2."},
+                    t2.message,
+                    {"role": "user", "content": "Step 3."},
+                ),
+                {},
+            )
+        )
+        await asyncio.Future()
+
+    # Each individual tool turn (0.08s) is below total_tool_time (0.14s), but cumulative tool time exceeds it.
+    record = await engine(
+        ReplayModel([{"role": "assistant", "content": "12"}] * 3),
+        harnesses={"agent": AgentHarness(agent)},
+    ).run_task(rollout_spec(arithmetic_task(), harness="agent", max_turns=5, total_tool_time=0.14))
+    assert (record.rollout.stop_reason, record.grade.reward) == ("total_tool_time", 1.0)
+
+
 async def test_a_cancelled_reply_starts_a_new_tool_deadline():
     model = FirstTurnModel([{"role": "assistant", "content": "12"}])
 

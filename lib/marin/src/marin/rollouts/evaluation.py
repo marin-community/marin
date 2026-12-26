@@ -16,6 +16,7 @@ from typing import Any
 
 from evalrecords.records import (
     DEFAULT_EVALUATION_CONCURRENCY,
+    AgentTimeoutClock,
     JudgeIdentity,
     TaskEvidence,
     TaskEvidenceSetting,
@@ -306,6 +307,9 @@ class EvaluationRunConfig(RunModel):
     model: ModelIdentity
     max_tokens: int = Field(gt=0)
     agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    agent_timeout_clock: AgentTimeoutClock = Field(
+        default=AgentTimeoutClock.WALL, exclude_if=lambda value: value is AgentTimeoutClock.WALL
+    )
     generation_extra_body: dict[str, Any] = Field(default_factory=dict)
     chat_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
     thinking_off_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
@@ -669,8 +673,14 @@ def episode_limits(config: EvaluationRunConfig, operation: AgentEpisode, inputs:
     run_timeout = config.limits.model_turn_timeout
     if limits.model_turn_timeout is not None and run_timeout is not None:
         overrides["model_turn_timeout"] = max(limits.model_turn_timeout, run_timeout)
+    budget = limits.total_turn_timeout
     if config.agent_timeout is not None:
-        overrides["total_turn_timeout"] = min(limits.total_turn_timeout or config.agent_timeout, config.agent_timeout)
+        budget = min(budget or config.agent_timeout, config.agent_timeout)
+    if config.agent_timeout_clock == AgentTimeoutClock.TOOL:
+        overrides["total_turn_timeout"] = None
+        overrides["total_tool_time"] = budget
+    elif config.agent_timeout is not None:
+        overrides["total_turn_timeout"] = budget
     return config.limits.model_copy(update=overrides)
 
 

@@ -24,6 +24,7 @@ from rolloutengine.models import (
     MAX_TURNS_STOP_REASON,
     REPEAT_STALL_STOP_REASON,
     REPETITION_STOP_REASON,
+    TOTAL_TOOL_TIME_STOP_REASON,
     TOTAL_TURN_TIMEOUT_STOP_REASON,
     TRACE_METRIC,
     ContextRecovery,
@@ -182,6 +183,7 @@ class _CleanupScope:
 class _Deadlines:
     total: asyncio.Timeout
     tool: asyncio.Timeout
+    total_tool: asyncio.Timeout
     attempt: asyncio.Timeout | None
 
     def attempt_expired(self) -> bool:
@@ -244,6 +246,8 @@ class _Recorder:
         self.step_data: object = None
         self.step_metrics: dict[str, Any] = {}
         self.turn_ended = 0.0
+        self.tool_time_spent = 0.0
+        self._tool_started: float | None = None
         self.deadlines: _Deadlines | None = None
 
     @property
@@ -395,7 +399,13 @@ class _Recorder:
 
     def _ended(self) -> bool:
         deadlines = self.deadlines
-        return deadlines is None or deadlines.tool.expired() or deadlines.total.expired() or deadlines.attempt_expired()
+        return (
+            deadlines is None
+            or deadlines.tool.expired()
+            or deadlines.total.expired()
+            or deadlines.total_tool.expired()
+            or deadlines.attempt_expired()
+        )
 
     def _stop_at_limit(
         self,
@@ -406,7 +416,7 @@ class _Recorder:
     ) -> NoReturn:
         """Refuse the request at a limit, and record the observations as the end of the last turn's step."""
         self._end_step(done=False, observations=observations, token_ids=token_ids, waited=self._waited())
-        self._set_tool_deadline(None)
+        self._clear_tool_deadline()
         if reason is not None:
             self.stop_reason = reason
         elif self.stop_reason != LENGTH_STOP_REASON:
@@ -417,7 +427,7 @@ class _Recorder:
     async def _send(self, request: _Request, model_request: ModelRequest) -> ModelTurn:
         self.request = (request, model_request)
         self.rejected_request = None
-        self._set_tool_deadline(None)
+        self._clear_tool_deadline()
         started = time.monotonic()
         task = asyncio.current_task()
         assert task is not None
@@ -435,7 +445,7 @@ class _Recorder:
         except asyncio.CancelledError:
             # The record does not change. After a turn, the harness gets a new tool deadline to send a request again.
             if self.turns:
-                self._set_tool_deadline(self.limits.tool_turn_timeout)
+                self._start_tool_deadline()
             raise
         finally:
             self.model_call = None
@@ -458,7 +468,7 @@ class _Recorder:
                 self.rejected_request = model_request
                 if not self.has_response:
                     self.no_response_reason = "The model rejected the first request for its context"
-                self._set_tool_deadline(self.limits.tool_turn_timeout)
+                self._start_tool_deadline()
                 raise ContextWindowExceeded(str(outcome)) from outcome.error
             outcome = outcome.error
         self._record_request(request)
@@ -517,7 +527,7 @@ class _Recorder:
             self._end_step(done=True, observations=(), token_ids=None, waited=0.0)
             self.stopped = True
             raise LimitReached(self.stop_reason)
-        self._set_tool_deadline(self.limits.tool_turn_timeout)
+        self._start_tool_deadline()
         return turn
 
     def _record_request(self, request: _Request) -> None:
@@ -554,14 +564,31 @@ class _Recorder:
         metrics = {**self.step_metrics, ADVANCE_INCOMPLETE: 1.0}
         return Transition(True, self.step_observations, None, metrics, self.step_data)
 
-    def _set_tool_deadline(self, delay: float | None) -> None:
-        if self.deadlines is None or self.deadlines.tool.expired():
+    def _start_tool_deadline(self) -> None:
+        if self.deadlines is None or self.deadlines.tool.expired() or self.deadlines.total_tool.expired():
             return
-        when = None if delay is None else asyncio.get_running_loop().time() + delay
-        self.deadlines.tool.reschedule(when)
+        now = asyncio.get_running_loop().time()
+        self._tool_started = now
+        if self.limits.tool_turn_timeout is not None:
+            self.deadlines.tool.reschedule(now + self.limits.tool_turn_timeout)
+        if self.limits.total_tool_time is not None:
+            remaining = max(0.0, self.limits.total_tool_time - self.tool_time_spent)
+            self.deadlines.total_tool.reschedule(now + remaining)
+
+    def _clear_tool_deadline(self) -> None:
+        if self._tool_started is not None:
+            self.tool_time_spent += max(0.0, asyncio.get_running_loop().time() - self._tool_started)
+            self._tool_started = None
+        if self.deadlines is None:
+            return
+        if not self.deadlines.tool.expired():
+            self.deadlines.tool.reschedule(None)
+        if not self.deadlines.total_tool.expired():
+            self.deadlines.total_tool.reschedule(None)
 
     def close(self) -> None:
         """The harness ended: stop an open model call, and record a sent request that has no answer."""
+        self._clear_tool_deadline()
         self.deadlines = None
         call = self.model_call
         if call is not None and not call.expired():
@@ -576,12 +603,12 @@ class _Recorder:
     def finish(self) -> None:
         self._end_step(done=True, observations=self.step_observations, token_ids=None, waited=self._waited())
 
-    def stop_at_turn_deadline(self) -> None:
+    def stop_at_deadline(self, *, reason: str, no_response_reason: str) -> None:
         if not self.stopped:
-            self.stop_reason = TOTAL_TURN_TIMEOUT_STOP_REASON
+            self.stop_reason = reason
         self.stopped = True
         if not self.has_response:
-            self.no_response_reason = "Turn deadline expired before the first response"
+            self.no_response_reason = no_response_reason
 
     def rollout(self, rollout_id: str, outputs: dict[str, bytes]) -> Rollout:
         conversations = list(self.earlier)
@@ -607,11 +634,11 @@ async def _run_harness(
     """
     failure: Exception | None = None
     recorder.turn_ended = time.monotonic()
-    # The recorder arms the total deadline when turns begin and the tool deadline after each turn.
-    total, tool = asyncio.timeout(None), asyncio.timeout(None)
+    # The recorder arms the total deadline when turns begin and the tool deadlines after each turn.
+    total, tool, total_tool = asyncio.timeout(None), asyncio.timeout(None), asyncio.timeout(None)
     try:
-        async with total, tool:
-            recorder.deadlines = _Deadlines(total, tool, attempt_deadline)
+        async with total, tool, total_tool:
+            recorder.deadlines = _Deadlines(total, tool, total_tool, attempt_deadline)
             try:
                 await harness.run(context, recorder)
             except Exception as error:
@@ -634,7 +661,16 @@ async def _run_harness(
     if recorder.model_error is not None and refused:
         return RolloutOperation.MODEL, recorder.model_error
     if refused and total.expired():
-        recorder.stop_at_turn_deadline()
+        recorder.stop_at_deadline(
+            reason=TOTAL_TURN_TIMEOUT_STOP_REASON,
+            no_response_reason="Turn deadline expired before the first response",
+        )
+        return None
+    if refused and total_tool.expired():
+        recorder.stop_at_deadline(
+            reason=TOTAL_TOOL_TIME_STOP_REASON,
+            no_response_reason="Tool-time limit expired before the first response",
+        )
         return None
     if failure is None or (refused and recorder.stopped):
         # A limit, or a model that rejected a request for its context, can end the attempt before the first turn.
