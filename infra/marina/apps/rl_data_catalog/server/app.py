@@ -4,11 +4,13 @@
 """Serve the explicitly loaded curation catalog from Postgres."""
 
 import json
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from finestore.rl.language_facets import serve_language_facets
 from marina.applets import AppletServices
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -81,6 +83,35 @@ def source_record(connection: Connection, source_id: str) -> dict[str, Any]:
     return dict(row)
 
 
+def served_inventory(rows: Iterable[Mapping[str, Any]], coverage: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Project the served source rows, replacing authored language facets with the census.
+
+    A row published before its source had a language census keeps the authored
+    tags; the census supersedes them only where it measured the population.
+    """
+    inventory = []
+    for row in rows:
+        inventory.append(
+            {
+                **serve_language_facets(row["declaration"]),
+                "task_count": row["task_count"],
+                "curation": row["curation"],
+                "coverage": coverage.get(row["id"]),
+                "assessment": {
+                    "status": "complete" if row["assessment_key"] else row["latest_attempt_status"],
+                    "pipeline_key": row["assessment_key"],
+                    "latest_attempt_key": row["latest_attempt_key"],
+                    "latest_attempt_status": row["latest_attempt_status"],
+                    "reason": row["reason"],
+                    "scope": row["scope"],
+                    "model": row["model"],
+                    **(row["cohorts"] or {}),
+                },
+            }
+        )
+    return inventory
+
+
 def cohort_summaries(connection: Connection, load_id: str, pipeline_key: str) -> dict[str, Any]:
     return dict(
         connection.execute(
@@ -136,26 +167,7 @@ def create_api(services: AppletServices) -> FastAPI:
                 ),
                 {"load_id": metadata["load_id"]},
             ).mappings()
-            inventory = []
-            for row in rows:
-                inventory.append(
-                    {
-                        **row["declaration"],
-                        "task_count": row["task_count"],
-                        "curation": row["curation"],
-                        "coverage": coverage.get(row["id"]),
-                        "assessment": {
-                            "status": "complete" if row["assessment_key"] else row["latest_attempt_status"],
-                            "pipeline_key": row["assessment_key"],
-                            "latest_attempt_key": row["latest_attempt_key"],
-                            "latest_attempt_status": row["latest_attempt_status"],
-                            "reason": row["reason"],
-                            "scope": row["scope"],
-                            "model": row["model"],
-                            **(row["cohorts"] or {}),
-                        },
-                    }
-                )
+            inventory = served_inventory(rows, coverage)
         return {
             "sources": inventory,
             "snapshot_id": metadata["snapshot_id"],

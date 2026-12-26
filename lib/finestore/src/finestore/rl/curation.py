@@ -6,6 +6,7 @@
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -893,6 +894,78 @@ class NoOracleStaticRetentionEvidence(CatalogRecord):
         return self
 
 
+class LanguageRole(StrEnum):
+    """The role a task population plays in a release."""
+
+    TRAIN = "train"
+    EVAL = "eval"
+
+
+class LanguageFacetCounts(CatalogRecord):
+    """One role's resolved language mix and the evidence behind it."""
+
+    task_count: int = Field(ge=0)
+    resolved_count: int = Field(ge=0)
+    unresolved_count: int = Field(ge=0)
+    language_counts: dict[str, int] = Field(default_factory=dict)
+    evidence_counts: dict[str, int] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _partitioned(self) -> "LanguageFacetCounts":
+        if self.resolved_count + self.unresolved_count != self.task_count:
+            raise ValueError("Resolved and unresolved rows must partition the measured population")
+        if sum(self.language_counts.values()) != self.resolved_count:
+            raise ValueError("Per-language counts must sum to the resolved rows")
+        if sum(self.evidence_counts.values()) != self.task_count:
+            raise ValueError("Evidence counts must cover the measured population")
+        return self
+
+
+class LanguageFacetReceipt(CatalogRecord):
+    """A source's build-time language census, by task role.
+
+    The receipt is the only source of published ``language:*`` facets: the source
+    API projects them from here and suppresses the authored ones the census
+    supersedes. ``finestore.rl.language_facets`` builds the census.
+    """
+
+    detector_version: str = Field(min_length=1)
+    task_digest: str = Field(min_length=64, max_length=64)
+    """Digest of the frozen task population the census measured."""
+    roles: dict[str, LanguageFacetCounts] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _roles_are_known(self) -> "LanguageFacetReceipt":
+        unknown = set(self.roles) - {role.value for role in LanguageRole}
+        if unknown:
+            raise ValueError(f"Unknown task roles: {sorted(unknown)}")
+        return self
+
+    @property
+    def language_counts(self) -> dict[str, int]:
+        """Per-language task counts over every role."""
+        counts: Counter[str] = Counter()
+        for role in self.roles.values():
+            counts.update(role.language_counts)
+        return dict(counts)
+
+    @property
+    def task_count(self) -> int:
+        return sum(role.task_count for role in self.roles.values())
+
+    @property
+    def unresolved_count(self) -> int:
+        return sum(role.unresolved_count for role in self.roles.values())
+
+    @property
+    def evidence_counts(self) -> dict[str, int]:
+        """Per-evidence task counts over every role."""
+        counts: Counter[str] = Counter()
+        for role in self.roles.values():
+            counts.update(role.evidence_counts)
+        return dict(counts)
+
+
 class WithinSourceDedupEvidence(CatalogRecord):
     """Exact converted-population census and its mechanical exclusion ledger."""
 
@@ -962,6 +1035,8 @@ class SourceDeclaration(CatalogRecord):
     # The weakest review behind the admission, with the pointers that establish it.
     oversight: OversightLevel = OversightLevel.NONE
     oversight_evidence: OversightEvidence | None = None
+    # The source's build-time language census; the API projects its facets and drops authored ones.
+    language_facets: LanguageFacetReceipt | None = None
 
 
 class QualifiedSourceDeclaration(CatalogRecord):
@@ -1064,6 +1139,8 @@ class QualifiedSourceDeclaration(CatalogRecord):
     quality_result_waiver: ContentEvidenceReference | None = None
     exclusion_claims: list[ExclusionClaim] = Field(default_factory=list)
     """Typed exclusion reasons with evidence; an Excluded source carries at least one."""
+    language_facets: LanguageFacetReceipt | None = None
+    """The source's build-time language census; the API projects its facets."""
 
     @model_validator(mode="after")
     def _canonical_identity(self) -> "QualifiedSourceDeclaration":
