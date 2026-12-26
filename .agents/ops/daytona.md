@@ -456,6 +456,55 @@ card that states it is private pending release, and read the upload back through
 same login to compare hashes. Keep the Atlas entry pinned to that repository and
 revision.
 
+## Rehost an unreachable task image
+
+A cohort whose image answers an anonymous pull with HTTP 401 admits but never
+starts. Rehost the image into a private `cr.hf.co/open-athena` container
+repository, which the Daytona account can pull, and repin the cohort at a
+revision that differs only in the image string.
+
+1. Take the cohort's own frozen build context from the campaign's
+   `native-image-build-census-v1` stage: one archive per distinct context at
+   `contexts/<context_sha256>.tar.gz`, mapped per task in
+   `task-image-context-map.jsonl` and hashed per context in
+   `image-build-plan.json`. A sealed build record repeats the same
+   `context_sha256` and `original_Dockerfile_sha256`.
+2. Build it in-region on `cw-us-east-02a` with a pinned Kaniko executor. Pods
+   have no Docker daemon and reject the `DOCKER_ACCESS` profile, and `gcr.io`
+   does not resolve there, so pin a GHCR-published executor. Without write
+   access to the destination, build with `--no-push --tar-path=<archive>
+   --destination=<owner>/<name>:<tag>`: `--no-push` skips the push, and the
+   executor still requires a destination to name the image the archive carries.
+   Keep the archive and its receipt under the campaign root.
+3. Create the destination repository as private before pushing with
+   `POST https://huggingface.co/api/containers/<owner>/<name>` and
+   `{"private": true}`. A push does not create the repository: a push to a name
+   that does not exist fails with `name unknown`. The token needs container
+   repository write permission; a token that can only read answers the create
+   request with 403.
+4. Push with `skopeo copy --preserve-digests --digestfile=<digest-file>
+   --authfile=<auth-file> docker-archive:<archive>
+   docker://cr.hf.co/<owner>/<name>:<tag>`. The job's resolver answers only
+   names on its egress allowlist: `cr.hf.co` resolves, but the
+   `uploader.cr.hf.co` host that blob writes use does not, so pass
+   `--egress-allow uploader.cr.hf.co` on the push job. A private repository
+   answers an unauthenticated manifest request with 401, so read the digest back
+   with the same credential (`--digestfile`, or `skopeo inspect --authfile`),
+   and confirm `GET /api/containers/<owner>/<name>` reports `private: true`.
+5. Republish the cohort at a new revision whose rows differ only in the image
+   string, recompute each row's `task_sha256`, read the release back through the
+   importer's own validation, and pin the new revision in the declaration with
+   the rebuild's provenance.
+
+Only a consumer with the `cr.hf.co` registry credential can pull the private
+destination. The Daytona training account has it; an Iris worker sandbox pulls
+without a registry credential. An image an Iris worker must run belongs in the
+public package instead; the [image guide](../../experiments/post_training/task_curation/images/README.md)
+states which repository each image uses.
+
+A rebuild yields a different manifest digest than its source, so record the
+archive, context and Dockerfile hashes beside the pinned digest.
+
 ## Source provenance
 
 Transferred from MarinSkyRL revision

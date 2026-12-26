@@ -14,10 +14,23 @@ image, and the pipeline places each one:
 - every other environment runs in the Zephyr worker, in a uv environment built
   from its lock ([local grader runtime](../../../../lib/taskcompendium/src/taskcompendium/runtime/local.py)).
 
-Agent environments name their image. Iris workers and training pull images
-anonymously, so new agent images use the public
-`ghcr.io/marin-community/rollout-images` package; a digest copied there with
-`crane copy` keeps its reference's `sha256`.
+Agent environments name their image. The backend that runs the task's sandbox
+pulls it, and the backends differ in what they can authenticate:
+
+- Daytona builds a sandbox snapshot from the image, and the training account holds
+  registry credentials for `cr.hf.co`, so a task image in a private
+  `cr.hf.co/open-athena` container repository is pullable there. The sealed
+  SWE-rebench cohort pins its base images that way
+  ([`../datasets/swe_rebench_v2/sealed.py`](../datasets/swe_rebench_v2/sealed.py)).
+- An Iris worker sandbox pulls task images without registry credentials
+  ([`../../../../lib/iris/src/iris/cluster/backends/k8s/tasks.py`](../../../../lib/iris/src/iris/cluster/backends/k8s/tasks.py)),
+  so an image an Iris worker runs must be publicly pullable.
+
+New agent images therefore use the public
+`ghcr.io/marin-community/rollout-images` package when an Iris worker or another
+anonymous consumer pulls them, and a private `cr.hf.co/open-athena` repository
+only when the Daytona account is the sole consumer. A digest copied between
+repositories with `crane copy` keeps its reference's `sha256`.
 
 ## The grader packages
 
@@ -141,11 +154,11 @@ environment's identity and built image digest enter every such source's
 artifact identity.
 
 New builds use the public `rollout-images` package, shared with evaluation
-rollout images.
-Existing digest references remain valid in their original packages. Iris workers
-pull anonymously, so any replacement repository must be public. Built images are
-separate from the Zephyr worker image, which carries the grading code that starts
-each grader machine.
+rollout images, because the launcher and its Iris workers pull them anonymously.
+Existing digest references remain valid in their original packages, including a
+prebuilt task image that a Daytona sandbox pulls from a private
+`cr.hf.co/open-athena` repository. Built images are separate from the Zephyr
+worker image, which carries the grading code that starts each grader machine.
 
 ## Publishing digest-pinned grader images via CI
 
