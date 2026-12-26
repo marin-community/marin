@@ -58,7 +58,7 @@ VERSION = "2026.11.17.2"
 # does not cover the rendered judge, so a change to it bumps this version.
 JUDGED_VERSION = "2026.11.23"
 # Bump these versions when package edits change how the agent runs or is graded.
-SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
+SWEBENCH_MULTILINGUAL_VERSION = "2026.12.13"
 OT_TBLITE_VERSION = "2026.12.14"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
@@ -374,6 +374,12 @@ SWEBENCH_VERIFIED_MINI_SWE = HarborDataset(
     version=VERSION,
     images=SWEBENCH_VERIFIED.recipe,
 )
+PHPSPREADSHEET_4313_PACKAGE = "phpoffice__phpspreadsheet-4313"
+PHPSPREADSHEET_4313_TEST_BASE = "eacaa25dca01b79b9b468184c452b97ad0b30dd7"
+PHPSPREADSHEET_4313_WRITER_TEST = "tests/PhpSpreadsheetTests/Writer/Ods/AutoFilterTest.php"
+PHPSPREADSHEET_4313_READER_TEST = "tests/PhpSpreadsheetTests/Reader/Ods/FormulaTranslatorTest.php"
+PHPSPREADSHEET_4313_CHECKOUT = f"git checkout {PHPSPREADSHEET_4313_TEST_BASE} {PHPSPREADSHEET_4313_WRITER_TEST}"
+PHPSPREADSHEET_4313_PATCH_HEREDOC = "<<'EOF_114329324912'"
 SWEBENCH_WORKSPACE = "/testbed"
 SWEBENCH_ENVIRONMENT = "[environment]\nbuild_timeout_sec = 1800.0\ncpus = 4\nmemory = '8G'\nstorage = '10G'\n"
 SWEBENCH_COLLECT = patch_collect_command(SWEBENCH_WORKSPACE)
@@ -383,6 +389,14 @@ SWEBENCH_APPLY = patch_apply_step(SWEBENCH_WORKSPACE)
 # changes as a patch in /logs/artifacts. The patch is taken against the image's whole workspace, so files the image
 # leaves untracked apply to the verifier's identical copy of them.
 SWEBENCH_MULTILINGUAL_EDITS = (
+    ScopedPackageEdit(
+        "tests/test.sh",
+        f"{PHPSPREADSHEET_4313_CHECKOUT}\ngit apply --verbose --reject - {PHPSPREADSHEET_4313_PATCH_HEREDOC}\n",
+        f"{PHPSPREADSHEET_4313_CHECKOUT} || exit 1\n"
+        f"git clean -fdx -- {PHPSPREADSHEET_4313_READER_TEST} || exit 1\n"
+        f"git apply --verbose - {PHPSPREADSHEET_4313_PATCH_HEREDOC} || exit 1\n",
+        packages=(PHPSPREADSHEET_4313_PACKAGE,),
+    ),
     PackageCopy("environment/Dockerfile", "tests/Dockerfile"),
     PackageEdit(
         "environment/Dockerfile",
@@ -481,7 +495,7 @@ SWEBENCH_MULTILINGUAL_100_PACKAGES = frozenset(
         "php-cs-fixer__php-cs-fixer-8331",
         "php-cs-fixer__php-cs-fixer-8367",
         "phpoffice__phpspreadsheet-4214",
-        "phpoffice__phpspreadsheet-4313",
+        PHPSPREADSHEET_4313_PACKAGE,
         "preactjs__preact-2757",
         "preactjs__preact-2896",
         "preactjs__preact-3763",
