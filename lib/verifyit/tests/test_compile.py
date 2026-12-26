@@ -45,10 +45,73 @@ def test_an_unsupported_language_is_an_invalid_task(language, tmp_path):
     assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK
 
 
-@pytest.mark.parametrize("timeout", [0, -1, True, "90"])
+@pytest.mark.parametrize("timeout", [0, -1, True, "90", float("nan"), float("inf")])
 def test_a_nonpositive_timeout_is_an_invalid_task(timeout, tmp_path):
     spec = CompileSpec(language="lean4", timeout=timeout)
     assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK
+
+
+@pytest.mark.parametrize("output", ["", "/etc/passwd", "/app/../etc/passwd", "answer.txt", 7])
+def test_an_output_outside_the_workspace_is_an_invalid_task(output, tmp_path):
+    spec = CompileSpec(language="lean4", output=output)
+    assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK
+
+
+class _FakeLean:
+    """A sandbox that answers the trusted probe, then the compiled program, from prepared results."""
+
+    def __init__(self, *responses: SandboxResponse):
+        self.responses = list(responses)
+
+    def execute(self, code, *, language, timeout_seconds, max_output_characters):
+        assert max_output_characters == grade_compile.MAX_COMPILER_OUTPUT_CHARACTERS
+        return self.responses.pop(0)
+
+
+HEALTHY = SandboxResponse(process_status="completed", stdout="", stderr="", output_truncated=False)
+
+
+def _grade_with(monkeypatch, tmp_path, answer, *responses):
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "answer.txt").write_text(answer)
+    monkeypatch.setattr(grade_compile, "lean_compiler", lambda spec: _FakeLean(HEALTHY, *responses))
+    return grade_compile.grade(SCAFFOLD, tmp_path, workspace)
+
+
+def test_a_proof_that_mentions_sorry_scores_zero(monkeypatch, tmp_path):
+    verdict = _grade_with(
+        monkeypatch,
+        tmp_path,
+        "```lean4\nby sorry\n```",
+        SandboxResponse(
+            process_status="completed",
+            stdout="/app/scratch/a.lean:2:0: warning: declaration uses 'sorry'\n",
+            stderr="",
+            output_truncated=False,
+        ),
+    )
+    assert (verdict.reward, verdict.detail["process_status"]) == (0.0, "has_sorry")
+
+
+def test_a_completion_that_declares_an_axiom_scores_zero(monkeypatch, tmp_path):
+    verdict = _grade_with(monkeypatch, tmp_path, "```lean4\naxiom cheat : False\nby exact cheat\n```")
+    assert (verdict.reward, verdict.detail["reason"]) == (0.0, "axiom")
+
+
+def test_a_truncated_failure_with_a_diagnostic_scores_zero(monkeypatch, tmp_path):
+    verdict = _grade_with(
+        monkeypatch,
+        tmp_path,
+        "```lean4\nby nonsense\n```",
+        SandboxResponse(
+            process_status="failed",
+            stdout="/app/scratch/a.lean:2:4: error: unknown tactic\n",
+            stderr="<output cut>",
+            output_truncated=True,
+        ),
+    )
+    assert (verdict.reward, verdict.detail["process_status"]) == (0.0, "failed")
 
 
 @pytest.mark.parametrize(

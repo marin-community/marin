@@ -560,8 +560,9 @@ class CompileSpec:
 
     The program is ``prologue``, the candidate's code and ``epilogue``, so a task that asks the
     model to fill a hole in a fixed file does not need a per-source compiler. A completion that
-    restates the prologue is accepted. Success is the toolchain accepting the program; a compiler
-    timeout or an unavailable toolchain is an infrastructure failure, not a wrong answer.
+    restates the prologue is accepted. Success is the toolchain accepting the program without a
+    ``sorry`` warning and without an axiom the completion declares; a compiler timeout or an
+    unavailable toolchain is an infrastructure failure, not a wrong answer.
     """
 
     language: str
