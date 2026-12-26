@@ -556,7 +556,7 @@ def test_untracked_candidates_automatically_hides_sources_added_to_atlas(databas
             connection.execute(
                 text(
                     "INSERT INTO atlas_v2_source_registry (source_id, status, upstream_json) "
-                    "VALUES ('OrgA:BenchOne', 'Pending', CAST(:up AS JSONB))"
+                    "VALUES ('OrgA:BenchOne@fuzzed', 'Pending', CAST(:up AS JSONB))"
                 ),
                 {"up": json.dumps({"dataset_id": "OrgA/BenchOne"})},
             )
@@ -575,9 +575,10 @@ def test_untracked_candidates_automatically_hides_sources_added_to_atlas(databas
             connection.execute(
                 text(
                     "INSERT INTO atlas_sources (load_id, id, declaration, latest_attempt_status, diagnostics) "
-                    "VALUES ('atlas-load-1', 'OrgB:BenchTwo', CAST(:decl AS JSONB), 'succeeded', CAST('{}' AS JSONB))"
+                    "VALUES ('atlas-load-1', 'OrgB:BenchTwo/train', "
+                    "CAST(:decl AS JSONB), 'succeeded', CAST('{}' AS JSONB))"
                 ),
-                {"decl": json.dumps({"upstream_url": "https://huggingface.co/datasets/OrgB/BenchTwo"})},
+                {"decl": json.dumps({})},
             )
 
         after = [row["candidate_id"] for row in client.get("/untracked-candidates").json()["candidates"]]

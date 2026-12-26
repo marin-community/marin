@@ -259,6 +259,9 @@ def _basename(value: str) -> str:
     return re.sub(r"\s*\(.*$", "", value or "").strip().rsplit("/", 1)[-1]
 
 
+SPLIT_SUFFIXES = frozenset({"train", "test", "validation", "val", "eval", "dev"})
+
+
 def _name_variants(value: str | None) -> set[str]:
     """Name forms one identity answers to.
 
@@ -267,13 +270,22 @@ def _name_variants(value: str | None) -> set[str]:
     """
     if not value:
         return set()
-    variants = {value}
-    if "/" in value:
-        variants.add(value.rsplit("/", 1)[-1])
-    if " · " in value:
-        variants.add(value.split(" · ", 1)[-1])
-    if ":" in value:
-        variants.add(value.split(":", 1)[-1])
+    seeds = {value}
+    if "@" in value:
+        seeds.add(value.split("@", 1)[0])
+    for item in list(seeds):
+        head, sep, tail = item.rpartition("/")
+        if sep and head and tail.lower() in SPLIT_SUFFIXES:
+            seeds.add(head)
+    variants: set[str] = set()
+    for item in seeds:
+        variants.add(item)
+        if "/" in item:
+            variants.add(item.rsplit("/", 1)[-1])
+        if " · " in item:
+            variants.add(item.split(" · ", 1)[-1])
+        if ":" in item:
+            variants.add(item.split(":", 1)[-1])
     return variants
 
 
