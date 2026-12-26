@@ -686,6 +686,10 @@ def _coerce(name: str, annotation: Any, value: Any) -> Any:
             raise ValueError(f"field {name!r} is outside the float range") from error
     if annotation == (str | None):
         return value
+    if annotation == (int | None):
+        if value is not None and type(value) is not int:
+            raise ValueError(f"field {name!r} expects an integer or null")
+        return value
     if annotation == (float | None):
         if value is not None and type(value) not in (int, float):
             raise ValueError(f"field {name!r} expects a number or null")
