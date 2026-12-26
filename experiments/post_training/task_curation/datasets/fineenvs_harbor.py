@@ -20,24 +20,29 @@ import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import tomlkit
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
-from taskcompendium.importers.harbor.config import HarborTaskConfig, parse_task_config
+from taskcompendium.importers.harbor.config import TASK_CONFIG, HarborTaskConfig
 from taskcompendium.importers.harbor.package import JobSettings
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
-from experiments.post_training.task_curation.datasets.harbor_cohorts import REGISTRY_HOSTS, lower_directory
-from experiments.post_training.task_curation.harbor_packages import package_rows
+from experiments.post_training.task_curation.datasets.harbor_cohorts import (
+    REGISTRY_HOSTS,
+    convert_package,
+    lower_directory,
+    migrate_healthcheck_setup,
+)
+from experiments.post_training.task_curation.harbor_packages import extract_package, package_rows
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 from experiments.post_training.task_curation.task_tars import open_task_tar
 
 VERSION = "2026.12.26.1"
+RESOLVED_AT = "2026-12-26T06:00:00+00:00"
 HOST_VALUE = "${"
 """A Harbor ``${VAR}`` reference is resolved on the host that starts the trial, never inside a sandbox."""
 
@@ -55,7 +60,7 @@ MIMO_MUSIC_REVISION = "9873f056511ff67817d29abb8b788ce0780441c9"
 MIMO_MUSIC_README_SHA256 = "f5c38c4f8dbb7bfa632f5c3b7a64c3a4309b270f2b6c613535fd0583dea30572"
 MIMO_LICENSE_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 MIMO_AGENT_LICENSE_SHA256 = "32bd919b8f54478499e6a57281bdf6136be6fe4e4e8ded0a66307470dc49d076"
-MIMO_LICENSE_QUOTE = "Apache License Version 2.0"
+APACHE_LICENSE_QUOTE = "Apache License Version 2.0"
 MIMO_AGENT_LICENSE_QUOTE = "MIT License"
 FINEPROOF = "FineEnvs/fineproof-envs-train"
 FINEPROOF_DATASET = "fineproof-envs-train"
@@ -91,11 +96,11 @@ def mimo_license_receipt(dataset: str, repo: str, revision: str, readme_sha256: 
         source_id=source_identifier(SourceOrigin.FINEENVS, dataset, None, None),
         dataset_id=repo,
         revision=revision,
-        resolved_at="2026-12-26T06:00:00+00:00",
+        resolved_at=RESOLVED_AT,
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
             _readme_license(repo, revision, readme_sha256, "license: apache-2.0"),
-            _license_file(repo, revision, "LICENSE", MIMO_LICENSE_SHA256, "apache-2.0", MIMO_LICENSE_QUOTE),
+            _license_file(repo, revision, "LICENSE", MIMO_LICENSE_SHA256, "apache-2.0", APACHE_LICENSE_QUOTE),
             _license_file(
                 repo,
                 revision,
@@ -116,12 +121,12 @@ def fineproof_license_receipt() -> LicenseReceipt:
         source_id=source_identifier(SourceOrigin.FINEENVS, FINEPROOF_DATASET, None, None),
         dataset_id=FINEPROOF,
         revision=FINEPROOF_REVISION,
-        resolved_at="2026-12-26T06:00:00+00:00",
+        resolved_at=RESOLVED_AT,
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
             _readme_license(FINEPROOF, FINEPROOF_REVISION, FINEPROOF_README_SHA256, "license: apache-2.0"),
             _license_file(
-                FINEPROOF, FINEPROOF_REVISION, "LICENSE", FINEPROOF_LICENSE_SHA256, "apache-2.0", MIMO_LICENSE_QUOTE
+                FINEPROOF, FINEPROOF_REVISION, "LICENSE", FINEPROOF_LICENSE_SHA256, "apache-2.0", APACHE_LICENSE_QUOTE
             ),
         ],
         bundled_third_party=False,
@@ -137,59 +142,30 @@ def host_verifier_variables(config: HarborTaskConfig) -> list[str]:
     return sorted(name for name, value in variables.items() if HOST_VALUE in value)
 
 
-def migrate_healthcheck_setup(directory: Path) -> float | None:
-    """Run a package's one-time start healthcheck as the sandbox's setup command.
-
-    MiMo writes its whole one-time setup into ``[environment.healthcheck]`` and sets ``retries = 0``, which
-    Harbor reads as a single start check. The importer models a healthcheck as a bounded start-readiness
-    poll, which cannot express zero retries, and the check is idempotent setup rather than a readiness
-    probe, so it moves to ``[environment].setup`` and its timeout becomes the job's setup timeout.
-    Returns the declared setup timeout, or ``None`` when the package declares no setup.
-    """
-    path = directory / "task.toml"
-    config = tomllib.loads(path.read_text(encoding="utf-8"))
-    environment = config.setdefault("environment", {})
-    healthcheck = environment.pop("healthcheck", None)
-    setup = environment.get("setup")
-    command = str(setup["command"]) if isinstance(setup, dict) else None
-    timeout = float(setup["timeout_sec"]) if isinstance(setup, dict) else None
-    if healthcheck is not None:
-        check = str(healthcheck["command"])
-        command = check if command is None else f"{command}\n{check}"
-        timeout = max(timeout or 0.0, float(healthcheck.get("timeout_sec") or 600.0))
-    if command is not None:
-        environment["setup"] = {"command": command, "timeout_sec": timeout}
-    path.write_text(tomlkit.dumps(config), encoding="utf-8")
-    return timeout
-
-
-def _extracted_package(row: RawRow, root: Path) -> Path:
-    directory = root / row.data["name"]
-    with open_task_tar(row.data["archive"]) as package:
-        package.extractall(directory, filter="data")
-    return directory
-
-
 def convert_mimo(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one MiMo package with its one-time setup healthcheck replayed as the sandbox setup."""
     with TemporaryDirectory(prefix="mimo-package-") as root:
-        directory = _extracted_package(row, Path(root))
+        directory = Path(root) / row.data["name"]
+        extract_package(row.data["archive"], directory)
         setup_timeout = migrate_healthcheck_setup(directory)
         return lower_directory(directory, row, JobSettings(setup_timeout=setup_timeout))
 
 
 def convert_fineproof(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one proof package unless its verifier needs a host judge credential this stage cannot supply."""
-    with TemporaryDirectory(prefix="fineproof-package-") as root:
-        directory = _extracted_package(row, Path(root))
-        variables = host_verifier_variables(parse_task_config(directory))
-        if variables:
-            return unsupported(
-                "verifier_host_credential",
-                f"{row.data['name']}: the verifier reads {', '.join(variables)} from the host that starts the "
-                "trial, and no stage wave supplies a rubric-judge credential",
-            )
-        return lower_directory(directory, row)
+    with open_task_tar(row.data["archive"]) as package:
+        declared = package.extractfile(TASK_CONFIG)
+        if declared is None:
+            raise ValueError(f"{row.data['name']}: package has no {TASK_CONFIG}")
+        config = HarborTaskConfig.model_validate(tomllib.loads(declared.read().decode("utf-8")))
+    variables = host_verifier_variables(config)
+    if variables:
+        return unsupported(
+            "verifier_host_credential",
+            f"{row.data['name']}: the verifier reads {', '.join(variables)} from the host that starts the "
+            "trial, and no stage wave supplies a rubric-judge credential",
+        )
+    return convert_package(row, _context)
 
 
 def _mimo_source(
@@ -242,7 +218,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             notes=(
                 "2,698 repository-issue tasks from the Code domain of Xiaomi's MiMo-V2.6-RL, each lowered from "
                 "the release's Harbor package: the digest-pinned repository image, the agent instruction, the "
-                "harness setup replayed as start readiness, and the hidden test patch the task's own test "
+                "harness setup replayed as the sandbox setup command, and the hidden test patch the task's own test "
                 "command applies for a deterministic 1/0 reward. The reference agent's answer-leak blocklist "
                 "stays part of the package's setup."
             ),
@@ -273,8 +249,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             notes=(
                 "1,000 ABC-notation composition tasks from the Music domain of Xiaomi's MiMo-V2.6-RL, each "
                 "lowered from the release's Harbor package: the digest-pinned Python image, the brief, the "
-                "harness setup replayed as start readiness, and Xiaomi's deterministic feature scorer with its "
-                "validity gate as the grader."
+                "harness setup replayed as the sandbox setup command, and Xiaomi's deterministic feature "
+                "scorer with its validity gate as the grader."
             ),
         ),
         RlDataSource(

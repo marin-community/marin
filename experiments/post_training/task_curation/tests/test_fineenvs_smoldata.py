@@ -15,7 +15,9 @@ from experiments.post_training.task_curation.datasets import fineenvs_smoldata
 from experiments.post_training.task_curation.datasets.fineenvs_smoldata import (
     ANSWER_PATH,
     GRADER_FILE,
+    GRADER_PATH,
     IMAGE,
+    REWARD_PATH,
     convert,
     sources,
 )
@@ -71,16 +73,22 @@ def test_conversion_stages_the_released_task_and_its_own_grader(tmp_path):
     assert environment.docker_image == IMAGE
     assert environment.environment_variables["HF_BUCKET"] == "AdithyaSK/jupyter-agent-kaggle-all"
     assert environment.environment_variables["BUCKET_PREFIX"] == "freecodecamp__2016-new-coder-survey-"
-    assert "python3 /setup_files/pull_bucket.py" in environment.setup_commands[0]
+    assert "python3 /setup_files/pull_bucket.py /home/user/input" in environment.setup_commands[0]
 
     worker = {item.path: resource_bytes(item) for item in task.resources.worker}
     assert worker == {"setup_files/pull_bucket.py": fineenvs_smoldata.PULL_SOURCE.read_bytes()}
     verifier = {item.path: resource_bytes(item) for item in task.resources.verifier}
-    assert verifier["grade.py"] == fineenvs_smoldata.GRADE_SOURCE.read_bytes()
+    assert verifier["fineenvs_smoldata_grade.py"] == fineenvs_smoldata.GRADE_SOURCE.read_bytes()
     assert verifier[GRADER_FILE].startswith(b"import json")
 
     assert isinstance(task.grader, ScriptGrader)
-    assert task.grader.argv == ("python3", "/tests/grade.py")
+    assert task.grader.argv == (
+        "python3",
+        "/tests/fineenvs_smoldata_grade.py",
+        ANSWER_PATH,
+        REWARD_PATH,
+        GRADER_PATH,
+    )
     assert task.grader.env == {
         "EXPECTED_ANSWER": "Web Development",
         "QUESTION": "What is the most common job role interest among new coders?",
@@ -90,7 +98,7 @@ def test_conversion_stages_the_released_task_and_its_own_grader(tmp_path):
     }
     assert isinstance(task.grader.placement, AgentMachine)
     assert isinstance(task.grader.reward, FileReward)
-    assert task.grader.reward.files[0].path == "/logs/verifier/reward.txt"
+    assert task.grader.reward.files[0].path == REWARD_PATH
 
 
 def test_a_file_name_that_escapes_the_input_directory_is_rejected(tmp_path):

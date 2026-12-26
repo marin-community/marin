@@ -47,6 +47,7 @@ REPO = "FineEnvs/SmolDataEnvs"
 REVISION = "ebb06bebbe03350a292385cf42ef4f5d47f5e074"
 SOURCE_ID = source_identifier(SourceOrigin.FINEENVS, DATASET, "train", None)
 VERSION = "2026.12.26.1"
+RESOLVED_AT = "2026-12-26T06:00:00+00:00"
 README_SHA256 = "ffb4e476e7a569a1183a6d13cb5ebcd4ee0a457978c6083f88617651671f75e5"
 GRADER_INPUT = "grader"
 GRADER_FILE = "grader.py"
@@ -58,9 +59,12 @@ IMAGE = (
 WORKSPACE = "/workdir"
 INPUT_DIRECTORY = "/home/user/input"
 ANSWER_PATH = f"{WORKSPACE}/answer.txt"
+REWARD_PATH = "/logs/verifier/reward.txt"
+GRADER_PATH = "/tests/grader.py"
 PULL_SCRIPT = "/setup_files/pull_bucket.py"
 PULL_SOURCE = Path(__file__).with_name("fineenvs_smoldata_pull.py")
 GRADE_SOURCE = Path(__file__).with_name("fineenvs_smoldata_grade.py")
+GRADE_SOURCE_PATH = f"/tests/{GRADE_SOURCE.name}"
 
 
 def license_receipt() -> LicenseReceipt:
@@ -69,7 +73,7 @@ def license_receipt() -> LicenseReceipt:
         source_id=SOURCE_ID,
         dataset_id=REPO,
         revision=REVISION,
-        resolved_at="2026-12-26T06:00:00+00:00",
+        resolved_at=RESOLVED_AT,
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
             LicenseEvidence(
@@ -120,7 +124,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         docker_image=IMAGE,
         capabilities=("shell", "filesystem"),
         working_directory=WORKSPACE,
-        setup_commands=(f"mkdir -p {WORKSPACE} {INPUT_DIRECTORY} && python3 {PULL_SCRIPT}",),
+        setup_commands=(f"mkdir -p {WORKSPACE} {INPUT_DIRECTORY} && python3 {PULL_SCRIPT} {INPUT_DIRECTORY}",),
         environment_variables={"HF_BUCKET": bucket, "BUCKET_PREFIX": prefix},
         network=NetworkPolicy.ALLOW,
         cpus=1,
@@ -128,7 +132,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         storage_mb=5120,
     )
     grader = ScriptGrader(
-        argv=("python3", "/tests/grade.py"),
+        argv=("python3", GRADE_SOURCE_PATH, ANSWER_PATH, REWARD_PATH, GRADER_PATH),
         cwd="/",
         env={
             "EXPECTED_ANSWER": answer,
@@ -139,7 +143,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         },
         placement=AgentMachine(),
         answer_path=None,
-        reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
+        reward=FileReward(files=(RewardFile(path=REWARD_PATH, format=RewardFileFormat.NUMBER),)),
         timeout=300.0,
     )
     grader_source = context.inputs[GRADER_INPUT] / GRADER_FILE
@@ -155,7 +159,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         resources=ResourceGroups(
             worker=(inline_resource(PULL_SCRIPT.removeprefix("/"), PULL_SOURCE.read_bytes()),),
             verifier=(
-                inline_resource("grade.py", GRADE_SOURCE.read_bytes()),
+                inline_resource(GRADE_SOURCE.name, GRADE_SOURCE.read_bytes()),
                 inline_resource(GRADER_FILE, grader_source.read_bytes()),
             ),
         ),

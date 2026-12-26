@@ -17,7 +17,6 @@ from pathlib import Path
 
 TREE_URL = "https://huggingface.co/api/buckets/{bucket}/tree/{prefix}?recursive=true"
 RESOLVE_URL = "https://huggingface.co/buckets/{bucket}/resolve/{path}"
-DESTINATION = Path("/home/user/input")
 CHUNK_BYTES = 1 << 20
 
 
@@ -48,26 +47,26 @@ def download(bucket: str, path: str, target: Path) -> None:
             writer.write(chunk)
 
 
-def main() -> int:
+def main(destination: Path) -> int:
     bucket = os.environ["HF_BUCKET"]
     prefix = os.environ["BUCKET_PREFIX"].rstrip("/") + "/"
-    DESTINATION.mkdir(parents=True, exist_ok=True)
+    destination.mkdir(parents=True, exist_ok=True)
     files = [entry for entry in bucket_tree(bucket, prefix) if entry.get("type") == "file"]
     if not files:
         print(f"no files at hf://buckets/{bucket}/{prefix}", file=sys.stderr)
         return 2
     for entry in files:
         name = Path(str(entry["path"])).name
-        target = DESTINATION / name
+        target = destination / name
         if target.is_file() and target.stat().st_size == (entry.get("size") or -1):
             continue
         download(bucket, str(entry["path"]), target)
         if target.stat().st_size != (entry.get("size") or target.stat().st_size):
             print(f"{name} downloaded {target.stat().st_size} of {entry.get('size')} bytes", file=sys.stderr)
             return 3
-    print(f"staged {len(files)} file(s) from hf://buckets/{bucket}/{prefix} into {DESTINATION}")
+    print(f"staged {len(files)} file(s) from hf://buckets/{bucket}/{prefix} into {destination}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(Path(sys.argv[1])))

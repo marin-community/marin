@@ -8,7 +8,6 @@ from a Hugging Face repository, a repository archive and a Hub release share one
 """
 
 import hashlib
-import io
 import shutil
 import tarfile
 from collections.abc import Iterator
@@ -21,6 +20,7 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.inputs import ConversionContext
 
 from experiments.post_training.task_curation.calibforge_fixtures import write_tar_gz
+from experiments.post_training.task_curation.task_tars import open_task_tar
 
 PACKAGE_ARCHIVES = "tasks/*.tar.gz"
 TASK_CONFIG = "task.toml"
@@ -238,6 +238,6 @@ def staged_tar_package_rows(path: StoragePath, _context: ConversionContext) -> I
 
 
 def extract_package(archive: bytes, destination: Path) -> None:
-    """Unpack a package archive without allowing files or links outside ``destination``."""
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
+    """Unpack a gzipped or plain package archive without allowing files or links outside ``destination``."""
+    with open_task_tar(archive) as package:
         package.extractall(destination, filter="data")

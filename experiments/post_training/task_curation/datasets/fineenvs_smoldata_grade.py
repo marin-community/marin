@@ -14,10 +14,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-ANSWER_PATH = Path("/workdir/answer.txt")
-REWARD_PATH = Path("/logs/verifier/reward.txt")
-GRADER_PATH = Path("/tests/grader.py")
-
 
 def correctness(stdout: str) -> float:
     for line in reversed(stdout.strip().splitlines()):
@@ -31,7 +27,7 @@ def correctness(stdout: str) -> float:
     return 0.0
 
 
-def main(answer_path: Path = ANSWER_PATH, reward_path: Path = REWARD_PATH, grader_path: Path = GRADER_PATH) -> int:
+def main(answer_path: Path, reward_path: Path, grader_path: Path) -> int:
     reward_path.parent.mkdir(parents=True, exist_ok=True)
     answer = answer_path.read_text(encoding="utf-8", errors="replace").strip() if answer_path.is_file() else ""
     reward = 0.0
