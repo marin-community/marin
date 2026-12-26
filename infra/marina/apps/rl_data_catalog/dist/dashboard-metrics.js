@@ -193,11 +193,13 @@
       const canonicalId = row.duplicate_group?.canonical_source_id;
       return canonicalId && canonicalId !== row.id && scopeIds.has(canonicalId);
     }).length;
-    const foldedChildren = (sources || []).filter(row => {
-      if (!isAvailable(row) || isTopLevel(row)) return false;
-      const canonicalId = row.duplicate_group?.canonical_source_id;
-      return canonicalId && scopeIds.has(canonicalId);
-    }).length;
+    const allChildren = (sources || []).filter(row => isAvailable(row) && !isTopLevel(row));
+    const foldedChildren = scope.length === canonical.length
+      ? allChildren.length
+      : allChildren.filter(row => {
+          const parentId = row.parent_source_id || row.duplicate_group?.canonical_source_id;
+          return parentId && scopeIds.has(parentId);
+        }).length;
     return {
       totalCanonical: canonical.length,
       inScope: scope.length,
@@ -242,6 +244,9 @@
     }
     if (accounting.inScope + accounting.hidden !== accounting.totalCanonical) {
       errors.push('table footer: in-scope sources + hidden sources != top-level Available sources');
+    }
+    if (accounting.foldedChildren !== tiles.childSources) {
+      errors.push(`table footer folded children ${accounting.foldedChildren} != SOURCES AVAILABLE child count ${tiles.childSources}`);
     }
 
     const releases = payload.history?.releases || [];
