@@ -10,24 +10,30 @@ readiness probe; the conversion moves that command to the environment setup step
 remote job does, so the task's shared image reaches its ready state before the agent works.
 
 The Repo2RLEnv releases build a Python or Go repository in their Dockerfile and grade a patch with
-pytest or a fail-to-pass/pass-to-pass suite. Their original commit content keeps its source
-repository's permissive terms.
+pytest or a fail-to-pass/pass-to-pass suite. commit-runtime also ships an anti-contamination egress
+guard as a Compose ``extra_hosts`` list that blackholes the hosts serving the repository's published
+fix and hidden tests. The importer models neither Compose host pins nor sidecars, so the guard's host
+pins become an environment setup step written into ``/etc/hosts`` and a Compose file that declares
+anything else defers the task.
 """
 
+import shlex
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 import tomlkit
+import yaml
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.package import JobSettings
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
-from experiments.post_training.task_curation.datasets.harbor_cohorts import convert_package, lower_directory
+from experiments.post_training.task_curation.datasets.harbor_cohorts import lower_directory
 from experiments.post_training.task_curation.harbor_packages import package_rows
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -49,9 +55,11 @@ COMMIT_RUNTIME = "FineEnvs/repo2rlenv-commit-runtime"
 COMMIT_RUNTIME_REVISION = "24cba17e662625326d006b420ab6fa50f35c4bad"
 COMMIT_RUNTIME_README_SHA256 = "f60dcf43e0da2cef0f408b270614aee40bb12c47d9e4f4dfed15918404edfd20"
 MIMO_VERSION = "2026.12.26.1"
-REPO2RLENV_VERSION = "2026.12.26.1"
+REPO2RLENV_VERSION = "2026.12.26.2"
 RESOLVED_AT = "2026-12-26T12:00:00+00:00"
 TASK_ROOT = "tasks"
+COMPOSE_FILENAMES = ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")
+GUARD_SETUP_TIMEOUT = 60.0
 
 
 def _readme_receipt(
@@ -170,6 +178,66 @@ def convert_mimo_package(row: RawRow, _context: ConversionContext) -> TaskSpec |
         return lower_directory(directory, row, JobSettings(setup_timeout=setup_timeout))
 
 
+def _egress_guard_hosts(directory: Path) -> list[str] | None:
+    """Remove a Repo2RLEnv anti-contamination Compose guard and return the hosts it blackholes.
+
+    The guard declares ``services.main.extra_hosts`` only: every listed name resolves to ``0.0.0.0``
+    so an agent cannot fetch the repository's published fix or hidden tests. Harbor and the importer
+    model neither host pins nor sidecars, so a file that declares any other service or setting defers
+    the task rather than losing that behavior silently.
+    """
+    environment = directory / "environment"
+    compose = next((environment / name for name in COMPOSE_FILENAMES if (environment / name).is_file()), None)
+    if compose is None:
+        return None
+    document = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+    services = document.get("services")
+    if not isinstance(services, dict) or set(services) != {"main"}:
+        raise UnsupportedHarborFeature("compose_sidecar_services")
+    main = services["main"] or {}
+    if not isinstance(main, dict) or set(main) - {"extra_hosts"}:
+        raise UnsupportedHarborFeature("compose_service_settings")
+    hosts: list[str] = []
+    for entry in main.get("extra_hosts") or ():
+        host, separator, address = str(entry).partition(":")
+        if not separator or not host or not address:
+            raise UnsupportedHarborFeature("compose_extra_hosts_without_an_address")
+        hosts.append(f"{address} {host}")
+    compose.unlink()
+    return hosts or None
+
+
+def _write_host_pins(directory: Path, hosts: list[str]) -> float:
+    """Append the guard's host pins to ``/etc/hosts`` from the environment setup step, as Compose does."""
+    path = directory / "task.toml"
+    config = tomlkit.parse(path.read_text(encoding="utf-8"))
+    if "environment" not in config:
+        config["environment"] = tomlkit.table()
+    environment = config["environment"]
+    if "setup" in environment:
+        raise UnsupportedHarborFeature("compose_host_pins_on_a_package_with_its_own_setup")
+    entries = " ".join(shlex.quote(line) for line in hosts)
+    environment["setup"] = tomlkit.table()
+    environment["setup"]["command"] = f"printf '%s\\n' {entries} >> /etc/hosts"
+    environment["setup"]["timeout_sec"] = GUARD_SETUP_TIMEOUT
+    path.write_text(tomlkit.dumps(config), encoding="utf-8")
+    return GUARD_SETUP_TIMEOUT
+
+
+def convert_repo2rlenv_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    """Lower one Repo2RLEnv package, keeping its anti-contamination host pins as environment setup."""
+    try:
+        with TemporaryDirectory(prefix="fineenvs-package-") as root:
+            directory = Path(root) / str(row.data["name"])
+            with open_task_tar(row.data["archive"]) as package:
+                package.extractall(directory, filter="data")
+            hosts = _egress_guard_hosts(directory)
+            setup_timeout = _write_host_pins(directory, hosts) if hosts else None
+            return lower_directory(directory, row, JobSettings(setup_timeout=setup_timeout))
+    except UnsupportedHarborFeature as error:
+        return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
+
+
 def _recipe(
     *,
     dataset: str,
@@ -267,7 +335,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             ),
             recipe_name="fineenvs-repo2rlenv-cli-gym",
             version=REPO2RLENV_VERSION,
-            convert=convert_package,
+            convert=convert_repo2rlenv_package,
             license_receipt=cli_gym_license_receipt(),
         ),
         _recipe(
@@ -283,7 +351,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             ),
             recipe_name="fineenvs-repo2rlenv-code-instruct",
             version=REPO2RLENV_VERSION,
-            convert=convert_package,
+            convert=convert_repo2rlenv_package,
             license_receipt=repo2rlenv_license_receipt(
                 source_identifier(SourceOrigin.FINEENVS, "repo2rlenv-code-instruct", None, None),
                 CODE_INSTRUCT,
@@ -300,11 +368,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             tags=("agentic", "harbor", "code", "repo2rlenv"),
             notes=(
                 "100 runtime-defect environments mined from merged commits in 22 permissively licensed "
-                "Python and Go repositories, graded by fail-to-pass and pass-to-pass test execution."
+                "Python and Go repositories, graded by fail-to-pass and pass-to-pass test execution. Each "
+                "task's Compose anti-contamination host pins are written to /etc/hosts by its setup step."
             ),
             recipe_name="fineenvs-repo2rlenv-commit-runtime",
             version=REPO2RLENV_VERSION,
-            convert=convert_package,
+            convert=convert_repo2rlenv_package,
             license_receipt=repo2rlenv_license_receipt(
                 source_identifier(SourceOrigin.FINEENVS, "repo2rlenv-commit-runtime", None, None),
                 COMMIT_RUNTIME,

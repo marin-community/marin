@@ -11,9 +11,13 @@ import pytest
 from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, check_license
 from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import RawRow
+from taskcompendium.pipeline.models import ImportRejection, RawRow
 
-from experiments.post_training.task_curation.datasets.fineenvs_harbor import convert_mimo_package, sources
+from experiments.post_training.task_curation.datasets.fineenvs_harbor import (
+    convert_mimo_package,
+    convert_repo2rlenv_package,
+    sources,
+)
 from experiments.post_training.task_curation.source import TaskFormat
 
 DIGEST = "sha256:" + "a" * 64
@@ -107,6 +111,62 @@ def test_the_mimo_verifier_is_the_packages_own_test_script():
         "/logs/verifier/reward.json",
         "/logs/verifier/reward.txt",
     ]
+
+
+def repo2rlenv_package(*, compose: str | None = None) -> dict[str, str]:
+    files = {
+        "instruction.md": "Implement the route extractor.\n",
+        "task.toml": (
+            'version = "1.0"\n\n[verifier]\ntimeout_sec = 300.0\n\n' f'[environment]\ndocker_image = "{IMAGE}"\n'
+        ),
+        "tests/test.sh": "#!/bin/bash\necho 0.0 > /logs/verifier/reward.txt\n",
+        "solution/patch.diff": "diff --git a/module.py b/module.py\n",
+    }
+    if compose is not None:
+        files["environment/docker-compose.yaml"] = compose
+    return files
+
+
+EGRESS_GUARD = """services:
+  main:
+    extra_hosts:
+      - "pypi.org:0.0.0.0"
+      - "github.com:0.0.0.0"
+"""
+
+
+def test_the_egress_guard_hosts_become_an_environment_setup_step():
+    task = convert_repo2rlenv_package(package_row(repo2rlenv_package(compose=EGRESS_GUARD)), ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    assert "printf '%s\\n' '0.0.0.0 pypi.org' '0.0.0.0 github.com' >> /etc/hosts" in (
+        task.environment_requirements.setup_commands
+    )
+    assert task.environment_requirements.readiness is None
+    assert task.environment_requirements.docker_image == IMAGE
+
+
+def test_a_repo2rlenv_package_without_a_guard_keeps_no_host_pins():
+    task = convert_repo2rlenv_package(package_row(repo2rlenv_package()), ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    assert all("/etc/hosts" not in command for command in task.environment_requirements.setup_commands)
+
+
+@pytest.mark.parametrize(
+    "compose, detail",
+    [
+        ("services:\n  main: {}\n  redis:\n    image: redis\n", "compose_sidecar_services"),
+        ("services:\n  main:\n    network_mode: none\n", "compose_service_settings"),
+    ],
+    ids=["sidecar", "service-setting"],
+)
+def test_a_compose_file_that_declares_more_than_host_pins_defers_the_task(compose, detail):
+    rejection = convert_repo2rlenv_package(package_row(repo2rlenv_package(compose=compose)), ConversionContext({}, None))
+
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == "harbor_feature"
+    assert rejection.detail == detail
 
 
 def test_the_cli_gym_mixed_source_card_requires_review():
