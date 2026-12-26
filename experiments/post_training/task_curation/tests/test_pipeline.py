@@ -17,6 +17,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
+from rigging.filesystem.mirror import MirrorFileSystem
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, CommandSemantics
@@ -520,6 +521,9 @@ def test_url_download_stages_the_file_only_when_its_digest_matches(tmp_path, ser
         url = str(source)
         if source_kind == "mirror":
             monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+            # fsspec keeps one instance per protocol, and the mirror captures the prefix it was constructed
+            # with, so an earlier test in this worker would otherwise pin this test to its own prefix.
+            MirrorFileSystem.clear_instance_cache()
             url = "mirror://source.jsonl"
     good = UrlSource(url, hashlib.sha256(data).hexdigest(), "rows.jsonl", SourceFormat.JSONL)
     download_source(DownloadRequest(good, str(tmp_path / "good")), campaign=CampaignRuntime())
