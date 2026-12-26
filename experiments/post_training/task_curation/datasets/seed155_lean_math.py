@@ -15,8 +15,8 @@ from experiments.post_training.task_curation.datasets.seed155_pin_release import
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
 
-RELEASE_VERSION = "2026.12.25.1"
-RESOLVED_AT = "2026-12-25T18:00:00+00:00"
+RELEASE_VERSION = "2026.12.25.2"
+RESOLVED_AT = "2026-12-26T00:45:00+00:00"
 BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 
 _release = partial(
@@ -66,16 +66,24 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ("agentic", "lean", "theorem-proving"),
             (
                 "Full upstream training trajectories of PrincetonPLI/Goedel-Prover-V3-train repaired with the"
-                " #155 Lean workspace transform: 3,241 published tasks from 7,426 upstream train"
-                " rows; unrepairable trajectories, 126 #155 excluded-key rows, and 2 Atlas QC BAD rows are withheld."
-                " Upstream pin"
+                " #155 Lean workspace transform and whole-file namespace-aware Main.lean extraction: 1,040"
+                " deduplicated distinct-theorem tasks from 7,426 upstream train rows (1,204 distinct upstream"
+                " theorem keys). Recovered 207 distinct theorems from the missing_main_lean (206) and"
+                " non_initial_segment (131, overlap 130) buckets; 783/784 recovered contracts passed Lean"
+                " `sorry` type-checking in the pinned Lean image (1 duplicate-statement contract dropped"
+                " fail-closed). Existing duplicate theorem statements collapsed from 3,241 published rows to"
+                " 833 distinct theorems (2,404 duplicate existing rows and 4 pre-existing QC-BAD variant rows"
+                " removed), plus the 207 recovered distinct theorems = 1,040. Remaining recovery-bucket rows"
+                " withheld/dropped: 492 excluded_key rows, 34 no_lean_contract rows, 188 rows without a"
+                " recoverable Lean contract, and 6 QC BAD rows (plus the original 163 excluded_key and 33"
+                " no_lean_contract drops). Upstream pin"
                 " ['PrincetonPLI/Goedel-Prover-V3-train@2205e193110016515f81a5a799e2526910159add']. Private"
-                " canonical release open-athena/seed155-goedel-v3@a2e764036b72343ac0173efdd669d6bf20dd85a5."
+                " canonical release open-athena/seed155-goedel-v3@05977ddb5c486a4c4f62e01be14852a51afe85a9."
             ),
             "open-athena/seed155-goedel-v3",
-            "a2e764036b72343ac0173efdd669d6bf20dd85a5",
-            3241,
-            "86c925e564aa5cf204b38be615e8128246ff1bf0b01d2caebf1acd755da442c3",
+            "05977ddb5c486a4c4f62e01be14852a51afe85a9",
+            1040,
+            "78a75df169281fa401fcc255bb647355ddae4e2af2de56dd414da15102eeeb87",
             ["cc-by-sa-4.0"],
             "license: cc-by-sa-4.0",
             upstream_rows=7426,
