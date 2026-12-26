@@ -83,6 +83,20 @@ check('table footer accounting closes', () => {
   assert.equal(accounting.inScope + accounting.hidden, accounting.totalCanonical);
 });
 
+check('table footer folded children equals SOURCES AVAILABLE child count even without duplicate_group', () => {
+  const payload = fixture();
+  payload.sources.push({
+    id: 'Org:child-no-dup', display_name: 'Child No Dup', origin: 'Org', status: 'Available',
+    intended_use: 'train', task_count: 10, parent_source_id: 'Org:parent', duplicate_group: null,
+  });
+  payload.history = {basis: 'atlas_v2_loads', releases: [{available_sources: 3, total_tasks: 185}]};
+  const tiles = metrics.tileValues(payload);
+  const accounting = metrics.tableAccounting(payload.sources);
+  assert.equal(tiles.childSources, 2);
+  assert.equal(accounting.foldedChildren, 2);
+  assert.deepEqual(metrics.reconcile(payload), []);
+});
+
 check('an orphan child keeps its tasks in the totals', () => {
   const sources = [{
     id: 'Lost:child', status: 'Available', intended_use: 'train', task_count: 70,
