@@ -52,6 +52,7 @@ from tests.post_training.atlas_v2.support import (
     FakePlaywrightRunner,
     make_per_source_deps,
     make_source,
+    record_available_receipts,
     write_jsonl_fixture,
 )
 
@@ -138,40 +139,14 @@ def test_snapshot_freezes_grader_mapping_and_fails_closed_when_missing(
             (src_rule, "rule_based", "shared", census),
             (src_mixed, "mixed", "separate", None),
         ):
-            tx.upsert_registry_status(
-                source_id=src.source_id,
-                status=SourceStatus.AVAILABLE,
-                upstream=src.upstream,
-                digests=src.component_digests(),
-                spec_commit_sha=sha,
-                on_main=True,
-            )
-            tx.insert_stage_receipt(
-                source_id=src.source_id,
-                stage=StageName.DEDUP,
+            record_available_receipts(
+                tx,
+                source=src,
                 stage_commit_sha=sha,
-                input_pin={},
-                output_ref={
-                    "disposition": "pass",
-                    "grader_type": grader,
-                    "shared_vs_separate_grader": shared,
-                    "grading_environment": env,
-                },
-            )
-            tx.insert_stage_receipt(
-                source_id=src.source_id,
-                stage=StageName.QC_REVIEW,
-                stage_commit_sha=sha,
-                input_pin={},
-                output_ref={
-                    "disposition": "pass",
-                    "qc_tier": "SAMPLE",
-                    "verdict": "Good",
-                    "qc_result": "GOOD",
-                    "issue_rate": 0.0,
-                    "panel_uri": f"s3://bucket/qc/{src.source_id}/sample.parquet",
-                    "panel_sha256": "b" * 64,
-                },
+                grader_type=grader,
+                shared_vs_separate=shared,
+                grading_environment=env,
+                qc_panel_sha256="b" * 64,
             )
 
     snap = run_snapshot_db(
