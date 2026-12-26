@@ -19,7 +19,6 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import TaskSpec, task_subset
 from taskcompendium.task_key import format_task_key, parse_task_key
 
-from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY
 from experiments.post_training.atlas_v2.storage import MissingObjectError, ObjectStore
 from experiments.post_training.difficulty_v2.db import PANELS, DifficultyDb
 from experiments.post_training.difficulty_v2.models import (
@@ -37,7 +36,7 @@ _PARQUET_BATCH_SIZE = 64
 class _VerifiedRow:
     task_key: str
     task_id: str
-    config_json: str
+    task_json: str | None
 
 
 def _iter_verified_rows(store: ObjectStore, source: SourcePin) -> Iterator[_VerifiedRow]:
@@ -45,25 +44,24 @@ def _iter_verified_rows(store: ObjectStore, source: SourcePin) -> Iterator[_Veri
     seen: set[str] = set()
     with store.open_verified_file(source.tasks_uri, source.tasks_sha256) as path:
         parquet_file = pq.ParquetFile(path)
-        for batch in parquet_file.iter_batches(
-            batch_size=_PARQUET_BATCH_SIZE, columns=["task_id", "grader_config_json"]
-        ):
+        for batch in parquet_file.iter_batches(batch_size=_PARQUET_BATCH_SIZE, columns=["task_id", "task_json"]):
             task_ids = batch.column("task_id").to_pylist()
-            configs = batch.column("grader_config_json").to_pylist()
-            for raw_task_id, config_json in zip(task_ids, configs, strict=True):
+            specs = batch.column("task_json").to_pylist()
+            for raw_task_id, task_json in zip(task_ids, specs, strict=True):
                 task_id = str(raw_task_id)
                 key = format_task_key(source.source_id, task_id)
                 if key in seen:
                     raise ValueError(f"Inconsistent or duplicate task identity: {key}")
                 seen.add(key)
-                yield _VerifiedRow(key, task_id, str(config_json or "{}"))
+                yield _VerifiedRow(key, task_id, None if task_json is None else str(task_json))
     if len(seen) != source.task_count:
         raise ValueError("Final task count differs from the pinned Atlas population")
 
 
-def _decode_task(source_id: str, task_id: str, config_json: str) -> TaskSpec:
-    grader_config = json.loads(config_json)
-    task = TaskSpec.model_validate(grader_config[TASKCOMPENDIUM_SPEC_KEY])
+def _decode_task(source_id: str, task_id: str, task_json: str | None) -> TaskSpec:
+    if task_json is None:
+        raise ValueError(f"Task {format_task_key(source_id, task_id)} carries no TaskCompendium spec")
+    task = TaskSpec.model_validate(json.loads(task_json))
     if task_id != task.id:
         raise ValueError(f"Inconsistent or duplicate task identity: {format_task_key(source_id, task_id)}")
     return task
@@ -81,7 +79,7 @@ def read_tasks(
     for row in _iter_verified_rows(store, source):
         if wanted is not None and row.task_key not in wanted:
             continue
-        tasks[row.task_key] = _decode_task(source.source_id, row.task_id, row.config_json)
+        tasks[row.task_key] = _decode_task(source.source_id, row.task_id, row.task_json)
     return tasks
 
 
@@ -126,7 +124,7 @@ def sample_panel(
         try:
             for row in _iter_verified_rows(store, source):
                 key = row.task_key
-                task = _decode_task(source.source_id, row.task_id, row.config_json)
+                task = _decode_task(source.source_id, row.task_id, row.task_json)
                 subsets[task_subset(task)].append(TaskRow(key, f"{seed}:{key}", task.tags, task.labels, 0, 0))
         except MissingObjectError as error:
             if on_missing is None:
