@@ -10,6 +10,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import timedelta
 
@@ -56,7 +57,7 @@ from levanter.checkpoint import (
 )
 from levanter.trainer import TrainerConfig
 from levanter.trainer_state import TrainerState
-from levanter.utils import jax_utils
+from levanter.utils import tree_utils
 
 
 def _dummy_step_info(step):
@@ -259,7 +260,7 @@ def _save_non_ocdbt(state, checkpoint_path):
     """Save a state to disk without OCDBT (one tensorstore tree per array leaf)."""
     manager = array_ser.GlobalAsyncCheckpointManager()
 
-    leaf_key_paths = jax_utils.leaf_key_paths(state, is_leaf=lambda x: x is None)
+    leaf_key_paths = tree_utils.leaf_key_paths(state, is_leaf=lambda x: x is None)
     paths = [f"{checkpoint_path}/{key_path.replace('.', '/')}" for key_path in jax.tree.leaves(leaf_key_paths)]
 
     arrays = [
@@ -1136,6 +1137,46 @@ def test_permanent_request_saves_permanent_checkpoint_and_prunes_temporaries(tmp
     metadata = json.loads((permanent_path / "step-2" / "metadata.json").read_text())
     assert metadata["is_temporary"] is False
     assert _get_checkpoint_steps(temporary_path) == []
+
+
+def test_checkpoint_preserves_ordered_mapping_keys(tmp_path):
+    state = OrderedDict(z=jnp.array(1), a=jnp.array(2))
+    save_checkpoint(state, step=0, checkpoint_path=tmp_path)
+    restored = load_checkpoint({"a": jnp.array(0), "z": jnp.array(0)}, tmp_path)
+    assert restored["a"] == 2
+    assert restored["z"] == 1
+
+
+def test_checkpoint_round_trips_registered_dataclass_with_optional_array(tmp_path):
+    @jtu.register_dataclass
+    @dataclasses.dataclass(frozen=True)
+    class Layer:
+        weight: jax.Array
+        bias: jax.Array | None = None
+
+    save_checkpoint({"layer": Layer(jnp.arange(4))}, step=0, checkpoint_path=tmp_path)
+    restored = load_checkpoint({"layer": Layer(jnp.zeros(4, dtype=jnp.int32))}, tmp_path)
+    np.testing.assert_array_equal(restored["layer"].weight, np.arange(4))
+    assert restored["layer"].bias is None
+
+
+def test_load_checkpoint_rejects_mismatched_named_axis_size(tmp_path):
+    with use_test_mesh():
+        save_checkpoint({"weight": hax.arange(Axis("hidden", 4))}, step=0, checkpoint_path=tmp_path)
+        with pytest.raises(ValueError):
+            load_checkpoint({"weight": hax.arange(Axis("hidden", 8))}, tmp_path, allow_partial=True)
+
+
+def test_load_filtered_named_arrays_from_subpath(tmp_path):
+    hidden = Axis("hidden", 4)
+    model = {"weight": hax.arange(hidden), "bias": hax.ones(hidden)}
+    with use_test_mesh():
+        save_checkpoint({"model": model}, step=0, checkpoint_path=tmp_path)
+        template = eqx.filter(jax.eval_shape(lambda: model), {"weight": True, "bias": False})
+        restored = load_checkpoint(template, tmp_path, subpath="model")
+    np.testing.assert_array_equal(restored["weight"].array, np.arange(4))
+    assert restored["weight"].axes == (hidden,)
+    assert restored["bias"].array is None
 
 
 def test_load_from_checkpoint_or_initialize():
