@@ -23,7 +23,9 @@ SECOND_LOAD = "load-history-2"
 EMPTY_LOAD = "load-history-empty"
 V2_LOAD = "load-history-v2"
 V2_SECOND_LOAD = "load-history-v2-2"
+V2_EVAL_LOAD = "load-history-v2-eval"
 UNRELEASED_LOAD = "load-history-v2-unreleased"
+UNRELEASED_AVAILABLE_LOAD = "load-history-v2-unreleased-available"
 
 
 @dataclass(frozen=True)
@@ -295,13 +297,69 @@ def test_v2_revision_counts_follow_published_pins(client: TestClient, seeded: En
         {"revisions": 1, "sources": 1},
         {"revisions": 4, "sources": 1},
     ]
-    # Only sources an earlier release already carried report a change.
+    # Only sources an earlier release already carried report a change. The
+    # release before this one froze no use for the source, so the newly declared
+    # use is part of the change even though one side is empty.
     assert payload["recent_changes"] == [
         {
             "source_id": "Marin:first",
             "released_at": "2026-12-02T00:00:00+00:00",
-            "change": "Tasks 500 → 480",
+            "change": "Tasks 500 → 480 · Use none → train",
         }
     ]
     # Every released load keeps its own split; the v2 loads carry the eval task.
     assert [release["eval_tasks"] for release in payload["releases"]] == [0, 30, 0, 250]
+
+
+def test_a_later_declared_use_does_not_rewrite_an_earlier_release_split(client: TestClient, seeded: Engine) -> None:
+    """The frozen release keeps its own use; the current declaration only fills gaps."""
+    with seeded.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO atlas_v2_loads (load_id, main_commit_sha, run_id, available_sources, drifted_sources, "
+                "pending_sources, excluded_sources, deprecated_sources, total_tasks, open_action_items_json, "
+                "created_at) VALUES (:load_id, :sha, :run_id, 1, 0, 0, 0, 0, 40, '[]'::jsonb, "
+                "'2026-12-03T00:00:00+00:00')"
+            ),
+            {"load_id": V2_EVAL_LOAD, "sha": "b" * 40, "run_id": str(uuid4())},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO atlas_v2_load_sources (load_id, source_id, status, final_task_count, intended_use, "
+                "receipts_json) VALUES (:load_id, 'Marin:first', 'Available', 40, 'eval', '{}'::jsonb)"
+            ),
+            {"load_id": V2_EVAL_LOAD},
+        )
+        release_load(connection, V2_EVAL_LOAD)
+
+    payload = client.get("/catalog-history").json()
+    # The selected legacy catalog still declares Marin:first as train; the
+    # release froze it as eval, and that release's own split keeps it there.
+    assert payload["releases"][-1]["released_at"] == "2026-12-03T00:00:00+00:00"
+    assert (payload["releases"][-1]["train_tasks"], payload["releases"][-1]["eval_tasks"]) == (0, 40)
+
+
+def test_an_unflipped_load_does_not_set_a_first_available_date(client: TestClient, seeded: Engine) -> None:
+    """A staged load served nothing, so its Available rows claim no release date."""
+    before = client.get("/catalog-history").json()["first_available"]
+    with seeded.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO atlas_v2_loads (load_id, main_commit_sha, run_id, available_sources, drifted_sources, "
+                "pending_sources, excluded_sources, deprecated_sources, total_tasks, open_action_items_json, "
+                "created_at) VALUES (:load_id, :sha, :run_id, 1, 0, 0, 0, 0, 90, '[]'::jsonb, "
+                "'2026-11-01T00:00:00+00:00')"
+            ),
+            {"load_id": UNRELEASED_AVAILABLE_LOAD, "sha": "9" * 40, "run_id": str(uuid4())},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO atlas_v2_load_sources (load_id, source_id, status, final_task_count, intended_use, "
+                "receipts_json) VALUES (:load_id, 'Marin:staged', 'Available', 90, 'train', '{}'::jsonb)"
+            ),
+            {"load_id": UNRELEASED_AVAILABLE_LOAD},
+        )
+
+    payload = client.get("/catalog-history").json()
+    assert payload["first_available"] == before
+    assert "Marin:staged" not in [entry["source_id"] for entry in payload["first_available"]]

@@ -53,13 +53,21 @@
     return (sources || []).filter(row => isAvailable(row) && rootOf(row.id, byId, parents) === row.id);
   }
 
+  // A committed task release exists only for an Available row. A Pending or
+  // Excluded row's task_count is its pre-admission input population, which the
+  // Retained examples column reports; it is never a committed release.
+  function committedTasks(row) {
+    return isAvailable(row) ? taskCount(row) : null;
+  }
+
   // The committed task release of each served source is its own final_task_count.
   // A subset child's release is a separate catalog row, so the totals include it
   // beside its parent's release.
   function perSourceTasks(sources) {
     const own = new Map();
     for (const row of sources || []) {
-      if (isAvailable(row)) own.set(row.id, taskCount(row));
+      const tasks = committedTasks(row);
+      if (tasks !== null) own.set(row.id, tasks);
     }
     return own;
   }
@@ -214,7 +222,9 @@
 
   // The table footer's accounting: top-level Available sources split into rows
   // it presents, duplicate-group members it folds, and rows a filter hid. The
-  // child/subset rows are extra catalog rows folded into their parent.
+  // child/subset rows are extra catalog rows; the renderer folds one only when
+  // collapsed() groups it under a parent row, which needs a duplicate group, so
+  // a child the table keeps as its own row is reported separately.
   function tableAccounting(sources, scopeSources = null) {
     const canonical = canonicalSources(sources);
     const canonicalIds = new Set(canonical.map(row => row.id));
@@ -226,19 +236,24 @@
       const canonicalId = row.duplicate_group?.canonical_source_id;
       return canonicalId && canonicalId !== row.id && scopeIds.has(canonicalId);
     }).length;
-    const allChildren = (sources || []).filter(row => isAvailable(row) && !isTopLevel(row));
-    const foldedChildren = scope.length === canonical.length
-      ? allChildren.length
-      : allChildren.filter(row => {
-          const parentId = row.parent_source_id || row.duplicate_group?.canonical_source_id;
-          return parentId && scopeIds.has(parentId);
-        }).length;
+    const scopeChildren = (sources || []).filter(row => {
+      if (!isAvailable(row) || isTopLevel(row)) return false;
+      if (scope.length === canonical.length) return true;
+      const parentId = row.parent_source_id || row.duplicate_group?.canonical_source_id;
+      return Boolean(parentId && scopeIds.has(parentId));
+    });
+    const folds = row => {
+      const canonicalId = row.duplicate_group?.canonical_source_id;
+      return Boolean(row.duplicate_group?.group_id && canonicalId && canonicalId !== row.id);
+    };
+    const foldedChildren = scopeChildren.filter(folds).length;
     return {
       totalCanonical: canonical.length,
       inScope: scope.length,
       presented: scope.length - foldedDuplicates,
       foldedDuplicates,
       foldedChildren,
+      renderedChildren: scopeChildren.length - foldedChildren,
       hidden: canonical.length - scope.length,
     };
   }
@@ -278,8 +293,11 @@
     if (accounting.inScope + accounting.hidden !== accounting.totalCanonical) {
       errors.push('table footer: in-scope sources + hidden sources != top-level Available sources');
     }
-    if (accounting.foldedChildren !== tiles.childSources) {
-      errors.push(`table footer folded children ${accounting.foldedChildren} != SOURCES AVAILABLE child count ${tiles.childSources}`);
+    if (accounting.foldedChildren + accounting.renderedChildren !== tiles.childSources) {
+      errors.push(
+        `table footer child/subset members ${accounting.foldedChildren} folded + ${accounting.renderedChildren} ` +
+          `presented != SOURCES AVAILABLE child count ${tiles.childSources}`,
+      );
     }
 
     const releases = payload.history?.releases || [];
@@ -306,6 +324,7 @@
 
   return {
     canonicalSources,
+    committedTasks,
     defaultSourceIds,
     isAvailable,
     isTopLevel,

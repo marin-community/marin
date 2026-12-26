@@ -201,8 +201,8 @@ WITH released AS (
 ), served AS (
     SELECT ls.load_id, ls.source_id, ls.status, ls.final_task_count,
         COALESCE(
-            declared.declaration->>'intended_use',
             ls.intended_use,
+            declared.declaration->>'intended_use',
             lifecycle.record->>'intended_use',
             ''
         ) AS served_use
@@ -239,7 +239,10 @@ a valid ``flip_live`` receipt are releases: a run that never flipped stays out o
 the history. The status totals and the committed task total come from the load
 row, the same top-level Available definition the Status tab and Curriculum use.
 The train/eval split uses the served declaration and sums every Available row
-(children included), so it adds up to the load row's total. ``drift_detected_at``
+(children included), so it adds up to the load row's total. Each release's own
+``intended_use`` snapshot wins over the current declaration, so a later use
+change cannot move an earlier release's tasks across the split; only rows
+without a snapshot fall back to the declaration. ``drift_detected_at``
 is the exact time the drift detector recorded the event, not the release time.
 """
 
@@ -279,16 +282,25 @@ FROM changes ORDER BY created_at DESC, source_id LIMIT {RECENT_CHANGE_LIMIT}
 """The most recent changes to sources that an earlier release already carried.
 
 First appearances are excluded so the list reports what moved, not what arrived:
-an edited status, declared use or task release is the actionable signal.
+an edited status, declared use or task release is the actionable signal. A use a
+source newly declares, or clears, is a change even though one side is empty.
 """
 
 V2_FIRST_AVAILABLE_SQL = """
 SELECT ls.source_id, MIN(l.created_at) AS first_available
 FROM atlas_v2_load_sources ls JOIN atlas_v2_loads l USING (load_id)
 WHERE ls.status='Available'
+    AND EXISTS (
+        SELECT 1 FROM atlas_v2_release_receipts r
+        WHERE r.load_id=l.load_id AND r.stage='flip_live' AND r.status='valid'
+    )
 GROUP BY ls.source_id ORDER BY ls.source_id
 """
-"""The first release that served each source as Available."""
+"""The first release that served each source as Available.
+
+A staged load that never flipped live served nobody, so its Available rows are
+excluded the same way the history excludes the load itself.
+"""
 
 V2_REVISIONS_SQL = """
 WITH pins AS (
@@ -392,8 +404,8 @@ def recent_change_rows(rows: list[dict[str, Any]]) -> list[dict[str, str]]:
         elif previous_tasks != tasks:
             parts.append(f"Tasks {previous_tasks:,} → {tasks:,}")
         previous_use, use = row.get("previous_use"), row.get("intended_use")
-        if previous_use and use and previous_use != use:
-            parts.append(f"Use {previous_use} → {use}")
+        if previous_use != use:
+            parts.append(f"Use {previous_use or 'none'} → {use or 'none'}")
         if row.get("drift_reason"):
             parts.append(f"Drifted: {row['drift_reason']}")
         if not parts:
