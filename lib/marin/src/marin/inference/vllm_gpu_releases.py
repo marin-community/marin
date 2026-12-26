@@ -11,7 +11,7 @@ a fork change the default lacks. Each release copies the wheel URLs and digests 
 from marin.external_dependencies import VLLM_GPU_RELEASE
 from marin.inference.vllm_release_schema import VllmGpuRelease, VllmGpuWheel
 
-# Carries marin-community/vllm#140, the ShortConv verifier changes Mochi needs to serve a DSpark draft.
+# Carries the ShortConv verifier changes that let Mochi serve a DSpark draft.
 VLLM_GPU_RELEASE_20261212 = VllmGpuRelease(
     release_tag="marin-vllm-gpu-20261212-ea031fb0a6d6",
     source_commit="ea031fb0a6d6d7c75c2273dc1c59813a29633278",

@@ -136,6 +136,8 @@ class ServeConfig:
         if self.vllm_nightly is not None and self.vllm_version is None:
             raise ValueError("vllm_nightly requires the exact vllm_version its commit index publishes")
         if self.vllm_release is not None:
+            if self.backend is not ServeBackend.VLLM:
+                raise ValueError("vllm_release requires the vLLM backend")
             if self.vllm_source not in (None, VllmSource.MARIN_FORK):
                 raise ValueError("vllm_release names a Marin fork release and requires vllm_source=marin_fork")
             vllm_gpu_release(self.vllm_release)
@@ -287,9 +289,9 @@ def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | No
     tasks, the task group supplies the data-parallel size. The native server enables
     ``--trust-remote-code`` for every evaluated model.
 
-    A routed server keys its sessions by vLLM's data-parallel rank, so it needs the global size even
-    when no geometry was laid: a serve config that leaves TP to the worker still declares a DP size
-    the engine must honor. With geometry present, the geometry owns the flag.
+    A routed server needs its data-parallel size in the engine flags unless the serving geometry
+    supplies it, because its session keys index vLLM's data-parallel ranks. A native multi-task
+    group supplies the flag itself.
     """
     explicit = tuple(serve.vllm_extra_args)
     derived: list[str] = []

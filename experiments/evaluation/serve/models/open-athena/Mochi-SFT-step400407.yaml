@@ -41,7 +41,7 @@ serve:
   tool_call_parser: hermes
   reasoning_parser: grug
   vllm_use_nccl_symm_mem: true
-  # Carries marin-community/vllm#140 ShortConv verifier fixes required for Mochi DSpark speculative decoding.
+  # Carries the ShortConv verifier fixes required for Mochi DSpark speculative decoding.
   vllm_release: marin-vllm-gpu-20261212-ea031fb0a6d6
   # Pin multi-turn agent episodes to one DP rank via X-Session-ID so KV prefixes stay warm across turns.
   router: {}
