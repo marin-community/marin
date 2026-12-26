@@ -502,15 +502,26 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
 
 
 @pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
-@pytest.mark.parametrize("n_generations,unroll", [(1, False), (2, False), (1, True)])
-def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations, unroll):
+@pytest.mark.parametrize(
+    "n_generations,configure_decode",
+    [
+        pytest.param(1, None, id="scan"),
+        pytest.param(2, None, id="scan-clone"),
+        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, id="unroll"),
+        pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, id="split_cache"),
+        pytest.param(2, SnowballLMHeadModel.with_split_decode_cache, id="split_cache-clone"),
+    ],
+)
+def test_snowball_paged_generation_matches_full_forward(
+    model_axis_size, expert_axis_size, n_generations, configure_decode
+):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
     with use_cpu_devices(model_axis_size * expert_axis_size):
         mesh = compact_grug_mesh(model_axis_size=model_axis_size, expert_axis_size=expert_axis_size)
         with jax.set_mesh(mesh):
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
-            if unroll:
-                model = model.with_unrolled_decode()
+            if configure_decode is not None:
+                model = configure_decode(model)
             engine = InferenceEngine.from_model_with_config(
                 model,
                 tokenizer=None,
