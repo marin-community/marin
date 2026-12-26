@@ -15,6 +15,7 @@ from taskcompendium.convert.answers import evidence_resource
 from taskcompendium.grader import GraderPackage, verifyit_package
 from taskcompendium.models import (
     AnswerType,
+    BaseAnswerFormat,
     ConversationEvent,
     ConversationInput,
     EnvironmentRequirements,
@@ -97,10 +98,13 @@ def conversation_task(
     events: Sequence[ConversationEvent],
     package: GraderPackage,
     evidence: Mapping[str, Any] | None = None,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> TaskSpec:
     """A task whose plain-text reply to ``events`` the packaged grader scores.
 
     ``evidence`` is source material kept beside the grader for review, never shown to the solver.
+    ``answer_format`` defaults to ``PlainText``; a source whose own text states the answer contract
+    passes ``StatedFormat`` so the runtime appends no competing instruction.
     """
     verifier = (*package.resources, *((evidence_resource(evidence),) if evidence else ()))
     return TaskSpec(
@@ -110,6 +114,6 @@ def conversation_task(
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=verifier),
         answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
+        answer_format=answer_format or PlainText(),
         grader=package.grader,
     )

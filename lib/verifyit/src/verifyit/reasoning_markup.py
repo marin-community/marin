@@ -22,6 +22,18 @@ REASONING_DELIMITERS = (
 )
 _TRUNCATED_STOP_REASONS = frozenset({"length", "repetition"})
 COMPLETED_STOP_REASON = "stop"
+TURN_END_MARKERS = frozenset({"<|eot_id|>", "<|im_end|>"})
+
+
+def reasoning_closer_from_prompt(text: str) -> str | None:
+    """Return the closer for a reasoning span opened at the prompt's end."""
+    return next((close for opening, close in REASONING_DELIMITERS if text.rstrip().endswith(opening)), None)
+
+
+def span_cut_short(stop_reason: str) -> bool:
+    """Whether the stop reason cuts the reply short, excusing a span left open at the end."""
+    return stop_reason in _TRUNCATED_STOP_REASONS
+
 
 _CLOSING_MARKER = dict(REASONING_DELIMITERS)
 _REASONING_MARKER = re.compile("|".join(re.escape(marker) for pair in REASONING_DELIMITERS for marker in pair))
@@ -68,7 +80,7 @@ def first_reasoning_violation(
             return ReasoningSpanError(ReasoningViolation.SECOND_SPAN, index)
         else:
             return ReasoningSpanError(ReasoningViolation.STRAY_END, index)
-    if expected_close is not None and stop_reason not in _TRUNCATED_STOP_REASONS:
+    if expected_close is not None and not span_cut_short(stop_reason):
         return ReasoningSpanError(ReasoningViolation.UNCLOSED, None)
     return None
 

@@ -21,6 +21,27 @@ command previews and applies the `cw-us-east-02a` stack from its project under
 `--config KEY=VALUE` for a one-off update-time override (applied through a
 temporary copy of the stack config).
 
+## Marina rollouts
+
+CoreWeave Kubernetes Marina rollouts apply `infra/marina/k8s/cw-us-east-02a.yaml`
+with digest-pinned `ghcr.io/marin-community/marina` images (built, secret-scanned,
+and pushed by `.github/workflows/ops-docker-images.yaml`):
+
+```bash
+uv run --package marin-deploy marin-deploy marina cw-rollout \
+  --image ghcr.io/marin-community/marina:<hash>@sha256:<digest>
+uv run --package marin-deploy marin-deploy marina cw-rollback
+```
+
+Because the CoreWeave manifest uses `imagePullPolicy: IfNotPresent`, `cw-rollout`
+requires a `@sha256:...` digest on both `--image` and any unoverridden manifest
+references (pass `--allow-unpinned` only for local dev/testing). Pass `--pin-manifest`
+with `--image` to write the verified digest back into the manifest after all
+Deployments finish rolling out, `--dry-run` for a server-side `kubectl apply` check,
+and `--yes` to skip confirmation. `cw-rollback` rolls back every Deployment declared
+in the manifest by default, or use `--deployment <name>` (and optionally
+`--to-revision N` for a single Deployment).
+
 ## Finelog rollouts
 
 Roll the hub (`marin-cw`) before regional senders (`cw-us-east-02a`,
@@ -46,8 +67,8 @@ SaaS projects:
 - `infra/pulumi/github` — GitHub repository policy and Actions secret inventory
 
 Iris controllers follow
-[CoreWeave operations](../../docs/ops/coreweave-operations.md). Grafana is
-turned down (its CoreWeave manifest stays at `infra/grafana/k8s/cw-us-east-02a.yaml`).
+[CoreWeave operations](../../docs/ops/coreweave-operations.md). Grafana runs
+from its CoreWeave manifest, `infra/grafana/k8s/cw-us-east-02a.yaml`.
 The inactive GCP Pulumi projects (`infra/ducky`, `infra/grafana`, `infra/loom`,
 `infra/marina`, `infra/xprof`, `infra/cloudsql`, `infra/shellsim`) keep their
 state backend disabled (`file:///dev/null/marin-iac-disabled`).
