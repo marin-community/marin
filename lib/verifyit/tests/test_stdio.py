@@ -1,13 +1,15 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib.util
+import json
 import sys
 from pathlib import Path
 
 import pytest
 from verifyit.grade import InvalidTask, Status, grade
 from verifyit.modes import grade_stdio
-from verifyit.spec import Compare, StdioSpec
+from verifyit.spec import DEFAULT_OUTPUT, Compare, ProgramRunner, StdioSpec
 
 DOUBLE = "import sys\nfor line in sys.stdin:\n    print(int(line.strip()) * 2)\n"
 OFF_BY_ONE = "import sys\nfor line in sys.stdin:\n    print(int(line.strip()) * 2 + 1)\n"
@@ -215,3 +217,92 @@ def test_invalid_comparison_policy_cannot_award_stdout_credit(tmp_path, options)
         grade_stdio.grade_stdio_candidate(spec, "0", "0")
     verdict = grade(spec, tests_dir, workspace)
     assert (verdict.reward, verdict.status) == (0.0, Status.INVALID_TASK)
+
+
+CASES = [
+    {"input": "1 2\n", "output": "3\n", "testtype": "stdin"},
+    {"input": "40 2\n", "output": "42\n", "testtype": "stdin"},
+]
+
+
+def _python_case_task(tmp_path, answer: str | None):
+    tests = tmp_path / "tests"
+    tests.mkdir(parents=True)
+    (tests / "cases.json").write_text(json.dumps(CASES))
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    if answer is not None:
+        (workspace / "answer.txt").write_text(answer)
+    return tests, workspace
+
+
+LIVECODEBENCH_REQUIRES = ("numpy", "pandas")
+
+
+def _python_runner_available() -> bool:
+    return all(importlib.util.find_spec(module) is not None for module in LIVECODEBENCH_REQUIRES)
+
+
+def test_python_cases_runner_requires_a_case_document(tmp_path):
+    tests, workspace = _python_case_task(tmp_path, "```python\nprint(0)\n```")
+    (tests / "cases.json").unlink()
+    spec = StdioSpec(runner=ProgramRunner.PYTHON_CASES, cases="cases.json", output=DEFAULT_OUTPUT)
+    with pytest.raises(InvalidTask):
+        grade_stdio.grade(spec, tests, workspace)
+
+
+def test_shell_runner_requires_a_command(tmp_path):
+    with pytest.raises(InvalidTask):
+        grade_stdio.grade(StdioSpec(), tmp_path, tmp_path)
+
+
+@pytest.mark.skipif(not _python_runner_available(), reason="the python-case runner needs numpy and pandas")
+@pytest.mark.parametrize(
+    "document",
+    [
+        [123],
+        {"testtype": "stdin", "input": 1, "output": "1"},
+        {"testtype": "functional", "fn_name": "add", "input": "1 2", "output": 3},
+        {"inputs": "1 2", "outputs": "3"},
+    ],
+)
+def test_python_cases_runner_rejects_a_case_document_it_cannot_read(tmp_path, document):
+    tests, workspace = _python_case_task(tmp_path, "```python\nprint(0)\n```")
+    (tests / "cases.json").write_text(json.dumps(document))
+    spec = StdioSpec(runner=ProgramRunner.PYTHON_CASES, cases="cases.json", output=DEFAULT_OUTPUT)
+    with pytest.raises(InvalidTask):
+        grade_stdio.grade(spec, tests, workspace)
+
+
+@pytest.mark.parametrize("per_case_timeout", [float("nan"), float("inf"), True, 0.5, 0])
+def test_python_cases_runner_rejects_a_timeout_that_is_not_whole_seconds(tmp_path, per_case_timeout):
+    tests, workspace = _python_case_task(tmp_path, "```python\nprint(0)\n```")
+    spec = StdioSpec(
+        runner=ProgramRunner.PYTHON_CASES,
+        cases="cases.json",
+        output=DEFAULT_OUTPUT,
+        per_case_timeout=per_case_timeout,
+    )
+    with pytest.raises(InvalidTask):
+        grade_stdio.grade(spec, tests, workspace)
+
+
+PYTHON_ADD = "```python\nimport sys\nprint(sum(int(value) for value in sys.stdin.read().split()))\n```"
+
+
+@pytest.mark.skipif(not _python_runner_available(), reason="the python-case runner needs numpy and pandas")
+@pytest.mark.parametrize(
+    ("answer", "reward", "reason"),
+    [
+        (PYTHON_ADD, 1.0, "pass"),
+        ("```python\nprint(0)\n```", 0.0, "failed_tests"),
+        ("I cannot write that program.", 0.0, "missing_code"),
+        (None, 0.0, "no_output"),
+    ],
+)
+def test_python_cases_runner_scores_the_answer_program(tmp_path, answer, reward, reason):
+    tests, workspace = _python_case_task(tmp_path, answer)
+    spec = StdioSpec(runner=ProgramRunner.PYTHON_CASES, cases="cases.json", output=DEFAULT_OUTPUT)
+    verdict = grade_stdio.grade(spec, tests, workspace)
+    assert (verdict.reward, verdict.status) == (reward, Status.SCORED)
+    assert verdict.detail["reason"] == reason
