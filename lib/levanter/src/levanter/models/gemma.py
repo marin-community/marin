@@ -11,7 +11,7 @@ import haliax.nn as hnn
 import jax.numpy as jnp
 import jax.random as jrandom
 from haliax import Axis, AxisSpec, NamedArray
-from haliax.jax_utils import maybe_rng_split, named_call, shaped_rng_split
+from haliax.jax_utils import maybe_rng_split, shaped_rng_split
 from haliax.nn.normalization import LayerNormBase
 from haliax.nn.scan import BlockFoldable, BlockSeq, Stacked
 from haliax.state_dict import ModuleWithStateDictSerialization
@@ -29,6 +29,7 @@ from levanter.models.lm_model import LmConfig, LmHeadModel, resize_embeddings_an
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.flop_utils import lm_flops_per_token
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 silence_transformer_nag()
 from transformers import Gemma2Config as HfGemma2Config  # noqa: E402

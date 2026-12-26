@@ -4,11 +4,12 @@
 """Run reinforcement learning from the production Mochi SFT export."""
 
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
 from marin.execution.lazy import ArtifactStep
+from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
 from rigging.task_errors import AGENT_TIMEOUT_ERROR
 from skyrlrecipe import ContextBudget, RecipePatch, sections
@@ -22,12 +23,13 @@ from experiments.post_training.mochi_assets import (
     MOCHI_TOKENIZER_REVISION,
     MOCHI_TOKENIZER_URI,
 )
-from experiments.post_training.rl_agentic_recipe import agentic_limits, agentic_preset
+from experiments.post_training.rl_agentic_recipe import ROLLOUT_DEFAULT_LIMITS, agentic_limits, agentic_preset
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
     STOP_TOKEN_IDS,
     UPDATE_SECONDS_METRIC,
     BatchMix,
+    Draft,
     Evaluation,
     Layout,
     Metric,
@@ -53,10 +55,11 @@ _MODEL = ArtifactHfModel(
     relative_path="",
 )
 
-_DSPARK = sections.SpeculatorModel(
+_DSPARK = sections.DraftModel(
     source_uri="s3://marin-us-east-08a/marin/checkpoints/dspark/mochi/ablation-interleaved-two-layer/2026.11.25-skyrl",
     source_identity="sha256:e163ef4fb50cbdfd578f1d26a27adf35b7c22e5a597a8da63b4591a2190aa468",
 )
+_DSPARK_DRAFT = Draft("dspark-two-layer", target=_MODEL.step, model=_DSPARK)
 
 _ONE_RACK_PLAN = SkyRLRolePlan(
     colocate_all=False,
@@ -217,20 +220,29 @@ _EVALUATION = Evaluation(
     file=Path(VALIDATION_FILENAME).stem,
     source="held_out",
     profile=EvaluationProfile(
+        # The model's exported generation config, which the evaluation team's mini uses.
         sampling_params=EvalSamplingParams(
-            temperature=0.7, top_p=1.0, stop_token_ids=STOP_TOKEN_IDS, skip_special_tokens=False
+            temperature=MARIN_GENERATION_CONFIG_DEFAULTS["temperature"],
+            top_p=MARIN_GENERATION_CONFIG_DEFAULTS["top_p"],
+            stop_token_ids=STOP_TOKEN_IDS,
+            skip_special_tokens=False,
         ),
         n_samples_per_prompt=1,
     ),
     every=2,
 )
 
+# Expert-block synchronization needs GPU memory outside the vLLM allocation.
+_MOCHI_OUTPUT_PROJECTION_CHUNK_SIZE = 1024
+_MOCHI_GPU_MEMORY_UTILIZATION = 0.80
+_MOCHI_TASK_MACHINE_MEMORY_MB = 4096
+
 # Four hours covers the trial; eight hours covers the trial and one retry.
 _AGENTIC_LIMITS = agentic_limits(
     trial_timeout=14_400,
     agent_timeout=10_800,
     stall_timeout=28_800,
-    memory_mb=4096,
+    memory_mb=_MOCHI_TASK_MACHINE_MEMORY_MB,
 )
 
 
@@ -275,12 +287,14 @@ _TRAIN_LONG_3RACK = replace(
     retention=replace(_BIG_MOCHI_CORE.retention, temporary_storage_ttl_days=3, checkpoints_in_run_output=False),
     temporary_output=True,
     export="none",
+    optional_drafts=(_DSPARK_DRAFT,),
 )
 _TRAIN_LONG = replace(
     _TRAIN_LONG_3RACK,
     name="train-long",
     recipe=replace(_TRAIN_LONG_3RACK.recipe, layout=ONE_RACK, config=_ONE_TURN),
-    speculative_decoding_model=_DSPARK,
+    default_draft=_DSPARK_DRAFT,
+    optional_drafts=(),
 )
 _TRAIN_MEDIUM = replace(
     _TRAIN_LONG.with_updates(2),
@@ -314,45 +328,72 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
     _AGENTIC_UPDATES
 )
 
+_CALIBFORGE_FAMILY = "calibforge"
+_SWE_REBENCH_FAMILY = "swe_rebench"
+# Families whose rows may download dependencies during setup before the actor goes offline.
+_ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY, _SWE_REBENCH_FAMILY)
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
 _BIG_MOCHI_GROUPS = {
-    "calibforge": 6,
-    "if_calendar": 5,
-    "ifeval": 5,
+    _CALIBFORGE_FAMILY: 4,
+    "if_calendar": 4,
+    "ifeval": 4,
     "polaris": 8,
-    "reasoning_gym": 5,
+    "reasoning_gym": 3,
     "stem_mcqa_rima": 3,
+    _SWE_REBENCH_FAMILY: 4,
+    "taskforge": 2,
 }
 _BIG_MOCHI_BATCH_MIX = BatchMix(
     {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
 )
 
 
-def _big_mochi_preset() -> Preset:
-    base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
+@dataclass(frozen=True)
+class _CalibforgeSession:
+    total_turn_timeout: int
+    attempt_timeout: int
+
+
+def _mochi_agentic_preset(
+    core: Preset,
+    *,
+    name: str,
+    limits: RecipePatch,
+    calibforge_session: _CalibforgeSession | None = None,
+) -> Preset:
+    base = agentic_preset(core, name=name, limits=limits)
     turn_limit = base.recipe.config.context_budget.max_turns
-    environment = sections.Environment(
-        task_sessions={
-            "task_spec": {
-                "by_dataset": {
-                    "smartie-calibforge-rebuilt": {
-                        "max_turns": turn_limit,
-                        "total_turn_timeout": 45 * 60,
-                        "attempt_timeout": 60 * 60,
-                    },
-                },
-            }
+    task_spec: dict[str, object] = {}
+    if calibforge_session is not None:
+        task_spec["by_dataset"] = {
+            "smartie-calibforge-rebuilt": {
+                "max_turns": turn_limit,
+                "total_turn_timeout": calibforge_session.total_turn_timeout,
+                "attempt_timeout": calibforge_session.attempt_timeout,
+            },
+        }
+    task_spec.update(
+        {
+            "task_machine": {"network": "deny"},
+            "online_setup_families": list(_ONLINE_SETUP_FAMILIES),
+            "by_family": {
+                _SWE_REBENCH_FAMILY: {"session": {"max_turns": turn_limit}},
+                "taskforge": {"session": {"max_turns": turn_limit}},
+            },
         }
     )
-    # Expert-block synchronization needs GPU memory outside the vLLM allocation.
     config = base.recipe.config.merge(
         RecipePatch(
-            environment=environment,
+            environment=sections.Environment(task_sessions={"task_spec": task_spec}),
             trainer=sections.Trainer(
-                policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024))
+                policy=sections.Policy(
+                    megatron_config=sections.PolicyMegatronConfig(
+                        output_projection_chunk_size=_MOCHI_OUTPUT_PROJECTION_CHUNK_SIZE
+                    )
+                )
             ),
             generator=sections.Generator(
-                gpu_memory_utilization=0.80,
+                gpu_memory_utilization=_MOCHI_GPU_MEMORY_UTILIZATION,
                 error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
             ),
         )
@@ -378,12 +419,31 @@ def _big_mochi_preset() -> Preset:
     )
 
 
-_BIG_MOCHI = _big_mochi_preset()
+_BIG_MOCHI = _mochi_agentic_preset(
+    _BIG_MOCHI_CORE,
+    name=_BIG_MOCHI_CORE.name,
+    limits=_AGENTIC_LIMITS,
+    calibforge_session=_CalibforgeSession(total_turn_timeout=45 * 60, attempt_timeout=60 * 60),
+)
+
+_RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"
+_RL_ABLATIONS_MOCHI_DEFAULT = _mochi_agentic_preset(
+    _BIG_MOCHI_CORE,
+    name=_RL_ABLATIONS_MOCHI_DEFAULT_NAME,
+    limits=ROLLOUT_DEFAULT_LIMITS.merge(
+        RecipePatch(
+            environment=sections.Environment(
+                task_sessions={"task_spec": {"task_machine": {"memory_mb": _MOCHI_TASK_MACHINE_MEMORY_MB}}}
+            )
+        )
+    ),
+)
 
 MOCHI = ModelPresets(
     model="mochi",
     presets=(
         _BIG_MOCHI,
+        _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,
         _TRAIN_MEDIUM,

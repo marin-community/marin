@@ -14,11 +14,6 @@ from skyrl_train.utils.utils import peer_access_supported, print_mem
 from skyrl_train.config.driver_validation import validate_cfg
 
 
-# Rank diagnostics file the DPO equivalence runner cats at the end of the job stream.
-# run_equivalence.sh references the same filename; keep them in sync.
-DPO_DIAGNOSTICS_LOG = "dpo-diagnostics.log"
-
-
 def get_test_actor_config() -> DictConfig:
     """Get base config with test-specific overrides."""
     with hydra.initialize_config_dir(config_dir=config_dir):

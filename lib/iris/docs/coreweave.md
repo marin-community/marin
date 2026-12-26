@@ -642,9 +642,10 @@ guide](../../../infra/pulumi/README.md) for infrastructure, and
 ### Sandbox runtime
 
 SANDBOX pods use the RuntimeClass named by `kubernetes_provider.sandbox_runtime_class`;
-CoreWeave owns these classes and their handlers. Every CoreWeave cluster uses the
-`gvisor` class, which CoreWeave has deprecated;
-[#11343](https://github.com/marin-community/marin/issues/11343) tracks its replacement.
+CoreWeave owns these classes and their handlers. The older CoreWeave clusters use the
+`gvisor` class, which CoreWeave has deprecated. New CKS clusters have only `cw-gvisor`,
+which uses the same handler, so their configs set `sandbox_runtime_class: cw-gvisor`.
+[#11343](https://github.com/marin-community/marin/issues/11343) tracks the replacement.
 
 ## Source map
 
@@ -964,6 +965,14 @@ On the CoreWeave spokes, eligible new root jobs default to
 endpoints, including the node-local LOTA cache. See
 [container profiles](container-profiles.md#egress-policy) for the base
 allowlist, job overrides, and exceptions.
+
+On `cw-us-east-02a`, the load balancer for `openbao.oa.dev:443` sends requests
+to local Traefik pods on TCP 8443. The Cilium policy permits this destination
+for task secret references. If Traefik changes, compare the service selector
+and the `websecure` port in its EndpointSlices with `cilium.egress_endpoints`.
+The storage broker uses the internal OpenBao service. Before you activate the
+broker, make sure that `openbao-allow-control-plane` permits TCP 8200 from
+`app=iris-controller` in `iris` and blocks direct access from task pods.
 
 The CoreWeave `infra/pulumi` stacks manage the controller's permission to
 create and patch Cilium policies. Iris installs the namespace policy at

@@ -1,15 +1,24 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
 import pytest
+from haliax import Axis
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
+from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 from levanter.testing.devices import use_test_devices
 
-from experiments.grug.moe.optimizer import GrugMoeAdamHConfig, GrugMoeMuonHConfig, scale_with_grug_muonh
+from experiments.grug.moe.optimizer import (
+    GrugMoeAdamHConfig,
+    GrugMoeMuonHConfig,
+    ParameterGrouping,
+    scale_with_grug_muonh,
+)
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig as HeroMuonHConfig
 from experiments.grug.moe_hero_ep.train import clip_by_total_norm
 
@@ -453,3 +462,123 @@ def test_muonh_unstacked_update_matches_existing_backend(shape):
     backend = scale_with_grug_muonh(learning_rate=config.lr_scheduler(100)(0))
     expected, _ = backend.update(grads, backend.init(params), params)
     np.testing.assert_array_equal(update["mlp"]["expert_mlp"]["w_gate"], expected["mlp"]["expert_mlp"]["w_gate"])
+
+
+def _tiny_snowball() -> tuple[SnowballLMHeadModel, Mesh]:
+    """A two-block Snowball model small enough to build per test."""
+    config = SnowballConfig(
+        num_layers=2,
+        hidden_dim=64,
+        intermediate_dim=32,
+        shared_expert_intermediate_dim=64,
+        num_experts=4,
+        num_experts_per_token=2,
+        num_heads=2,
+        num_kv_heads=1,
+        head_dim=32,
+        vocab_size=_VOCAB,
+        max_seq_len=128,
+    )
+    mesh = Mesh(
+        np.array(jax.devices()[:1]).reshape(1, 1),
+        ("data", "model"),
+        axis_types=(AxisType.Explicit, AxisType.Explicit),
+    )
+    with jax.set_mesh(mesh):
+        model = SnowballLMHeadModel.init(Axis("vocab", _VOCAB), config, key=jax.random.key(0))
+    return model, mesh
+
+
+_EXP1_MUONH = GrugMoeMuonHConfig(
+    learning_rate=5e-5,
+    adam_lr=5e-5,
+    lr_schedule="constant",
+    warmup=0.0,
+    max_grad_norm=None,
+    parameter_grouping=ParameterGrouping.EXP1_HISTORICAL,
+)
+
+
+def test_muonh_exp1_historical_grouping_routes_snowball_experts_to_adam_and_block_norms_to_muonh():
+    model, _ = _tiny_snowball()
+    default = GrugMoeMuonHConfig().create_mask(model).transformer
+    exp1 = _EXP1_MUONH.create_mask(model).transformer
+
+    for mask in (default, exp1):
+        assert mask.token_embed == "adam"
+        assert mask.output_proj == "adamh"
+        assert mask.embed_norm.weight == "adam"
+        assert mask.final_norm.weight == "adam"
+        assert mask.blocks[0].attn.w_q == "muonh"
+        assert mask.blocks[0].attn.attn_gate == "adam"
+        assert mask.blocks[0].mlp.router == "adam"
+        assert mask.blocks[0].shared.w_gate == "muonh"
+        assert mask.blocks[0].attn_gated_norm.w_up == "muonh"
+    # The Exp1 mask was defined on the stacked model, where the expert banks are 4-D and trained with
+    # adam and the block RMSNorm weights are 2-D and trained with muonh. On the unstacked Snowball
+    # model those leaves are 3-D and 1-D, so they are routed by name instead.
+    assert default.blocks[0].mlp.expert_mlp.w_gate == "muonh"
+    assert exp1.blocks[0].mlp.expert_mlp.w_gate == "adam"
+    assert exp1.blocks[0].mlp.expert_mlp.w_down == "adam"
+    assert default.blocks[1].rms_attn.weight == "adam"
+    assert exp1.blocks[1].rms_attn.weight == "muonh"
+    assert exp1.blocks[1].rms_mlp.weight == "muonh"
+
+
+def test_muonh_special_token_lr_multiplier_scales_only_listed_rows_and_columns():
+    model, mesh = _tiny_snowball()
+    special_ids = (3, 7, 15)
+    multiplier = 2.0
+    scaled = replace(_EXP1_MUONH, special_token_ids=special_ids, special_token_lr_multiplier=multiplier).build(10)
+    base = _EXP1_MUONH.build(10)
+
+    with jax.set_mesh(mesh):
+        grads = jax.tree.map(lambda leaf: jnp.full_like(leaf, 0.01, dtype=jnp.float32), model)
+        base_updates, _ = base.update(grads, base.init(model), model)
+        scaled_updates, _ = scaled.update(grads, scaled.init(model), model)
+
+    index = np.asarray(special_ids)
+    other = np.asarray([token for token in range(_VOCAB) if token not in special_ids])
+    # The embedding's rows and the output matrix's columns are indexed by vocabulary id.
+    np.testing.assert_allclose(
+        np.asarray(scaled_updates.transformer.token_embed)[index],
+        np.asarray(base_updates.transformer.token_embed)[index] * multiplier,
+        rtol=1e-5,
+    )
+    np.testing.assert_array_equal(
+        np.asarray(scaled_updates.transformer.token_embed)[other],
+        np.asarray(base_updates.transformer.token_embed)[other],
+    )
+    np.testing.assert_allclose(
+        np.asarray(scaled_updates.transformer.output_proj)[:, index],
+        np.asarray(base_updates.transformer.output_proj)[:, index] * multiplier,
+        rtol=1e-5,
+    )
+    np.testing.assert_array_equal(
+        np.asarray(scaled_updates.transformer.output_proj)[:, other],
+        np.asarray(base_updates.transformer.output_proj)[:, other],
+    )
+    np.testing.assert_array_equal(
+        np.asarray(scaled_updates.transformer.blocks[0].attn.w_q),
+        np.asarray(base_updates.transformer.blocks[0].attn.w_q),
+    )
+
+
+def test_muonh_one_dimensional_norm_step_keeps_its_norm():
+    model, mesh = _tiny_snowball()
+    weight_leaf = model.transformer.blocks[0].rms_attn.weight
+    one_hot = jnp.zeros_like(weight_leaf, dtype=jnp.float32).at[0].set(1.0)
+    with jax.set_mesh(mesh):
+        grads = jax.tree.map(
+            lambda leaf: one_hot if leaf is weight_leaf else jnp.zeros_like(leaf, dtype=jnp.float32), model
+        )
+        optimizer = _EXP1_MUONH.build(10)
+        updates, _ = optimizer.update(grads, optimizer.init(model), model)
+
+    weight = np.asarray(weight_leaf)
+    update = np.asarray(updates.transformer.blocks[0].rms_attn.weight)
+    # The step subtracts one step along the gradient from the whole vector and then rescales it back
+    # to its norm, so elements whose own gradient is zero still move. A per-element step leaves them
+    # at exactly zero.
+    assert np.all(update[1:] != 0.0), update
+    np.testing.assert_allclose(np.linalg.norm(weight + update), np.linalg.norm(weight), rtol=1e-4)
