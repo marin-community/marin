@@ -19,7 +19,7 @@ from levanter.optim.util import (
     norm_preserving_update,
     zeropower_via_newtonschulz5,
 )
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 from levanter.optim.adamh import scale_by_adamh
 
 
