@@ -17,3 +17,4 @@ config:
   marin-postgres:backupEndpointUrl: https://cwobject.com
   marin-postgres:backupRetentionPolicy: 30d
   marin-postgres:backupSchedule: "0 0 3 * * *"
+encryptionsalt: v1:7Ek4xDxt4bQ=:v1:gdl2cHU0d1LuKnH3:7qCGUr5IHU//cAm0wtKWipao6qkzpQ==
