@@ -9,7 +9,7 @@ from verifyit.candidate import grade_candidate
 from verifyit.grade import Status, negative_candidate
 from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_math
-from verifyit.spec import NumericSpec, NumericWrapper, parse_spec, render_spec
+from verifyit.spec import NumericSpec, NumericWrapper, parse_spec, render_spec, spec_from_table
 
 
 def _answer(workspace: Path, text: str) -> None:
@@ -151,7 +151,7 @@ def test_float_numeric_grader_preserves_binary_subtraction(expected, candidate, 
         ("((42)) and ((43))", 0),
     ],
 )
-def test_double_parenthesized_answer_is_read_as_the_value(text, reward, tmp_path):
+def test_parenthesized_answer_is_read_as_the_value(text, reward, tmp_path):
     _answer(tmp_path, text)
     spec = NumericSpec("42", tolerance_abs=0, tolerance_rel=0)
     assert dispatch(spec, tmp_path, tmp_path).reward == reward
@@ -165,13 +165,38 @@ def test_double_parenthesized_answer_is_read_as_the_value(text, reward, tmp_path
         ("3", "2.4", 0, 0),
         ("1.24", "1.244", 2, 1),
         ("1.24", "1.246", 2, 0),
-        ("1.245", "1.244", 2, 1),
+        # Midpoints round to even, like Python's round().
+        ("2", "2.5", 0, 1),
+        ("4", "3.5", 0, 1),
+        ("1.24", "1.245", 2, 1),
+        ("1.24", "1.235", 2, 1),
     ],
 )
-def test_rounding_is_applied_to_the_candidate_and_the_reference(expected, text, rounding, reward, tmp_path):
+def test_rounding_is_applied_to_the_candidate_before_comparison(expected, text, rounding, reward, tmp_path):
     _answer(tmp_path, text)
     spec = NumericSpec(expected, tolerance_abs=0, tolerance_rel=0, rounding=rounding)
     assert dispatch(spec, tmp_path, tmp_path).reward == reward
+
+
+def test_the_verdict_keeps_the_value_the_reply_stated(tmp_path):
+    _answer(tmp_path, "2.6")
+    spec = NumericSpec("3", tolerance_abs=0, tolerance_rel=0, rounding=0)
+    verdict = dispatch(spec, tmp_path, tmp_path)
+    assert verdict.detail["extracted"] == "13/5"
+    assert verdict.detail["rounded"] == "3"
+
+
+def test_a_reference_that_rounding_would_change_is_an_invalid_task(tmp_path):
+    _answer(tmp_path, "3")
+    spec = NumericSpec("2.5", tolerance_abs=0, tolerance_rel=0, rounding=0)
+    verdict = dispatch(spec, tmp_path, tmp_path)
+    assert (verdict.status, verdict.reward) == (Status.INVALID_TASK, 0.0)
+
+
+@pytest.mark.parametrize("rounding", [True, "2", 1.5])
+def test_a_rounding_value_that_is_not_an_integer_is_rejected_by_the_table(rounding):
+    with pytest.raises(ValueError, match="rounding"):
+        spec_from_table({"mode": "numeric", "expected": "3", "rounding": rounding})
 
 
 @pytest.mark.parametrize("rounding", [True, -1, 16, 1.5])

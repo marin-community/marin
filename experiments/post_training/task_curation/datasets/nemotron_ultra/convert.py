@@ -111,6 +111,7 @@ TOOL_ACTION_AGENTS = (
 ABSTENTION_AGENT = "abstention_simple_agent"
 MULTICHALLENGE_AGENT = "multichallenge_simple_agent"
 MULTICHALLENGE_CONTEXT = "multichallenge_context.json"
+STRUCTURED_CONVERSATION = "conversation.json"
 LEAN_AGENT = "math_formal_lean_refinement_agent"
 JAILBREAK_AGENTS = (
     "jailbreak_engagement_with_disclaimer",
@@ -512,13 +513,24 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
             response=SchemaResponse.TOOL_CALL,
             tool=str(row.data.get("tool_name") or ""),
             payload_key=str(row.data.get("tool_payload_key") or ""),
+            conversation=STRUCTURED_CONVERSATION,
         )
         answer_type = AnswerType.NATIVE_ACTION
+        answer_format = FinalAction()
     else:
         spec = JsonSchemaSpec(schema="schema.json", format=SCHEMA_FORMATS[schema_type])
         answer_type = AnswerType.TEXT
+        answer_format = None
     schema_resource = inline_resource("schema.json", json.dumps(schema, ensure_ascii=False).encode())
-    return _scored(row, request, spec, context, resources=(schema_resource,), answer_type=answer_type)
+    return _scored(
+        row,
+        request,
+        spec,
+        context,
+        resources=(schema_resource,),
+        answer_type=answer_type,
+        answer_format=answer_format,
+    )
 
 
 def convert_rdkit(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:

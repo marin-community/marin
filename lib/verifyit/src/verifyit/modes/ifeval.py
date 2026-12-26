@@ -618,8 +618,11 @@ def quotation(text: str, params: dict) -> tuple[bool, str]:
 
 
 def _patterns(params: dict) -> list[str] | None:
-    patterns = params.get("patterns", [])
-    if not isinstance(patterns, list) or any(not isinstance(pattern, str) or not pattern for pattern in patterns):
+    """A non-empty list of non-empty patterns; a missing or empty one is invalid."""
+    patterns = params.get("patterns")
+    if not isinstance(patterns, list) or not patterns:
+        return None
+    if any(not isinstance(pattern, str) or not pattern for pattern in patterns):
         return None
     return patterns
 
@@ -629,7 +632,7 @@ def line_patterns(text: str, params: dict) -> tuple[bool, str]:
     """At least ``min_matches`` lines match one of ``patterns``."""
     patterns = _patterns(params)
     minimum = params.get("min_matches", 1)
-    if patterns is None or type(minimum) is not int or minimum < 0:
+    if patterns is None or type(minimum) is not int or minimum < 1:
         return False, "invalid line_patterns parameters"
     try:
         compiled = [re.compile(pattern) for pattern in patterns]
@@ -646,7 +649,7 @@ def required_markers(text: str, params: dict) -> tuple[bool, str]:
     patterns = _patterns(params)
     if not isinstance(expected, list) or any(not isinstance(marker, str) or not marker for marker in expected):
         return False, "invalid required_markers parameters"
-    if patterns is None:
+    if patterns is None or not (expected or patterns):
         return False, "invalid required_markers parameters"
     expected_set = set(expected)
     missing = [marker for marker in expected if marker not in text]

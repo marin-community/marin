@@ -35,12 +35,12 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection, NormalizedTask, Reply
 from taskcompendium.pipeline.sources import SourceShard, prepared_component_path, staged_raw_file_rows
 from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import chat_request, submission_instruction
+from taskcompendium.submission import chat_request, submission_compatibility, submission_instruction
 from verifyit.candidate import grade_candidate
 from verifyit.judge_contract import validated_judge_spec
 from verifyit.modes.extract import extract_markdown_answer
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
-from verifyit.spec import JudgeSpec, McqSpec, NumericWrapper
+from verifyit.spec import JudgeSpec, McqSpec, NumericWrapper, SchemaResponse
 from zephyr.context import ZephyrContext
 from zephyr.readers import load_parquet
 
@@ -442,6 +442,17 @@ def test_tool_action_conversion_removes_identical_duplicate_public_tools(staged)
     assert not spec.exact_gate_answers
     assert task.resources.verifier == ()
     assert row["expected_action"]["arguments"] not in json.dumps(spec.references)
+
+
+def test_a_structured_tool_call_row_grades_its_final_action():
+    path = "ultra_v3_agentic_rl_step73_structured_outputs_v2"
+    task = converted_task(RECIPES[pipeline_name("mopd", path)], COMPONENT_ROWS[path])
+    spec = verifyit_spec(task.grader)
+    assert spec.response is SchemaResponse.TOOL_CALL
+    assert spec.conversation == "conversation.json"
+    assert task.answer_type == AnswerType.NATIVE_ACTION
+    assert isinstance(task.answer_format, FinalAction)
+    assert submission_compatibility(task).compatible
 
 
 def test_tool_message_action_uses_semantic_grading(staged):
