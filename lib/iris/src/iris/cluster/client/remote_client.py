@@ -25,13 +25,14 @@ from iris.cluster.endpoints import LOG_SERVER_ENDPOINT_NAME
 from iris.cluster.log_keys import build_log_source
 from iris.cluster.runtime.entrypoint import build_runtime_entrypoint
 from iris.cluster.runtime.env import with_slice_topology_env
-from iris.cluster.secrets import validate_task_credentials
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV, validate_task_credentials
 from iris.cluster.stats.tables import TASK_STATUS_NAMESPACE, TASK_STATUS_STORAGE_POLICY, TaskStatusRow
 from iris.cluster.types import (
     EndpointAccess,
     Entrypoint,
     EnvironmentSpec,
     JobName,
+    JobSecretMetadata,
     TaskAttempt,
     adjust_tpu_replicas,
     is_job_finished,
@@ -243,13 +244,23 @@ class RemoteClusterClient:
             raise
         return JobName.from_wire(response.job_id)
 
-    def get_job_status(self, job_id: JobName) -> job_pb2.JobStatus:
+    def _get_job_status_response(self, job_id: JobName) -> controller_pb2.Controller.GetJobStatusResponse:
         def _call():
             request = controller_pb2.Controller.GetJobStatusRequest(job_id=job_id.to_wire())
-            response = self._client.get_job_status(request)
-            return response.job
+            return self._client.get_job_status(request)
 
         return call_with_retry(f"get_job_status({job_id})", _call)
+
+    def get_job_status(self, job_id: JobName) -> job_pb2.JobStatus:
+        return self._get_job_status_response(job_id).job
+
+    def get_job_secret_metadata(self, job_id: JobName) -> JobSecretMetadata:
+        environment = self._get_job_status_response(job_id).request.environment
+        return JobSecretMetadata(
+            secret_refs=tuple(environment.secret_refs),
+            plaintext_names=tuple(sorted(environment.secrets)),
+            has_insecure_override=IRIS_ENABLE_INSECURE_SECRET_ENV in environment.env_vars,
+        )
 
     def get_job_states(self, job_ids: list[JobName]) -> dict[str, job_pb2.JobState]:
         """Lightweight batch query returning only the state enum per job."""

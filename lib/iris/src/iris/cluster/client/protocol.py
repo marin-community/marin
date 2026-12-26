@@ -10,7 +10,7 @@ from finelog.rpc import logging_pb2
 from pyarrow import Table
 from rigging.timing import Deadline, Duration
 
-from iris.cluster.types import EndpointAccess, Entrypoint, JobName, TaskAttempt
+from iris.cluster.types import EndpointAccess, Entrypoint, JobName, JobSecretMetadata, TaskAttempt
 from iris.rpc import controller_pb2, job_pb2
 
 
@@ -52,6 +52,8 @@ class ClusterClient(Protocol):
     ) -> JobName: ...
 
     def get_job_status(self, job_id: JobName) -> job_pb2.JobStatus: ...
+
+    def get_job_secret_metadata(self, job_id: JobName) -> JobSecretMetadata: ...
 
     def get_job_states(self, job_ids: list[JobName]) -> dict[str, int]:
         """Lightweight batch query returning only the state enum per job."""

@@ -1456,11 +1456,18 @@ def render_job_description_text(
 
 @job.command("describe")
 @click.argument("job_id")
+@click.option("--secret-metadata", is_flag=True, help="Show only credential reference and field names.")
 @click.pass_context
-def describe(ctx, job_id: str) -> None:
+def describe(ctx, job_id: str, secret_metadata: bool) -> None:
     """Describe a running or completed Job and its Tasks."""
     client = _remote_client(ctx)
     job_name = JobName.from_wire(job_id)
+    if secret_metadata:
+        metadata = client.job_secret_metadata(job_name)
+        click.echo(f"OpenBao references: {', '.join(ref.rsplit('/', 1)[-1] for ref in metadata.secret_refs) or 'none'}")
+        click.echo(f"Plaintext secret names: {', '.join(metadata.plaintext_names) or 'none'}")
+        click.echo(f"Insecure secret override present: {metadata.has_insecure_override}")
+        return
     job_status = client.job_status(job_name)
     tasks = client.list_tasks(job_name)
     click.echo(render_job_description_text(job_status, tasks))

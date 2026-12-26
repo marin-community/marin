@@ -800,6 +800,15 @@ except BaseException as exc:
 """
 
 
+@dataclass(frozen=True)
+class JobSecretMetadata:
+    """Credential references and names from a recorded submission."""
+
+    secret_refs: tuple[str, ...]
+    plaintext_names: tuple[str, ...]
+    has_insecure_override: bool
+
+
 @dataclass
 class EnvironmentSpec:
     """Environment specification for jobs.

@@ -74,6 +74,7 @@ from iris.cluster.types import (
     EnvironmentSpec,
     JobCategory,
     JobName,
+    JobSecretMetadata,
     Namespace,
     ResourceSpec,
     TaskAttempt,
@@ -1192,6 +1193,11 @@ class IrisClient:
         """Return the current snapshot for a logical Job name."""
         _require_job_name(job_id)
         return job_status_from_proto(self._cluster_client.get_job_status(job_id))
+
+    def job_secret_metadata(self, job_id: JobName) -> JobSecretMetadata:
+        """Return credential references and names recorded by this controller."""
+        _require_job_name(job_id)
+        return self._cluster_client.get_job_secret_metadata(job_id)
 
     def job_state(self, job_id: JobName) -> JobState:
         """Lightweight state query that avoids loading tasks/attempts/workers.

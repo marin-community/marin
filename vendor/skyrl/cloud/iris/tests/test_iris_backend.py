@@ -10,9 +10,11 @@ import pytest
 from iris.client.client import IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, get_job_info, set_job_info
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
 from iris.cluster.types import JobName
-from iris.rpc import controller_pb2
+from iris.rpc import controller_pb2, job_pb2
 from omegaconf import OmegaConf
+from rigging.secrets import OPENBAO_MANAGED_SECRET_NAMES_FILENAME, SECRETS_DIR_ENV
 
 from cloud.iris import launch
 from cloud.iris.export_hf_checkpoint import ExportJobSpec, checkpoint_export_launch_config
@@ -49,8 +51,13 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     spill_backend,
 ):
     requests = []
-    monkeypatch.setenv("HF_TEST_KEY", "test-extra-credential")
-    monkeypatch.setenv("UNRELATED_SECRET", "must-not-forward")
+    monkeypatch.setenv("FORWARDED_SETTING", "test-setting")
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(tmp_path))
+    monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+    (tmp_path / OPENBAO_MANAGED_SECRET_NAMES_FILENAME).write_text("DAYTONA_RL_API_KEY\n")
+    (tmp_path / "DAYTONA_RL_API_KEY").write_text("test-mount-value")
+    (tmp_path / "HF_TOKEN").write_text("unmanaged-test-mount-value")
+    refs = ["secret/tasks/users/alice/rl", "secret/tasks/users/alice/wandb"]
 
     class ControllerStub:
         def __init__(self, *, address, **kwargs):
@@ -59,6 +66,14 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
         def launch_job(self, request, *, timeout_ms=None):
             requests.append((self.address, request))
             return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+        def get_job_status(self, request):
+            assert request.job_id == "/alice/coordinator"
+            return controller_pb2.Controller.GetJobStatusResponse(
+                request=controller_pb2.Controller.LaunchJobRequest(
+                    environment=job_pb2.EnvironmentConfig(secret_refs=refs)
+                )
+            )
 
         def close(self):
             pass
@@ -86,6 +101,9 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     )
     document["iris"]["allocation"].update(num_nodes=2, cpu=32, memory="512GB", disk="512GB")
     document["skyrl"]["trainer"]["logger"] = [logger]
+    document["skyrl"]["environment"] = {
+        "task_sessions": {"factory_order": ["daytona"], "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"}}
+    }
     document["skyrl"]["trainer"].update(train_batch_size=16, policy_mini_batch_size=16)
     document["skyrl"]["generator"]["num_inference_engines"] = 16
     document["skyrl"]["trainer"]["placement"].update(policy_num_nodes=2, ref_num_nodes=2)
@@ -133,19 +151,23 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     set_job_info(info)
     try:
         with iris_ctx_scope(IrisContext.from_job_info(info)):
-            assert launch.main(["iris", "launch", "--config", str(path), "--forward-env", "HF_TEST_KEY"]) == 0
+            assert launch.main(["iris", "launch", "--config", str(path), "--forward-env", "FORWARDED_SETTING"]) == 0
     finally:
         set_job_info(previous)
 
     captured = capsys.readouterr()
     result = json.loads(captured.out.splitlines()[-1])
     assert result["iris_job_id"] == "/alice/coordinator/train"
-    assert "test-extra-credential" not in captured.out + captured.err
+    assert "test-mount-value" not in captured.out + captured.err
     [(address, request)] = requests
     assert address == "http://parent-controller:8080"
-    assert request.environment.env_vars["HF_TEST_KEY"] == "test-extra-credential"
-    assert "UNRELATED_SECRET" not in request.environment.env_vars
-    assert "test-extra-credential" not in OmegaConf.to_yaml(config)
+    assert request.environment.env_vars["FORWARDED_SETTING"] == "test-setting"
+    assert request.environment.secret_refs == refs
+    assert request.environment.secret_behavior == job_pb2.SECRET_BEHAVIOR_ISOLATE
+    assert not request.environment.secrets
+    assert "DAYTONA_RL_API_KEY" not in request.environment.env_vars
+    assert IRIS_ENABLE_INSECURE_SECRET_ENV not in request.environment.env_vars
+    assert "test-mount-value" not in OmegaConf.to_yaml(config)
     assert request.name == result["iris_job_id"]
     assert request.resources.disk_bytes == 512 * 1024**3
     assert (request.max_retries_failure, request.max_task_failures, request.max_retries_preemption) == (

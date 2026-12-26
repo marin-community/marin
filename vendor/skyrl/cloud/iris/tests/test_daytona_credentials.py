@@ -31,7 +31,7 @@ def test_unlisted_daytona_needs_no_credentials(monkeypatch):
 
 @pytest.mark.parametrize("export", [False, True])
 @pytest.mark.parametrize("backend", ["remote_judge", "daytona"])
-def test_backend_secret_is_resolved_for_training_without_mutating_launch_config(monkeypatch, export, backend):
+def test_backend_credentials_are_declared_without_resolution(export, backend):
     config = OmegaConf.create(
         {
             "runtime": {
@@ -52,21 +52,13 @@ def test_backend_secret_is_resolved_for_training_without_mutating_launch_config(
         }
     )
     serialized = OmegaConf.to_yaml(config)
-    monkeypatch.setenv("JUDGE_TEST_KEY", "secret-at-submission")
-    monkeypatch.setenv("UNRELATED_SECRET", "do-not-forward")
     settings = launcher.config_task_settings(config)
     assert settings.environment == {"SETTING": "1"}
-    assert settings.secrets == ({} if export else {"JUDGE_TEST_KEY": "secret-at-submission"})
+    assert settings.credential_names == (() if export else ("JUDGE_TEST_KEY",))
     assert OmegaConf.to_yaml(config) == serialized
-    monkeypatch.delenv("JUDGE_TEST_KEY")
-    if export:
-        assert launcher.config_task_settings(config) == settings
-    else:
-        with pytest.raises(ValueError, match="JUDGE_TEST_KEY"):
-            launcher.config_task_settings(config)
 
 
-def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monkeypatch):
+def test_task_rollouts_declare_separate_training_and_evaluation_credentials():
     config = OmegaConf.create(
         {
             "runtime": {"entrypoint": "train", "task_env": {}},
@@ -81,18 +73,7 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
             },
         }
     )
-    serialized = OmegaConf.to_yaml(config)
-    monkeypatch.setenv("DAYTONA_RL_API_KEY", "rl-credential")
-    monkeypatch.setenv("EVAL_ORG_KEY", "eval-credential")
-    monkeypatch.setenv("DAYTONA_API_KEY", "generic-credential")
-    assert launcher.config_task_settings(config).secrets == {
-        "DAYTONA_RL_API_KEY": "rl-credential",
-        "EVAL_ORG_KEY": "eval-credential",
-    }
-    assert OmegaConf.to_yaml(config) == serialized
-    monkeypatch.delenv("EVAL_ORG_KEY")
-    with pytest.raises(ValueError, match="EVAL_ORG_KEY"):
-        launcher.config_task_settings(config)
+    assert launcher.config_task_settings(config).credential_names == ("DAYTONA_RL_API_KEY", "EVAL_ORG_KEY")
 
 
 def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
