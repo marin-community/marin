@@ -336,6 +336,8 @@ class GrugModelConfig:
     quadrant_pieces: int = 64
     """``quadrant_relu2``: K, the learned read (and write) pieces per chunk."""
     low_rank_dim: int = 16
+    # Initial value of the ``relu2_combos`` combo neurons' write scales (0 starts them silent).
+    combo_write_scale_init: float = 1.0
     """``low_rank_relu2``: the rank of each projection."""
     # Inkling (Thinking Machines) relative-position bias in place of RoPE on the softmax layers: a
     # per-head, content-dependent term added to the pre-softmax logits (see ``InklingRelPos``). One
@@ -1258,8 +1260,10 @@ class ComboReluSquaredMLP(eqx.Module):
     @staticmethod
     def init(cfg: "GrugModelConfig", *, key: PRNGKeyArray) -> "ComboReluSquaredMLP":
         dense = ReluSquaredMLP.init(cfg.hidden_dim, cfg.intermediate_dim, cfg.initializer_std, key=key)
-        ones = reshard(jnp.ones((cfg.intermediate_dim, cfg.quadrant_chunks), jnp.float32), P(None, None))
-        return ComboReluSquaredMLP(w_up=dense.w_up, w_down=dense.w_down, read_scales=ones, write_scales=ones)
+        shape = (cfg.intermediate_dim, cfg.quadrant_chunks)
+        read = reshard(jnp.ones(shape, jnp.float32), P(None, None))
+        write = reshard(jnp.full(shape, cfg.combo_write_scale_init, jnp.float32), P(None, None))
+        return ComboReluSquaredMLP(w_up=dense.w_up, w_down=dense.w_down, read_scales=read, write_scales=write)
 
     @named_call
     def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
