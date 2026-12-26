@@ -962,14 +962,7 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText
-    | Boxed
-    | StatedFormat
-    | JsonAnswer
-    | JsonValueAnswer
-    | AnswerCall
-    | ToolCallArgument
-    | FinalAction,
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | ToolCallArgument | FinalAction,
     Field(discriminator="kind"),
 ]
 

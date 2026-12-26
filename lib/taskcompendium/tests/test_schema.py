@@ -513,3 +513,37 @@ def test_grading_trace_keeps_an_empty_model_reply_that_a_source_conversation_rej
     assert trace.events[1].content == ""
     with pytest.raises(ValidationError, match="nonempty content"):
         ConversationInput(events=events)
+
+
+def _image_input() -> dict[str, object]:
+    return {
+        "media_type": "image/jpeg",
+        "file": {"kind": "inline_file", "content_base64": "eA=="},
+    }
+
+
+def test_user_message_carries_model_visible_image_inputs(specification):
+    wire = specification.model_dump(mode="json")
+    wire["context"]["events"][0]["image_inputs"] = [_image_input()]
+    task = TaskSpec.model_validate(wire)
+    assert task.context.events[0].image_inputs[0].data_url() == "data:image/jpeg;base64,eA=="
+    assert TaskSpec.model_validate_json(task.model_dump_json()) == task
+
+
+def test_image_inputs_belong_to_user_turns_and_carry_content_on_their_own(specification):
+    wire = specification.model_dump(mode="json")
+    wire["context"]["events"][0]["content"] = ""
+    wire["context"]["events"][0]["image_inputs"] = [_image_input()]
+    task = TaskSpec.model_validate(wire)
+    assert task.context.events[0].content == ""
+    for role in ("system", "assistant"):
+        wire["context"]["events"][0]["role"] = role
+        with pytest.raises(ValidationError):
+            TaskSpec.model_validate(wire)
+
+
+def test_archived_image_evidence_cannot_serve_as_conversation_input(specification):
+    wire = specification.model_dump(mode="json")
+    wire["context"]["events"][0]["images"] = [{"block_index": 0, "url_sha256": "a" * 64}]
+    with pytest.raises(ValidationError):
+        TaskSpec.model_validate(wire)
