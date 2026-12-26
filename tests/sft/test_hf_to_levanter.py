@@ -33,7 +33,7 @@ from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 from levanter.optim.config import AdamConfig
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from levanter.trainer import Trainer, TrainerHooks
-from levanter.utils.jax_utils import local_cpu_mesh
+from levanter.utils.mesh import local_cpu_mesh
 from marin.execution.lazy import ArtifactStep, StepContext, materialized_config
 from marin.experiment.checkpoints import (
     HfToLevanterCheckpoint,

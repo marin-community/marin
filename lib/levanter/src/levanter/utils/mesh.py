@@ -1,6 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 from dataclasses import dataclass
 from functools import cached_property
 from math import prod
@@ -8,10 +9,11 @@ from typing import Union, Sequence, Tuple, Mapping, Dict
 
 from draccus import field
 
-from haliax.partitioning import ResourceMapping
 import jax
 from jax.experimental import mesh_utils
 from jax.sharding import AxisType, Mesh
+
+AxisMapping = Mapping[str, str | Sequence[str]]
 
 DEFAULT_DP_AXES = ("replica_dcn", "replica", "data")
 DEFAULT_ICI_AXIS_SPEC = {"data": -1, "replica": 1, "model": 1}
@@ -49,7 +51,7 @@ class MeshConfig:
             object.__setattr__(self, "dcn_axes", default_dcn_axes)
 
     @cached_property
-    def resolved_compute_mapping(self) -> ResourceMapping:
+    def resolved_compute_mapping(self) -> AxisMapping:
         """
         Resolves the compute mapping by combining shared mappings and compute-specific mappings.
         """
@@ -64,7 +66,7 @@ class MeshConfig:
         return mapping
 
     @cached_property
-    def resolved_param_mapping(self) -> ResourceMapping:
+    def resolved_param_mapping(self) -> AxisMapping:
         # Parameter mapping should inherit shared defaults so parameters on those logical axes shard the
         # same way as compute unless explicitly overridden.
         mapping = self._resolved_shared_axis_mapping()
@@ -212,3 +214,21 @@ def _norm(v: Union[str, Sequence[str]]) -> Union[str, Tuple[str, ...]]:
         v = tuple(v)
         return v if len(v) > 1 else v[0]
     return v  # type: ignore[bad-return]
+
+
+@contextlib.contextmanager
+def local_cpu_mesh(axis_type: AxisType = AxisType.Auto):
+    """Temporarily sets the default device to CPU and creates a mesh with a single CPU device.
+
+    Pass ``AxisType.Explicit`` for models that reshard over raw PartitionSpecs (see
+    ``LmConfig.requires_explicit_mesh_axes``).
+    """
+    cpu = jax.local_devices(backend="cpu")[0]
+    mesh = create_mesh_from_axis_specs(
+        ici_axes={"replica": 1, "data": 1, "model": 1, "context": 1},
+        dcn_axes={},
+        devices=[cpu],
+        axis_types=(axis_type,) * 4,
+    )
+    with jax.default_device(cpu), jax.set_mesh(mesh):
+        yield mesh

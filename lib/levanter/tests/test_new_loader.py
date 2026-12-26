@@ -60,6 +60,22 @@ def test_local_batched_data_loading_model_axis_1():
             check_sharded_consistency(batch, check_disjoint_indices_are_different=True)
 
 
+@skip_if_not_enough_devices(2)
+def test_prefetch_keeps_batch_and_feature_sharding_for_mixed_examples():
+    width = Axis("width", 4)
+    rows = np.arange(4 * len(jax.devices()), dtype=np.int32).reshape(-1, 4)
+    dataset = ListAsyncDataset([(row, haliax.named(row, width)) for row in rows])
+    with use_test_mesh(tensor_parallelism=2) as mesh, haliax.axis_mapping({"batch": "data", "width": "model"}):
+        loader = DataLoader(dataset, len(rows), mesh=mesh, max_buffered_batches=2)
+        ((raw, named),) = loader
+
+    np.testing.assert_array_equal(raw, rows)
+    np.testing.assert_array_equal(named.array, rows)
+    assert named.axes == (Axis("batch", len(rows)), width)
+    assert raw.addressable_shards[0].data.shape == (2, 4)
+    assert named.array.addressable_shards[0].data.shape == (2, 2)
+
+
 def test_loader_rejects_empty_finite_dataset():
     with use_test_mesh(tensor_parallelism=1) as mesh, haliax.axis_mapping({"batch": ResourceAxis.DATA}):
         dataset = ListAsyncDataset([])

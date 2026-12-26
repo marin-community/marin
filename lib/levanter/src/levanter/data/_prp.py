@@ -10,7 +10,7 @@ import jax.random as jrandom
 import numpy as np
 from jaxtyping import PRNGKeyArray
 
-from levanter.utils.jax_utils import local_cpu_mesh
+from levanter.utils.mesh import local_cpu_mesh
 
 PermType = typing.Literal["feistel", "linear"]
 

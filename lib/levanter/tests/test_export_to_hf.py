@@ -27,7 +27,7 @@ from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, SAFE_TENSORS
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
 from levanter.models.snowball import SnowballConfig
 from levanter.gradients import is_inexact_arrayish
-from levanter.utils.jax_utils import local_cpu_mesh
+from levanter.utils.mesh import local_cpu_mesh
 from levanter.testing.helpers import has_torch
 from haliax._src.state_dict import flatten_modules_for_export, to_state_dict
 
