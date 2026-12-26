@@ -501,8 +501,8 @@ _PRE_FOLD_RECIPE_VERSIONS = {
 }
 """The revisions each component carried before the verifyit cut-over."""
 RECIPE_VERSIONS = {path: str(int(_PRE_FOLD_RECIPE_VERSIONS.get(path, BASE_RECIPE_VERSION)) + 1) for path in COMPONENTS}
-"""Every component re-mints under the next revision: its packaged grader changed from a source
-script to a generic verifyit mode, even where the golden replay shows an identical reward."""
+"""Every component re-mints under the next revision: its conversion or packaged grader changed with
+the cut-over, even where the golden replay shows an identical reward."""
 
 
 # Counts come from a complete selection audit of ULTRA_REVISION's blend files,

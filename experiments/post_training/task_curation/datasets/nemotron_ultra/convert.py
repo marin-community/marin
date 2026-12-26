@@ -18,6 +18,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue
+from shellbox.image import TaskResource
 from taskcompendium.convert.answers import BOXED_ANSWER_FORMAT, math_type, source_defect, unsupported
 from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB, python_reply, validate_code_cases
 from taskcompendium.convert.nemotron_ultra import (
@@ -85,6 +86,7 @@ from verifyit.spec import (
     ReasoningGymSpec,
     SchemaFormat,
     SchemaResponse,
+    Spec,
     StdioSpec,
 )
 
@@ -115,7 +117,6 @@ JAILBREAK_AGENTS = (
     "jailbreak_refusal_with_explanation",
 )
 RDKIT_PROPERTIES = frozenset({"count", "bool", "presence", "fragment"})
-STRUCTURED_SCHEMA_TYPES = frozenset({"json", "yaml", "toml", "xml", "csv"})
 SCHEMA_FORMATS = {
     "json": SchemaFormat.JSON,
     "yaml": SchemaFormat.YAML,
@@ -181,10 +182,10 @@ DAPO_SUFFIX = 'Remember to put your answer on its own line after "Answer:".'
 def _scored(
     row: RawRow,
     request: BlendRequest,
-    spec: Any,
+    spec: Spec,
     context: ConversionContext,
     *,
-    resources: tuple[Any, ...] = (),
+    resources: tuple[TaskResource, ...] = (),
     answer_type: AnswerType = AnswerType.TEXT,
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
     answer_format: BaseAnswerFormat | None = None,
@@ -196,30 +197,6 @@ def _scored(
     return blend_task(row, request, package, answer_type, reasoning_markup=reasoning_markup, answer_format=answer_format)
 
 
-def _text_scored(
-    row: RawRow,
-    context: ConversionContext,
-    agents: tuple[str, ...],
-    spec: Any,
-    *,
-    resources: tuple[Any, ...] = (),
-    reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
-    answer_format: BaseAnswerFormat | None = None,
-) -> NormalizedTask | ImportRejection:
-    request = text_request(row.data, agents)
-    if isinstance(request, ImportRejection):
-        return request
-    return _scored(
-        row,
-        request,
-        spec,
-        context,
-        resources=resources,
-        reasoning_markup=reasoning_markup,
-        answer_format=answer_format,
-    )
-
-
 def convert_calendar(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
     request = text_request(row.data, ("calendar_simple_agent",))
     if isinstance(request, ImportRejection):
@@ -229,19 +206,17 @@ def convert_calendar(row: RawRow, context: ConversionContext) -> NormalizedTask 
     return _scored(row, request, CalendarSpec(), context, resources=(resource,))
 
 
-def _format_constraint(verifier: Mapping[str, Any]) -> Constraint | ImportRejection:
-    kind = verifier.get("type")
-    if kind in {"regex", "inline_prose"}:
-        return Constraint(
-            "format:line_patterns",
-            {"patterns": list(verifier.get("verify_regex", [])), "min_matches": verifier.get("verify_min_matches", 1)},
-        )
-    if kind == "string_match":
+def _format_constraint(verifier: Mapping[str, Any]) -> Constraint:
+    """The ifeval constraint for one format verifier ``convert_format`` already accepted."""
+    if verifier.get("type") == "string_match":
         return Constraint(
             "format:required_markers",
             {"expected": list(verifier.get("expected_markers", [])), "patterns": list(verifier.get("patterns", []))},
         )
-    return unsupported("unsupported_format_verifier", str(kind))
+    return Constraint(
+        "format:line_patterns",
+        {"patterns": list(verifier.get("verify_regex", [])), "min_matches": verifier.get("verify_min_matches", 1)},
+    )
 
 
 def convert_format(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -252,10 +227,7 @@ def convert_format(row: RawRow, context: ConversionContext) -> NormalizedTask | 
     request = text_request(row.data, ("citation_format_simple_agent", "freeform_formatting_simple_agent"))
     if isinstance(request, ImportRejection):
         return request
-    constraint = _format_constraint(verifier)
-    if isinstance(constraint, ImportRejection):
-        return constraint
-    return _scored(row, request, IfevalSpec(constraints=(constraint,)), context)
+    return _scored(row, request, IfevalSpec(constraints=(_format_constraint(verifier),)), context)
 
 
 def convert_instruction_following(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -510,7 +482,7 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
     if mode not in {"text", "tool_call"}:
         return unsupported("unsupported_structured_response_mode", str(mode))
     schema_type = str(row.data.get("schema_type", "json")).lower()
-    if mode == "text" and schema_type not in STRUCTURED_SCHEMA_TYPES:
+    if mode == "text" and schema_type not in SCHEMA_FORMATS:
         return unsupported("unsupported_structured_schema_type", schema_type)
     try:
         schema = json.loads(row.data["schema_str"])
@@ -744,12 +716,9 @@ def convert_math(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
     return blend_task(row, request, package, changes=changes, answer_format=BOXED_ANSWER_FORMAT)
 
 
-def _mcq_expected(task: TaskSpec) -> str:
-    return verifyit_spec(task.grader).expected
-
-
-def _numeric_expected(task: TaskSpec) -> str:
-    return verifyit_spec(task.grader).expected
+def _boxed_golden(task: TaskSpec) -> Reply:
+    """A reply that boxes the expected letter or value of the component's spec."""
+    return answer_reply(task, rf"\boxed{{{verifyit_spec(task.grader).expected}}}")
 
 
 def _resource(task: TaskSpec, path: str) -> bytes:
@@ -799,11 +768,11 @@ def multichallenge_empty_reward(task: TaskSpec) -> float:
     return sum(item.get("pass_criteria", "YES").upper() == "NO" for item in rubric) / len(rubric)
 
 
-MCQA_CONTROLS = Controls(golden=lambda task: answer_reply(task, rf"\boxed{{{_mcq_expected(task)}}}"))
+MCQA_CONTROLS = Controls(golden=_boxed_golden)
 CODE_CONTROLS = Controls(golden=lambda task: _code_golden(task), memory_mb=CODE_GRADER_MEMORY_MB)
 MATH_CONTROLS = Controls(golden=reference_reply)
 REPLY_CONTROLS = Controls()
-RDKIT_CONTROLS = Controls(golden=lambda task: answer_reply(task, rf"\boxed{{{_numeric_expected(task)}}}"))
+RDKIT_CONTROLS = Controls(golden=_boxed_golden)
 REASONING_GYM_CONTROLS = Controls(golden=lambda task: _reasoning_gym_golden(task))
 ABSTENTION_CONTROLS = Controls(negative=abstention_negative)
 TOOL_ACTION_CONTROLS = Controls(negative=tool_action_negative)
