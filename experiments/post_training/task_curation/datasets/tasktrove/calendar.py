@@ -5,20 +5,26 @@
 
 The archive's verifier (``tests/verifier.py``, run by ``tests/test.sh``) accepts any schedule that
 meets the final event constraints. It needs only the Python standard library (the source ran it in
-``python:3.11-slim``), so it runs as archived with the grader packages (``GRADER_PACKAGES``). The
-archive asks for the calendar in ``/app/answer.txt``; the task asks for it in the reply, which the
-runtime writes to that file for the verifier. The task declares a JSON value answer, so the runtime asks
-for the list alone: the verifier scores 0 for a list that has prose around it
-and no Markdown fence. A source witness (``solution/answer.json``) is the
-golden control; an archive whose witness is not a nonempty JSON list of events is a source defect.
+``python:3.11-slim``), so it runs with the grader packages (``GRADER_PACKAGES``), changed only in
+its event-name comparison (below). The archive asks for the calendar in ``/app/answer.txt``; the task
+asks for it in the reply, which the runtime writes to that file for the verifier. The task declares a
+JSON value answer, so the runtime asks for the list alone: the verifier scores 0 for a list that has
+prose around it and no Markdown fence. A source witness (``solution/answer.json``) is the golden control;
+an archive whose witness is not a nonempty JSON list of events is a source defect.
+
+The archived verifier compares event names after NFC and whitespace folding only. The source's synthetic
+conversations spell one name with a non-breaking hyphen (U+2011) in one turn and an ASCII hyphen or another case
+in the next, and the expected name follows the synthetic turn, so a correct schedule fails on the spelling. The
+converter also folds Unicode dashes and case in the verifier's name comparison.
 """
 
+import base64
 import json
 from dataclasses import replace
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.answers import source_defect
+from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.models import (
     AnswerType,
@@ -53,7 +59,16 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, pro
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 WITNESS_PATH = "solution/answer.json"
-GRADER_FILES = ("tests/verifier.py", VERIFIER_DATA)
+VERIFIER = "tests/verifier.py"
+GRADER_FILES = (VERIFIER, VERIFIER_DATA)
+NAME_NORMALIZATION = (
+    '    normalized = " ".join(unicodedata.normalize("NFC", value).split())\n',
+    '    normalized = " ".join(\n'
+    '        re.sub(r"[\\u2010-\\u2015\\u2212]", "-", unicodedata.normalize("NFC", value)).casefold().split()\n'
+    "    )\n",
+)
+"""The archived verifier's event-name normalization, and its replacement that also folds Unicode dashes to an
+ASCII hyphen and folds case."""
 DELIVERY = (
     "write your final calendar as a JSON list to `/app/answer.txt`",
     "return your final calendar as a JSON list in the assistant response",
@@ -122,6 +137,15 @@ def witness_defect(witness: bytes | None) -> str | None:
     return None
 
 
+def name_folding_verifier(source: bytes) -> bytes | None:
+    """The archived verifier with dash- and case-folded name comparison, or ``None`` for an unknown verifier."""
+    original, folded = NAME_NORMALIZATION
+    text = source.decode()
+    if text.count(original) != 1 or "import re\n" not in text:
+        return None
+    return text.replace(original, folded).encode()
+
+
 def convert_calendar(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     instruction, data = row.data["instruction"], row.data.get("verifier_data")
     if not instruction.strip() or not isinstance(data, dict):
@@ -137,12 +161,18 @@ def convert_calendar(row: RawRow, context: ConversionContext) -> TaskSpec | Norm
     )
     if isinstance(grader, ImportRejection):
         return grader
+    verifier = archive_file(row.data, VERIFIER)
+    assert verifier is not None
+    folded = name_folding_verifier(verifier)
+    if folded is None:
+        return unsupported("unsupported_calendar_verifier", "The archived verifier's name comparison is not recognized")
+    files = {**row.data["files"], VERIFIER: base64.b64encode(folded).decode()}
     task = TaskSpec(
         id=row.id,
         source=row.source,
         context=ConversationInput(events=(TextMessage(role="user", content=instruction.replace(*DELIVERY)),)),
         environment_requirements=EnvironmentRequirements(),
-        resources=archive_resources(row.data),
+        resources=archive_resources({**row.data, "files": files}),
         answer_type=AnswerType.JSON,
         answer_format=JsonValueAnswer(),
         grader=grader,
@@ -208,7 +238,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name=name,
                 source=tasktrove_source(config),
                 convert=TaskTroveConverter(config, convert_calendar),
-                version="3",
+                version="4",
                 intended_use=IntendedUse.TRAIN,
                 rubric=rubric,
                 controls=Controls(golden=calendar_golden),
