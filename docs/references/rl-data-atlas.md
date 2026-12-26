@@ -196,7 +196,7 @@ keyboard and reset behavior through the same rendered page.
 
 ```bash
 uv run pytest infra/marina/apps/rl_data_catalog/tests/test_atlas_palette_contrast.py \
-  infra/marina/apps/rl_data_catalog/tests/test_atlas_design_rules.py
+  infra/marina/apps/rl_data_catalog/tests/test_atlas_landing_page.py
 ```
 
 ## Untracked candidates
