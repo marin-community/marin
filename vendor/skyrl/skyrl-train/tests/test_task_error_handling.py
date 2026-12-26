@@ -25,6 +25,7 @@ from skyrl_train.task_errors import ERROR_CATEGORIES
         ("DaytonaProcessError", ErrorTreatment.MASK),
         ("AgentTimeoutError", ErrorTreatment.ZERO),
         ("ContextLengthExceededError", ErrorTreatment.ZERO),
+        ("VerifierSetupTimeoutError", ErrorTreatment.MASK),
         ("VerifierTimeoutError", ErrorTreatment.ZERO),
         ("DaytonaError", ErrorTreatment.MASK),
         ("DaytonaDockerSetupError", ErrorTreatment.MASK),
