@@ -39,6 +39,7 @@ from finestore.rl.curation import (
     Verdict,
     huggingface_dataset_url,
 )
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt, LicenseSourcePin
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from rigging.filesystem.storage_path import prefix_join
@@ -296,6 +297,39 @@ def sources() -> list[RlDataSource]:
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:smartie-calibforge-rebuilt-v1",
+                    dataset_id="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
+                    revision="883c460ade70afd067d2bca64886e754638368bd",
+                    resolved_at="2026-12-21T22:02:45+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/ricdomolm/CalibForge-decontaminated/resolve/a33f23c4f489d7a543a28fd2038f78cd1eb2c38a/README.md",
+                            kind="dataset_card",
+                            sha256="11700ba2957410d22335b7a731ba2476e0db2339233ea3a38cfc6c6ae6a26d7b",
+                            license_ids=["cc-by-4.0"],
+                            quoted_lines=["L7: license: cc-by-4.0"],
+                        ),
+                    ],
+                    bundled_third_party=False,
+                    model_generated_outputs=False,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="ricdomolm/CalibForge-decontaminated",
+                        revision="a33f23c4f489d7a543a28fd2038f78cd1eb2c38a",
+                        url="https://huggingface.co/datasets/ricdomolm/CalibForge-decontaminated/tree/a33f23c4f489d7a543a28fd2038f78cd1eb2c38a",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/calibforge-v4-rebuilt-taskcompendium-20261209/resolve/883c460ade70afd067d2bca64886e754638368bd/README.md",
+                            kind="wrapper_source",
+                            sha256="ae9bc2223907001d77c40b5079cd4d023d50f340eed48d6d9eff7d45d511ff3a",
+                            license_ids=[],
+                            quoted_lines=[
+                                "L34: | Upstream source | CalibForge V1, "
+                                "`smartie-continuation-20261016/calibforge` |",
+                            ],
+                        ),
+                    ),
+                ),
                 daytona_snapshot_count=17,
                 daytona_count_basis=(
                     "Daytona's production snapshot naming function measured 17 distinct image and "
@@ -435,6 +469,36 @@ def sources() -> list[RlDataSource]:
                     "converted",
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__music",
+                    dataset_id="open-athena/tasktrove-mimo-v2-6-rl-oss-music-qc-drop-20261207-v1",
+                    revision="7994dbf91202035a8b85fbd3ab7c3905d84bab08",
+                    resolved_at="2026-12-21T22:02:44+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/XiaomiMiMo/MiMo-V2.6-RL-oss/resolve/639865fd3374018d6cb29b9fb82dd531406fcf5f/README.md",
+                            kind="dataset_card",
+                            sha256="a7a6216652a80d91a9dbbc558a406bb3344abdc462e850707477c8a7fb8b3ba9",
+                            license_ids=["apache-2.0"],
+                            quoted_lines=["L2: license: apache-2.0"],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=True,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="XiaomiMiMo/MiMo-V2.6-RL-oss",
+                        revision="639865fd3374018d6cb29b9fb82dd531406fcf5f",
+                        url="https://huggingface.co/datasets/XiaomiMiMo/MiMo-V2.6-RL-oss/tree/639865fd3374018d6cb29b9fb82dd531406fcf5f",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/tasktrove-mimo-v2-6-rl-oss-music-qc-drop-20261207-v1/resolve/7994dbf91202035a8b85fbd3ab7c3905d84bab08/README.md",
+                            kind="wrapper_source",
+                            sha256="a29a5f1eb3a09ab61be0f969fe3dfd2b595530173dc38f2ecea4d192d3284d73",
+                            license_ids=[],
+                            quoted_lines=["L10: - Marin PR: `#12993`"],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
@@ -660,6 +724,36 @@ def sources() -> list[RlDataSource]:
                     "converted",
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:SWE-Gym__SWE-Gym",
+                    dataset_id="open-athena/tasktrove-swe-gym-qc-drop-20261207-v1",
+                    revision="5ee0ad172c5fd208247ee10dcc887676cfc861d7",
+                    resolved_at="2026-12-21T22:02:44+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/SWE-Gym/SWE-Gym/resolve/bb94ed9e39bbeb96a7fcbfb533b80f25a7fd59cb/README.md",
+                            kind="dataset_card",
+                            sha256="d6fc7d653a1b65c486b0a273bedf14b6a9c892c201bb85776bc0132d29639c31",
+                            license_ids=["mit"],
+                            quoted_lines=["L37: license: mit"],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=True,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="SWE-Gym/SWE-Gym",
+                        revision="bb94ed9e39bbeb96a7fcbfb533b80f25a7fd59cb",
+                        url="https://huggingface.co/datasets/SWE-Gym/SWE-Gym/tree/bb94ed9e39bbeb96a7fcbfb533b80f25a7fd59cb",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/tasktrove-swe-gym-qc-drop-20261207-v1/resolve/5ee0ad172c5fd208247ee10dcc887676cfc861d7/README.md",
+                            kind="wrapper_source",
+                            sha256="316380c821ec45bb0addd525e55b9841d1daf09f9c075b646dde62d2d0408176",
+                            license_ids=[],
+                            quoted_lines=["L10: - Marin PR: `#12996`"],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
@@ -827,6 +921,36 @@ def sources() -> list[RlDataSource]:
                 family="math-answer",
                 tags=("agentic", "multi-turn", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:laion__nemotron-gym-math-advanced-calculations-v4",
+                    dataset_id="open-athena/tasktrove-nemotron-math-adv-calc-v4-qc-drop-20261207-v1",
+                    revision="50f60372d9a391c07866adbfb28005ec7bee3753",
+                    resolved_at="2026-12-21T22:02:44+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md",
+                            kind="dataset_card",
+                            sha256="a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+                            license_ids=["apache-2.0"],
+                            quoted_lines=["L4: license: apache-2.0"],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=True,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="open-thoughts/TaskTrove",
+                        revision="02923004846e4e73862c20962f823a6d05100e7a",
+                        url="https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/tasktrove-nemotron-math-adv-calc-v4-qc-drop-20261207-v1/resolve/50f60372d9a391c07866adbfb28005ec7bee3753/README.md",
+                            kind="wrapper_source",
+                            sha256="7aae823cdb5fd40e8183da2528f7f1379d4ee3dfcba110b07819ce40d270e7ec",
+                            license_ids=[],
+                            quoted_lines=["L10: - Marin PR: `#13003`"],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
@@ -1321,6 +1445,36 @@ def sources() -> list[RlDataSource]:
                 family="competitive-programming",
                 tags=("language:python", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:tasktrove-taco-built-image",
+                    dataset_id="open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1",
+                    revision="eaaf91e9180bc6fbead91e8ee3cd63b117d205f4",
+                    resolved_at="2026-12-21T22:02:45+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md",
+                            kind="dataset_card",
+                            sha256="a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+                            license_ids=["apache-2.0"],
+                            quoted_lines=["L4: license: apache-2.0"],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=True,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="open-thoughts/TaskTrove",
+                        revision="02923004846e4e73862c20962f823a6d05100e7a",
+                        url="https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1/resolve/eaaf91e9180bc6fbead91e8ee3cd63b117d205f4/README.md",
+                            kind="wrapper_source",
+                            sha256="7d32a7c849e97aa36cb593b20fcbb469440e7dab434b0aac54c3229fb95ed208",
+                            license_ids=[],
+                            quoted_lines=["L10: - Marin PR: `#13000`"],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
@@ -1607,6 +1761,54 @@ def sources() -> list[RlDataSource]:
                 family="swe",
                 tags=("agentic", "multi-turn", "license:other", "language:unknown", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:GAIR__OpenSWE__openswe_oss",
+                    dataset_id="open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1",
+                    revision="f63e303750661a9172c1bbf9921c3fefab24ab78",
+                    resolved_at="2026-12-21T23:12:00+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="s3://marin-us-east-02a/marin/rl-data/atlas/openswe-license-sweep/2026.11.18.1/openswe-task-partition.json",
+                            kind="permissive_partition_audit",
+                            sha256="fda841a6efaf5f60ddd15c3cfebbc1d67c786fd8ac50127ab043dda9ec901769",
+                            license_ids=[
+                                "apache-2.0",
+                                "bsd-2-clause",
+                                "bsd-2-clause-patent",
+                                "bsd-3-clause",
+                                "cc-by-2.5",
+                                "cc-by-3.0",
+                                "cc-by-4.0",
+                                "cc-by-sa-3.0",
+                                "cc-by-sa-4.0",
+                                "cc0-1.0",
+                                "mit",
+                            ],
+                            quoted_lines=[
+                                "keep=26799 rows (all repo_verdict=PASS, repo_rule=P1); "
+                                "repaired base-only revision in PR #13484 inherits ingest-time permissive set",
+                            ],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=False,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="GAIR/OpenSWE",
+                        revision="a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+                        url="https://huggingface.co/datasets/GAIR/OpenSWE/tree/a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+                        declaration=LicenseEvidence(
+                            url="https://github.com/marin-community/marin/pull/13484",
+                            kind="wrapper_source",
+                            sha256="d488ca24d5545056b79586228e320a7663e61b0c9b37ae32c81c781a66a5d5ab",
+                            license_ids=[],
+                            quoted_lines=[
+                                "PR #13484 pins open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1@f63e3037 "
+                                "(36,715 rows, base-only repair of GAIR__OpenSWE__openswe_oss)",
+                            ],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
@@ -1653,6 +1855,36 @@ def sources() -> list[RlDataSource]:
                 family="unit-test-gen",
                 tags=("agentic", "multi-turn", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:laion__exp_rpt_stack-php-large-v9",
+                    dataset_id="open-athena/tasktrove-stack-php-large-v9-qc-drop-20261207-v1",
+                    revision="da222819e63582de8f7f6d91d14681523b7cbe84",
+                    resolved_at="2026-12-21T22:02:44+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md",
+                            kind="dataset_card",
+                            sha256="a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+                            license_ids=["apache-2.0"],
+                            quoted_lines=["L4: license: apache-2.0"],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=True,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="open-thoughts/TaskTrove",
+                        revision="02923004846e4e73862c20962f823a6d05100e7a",
+                        url="https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/tasktrove-stack-php-large-v9-qc-drop-20261207-v1/resolve/da222819e63582de8f7f6d91d14681523b7cbe84/README.md",
+                            kind="wrapper_source",
+                            sha256="034a32aeabeabb923db6b8320723689921f3d9e4799718f8df7c0b15795b688d",
+                            license_ids=[],
+                            quoted_lines=["L10: - Marin PR: `#12991`"],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
