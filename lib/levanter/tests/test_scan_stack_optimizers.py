@@ -13,7 +13,7 @@ from haliax.partitioning import axis_mapping, set_mesh
 from levanter.optim.kron import scale_by_kron
 from levanter.optim.soap import scale_by_soap
 from levanter.optim.util import scan_aware_clip_by_block_rms
-from levanter.utils.tree_utils import scan_aware_tree_map
+from levanter.optim.util import scan_aware_tree_map
 
 
 class _Module(eqx.Module):
