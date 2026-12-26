@@ -67,18 +67,27 @@ The landing page opens on a dashboard of stat tiles and one switchable chart
 panel, then the source table. The tiles report Available sources, committed
 tasks with the TRAIN and EVAL split, Pending and Excluded sources, and the
 Atlas release revision serving the page. Every task figure counts committed
-task releases, so the tiles, the panels and the release history add up to one
-total. The catalog has two uses: a source that declares no training use counts
-as EVAL, so the tiles, charts, history and table split every task total into
-Train plus Eval and never carry a third category. The panels are **Tasks by
-source** (committed tasks split by use, grouped by source, origin or curriculum
-domain), **Train / eval** (tasks and sources by use), **Ingest history**
+task releases, so the tiles and the release history add up to one total and each
+panel draws its rows from that same arithmetic. The catalog has two uses: a
+source that declares no training use counts as EVAL, so the tiles, charts,
+history and table split every task total into Train plus Eval and never carry a
+third category. The panels are **Tasks by source** (committed tasks split by
+use, grouped by source, origin or curriculum domain), **Train / eval** (tasks
+and sources by use), **Ingest history**
 (committed tasks and available sources at every released catalog load),
 **Revisions** (releases per day, the latest changes to already-released sources,
 and the sources-by-pin histogram), **Origins** (sources per origin) and **Status**
 (catalog rows per lifecycle status). The chosen panel and grouping are kept in
 the URL hash as `chart` and `group`, each panel offers **Show as table**, and the
 status tiles filter the table.
+
+**Tasks by source** draws the datasets chipped in the token input above the
+plot. A fresh page chips the 15 largest committed task releases; typing in the
+box autocompletes every Available source by display name or source id, arrow
+keys move through the matches and Enter adds one, Backspace on the empty box
+removes the last chip, and each chip's `×` removes it. **Reset to top 15**
+restores the default. The plot and its table view draw exactly the chipped
+datasets, largest first.
 
 **Ingest history** reads `/api/catalog-history`. Every released catalog load is
 one Atlas release: the retained legacy loads plus every Atlas v2 load with a
@@ -172,15 +181,18 @@ tracks are single-hue steps, never categorical colors.
 Tiles and chart panels carry no secondary text. A tile is its label and one
 number; a panel is a short title above its bars or time series plus a legend, and
 nothing else. There is no subtitle, no share line, no explanation note and no
-prose summary under a chart: definitions live in the element's tooltip. When a
-panel's population outgrows its bars, the remainder is one labelled row
-(`Other (471 sources)`); catalog rows that fold into a parent are one further row
-(`Child/subset sources (36)`) rather than a footnote.
+prose summary under a chart: definitions live in the element's tooltip. A panel
+draws its rows and stops. The datasets the chips leave off the chart, and the
+child/subset rows a parent folds, stay in the KPI tiles and in the
+reconciliation arithmetic `dashboard-metrics.js` checks; the plot never adds an
+`Other (…)` or `Child/subset sources (…)` row for them.
 
-Both rules are enforced. `tests/test_atlas_palette_contrast.py` reads the served
+These rules are enforced. `tests/test_atlas_palette_contrast.py` reads the served
 stylesheet and recomputes the contrast and colorblind checks, and
 `tests/dashboard_render_check.mjs` renders every tile and panel through the
-page's own scripts and fails if a second line of text appears.
+page's own scripts and fails if a second line of text appears or a remainder row
+returns. `tests/dataset_picker_check.mjs` drives the chip picker's add, remove,
+keyboard and reset behavior through the same rendered page.
 
 ```bash
 uv run pytest infra/marina/apps/rl_data_catalog/tests/test_atlas_palette_contrast.py \

@@ -11,6 +11,8 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, () => {
   const AVAILABLE = 'Available';
   const STATUS_ORDER = ['Available', 'Pending', 'Excluded', 'Deprecated', 'Drifted', 'Removed'];
+  // A fresh page plots the largest committed task releases.
+  const TOP_SOURCES = 15;
 
   const taskCount = row => Number(row.task_count) || 0;
   const isAvailable = row => row.status === AVAILABLE;
@@ -52,8 +54,8 @@
   }
 
   // The committed task release of each served source is its own final_task_count.
-  // A subset child's release is a separate row; the catalog total includes both,
-  // and the dashboard draws the child contribution as its own bar row.
+  // A subset child's release is a separate catalog row, so the totals include it
+  // beside its parent's release.
   function perSourceTasks(sources) {
     const own = new Map();
     for (const row of sources || []) {
@@ -143,6 +145,33 @@
       childSources: (sources || []).filter(row => isAvailable(row) && !isTopLevel(row)).length,
       childByUse: childUseTotals(sources),
     };
+  }
+
+  // One row per dataset the plot can draw: a top-level Available source that
+  // committed a task release, largest release first. The plot, its table view
+  // and the chip picker all read this one list.
+  function sourceChoices(sources) {
+    const own = perSourceTasks(sources);
+    return canonicalSources(sources)
+      .map(row => {
+        const tasks = tasksFor(row, own);
+        const train = useOf(row) === 'train';
+        const label = row.display_name || row.id;
+        return {id: row.id, name: label, label, sources: 1, train: train ? tasks : 0, eval: train ? 0 : tasks, total: tasks};
+      })
+      .filter(choice => choice.total > 0)
+      .sort((a, b) => b.total - a.total || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+  }
+
+  // The chips a freshly loaded page carries: the largest committed task releases.
+  function defaultSourceIds(sources, limit = TOP_SOURCES) {
+    return sourceChoices(sources).slice(0, limit).map(choice => choice.id);
+  }
+
+  // Exactly the chipped datasets, empty selection included, in task order.
+  function selectedSourceChoices(sources, ids) {
+    const wanted = new Set(ids || []);
+    return sourceChoices(sources).filter(choice => wanted.has(choice.id));
   }
 
   function taskGroups(sources) {
@@ -277,11 +306,14 @@
 
   return {
     canonicalSources,
+    defaultSourceIds,
     isAvailable,
     isTopLevel,
     perSourceTasks,
     populationGroups,
     reconcile,
+    selectedSourceChoices,
+    sourceChoices,
     statusCounts,
     tableAccounting,
     taskTotals,

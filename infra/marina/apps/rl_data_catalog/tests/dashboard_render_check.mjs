@@ -2,7 +2,8 @@
 // The landing page renders tiles and one chart panel. This check renders every
 // panel through the page's own dashboard.js and fails if a tile or panel grows
 // a second line of text behind its number: no subtitle, caption, note or
-// summary prose is allowed. "Other" has to appear as a labelled bar row.
+// summary prose is allowed. The population plot draws the selected datasets and
+// never a remainder ("Other") or child/subset row.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
@@ -80,7 +81,7 @@ function fixture() {
   };
 }
 
-const document = createDocument(['dash-tiles', 'chart-switch', 'chart-options', 'chart-table-toggle', 'chart']);
+const document = createDocument(['dash-tiles', 'chart-switch', 'chart-options', 'chart-table-toggle', 'dataset-picker', 'chart']);
 const {window} = installGlobals({document, path: '/v/66/'});
 vm.runInThisContext(source('dashboard-metrics.js'));
 window.AtlasDashboardMetrics = globalThis.AtlasDashboardMetrics;
@@ -162,15 +163,29 @@ for (const [chart, group] of [['population', 'source'], ['population', 'origin']
   });
 }
 
-check('the remainder of the population is one labelled row, never prose', () => {
+check('the plot draws the top 15 datasets and no Other or child/subset row', () => {
   renderPanel('population', 'source');
-  const rows = chartHost.querySelectorAll('.bar-row');
-  const other = rows.find(row => row.children[0].textContent.startsWith('Other ('));
-  assert.ok(other, 'expected an Other row when the population outgrows the bars');
-  assert.match(other.children[0].textContent, /^Other \(\d+ sources\)$/);
-  assert.match(other.children[2].textContent, /^[\d,]+$/);
-  const child = rows.find(row => row.children[0].textContent.startsWith('Child/subset sources ('));
-  assert.ok(child, 'expected the child/subset rows as their own bar');
+  const labels = chartHost.querySelectorAll('.bar-row').map(row => row.children[0].textContent);
+  assert.equal(labels.length, 15, `expected the top 15 rows, found ${labels.length}`);
+  for (const label of labels) {
+    assert.ok(!/^Other \(/.test(label), `Other row "${label}" rendered`);
+    assert.ok(!/^Child\/subset sources \(/.test(label), `child/subset row "${label}" rendered`);
+  }
+});
+
+check('the table view draws those rows and no Other or child/subset row', () => {
+  renderPanel('population', 'source');
+  const toggle = document.getElementById('chart-table-toggle');
+  toggle.fire('click');
+  const table = chartHost.querySelector('.chart-table');
+  const body = table.children.find(child => child.tag === 'tbody');
+  const labels = body.children.map(row => row.children[0].textContent);
+  assert.equal(labels.length, 15, `expected the top 15 rows, found ${labels.length}`);
+  for (const label of labels) {
+    assert.ok(!/^Other \(/.test(label), `Other table row "${label}" rendered`);
+    assert.ok(!/^Child\/subset sources \(/.test(label), `child/subset table row "${label}" rendered`);
+  }
+  toggle.fire('click');
 });
 
 check('the Train / eval panel carries exactly the two uses', () => {

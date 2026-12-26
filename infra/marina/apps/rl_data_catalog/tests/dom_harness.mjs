@@ -27,6 +27,7 @@ class FakeNode {
     this.listeners = new Map();
     this.className = '';
     this.textContent = '';
+    this.value = '';
     this.title = '';
     this.hidden = false;
     this.tabIndex = null;
@@ -112,6 +113,12 @@ class FakeNode {
 
   getAttribute(name) {
     return this.attributes.get(name) ?? null;
+  }
+
+  removeAttribute(name) {
+    this.attributes.delete(name);
+    if (name === 'id') this.id = '';
+    if (name === 'class') this.className = '';
   }
 
   addEventListener(type, listener) {
