@@ -37,10 +37,22 @@ from shellbox.backends.local.cgroup import (
     check_cgroup_parent,
     delegated_cgroup_parent,
 )
-from shellbox.backends.local.images import ROOT_IMAGE_USERS, PreparedLocalImage, prepare_local_image
+from shellbox.backends.local.images import (
+    PreparedLocalImage,
+    image_defaults_to_root,
+    prepare_image_guest_files,
+    prepare_local_image,
+    supports_image_command_user,
+)
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
-from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
+from shellbox.image import (
+    PreparedImage,
+    RegistryImage,
+    UnsupportedImagePlatform,
+    prepared_image_config,
+    process_image_cache,
+)
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     LINUX_PROCESS_CAPABILITIES,
@@ -66,6 +78,8 @@ from shellbox.task import MachineFactory, Task, TaskSpec, single_container_task
 logger = logging.getLogger(__name__)
 
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ROOT_GUEST_ACCOUNT = (0, 0)
+"""The uid and gid a root-default image's guest runs as, the account both the sandbox and the keeper wait use."""
 # Resolve the program through sh, as the container backends do: a missing or unexecutable program
 # or working directory becomes a failed command (127 or 126 for the program) rather than an exception.
 RUN_SCRIPT = 'cd "$1" || exit; shift; exec "$@"'
@@ -134,15 +148,9 @@ CAP_SETPCAP = 1 << 8
 CAP_NET_ADMIN = 1 << 12
 CAP_SYS_CHROOT = 1 << 18
 CAP_SYS_ADMIN = 1 << 21
-# A prepared image's commands run as uid 0 without capabilities, so they cannot change user.
-# APT drops privileges to ``_apt`` for downloads unless this setting keeps it as root. APT reads
-# apt.conf.d in name order and the last value wins, so this file sorts after the image's own files.
-APT_SANDBOX_SCRIPT = "if [ -d /etc/apt/apt.conf.d ]; then cat > /etc/apt/apt.conf.d/99shellbox-sandbox-user; fi"
-APT_SANDBOX_CONFIG = b'APT::Sandbox::User "root";\n'
 # A prepared image gets the host resolver, as in a container runtime. The image's
 # own file can be a symlink or name a resolver that the host cannot reach.
 HOST_RESOLVER = Path("/etc/resolv.conf")
-RESOLVER_SCRIPT = "mkdir -p /etc && rm -f /etc/resolv.conf && cat > /etc/resolv.conf"
 # Transfers that reach an overlaid directory pass through the sandbox as a tar stream, so they see the machine's
 # layer. A file that is a symlink is archived as the file it leads to inside the sandbox, not as the link.
 EXTRACT_SCRIPT = 'mkdir -p -- "$1" && exec tar -xof - -C "$1"'
@@ -292,19 +300,19 @@ def _image_sandbox_argv(
     euid: int,
     gid: int,
     egid: int,
+    account: tuple[int, int] | None = None,
     effective_capabilities: int | None = None,
 ) -> list[str]:
     """The bwrap invocation that runs an OCI image guest's keeper program over ``root``.
 
-    A user namespace is used unless the caller is ``0:0`` and holds the capabilities bwrap needs
-    without one.
+    Images with a custom account use a user namespace. Root-default images also use one unless
+    the caller is ``0:0`` and holds the capabilities bwrap needs without one.
     """
     # As 0:0 with those capabilities, a user namespace adds no isolation (0:0 maps to 0:0 and
     # capabilities are dropped) and forbids mounting a fresh /proc where the runtime overmounts
     # /proc paths (GPU pods bind /proc/driver/nvidia). Non-root callers, root callers with a
-    # nonzero primary GID (so USER 0:0 still maps to guest GID 0), and root callers lacking a
-    # required capability keep --unshare-user --uid 0 --gid 0.
-    use_user_namespace = uid != 0 or euid != 0 or gid != 0 or egid != 0
+    # nonzero primary GID, and root callers lacking a required capability use a namespace.
+    use_user_namespace = account is not None or (uid, euid, gid, egid) != (0, 0, 0, 0)
     if not use_user_namespace:
         required = CAP_SYS_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP
         if network is NetworkPolicy.DENY:
@@ -317,7 +325,8 @@ def _image_sandbox_argv(
         use_user_namespace = (capabilities & required) != required
     argv = [str(bwrap)]
     if use_user_namespace:
-        argv += ["--unshare-user", "--uid", "0", "--gid", "0"]
+        guest_uid, guest_gid = account or ROOT_GUEST_ACCOUNT
+        argv += ["--unshare-user", "--uid", str(guest_uid), "--gid", str(guest_gid)]
     argv += [
         "--unshare-ipc",
         "--unshare-pid",
@@ -637,6 +646,7 @@ class LocalMachine(ProcessMachine):
                 euid=os.geteuid(),
                 gid=os.getgid(),
                 egid=os.getegid(),
+                account=self.image.account,
             )
         block_read, block_write = os.pipe()
         allocation = asyncio.create_task(self._allocate_keeper(arguments, peer, block_read, block_write))
@@ -710,7 +720,8 @@ class LocalMachine(ProcessMachine):
                 )
                 self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
             expected = self.root.stat()
-            expected_uid = 0 if self.image is not None else os.geteuid()
+            # The guest's map holds the image's own uid, which is 0 only for a root image.
+            expected_uid = os.geteuid() if self.image is None else (self.image.account or ROOT_GUEST_ACCOUNT)[0]
             async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
                 while True:
                     # The inherited file description shares bwrap's write
@@ -889,8 +900,8 @@ class LocalMachine(ProcessMachine):
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
         if self.image is not None:
-            if command.user not in (None, *ROOT_IMAGE_USERS):
-                raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
+            self.image.check_command_user(command.user)
+            # The guest's user namespace maps the image's own uid, so no per-command switch is possible.
             account = None
         else:
             selected = _command_account(command.user)
@@ -1226,8 +1237,12 @@ def matches_local_environment(spec: MachineSpec) -> bool:
             if isinstance(source, HostImage | PackageSpec):
                 _command_account(user)
                 capabilities = capabilities | MachineCapability.CUSTOM_USER
-            elif user in ROOT_IMAGE_USERS:
-                capabilities = capabilities | MachineCapability.CUSTOM_USER
+            else:
+                root_default = not isinstance(source, PreparedImage) or image_defaults_to_root(
+                    (prepared_image_config(source).get("config") or {}).get("User")
+                )
+                if supports_image_command_user(user, root_default=root_default):
+                    capabilities |= MachineCapability.CUSTOM_USER
         return matches_execution_requirements(
             spec,
             capabilities=capabilities,
@@ -1246,23 +1261,6 @@ def _check_task(spec: TaskSpec) -> None:
     primary = spec.primary_container
     if primary.entrypoint is not None or primary.arguments is not None:
         raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
-
-
-async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> None:
-    """Write the task aliases, the host resolver and the APT sandbox user into the guest, then create its workdir."""
-    root = PurePosixPath("/")
-    steps: list[tuple[str, str, PurePosixPath, bytes]] = []
-    if aliases is not None:
-        steps.append(("task aliases", "mkdir -p /etc && cat > /etc/hosts", root, aliases.encode()))
-    # On a host without a resolver the image keeps its own, as host-program machines do.
-    if HOST_RESOLVER.exists():
-        steps.append(("the task resolver", RESOLVER_SCRIPT, root, HOST_RESOLVER.read_bytes()))
-    steps.append(("the APT sandbox user", APT_SANDBOX_SCRIPT, root, APT_SANDBOX_CONFIG))
-    steps.append(("the image workdir", 'mkdir -p -- "$1"', _absolute_path(machine.spec.workdir), b""))
-    for purpose, script, path, stdin in steps:
-        result = await machine._control(script, path, stdin=stdin)
-        if result.exit_code != 0:
-            raise RuntimeError(f"Cannot prepare {purpose}: {result.stderr.decode(errors='replace')}")
 
 
 class LocalMachineFactory(MachineFactory):
@@ -1292,7 +1290,7 @@ class LocalMachineFactory(MachineFactory):
     and any bwrap on ``PATH`` that starts the requested sandbox.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
-    must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
+    must be digest pinned. Prepared images run commands as their OCI user. ``ttl`` bounds the lifetime of
     a task. With delegated cgroups, command interruption preserves the task;
     without delegation it closes every container in the task.
     """
@@ -1565,6 +1563,13 @@ class LocalMachineFactory(MachineFactory):
         try:
             image = await asyncio.shield(preparation)
             effective = replace(spec, workdir=spec.workdir or image.workdir)
+            image.check_command_user(effective.required_command_user)
+            prepare_image_guest_files(
+                image,
+                _absolute_path(effective.workdir),
+                aliases=aliases,
+                resolver=HOST_RESOLVER.read_bytes() if HOST_RESOLVER.exists() else None,
+            )
             machine = LocalMachine(
                 effective,
                 bwrap=bwrap,
@@ -1577,7 +1582,6 @@ class LocalMachineFactory(MachineFactory):
                 cgroup_pool=self._cgroup_pool,
             )
             await _start_and_enter(machine, peer)
-            await _prepare_image_guest(machine, aliases)
             return machine
         except BaseException as error:
             # A cancelled to_thread still writes its bundle. Reclaim it only

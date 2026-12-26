@@ -139,11 +139,10 @@ class LocalEnvironment(BaseEnvironment):
             memory_enforcement_policy=self._memory_resource_mode,
         )
 
-    def _command_user(self, user: str | int | None) -> str:
+    def _check_command_user(self, user: str | int | None) -> None:
         selected = self._resolve_user(user)
-        if selected is None or str(selected) in {"root", "0", "0:0"}:
-            return "0"
-        raise ValueError("Local prepared sandboxes support only root commands")
+        if selected is not None and str(selected) not in {"root", "0", "0:0"}:
+            raise ValueError("Local prepared sandboxes run commands as the image USER")
 
     def _maybe_resolve_task_env(self) -> None:
         # Task and Compose values belong to the imported machine specification.
@@ -204,9 +203,7 @@ class LocalEnvironment(BaseEnvironment):
             await execution.wait_ready()
             for name, path in plan.service_log_paths:
                 result = await execution.containers[name].run(
-                    Command(
-                        ("mkdir", "-p", path), cwd="/", user=self._command_user("root")
-                    )
+                    Command(("mkdir", "-p", path), cwd="/")
                 )
                 if result.exit_code:
                     raise RuntimeError("Failed to prepare service artifact directory")
@@ -285,13 +282,15 @@ class LocalEnvironment(BaseEnvironment):
     ) -> ExecResult:
         if self.machine is None:
             raise RuntimeError("Prepared sandbox is not running")
+        self._check_command_user(user)
+        # Harbor's root aliases select LOCAL's fixed image account.
         return await execute_shellbox_command(
             self.machine,
             command,
             cwd=cwd,
             env=self._merge_env(env) or {},
             timeout_sec=timeout_sec,
-            user=self._command_user(user),
+            user=None,
         )
 
     async def upload_file(self, source_path: Path | str, target_path: str) -> None:

@@ -1971,3 +1971,43 @@ def test_prepared_local_images_run_root_user_aliases_and_reject_nonroot(executab
             await machine.close()
 
     asyncio.run(scenario())
+
+
+def test_prepared_local_image_uses_its_account_and_writable_directories(oci_image, busybox_layer, tmp_path):
+    umoci = shutil.which("umoci")
+    if umoci is None:
+        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
+    factory = make_factory(umoci=Path(umoci))
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as output:
+        passwd = b"worker:x:1000:100:Worker:/home/worker:/bin/sh\n"
+        entry = tarfile.TarInfo("etc/passwd")
+        entry.mode, entry.size = 0o644, len(passwd)
+        output.addfile(entry, io.BytesIO(passwd))
+    image = oci_image((busybox_layer, archive.getvalue()), {"User": "worker", "WorkingDir": "/app"})
+    spec = MachineSpec(image, workdir="", network=NetworkPolicy.DENY)
+    root_required = replace(spec, required_command_user="root")
+    assert not factory.matches(root_required)
+
+    async def scenario():
+        with pytest.raises(UnsupportedMachineSpec):
+            await factory.create(root_required)
+        machine = await factory.create(spec)
+        try:
+            result = await machine.run(
+                Command(("sh", "-ec", ': >output; : >"$HOME/output"; : >/tmp/output; : >/var/tmp/output; id -u; id -g'))
+            )
+            assert result.exit_code == 0, result.stderr
+            assert result.stdout.splitlines() == [b"1000", b"100"]
+            with pytest.raises(UnsupportedMachineSpec):
+                await machine.run(Command(("id", "-u"), user="root"))
+            source = tmp_path / "source"
+            source.write_text("workspace data")
+            await machine.upload(source, "/app/data")
+            target = tmp_path / "target"
+            await machine.download("/app/data", target)
+            assert target.read_text() == "workspace data"
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
