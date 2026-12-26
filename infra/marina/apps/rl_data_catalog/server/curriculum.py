@@ -13,7 +13,7 @@ from functools import partial
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection, Engine
 
 from ._finestore_compat.status_taxonomy import DataRestriction
@@ -123,12 +123,38 @@ def source_coverage(connection: Connection, current: dict[str, dict[str, Any]]) 
     }
 
 
+def atlas_ground_truth_source_ids(connection: Connection) -> list[str] | None:
+    """Return top-level Available source IDs from Atlas v2 ground truth, or None if unavailable."""
+    if not inspect(connection).has_table("atlas_v2_source_registry"):
+        return None
+    rows = connection.execute(
+        text(
+            """
+            SELECT source_id
+            FROM atlas_v2_source_registry
+            WHERE status = 'Available' AND parent_source_id IS NULL
+            ORDER BY source_id
+            """
+        )
+    ).scalars().all()
+    if not rows:
+        return None
+    allowed: set[str] = set()
+    for sid in rows:
+        sid_str = str(sid)
+        allowed.add(sid_str)
+        allowed.add(canonical_source_id(sid_str))
+        allowed.add(original_source_id(sid_str))
+    return sorted(allowed)
+
+
 SOURCES_SQL = """
 WITH selected_sources AS (
     SELECT s.*
     FROM curriculum_sources s WHERE s.load_id=:load_id
         AND (:source_id='' OR s.source_id IN (:source_id, :original_source_id))
         AND (:intended_use='all' OR s.alignment IS NULL OR s.alignment->>'intended_use'=:intended_use)
+        AND (CAST(:atlas_ground_truth AS TEXT[]) IS NULL OR s.source_id = ANY(CAST(:atlas_ground_truth AS TEXT[])))
  )
 """
 
@@ -238,7 +264,12 @@ AREA_SQL = (
 
 
 def area_parameters(
-    metadata: dict[str, Any], filters: CoverageQuery, subject_id: str, node_id: str, scope: str
+    metadata: dict[str, Any],
+    filters: CoverageQuery,
+    subject_id: str,
+    node_id: str,
+    scope: str,
+    atlas_ground_truth: list[str] | None = None,
 ) -> dict[str, Any]:
     return {
         **asdict(filters),
@@ -248,6 +279,7 @@ def area_parameters(
         "node_id": node_id,
         "children": child_ids(metadata, subject_id, node_id),
         "scope": scope,
+        "atlas_ground_truth": atlas_ground_truth,
     }
 
 
@@ -305,6 +337,7 @@ def task_parameters(
     cursor: str,
     limit: int,
     sample_pool: bool = False,
+    atlas_ground_truth: list[str] | None = None,
 ) -> dict[str, Any]:
     after_rank, after_source, after_task = 0, "", ""
     if cursor:
@@ -332,6 +365,7 @@ def task_parameters(
         "limit": limit + 1,
         "subject_similarity": 1 - metadata["manifest"]["coverage"]["subject_distance"],
         "capability_similarity": 1 - metadata["manifest"]["coverage"]["capability_distance"],
+        "atlas_ground_truth": atlas_ground_truth,
     }
     if sample_pool:
         confidence = metadata["manifest"].get("confidence")
@@ -426,11 +460,29 @@ def source_restrictions(rows: list[dict[str, Any]]) -> dict[str, DataRestriction
 CONFIDENCE_SQL = """
 SELECT metric,subject_id,node_id,instances FROM curriculum_confidence
 WHERE load_id=:load_id AND scope_id=:scope_id
+AND (CAST(:atlas_ground_truth AS TEXT[]) IS NULL OR scope_id LIKE '@%' OR scope_id = ANY(CAST(:atlas_ground_truth AS TEXT[])))
 AND (:intended_use='all' OR scope_id LIKE '@%' OR EXISTS (
     SELECT 1 FROM curriculum_sources s WHERE s.load_id=:load_id AND s.source_id=:scope_id
     AND s.alignment->>'intended_use'=:intended_use))
 ORDER BY metric,subject_id,node_id
 """
+
+CONFIDENCE_AGG_SQL = (
+    SOURCES_SQL
+    + """
+, vectors AS (
+    SELECT c.metric, c.subject_id, c.node_id, i, SUM(c.instances[i])::BIGINT AS count
+    FROM selected_sources s
+    JOIN curriculum_confidence c ON c.load_id=s.load_id AND c.scope_id=s.source_id
+    CROSS JOIN generate_series(1, :levels) i
+    GROUP BY c.metric, c.subject_id, c.node_id, i
+)
+SELECT metric, subject_id, node_id, array_agg(count ORDER BY i) AS instances
+FROM vectors
+GROUP BY metric, subject_id, node_id
+ORDER BY metric, subject_id, node_id
+"""
+)
 
 CONFIDENCE_AREA_SQL = (
     SOURCES_SQL
@@ -452,11 +504,16 @@ FROM vectors GROUP BY source_id,name,intended_use ORDER BY source_id
 )
 
 
-def confidence_parameters(metadata: dict[str, Any], filters: CoverageQuery) -> dict[str, str]:
+def confidence_parameters(
+    metadata: dict[str, Any],
+    filters: CoverageQuery,
+    atlas_ground_truth: list[str] | None = None,
+) -> dict[str, Any]:
     return {
         "load_id": metadata["load_id"],
         "scope_id": filters.source_id or "@" + filters.intended_use,
         "intended_use": filters.intended_use,
+        "atlas_ground_truth": atlas_ground_truth,
     }
 
 
@@ -474,12 +531,14 @@ def coverage_document(
     metadata: dict[str, Any],
     filters: CoverageQuery,
     subject_id: str,
+    atlas_ground_truth: list[str] | None = None,
 ) -> dict[str, Any]:
     params = {
         **asdict(filters),
         "original_source_id": original_source_id(filters.source_id),
         "load_id": metadata["load_id"],
         "subject_id": subject_id,
+        "atlas_ground_truth": atlas_ground_truth,
     }
     area_counts = query(
         SOURCES_SQL
@@ -501,11 +560,21 @@ def coverage_document(
         params,
     ):
         totals[row["metric"]] = row["count"]
-    confidence = (
-        confidence_response(metadata, query(CONFIDENCE_SQL, confidence_parameters(metadata, filters)))
-        if metadata["manifest"].get("confidence")
-        else None
-    )
+    confidence_meta = metadata["manifest"].get("confidence")
+    if confidence_meta:
+        if atlas_ground_truth is not None and not filters.source_id:
+            confidence_rows = query(
+                CONFIDENCE_AGG_SQL,
+                {**params, "levels": len(confidence_meta["levels"])},
+            )
+        else:
+            confidence_rows = query(
+                CONFIDENCE_SQL,
+                confidence_parameters(metadata, filters, atlas_ground_truth),
+            )
+        confidence = confidence_response(metadata, confidence_rows)
+    else:
+        confidence = None
     scope_summary = None
     if subject_id:
         scope_summary = query(
@@ -522,7 +591,9 @@ def coverage_document(
     sources = query(
         (
             "SELECT source_id,declaration->>'display_name' AS name,family,alignment FROM "
-            "curriculum_sources WHERE load_id=:load_id ORDER BY source_id"
+            "curriculum_sources WHERE load_id=:load_id "
+            "AND (CAST(:atlas_ground_truth AS TEXT[]) IS NULL OR source_id = ANY(CAST(:atlas_ground_truth AS TEXT[]))) "
+            "ORDER BY source_id"
         ),
         params,
     )
@@ -562,13 +633,17 @@ def coverage_document(
 
 
 def invariant_document(
-    query: Callable[[str, dict[str, Any]], list[dict[str, Any]]], metadata: dict[str, Any]
+    query: Callable[[str, dict[str, Any]], list[dict[str, Any]]],
+    metadata: dict[str, Any],
+    atlas_ground_truth: list[str] | None = None,
 ) -> dict[str, Any]:
     """Expose count evidence once, without fetching task text or repeating it for each domain."""
     load_id = metadata["load_id"]
     sources = query(
-        "SELECT source_id,alignment FROM curriculum_sources WHERE load_id=:load_id ORDER BY source_id",
-        {"load_id": load_id},
+        "SELECT source_id,alignment FROM curriculum_sources WHERE load_id=:load_id "
+        "AND (CAST(:atlas_ground_truth AS TEXT[]) IS NULL OR source_id = ANY(CAST(:atlas_ground_truth AS TEXT[]))) "
+        "ORDER BY source_id",
+        {"load_id": load_id, "atlas_ground_truth": atlas_ground_truth},
     )
     vectors = {row["source_id"]: {"statistics": [], "confidence_statistics": []} for row in sources}
     # Keep the SQL gateway's response bounded when this projection is checked before publication.
@@ -592,7 +667,7 @@ def invariant_document(
         "release_id": metadata["release_id"],
         "taxonomy": metadata["manifest"]["nodes"],
         "views": {
-            use: coverage_document(query, metadata, CoverageQuery(use, "", metadata["release_id"]), "")
+            use: coverage_document(query, metadata, CoverageQuery(use, "", metadata["release_id"]), "", atlas_ground_truth)
             for use in ("all", "train", "eval")
         },
         "sources": [
@@ -610,7 +685,8 @@ def register_curriculum_routes(api: FastAPI, engine: Engine) -> None:
     @api.get("/curriculum/invariants")
     def invariants(release: str = "") -> dict[str, Any]:
         with engine.connect() as connection:
-            return invariant_document(partial(connection_rows, connection), loaded_release(connection, release))
+            ground_truth = atlas_ground_truth_source_ids(connection)
+            return invariant_document(partial(connection_rows, connection), loaded_release(connection, release), ground_truth)
 
     @api.get("/curriculum/releases")
     def releases() -> dict[str, Any]:
@@ -631,8 +707,13 @@ def register_curriculum_routes(api: FastAPI, engine: Engine) -> None:
     @api.get("/curriculum")
     def coverage(filters: Annotated[CoverageQuery, Depends(coverage_query)], subject_id: str = "") -> dict[str, Any]:
         with engine.connect() as connection:
+            ground_truth = atlas_ground_truth_source_ids(connection)
             return coverage_document(
-                partial(connection_rows, connection), loaded_release(connection, filters.release), filters, subject_id
+                partial(connection_rows, connection),
+                loaded_release(connection, filters.release),
+                filters,
+                subject_id,
+                ground_truth,
             )
 
     @api.get("/curriculum/area")
@@ -644,7 +725,8 @@ def register_curriculum_routes(api: FastAPI, engine: Engine) -> None:
     ) -> dict[str, Any]:
         with engine.connect() as connection:
             metadata = loaded_release(connection, filters.release)
-            params = area_parameters(metadata, filters, subject_id, node_id, scope)
+            ground_truth = atlas_ground_truth_source_ids(connection)
+            params = area_parameters(metadata, filters, subject_id, node_id, scope, ground_truth)
             rows = [dict(row) for row in connection.execute(text(AREA_SQL), params).mappings()]
             result = area_response(metadata, rows)
             if metadata["manifest"].get("confidence"):
@@ -667,7 +749,10 @@ def register_curriculum_routes(api: FastAPI, engine: Engine) -> None:
     ) -> dict[str, Any]:
         with engine.connect() as connection:
             metadata = loaded_release(connection, filters.release)
-            params = task_parameters(metadata, filters, subject_id, node_id, scope, outcome, cursor, limit, sample_pool)
+            ground_truth = atlas_ground_truth_source_ids(connection)
+            params = task_parameters(
+                metadata, filters, subject_id, node_id, scope, outcome, cursor, limit, sample_pool, ground_truth
+            )
             rows = [dict(row) for row in connection.execute(text(TASKS_SQL), params).mappings()]
             policies = current_content_policies(connection, [row["source_id"] for row in rows])
             rows = [
