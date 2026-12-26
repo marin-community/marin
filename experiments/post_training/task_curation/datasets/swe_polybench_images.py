@@ -8,9 +8,8 @@ but only uploaded some of them, so a row is runnable only when the registry serv
 anonymously. Resolving that once, in-region, keeps conversion offline and gives the declaration a
 pinned record of the environments it validated.
 
-Run it inside an Iris CPU task with network access and paste its ``instance<TAB>tag<TAB>digest`` lines
-into ``swe_polybench_images.json`` (``{"<instance>": {"tag": ..., "digest": ...}}``), which the
-declaration reads. Bump the declaration's ``VERSION`` whenever the file changes.
+Run it inside an Iris CPU task with network access and copy the JSON document it prints into
+``swe_polybench_images.json``, then bump the declaration's ``VERSION``.
 
 Usage: ``python -m experiments.post_training.task_curation.datasets.swe_polybench_images``
 """
@@ -20,30 +19,41 @@ from __future__ import annotations
 import json
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import pyarrow.csv as pacsv
 from huggingface_hub import hf_hub_download
 from taskcompendium.importers.harbor.images import resolve_image_digest
 
-REPO = "AmazonScience/SWE-PolyBench"
-REVISION = "d56445f9940eae4e9d2974ec66820c2f1d7754e6"
-LANGUAGES = ("JavaScript", "TypeScript")
-TAGS = ("v1.1", "v1.0", "latest")
-"""The tags the release published, newest first."""
+from experiments.post_training.task_curation.datasets.swe_polybench import (
+    IMAGE_TAGS,
+    LANGUAGE_TAG,
+    RELEASE_IMAGE,
+    REPO,
+    REVISION,
+)
+
 MAX_WORKERS = 32
+UNPUBLISHED = ("manifest unknown", "DENIED", "not found", "unauthorized", "authentication required")
+"""Registry answers for an image the release never published; anything else is a real failure."""
 
 
-def image_reference(instance_id: str, tag: str) -> str:
-    return f"ghcr.io/timesler/swe-polybench.eval.x86_64.{instance_id.lower()}:{tag}"
+@dataclass(frozen=True)
+class Published:
+    instance: str
+    tag: str
+    digest: str
 
 
-def resolve(instance_id: str) -> tuple[str, str, str] | None:
+def resolve(instance_id: str) -> Published | None:
     """The first published tag for ``instance_id`` and its manifest digest, or ``None``."""
-    for tag in TAGS:
+    for tag in IMAGE_TAGS:
+        reference = f"{RELEASE_IMAGE.format(instance=instance_id.lower())}:{tag}"
         try:
-            return instance_id, tag, resolve_image_digest(image_reference(instance_id, tag))
-        except RuntimeError:
-            continue
+            return Published(instance_id, tag, resolve_image_digest(reference))
+        except RuntimeError as error:
+            if not any(marker in str(error) for marker in UNPUBLISHED):
+                raise
     return None
 
 
@@ -54,34 +64,29 @@ def main() -> None:
         read_options=pacsv.ReadOptions(block_size=1 << 25),
         parse_options=pacsv.ParseOptions(newlines_in_values=True),
     )
-    rows = [row for row in table.to_pylist() if row["language"] in LANGUAGES]
+    rows = [row for row in table.to_pylist() if str(row["language"]) in LANGUAGE_TAG]
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        resolved = list(pool.map(resolve, [str(row["instance_id"]) for row in rows]))
+        resolved = [entry for entry in pool.map(resolve, [str(row["instance_id"]) for row in rows]) if entry]
 
-    published = {
-        instance: (tag, digest) for entry in resolved if entry is not None for instance, tag, digest in (entry,)
-    }
-    language_of = {str(row["instance_id"]): str(row["language"]) for row in rows}
-    repository_of = {str(row["instance_id"]): str(row["repo"]) for row in rows}
+    published = {entry.instance: entry for entry in resolved}
     coverage: Counter[str] = Counter()
     totals: Counter[str] = Counter()
-    for instance, language in language_of.items():
+    per_repository: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for row in rows:
+        instance, language = str(row["instance_id"]), LANGUAGE_TAG[str(row["language"])]
         totals[language] += 1
         coverage[language] += instance in published
+        per_repository[str(row["repo"])][1] += 1
+        per_repository[str(row["repo"])][0] += instance in published
     print(
         json.dumps({"published": len(published), "rows": len(rows), "coverage": dict(coverage), "totals": dict(totals)})
     )
-    per_repository: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
-    for instance, repository in repository_of.items():
-        per_repository[repository][1] += 1
-        per_repository[repository][0] += instance in published
     for repository, (hit, total) in sorted(per_repository.items()):
         print(f"{repository}: {hit}/{total}")
 
-    print("--- images ---")
-    for instance in sorted(published):
-        tag, digest = published[instance]
-        print(f"{instance}\t{tag}\t{digest}")
+    document = {instance: {"tag": entry.tag, "digest": entry.digest} for instance, entry in sorted(published.items())}
+    print("--- json ---")
+    print(json.dumps(document, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":

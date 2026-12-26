@@ -174,16 +174,17 @@ PARSERS = {"jest": jest_records, "mocha": mocha_records, "tap": tap_records, "ba
 
 
 def observed_records(text: str, preferred: str) -> dict[str, set[str]]:
-    """Read every runner report the output holds, preferring the repository's own runner first."""
-    order = [preferred, *(name for name in PARSERS if name != preferred)]
-    merged: dict[str, set[str]] = {}
-    for name in order:
+    """Read the row's runner report, trying the repository's own runner before any other.
+
+    A row's repository fixes its runner, so the first parser that finds a report is the one that
+    graded the run. The others exist because a repository's runner can also emit another runner's
+    report, such as Mocha's TAP output, when the test command selects it.
+    """
+    for name in (preferred, *(candidate for candidate in PARSERS if candidate != preferred)):
         records, found = PARSERS[name](text)
-        if not found:
-            continue
-        for reported, statuses in records.items():
-            merged.setdefault(reported, set()).update(statuses)
-    return merged
+        if found:
+            return records
+    return {}
 
 
 def write_reward(log_dir: Path, reward: int, report_lines: list[str]) -> None:

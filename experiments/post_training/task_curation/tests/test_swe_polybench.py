@@ -13,24 +13,22 @@ from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets import swe_polybench
-from experiments.post_training.task_curation.datasets.swe_polybench import (
-    convert,
-    golden_fix,
-    sources,
-)
+from experiments.post_training.task_curation.datasets.swe_polybench import convert, golden_fix, sources
 
 INSTANCE = "sveltejs__svelte-416"
 DIGEST = "sha256:" + "0" * 64
+RELEASED_TEST = "packages/svelte/tests/runtime-runes/suite/a.test.js"
 TEST_PATCH = (
-    "diff --git a/packages/svelte/tests/runtime-runes/suite/a.test.js "
-    "b/packages/svelte/tests/runtime-runes/suite/a.test.js\n"
-    "--- a/packages/svelte/tests/runtime-runes/suite/a.test.js\n"
-    "+++ b/packages/svelte/tests/runtime-runes/suite/a.test.js\n"
+    f"diff --git a/{RELEASED_TEST} b/{RELEASED_TEST}\n"
+    f"--- a/{RELEASED_TEST}\n"
+    f"+++ b/{RELEASED_TEST}\n"
     "@@ -1 +1,2 @@\n"
     " existing();\n"
     "+added();\n"
 )
 GOLD_PATCH = "--- a/src/x.js\n+++ b/src/x.js\n@@ -1 +1 @@\n-a\n+b\n"
+FAIL_TO_PASS = ["generate shared helpers computed-values-function-dependency"]
+PASS_TO_PASS = ["parse binding", "generate shared helpers if-block-elseif"]
 
 
 def _row(**overrides) -> RawRow:
@@ -54,7 +52,9 @@ def _row(**overrides) -> RawRow:
 
 @pytest.fixture(autouse=True)
 def published_image(monkeypatch):
-    monkeypatch.setattr(swe_polybench, "PUBLISHED_IMAGES", {INSTANCE: {"tag": "v1.1", "digest": DIGEST}})
+    monkeypatch.setattr(
+        swe_polybench, "PUBLISHED_IMAGES", {INSTANCE: swe_polybench.PublishedImage(tag="v1.1", digest=DIGEST)}
+    )
 
 
 def _convert(row: RawRow | None = None) -> TaskSpec:
@@ -79,22 +79,9 @@ def test_the_task_runs_in_the_released_image_and_its_own_test_command():
 def test_the_instruction_carries_the_issue_and_the_released_ids():
     prompt = _convert().context.events[0].content
     assert "`{@render}` ignores a snippet argument." in prompt
-    assert "generate shared helpers computed-values-function-dependency" in prompt
+    assert FAIL_TO_PASS[0] in prompt
     assert "2 further tests must keep passing." in prompt
     assert "upstream fix" in prompt
-
-
-def test_the_verifier_reads_every_field_it_grades_from_its_own_resources():
-    task = _convert()
-    resources = {resource.path: resource_bytes(resource) for resource in task.resources.verifier}
-    assert set(resources) == {"swe_polybench_grade.py", "config.json"}
-    config = json.loads(resources["config.json"])
-    assert config["fail_to_pass"] == ["generate shared helpers computed-values-function-dependency"]
-    assert config["pass_to_pass"] == ["parse binding", "generate shared helpers if-block-elseif"]
-    assert config["test_patch"] == TEST_PATCH
-    assert config["parser"] == "mocha"
-    assert config["gold_patch"] == GOLD_PATCH
-    assert config["workdir"] == "/testbed"
 
 
 def test_an_unpublished_image_leaves_the_row_without_an_environment(monkeypatch):
@@ -179,7 +166,14 @@ MOCHA_FAIL = json.dumps(
         "failures": [{"fullTitle": "adds a snippet argument"}],
     }
 )
-MOCHA_JEST_FILE = json.dumps(
+MOCHA_RELEASED_TITLES = json.dumps(
+    {
+        "stats": {"passes": 3, "failures": 0},
+        "passes": [{"fullTitle": title} for title in (*FAIL_TO_PASS, *PASS_TO_PASS)],
+        "failures": [],
+    }
+)
+JEST_PASS = json.dumps(
     {
         "numFailedTestSuites": 0,
         "testResults": [
@@ -195,21 +189,7 @@ MOCHA_JEST_FILE = json.dumps(
 )
 TAP_OUTPUT = "TAP version 13\nok 7 adds a snippet argument\nok 8 keeps parsing\n"
 
-
-def _fixture_repository(tmp_path: Path, report: str) -> tuple[Path, str]:
-    """A repository whose ``run-tests`` prints the report the runner would produce."""
-    repository = tmp_path / "repo"
-    (repository / "tests").mkdir(parents=True)
-    (repository / "tests/a.test.js").write_text("test('old');\n")
-    (repository / "run-tests").write_text(f"#!/bin/bash\ncat <<'REPORT'\n{report}\nREPORT\n")
-    (repository / "run-tests").chmod(0o755)
-    _git(repository, "init", "--quiet")
-    _git(repository, "add", ".")
-    _git(repository, "commit", "--quiet", "-m", "before")
-    return repository, _git(repository, "rev-parse", "HEAD").strip()
-
-
-TEST_PATCH_FIXTURE = (
+FIXTURE_PATCH = (
     "diff --git a/tests/a.test.js b/tests/a.test.js\n"
     "--- a/tests/a.test.js\n"
     "+++ b/tests/a.test.js\n"
@@ -219,59 +199,103 @@ TEST_PATCH_FIXTURE = (
 )
 
 
-def _grade(tmp_path: Path, repository: Path, *, base_commit: str, parser: str = "mocha") -> str:
-    tests = tmp_path / "tests"
+def _fixture_repository(root: Path, report: str, files: dict[str, str] | None = None) -> tuple[Path, str]:
+    """A repository whose ``run-tests`` prints the report a runner would produce."""
+    repository = root / "repo"
+    for path, content in (files or {"tests/a.test.js": "test('old');\n"}).items():
+        target = repository / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    (repository / "run-tests").write_text(f"#!/bin/bash\ncat <<'REPORT'\n{report}\nREPORT\n")
+    (repository / "run-tests").chmod(0o755)
+    _git(repository, "init", "--quiet")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "--quiet", "-m", "before")
+    return repository, _git(repository, "rev-parse", "HEAD").strip()
+
+
+def _config(repository: Path, base_commit: str, root: Path, *, parser: str = "mocha") -> dict:
+    return {
+        "workdir": str(repository),
+        "base_commit": base_commit,
+        "base_commit_file": str(root / "base-commit"),
+        "test_patch": FIXTURE_PATCH,
+        "test_command": "./run-tests",
+        "timeout_seconds": 60,
+        "parser": parser,
+        "fail_to_pass": ["adds a snippet argument"],
+        "pass_to_pass": ["keeps parsing"],
+        "gold_patch": "",
+    }
+
+
+def _grade(root: Path, repository: Path, config: dict) -> str:
+    tests = root / "tests"
     tests.mkdir(parents=True, exist_ok=True)
     (tests / "swe_polybench_grade.py").write_bytes((swe_polybench.HERE / "swe_polybench_grade.py").read_bytes())
-    (tests / "config.json").write_text(
-        json.dumps(
-            {
-                "workdir": str(repository),
-                "base_commit": base_commit,
-                "base_commit_file": str(tmp_path / "base-commit"),
-                "test_patch": TEST_PATCH_FIXTURE,
-                "test_command": "./run-tests --reporter json",
-                "timeout_seconds": 60,
-                "parser": parser,
-                "fail_to_pass": ["adds a snippet argument"],
-                "pass_to_pass": ["keeps parsing"],
-                "gold_patch": "",
-            }
-        )
-    )
-    logs = tmp_path / "logs"
+    (tests / "config.json").write_text(json.dumps(config))
+    logs = root / "logs"
     subprocess.run(
-        ("python3", str(tests / "swe_polybench_grade.py"), str(tests), str(repository), str(logs)),
-        check=True,
+        ("python3", str(tests / "swe_polybench_grade.py"), str(tests), str(repository), str(logs)), check=True
     )
     return (logs / "reward.txt").read_text().strip()
 
 
 def test_the_verifier_rewards_a_passing_report_and_zero_for_a_failing_one(tmp_path):
     passing, commit = _fixture_repository(tmp_path / "pass", MOCHA_PASS)
-    assert _grade(tmp_path / "pass", passing, base_commit=commit) == "1"
+    assert _grade(tmp_path / "pass", passing, _config(passing, commit, tmp_path / "pass")) == "1"
+
     failing, failing_commit = _fixture_repository(tmp_path / "fail", MOCHA_FAIL)
-    assert _grade(tmp_path / "fail", failing, base_commit=failing_commit) == "0"
+    assert _grade(tmp_path / "fail", failing, _config(failing, failing_commit, tmp_path / "fail")) == "0"
     report = (tmp_path / "fail/logs/control_report.txt").read_text()
     assert "F2P\tmissing\tadds a snippet argument" in report
 
 
-def test_the_verifier_accepts_the_release_id_conventions_of_each_runner(tmp_path):
-    jest, jest_commit = _fixture_repository(tmp_path / "jest", MOCHA_JEST_FILE)
-    assert _grade(tmp_path / "jest", jest, base_commit=jest_commit, parser="jest") == "1"
+def test_the_verifier_reads_the_id_convention_of_each_released_runner(tmp_path):
+    jest, jest_commit = _fixture_repository(tmp_path / "jest", JEST_PASS)
+    assert _grade(tmp_path / "jest", jest, _config(jest, jest_commit, tmp_path / "jest", parser="jest")) == "1"
     tap, tap_commit = _fixture_repository(tmp_path / "tap", TAP_OUTPUT)
-    assert _grade(tmp_path / "tap", tap, base_commit=tap_commit, parser="tap") == "1"
+    assert _grade(tmp_path / "tap", tap, _config(tap, tap_commit, tmp_path / "tap", parser="tap")) == "1"
 
 
 def test_the_verifier_restores_an_edited_test_file_before_it_grades(tmp_path):
     repository, commit = _fixture_repository(tmp_path, MOCHA_PASS)
     (repository / "tests/a.test.js").write_text("test('tampered');\n")
-    assert _grade(tmp_path, repository, base_commit=commit) == "1"
+    assert _grade(tmp_path, repository, _config(repository, commit, tmp_path)) == "1"
     assert (repository / "tests/a.test.js").read_text() == "test('old');\ntest('adds a snippet argument');\n"
 
 
 def test_the_verifier_refuses_to_grade_without_a_checkout(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
-    assert _grade(tmp_path, empty, base_commit="deadbeef") == "0"
+    assert _grade(tmp_path, empty, _config(empty, "deadbeef", tmp_path)) == "0"
     assert "no git checkout" in (tmp_path / "logs/control_report.txt").read_text()
+
+
+def test_the_shipped_verifier_and_its_configuration_grade_the_task_they_belong_to(tmp_path):
+    """Drive the task's own shipped resources, so a mis-keyed configuration cannot pass unnoticed."""
+    released = {RELEASED_TEST: "existing();\n"}
+    repository, commit = _fixture_repository(tmp_path, MOCHA_RELEASED_TITLES, released)
+    resources = {resource.path: resource_bytes(resource) for resource in _convert().resources.verifier}
+    config = json.loads(resources["config.json"])
+    config.update(
+        {
+            "workdir": str(repository),
+            "base_commit": commit,
+            "base_commit_file": str(tmp_path / "base-commit"),
+            "test_command": "./run-tests",
+            "test_patch": TEST_PATCH,
+            "gold_patch": "",
+        }
+    )
+    tests = tmp_path / "tests"
+    tests.mkdir(exist_ok=True)
+    for path, payload in resources.items():
+        (tests / path).write_bytes(payload)
+    (tests / "config.json").write_text(json.dumps(config))
+    logs = tmp_path / "logs"
+    subprocess.run(
+        ("python3", str(tests / "swe_polybench_grade.py"), str(tests), str(repository), str(logs)), check=True
+    )
+    assert (logs / "reward.txt").read_text().strip() == "1"
+    assert FAIL_TO_PASS[0] in (logs / "test_output.txt").read_text()
