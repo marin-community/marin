@@ -1943,22 +1943,29 @@ async def close_group_members(
     """
     failures: list[BaseException] = []
     try:
-        results = await asyncio.gather(*(member._close_local() for member in members), return_exceptions=True)
-        failures.extend(result for result in results if isinstance(result, BaseException))
+        failures.extend(
+            _teardown_failures(
+                await asyncio.gather(*(member._close_local() for member in members), return_exceptions=True)
+            )
+        )
         for monitor in monitors:
             if not monitor.done():
                 monitor.cancel()
-        failures.extend(
-            failure
-            for failure in await asyncio.gather(*monitors, return_exceptions=True)
-            if not isinstance(failure, asyncio.CancelledError)
-        )
+        failures.extend(_teardown_failures(await asyncio.gather(*monitors, return_exceptions=True)))
     finally:
         if admission is not None and admission_handle is not None:
             admission.release(admission_handle)
-    raised = [failure for failure in failures if not isinstance(failure, asyncio.CancelledError)]
-    if raised:
-        raise BaseExceptionGroup("Local task cleanup failed", raised)
+    if failures:
+        raise BaseExceptionGroup("Local task cleanup failed", failures)
+
+
+def _teardown_failures(results: Sequence[object]) -> list[BaseException]:
+    """The teardown results worth reporting, ignoring values, cancellation and already-closed machines."""
+    return [
+        result
+        for result in results
+        if isinstance(result, BaseException) and not isinstance(result, (asyncio.CancelledError, MachineTerminated))
+    ]
 
 
 def _log_task_failure(task: asyncio.Task) -> None:
