@@ -128,7 +128,7 @@ Flag contradictions or missing quantities that prevent a unique numeric answer.
 """
 
 
-def extract_fields(row: RawRow, keys: Sequence[str]) -> dict[str, Any]:
+def _fields(row: RawRow, keys: Sequence[str]) -> dict[str, Any]:
     return {key: row.data[key] for key in keys if key in row.data}
 
 
@@ -155,7 +155,7 @@ def convert_aime_1983_2024(row: RawRow, _context: ConversionContext) -> TaskSpec
         row,
         prompt=row.data.get("Question"),
         answer=row.data.get("Answer"),
-        evidence=extract_fields(row, ("ID", "Year", "Problem Number", "Part")),
+        evidence=_fields(row, ("ID", "Year", "Problem Number", "Part")),
     )
 
 
@@ -175,7 +175,7 @@ def convert_asdiv(row: RawRow, _context: ConversionContext) -> TaskSpec | Import
         row,
         prompt=f"{body}\n\n{question}",
         answer=ASDIV_UNITS.sub("", str(answer)),
-        evidence=extract_fields(row, ("Answer", "Formula", "Solution-Type", "Source", "Grade", "ID")),
+        evidence=_fields(row, ("Answer", "Formula", "Solution-Type", "Source", "Grade", "ID")),
     )
 
 
@@ -183,7 +183,7 @@ def convert_dapo_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     messages, reward = row.data.get("prompt"), row.data.get("reward_model")
     if not isinstance(messages, list) or not messages or not isinstance(reward, dict) or "ground_truth" not in reward:
         return source_defect("missing_prompt_or_reference", "prompt messages and reward_model ground_truth are required")
-    evidence = extract_fields(row, ("reward_model", "data_source", "ability", "extra_info"))
+    evidence = _fields(row, ("reward_model", "data_source", "ability", "extra_info"))
     return _message_math_task(row, messages, str(reward["ground_truth"]), evidence)
 
 
@@ -244,7 +244,7 @@ DEEPSCALER_REJECTED_PROBLEMS: frozenset[str] = frozenset(
 def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     problem, reference = row.data.get("problem"), row.data.get("answer")
     if not isinstance(problem, str):
-        return math_answer_task(row, prompt=problem, answer=reference, evidence=extract_fields(row, SOLUTION_FIELDS))
+        return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
     key = _problem_key(problem)
     if key in DEEPSCALER_REJECTED_PROBLEMS:
         return source_defect(
@@ -252,13 +252,13 @@ def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | I
         )
     corrected = DEEPSCALER_REFERENCE_FIXES.get(key)
     if corrected is None or corrected == reference:
-        return math_answer_task(row, prompt=problem, answer=reference, evidence=extract_fields(row, SOLUTION_FIELDS))
+        return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
     # A hand-verified wrong label: grade against the corrected value and keep the shipped label as evidence.
     return math_answer_task(
         row,
         prompt=problem,
         answer=corrected,
-        evidence={**extract_fields(row, SOLUTION_FIELDS), "shipped_reference": reference},
+        evidence={**_fields(row, SOLUTION_FIELDS), "shipped_reference": reference},
     )
 
 
@@ -277,7 +277,7 @@ def convert_hendrycks_math(row: RawRow, _context: ConversionContext) -> TaskSpec
         row,
         prompt=row.data.get("problem"),
         answer=solution,
-        evidence=extract_fields(row, SOLUTION_FIELDS),
+        evidence=_fields(row, SOLUTION_FIELDS),
         answer_format=BOXED_ANSWER_FORMAT,
     )
 
@@ -312,7 +312,7 @@ def convert_rlvr_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     messages, expected = row.data.get("messages"), row.data.get("ground_truth")
     if not isinstance(messages, list) or not messages or not isinstance(expected, str):
         return source_defect("missing_prompt_or_reference", "messages and ground_truth strings are required")
-    return _message_math_task(row, messages, expected, extract_fields(row, ("dataset", "constraint_type", "constraint")))
+    return _message_math_task(row, messages, expected, _fields(row, ("dataset", "constraint_type", "constraint")))
 
 
 def convert_svamp(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:

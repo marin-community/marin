@@ -12,7 +12,7 @@ SkyRL source that grades those references.
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from fractions import Fraction
@@ -29,7 +29,6 @@ from verifyit.modes.grade_math import split_math_members
 from experiments.post_training.task_curation.datasets.skyrl.math import (
     SOLUTION_FIELDS,
     MathSource,
-    extract_fields,
     math_source,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
@@ -469,6 +468,11 @@ def repair(
     return derivation
 
 
+def _evidence_fields(row: RawRow, keys: Sequence[str]) -> dict[str, Any]:
+    """Select the evidence columns the row actually carries."""
+    return {key: row.data[key] for key in keys if key in row.data}
+
+
 def _symbolic_nondimensionalization_task(row: RawRow, question: str, shipped: str) -> TaskSpec | ImportRejection:
     if not all(name in question for name in ("a_{1}", "a_{2}", "a_{3}")):
         return source_defect("invalid_question", "Symbolic nondimensionalization requires the three coefficients")
@@ -482,7 +486,7 @@ def _symbolic_nondimensionalization_task(row: RawRow, question: str, shipped: st
         row,
         prompt=f"{question}\n\n{HARDMATH_POSITIVE_PREMISE}",
         answer=boxed.removeprefix(r"\epsilon="),
-        evidence=extract_fields(row, ("question", *SOLUTION_FIELDS)),
+        evidence=_evidence_fields(row, ("question", *SOLUTION_FIELDS)),
         positive_symbols=HARDMATH_SYMBOLIC_COEFFICIENTS,
     )
 
@@ -532,7 +536,7 @@ def convert_hardmath(row: RawRow, _context: ConversionContext) -> TaskSpec | Imp
     assert question_type is not None
     # The shipped answer is a numerical fit over a finite window, so it is kept as evidence only.
     evidence = {
-        **extract_fields(row, SOLUTION_FIELDS),
+        **_evidence_fields(row, SOLUTION_FIELDS),
         "shipped_reference": shipped,
         "derived_reference": derivation.detail,
     }
