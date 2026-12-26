@@ -12,14 +12,17 @@ owned by that machine.
 
 import fcntl
 import json
+import logging
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
 from shellbox.machine import MachineStartupRefused, UnsupportedMachineSpec
+
+logger = logging.getLogger(__name__)
 
 ROOT_IMAGE_USERS = ("0", "0:0", "root", "root:root")
 
@@ -29,6 +32,16 @@ UNPACK_LOCK_PREFIX = "unpack-"
 """Digest-keyed unpack lock files, one per distinct image, beside the cached rootfs trees."""
 UNPACK_TREE_PREFIX = "rootfs-"
 """Cached unpacked rootfs trees, one directory per distinct manifest digest."""
+
+
+@dataclass(frozen=True)
+class OCIImageDefaults:
+    """A prepared image's verified OCI process defaults, which need no unpacked tree."""
+
+    environment: dict[str, str]
+    workdir: str
+    entrypoint: tuple[str, ...]
+    arguments: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -42,7 +55,7 @@ class PreparedLocalImage:
     arguments: tuple[str, ...]
 
 
-def image_process_defaults(image: PreparedImage) -> PreparedLocalImage:
+def image_process_defaults(image: PreparedImage) -> OCIImageDefaults:
     """Read a prepared image's verified OCI process defaults without unpacking it.
 
     Validates the image's platform, user, environment and working directory, so an
@@ -62,8 +75,7 @@ def image_process_defaults(image: PreparedImage) -> PreparedLocalImage:
     workdir = process.get("WorkingDir") or "/"
     if not PurePosixPath(workdir).is_absolute() or "\0" in workdir:
         raise ValueError("OCI working directory must be absolute")
-    return PreparedLocalImage(
-        root=Path(),
+    return OCIImageDefaults(
         environment=environment,
         workdir=workdir,
         entrypoint=tuple(process.get("Entrypoint") or ()),
@@ -124,35 +136,34 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
         # One process unpacks this digest; concurrent callers wait here for it and
         # then reuse or rebuild what landed.
         fcntl.flock(descriptor, fcntl.LOCK_EX)
+        root = None
         if tree.exists():
             try:
                 root = _verified_unpacked_root(tree, image.manifest_digest)
-            except (FileNotFoundError, ValueError, KeyError, IndexError, json.JSONDecodeError):
+            except (FileNotFoundError, ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError):
                 # A killed owner can leave a partial tree it never verified: the
                 # lock holder that finds it wipes it and unpacks again, so one
                 # hard death never poisons the digest for every later start. A
                 # failed removal propagates here, where the tree is the subject.
                 shutil.rmtree(tree)
-            else:
-                return replace(defaults, root=root)
-        try:
-            root = _unpack(image, tree, umoci)
-        except BaseException:
-            # Removing the failed unpack must not mask its error. A removal that
-            # fails leaves a tree the next lock holder's verification wipes.
-            shutil.rmtree(tree, ignore_errors=True)
-            raise
-        return replace(defaults, root=root)
+        if root is None:
+            try:
+                root = _unpack(image, tree, umoci)
+            except BaseException:
+                # Removing the failed unpack must not mask its error. A removal that
+                # fails leaves a tree the next lock holder's verification wipes.
+                try:
+                    shutil.rmtree(tree)
+                except OSError as cleanup_error:
+                    logger.warning("Could not remove the failed unpack at %s: %s", tree, cleanup_error)
+                raise
+        return PreparedLocalImage(
+            root=root,
+            environment=defaults.environment,
+            workdir=defaults.workdir,
+            entrypoint=defaults.entrypoint,
+            arguments=defaults.arguments,
+        )
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
-
-
-def copy_rootfs(source: Path, target: Path) -> Path:
-    """Copy a cached read-only rootfs tree into a private writable ``target`` directory.
-
-    The caller owns and removes ``target``. Symlinks are copied as links rather
-    than followed.
-    """
-    shutil.copytree(source, target, symlinks=True)
-    return target

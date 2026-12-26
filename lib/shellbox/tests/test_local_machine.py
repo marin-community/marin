@@ -1774,12 +1774,7 @@ def executable_oci_image(oci_image, busybox_layer):
 def test_image_machines_unpack_once_per_digest_and_write_privately(
     tmp_path, executable_oci_image, umoci_unpack_calls, umoci_path
 ):
-    """Two machines of one digest share one node unpack and keep private writes.
-
-    The first create unpacks the digest into the node cache; the second reuses that
-    tree, and each machine's writes land in its own private root, not in the shared
-    cache.
-    """
+    """Two machines of one digest share one node unpack and keep private writes."""
     factory = make_factory(umoci=umoci_path, image_cache=tmp_path / "cache")
     image = executable_oci_image
     spec = MachineSpec(image, workdir="/app", network=NetworkPolicy.DENY)

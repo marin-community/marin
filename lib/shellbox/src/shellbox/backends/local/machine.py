@@ -42,7 +42,6 @@ from shellbox.backends.local.images import (
     ROOT_IMAGE_USERS,
     UNPACK_CACHE_SUBDIR,
     PreparedLocalImage,
-    copy_rootfs,
     unpack_cached_rootfs,
 )
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
@@ -1575,7 +1574,9 @@ class LocalMachineFactory(MachineFactory):
         copying: asyncio.Task[Path] | None = None
         try:
             cached = await asyncio.shield(preparation)
-            copying = asyncio.create_task(asyncio.to_thread(copy_rootfs, cached.root, bundle / "rootfs"))
+            copying = asyncio.create_task(
+                asyncio.to_thread(shutil.copytree, cached.root, bundle / "rootfs", symlinks=True)
+            )
             root = await asyncio.shield(copying)
             effective = replace(spec, workdir=spec.workdir or cached.workdir)
             machine = LocalMachine(

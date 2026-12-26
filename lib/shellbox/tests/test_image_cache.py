@@ -148,7 +148,6 @@ def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(
     # The holder re-unpacked rather than trusting the partial tree.
     assert not (cached.root / "partial").exists()
     assert (tree / "umoci.json").is_file()
-    # The rebuilt tree verifies, so the next caller reuses it instead of unpacking.
     assert unpack_cached_rootfs(layered_oci_image, cache, umoci_path).root == cached.root
     assert len(umoci_unpack_calls) == 1, "the rebuilt tree must verify for the second caller"
 
