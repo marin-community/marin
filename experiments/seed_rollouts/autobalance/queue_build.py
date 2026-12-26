@@ -27,6 +27,7 @@ how many shards each of the three exclusions removed.
 import argparse
 import base64
 import json
+from collections import Counter
 
 import pyarrow.parquet as pq
 from connectrpc.code import Code
@@ -60,6 +61,74 @@ PLAN_COLUMNS = (
     "runner_stream",
     "tools_enabled",
 )
+
+FACET_SOURCE = "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k"
+FACET_HOLD = StoragePath(
+    "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222" "/held_sources/facet-terminal-dispatch-hold-2025"
+)
+SPLIT_SUFFIX = "--s"
+
+
+def split_rows(
+    rows: list[dict], *, target_tasks: int, min_tasks: int, claimed: set[str]
+) -> tuple[list[dict], dict[str, list[dict]], dict]:
+    """Refine unclaimed shards into smaller ones without changing the tasks they cover.
+
+    A shard writes its rollout only when the whole shard finishes, so a long shard hides hours of completed
+    work. Splitting keeps every task exactly once while letting results land sooner: each child carries a
+    contiguous chunk of its parent's (task_ids, task_keys) and a derived shard id. A shard a claimant holds
+    is left untouched, because its lease names the parent id.
+    """
+    out: list[dict] = []
+    by_parent: dict[str, list[dict]] = {}
+    for row in rows:
+        task_keys = list(row.get("task_keys") or ())
+        if row["shard_id"] in claimed or target_tasks <= 0 or len(task_keys) < min_tasks:
+            out.append(row)
+            continue
+        task_ids = list(row.get("task_ids") or ())
+        if len(task_ids) != len(task_keys):
+            raise ValueError(f"Shard {row['shard_id']} has {len(task_ids)} task ids for {len(task_keys)} task keys")
+        bounds = range(0, len(task_keys), target_tasks)
+        if len(bounds) < 2:
+            out.append(row)
+            continue
+        children: list[dict] = []
+        for index, start in enumerate(bounds, start=1):
+            child = dict(row)
+            child["shard_id"] = f"{row['shard_id']}{SPLIT_SUFFIX}{index:03d}"
+            child["task_ids"] = task_ids[start : start + target_tasks]
+            child["task_keys"] = task_keys[start : start + target_tasks]
+            children.append(child)
+        by_parent[row["shard_id"]] = children
+        out.extend(children)
+    summary = {
+        "target_tasks": target_tasks,
+        "min_tasks": min_tasks,
+        "parents_split": len(by_parent),
+        "child_shards": sum(len(children) for children in by_parent.values()),
+    }
+    return out, by_parent, summary
+
+
+def check_split_coverage(parents: list[dict], by_parent: dict[str, list[dict]]) -> None:
+    """Every task key of a split parent appears in exactly one of its children, and child ids are unique."""
+    children = [child for entries in by_parent.values() for child in entries]
+    ids = [child["shard_id"] for child in children]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Split produced a repeated shard id")
+    seen: dict[str, str] = {}
+    for child in children:
+        for key in child["task_keys"]:
+            owner = seen.setdefault(str(key), child["shard_id"])
+            if owner != child["shard_id"]:
+                raise ValueError(f"Task key {key} appears in {owner} and {child['shard_id']}")
+    by_id = {row["shard_id"]: row for row in parents}
+    for parent_id, entries in by_parent.items():
+        expected = sorted(str(key) for key in by_id[parent_id]["task_keys"])
+        covered = sorted(str(key) for child in entries for key in child["task_keys"])
+        if covered != expected:
+            raise ValueError(f"Split of {parent_id} covers {len(covered)} of {len(expected)} task keys")
 
 
 def _stems(directory: StoragePath, suffix: str) -> set[str]:
@@ -235,6 +304,22 @@ def select_rows(
     return kept, counts
 
 
+def size_summary(rows: list[dict]) -> dict:
+    """Task-count distribution of the rows about to be published."""
+    sizes = sorted(len(row.get("task_keys") or ()) for row in rows)
+    if not sizes:
+        return {"shards": 0}
+    middle = sizes[len(sizes) // 2]
+    return {
+        "shards": len(sizes),
+        "tasks": sum(sizes),
+        "mean": round(sum(sizes) / len(sizes), 1),
+        "p50": middle,
+        "max": sizes[-1],
+        "min": sizes[0],
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--teacher", required=True, help="the pool manifest's teacher label")
@@ -272,14 +357,39 @@ def main() -> None:
         action="store_true",
         help="skip slices whose recorded root is no longer running (needs root names in the map)",
     )
+    parser.add_argument(
+        "--split-target-tasks",
+        type=int,
+        default=0,
+        help="refine unclaimed shards into chunks of about this many tasks (0 keeps shards as they are)",
+    )
+    parser.add_argument(
+        "--split-min-tasks",
+        type=int,
+        default=200,
+        help="only shards with at least this many tasks are refined",
+    )
     args = parser.parse_args()
 
     configure_coreweave_s3()
     out_root = StoragePath(args.out_root)
     pool_rows = read_pool(args.pool_manifest, args.teacher)
     excluded_sources = set(args.exclude_source)
-    excluded_rows = [row for row in pool_rows if row["source"] in excluded_sources]
-    rows = [row for row in pool_rows if row["source"] not in excluded_sources]
+    facet_release = None
+    if any(row["source"] == FACET_SOURCE for row in pool_rows):
+        marker = FACET_HOLD / "repair-released.json"
+        if marker.exists():
+            facet_release = json.loads(marker.read_text())
+    excluded_rows = []
+    rows = []
+    for row in pool_rows:
+        facet_allowed = row["source"] != FACET_SOURCE or (
+            facet_release is not None
+            and row["pool"] == facet_release["pool"]
+            and row["pool_revision"] == facet_release["pool_revision"]
+            and row["shard_id"].startswith("v95-facet-atlas-v1-")
+        )
+        (rows if row["source"] not in excluded_sources and facet_allowed else excluded_rows).append(row)
     routed = 0
     backend = None
     if args.routing_file is not None:
@@ -346,9 +456,7 @@ def main() -> None:
         "claimed": len(claimed),
         "counts": {**counts, **{f"bucket_{name}": len(ids) for name, ids in buckets.items()}},
         "clashes": clashes[:20],
-        "excluded_sources": {
-            source: sum(1 for row in excluded_rows if row["source"] == source) for source in sorted(excluded_sources)
-        },
+        "excluded_sources": dict(sorted(Counter(row["source"] for row in excluded_rows).items())),
         "excluded_shards": len(excluded_ids),
         "routed_backend": backend,
         "routed_shards": routed,
@@ -358,6 +466,16 @@ def main() -> None:
     if clashes:
         print(json.dumps(receipt, indent=1, sort_keys=True), flush=True)
         raise SystemExit(2)
+    plan_rows = kept
+    split_summary = None
+    if args.split_target_tasks:
+        plan_rows, by_parent, split_summary = split_rows(
+            kept, target_tasks=args.split_target_tasks, min_tasks=args.split_min_tasks, claimed=claimed
+        )
+        check_split_coverage(kept, by_parent)
+    receipt["split"] = split_summary
+    receipt["plan_shards"] = len(plan_rows)
+    receipt["shard_tasks"] = size_summary(plan_rows)
     if args.apply and not kept:
         # Nothing is unowned while the reserved slab is live: drop the plan so no claim can be made.
         for name in ("plan.json", "plan.jsonl"):
@@ -370,7 +488,7 @@ def main() -> None:
         return
     if args.apply:
         plan = queue.publish(
-            kept,
+            plan_rows,
             release=args.release,
             source=args.pool_manifest,
             completed_root=f"{str(out_root).rstrip('/')}/rollouts",
