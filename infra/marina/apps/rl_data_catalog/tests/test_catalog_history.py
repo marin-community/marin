@@ -21,6 +21,7 @@ APP = "catalog_history"
 FIRST_LOAD = "load-history-1"
 SECOND_LOAD = "load-history-2"
 V2_LOAD = "load-history-v2"
+V2_SECOND_LOAD = "load-history-v2-2"
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,8 @@ def test_legacy_history_lists_every_retained_load(client: TestClient) -> None:
     assert (first["available_sources"], first["pending_sources"], first["total_tasks"]) == (1, 1, 120)
     # An Excluded source admits nothing even though its row carries a population.
     assert (second["available_sources"], second["excluded_sources"], second["total_tasks"]) == (1, 1, 120)
+    # One source was carried by both retained loads; the other two by one each.
+    assert payload["revision_counts"] == [{"revisions": 1, "sources": 2}, {"revisions": 2, "sources": 1}]
 
 
 def test_v2_loads_replace_the_legacy_history(client: TestClient, seeded: Engine) -> None:
@@ -142,3 +145,32 @@ def test_v2_loads_replace_the_legacy_history(client: TestClient, seeded: Engine)
             "total_tasks": 900,
         }
     ]
+    assert payload["revision_counts"] == []
+
+
+def test_v2_revision_counts_follow_retained_loads(client: TestClient, seeded: Engine) -> None:
+    with seeded.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO atlas_v2_loads (load_id, main_commit_sha, run_id, available_sources, drifted_sources, "
+                "pending_sources, excluded_sources, deprecated_sources, total_tasks, open_action_items_json, "
+                "created_at) VALUES (:load_id, :sha, :run_id, 4, 0, 0, 0, 0, 1000, '[]'::jsonb, "
+                "'2026-12-02T00:00:00+00:00')"
+            ),
+            {"load_id": V2_SECOND_LOAD, "sha": "e" * 40, "run_id": str(uuid4())},
+        )
+        for load_id, source_id in [
+            (V2_LOAD, "Marin:carried"),
+            (V2_SECOND_LOAD, "Marin:carried"),
+            (V2_SECOND_LOAD, "Marin:new"),
+        ]:
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_v2_load_sources (load_id, source_id, status, receipts_json) "
+                    "VALUES (:load_id, :source_id, 'Available', '{}'::jsonb)"
+                ),
+                {"load_id": load_id, "source_id": source_id},
+            )
+
+    payload = client.get("/catalog-history").json()
+    assert payload["revision_counts"] == [{"revisions": 1, "sources": 1}, {"revisions": 2, "sources": 1}]

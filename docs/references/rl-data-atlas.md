@@ -66,19 +66,22 @@ assessment page shows the curation associated with its selected grade.
 The landing page opens on a dashboard of stat tiles and one switchable chart
 panel, then the source table. The tiles report Available sources, admitted
 tasks, the TRAIN and EVAL task split, Pending and Excluded sources, and the
-served catalog load with the Atlas build date. Every figure is derived from the
+serving Atlas revision with its build date. Every figure is derived from the
 catalog payload the page already loads. The panels are **Tasks by source**
-(admitted tasks, split by use), **Train / eval** (tasks and sources), **Origins**
-(sources per origin), **Status** (sources per lifecycle status) and **Ingest
-history** (admitted tasks at each retained catalog load). The chosen panel is
-kept in the URL hash as `chart`, each panel offers **Show as table**, and the
-status tiles filter the table.
+(admitted tasks, split by use), **Train / eval** (tasks and sources), **Ingest
+history** (admitted tasks at each retained catalog load), **Revisions** (sources
+by the number of retained loads that carried them), **Origins** (sources per
+origin) and **Status** (sources per lifecycle status). The chosen panel is kept
+in the URL hash as `chart`, each panel offers **Show as table**, and the status
+tiles filter the table.
 
 **Ingest history** reads `/api/catalog-history`. An Atlas v2 deployment reports
 the source and task totals each frozen catalog load recorded; an older catalog
 reports the loads it retains together with the status counts and admitted tasks
-those loads froze. Per-source ingest dates are not stored, so no panel claims a
-per-source time series.
+those loads froze. **Revisions** comes from the same response: each retained
+catalog load is one revision of the Atlas source list on main, so the histogram
+counts how many retained revisions carried each source. Per-source ingest dates
+and per-dataset revision history are not stored, so no panel claims either.
 
 **By source** lists individual sources with their catalog, converted example
 count, training/evaluation use, current sampled quality, any independent QC the
