@@ -102,20 +102,6 @@ def _migrate_network_mode(environment: dict[str, Any]) -> None:
             environment["network_mode"] = "no-network"
 
 
-def _migrate_healthcheck_setup(environment: dict[str, Any]) -> None:
-    """Move ``environment.healthcheck`` into the importer's ``environment.setup`` command."""
-    healthcheck = environment.pop("healthcheck", None)
-    if healthcheck is None:
-        return
-    timeout = float(healthcheck.get("timeout_sec") or 600.0)
-    command = str(healthcheck["command"])
-    existing = environment.get("setup")
-    if isinstance(existing, dict):
-        command = f"{existing['command']}\n{command}"
-        timeout = max(timeout, float(existing.get("timeout_sec") or timeout))
-    environment["setup"] = {"command": command, "timeout_sec": timeout}
-
-
 def _inherit_verifier_environment(config: dict[str, Any], environment: dict[str, Any]) -> None:
     """Give a separate verifier without its own image the agent image, workdir and network mode."""
     verifier = config.setdefault("verifier", {})
@@ -138,7 +124,7 @@ def _normalize_package(directory: Path) -> float | None:
     config = tomllib.loads(path.read_text(encoding="utf-8"))
     environment = config.setdefault("environment", {})
     _migrate_network_mode(environment)
-    _migrate_healthcheck_setup(environment)
+    harbor_cohorts.healthcheck_as_setup(environment)
     _inherit_verifier_environment(config, environment)
     path.write_text(tomlkit.dumps(config), encoding="utf-8")
     setup = environment.get("setup")
