@@ -167,3 +167,15 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
+
+
+def copy_rootfs(source: Path, target: Path) -> Path:
+    """Copy a cached read-only rootfs into a private writable ``target`` the caller owns.
+
+    ``shutil.copytree`` writes each hard-linked path as its own file, so a guest write
+    through one name would not appear through the other, and it cannot create the FIFOs
+    an image may carry. GNU ``cp -a`` reproduces hard-link groups, permissions, ownership
+    and special files.
+    """
+    subprocess.run(["cp", "-a", "--", str(source), str(target)], check=True, capture_output=True, text=True)
+    return target

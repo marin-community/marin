@@ -6,8 +6,11 @@
 import hashlib
 import io
 import json
+import os
 import shutil
+import stat
 import subprocess
+import sys
 import tarfile
 from dataclasses import replace
 from pathlib import Path
@@ -16,6 +19,7 @@ import pytest
 from shellbox.backends.local.images import (
     UNPACK_CACHE_SUBDIR,
     UNPACK_TREE_PREFIX,
+    copy_rootfs,
     unpack_cached_rootfs,
 )
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
@@ -371,3 +375,21 @@ def test_identical_contexts_share_a_build_and_content_changes_rebuild(tmp_path, 
     changed = cache.prepare(DockerfileSource(contexts[1], contexts[1] / "Dockerfile"))
     assert builds == [b"first", b"changed"]
     assert changed.manifest_digest != first.manifest_digest
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="GNU cp preserves hard-link groups and FIFO entries")
+def test_copy_rootfs_preserves_hard_links_and_special_files(tmp_path):
+    """A guest write through one hard-link name is visible through the other, and a FIFO survives."""
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "original").write_text("payload")
+    os.link(source / "original", source / "alias")
+    os.mkfifo(source / "pipe")
+
+    copy = copy_rootfs(source, tmp_path / "copy")
+
+    assert os.stat(copy / "original").st_ino == os.stat(copy / "alias").st_ino
+    assert stat.S_ISFIFO(os.stat(copy / "pipe").st_mode)
+    (copy / "original").write_text("changed")
+    assert (copy / "alias").read_text() == "changed"
+    assert (source / "original").read_text() == "payload"
