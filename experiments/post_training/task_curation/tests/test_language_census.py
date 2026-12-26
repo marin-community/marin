@@ -7,7 +7,9 @@ import tarfile
 
 from experiments.post_training.task_curation.language_census import (
     ArchiveReference,
+    CohortSource,
     EvidenceStrength,
+    FrozenLoad,
     LanguageVerdict,
     SourceCensus,
     archive_files,
@@ -107,22 +109,21 @@ def test_an_archive_reference_round_trips_repo_revision_and_path():
 
 
 def test_totals_skip_folded_sources_and_non_executable_graders():
-    cohorts = {
-        "sources": {
-            "top": {"parent_source_id": None},
-            "folded": {"parent_source_id": "top"},
-            "judged": {"parent_source_id": None},
-        }
-    }
-    top = SourceCensus(source_id="top", artifact=None, executable=True)
-    top.counts["javascript:structured"] = 7
-    top.positive_controls = 2
-    folded = SourceCensus(source_id="folded", artifact=None, executable=True)
-    folded.counts["javascript:structured"] = 5
-    judged = SourceCensus(source_id="judged", artifact=None, executable=False)
-    judged.counts["javascript:structured"] = 11
+    def source(source_id: str, parent: str | None) -> CohortSource:
+        return CohortSource(source_id, "Available", "train", None, None, "unit-tests", parent)
 
-    totals = supported_totals([top, folded, judged], cohorts)
+    load = FrozenLoad(
+        "load", 67, {name: source(name, parent) for name, parent in (("top", None), ("folded", "top"), ("judged", None))}
+    )
+    top = SourceCensus(source_id="top", artifact=None, executable=True)
+    top.structured["javascript"] = 7
+    top.javascript_positive_controls = 2
+    folded = SourceCensus(source_id="folded", artifact=None, executable=True)
+    folded.structured["javascript"] = 5
+    judged = SourceCensus(source_id="judged", artifact=None, executable=False)
+    judged.structured["javascript"] = 11
+
+    totals = supported_totals([top, folded, judged], load)
 
     assert totals["javascript_structured"] == 7
     assert totals["javascript_with_positive_control"] == 2

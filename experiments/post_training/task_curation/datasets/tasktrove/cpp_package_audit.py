@@ -24,14 +24,15 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-import pyarrow.parquet as pq
-from huggingface_hub import hf_hub_download
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.post_training.task_curation.language_census import archive_files
+from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import TASKTROVE_REPO
+from experiments.post_training.task_curation.language_census import (
+    ArchiveReference,
+    iter_tasktrove_archives,
+)
 
-TASKTROVE_REPO = "open-thoughts/TaskTrove"
-TASKTROVE_REVISION = "02923004846e4e73862c20962f823a6d05100e7a"
 CPP_SUFFIXES = (".cpp", ".cc", ".cxx")
 QUOTED_INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
 ANGLE_INCLUDE = re.compile(r"^\s*#\s*include\s+<([^>]+)>", re.MULTILINE)
@@ -111,7 +112,7 @@ def created_paths(instruction: str) -> set[str]:
 
 
 def shipped_paths(files: Mapping[str, bytes]) -> set[str]:
-    """The archive-relative paths the package ships outside its test directory."""
+    """The shipped setup and environment files, with their first directory stripped."""
     paths = set()
     for name in files:
         if name.startswith(("setup_files/", "environment/")):
@@ -194,15 +195,9 @@ def audit_package(task_id: str, files: Mapping[str, bytes]) -> PackageAudit:
 
 def audit_config(config: str, report: AuditReport) -> None:
     """Audit every task in one pinned TaskTrove config."""
-    local = hf_hub_download(
-        repo_id=TASKTROVE_REPO, filename=f"{config}/tasks.parquet", revision=TASKTROVE_REVISION, repo_type="dataset"
-    )
-    index = 0
-    for batch in pq.ParquetFile(local).iter_batches(batch_size=64, columns=["task_binary"]):
-        for row in batch.to_pylist():
-            identifier = str(row.get("id") or row.get("path") or index)
-            report.add(audit_package(identifier, archive_files(row["task_binary"])))
-            index += 1
+    reference = ArchiveReference(TASKTROVE_REPO, TASKTROVE_REVISION, f"{config}/tasks.parquet")
+    for identifier, files in iter_tasktrove_archives(reference):
+        report.add(audit_package(identifier, files))
 
 
 def main() -> None:

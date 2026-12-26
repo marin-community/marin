@@ -29,14 +29,17 @@ import pyarrow.parquet as pq
 from huggingface_hub import HfApi, hf_hub_download
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.post_training.task_curation.language_census import archive_files
+from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import TASKTROVE_REPO
+from experiments.post_training.task_curation.language_census import (
+    ArchiveReference,
+    iter_tasktrove_archives,
+)
 
 CODE_CONTESTS_REPO = "ByteDance-Seed/Code-Contests-Plus"
 CODE_CONTESTS_REVISION = "96c850540fade31d384a25766461e0da6b08f5fc"
 CODE_CONTESTS_PARTS = "ccplus_1x/"
 CODE_CONTESTS_SOURCE = "CodeChef"
-TASKTROVE_REPO = "open-thoughts/TaskTrove"
-TASKTROVE_REVISION = "02923004846e4e73862c20962f823a6d05100e7a"
 TASKTROVE_CONFIG = "DCAgent__code-contests-noblock"
 HEADING = re.compile(r"^\s*#\s*(.+?)\s*$", re.MULTILINE)
 CONTEST_INFORMATION = re.compile(r"\n## Contest Information.*$", re.DOTALL)
@@ -197,24 +200,19 @@ def ccp_problems(repo: str, revision: str) -> list[ProblemRecord]:
 
 def tasktrove_problems(repo: str, revision: str, config: str) -> list[ProblemRecord]:
     """Read every TaskTrove CodeContests task's heading, statement and hidden case count."""
-    local = hf_hub_download(repo_id=repo, filename=f"{config}/tasks.parquet", revision=revision, repo_type="dataset")
+    reference = ArchiveReference(repo, revision, f"{config}/tasks.parquet")
     records: list[ProblemRecord] = []
-    index = 0
-    for batch in pq.ParquetFile(local).iter_batches(batch_size=64, columns=["task_binary"]):
-        for row in batch.to_pylist():
-            files = archive_files(row["task_binary"])
-            instruction = files.get("instruction.md", b"").decode("utf-8", "replace")
-            cases = json.loads(files.get("tests/test_data.json", b"{}").decode("utf-8", "replace") or "{}")
-            heading = first_heading(instruction)
-            records.append(
-                ProblemRecord(
-                    problem_id=heading or str(index),
-                    source="TaskTrove",
-                    statement_prefix=statement_prefix(statement_body(instruction)),
-                    case_count=len(cases.get("inputs") or []),
-                )
+    for identifier, files in iter_tasktrove_archives(reference):
+        instruction = files.get("instruction.md", b"").decode("utf-8", "replace")
+        cases = json.loads(files.get("tests/test_data.json", b"{}").decode("utf-8", "replace") or "{}")
+        records.append(
+            ProblemRecord(
+                problem_id=first_heading(instruction) or identifier,
+                source="TaskTrove",
+                statement_prefix=statement_prefix(statement_body(instruction)),
+                case_count=len(cases.get("inputs") or []),
             )
-            index += 1
+        )
     return records
 
 

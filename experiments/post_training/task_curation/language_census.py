@@ -64,6 +64,7 @@ PATCH_FILE = re.compile(r"^\+\+\+ b/(.+)$", re.MULTILINE)
 THREEJS_SOURCE = "ccore:ThreeJS-3D-Scenes-v2"
 THREEJS_MODULE = re.compile(r"\.js\b|Three\.js", re.IGNORECASE)
 JS_TEST_PATH = re.compile(r"tests/.*\.(?:js|jsx|mjs|cjs|ts|tsx)$")
+B64_KEYS = ("content_b64", "content_base64", "data_b64", "base64")
 
 
 class EvidenceStrength(StrEnum):
@@ -71,6 +72,58 @@ class EvidenceStrength(StrEnum):
 
     STRUCTURED = "structured"
     PROMPT = "prompt"
+
+
+@dataclass(frozen=True)
+class CohortSource:
+    """One source's frozen row: status, intended use, artifact and grader."""
+
+    source_id: str
+    status: str
+    intended_use: str
+    task_count: int | None
+    final_tasks_uri: str | None
+    api_grader_type: str | None
+    parent_source_id: str | None
+
+    @property
+    def executable(self) -> bool:
+        """Whether the source's verifier runs a program or a script."""
+        return self.api_grader_type in EXECUTABLE_GRADERS
+
+    @property
+    def censused(self) -> bool:
+        """Whether this source is a top-level Available train cohort."""
+        return self.status == "Available" and self.intended_use == "train"
+
+
+@dataclass(frozen=True)
+class FrozenLoad:
+    """A frozen Atlas load's declared sources."""
+
+    load_id: str
+    revision: int
+    sources: Mapping[str, CohortSource]
+
+    @classmethod
+    def from_json(cls, document: Mapping) -> FrozenLoad:
+        """Parse the census input file."""
+        return cls(
+            load_id=str(document["load_id"]),
+            revision=int(document["revision"]),
+            sources={
+                source_id: CohortSource(
+                    source_id=source_id,
+                    status=str(row.get("status") or ""),
+                    intended_use=str(row.get("intended_use") or ""),
+                    task_count=row.get("task_count"),
+                    final_tasks_uri=row.get("final_tasks_uri"),
+                    api_grader_type=row.get("api_grader_type"),
+                    parent_source_id=row.get("parent_source_id"),
+                )
+                for source_id, row in document["sources"].items()
+            },
+        )
 
 
 @dataclass(frozen=True)
@@ -89,30 +142,28 @@ class SourceCensus:
     source_id: str
     artifact: str | None
     rows: int = 0
-    counts: Counter[str] = field(default_factory=Counter)
+    structured: Counter[str] = field(default_factory=Counter)
+    prompt: Counter[str] = field(default_factory=Counter)
+    unresolved: int = 0
     evidence: Counter[str] = field(default_factory=Counter)
     executable: bool = False
-    positive_controls: int = 0
+    javascript_positive_controls: int = 0
     language_task_ids: dict[str, list[str]] = field(default_factory=dict)
     skipped: str | None = None
 
     def record(self, verdict: LanguageVerdict, task_id: str, *, positive_control: bool) -> None:
-        strength = verdict.strength.value if verdict.strength is not None else "none"
-        language = verdict.language or "none"
-        self.counts[f"{language}:{strength}"] += 1
         self.evidence[verdict.evidence] += 1
         if verdict.language is None:
+            self.unresolved += 1
             return
+        counts = self.structured if verdict.strength is EvidenceStrength.STRUCTURED else self.prompt
+        counts[verdict.language] += 1
         self.language_task_ids.setdefault(verdict.language, []).append(task_id)
-        if positive_control:
-            self.positive_controls += 1
+        if verdict.language == "javascript" and positive_control:
+            self.javascript_positive_controls += 1
 
-    def language_counts(self, strength: EvidenceStrength | None = None) -> dict[str, int]:
-        counts: Counter[str] = Counter()
-        for key, value in self.counts.items():
-            language, _, recorded = key.partition(":")
-            if strength is None or recorded == strength.value:
-                counts[language] += value
+    def language_counts(self, strength: EvidenceStrength) -> dict[str, int]:
+        counts = self.structured if strength is EvidenceStrength.STRUCTURED else self.prompt
         return dict(counts)
 
 
@@ -157,13 +208,13 @@ def resource_payload(entry: Mapping) -> bytes | None:
             return bytes(value)
         if isinstance(value, str):
             return value.encode()
-    for key in ("content_b64", "content_base64", "data_b64", "base64"):
+    for key in B64_KEYS:
         value = entry.get(key)
         if isinstance(value, str):
             try:
-                return base64.b64decode(value)
-            except ValueError:
-                return None
+                return base64.b64decode(value, validate=True)
+            except ValueError as error:
+                raise ValueError(f"Resource {entry.get('path')!r} carries invalid base64") from error
     return None
 
 
@@ -179,7 +230,7 @@ def find_resource(task: Mapping, suffix: str) -> bytes | None:
 
 
 def gold_patch_language(patch: bytes) -> str | None:
-    """The language a gold patch dominates, when it changes only one of JavaScript or TypeScript."""
+    """The language a gold patch touches more often; a tie goes to JavaScript."""
     counts: Counter[str] = Counter()
     for name in PATCH_FILE.findall(patch.decode("utf-8", "replace")):
         lowered = name.lower()
@@ -247,15 +298,16 @@ def classify_task(task: Mapping, prompt: str, source_id: str) -> LanguageVerdict
 
 
 def archive_files(blob: bytes) -> dict[str, bytes]:
-    """Decode one TaskTrove task archive into its member files."""
+    """Decode one TaskTrove task archive's member bytes, ignoring link metadata the audit does not read."""
     files: dict[str, bytes] = {}
-    with tarfile.open(fileobj=io.BytesIO(blob)) as archive:
-        for member in archive.getmembers():
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as archive:
+        for member in archive:
+            name = member.name.removeprefix("./")
             if not member.isfile():
                 continue
             handle = archive.extractfile(member)
             if handle is not None:
-                files[member.name] = handle.read()
+                files[name] = handle.read()
     return files
 
 
@@ -276,10 +328,8 @@ def parquet_batches(uri: str, columns: list[str], batch: int = 512) -> Iterator[
     """Stream a task artifact in bounded batches without materializing the table."""
     path = StoragePath(uri)
     with path.open("rb") as handle:
-        yield from (
-            batch_rows.to_pylist()
-            for batch_rows in pq.ParquetFile(handle).iter_batches(batch_size=batch, columns=columns)
-        )
+        for rows in pq.ParquetFile(handle).iter_batches(batch_size=batch, columns=columns):
+            yield rows.to_pylist()
 
 
 @dataclass(frozen=True)
@@ -300,14 +350,25 @@ class ArchiveReference:
         return cls(repo, revision, path)
 
 
-def census_task_artifact(source: Mapping, source_id: str) -> SourceCensus:
-    """Count every task in one source's final task artifact."""
-    census = SourceCensus(
-        source_id=source_id,
-        artifact=source.get("final_tasks_uri"),
-        executable=str(source.get("api_grader_type")) in EXECUTABLE_GRADERS,
+def iter_tasktrove_archives(reference: ArchiveReference) -> Iterator[tuple[str, dict[str, bytes]]]:
+    """Stream one pinned TaskTrove archive as ``(identifier, files)`` pairs."""
+    local = hf_hub_download(
+        repo_id=reference.repo, filename=reference.path, revision=reference.revision, repo_type="dataset"
     )
-    uri = source.get("final_tasks_uri")
+    schema = pq.ParquetFile(local).schema_arrow
+    identity_columns = [name for name in ("path", "id") if name in schema.names]
+    index = 0
+    for batch in pq.ParquetFile(local).iter_batches(batch_size=64, columns=["task_binary", *identity_columns]):
+        for row in batch.to_pylist():
+            identifier = str(row.get("path") or row.get("id") or index)
+            yield identifier, archive_files(row["task_binary"])
+            index += 1
+
+
+def census_task_artifact(source: CohortSource) -> SourceCensus:
+    """Count every task in one source's final task artifact."""
+    census = SourceCensus(source_id=source.source_id, artifact=source.final_tasks_uri, executable=source.executable)
+    uri = source.final_tasks_uri
     if not uri:
         census.skipped = "no final task artifact"
         return census
@@ -315,7 +376,7 @@ def census_task_artifact(source: Mapping, source_id: str) -> SourceCensus:
         for row in rows:
             census.rows += 1
             task = json.loads(row["task_json"]) if row.get("task_json") else {}
-            verdict = classify_task(task, row.get("prompt") or "", source_id)
+            verdict = classify_task(task, row.get("prompt") or "", source.source_id)
             census.record(verdict, str(row["task_id"]), positive_control=bool(row.get("has_golden_control")))
     return census
 
@@ -325,54 +386,40 @@ def census_archive(reference: ArchiveReference, source_id: str, executable: bool
     census = SourceCensus(
         source_id=source_id, artifact=f"{reference.repo}@{reference.revision}:{reference.path}", executable=executable
     )
-    local = hf_hub_download(
-        repo_id=reference.repo, filename=reference.path, revision=reference.revision, repo_type="dataset"
-    )
-    index = 0
-    for batch in pq.ParquetFile(local).iter_batches(batch_size=64, columns=["task_binary"]):
-        for row in batch.to_pylist():
-            identifier = str(row.get("id") or row.get("path") or index)
-            census.rows += 1
-            census.record(
-                classify_archive(archive_files(row["task_binary"]), source_id), identifier, positive_control=False
-            )
-            index += 1
+    for identifier, files in iter_tasktrove_archives(reference):
+        census.rows += 1
+        census.record(classify_archive(files, source_id), identifier, positive_control=False)
     return census
 
 
-def census_sources(cohorts: Mapping, archives: Mapping[str, ArchiveReference]) -> dict[str, SourceCensus]:
+def census_sources(load: FrozenLoad, archives: Mapping[str, ArchiveReference]) -> dict[str, SourceCensus]:
     """Census every Available train cohort in a frozen load."""
     results: dict[str, SourceCensus] = {}
-    for source_id, source in sorted(cohorts.get("sources", {}).items()):
-        if source.get("status") != "Available" or source.get("intended_use") != "train":
+    for source_id, source in sorted(load.sources.items()):
+        if not source.censused:
             continue
         if source_id in archives:
-            results[source_id] = census_archive(
-                archives[source_id], source_id, str(source.get("api_grader_type")) in EXECUTABLE_GRADERS
-            )
+            results[source_id] = census_archive(archives[source_id], source_id, source.executable)
         else:
-            results[source_id] = census_task_artifact(source, source_id)
+            results[source_id] = census_task_artifact(source)
     return results
 
 
-def supported_totals(censuses: Iterable[SourceCensus], cohorts: Mapping) -> dict:
+def supported_totals(censuses: Iterable[SourceCensus], load: FrozenLoad) -> dict:
     """Sum structured and prompt-only JavaScript over top-level sources with an executable verifier."""
-    sources = cohorts.get("sources", {})
     top_level = [
-        census
-        for census in censuses
-        if census.executable and not sources.get(census.source_id, {}).get("parent_source_id")
+        census for census in censuses if census.executable and not load.sources[census.source_id].parent_source_id
     ]
     return {
-        "javascript_structured": sum(census.counts.get("javascript:structured", 0) for census in top_level),
-        "javascript_prompt_only": sum(census.counts.get("javascript:prompt", 0) for census in top_level),
-        "typescript_structured": sum(census.counts.get("typescript:structured", 0) for census in top_level),
-        "javascript_with_positive_control": sum(census.positive_controls for census in top_level),
+        "javascript_structured": sum(census.structured["javascript"] for census in top_level),
+        "javascript_prompt_only": sum(census.prompt["javascript"] for census in top_level),
+        "typescript_structured": sum(census.structured["typescript"] for census in top_level),
+        "javascript_with_positive_control": sum(census.javascript_positive_controls for census in top_level),
         "top_level_sources": [census.source_id for census in top_level],
     }
 
 
-def receipt(censuses: Mapping[str, SourceCensus], cohorts: Mapping) -> dict:
+def receipt(censuses: Mapping[str, SourceCensus], load: FrozenLoad) -> dict:
     """A serializable census receipt with counts, evidence, digests and per-language task ids."""
     sources = {}
     for source_id, census in censuses.items():
@@ -380,10 +427,12 @@ def receipt(censuses: Mapping[str, SourceCensus], cohorts: Mapping) -> dict:
         sources[source_id] = {
             "artifact": census.artifact,
             "rows": census.rows,
-            "counts": dict(census.counts),
+            "structured": dict(census.structured),
+            "prompt_only": dict(census.prompt),
+            "unresolved": census.unresolved,
             "evidence": dict(census.evidence),
             "executable": census.executable,
-            "positive_controls": census.positive_controls,
+            "javascript_positive_controls": census.javascript_positive_controls,
             "skipped": census.skipped,
             "task_id_sha256": {
                 language: hashlib.sha256("\n".join(ids).encode()).hexdigest() for language, ids in identifiers.items()
@@ -391,10 +440,10 @@ def receipt(censuses: Mapping[str, SourceCensus], cohorts: Mapping) -> dict:
             "task_ids": identifiers,
         }
     return {
-        "load_id": cohorts.get("load_id"),
-        "revision": cohorts.get("revision"),
+        "load_id": load.load_id,
+        "revision": load.revision,
         "sources": sources,
-        "totals": supported_totals(censuses.values(), cohorts),
+        "totals": supported_totals(censuses.values(), load),
     }
 
 
@@ -404,11 +453,11 @@ def main() -> None:
     parser.add_argument("--archives", default=None, type=str, help="Legacy source to pinned archive (JSON)")
     parser.add_argument("--receipt-uri", required=True, type=str, help="Where to write the receipt")
     args = parser.parse_args()
-    cohorts = json.loads(Path(args.cohorts).read_text(encoding="utf-8"))
+    load = FrozenLoad.from_json(json.loads(Path(args.cohorts).read_text(encoding="utf-8")))
     archive_map = json.loads(Path(args.archives).read_text(encoding="utf-8")) if args.archives else {}
     archives = {source_id: ArchiveReference.parse(value) for source_id, value in archive_map.items()}
-    censuses = census_sources(cohorts, archives)
-    document = receipt(censuses, cohorts)
+    censuses = census_sources(load, archives)
+    document = receipt(censuses, load)
     StoragePath(args.receipt_uri).write_bytes(
         json.dumps(document, indent=1, ensure_ascii=False).encode(), auto_mkdir=True
     )
