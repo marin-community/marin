@@ -4,6 +4,8 @@
 """Executable task evidence, reset behavior and curation replay."""
 
 import asyncio
+import base64
+import hashlib
 import io
 import json
 import os
@@ -15,6 +17,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import httpx
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.context import ShellboxContext
@@ -79,6 +83,8 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, RawRow
+from taskcompendium.pipeline.pytest_missing_submission_import_job import ReviewedRepair, run_pytest_missing_import_repair
+from taskcompendium.pipeline.repair_records import RepairReceipt, RepairStatus
 from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime import grading as grading_runtime
 from taskcompendium.runtime.grading import (
@@ -481,6 +487,89 @@ async def test_sandbox_pytest_empty_submission_uses_declared_outputs(
         complete_machines = ShellboxContext((LocalGradingMachines(tmp_path / "complete"),))
         complete = await grade_in_sandbox(task, attempt, complete_machines, GRADER_MACHINE)
         assert (complete.status, complete.reward) == (Outcome.GRADED, 1.0), complete.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("positive_control", ["missing", "passing", "failing"])
+async def test_pytest_repair_requires_both_controls(shell_task, tmp_path, positive_control):
+    task = workspace_task(
+        RawRow(shell_task.id, shell_task.source, {}),
+        instruction="Create a Python file at /app/calculator.py implementing add.",
+        spec=PytestSpec(paths=("../tests/test_calc.py",), python=sys.executable, candidate_modules=("app.calculator",)),
+        environment=GRADER_ENVIRONMENT,
+        grader_environment=GRADER_ENVIRONMENT,
+        output_paths=("/app",),
+        verifier=(
+            inline_resource("test_calc.py", b"from calculator import add\n\ndef test_add(): assert add(2, 3) == 5\n"),
+        ),
+    )
+    source = tmp_path / "source.parquet"
+    pq.write_table(pa.Table.from_pylist([{"task_spec": task.model_dump_json()}]), source)
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text(
+        json.dumps(
+            {
+                "task_id": task.id,
+                "status": "invalid_task",
+                "error": "pytest tests require modules missing from the grader environment: calculator",
+            }
+        )
+        + "\n"
+    )
+    code = b"# private-control-fixture\ndef add(a, b): return a + b\n"
+    if positive_control == "failing":
+        code = code.replace(b"a + b", b"0")
+    encoded = base64.b64encode(code)
+    review = {}
+    if positive_control != "missing":
+        review[task.id] = ReviewedRepair(correct_files={"/app/calculator.py": encoded})
+    out = tmp_path / "out"
+    async with ShellboxContext((LocalGradingMachines(tmp_path / "machines"),)) as machines:
+        summary = await run_pytest_missing_import_repair(
+            source=str(source),
+            source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+            cases_path=cases,
+            output=out,
+            review=review,
+            machines=machines,
+        )
+    audit_text = (out / "repair-audit.jsonl").read_text()
+    audit = json.loads(audit_text)
+    controls = audit["controls"]
+    assert controls["original_empty"]["status"] == "invalid_task"
+    assert controls["repaired_empty"]["status"] == "graded"
+    assert controls["repaired_empty"]["reward"] == 0.0
+    staged = pq.read_table(out / "verified-tasks.parquet").to_pylist()
+    if positive_control == "missing":
+        assert summary["counts"] == {"needs_correct_control": 1}
+        assert controls["repaired_correct"] is None
+        assert "receipt" not in audit
+        assert not staged
+        return
+
+    receipt = RepairReceipt.model_validate(audit["receipt"])
+    assert receipt.finding.source == task.source
+    assert receipt.finding.input_sha256 == canonical_sha256(task.model_dump(mode="json"))
+    assert receipt.evidence_sha256 == canonical_sha256(controls)
+    assert encoded.decode() not in audit_text
+    assert "private-control-fixture" not in audit_text
+    if positive_control == "failing":
+        assert summary["counts"] == {"controls_failed": 1}
+        assert controls["repaired_correct"]["reward"] == 0.0
+        assert receipt.status == RepairStatus.CONTROLS_FAILED
+        assert receipt.output_sha256 is None
+        assert not staged
+    else:
+        assert summary["counts"] == {"verified": 1}
+        assert controls["repaired_correct"]["status"] == "graded"
+        assert controls["repaired_correct"]["reward"] == 1.0
+        (row,) = staged
+        repaired = TaskSpec.model_validate_json(row["task_spec"])
+        assert repaired.resources == task.resources
+        assert receipt.status == RepairStatus.VERIFIED
+        assert receipt.output_sha256 == row["task_sha256"] == canonical_sha256(repaired.model_dump(mode="json"))
+        assert encoded.decode() not in row["task_spec"]
+        assert "private-control-fixture" not in row["task_spec"]
 
 
 @pytest.mark.parametrize("policy", [EmptyOutputPolicy.GRADE, EmptyOutputPolicy.ZERO])
