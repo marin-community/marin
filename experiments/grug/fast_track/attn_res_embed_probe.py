@@ -171,8 +171,11 @@ def main() -> None:
 
 def probe(args) -> None:
     cfg = model_config()
-    keys = asyncio.run(_list_ocdbt_keys(args.checkpoint))
-    print("ATTN_RES/EMBED KEYS", [k for k in keys if "attn_res" in k or "embed" in k][:80])
+    # The kvstore lists every array as its ``<path>/zarr.json`` plus chunk keys: keep the array paths.
+    keys = sorted(
+        k[: -len("/zarr.json")] for k in asyncio.run(_list_ocdbt_keys(args.checkpoint)) if k.endswith("/zarr.json")
+    )
+    print("ATTN_RES/EMBED PARAMS", [k for k in keys if k.startswith("params/") and ("attn_res" in k or "embed" in k)])
 
     abstract = eqx.filter_eval_shape(Transformer.init, cfg, key=jax.random.PRNGKey(0))
     embed_norm = load_subtree(args.checkpoint, abstract.embed_norm, (Attr("embed_norm"),))
