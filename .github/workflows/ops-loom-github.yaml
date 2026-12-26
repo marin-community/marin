@@ -2,7 +2,7 @@ name: "Ops - Loom GitHub Tasks"
 
 on:
   issue_comment:
-    types: [created]
+    types: [created, edited]
   pull_request_review_comment:
     types: [created]
   issues:
@@ -17,7 +17,8 @@ permissions:
 jobs:
   mentioned:
     if: >-
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'issue_comment' && github.event.action == 'created' &&
+       contains(github.event.comment.body, '@claude')) ||
       (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
       (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
       (github.event_name == 'issues' &&
@@ -136,14 +137,21 @@ jobs:
           github-issue: ${{ github.event.pull_request.number }}
 
   deslop:
-    # A posted holistic review packet on an agent-generated pull request, or a
+    # A security-cleared holistic review packet on an agent-generated pull request, or a
     # maintainer review containing "deslop", launches one session that applies
     # the packet's mechanical items and the simplify-code skill as a single commit.
     if: >-
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request != null &&
        github.event.comment.user.login == 'loom-oa-dev[bot]' &&
+       github.event.sender.login == 'loom-oa-dev[bot]' &&
        contains(github.event.comment.body, '<!-- marin-holistic-review:') &&
+       (contains(github.event.comment.body, '<!-- marin-review-result:clean -->') !=
+        contains(github.event.comment.body, '<!-- marin-review-result:findings -->')) &&
+       !contains(github.event.comment.body, '<!-- marin-review-result:incomplete -->') &&
+       contains(github.event.comment.body, '<!-- marin-security-verdict:clear -->') &&
+       !contains(github.event.comment.body, '<!-- marin-security-verdict:blocked -->') &&
+       !contains(github.event.comment.body, '<!-- marin-security-verdict:incomplete -->') &&
        !contains(github.event.comment.body, '<!-- marin-holistic-verdict:needs-rework -->') &&
        contains(github.event.issue.labels.*.name, 'agent-generated')) ||
       (github.event_name == 'pull_request_review' &&
@@ -180,8 +188,10 @@ jobs:
             #${{ github.event.issue.number || github.event.pull_request.number }}.
             Read the review-pr skill's "Deslop follow-through" and the
             simplify-code skill from the session's initial main revision before
-            checking out the PR. Apply only the mechanical items from the holistic
-            review packet or review ${{ github.event.comment.id || github.event.review.id }}
+            checking out the PR. For either trigger, stop before checkout unless
+            the current Loom overview covers the exact head, is complete, and
+            has explicit security clearance. Apply only the mechanical items
+            from the holistic review packet or review ${{ github.event.comment.id || github.event.review.id }}
             and run simplify-code. Use Deslop follow-through for validation,
             publishing the cleanup, and replying. Publish a typed result.
           base: main
