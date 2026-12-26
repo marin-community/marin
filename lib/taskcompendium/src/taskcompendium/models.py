@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath
-from typing import Annotated, Any, ClassVar, Literal, NoReturn
+from typing import Annotated, Any, ClassVar, Literal, NoReturn, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
@@ -723,6 +723,11 @@ def _text_answer(response: ConversationEvent) -> str:
     return response.content
 
 
+def _whole_message_submission(attempt: GradingAttempt) -> TextSubmission:
+    """The nonempty text of the final assistant message, verbatim."""
+    return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+
+
 class BaseAnswerFormat(BaseModel, ABC):
     """How the final answer is requested from the model and extracted from its conversation."""
 
@@ -747,7 +752,7 @@ class PlainText(BaseAnswerFormat):
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
-        return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+        return _whole_message_submission(attempt)
 
 
 class Boxed(BaseAnswerFormat):
@@ -760,6 +765,21 @@ class Boxed(BaseAnswerFormat):
         text = _text_answer(attempt.conversation.events[-1])
         boxed = extract_boxed(text)
         return TextSubmission(text if boxed is None else boxed)
+
+
+class StatedFormat(BaseAnswerFormat):
+    r"""The whole final assistant message, with no appended answer-format instruction.
+
+    For conversations whose own text already states the answer contract, such as a boxed
+    requirement, an option-letter marker, a JSON schema, or a fenced code block. The
+    solver follows the source's stated contract; the grader reads the whole message.
+    """
+
+    kind: Literal["stated_format"] = "stated_format"
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        return _whole_message_submission(attempt)
 
 
 ANSWER_CALL_NAME = "submit_answer"
@@ -834,7 +854,7 @@ class AnswerCall(BaseAnswerFormat):
 
 
 NormalAnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
 ]
 
 
@@ -883,7 +903,8 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction,
+    Field(discriminator="kind"),
 ]
 
 
@@ -907,8 +928,26 @@ def _upgraded_grader(grader: dict[str, Any]) -> dict[str, Any]:
     return grader
 
 
+_SCRIPT_GRADER_NULLABLE_FIELDS = frozenset(
+    name
+    for name, model_field in ScriptGrader.model_fields.items()
+    if type(None) in get_args(model_field.annotation) or model_field.annotation is Any
+)
+"""Script grader fields whose declared type admits null, so a serialized null is data for them."""
+
+
+_SCRIPT_GRADER_KIND: str = ScriptGrader.model_fields["kind"].default
+
+
+def _without_unrepresentable_grader_nulls(grader: dict[str, Any]) -> dict[str, Any]:
+    """Drop explicit nulls on non-nullable script-grader fields while keeping nullable nulls."""
+    if grader.get("kind", _SCRIPT_GRADER_KIND) != _SCRIPT_GRADER_KIND:
+        return grader
+    return {key: value for key, value in grader.items() if value is not None or key in _SCRIPT_GRADER_NULLABLE_FIELDS}
+
+
 def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema; return others unchanged.
+    """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema.
 
     Schema 0.30 is the only upgradable version. Its graders named a fresh grading machine with
     ``environment``, ``collect`` and ``artifacts``; the upgrade moves them into a ``GraderMachine``
@@ -920,16 +959,23 @@ def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
     Populations published from a sibling schema also serialize fields this schema never defined
     as explicit nulls. A null carries no data, so the upgrade drops it; a non-null unknown value
     is kept and fails validation rather than silently losing its meaning.
+
+    For every schema version, a script grader's explicit null on a field whose declared type
+    cannot hold null is dropped, so a field with a default takes it and a required field fails as
+    missing. Nullable fields keep their null.
     """
-    if payload.get("schema_version") != UPGRADABLE_SCHEMA_VERSION:
-        return payload
-    payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
+    if payload.get("schema_version") == UPGRADABLE_SCHEMA_VERSION:
+        payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
+        grader = payload.get("grader")
+        payload = {
+            **payload,
+            "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
+            "schema_version": SCHEMA_VERSION,
+        }
     grader = payload.get("grader")
-    return {
-        **payload,
-        "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
-        "schema_version": SCHEMA_VERSION,
-    }
+    if isinstance(grader, dict):
+        payload = {**payload, "grader": _without_unrepresentable_grader_nulls(grader)}
+    return payload
 
 
 class TaskSpec(BaseModel):
