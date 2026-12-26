@@ -54,6 +54,7 @@ from taskcompendium.pipeline.source_processing import (
 )
 from taskcompendium.pipeline.source_quality import SourceQualityPolicy
 from taskcompendium.pipeline.source_verification import SourceVerificationPolicy
+from taskcompendium.pipeline.sources import csv_rows
 from taskcompendium.pipeline.stages import AuditExecution, prepare_source
 from taskcompendium.runtime.resources import inline_resource
 
@@ -1007,3 +1008,17 @@ def mechanical_records(records):
         row["source_row"]: {key: value for key, value in row.items() if key not in {"raw_sha256", "raw_input_sha256"}}
         for row in records
     }
+
+
+def test_csv_rows_read_fields_larger_than_pythons_default_field_limit(tmp_path: Path):
+    """Dataset CSV rows carry issue text, patches and Dockerfiles past the 128 KiB default."""
+    patch = "diff --git a/x b/x\n" + "+line\n" * 40_000
+    path = tmp_path / "source.csv"
+    path.write_text(
+        'instance_id,patch,problem_statement\n"a-1","' + patch.replace('"', '""') + '","first line\nsecond line"\n',
+        encoding="utf-8",
+    )
+    rows = list(csv_rows(path.open("rt", encoding="utf-8-sig")))
+    assert [row["instance_id"] for row in rows] == ["a-1"]
+    assert rows[0]["patch"] == patch
+    assert rows[0]["problem_statement"] == "first line\nsecond line"
