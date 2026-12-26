@@ -48,27 +48,43 @@ const RETIRED_DARK = [
   [184, 196, 212],
 ];
 
-function interpolateRamp(ramp, rawVal) {
+function interpolateRgb(ramp, rawVal) {
   const v = Math.max(0, Math.min(1, Number(rawVal) || 0));
   const scaled = v * (ramp.length - 1);
   const lo = Math.floor(scaled);
   const hi = Math.min(ramp.length - 1, lo + 1);
   const t = scaled - lo;
-  const r = Math.round(ramp[lo][0] + (ramp[hi][0] - ramp[lo][0]) * t);
-  const g = Math.round(ramp[lo][1] + (ramp[hi][1] - ramp[lo][1]) * t);
-  const b = Math.round(ramp[lo][2] + (ramp[hi][2] - ramp[lo][2]) * t);
-  return `rgb(${r}, ${g}, ${b})`;
+  return [
+    Math.round(ramp[lo][0] + (ramp[hi][0] - ramp[lo][0]) * t),
+    Math.round(ramp[lo][1] + (ramp[hi][1] - ramp[lo][1]) * t),
+    Math.round(ramp[lo][2] + (ramp[hi][2] - ramp[lo][2]) * t),
+  ];
+}
+
+function relativeLuminance([r, g, b]) {
+  const lin = (c) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function bestTextColor(rgb) {
+  const lum = relativeLuminance(rgb);
+  const contrastWhite = 1.05 / (lum + 0.05);
+  const contrastBlack = (lum + 0.05) / 0.05;
+  return contrastWhite >= contrastBlack ? '#ffffff' : '#000000';
 }
 
 function cellColors(value, { dark, retired }) {
-  if (retired) {
-    const bg = interpolateRamp(dark ? RETIRED_DARK : RETIRED_LIGHT, value);
-    const fg = dark ? (value >= 0.62 ? '#0f172a' : '#e2e8f0') : (value >= 0.56 ? '#f8fafc' : '#334155');
-    return { backgroundColor: bg, color: fg };
-  }
-  const bg = interpolateRamp(dark ? BLUES_DARK : BLUES_LIGHT, value);
-  const fg = dark ? (value >= 0.62 ? '#0f172a' : '#f1f5f9') : (value >= 0.52 ? '#ffffff' : '#0f172a');
-  return { backgroundColor: bg, color: fg };
+  const ramp = retired
+    ? (dark ? RETIRED_DARK : RETIRED_LIGHT)
+    : (dark ? BLUES_DARK : BLUES_LIGHT);
+  const rgb = interpolateRgb(ramp, value);
+  return {
+    backgroundColor: `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`,
+    color: bestTextColor(rgb),
+  };
 }
 
 function usePrefersDark() {

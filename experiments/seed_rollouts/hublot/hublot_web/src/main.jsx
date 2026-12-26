@@ -539,47 +539,34 @@ function OverviewPage({ params, navigate }) {
       </div>
 
       <div className="kpi-grid">
-        <div className="kpi-card">
+        <div className="kpi-card" title={`${num.format(totals.indexed_rows)} indexed${totals.tasks_planned > 0 ? ` · ${num.format(totals.tasks_planned)} queued` : ''}`}>
           <div className="kpi-label">Rows written</div>
           <div className="kpi-value">{num.format(totals.rows_written)}</div>
-          <div className="kpi-sub">
-            {num.format(totals.indexed_rows)} indexed
-            {totals.tasks_planned > 0 ? ` · ${num.format(totals.tasks_planned)} queued` : ''}
-          </div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Shards complete (vs queue manifest)</div>
+        <div
+          className="kpi-card"
+          title={`${num.format(totals.shards_running)} running · ${num.format(totals.shards_partial)} partial · ${num.format(totals.shards_not_started || 0)} not started · ${num.format(totals.shards_failed)} failed${(totals.shards_superseded || 0) > 0 ? ` · ${num.format(totals.shards_superseded)} superseded` : ''}`}
+        >
+          <div className="kpi-label">Shards complete</div>
           <div className="kpi-value">{num.format(totals.shards_complete)} / {num.format(totals.shards_total)}</div>
-          <div className="kpi-sub">
-            {num.format(totals.shards_running)} running · {num.format(totals.shards_partial)} partial · {num.format(totals.shards_not_started || 0)} not started · {num.format(totals.shards_failed)} failed
-            {(totals.shards_superseded || 0) > 0 ? ` · ${num.format(totals.shards_superseded)} superseded` : ''}
-          </div>
         </div>
-        <div className="kpi-card">
+        <div className="kpi-card" title={totals.completion_tok_per_s != null ? `${num.format(totals.completion_tok_per_s)} tok/s aggregate` : undefined}>
           <div className="kpi-label">Completion tokens</div>
           <div className="kpi-value">{(totals.completion_tokens / 1e6).toFixed(1)}M</div>
-          <div className="kpi-sub">
-            {totals.completion_tok_per_s != null ? `${num.format(totals.completion_tok_per_s)} tok/s aggregate` : '—'}
-          </div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Pass rate (graded)</div>
+        <div className="kpi-card" title={`${num.format(totals.passed_rows || 0)} pass · ${num.format(totals.failed_rows || 0)} fail · ${num.format(totals.ungraded_rows || 0)} ungraded`}>
+          <div className="kpi-label">Pass rate</div>
           <div className="kpi-value">{totals.pass_rate != null ? pct(totals.pass_rate) : '—'}</div>
-          <div className="kpi-sub">
-            {num.format(totals.passed_rows || 0)} pass · {num.format(totals.failed_rows || 0)} fail · {num.format(totals.ungraded_rows || 0)} ungraded
-          </div>
         </div>
-        <div className="kpi-card">
+        <div className="kpi-card" title={`${num.format(totals.length_stops)} length stops`}>
           <div className="kpi-label">Length-stop rate</div>
           <div className="kpi-value">{pct(totals.length_stop_rate)}</div>
-          <div className="kpi-sub">{num.format(totals.length_stops)} length stops</div>
         </div>
       </div>
 
       <div className="card">
         <div className="card-header">
           <h2>Per-teacher progress</h2>
-          <span className="muted" style={{ fontSize: 12 }}>Denominator = live production queue manifests (7 active teachers; superseded/excluded shards shown separately)</span>
         </div>
         <div className="table-wrap">
           <table className="data-table">
@@ -659,8 +646,7 @@ function OverviewPage({ params, navigate }) {
       {Array.isArray(production_roots) && production_roots.length > 0 && (
         <div className="card">
           <div className="card-header">
-            <h2>Production roots &amp; queue manifests</h2>
-            <span className="muted" style={{ fontSize: 12 }}>All #155 chat and agentic (v7–v35+) drivers write under these two cw-rno2a roots</span>
+            <h2>Production roots</h2>
           </div>
           <div className="table-wrap">
             <table className="data-table">
@@ -705,8 +691,8 @@ function OverviewPage({ params, navigate }) {
 
       <div className="card">
         <div className="card-header">
-          <h2>Per-source planned vs. done ({sources.length} queued/active sources)</h2>
-          <span className="muted" style={{ fontSize: 12 }}>
+          <h2>Per-source progress ({sources.length})</h2>
+          <div className="card-badges">
             {data.fixed_summary && (
               <>
                 <span className="badge badge-green">FIXED: {data.fixed_summary.FIXED || 0}</span>{' '}
@@ -722,7 +708,7 @@ function OverviewPage({ params, navigate }) {
                 )}
               </>
             )}
-          </span>
+          </div>
         </div>
         <div className="table-wrap">
           <table className="data-table">
