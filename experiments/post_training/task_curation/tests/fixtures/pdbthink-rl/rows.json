@@ -1,0 +1,29 @@
+[
+  {
+    "path": "pdbthink-t01-a8484741f506c5eaec88",
+    "split": "test",
+    "family": "T01",
+    "dataset_version": "1.5.0",
+    "source_group": "group-01701390fb750f40d2cafb97",
+    "prompt_sha256": "26d24c67e80c7893b9790ed7aa70035952dfb7329f2e485193ba4e4a165324db",
+    "task_sha256": "a8c0d9322f49b38dbba76369b308fe34957b2341ea9bd94052ead1df3b60ff7f"
+  },
+  {
+    "path": "pdbthink-g01-064034deaa377ca06b81",
+    "split": "train",
+    "family": "G01",
+    "dataset_version": "1.5.0",
+    "source_group": "group-ec7e0bb4e3fbba7dd2700171",
+    "prompt_sha256": "cb8efe6351bfe592bb5c3a1d62210fe799597d5ce6ebbd4bbd842129c7553129",
+    "task_sha256": "ab9bc8b09de8bcd8a1cfa8f0379d59668d8702df477cabb023ecada85e864db2"
+  },
+  {
+    "path": "pdbthink-s06-ad3f5fb6c97fd40b34fb",
+    "split": "validation",
+    "family": "S06",
+    "dataset_version": "1.5.0",
+    "source_group": "group-ce3ba0e51a01c359fc97a19b",
+    "prompt_sha256": "4e70128de1c7a9044a2bb204a670a0fa6ec4a9f4f8843bec70c2b43e5ac4945d",
+    "task_sha256": "032d830979b2b8b4f5691779d0ad7c0cd696059fbe5e93a6fbbd2c924e37fdff"
+  }
+]
