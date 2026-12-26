@@ -284,16 +284,14 @@ function taskCounts(rows) {
   return total;
 }
 function metrics(displayed, rows) {
-  const samples = rows => {
-    const count = taskCounts(rows);
-    return `${number.format(count.admitted)} tasks admitted (TRAIN ${number.format(count.train)} · EVAL ${number.format(count.eval)})` +
-      ` · ${number.format(count.pending)} tasks pending oracle filtration · ${number.format(count.excluded)} tasks excluded` +
-      (count.unmeasured ? ` · ${number.format(count.unmeasured)} tasks with admission unmeasured` : '');
+  const useCounts = items => {
+    const count = taskCounts(items);
+    return `${number.format(count.train)} / ${number.format(count.eval)}`;
   };
-  const qualityCounts = rows => ['QUICK', 'SAMPLE', 'FULL'].map(level => number.format(taskCounts(rows.filter(row => row.quality === level)).population)).join(' / ');
+  const qualityCounts = items => ['QUICK', 'SAMPLE', 'FULL'].map(level => number.format(taskCounts(items.filter(row => row.quality === level)).population)).join(' / ');
   $('metric-sources').textContent = `${number.format(taskCounts(state.sources).population)} / ${number.format(taskCounts(displayed).population)}`;
-  $('metric-examples').textContent = samples(state.sources);
-  $('metric-examples-shown').textContent = `Shown ${samples(displayed)}`;
+  $('metric-examples').textContent = useCounts(state.sources);
+  $('metric-examples-shown').textContent = `Shown ${useCounts(displayed)}`;
   $('metric-quality').textContent = qualityCounts(state.sources);
   $('metric-quality-shown').textContent = `Shown ${qualityCounts(displayed)}`;
   const hidden = state.sources.filter(row => !eligible(row));
@@ -311,7 +309,7 @@ function metrics(displayed, rows) {
   ];
   $('task-reconciliation').textContent = reasons.filter(([items]) => items.length).map(([items, reason]) => {
     const count = taskCounts(items);
-    return `${number.format(count.population)} tasks ${reason}; ${number.format(count.admitted)} admitted`;
+    return `${number.format(count.population)} tasks ${reason}`;
   }).join(' · ') || 'All tasks shown.';
 }
 async function load() {
