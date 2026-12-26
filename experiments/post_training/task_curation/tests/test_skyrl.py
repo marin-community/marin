@@ -395,6 +395,25 @@ def test_rlvr_ifeval_converter_rejects_response_language(as_list):
     assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, "unsupported_ifeval_constraint")
 
 
+@pytest.mark.parametrize(
+    ("descriptor", "constraint"),
+    [
+        (
+            {"func_name": "verify_keyword_frequency", "N": 6, "word": "unpunctually"},
+            {"name": "keywords:frequency", "params": {"relation": "exactly", "keyword": "unpunctually", "frequency": 6}},
+        ),
+        (
+            {"func_name": "validate_placeholders", "N": 8},
+            {"name": "detectable_content:number_placeholders", "params": {"num_placeholders": 8}},
+        ),
+    ],
+)
+def test_rlvr_ifeval_converter_converts_rows_at_the_count_limit(descriptor, constraint):
+    row = {**ROWS["rlvr_ifeval"], "ground_truth": json.dumps(descriptor)}
+    task = converted_task(RECIPES["rlvr_ifeval"], row)
+    assert grader_config(task)["constraints"] == [constraint]
+
+
 def test_nemotron_task_gives_verifyit_the_ifeval_instructions_without_null_arguments():
     row = {
         **ROWS["nemotron_if"],
@@ -514,6 +533,19 @@ REJECTIONS = [
             ("unknown:instruction", {}),
             ("length_constraints:number_words", {"num_words": None, "relation": "at least"}),
             ("keywords:forbidden_words", {"forbidden_words": []}),
+        )
+    ),
+    *(
+        (
+            "rlvr_ifeval",
+            {"ground_truth": json.dumps(descriptor)},
+            ImportFailureKind.UNSUPPORTED,
+            "count_above_ifbench_train_range",
+        )
+        for descriptor in (
+            # Row 12885's constraint, whose keyword-only reply the Tulu 3 paper shows as over-optimized (Appendix B.4).
+            {"func_name": "verify_keyword_frequency", "N": 25, "word": "craspedodromous"},
+            {"func_name": "validate_placeholders", "N": 39},
         )
     ),
     (
