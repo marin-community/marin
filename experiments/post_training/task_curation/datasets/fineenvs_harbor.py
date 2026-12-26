@@ -15,8 +15,12 @@ guard as a Compose ``extra_hosts`` list that blackholes the hosts serving the re
 fix and hidden tests. The importer models neither Compose host pins nor sidecars, so the guard's host
 pins become an environment setup step written into ``/etc/hosts`` and a Compose file that declares
 anything else defers the task.
+
+Several commit-runtime Go packages prefix their build with a toolchain path their base image never
+creates; their build step is pointed at the image's own Go and at the toolchain ``go.mod`` names.
 """
 
+import re
 import shlex
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -55,11 +59,13 @@ COMMIT_RUNTIME = "FineEnvs/repo2rlenv-commit-runtime"
 COMMIT_RUNTIME_REVISION = "24cba17e662625326d006b420ab6fa50f35c4bad"
 COMMIT_RUNTIME_README_SHA256 = "f60dcf43e0da2cef0f408b270614aee40bb12c47d9e4f4dfed15918404edfd20"
 MIMO_VERSION = "2026.12.26.1"
-REPO2RLENV_VERSION = "2026.12.26.2"
+REPO2RLENV_VERSION = "2026.12.26.3"
 RESOLVED_AT = "2026-12-26T12:00:00+00:00"
 TASK_ROOT = "tasks"
 COMPOSE_FILENAMES = ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")
 GUARD_SETUP_TIMEOUT = 60.0
+MISSING_GO_PATH = re.compile(r"export PATH=/usr/local/go\d+/bin:\$PATH")
+GO_TOOLCHAIN_AUTO = "export GOTOOLCHAIN=auto && export PATH=$PATH:/usr/local/go/bin"
 
 
 def _readme_receipt(
@@ -224,6 +230,23 @@ def _write_host_pins(directory: Path, hosts: list[str]) -> float:
     return GUARD_SETUP_TIMEOUT
 
 
+def _repair_go_toolchain(directory: Path) -> None:
+    """Point a Go build step at the image's toolchain instead of a version-specific path it never installs.
+
+    Several commit-runtime packages prefix the build with ``export PATH=/usr/local/go125/bin:$PATH``, a
+    directory their ``golang:1.23`` base does not create, and then run ``go mod download`` against a
+    module that requires a newer toolchain. Letting Go fetch the version ``go.mod`` names, as the other
+    packages' Dockerfiles already do, builds the same commit with the toolchain it asks for.
+    """
+    dockerfile = directory / "environment" / "Dockerfile"
+    if not dockerfile.is_file():
+        return
+    text = dockerfile.read_text(encoding="utf-8")
+    if "go mod download" not in text or not MISSING_GO_PATH.search(text):
+        return
+    dockerfile.write_text(MISSING_GO_PATH.sub(GO_TOOLCHAIN_AUTO, text), encoding="utf-8")
+
+
 def convert_repo2rlenv_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one Repo2RLEnv package, keeping its anti-contamination host pins as environment setup."""
     try:
@@ -233,6 +256,7 @@ def convert_repo2rlenv_package(row: RawRow, _context: ConversionContext) -> Task
                 package.extractall(directory, filter="data")
             hosts = _egress_guard_hosts(directory)
             setup_timeout = _write_host_pins(directory, hosts) if hosts else None
+            _repair_go_toolchain(directory)
             return lower_directory(directory, row, JobSettings(setup_timeout=setup_timeout))
     except UnsupportedHarborFeature as error:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)

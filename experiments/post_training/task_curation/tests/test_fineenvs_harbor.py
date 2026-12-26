@@ -3,6 +3,7 @@
 
 """The FineEnvs Harbor declarations lower package directories with their own setup and verifier."""
 
+import base64
 import io
 import tarfile
 from collections.abc import Mapping
@@ -167,6 +168,26 @@ def test_a_compose_file_that_declares_more_than_host_pins_defers_the_task(compos
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "harbor_feature"
     assert rejection.detail == detail
+
+
+def test_a_go_build_step_uses_the_toolchain_the_image_ships():
+    dockerfile = (
+        f"FROM {IMAGE}\n"
+        "RUN export PATH=/usr/local/go125/bin:$PATH && cd /workspace && go mod download && go build ./...\n"
+    )
+    files = repo2rlenv_package()
+    files["environment/Dockerfile"] = dockerfile
+    files["task.toml"] = 'version = "1.0"\n\n[verifier]\ntimeout_sec = 300.0\n'
+
+    task = convert_repo2rlenv_package(package_row(files), ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    build = task.environment_requirements.docker_build
+    assert build is not None
+    source = next(file for file in build.files if file.path == "Dockerfile").source
+    text = base64.b64decode(source.content_base64).decode()
+    assert "/usr/local/go125" not in text
+    assert "export GOTOOLCHAIN=auto && export PATH=$PATH:/usr/local/go/bin" in text
 
 
 def test_the_cli_gym_mixed_source_card_requires_review():
