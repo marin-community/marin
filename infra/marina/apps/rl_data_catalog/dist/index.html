@@ -11,8 +11,11 @@
 <header class="masthead"><a class="brand" href="./"><span class="brandmark">a<span>•</span></span><span>open athena <b>/</b> research tools</span></a><span class="private-label">MARINA APP <span class="live-dot"></span> CURATED CATALOG</span></header>
 <main>
   <section class="hero">
-    <div><p class="eyebrow">POST-TRAINING / DATA INVENTORY</p><h1 class="hero-title">RL Data Atlas<span>.</span></h1>
-      <p class="intro">Every RL task source Marin has declared, with its curation status, admission evidence and sampled review. <a href="guide.html">Read the guide</a>.</p></div>
+    <div class="hero-copy">
+      <p class="eyebrow">POST-TRAINING / DATA INVENTORY</p>
+      <h1 class="hero-title">RL Data Atlas<span>.</span></h1>
+      <p class="intro">Every RL task source Marin has declared, with its curation status and admission evidence. <a href="guide.html">Read the guide</a>.</p>
+    </div>
     <div class="hero-actions"><button id="export" class="secondary">Export CSV</button></div>
   </section>
   <nav class="atlas-tabs" aria-label="Atlas views"></nav>
@@ -21,6 +24,7 @@
     <div class="panel" aria-label="Catalog charts">
       <div class="panel-head">
         <div id="chart-switch" class="segmented" role="tablist" aria-label="Chart panel"></div>
+        <div id="chart-options" class="panel-options"></div>
         <div class="panel-actions"><button id="chart-table-toggle" class="text-button" type="button" aria-pressed="false">Show as table</button></div>
       </div>
       <div id="chart" class="chart" role="tabpanel" aria-label="Selected chart panel"></div>
@@ -30,29 +34,34 @@
   <p id="message" class="sync-banner" role="status" aria-live="polite">Loading sources…</p>
   <section class="catalog">
     <div class="catalog-top">
-      <div id="origin-tabs" class="tabs" role="group" aria-label="Origin"></div>
       <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search names, datasets, or tags…" aria-label="Search sources"></label>
+      <div class="catalog-actions">
+        <details id="columns-menu" class="menu">
+          <summary class="text-button">Columns</summary>
+          <div id="columns-list" class="menu-body" role="group" aria-label="Visible columns"></div>
+        </details>
+        <button id="clear-filters" class="text-button" type="button">Reset</button>
+        <button id="show-everything" class="text-button" type="button">Show everything</button>
+      </div>
     </div>
     <form id="filters" class="filters" role="search" data-expanded="false">
-      <label>Status<select id="status"><option value="all">All statuses</option></select></label>
-      <label data-secondary>Method<select id="method"><option value="all">All methods</option><option value="RL">RL</option><option value="SFT-viable">SFT-viable</option></select></label>
-      <label>Use<select id="use"><option value="all">All uses</option><option value="train">Training</option><option value="eval">Evaluation</option></select></label>
-      <label data-secondary>Quality<select id="quality"><option value="all">All quality</option><option value="FULL">FULL</option><option value="SAMPLE">SAMPLE</option><option value="QUICK">QUICK</option></select></label>
-      <label data-secondary>Result<select id="result"><option value="all">All results</option><option value="GOOD">Good</option><option value="SOME_ISSUES">Some issues</option><option value="BAD">Bad</option><option value="UNKNOWN">Unknown</option><option value="none">Not assessed</option></select></label>
-      <label data-secondary>Grader<select id="grader"><option value="all">All Graders</option><option value="llm-judge">LLM judge</option><option value="exact-match">Exact match</option><option value="math-verify">Math verify</option><option value="unit-tests">Unit tests</option><option value="script">Script</option><option value="reward-model">Reward model</option><option value="none">None</option><option value="mixed">Mixed</option><option value="pending">Pending</option></select></label>
-      <label data-secondary>Difficulty model<select id="difficulty-model"><option value="all">All Difficulty</option><option value="small">Small</option><option value="large">Large</option><option value="hosted">Hosted</option><option value="snowball">Snowball v0.1</option></select></label>
-      <label class="checkbox"><input id="show-all" type="checkbox"> Show QUICK-quality, BAD-result, Pending and Excluded sources</label>
+      <label>Status<select id="status" aria-label="Status"><option value="all">All</option></select></label>
+      <label>Origin<select id="origin" aria-label="Origin"><option value="all">All</option></select></label>
+      <label>Use<select id="use" aria-label="Use"><option value="all">All</option><option value="train">Training</option><option value="eval">Evaluation</option></select></label>
+      <label data-secondary>Method<select id="method" aria-label="Method"><option value="all">All</option><option value="RL">RL</option><option value="SFT-viable">SFT-viable</option></select></label>
+      <label data-secondary>Quality<select id="quality" aria-label="Quality"><option value="all">All</option><option value="FULL">FULL</option><option value="SAMPLE">SAMPLE</option><option value="QUICK">QUICK</option></select></label>
+      <label data-secondary>Result<select id="result" aria-label="Result"><option value="all">All</option><option value="GOOD">Good</option><option value="SOME_ISSUES">Some issues</option><option value="BAD">Bad</option><option value="UNKNOWN">Unknown</option><option value="none">Not assessed</option></select></label>
+      <label data-secondary>Grader<select id="grader" aria-label="Grader"><option value="all">All</option><option value="llm-judge">LLM judge</option><option value="exact-match">Exact match</option><option value="math-verify">Math verify</option><option value="unit-tests">Unit tests</option><option value="script">Script</option><option value="reward-model">Reward model</option><option value="none">None</option><option value="mixed">Mixed</option><option value="pending">Pending</option></select></label>
+      <label data-secondary>Difficulty<select id="difficulty-model" aria-label="Difficulty model"><option value="all">All</option><option value="small">Small</option><option value="large">Large</option><option value="hosted">Hosted</option><option value="snowball">Snowball v0.1</option></select></label>
+      <label class="checkbox" title="Show QUICK-quality, BAD-result, Pending and Excluded sources"><input id="show-all" type="checkbox"> Show hidden</label>
       <button id="toggle-filters" class="text-button mobile-only" type="button" aria-expanded="false">More filters</button>
-      <button id="clear-filters" class="text-button" type="button">Reset</button>
-      <button id="show-everything" class="text-button" type="button">Show everything</button>
-      <button id="reset-column-widths" class="text-button" type="button" data-secondary>Reset column widths</button>
     </form>
     <div class="table-scroller" tabindex="0" aria-label="Sources">
       <table id="source-table" class="source-table"><caption class="sr-only">Sources with examples, use, quality, result, issue rate, contamination, overlapping tasks, backend fit and Daytona safety evidence, grading environment, curriculum area, last update, evidence and model difficulty</caption><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table>
-      <div id="empty" class="empty" hidden><h2>No matching sources</h2><p>Try another search, reset the filters, or show the hidden QUICK, BAD, Pending and Excluded sources.</p></div>
+      <div id="empty" class="empty" hidden><h2>No matching sources</h2><p>Try another search, reset the filters, or show the hidden sources.</p></div>
     </div>
     <div id="cards" class="source-cards" aria-label="Sources"></div>
-    <p id="cards-empty" class="cards-empty" hidden>No matching sources. Try another search, reset the filters, or show the hidden QUICK, BAD, Pending and Excluded sources.</p>
+    <p id="cards-empty" class="cards-empty" hidden>No matching sources. Try another search, reset the filters, or show the hidden sources.</p>
     <footer class="table-footer"><span id="visible-count"></span><span>Select a column title to sort · Open Evidence for everything behind a label</span></footer>
   </section>
   <details class="contamination-legend" id="contamination-legend">
