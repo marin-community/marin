@@ -100,7 +100,16 @@ Parquet writer and `normalize_chat_source(output_schema=...)`.
 Store source-message training flags as `source_train_turns`. This field is
 provenance; rendering does not apply it as a loss mask. Reasoning and final text
 can become separate output messages, so a training mask must be aligned with
-the rendered output before it is used.
+the rendered output before it is used. Store the aligned flags as
+`train_messages`, one boolean per output message. The Nemotron IF-Chat v3 adapter
+copies each source assistant turn's flag to its split reasoning and answer
+messages. A `ChatLmDatasetFormat(train_messages_field="train_messages")` keeps assistant
+messages flagged `False` in context and excludes them from the loss. It requires
+the default `mask_user_turns=True`. For normalized Harmony Parquet, use
+`build_masked_chat_cache` from `marin.datakit.chat_render` with the normalized main
+output directory and the training tokenizer. Load that cache with
+`MASKED_CHAT_FORMAT`. Consecutive assistant messages merged into one rendered
+turn must agree on their training flag.
 
 ## 3. Register the source
 

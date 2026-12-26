@@ -385,18 +385,6 @@ def inference_config_for_model(
             disk=disk,
             regions=regions,
         )
-        if serve.backend is ServeBackend.VLLM:
-            engine: VllmEngineConfig | LevanterEngineConfig = _vllm_engine_config(
-                serve, accelerator.platform, extra_args
-            )
-            environment = create_environment(
-                setup_scripts=[default_setup_script(packages=["marin-core"])],
-                env_vars={**worker_env, **vllm_environment_variables},
-                secret_refs=list(secret_refs),
-            )
-        else:
-            engine = LevanterEngineConfig()
-            environment = create_environment(extras=["gpu"], env_vars=worker_env, secret_refs=list(secret_refs))
     else:
         if accelerator.tpu_type is None:
             raise ValueError("TPU accelerator choice requires tpu_type")
@@ -407,11 +395,20 @@ def inference_config_for_model(
             disk=disk,
             regions=regions,
         )
-        if serve.backend is ServeBackend.VLLM:
-            engine = _vllm_engine_config(serve, accelerator.platform, extra_args)
-            environment = create_environment(extras=["tpu"], env_vars=worker_env, secret_refs=list(secret_refs))
+
+    if serve.backend is ServeBackend.LEVANTER:
+        engine: VllmEngineConfig | LevanterEngineConfig = serve.levanter_config or LevanterEngineConfig()
+        extra = "gpu" if accelerator.platform is Platform.GPU else "tpu"
+        environment = create_environment(extras=[extra], env_vars=worker_env, secret_refs=list(secret_refs))
+    else:
+        engine = _vllm_engine_config(serve, accelerator.platform, extra_args)
+        if accelerator.platform is Platform.GPU:
+            environment = create_environment(
+                setup_scripts=[default_setup_script(packages=["marin-core"])],
+                env_vars={**worker_env, **vllm_environment_variables},
+                secret_refs=list(secret_refs),
+            )
         else:
-            engine = LevanterEngineConfig()
             environment = create_environment(extras=["tpu"], env_vars=worker_env, secret_refs=list(secret_refs))
 
     return RemoteInferenceConfig(

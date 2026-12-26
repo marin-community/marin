@@ -963,11 +963,10 @@ To put Grafana on `grafana.oa.dev` the first time:
      --for=condition=Ready --timeout=10m
    ```
 
-2. In the Cloudflare dashboard, change the `grafana` DNS record to a proxied
-   CNAME to `control-plane.208261-marin-gpu.coreweave.app`. `infra/control-plane`
-   has the same record behind `enableGrafanaCutover`, which stays `false`
-   because the stack is not applied at this time. When its Pulumi state is
-   repaired, import the record and set the flag.
+2. Point the `grafana` DNS record at Traefik: a proxied CNAME to
+   `control-plane.208261-marin-gpu.coreweave.app`. `infra/control-plane` owns
+   this record behind `enableGrafanaCutover`. On `cw-us-east-02a` the flag is
+   `true`, and the record is in the stack state.
 3. Open https://grafana.oa.dev and log in. Then make sure that a request that
    does not go through Cloudflare gets 403 from the allowlist:
 

@@ -56,7 +56,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 )
 from skyrl_train.trajectory_runners.selected_topk import align_student_topk, collate_response_topk
 from skyrl_train.trajectory_runners.types import BatchFields, TrajectoryID
-from skyrl_train.utils.importance_ratio_diagnostics import mismatch_ratio_metrics
+from skyrl_train.utils.importance_ratio_diagnostics import LogRatioMonitor, mismatch_ratio_metrics
 from skyrl_train.metric_reduction import WorldReduction
 from tests.batch_assertions import WORKER_OMITTED_METRICS
 from skyrl_train.utils.advantage_estimators import (
@@ -195,6 +195,70 @@ def test_reward_mean_uses_compensated_totals(token_rewards):
     }
     metrics = reward_metrics([RowFacts.from_batch(batch)], ["g0"] * 5, n_samples_per_prompt=1)
     assert metrics["reward/avg_raw_reward"] == 0.2
+
+
+@pytest.fixture
+def reward_trainer():
+    cfg = get_default_config()
+    cfg.trainer.train_batch_size = cfg.trainer.policy_mini_batch_size = 4
+    cfg.generator.n_samples_per_prompt = 2
+    cfg.trainer.algorithm.advantage_estimator = "rloo"
+    cfg.trainer.logger = "console"
+    validate_cfg(cfg)
+    trainer = RayPPOTrainer(
+        cfg=cfg,
+        tracker=None,
+        tokenizer=SimpleNamespace(pad_token_id=0),
+        train_dataset=range(4),
+        inference_engine_client=None,
+        trajectory_runner=RecordedRows(),
+        context=None,
+        callbacks=[],
+    )
+    trainer.policy_model = SimpleNamespace(actor_infos=[SimpleNamespace(rank=SimpleNamespace(dp_size=3))])
+    return trainer
+
+
+def test_step_wise_informative_tokens_include_earlier_turns(reward_trainer):
+    reward_trainer.cfg.trainer.step_wise_training = True
+    trajectory = {
+        "prompt_token_ids": [[1]] * 6,
+        "response_ids": [[2, 3, 4], [2], [2], [2, 3], [2], [2]],
+        "loss_masks": [[1, 1, 1], [1], [1], [1, 0], [1], [1]],
+        "is_last_step": [False, True, True, False, True, True],
+        "rewards": [0.0, 1.0, 0.0, 0.0, 1.0, 1.0],
+    }
+    reward_trainer.postprocess_trajectory_batch(trajectory, ["a", "a", "a", "b", "b", "b"])
+
+    # Group b's earlier zero reward leaves its two equal final rewards uninformative.
+    metrics = reward_trainer.all_metrics
+    assert metrics["reward/avg_raw_reward"] == 0.75
+    assert metrics["reward/informative_group_fraction"] == 0.5
+    assert metrics["reward/informative_tokens"] == 5
+    assert metrics["reward/informative_token_fraction"] == 5 / 8
+
+
+def test_informative_groups_and_final_advantages_weight_only_loss_tokens(reward_trainer):
+    trainer = reward_trainer
+    trajectory = {
+        "prompt_token_ids": [[1]] * 4,
+        "response_ids": [[2, 3, 4, 5]] * 4,
+        "loss_masks": [[1, 0, 0, 1], [1, 1, 0, 0], [1, 1, 0, 1], [1, 1, 1, 1]],
+        "rewards": [1.0, 0.0, 1.0, 1.0],
+        "loop_advantages": [[0.0] * 4, [0.0] * 4, [-0.1, 0.0, -0.1, 0.0], [0.0] * 4],
+    }
+    uids = ["a", "a", "b", "b"]
+    batch = trainer.postprocess_trajectory_batch(trajectory, uids)
+    data = trainer.convert_to_training_input(batch, uids)
+    trainer.finalize_advantages_for_training(trainer.compute_advantages(data))
+
+    # Only group a varies. In group b, one of the two penalized tokens is masked.
+    metrics = trainer.all_metrics
+    assert metrics["reward/informative_group_fraction"] == 0.5
+    assert metrics["reward/informative_tokens"] == 4
+    assert metrics["reward/informative_token_fraction"] == pytest.approx(4 / 11)
+    assert metrics["rollout/nonzero_advantage_tokens"] == 5
+    assert metrics["rollout/nonzero_advantage_token_fraction"] == pytest.approx(5 / 11)
 
 
 def assert_batch_exact(actual, expected):
@@ -408,6 +472,22 @@ def test_dp_slices_with_fields_and_longest_rows_on_other_ranks_match_driver(dp_s
             },
             "marker-target reasoning penalties",
         ),
+        (
+            {
+                "generator.trajectory_reward_shaping.enabled": True,
+                "generator.trajectory_reward_shaping.reasoning_span.target": "marker",
+                "generator.trajectory_reward_shaping.reasoning_span.penalty": 0.5,
+                "generator.trajectory_reward_shaping.closure_compiler.enabled": True,
+            },
+            "closure_compiler and reasoning_span marker charges",
+        ),
+        (
+            {
+                "generator.trajectory_reward_shaping.enabled": True,
+                "generator.trajectory_reward_shaping.closure_compiler.enabled": True,
+            },
+            "closure compiler penalties",
+        ),
         ({"trainer.policy.megatron_config.expert_tensor_parallel_size": 2, "model_experts": 4}, "ETP greater than one"),
         (
             {
@@ -498,6 +578,7 @@ def test_worker_ratio_moments_match_known_finite_token_values():
         torch.zeros(1, 5),
         torch.ones(1, 5),
         torch.zeros(1, 5),
+        response_mask=torch.ones(1, 5),
         reduction=WorldReduction(lambda values, operation: values, True),
     )
     expected = {
@@ -510,14 +591,59 @@ def test_worker_ratio_moments_match_known_finite_token_values():
         assert {key: metrics[f"policy/mismatch/{scope}/{key}"] for key in expected} == expected
 
 
+def test_ratio_windows_include_tool_positions_and_exclude_padding():
+    # Internal tool output, a fully masked tail, and a short unmasked response.
+    response = torch.arange(1200) < torch.tensor([[1200], [556], [200]])
+    loss = response.clone()
+    loss[0, 100:1100] = False
+    loss[1, 300:] = False
+    learner = torch.full(loss.shape, 1.0)
+    learner[0, 1100:] = 3.0
+    learner[~loss] = torch.nan
+    sampler = torch.zeros_like(learner)
+    staleness = torch.arange(3)[:, None].expand_as(loss)
+
+    metrics = mismatch_ratio_metrics(learner, sampler, loss, staleness, response_mask=response)
+    assert metrics["policy/mismatch/staleness0/pos_last256/selected_tokens"] == 100
+    assert metrics["policy/mismatch/staleness1/pos_last256/selected_tokens"] == 0
+    assert metrics["policy/mismatch/staleness1/pos_middle/selected_tokens"] == 44
+    assert metrics["policy/mismatch/staleness2/pos_first256/selected_tokens"] == 200
+    assert metrics["policy/mismatch/staleness2/pos_last256/selected_tokens"] == 200
+    expected = (100 * 3 + 200 * 1) / 300
+    assert metrics["policy/mismatch/pooled/pos_last256/log_ratio_abs_mean"] == pytest.approx(expected)
+
+    monitor = LogRatioMonitor(learner.device)
+    monitor.add(learner, sampler, loss, response_mask=response)
+    assert monitor.metrics()["log_ratio_pos_last256/log_ratio_abs_mean"] == pytest.approx(expected)
+
+
+def test_ratio_windows_with_no_selected_tokens():
+    scores = torch.zeros(1, 300)
+    response = torch.ones_like(scores)
+    metrics = mismatch_ratio_metrics(scores, scores, scores, scores, response_mask=response)
+    assert metrics["policy/mismatch/pooled/pos_last256/selected_tokens"] == 0
+    assert "policy/mismatch/pooled/pos_last256/log_ratio_abs_mean" not in metrics
+
+    monitor = LogRatioMonitor(scores.device)
+    monitor.add(scores, scores, scores, response_mask=response)
+    aggregate = monitor.metrics()
+    assert aggregate["log_ratio_diagnostics_failed"] == 0
+    assert aggregate["log_ratio_pos_last256/log_ratio_abs_mean"] == 0
+
+
 def test_worker_ratio_keys_match_driver_for_mixed_staleness():
     learner = torch.tensor([[-1.0, 0.0], [1.0, 2.0]])
     sampler = torch.zeros_like(learner)
     mask = torch.ones_like(learner)
     staleness = torch.tensor([[0, 0], [1, 1]])
-    driver = mismatch_ratio_metrics(learner, sampler, mask, staleness)
+    driver = mismatch_ratio_metrics(learner, sampler, mask, staleness, response_mask=mask)
     worker = mismatch_ratio_metrics(
-        learner, sampler, mask, staleness, reduction=WorldReduction(lambda values, operation: values, True)
+        learner,
+        sampler,
+        mask,
+        staleness,
+        response_mask=mask,
+        reduction=WorldReduction(lambda values, operation: values, True),
     )
     assert worker.keys() == driver.keys() - WORKER_OMITTED_METRICS
 

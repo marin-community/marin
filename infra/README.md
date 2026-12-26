@@ -21,7 +21,7 @@ development does not require the deployment procedures on this page.
 ## Shared compute
 
 Marin compute runs on CoreWeave GPUs (`cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a`,
-and CI spoke `cw-us-west-04a`), orchestrated through the CoreWeave `marin` federation hub
+`cw-us-west-01a`, and CI spoke `cw-us-west-04a`), orchestrated through the CoreWeave `marin` federation hub
 on `cw-us-east-02a`. The files in `lib/iris/config/` are the source of truth for named
 clusters, regions, and accelerator pools. Use `iris cluster list` to list the clusters
 available in the current checkout; do not copy a static fleet list into other

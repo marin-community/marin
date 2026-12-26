@@ -19,7 +19,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 | Skill | Owns | Boundary |
 |---|---|---|
 | `manage-pr` | Author-side validation, commit checkpoints, PR publication, feedback, and monitoring | Domain skills own implementation; an assigned issue uses its issue-fixes reference |
-| `review-pr` | Independent correctness and design assessment | Read-only except requested comments. Holistic review runs automatically. Standalone correctness review is available on request. |
+| `review-pr` | Independent security and correctness passes on every review, plus holistic design review | Only holistic analysis can reuse a trusted Loom overview. Posting requires an explicit request. |
 | `simplify-code` | Explicitly requested cleanup of a branch or diff | Review findings alone do not authorize edits; publication belongs to `manage-pr` |
 | `file-issue` | Deduplicating and filing an issue | Implementing an assigned issue belongs to `manage-pr` |
 | `use-echo` | Searching prior work and maintaining shared knowledge or incident records | Repository procedures belong in `OPS.md` or `docs/`; search alone does not require a write |
@@ -49,7 +49,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 | `review-grant` | Verifying decrypted identities and roles, obtaining confirmation, and applying the approved change | Never approves or merges before confirmation |
 | `trace-pulumi-diff` | Read-only attribution of pending infrastructure changes | Never applies or refreshes state |
 | `onboard-marin` | Local developer readiness and identification of missing access | Does not grant access or launch compute without the required authorization |
-| `marina-app` | Marina application build, validation, release, data, and lifecycle | Application releases are separate from Marina runtime deployment |
+| `marina-app` | Marina application build, validation, release, data, and lifecycle | Application releases are separate from Marina runtime deployment. [Atlas source collapse](../references/rl-data-atlas.md#collapsed-duplicate-sources) is a catalog data operation. |
 
 ## Implementation and publication
 
