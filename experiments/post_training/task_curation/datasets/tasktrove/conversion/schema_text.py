@@ -14,7 +14,7 @@ import json
 import re
 
 REPR_SCHEMA_START = re.compile(r"""(?::[ \t]*|\n)(\{'[\w$]+':)""")
-"""A ``: `` before a single-quoted literal: the source's ``schema: {...}`` rendering."""
+"""A ``: `` or a line start before a single-quoted literal: the source's ``schema: {...}`` rendering."""
 SCHEMA_KEYS = frozenset({"type", "properties", "required", "title", "items", "$schema", "$id"})
 FIELD_SCHEMA_KEYS = SCHEMA_KEYS | {
     "enum",
@@ -64,11 +64,9 @@ def _looks_like_schema(literal: dict) -> bool:
     The source sometimes serializes the schema without its object wrapper: the top level
     maps field names to their subschemas. Every dict value carrying a schema keyword
     marks that shape; a dict whose dict values carry none is prose data. Scalar values
-    are allowed beside the subschemas — the source's field maps are not uniformly typed.
-
-    A dict of string lists is not a schema: the source's grouped-``required`` fragments
-    only ever occur inside a rewritten schema literal, and accepting a standalone
-    ``{'tags': ['red', 'blue']}`` would rewrite the document the model extracts from.
+    are allowed beside the subschemas. A dict of string lists is data, not a schema: the
+    source's grouped-``required`` fragments only occur inside a rewritten literal, and
+    accepting a standalone ``{'tags': ['red', 'blue']}`` would rewrite the document.
     """
     if SCHEMA_KEYS & literal.keys():
         return True
@@ -124,11 +122,12 @@ def _flush_token(parts: list[str], literal: str, start: int, stop: int, tokens: 
 
 
 def repr_schemas(instruction: str) -> str:
-    """Rewrite every Python dict repr of a JSON Schema in ``instruction`` as JSON.
+    """Rewrite each schema literal the source renders after a field label or a line start as JSON.
 
     Only literals that parse as a dict carrying a schema keyword are rewritten, so prose
-    quoting a brace never changes. Valid JSON the source already embedded is left alone,
-    which keeps the rewrite idempotent.
+    quoting a brace never changes. A literal that opens the instruction or continues
+    ordinary prose is outside the anchor and stays as the source wrote it. Valid JSON the
+    source already embedded is left alone, which keeps the rewrite idempotent.
     """
     parts: list[str] = []
     copied = 0

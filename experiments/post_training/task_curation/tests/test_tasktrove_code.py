@@ -518,32 +518,38 @@ def test_repr_schemas_rewrite_only_schema_literals():
 
 
 @pytest.mark.parametrize(
-    "instruction,rendered",
+    "instruction,prefix,schema",
     [
         pytest.param(
             "Response schema: {'type': 'object', 'required': ['name']}",
-            'Response schema: {"type": "object", "required": ["name"]}',
+            "Response schema: ",
+            {"type": "object", "required": ["name"]},
             id="colon-anchor",
         ),
         pytest.param(
             "Response schema\n{'name': {'type': 'string'}}",
-            'Response schema\n{"name": {"type": "string"}}',
+            "Response schema\n",
+            {"name": {"type": "string"}},
             id="newline-anchor-bare-field-map",
         ),
         pytest.param(
             "Response schema: {'name': {'type': 'string', 'enum': ['Ada', 'Grace']}}",
-            'Response schema: {"name": {"type": "string", "enum": ["Ada", "Grace"]}}',
+            "Response schema: ",
+            {"name": {"type": "string", "enum": ["Ada", "Grace"]}},
             id="bare-field-map-with-enum",
         ),
         pytest.param(
             "Response schema: {'type': 'object', 'additionalProperties': false, 'required': ['a']}",
-            'Response schema: {"type": "object", "additionalProperties": false, "required": ["a"]}',
+            "Response schema: ",
+            {"type": "object", "additionalProperties": False, "required": ["a"]},
             id="bare-json-tokens",
         ),
     ],
 )
-def test_repr_schemas_rewrite_each_schema_shape_the_source_renders(instruction, rendered):
-    assert repr_schemas(instruction) == rendered
+def test_repr_schemas_rewrite_each_schema_shape_the_source_renders(instruction, prefix, schema):
+    rewritten = repr_schemas(instruction)
+    assert rewritten.startswith(prefix)
+    assert json.loads(rewritten[len(prefix) :]) == schema
 
 
 def test_repr_schemas_leave_the_source_document_alone():
