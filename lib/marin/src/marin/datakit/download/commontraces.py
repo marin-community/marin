@@ -17,22 +17,22 @@ pinned index snapshot:
   refused by the download and conversion stages.
 """
 
-from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
-from enum import StrEnum
 import gzip
 import hashlib
 import json
 import logging
 import re
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
-from fray.types import ResourceConfig
-from openai_harmony import Message
 import pyarrow as pa
 import pyarrow.parquet as pq
+from fray.types import ResourceConfig
+from openai_harmony import Message
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from zephyr import counters
@@ -50,8 +50,8 @@ from marin.datakit.chat_normalize import (
 )
 from marin.datakit.download.http_session import build_retrying_session
 from marin.datakit.download.rollout_transforms import (
+    checked_openai_chat_document,
     load_parquet_batched,
-    openai_chat_document,
 )
 from marin.execution.artifact import read_artifact
 from marin.execution.step_spec import StepSpec
@@ -96,9 +96,10 @@ SOURCE_CHAT_SCHEMA = pa.schema(
 
 
 class TeacherLicenseVerdict(StrEnum):
-    """License and provenance verdict for a CommonTraces teacher group."""
+    """License and snapshot-eligibility verdict for a CommonTraces teacher group."""
 
     PERMISSIVE = "permissive"
+    PERMISSIVE_EMPTY_SNAPSHOT = "permissive-empty-snapshot"
     EXCLUDED_NON_PERMISSIVE = "excluded-non-permissive"
     EXCLUDED_LICENSE_MISSING = "excluded-license-missing"
 
@@ -117,7 +118,6 @@ class CommonTracesTeacherSpec:
     evidence_urls: tuple[str, ...]
     rationale: str
     rough_token_count_b: float = 0.0
-    registerable: bool = True
 
     @property
     def source_name(self) -> str:
@@ -125,8 +125,8 @@ class CommonTracesTeacherSpec:
 
 
 # Complete catalog covering 100% of the 262 distinct raw model strings (12,354 entries)
-# in the pinned snapshot (sha256 7605007c08d1...). Rough token weights use a 4-bytes-per-token
-# estimate of uncompressed trace text (minimum 0.0001B for small slices).
+# in the pinned snapshot (sha256 7605007c08d1...). Rough token weights record exact
+# Marin-tokenizer training token counts (in billions) from the SFT registration receipts.
 _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
     # --- Permissive teachers (unmodified MIT, Apache-2.0, OpenMDW-1.1) ---
     CommonTracesTeacherSpec(
@@ -146,7 +146,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
             "Unmodified MIT License in primary HF repos (DeepSeek-V4.1-Flash, -1214, -1017); "
             "excludes unversioned deepseek-flash and auto/* router entries."
         ),
-        rough_token_count_b=0.077,
+        rough_token_count_b=0.051273,
     ),
     CommonTracesTeacherSpec(
         teacher_id="deepseek-v4-flash",
@@ -161,7 +161,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
             "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731/blob/main/LICENSE",
         ),
         rationale="Unmodified MIT License in primary HF repos (DeepSeek-V4-Flash, -0731).",
-        rough_token_count_b=0.004,
+        rough_token_count_b=0.000671,
     ),
     CommonTracesTeacherSpec(
         teacher_id="deepseek-v4-pro",
@@ -176,7 +176,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
             "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro-0813/blob/main/LICENSE",
         ),
         rationale="Unmodified MIT License in primary HF repos (DeepSeek-V4-Pro, -0813).",
-        rough_token_count_b=0.0046,
+        rough_token_count_b=0.000534,
     ),
     CommonTracesTeacherSpec(
         teacher_id="qwen4-35b-a3b",
@@ -191,7 +191,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
             "Unmodified Apache-2.0 License in primary HF repo Qwen/Qwen4-35B-A3B "
             "(includes context-length and W8A16 serving presets)."
         ),
-        rough_token_count_b=0.052,
+        rough_token_count_b=0.039561,
     ),
     CommonTracesTeacherSpec(
         teacher_id="qwen3.8-27b",
@@ -206,7 +206,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
             "Unmodified Apache-2.0 License in primary HF repo Qwen/Qwen3.8-27B "
             "(includes NVFP4 and context-length presets; excludes ambiguous aliases)."
         ),
-        rough_token_count_b=0.0038,
+        rough_token_count_b=0.001099,
     ),
     CommonTracesTeacherSpec(
         teacher_id="qwen3.6-27b",
@@ -218,7 +218,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="1cda14dd71a3f47115850eb790f416f165da1cb5",
         evidence_urls=("https://huggingface.co/Qwen/Qwen3.6-27B/blob/main/LICENSE",),
         rationale="Unmodified Apache-2.0 License in primary HF repo Qwen/Qwen3.6-27B (AWQ quant).",
-        rough_token_count_b=0.0002,
+        rough_token_count_b=0.000083,
     ),
     CommonTracesTeacherSpec(
         teacher_id="qwen3.5-9b",
@@ -230,7 +230,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="c202236235762e1c871ad0ccb60c8ee5ba337b9a",
         evidence_urls=("https://huggingface.co/Qwen/Qwen3.5-9B/blob/main/LICENSE",),
         rationale="Unmodified Apache-2.0 License in primary HF repo Qwen/Qwen3.5-9B.",
-        rough_token_count_b=0.0001,
+        rough_token_count_b=0.000015,
     ),
     CommonTracesTeacherSpec(
         teacher_id="glm-5.2",
@@ -242,7 +242,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="cf457fa734ab149ffef225f80893eb38c6ff5cdc",
         evidence_urls=("https://huggingface.co/zai-org/GLM-5.2/blob/main/LICENSE",),
         rationale="Unmodified MIT License in primary HF repo zai-org/GLM-5.2; excludes auto/glm-5.2.",
-        rough_token_count_b=0.0051,
+        rough_token_count_b=0.002191,
     ),
     CommonTracesTeacherSpec(
         teacher_id="glm-5.3-flash",
@@ -254,7 +254,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="46a050bec13002ad29ee795c16e61cf4fa3c4a9c",
         evidence_urls=("https://huggingface.co/zai-org/GLM-5.3-Flash/blob/main/LICENSE",),
         rationale="Unmodified MIT License in primary HF repo zai-org/GLM-5.3-Flash.",
-        rough_token_count_b=0.0075,
+        rough_token_count_b=0.001852,
     ),
     CommonTracesTeacherSpec(
         teacher_id="glm-4.7",
@@ -266,7 +266,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="602d01efcdd332c5238ca4bcede555defbe83eb7",
         evidence_urls=("https://huggingface.co/zai-org/GLM-4.7/blob/main/README.md",),
         rationale="Unmodified MIT License declared in primary HF model card zai-org/GLM-4.7.",
-        rough_token_count_b=0.0009,
+        rough_token_count_b=0.000040,
     ),
     CommonTracesTeacherSpec(
         teacher_id="glm-4.7-flash",
@@ -278,7 +278,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="7dd20894a642a0aa287e9827cb1a1f7f91386b67",
         evidence_urls=("https://huggingface.co/zai-org/GLM-4.7-Flash/blob/main/README.md",),
         rationale="Unmodified MIT License declared in primary HF model card zai-org/GLM-4.7-Flash.",
-        rough_token_count_b=0.0001,
+        rough_token_count_b=0.000033,
     ),
     CommonTracesTeacherSpec(
         teacher_id="inkling-2-small",
@@ -290,7 +290,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="885d78bfca61a7e9a498e33cfa7ad35850533b8c",
         evidence_urls=("https://huggingface.co/thinkingmachines/Inkling-2-Small/blob/main/README.md",),
         rationale="Unmodified Apache-2.0 License declared in primary HF model card thinkingmachines/Inkling-2-Small.",
-        rough_token_count_b=0.0005,
+        rough_token_count_b=0.000498,
     ),
     CommonTracesTeacherSpec(
         teacher_id="inkling-2-mini",
@@ -302,13 +302,13 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
         evidence_urls=("https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/main/README.md",),
         rationale="Unmodified Apache-2.0 License declared in primary HF model card thinkingmachines/Inkling-2-Mini.",
-        rough_token_count_b=0.0001,
+        rough_token_count_b=0.000040,
     ),
     CommonTracesTeacherSpec(
         teacher_id="inkling",
         display_name="Inkling",
         provider="Thinking Machines Lab",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
+        verdict=TeacherLicenseVerdict.PERMISSIVE_EMPTY_SNAPSHOT,
         license_id="Apache-2.0",
         hf_repo="thinkingmachines/Inkling",
         hf_revision="828496eeae4c243ff1a22f7f28ff83694f2f7bc9",
@@ -319,7 +319,6 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
             "(0 pure single-teacher conversations)."
         ),
         rough_token_count_b=0.0,
-        registerable=False,
     ),
     CommonTracesTeacherSpec(
         teacher_id="muse-glimmer-1.5-30b",
@@ -331,7 +330,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa",
         evidence_urls=("https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/LICENSE",),
         rationale="Unmodified Apache-2.0 License in primary HF repo meta-models/Muse-Glimmer-1.5-30B.",
-        rough_token_count_b=0.0004,
+        rough_token_count_b=0.000476,
     ),
     CommonTracesTeacherSpec(
         teacher_id="nex-n2.6",
@@ -343,13 +342,13 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="987472298e7867721576ac49a253a6f5b526013e",
         evidence_urls=("https://huggingface.co/nex-agi/Nex-N2.6/blob/main/README.md",),
         rationale="Unmodified Apache-2.0 License declared in primary HF model card nex-agi/Nex-N2.6.",
-        rough_token_count_b=0.0001,
+        rough_token_count_b=0.000032,
     ),
     CommonTracesTeacherSpec(
         teacher_id="dots3-note-prev",
         display_name="dots3-note-prev",
         provider="Dots Studio",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
+        verdict=TeacherLicenseVerdict.PERMISSIVE_EMPTY_SNAPSHOT,
         license_id="Apache-2.0",
         hf_repo="dots-studio/dots3-note-prev",
         hf_revision="1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b",
@@ -360,7 +359,6 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
             "(glm-5.2, deepseek-v4-flash, qwen3.8-27b-anth; 0 pure single-teacher conversations)."
         ),
         rough_token_count_b=0.0,
-        registerable=False,
     ),
     CommonTracesTeacherSpec(
         teacher_id="xing4.1-preview",
@@ -372,7 +370,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="0b056837dd19d4348e8d71395b340e7af0236382",
         evidence_urls=("https://huggingface.co/XingChen-AGI/Xing4.1-Preview/blob/main/LICENSE",),
         rationale="Unmodified Apache-2.0 License in primary HF repo XingChen-AGI/Xing4.1-Preview.",
-        rough_token_count_b=0.0003,
+        rough_token_count_b=0.000232,
     ),
     CommonTracesTeacherSpec(
         teacher_id="nemotron-3.5-super-vl",
@@ -387,7 +385,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
             "https://openmdw.ai/license/1-1/",
         ),
         rationale="OpenMDW-1.1 License declared in primary HF model card.",
-        rough_token_count_b=0.0001,
+        rough_token_count_b=0.000024,
     ),
     CommonTracesTeacherSpec(
         teacher_id="nemotron-3.5-lightning",
@@ -402,7 +400,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
             "https://openmdw.ai/license/1-1/",
         ),
         rationale="OpenMDW-1.1 License declared in primary HF model card.",
-        rough_token_count_b=0.0001,
+        rough_token_count_b=0.000028,
     ),
     CommonTracesTeacherSpec(
         teacher_id="mimo-v2.6-pro",
@@ -414,7 +412,7 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_revision="c8cea722e6b03e0358b9e0ae3684b6d9c6fa01e8",
         evidence_urls=("https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Pro-RL/blob/main/README.md",),
         rationale="Unmodified MIT License declared in primary HF model card XiaomiMiMo/MiMo-V2.6-Pro-RL.",
-        rough_token_count_b=0.0001,
+        rough_token_count_b=0.000012,
     ),
     # --- Excluded: proprietary / closed API ToS ---
     CommonTracesTeacherSpec(
@@ -514,7 +512,9 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_repo="meta-models/Muse-Spark-Open-816B-A42B",
         hf_revision="a604fa753b672b5dca3304d8648cf756120e29db",
         evidence_urls=("https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B",),
-        rationale="Proprietary Meta Model API (Muse Spark/Ember) and gated custom-licensed Muse-Spark-Open (license:other).",
+        rationale=(
+            "Proprietary Meta Model API (Muse Spark/Ember) and gated custom-licensed " "Muse-Spark-Open (license:other)."
+        ),
     ),
     CommonTracesTeacherSpec(
         teacher_id="subquadratic-savant",
@@ -615,7 +615,9 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_repo="tencent/Hy4-flash",
         hf_revision="2c4299ecfbd53930f020d0ce4068d6682bf6e41d",
         evidence_urls=("https://huggingface.co/tencent/Hy4-flash/blob/main/LICENSE",),
-        rationale="Tencent Hy License 1.0 (license:other): modified Apache-2.0 with commercial MaaS terms in Section 10.",
+        rationale=(
+            "Tencent Hy License 1.0 (license:other): modified Apache-2.0 with commercial " "MaaS terms in Section 10."
+        ),
     ),
     CommonTracesTeacherSpec(
         teacher_id="mistral-5",
@@ -638,7 +640,10 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
         hf_repo=None,
         hf_revision=None,
         evidence_urls=(COMMONTRACES_INDEX_URL,),
-        rationale="Model is null, <synthetic>, mixed, default, auto, or 'the requested model'; banned under doubt-means-ban.",
+        rationale=(
+            "Model is null, <synthetic>, mixed, default, auto, or 'the requested model'; "
+            "banned under doubt-means-ban."
+        ),
     ),
     CommonTracesTeacherSpec(
         teacher_id="excluded-ambiguous-deepseek-alias",
@@ -686,36 +691,22 @@ _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
     ),
 )
 
+_PERMISSIVE_VERDICTS = frozenset({TeacherLicenseVerdict.PERMISSIVE, TeacherLicenseVerdict.PERMISSIVE_EMPTY_SNAPSHOT})
+
 COMMONTRACES_TEACHER_CATALOG: Mapping[str, CommonTracesTeacherSpec] = MappingProxyType(
     {spec.teacher_id: spec for spec in _TEACHER_SPECS}
 )
 PERMISSIVE_COMMONTRACES_TEACHERS: Mapping[str, CommonTracesTeacherSpec] = MappingProxyType(
-    {
-        spec.teacher_id: spec
-        for spec in _TEACHER_SPECS
-        if spec.verdict is TeacherLicenseVerdict.PERMISSIVE
-    }
+    {spec.teacher_id: spec for spec in _TEACHER_SPECS if spec.verdict in _PERMISSIVE_VERDICTS}
 )
 REGISTERABLE_COMMONTRACES_TEACHERS: Mapping[str, CommonTracesTeacherSpec] = MappingProxyType(
-    {
-        spec.teacher_id: spec
-        for spec in _TEACHER_SPECS
-        if spec.verdict is TeacherLicenseVerdict.PERMISSIVE and spec.registerable
-    }
+    {spec.teacher_id: spec for spec in _TEACHER_SPECS if spec.verdict is TeacherLicenseVerdict.PERMISSIVE}
 )
 EMPTY_AFTER_PURITY_COMMONTRACES_TEACHERS: Mapping[str, CommonTracesTeacherSpec] = MappingProxyType(
-    {
-        spec.teacher_id: spec
-        for spec in _TEACHER_SPECS
-        if spec.verdict is TeacherLicenseVerdict.PERMISSIVE and not spec.registerable
-    }
+    {spec.teacher_id: spec for spec in _TEACHER_SPECS if spec.verdict is TeacherLicenseVerdict.PERMISSIVE_EMPTY_SNAPSHOT}
 )
 EXCLUDED_COMMONTRACES_TEACHERS: Mapping[str, CommonTracesTeacherSpec] = MappingProxyType(
-    {
-        spec.teacher_id: spec
-        for spec in _TEACHER_SPECS
-        if spec.verdict is not TeacherLicenseVerdict.PERMISSIVE
-    }
+    {spec.teacher_id: spec for spec in _TEACHER_SPECS if spec.verdict not in _PERMISSIVE_VERDICTS}
 )
 
 # Exact allowlist mapping verified raw model strings to permissive teacher_ids.
@@ -867,9 +858,7 @@ def _load_pinned_index_bytes() -> bytes:
         raw = response.content
     actual_sha = hashlib.sha256(raw).hexdigest()
     if actual_sha != COMMONTRACES_INDEX_SHA256:
-        raise ValueError(
-            f"CommonTraces index SHA-256 mismatch: expected {COMMONTRACES_INDEX_SHA256}, got {actual_sha}"
-        )
+        raise ValueError(f"CommonTraces index SHA-256 mismatch: expected {COMMONTRACES_INDEX_SHA256}, got {actual_sha}")
     return raw
 
 
@@ -900,17 +889,11 @@ def download_commontraces_teacher(teacher_id: str, output_path: str) -> dict[str
         raise ValueError(f"Pinned CommonTraces snapshot has no traces for teacher {teacher_id!r}")
 
     records: list[dict[str, Any]] = []
-    failed: list[str] = []
     with ThreadPoolExecutor(max_workers=min(_DOWNLOAD_MAX_WORKERS, len(selected))) as pool:
         futures = {pool.submit(_fetch_trace_jsonl, entry["file"]): entry for entry in selected}
         for future in as_completed(futures):
             entry = futures[future]
-            try:
-                trace_jsonl = future.result()
-            except Exception as error:
-                logger.warning("Failed to download CommonTraces %s (%s): %s", entry["id"], entry["file"], error)
-                failed.append(entry["id"])
-                continue
+            trace_jsonl = future.result()
             records.append(
                 {
                     "id": str(entry["id"]),
@@ -926,8 +909,6 @@ def download_commontraces_teacher(teacher_id: str, output_path: str) -> dict[str
                     "trace_jsonl": trace_jsonl,
                 }
             )
-    if not records:
-        raise ValueError(f"All {len(selected)} trace downloads failed for CommonTraces teacher {teacher_id!r}")
     records.sort(key=lambda item: item["id"])
     destination = StoragePath(prefix_join(output_path, "traces.parquet"))
     destination.parent.mkdirs()
@@ -938,7 +919,6 @@ def download_commontraces_teacher(teacher_id: str, output_path: str) -> dict[str
         "teacher_id": teacher_id,
         "selected_traces": len(selected),
         "downloaded_traces": len(records),
-        "failed_traces": len(failed),
     }
 
 
@@ -1056,6 +1036,58 @@ def _parse_tool_calls(
     return parsed
 
 
+def _assistant_matches_teacher(msg: dict[str, Any], *, teacher_id: str, counter_prefix: str) -> bool:
+    msg_model = msg.get("model")
+    if isinstance(msg_model, str) and msg_model.strip():
+        spec = classify_commontraces_model(msg_model)
+        if spec.verdict not in _PERMISSIVE_VERDICTS or spec.teacher_id != teacher_id:
+            counters.pipeline.update_counter(f"{counter_prefix}/mixed_or_disallowed_teacher_filtered", 1)
+            return False
+    return True
+
+
+def _merge_or_append_assistant(
+    messages: list[dict[str, Any]],
+    *,
+    content_str: str,
+    reasoning: str,
+    calls: list[dict[str, Any]],
+) -> list[str]:
+    if messages and messages[-1]["role"] == "assistant" and not messages[-1].get("tool_calls"):
+        prev = messages[-1]
+        if reasoning.strip():
+            prev_reasoning = prev.get("reasoning_content") or ""
+            prev["reasoning_content"] = f"{prev_reasoning}\n{reasoning.strip()}".strip()
+        if content_str.strip():
+            prev_content = prev.get("content") or ""
+            prev["content"] = f"{prev_content}\n{content_str.strip()}".strip()
+        if calls:
+            prev["tool_calls"] = calls
+            return [call["id"] for call in calls]
+        return []
+    assistant_turn: dict[str, Any] = {"role": "assistant", "content": content_str}
+    if reasoning.strip():
+        assistant_turn["reasoning_content"] = reasoning.strip()
+    if calls:
+        assistant_turn["tool_calls"] = calls
+    messages.append(assistant_turn)
+    return [call["id"] for call in calls]
+
+
+def _trim_trailing_incomplete_turns(messages: list[dict[str, Any]]) -> None:
+    while messages and messages[-1]["role"] in ("user", "tool"):
+        messages.pop()
+    while (
+        messages
+        and messages[-1]["role"] == "assistant"
+        and not (messages[-1].get("content") or "").strip()
+        and not messages[-1].get("tool_calls")
+    ):
+        messages.pop()
+        while messages and messages[-1]["role"] == "user":
+            messages.pop()
+
+
 def _build_openai_messages(
     trace_lines: list[str], *, teacher_id: str, counter_prefix: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
@@ -1094,27 +1126,23 @@ def _build_openai_messages(
             if text and text.strip():
                 if not seen_user:
                     system_parts.append(text.strip())
+                elif pending_call_ids:
+                    counters.pipeline.update_counter(f"{counter_prefix}/mid_session_system_filtered", 1)
+                    return None
+                elif messages and messages[-1]["role"] == "user":
+                    messages[-1]["content"] = f"{messages[-1]['content']}\n\n{text.strip()}"
                 else:
-                    # Mid-session harness reminders are folded into user context only when no tool calls are pending.
-                    if pending_call_ids:
-                        counters.pipeline.update_counter(f"{counter_prefix}/mid_session_system_filtered", 1)
-                        return None
-                    if messages and messages[-1]["role"] == "user":
-                        messages[-1]["content"] = f"{messages[-1]['content']}\n\n{text.strip()}"
-                    else:
-                        messages.append({"role": "user", "content": text.strip()})
+                    messages.append({"role": "user", "content": text.strip()})
             continue
 
         if role == "user":
             if not text or not text.strip():
                 continue
             if pending_call_ids:
-                # Truncate cleanly at the last valid assistant turn before an interrupted tool call.
                 break
             if messages and messages[-1]["role"] == "user":
                 messages[-1]["content"] = f"{messages[-1]['content']}\n\n{text.strip()}"
             elif messages and messages[-1]["role"] == "assistant" and not (messages[-1].get("content") or "").strip():
-                # Assistant turn had only reasoning and no final answer before the next user message; truncate here.
                 break
             else:
                 messages.append({"role": "user", "content": text.strip()})
@@ -1125,12 +1153,8 @@ def _build_openai_messages(
             if not seen_user:
                 counters.pipeline.update_counter(f"{counter_prefix}/missing_leading_user_filtered", 1)
                 return None
-            msg_model = msg.get("model")
-            if isinstance(msg_model, str) and msg_model.strip():
-                spec = classify_commontraces_model(msg_model)
-                if spec.verdict is not TeacherLicenseVerdict.PERMISSIVE or spec.teacher_id != teacher_id:
-                    counters.pipeline.update_counter(f"{counter_prefix}/mixed_or_disallowed_teacher_filtered", 1)
-                    return None
+            if not _assistant_matches_teacher(msg, teacher_id=teacher_id, counter_prefix=counter_prefix):
+                return None
             if pending_call_ids:
                 break
             reasoning = msg.get("reasoningContent") or msg.get("reasoning_content") or ""
@@ -1147,28 +1171,15 @@ def _build_openai_messages(
             content_str = text or ""
             if not content_str.strip() and not reasoning.strip() and not calls:
                 continue
-            # Merge consecutive assistant chunks (e.g. separate reasoning/text/tool events in one turn).
-            if messages and messages[-1]["role"] == "assistant" and not messages[-1].get("tool_calls"):
-                prev = messages[-1]
-                if reasoning.strip():
-                    prev_reasoning = prev.get("reasoning_content") or ""
-                    prev["reasoning_content"] = f"{prev_reasoning}\n{reasoning.strip()}".strip()
-                if content_str.strip():
-                    prev_content = prev.get("content") or ""
-                    prev["content"] = f"{prev_content}\n{content_str.strip()}".strip()
-                if calls:
-                    prev["tool_calls"] = calls
-                    pending_call_ids = [call["id"] for call in calls]
-                    answered_call_ids.clear()
-                continue
-            assistant_turn: dict[str, Any] = {"role": "assistant", "content": content_str}
-            if reasoning.strip():
-                assistant_turn["reasoning_content"] = reasoning.strip()
-            if calls:
-                assistant_turn["tool_calls"] = calls
-                pending_call_ids = [call["id"] for call in calls]
+            new_pending = _merge_or_append_assistant(
+                messages,
+                content_str=content_str,
+                reasoning=reasoning,
+                calls=calls,
+            )
+            if new_pending:
+                pending_call_ids = new_pending
                 answered_call_ids.clear()
-            messages.append(assistant_turn)
             continue
 
         if role == "tool":
@@ -1190,22 +1201,7 @@ def _build_openai_messages(
                 pending_call_ids.clear()
                 answered_call_ids.clear()
 
-    # Drop any trailing incomplete user turns or partial tool batches so the conversation ends cleanly.
-    while messages and messages[-1]["role"] == "user":
-        messages.pop()
-    while messages and messages[-1]["role"] == "tool":
-        # Partial parallel tool batch at EOF; drop trailing tool observations so we end on the tool calls.
-        messages.pop()
-    while (
-        messages
-        and messages[-1]["role"] == "assistant"
-        and not (messages[-1].get("content") or "").strip()
-        and not messages[-1].get("tool_calls")
-    ):
-        messages.pop()
-        while messages and messages[-1]["role"] == "user":
-            messages.pop()
-
+    _trim_trailing_incomplete_turns(messages)
     if not messages or messages[-1]["role"] != "assistant":
         counters.pipeline.update_counter(f"{counter_prefix}/no_assistant_reply_filtered", 1)
         return None
@@ -1235,26 +1231,29 @@ def row_to_chat_doc(row: dict[str, Any], *, teacher_id: str) -> list[dict[str, A
         return []
     messages, tools = built
     kwargs = {"tools": tools} if tools else {}
+    docs = checked_openai_chat_document(
+        messages,
+        f"{COMMONTRACES_REPOSITORY}/{teacher_id}",
+        counter_prefix=counter_prefix,
+        source_id=str(row["id"]),
+        teacher=teacher_id,
+        harness=row.get("harness"),
+        **(dict(chat_template_kwargs=kwargs) if kwargs else {}),
+    )
+    if not docs:
+        return []
+    harmony_messages = [Message.from_dict(item) for item in docs[0]["messages"]]
     try:
-        document = openai_chat_document(
-            messages,
-            f"{COMMONTRACES_REPOSITORY}/{teacher_id}",
-            source_id=str(row["id"]),
-            teacher=teacher_id,
-            harness=row.get("harness"),
-            **(dict(chat_template_kwargs=kwargs) if kwargs else {}),
-        )
-        harmony_messages = [Message.from_dict(item) for item in document["messages"]]
         validate_chat_messages(harmony_messages)
         validate_tool_definitions(tools, harmony_messages)
-    except (UnicodeError, ValueError) as error:
-        counters.pipeline.update_counter(f"{counter_prefix}/quarantined", 1)
-        counters.pipeline.update_counter(f"{counter_prefix}/quarantined/{type(error).__name__}", 1)
+    except ValueError as error:
+        counters.pipeline.update_counter(f"{counter_prefix}/validation_quarantined", 1)
+        counters.pipeline.update_counter(f"{counter_prefix}/validation_quarantined/{type(error).__name__}", 1)
         return []
     if has_stalled_tool_call(harmony_messages):
         counters.pipeline.update_counter(f"{counter_prefix}/repeated_tool_calls_filtered", 1)
         return []
-    return [document]
+    return docs
 
 
 def transform_chat(input_path: str, output_path: str, *, teacher_id: str) -> ConvertedChatData:
@@ -1284,6 +1283,7 @@ def download_commontraces_teacher_step(teacher_id: str) -> StepSpec:
         name=f"raw/{SOURCE_PREFIX}/{teacher_id}",
         fn=lambda output_path: download_commontraces_teacher(teacher_id, output_path),
         hash_attrs={
+            # register_sft.registered_download and sft_registration match SftStage.DOWNLOAD via hf_dataset_id.
             "hf_dataset_id": COMMONTRACES_REPOSITORY,
             "revision": COMMONTRACES_INDEX_SHA256,
             "teacher": teacher_id,
@@ -1292,7 +1292,7 @@ def download_commontraces_teacher_step(teacher_id: str) -> StepSpec:
 
 
 def commontraces_chat_normalize_steps(teacher_id: str) -> tuple[StepSpec, ...]:
-    """Return the download, chat conversion, and chat normalization steps for one permissive teacher."""
+    """Return the conversion and chat-normalization steps for one permissive teacher."""
     spec = REGISTERABLE_COMMONTRACES_TEACHERS[teacher_id]
     download = download_commontraces_teacher_step(teacher_id)
     processed = StepSpec(

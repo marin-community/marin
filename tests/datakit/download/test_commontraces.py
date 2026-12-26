@@ -4,6 +4,9 @@
 import json
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.datakit.chat_normalize import ConvertedChatData, _normalize_chat_record, normalize_chat_source
@@ -11,10 +14,8 @@ from marin.datakit.chat_render import render_chat_record
 from marin.datakit.download.commontraces import (
     COMMONTRACES_INDEX_SHA256,
     COMMONTRACES_REPOSITORY,
-    COMMONTRACES_TEACHER_CATALOG,
     EMPTY_AFTER_PURITY_COMMONTRACES_TEACHERS,
     EXCLUDED_COMMONTRACES_TEACHERS,
-    PERMISSIVE_COMMONTRACES_TEACHERS,
     RAW_TRACE_SCHEMA,
     REGISTERABLE_COMMONTRACES_TEACHERS,
     SOURCE_CHAT_SCHEMA,
@@ -26,9 +27,6 @@ from marin.datakit.download.commontraces import (
 )
 from marin.datakit.sft_sources import all_sft_sources
 from marin.execution.artifact import read_artifact, write_artifact
-import pyarrow as pa
-import pyarrow.parquet as pq
-import pytest
 
 from experiments.datakit.register_sft import registered_download
 
@@ -38,7 +36,9 @@ def _trace_jsonl(events: list[dict], *, model: str = "qwen3.8-27b", harness: str
     return "\n".join(json.dumps(item) for item in [header, *events])
 
 
-def _raw_row(trace_jsonl: str, *, row_id: str = "t1", teacher_id: str = "qwen3.8-27b", model: str = "qwen3.8-27b") -> dict:
+def _raw_row(
+    trace_jsonl: str, *, row_id: str = "t1", teacher_id: str = "qwen3.8-27b", model: str = "qwen3.8-27b"
+) -> dict:
     return {
         "id": row_id,
         "teacher_id": teacher_id,
@@ -68,12 +68,20 @@ def _raw_row(trace_jsonl: str, *, row_id: str = "t1", teacher_id: str = "qwen3.8
         ("glm-5.4", "zai-glm-5.3-5.4", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
         ("MiniMax-M3.1-Flash", "minimax-m2.7-m3-m4", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
         ("Qwen3.8-Flash-Next", "qwen3.8-flash-next", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
-        ("magpie-ct102/minimax-code/DeepSeek-Flash", "excluded-ambiguous-deepseek-alias", TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING),
+        (
+            "magpie-ct102/minimax-code/DeepSeek-Flash",
+            "excluded-ambiguous-deepseek-alias",
+            TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING,
+        ),
         ("deepseek-flash", "excluded-ambiguous-deepseek-alias", TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING),
         ("glm-flash", "excluded-ambiguous-glm-alias", TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING),
         ("<synthetic>", "excluded-synthetic-placeholder", TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING),
         (None, "excluded-synthetic-placeholder", TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING),
-        ("totally-unknown-new-model", "excluded-unidentified-stealth-router", TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING),
+        (
+            "totally-unknown-new-model",
+            "excluded-unidentified-stealth-router",
+            TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING,
+        ),
     ],
 )
 def test_classify_commontraces_model_enforces_license_policy(
@@ -88,11 +96,6 @@ def test_classify_commontraces_model_enforces_license_policy(
 
 def test_excluded_teachers_cannot_build_download_steps_or_enter_sft_sources() -> None:
     sources = all_sft_sources()
-    assert set(PERMISSIVE_COMMONTRACES_TEACHERS) | set(EXCLUDED_COMMONTRACES_TEACHERS) == set(COMMONTRACES_TEACHER_CATALOG)
-    assert not (set(PERMISSIVE_COMMONTRACES_TEACHERS) & set(EXCLUDED_COMMONTRACES_TEACHERS))
-    assert set(REGISTERABLE_COMMONTRACES_TEACHERS) | set(EMPTY_AFTER_PURITY_COMMONTRACES_TEACHERS) == set(
-        PERMISSIVE_COMMONTRACES_TEACHERS
-    )
     for spec in REGISTERABLE_COMMONTRACES_TEACHERS.values():
         assert spec.source_name in sources
     for spec in EMPTY_AFTER_PURITY_COMMONTRACES_TEACHERS.values():
@@ -202,7 +205,10 @@ def test_transform_chat_roundtrip_and_registered_download(tmp_path: Path) -> Non
     good_trace = _trace_jsonl(
         [
             {"type": "message", "message": {"role": "user", "content": "Write fib."}},
-            {"type": "message", "message": {"role": "assistant", "content": "def fib(n): return n", "model": "qwen3.8-27b"}},
+            {
+                "type": "message",
+                "message": {"role": "assistant", "content": "def fib(n): return n", "model": "qwen3.8-27b"},
+            },
         ]
     )
     bad_trace = _trace_jsonl(
