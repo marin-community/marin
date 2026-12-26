@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
-from taskcompendium.convert.delivery import replace_phrases, rewritten_task
+from taskcompendium.convert.delivery import replace_phrases
 from taskcompendium.convert.json_schema import required_object_conflicts
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
@@ -87,6 +87,22 @@ def reply_instruction(instruction: str) -> str:
     return instruction
 
 
+def _instruction_repairs(original: str, instruction: str, reasons: tuple[str, ...]) -> tuple[NormalizationChange, ...]:
+    """One recorded repair per reason the released instruction carries.
+
+    A row can carry both the schema-text rewrite and the delivery rewrite; recording only
+    the first would leave the release's rewrite census short by every schema-repaired row.
+    An instruction that differs only by the appended missing-data convention keeps the
+    delivery reason, as before.
+    """
+    if instruction.strip() == original.strip():
+        return ()
+    return tuple(
+        NormalizationChange(field="instruction", reason=reason, original=original, replacement=instruction)
+        for reason in reasons or (REWRITE_REASON,)
+    )
+
+
 def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     converted = archive_conversion(row.data, convert_nemotron_structured_outputs)
     if isinstance(converted, ImportRejection):
@@ -97,8 +113,11 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
         if conflicts:
             return source_defect("unsatisfiable_schema", "; ".join(conflicts))
     original = converted.instruction
-    body = repr_schemas(original.removesuffix(MISSING_INSTRUCTION))
-    instruction = reply_instruction(body) + MISSING_INSTRUCTION
+    source_body = original.removesuffix(MISSING_INSTRUCTION)
+    body = repr_schemas(source_body)
+    delivery = reply_instruction(body)
+    instruction = delivery + MISSING_INSTRUCTION
+    reasons = ((SCHEMA_TEXT_REASON,) if body != source_body else ()) + ((REWRITE_REASON,) if delivery != body else ())
     content = parse_spec(converted.data_files[f"tests/{CONTENT_DIR}/verifier.toml"].decode())
     assert isinstance(content, JudgeSpec)
     data_files = dict(converted.data_files)
@@ -119,8 +138,7 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
         resources=ResourceGroups(verifier=package.resources),
         tags=converted.tags,
     )
-    reason = SCHEMA_TEXT_REASON if body != original.removesuffix(MISSING_INSTRUCTION) else REWRITE_REASON
-    rewritten = rewritten_task(task, original=original, reason=reason)
+    changes = _instruction_repairs(original, instruction, reasons)
     if content.references != (instruction,):
         judge_change = NormalizationChange(
             field="grader.resources.content",
@@ -128,10 +146,9 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
             original=content.references[0],
             replacement=instruction,
         )
-        if isinstance(rewritten, NormalizedTask):
-            return NormalizedTask(rewritten.task, (*rewritten.changes, judge_change))
-        return NormalizedTask(task, (judge_change,))
-    return rewritten
+        # The judge reads the task through the repaired instruction, so its record follows them.
+        return NormalizedTask(task, (*changes, judge_change))
+    return NormalizedTask(task, changes) if changes else task
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:

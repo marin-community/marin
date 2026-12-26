@@ -31,6 +31,13 @@ _ANY_ANSWER_RE = re.compile(
 )
 _ANY_ORDER_RE = re.compile(r"\b(?:print|output|write|return|give|list|report)[^.]{0,80}\bin any order\b", re.IGNORECASE)
 _ANYONE_RE = re.compile(r"\banyone will do\b", re.IGNORECASE)
+_NEGATED_OUTPUT_VERB_RE = re.compile(
+    r"\b(?:not|never|cannot|can't|don't|doesn't|didn't|won't|wouldn't|shouldn't|couldn't)\s+(?:\w+\s+){0,2}$",
+    re.IGNORECASE,
+)
+"""A negation that governs the output verb itself: "do not print any", "cannot find any"."""
+_CLAUSE_START_RE = re.compile(r"[.?!;:\n]|\s[-\N{EM DASH}]|,")
+"""Clause boundaries: a negation before one of these governs its own predicate, not the verb."""
 
 
 def float_tolerance_from_instruction(instruction: str) -> float | None:
@@ -101,6 +108,21 @@ def hidden_case_rejection(files: dict[str, bytes], instruction: str) -> Rejected
     return None
 
 
+def _promises_any_answer(instruction: str) -> bool:
+    """Whether an output clause promises any of several correct outputs.
+
+    "If you cannot find any arrangement, print -1" and "do not print any spaces" name an
+    absence, not a choice among answers, so a negation that governs the output verb is
+    prose about the operation, not an output promise. "The answer is not unique, output
+    any" is still a promise: its negation governs uniqueness, not the verb.
+    """
+    for match in _ANY_ANSWER_RE.finditer(instruction):
+        clause = _CLAUSE_START_RE.split(instruction[: match.start()])[-1]
+        if _NEGATED_OUTPUT_VERB_RE.search(clause) is None:
+            return True
+    return False
+
+
 def multi_answer_rejection(instruction: str) -> Rejected | None:
     """Reject a problem that promises any of several correct outputs.
 
@@ -108,7 +130,7 @@ def multi_answer_rejection(instruction: str) -> Rejected | None:
     printing any valid one fails every response except the judge's own sample. Rejecting
     keeps the reward contract honest where no special judge exists.
     """
-    if not (_ANY_ANSWER_RE.search(instruction) or _ANY_ORDER_RE.search(instruction) or _ANYONE_RE.search(instruction)):
+    if not (_promises_any_answer(instruction) or _ANY_ORDER_RE.search(instruction) or _ANYONE_RE.search(instruction)):
         return None
     return Rejected(
         ConvertStatus.MULTIPLE_VALID_OUTPUTS,

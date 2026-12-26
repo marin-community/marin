@@ -70,12 +70,13 @@ the campaign's substitute judge profile):
   informative diagnostics (parse_error 445, schema_violation 162, missing_columns 45,
   missing_elements 31, …) — the as-run replies were composed for a chat protocol that
   was never graded.
-- Two records pass the format gate and reach the judge; the judge returns FAIL on
-  both, and on hand-built grounded controls, because the substitute judge rewards only
-  grounded extraction and these tasks' schemas require more fields than their documents
-  supply. The judge's strictness on this family is recorded as the source's own
-  ground-truth deficit (the native admission's SAMPLE carried the same finding), not a
-  converter defect; judge calibration belongs to the acceptance infrastructure.
+- Two records pass the format gate and reach the judge; both score 0 because their
+  answers omit values their documents state. A grounded control for one of those same
+  tasks — every fact taken from its document, `__MISSING__` for the values the document
+  does not state — scores **1.0** through the same composed grader, and a contradicted
+  copy of the control scores **0.0**. The cohort's reward is reachable and the judge
+  discriminates; the control graders are recorded in `evidence/grounded-control.json`
+  (`zai-org/GLM-5.3-Flash` through Together, temperature 0).
 
 ## SAMPLE QA
 
@@ -93,3 +94,8 @@ repository.
 `tasks.parquet` holds one row per released task: `path` (the task id) and
 `lowered_task_spec` (the TaskCompendium envelope the rollout consumes: the reply-contract
 task, no agent machine, and the grader machine shape).
+
+`evidence/release-manifest.json` records the release census and a per-task outcome:
+50,606 rows carry the delivery rewrite, the 8,332 schema-repaired rows carry both that
+rewrite and the schema-text repair, and every released row records the judge-reference
+repair.

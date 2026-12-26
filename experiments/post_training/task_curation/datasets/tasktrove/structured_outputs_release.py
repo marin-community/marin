@@ -18,6 +18,11 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from experiments.post_training.task_curation.datasets.tasktrove.structured_outputs import (
+    JUDGE_REFERENCE_REASON,
+    REWRITE_REASON,
+    SCHEMA_TEXT_REASON,
+)
 from experiments.post_training.task_curation.lowered_envelope import (
     LOWERED_TASK_SPEC_COLUMN,
     LoweredSpec,
@@ -69,9 +74,10 @@ def release_cohort(normalize: Path) -> tuple[Path, ReleaseManifest]:
                 evidence.append({"task_id": record["task_id"], "status": "rejected", "reason": reason})
                 continue
             changes = record["normalization_changes"] or []
-            schema_repairs += any("Python dict repr" in change["reason"] for change in changes)
-            judge_repairs += any(change["field"] == "grader.resources.content" for change in changes)
-            reply_rewrites += any("assistant response" in change["reason"] for change in changes)
+            reasons = {change["reason"] for change in changes}
+            schema_repairs += SCHEMA_TEXT_REASON in reasons
+            reply_rewrites += REWRITE_REASON in reasons
+            judge_repairs += JUDGE_REFERENCE_REASON in reasons
             rows.append(
                 {
                     "path": record["task_id"],

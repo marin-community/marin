@@ -65,19 +65,15 @@ def _looks_like_schema(literal: dict) -> bool:
     maps field names to their subschemas. Every dict value carrying a schema keyword
     marks that shape; a dict whose dict values carry none is prose data. Scalar values
     are allowed beside the subschemas — the source's field maps are not uniformly typed.
+
+    A dict of string lists is not a schema: the source's grouped-``required`` fragments
+    only ever occur inside a rewritten schema literal, and accepting a standalone
+    ``{'tags': ['red', 'blue']}`` would rewrite the document the model extracts from.
     """
     if SCHEMA_KEYS & literal.keys():
         return True
     dict_values = [value for value in literal.values() if isinstance(value, dict)]
-    if dict_values:
-        return all(FIELD_SCHEMA_KEYS & value.keys() for value in dict_values)
-    # The source's grouped-required fragment: field names under a group name.
-    list_values = [value for value in literal.values() if isinstance(value, list)]
-    return (
-        bool(list_values)
-        and len(list_values) == len(literal)
-        and all(isinstance(item, str) for value in list_values for item in value)
-    )
+    return bool(dict_values) and all(FIELD_SCHEMA_KEYS & value.keys() for value in dict_values)
 
 
 def _normalize_bare_json_tokens(literal: str) -> str:

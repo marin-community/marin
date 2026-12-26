@@ -33,8 +33,15 @@ correctness (#12727).
 | Change | Detail |
 | --- | --- |
 | Instruction | the chat-answer protocol block (verbatim in 13,973/13,973 V1 rows, after the `---` separator) is dropped; the workspace contract — write `/app/solution.py`, the verifier runs each hidden case — is the only stated protocol |
-| Multi-answer rejection | problems whose statement allows printing any of several correct outputs are rejected at conversion: exact line comparison grades one canonical answer, so such a task fails every valid alternative (1,694 rows, 12.1%) |
-| Repair revision | `importer_revision` 3 on every row |
+| Multi-answer rejection | problems whose statement promises any of several correct outputs are rejected at conversion: exact line comparison grades one canonical answer, so such a task fails every valid alternative (1,678 rows, 12.0%) |
+| Repair revision | `importer_revision` 4 on every row |
+
+The rejection reads an output clause that is not negated: "If you cannot find any
+arrangement, print -1" and "do not print any spaces" describe the operation, not a
+choice among answers, and stay in the cohort. Of the 1,694 rows the previous rule
+rejected, 16 were such negated clauses (0.9%); a 30-row hand-checked sample of the
+1,678 rejects found every one promising several valid outputs, and the narrowed rule
+rejects no row the previous rule kept.
 
 The grader, hidden cases, environment and fixtures are unchanged from V1.
 
@@ -51,8 +58,8 @@ The grader, hidden cases, environment and fixtures are unchanged from V1.
 
 | Outcome | Count |
 | --- | --- |
-| Re-published with the repaired instruction | 12,279 |
-| Rejected: multi-answer problem with an exact-compare grader | 1,694 |
+| Re-published with the repaired instruction | 12,295 |
+| Rejected: multi-answer problem with an exact-compare grader | 1,678 |
 | V1 rows in | 13,973 |
 
 ## Validation (audit sample re-grade)
@@ -83,4 +90,4 @@ this repository.
 
 `tasks.parquet` holds one row per kept task: `path` (the V1 task id) and
 `lowered_task_spec` (the TaskCompendium spec the rollout consumes), with the repaired
-instruction and `importer_revision` 3.
+instruction and `importer_revision` 4.

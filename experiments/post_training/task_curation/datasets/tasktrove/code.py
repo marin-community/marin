@@ -241,7 +241,7 @@ def stdio_source(
     )
 
 
-COMPETITIVE_CODING_VERSION = "3"
+COMPETITIVE_CODING_VERSION = "4"
 """The competitive-coding converter's revision, and the repaired rows' ``importer_revision``."""
 
 
