@@ -230,6 +230,20 @@ def _v2_load_sources_by_id(connection: Connection, load_id: str) -> dict[str, di
     return {str(r["source_id"]): dict(r) for r in rows}
 
 
+def _v2_source_parents(connection: Connection) -> dict[str, str | None]:
+    """The top-level/subset hierarchy from the Atlas v2 source registry.
+
+    The registry is the ground truth the Curriculum and Status views use: an
+    Available source is top-level when ``parent_source_id`` is null. The load
+    rows keep their own snapshot-time parent link, which can disagree, so every
+    served source carries the registry's answer.
+    """
+    if not _table_exists(connection, "atlas_v2_source_registry"):
+        return {}
+    rows = connection.execute(text("SELECT source_id, parent_source_id FROM atlas_v2_source_registry")).mappings()
+    return {str(row["source_id"]): str(row["parent_source_id"]) if row["parent_source_id"] else None for row in rows}
+
+
 _USABLE_STATUS_VALUES: frozenset[str] = frozenset(status.value for status in USABLE_SOURCE_STATUSES)
 
 ATLAS_V2_TAG = "atlas-v2"
@@ -1277,6 +1291,7 @@ def overlay_v2_source_statuses(
 ) -> list[dict[str, Any]]:
     """Overlay active Atlas v2 load_sources status onto v49 /source-statuses records."""
     by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
+    parents = _v2_source_parents(connection)
     action_items_by_source = _v2_open_action_items_by_source(connection)
     seen: set[str] = set()
     updated: list[dict[str, Any]] = []
@@ -1288,7 +1303,7 @@ def overlay_v2_source_statuses(
             updated.append(rec)
             continue
         new_status = str(v2["status"])
-        patched = {**rec, "status": new_status}
+        patched = {**rec, "status": new_status, "parent_source_id": parents.get(sid)}
         if new_status in _USABLE_STATUS_VALUES:
             patched["exclusion_claims"] = []
             patched["pending_claims"] = []
@@ -1321,6 +1336,7 @@ def overlay_v2_source_statuses(
                 "id": sid,
                 "display_name": display_name,
                 "status": new_status,
+                "parent_source_id": parents.get(sid),
                 "stage": stage,
                 "owner": "atlas-v2",
                 "exclusion_claims": [{"reason": v2["exclusion_reason"]}] if v2["exclusion_reason"] else [],
@@ -1411,6 +1427,11 @@ def overlay_v2_sources_payload(
             _fill_qc_fields(row, qref)
 
     patched_sources.sort(key=lambda row: str(row.get("id") or ""))
+    parents = _v2_source_parents(connection)
+    for row in patched_sources:
+        sid = str(row.get("id") or "")
+        if sid in parents:
+            row["parent_source_id"] = parents[sid]
 
     return {
         **payload,

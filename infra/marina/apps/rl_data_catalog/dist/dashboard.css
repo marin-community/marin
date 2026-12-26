@@ -39,7 +39,7 @@
 .tile:last-child { border-right: 0; }
 .tile-label { color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .07em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile-value { font-size: 20px; font-weight: 600; letter-spacing: -.5px; font-variant-numeric: tabular-nums; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tile-note { color: var(--muted); font-size: 11px; line-height: 1.3; white-space: normal; }
+.tile-note { color: var(--muted); font-size: 10px; line-height: 1.25; white-space: normal; }
 .tile-action:hover { background: var(--soft); }
 .tile-action:active { background: var(--soft); }
 .mobile-only { display: none; }

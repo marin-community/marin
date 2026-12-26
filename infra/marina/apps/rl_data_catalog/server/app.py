@@ -106,6 +106,7 @@ TABLE_SOURCE_FIELDS = frozenset(
         "origin",
         "build_path",
         "status",
+        "parent_source_id",
         "replacement_source_id",
         "notes",
         "family",
@@ -185,14 +186,17 @@ RECENT_CHANGE_LIMIT = 10
 
 V2_RELEASES_SQL = """
 WITH released AS (
-    SELECT l.load_id, l.created_at FROM atlas_v2_loads l
+    SELECT l.load_id, l.created_at, l.available_sources, l.pending_sources, l.excluded_sources,
+        l.deprecated_sources, l.drifted_sources, l.total_tasks
+    FROM atlas_v2_loads l
     WHERE EXISTS (
         SELECT 1 FROM atlas_v2_release_receipts r
         WHERE r.load_id=l.load_id AND r.stage='flip_live' AND r.status='valid'
     )
 ), drift AS (
     SELECT ls.load_id,
-        string_agg(DISTINCT NULLIF(ls.drift_json->>'reason', ''), chr(59) || ' ') AS reason
+        string_agg(DISTINCT NULLIF(ls.drift_json->>'reason', ''), chr(59) || ' ') AS reason,
+        MIN(NULLIF(ls.drift_json->>'detected_at', '')) AS detected_at
     FROM atlas_v2_load_sources ls WHERE ls.status='Drifted' GROUP BY ls.load_id
 ), served AS (
     SELECT ls.load_id, ls.source_id, ls.status, ls.final_task_count,
@@ -211,31 +215,34 @@ WITH released AS (
         AND lifecycle.id=ls.source_id
 )
 SELECT l.load_id, l.created_at,
-    COUNT(s.source_id) FILTER (WHERE s.status='Available') AS available_sources,
-    COUNT(s.source_id) FILTER (WHERE s.status='Pending') AS pending_sources,
-    COUNT(s.source_id) FILTER (WHERE s.status='Excluded') AS excluded_sources,
-    COUNT(s.source_id) FILTER (WHERE s.status='Deprecated') AS deprecated_sources,
-    COUNT(s.source_id) FILTER (WHERE s.status='Drifted') AS drifted_sources,
-    COALESCE(SUM(s.final_task_count) FILTER (WHERE s.status='Available'), 0) AS total_tasks,
+    l.available_sources AS available_sources,
+    l.pending_sources AS pending_sources,
+    l.excluded_sources AS excluded_sources,
+    l.deprecated_sources AS deprecated_sources,
+    l.drifted_sources AS drifted_sources,
+    l.total_tasks AS total_tasks,
     COALESCE(SUM(s.final_task_count) FILTER (WHERE s.status='Available' AND s.served_use='train'), 0)
         AS train_tasks,
     COALESCE(SUM(s.final_task_count) FILTER (WHERE s.status='Available' AND s.served_use='eval'), 0)
         AS eval_tasks,
-    drift.reason AS drift_reason
+    drift.reason AS drift_reason,
+    drift.detected_at AS drift_detected_at
 FROM released l
 LEFT JOIN served s ON s.load_id=l.load_id
 LEFT JOIN drift ON drift.load_id=l.load_id
-GROUP BY l.load_id, l.created_at, drift.reason
+GROUP BY l.load_id, l.created_at, l.available_sources, l.pending_sources, l.excluded_sources,
+    l.deprecated_sources, l.drifted_sources, l.total_tasks, drift.reason, drift.detected_at
 ORDER BY l.created_at, l.load_id
 """
-"""Every released Atlas v2 load with its row counts, admitted tasks and drift summary.
+"""Every released Atlas v2 load with its top-level status totals and committed tasks.
 
 A load row exists before the release pipeline flips it live, so only loads with
 a valid ``flip_live`` receipt are releases: a run that never flipped stays out of
-the history. The status totals count the load's own frozen source rows, because
-the load row's counters can lag the rows it carries. The train/eval/undeclared
-split uses the declaration the live page serves for a source, so a release
-reports the same split the tiles and table show.
+the history. The status totals and the committed task total come from the load
+row, the same top-level Available definition the Status tab and Curriculum use.
+The train/eval split uses the served declaration and sums every Available row
+(children included), so it adds up to the load row's total. ``drift_detected_at``
+is the exact time the drift detector recorded the event, not the release time.
 """
 
 V2_RECENT_CHANGES_SQL = f"""
@@ -348,10 +355,10 @@ FROM atlas_sources GROUP BY id ORDER BY id
 
 
 def release_row(row: dict[str, Any]) -> dict[str, Any]:
-    """One released catalog load: its status counts, admitted tasks and drift summary.
+    """One released catalog load: its top-level status totals, committed tasks and drift summary.
 
-    Undeclared tasks are the admitted tasks whose sources declare no use: the
-    admitted total minus the train and eval shares.
+    Undeclared tasks are the committed tasks whose sources declare no use: the
+    committed total minus the train and eval shares.
     """
     released_at = row["created_at"]
     total_tasks = int(row["total_tasks"] or 0)
@@ -370,6 +377,7 @@ def release_row(row: dict[str, Any]) -> dict[str, Any]:
         "undeclared_tasks": max(0, total_tasks - train_tasks - eval_tasks),
         "total_tasks": total_tasks,
         "drift_reason": row.get("drift_reason"),
+        "drift_detected_at": row.get("drift_detected_at"),
     }
 
 

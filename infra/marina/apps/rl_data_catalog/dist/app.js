@@ -8,16 +8,19 @@ let statusLabels = {};
 // the first render; the frontend defines no Use or Status label of its own.
 const oracleValidationLabels = {executed: 'Oracle executed', verifier_executed: 'Verifier executed', skipped: 'Skipped'};
 const columns = [
-  ['display_name', 'Source'], ['examples', 'Examples'], ['filtration', 'Filtration'], ['use', 'Use'], ['method', 'Method'], ['quality', 'Quality'], ['result', 'Result'],
+  ['display_name', 'Source'], ['tasks', 'Tasks'], ['examples', 'Retained examples'], ['filtration', 'Filtration'], ['use', 'Use'], ['method', 'Method'], ['quality', 'Quality'], ['result', 'Result'],
   ['issue_rate', 'Issue rate'], ['contamination', 'Contamination'], ['overlap', 'Overlap'], ['backends', 'Backends'], ['grading', 'Grading'], ['grader_type', 'Grader'], ['area', 'Top curriculum area'], ['updated', 'Last updated'], ['evidence', 'Evidence'], ['difficulty', 'Difficulty'],
 ];
 // The identity and evidence columns stay visible whatever the rows say; the
-// rest hide when every displayed row carries the same value.
+// rest hide when every displayed row carries the same value. The curriculum
+// area is Unknown on most rows, so it starts behind the Columns menu.
 const alwaysVisible = new Set(['display_name', 'evidence']);
+const defaultHidden = new Set(['area']);
 const qualityOrder = {QUICK: 0, SAMPLE: 1, FULL: 2};
 const state = {sources: [], sort: 'display_name', direction: 1, origin: 'all', syncedAt: null, daytonaLimit: null, history: null, columnChoice: new Map()};
 let catalogCounts = {};
 let loadMeta = null;
+let taskTotalsBySource = new Map();
 const day = value => value ? new Date(value).toLocaleDateString('en-US', {month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC'}) : '—';
 
 function resultKey(row) { return row.result || 'none'; }
@@ -26,6 +29,7 @@ function resultChip(row) {
   return node('span', resultLabels[key] + (provisional ? ' · provisional' : ''), `chip quality-${resultClasses[key]}${provisional ? ' result-provisional' : ''}`);
 }
 function value(row, key) {
+  if (key === 'tasks') return taskTotalsBySource.get(row.id) ?? row.task_count;
   if (key === 'examples') return row.filtration.example_count;
   if (key === 'filtration') return row.filtration.state;
   if (key === 'use') return row.intended_use;
@@ -149,7 +153,17 @@ const cellBuilders = {
   examples(row) {
     const unknownCountLabel = {unmeasured: 'Unmeasured', pending_oracle: 'Pending oracle filtration'}[row.filtration.state] ?? 'Pending';
     const cell = node('td', row.filtration.example_count == null ? unknownCountLabel : number.format(row.filtration.example_count), 'num');
-    cell.title = row.filtration.reason;
+    cell.title = `Retained examples after admission filtration. Not the committed task release; see Tasks. ${row.filtration.reason || ''}`.trim();
+    return cell;
+  },
+  tasks(row) {
+    const count = taskTotalsBySource.get(row.id) ?? row.task_count;
+    const cell = node('td', count == null ? 'Pending tasks' : number.format(count), 'num tasks-cell');
+    if (row.parent_source_id) {
+      cell.title = 'Child/subset member committed task release; the catalog total counts it separately from its top-level parent.';
+    } else {
+      cell.title = 'Committed task release (atlas_v2_load_sources.final_task_count). Child/subset members are counted separately in the catalog total.';
+    }
     return cell;
   },
   filtration(row) {
@@ -238,6 +252,7 @@ function visibleColumns(prepared) {
   return columns.filter(([key]) => {
     const choice = state.columnChoice.get(key);
     if (choice !== undefined) return choice;
+    if (defaultHidden.has(key)) return false;
     return (shares.get(key) ?? 0) < AUTO_HIDE_SHARE;
   });
 }
@@ -250,13 +265,14 @@ function renderColumnsMenu(prepared) {
     input.type = 'checkbox';
     const share = shares.get(key);
     const uniform = share !== undefined && share >= AUTO_HIDE_SHARE;
-    input.checked = state.columnChoice.get(key) ?? !uniform;
+    const hidden = defaultHidden.has(key);
+    input.checked = state.columnChoice.get(key) ?? !(uniform || hidden);
     input.disabled = alwaysVisible.has(key);
     input.addEventListener('change', () => {
       state.columnChoice.set(key, input.checked);
       update();
     });
-    label.append(input, node('span', title + (uniform ? ` · ${Math.round(100 * share)}% of rows` : '')));
+    label.append(input, node('span', title + (uniform ? ` · ${Math.round(100 * share)}% of rows` : hidden ? ' · hidden by default' : '')));
     return label;
   }));
   const reset = node('button', 'Reset column widths', 'text-button menu-reset');
@@ -276,6 +292,9 @@ function render() {
     loadMeta,
     buildDate: ATLAS_BUILD_DATE,
   });
+  // One fold of child/subset task releases drives the table's Tasks column and
+  // the dashboard's charts alike.
+  taskTotalsBySource = AtlasDashboardMetrics.perSourceTasks(state.sources);
   const rows = filtered();
   const entries = collapsed(rows);
   const displayed = entries.flatMap(({row, others}) => [row, ...(expandedGroups.has(row.duplicate_group?.group_id) ? others : [])]);
@@ -313,18 +332,15 @@ function render() {
   for (const [element, control] of secondaryFilters) element.classList.toggle('active', control.value !== 'all');
   renderColumnsMenu(prepared);
   AtlasColumns.attach(document.querySelector('.source-table'), visible);
-  const hidden = state.sources.filter(row => !eligible(row));
-  const hiddenQuality = hidden.filter(row => row.status !== 'Excluded' && row.status !== 'Pending');
-  const folded = rows.length - displayed.length;
-  const reconciliation = [
-    [hidden.filter(row => row.status === 'Excluded'), 'excluded hidden'],
-    [hidden.filter(row => row.status === 'Pending'), 'pending hidden'],
-    [state.sources.filter(row => eligible(row) && !matchesFilters(row)), 'filtered out'],
-  ].filter(([items]) => items.length).map(([items, reason]) => `${number.format(items.length)} ${reason}`);
-  $('visible-count').textContent = `${number.format(displayed.length)} displayed sources` +
-    (folded ? ` · ${number.format(folded)} duplicate/subset members folded` : '') +
-    (hiddenQuality.length ? ` · ${number.format(hiddenQuality.length)} QUICK or BAD hidden` : '') +
-    (reconciliation.length ? ` · ${reconciliation.join(' · ')}` : '');
+  const scopeAvailable = rows.filter(row => AtlasDashboardMetrics.isAvailable(row) && AtlasDashboardMetrics.isTopLevel(row));
+  const accounting = AtlasDashboardMetrics.tableAccounting(state.sources, scopeAvailable);
+  const footer = [
+    `${number.format(accounting.presented)} rows + ${number.format(accounting.foldedDuplicates)} duplicate members = ` +
+      `${number.format(accounting.inScope)} of ${number.format(accounting.totalCanonical)} top-level Available sources`,
+    accounting.hidden ? `${number.format(accounting.hidden)} hidden by the current filters` : '',
+    `${number.format(accounting.foldedChildren)} child/subset members folded into their parents`,
+  ].filter(Boolean);
+  $('visible-count').textContent = footer.join(' · ');
 }
 function statusSlug(status) { return String(status || '').toLowerCase().replaceAll(' ', '-'); }
 // Mobile carries two lines on the card face: the name with its status, then the
@@ -337,8 +353,9 @@ function sourceCard(row, others) {
   const chip = node('span', statusText(row), `chip card-chip status-${statusSlug(row.status)}`);
   chip.title = statusLabels[row.status]?.meaning || '';
   const meta = node('div', undefined, 'card-meta');
-  // The card reports the same committed task release the tiles and charts count.
-  const tasks = row.task_count ?? row.filtration.example_count;
+  // The card reports the same committed task release the tiles, charts and
+  // table Tasks column count.
+  const tasks = taskTotalsBySource.get(row.id) ?? row.task_count ?? row.filtration.example_count;
   const count = node('span', tasks == null ? 'Pending tasks' : `${number.format(tasks)} tasks`, 'card-chip card-count');
   count.title = row.filtration.reason;
   const useName = {train: 'Train', eval: 'Eval'}[value(row, 'use')] ?? 'No use';
