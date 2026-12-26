@@ -8,15 +8,28 @@ let statusLabels = {};
 // the first render; the frontend defines no Use or Status label of its own.
 const oracleValidationLabels = {executed: 'Oracle executed', verifier_executed: 'Verifier executed', skipped: 'Skipped'};
 const columns = [
-  ['display_name', 'Source'], ['examples', 'Examples'], ['filtration', 'Filtration'], ['use', 'Use'], ['method', 'Method'], ['quality', 'Quality'], ['result', 'Result'],
+  ['display_name', 'Source'], ['tasks', 'Tasks'], ['examples', 'Retained examples'], ['filtration', 'Filtration'], ['use', 'Use'], ['method', 'Method'], ['quality', 'Quality'], ['result', 'Result'],
   ['issue_rate', 'Issue rate'], ['contamination', 'Contamination'], ['overlap', 'Overlap'], ['backends', 'Backends'], ['grading', 'Grading'], ['grader_type', 'Grader'], ['area', 'Top curriculum area'], ['updated', 'Last updated'], ['evidence', 'Evidence'], ['difficulty', 'Difficulty'],
 ];
+// The identity and evidence columns stay visible whatever the rows say; the
+// rest hide when every displayed row carries the same value. The curriculum
+// area is Unknown on most rows, so it starts behind the Columns menu.
+const alwaysVisible = new Set(['display_name', 'evidence']);
+const defaultHidden = new Set(['area']);
 const qualityOrder = {QUICK: 0, SAMPLE: 1, FULL: 2};
-const state = {sources: [], sort: 'display_name', direction: 1, origin: 'all', syncedAt: null, daytonaLimit: null};
+const state = {sources: [], sort: 'display_name', direction: 1, origin: 'all', syncedAt: null, daytonaLimit: null, history: null, columnChoice: new Map()};
+let catalogCounts = {};
+let loadMeta = null;
+let taskTotalsBySource = new Map();
 const day = value => value ? new Date(value).toLocaleDateString('en-US', {month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC'}) : '—';
 
 function resultKey(row) { return row.result || 'none'; }
+function resultChip(row) {
+  const key = resultKey(row), provisional = row.result && row.result_provisional;
+  return node('span', resultLabels[key] + (provisional ? ' · provisional' : ''), `chip quality-${resultClasses[key]}${provisional ? ' result-provisional' : ''}`);
+}
 function value(row, key) {
+  if (key === 'tasks') return taskTotalsBySource.get(row.id) ?? row.task_count;
   if (key === 'examples') return row.filtration.example_count;
   if (key === 'filtration') return row.filtration.state;
   if (key === 'use') return row.intended_use;
@@ -117,21 +130,182 @@ function contaminationCell(row) {
   cell.title = contaminationText(row) + '. Open Evidence for the measured input, exclusions and current release pin.';
   return cell;
 }
-function renderTabs() {
-  const eligibleSources = state.sources.filter(row => eligible(row));
-  const origins = ['all', ...[...new Set(state.sources.map(originOf))].sort()];
-  $('origin-tabs').replaceChildren(...origins.map(origin => {
-    const tab = node('button', origin === 'all' ? 'Origin' : origin, `tab${state.origin === origin ? ' selected' : ''}`);
-    tab.type = 'button'; tab.setAttribute('aria-pressed', String(state.origin === origin));
-    const tasks = eligibleSources.filter(row => origin === 'all' || originOf(row) === origin);
-    tab.append(node('span', `${number.format(taskCounts(tasks).population)} tasks`));
-    tab.addEventListener('click', () => { state.origin = origin; update(); });
-    return tab;
-  }));
+
+// One builder per column key, so the table can render any visible subset without
+// losing a cell's content, link, title or chip styling.
+const cellBuilders = {
+  display_name(row, context) {
+    const name = node('td'), open = node('button', row.display_name, 'source-name');
+    open.title = row.display_name; open.addEventListener('click', () => details(row));
+    name.append(open);
+    const others = context.others || [];
+    if (others.length) {
+      const groupId = row.duplicate_group.group_id, expanded = expandedGroups.has(groupId);
+      const toggle = node('button', expanded ? '▾' : '▸', 'text-button duplicate-toggle');
+      toggle.title = `${others.length} duplicate/subset member${others.length === 1 ? '' : 's'}`;
+      toggle.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} duplicates/subsets for ${row.display_name}`);
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.addEventListener('click', () => { expanded ? expandedGroups.delete(groupId) : expandedGroups.add(groupId); update(); });
+      name.prepend(toggle);
+    }
+    return name;
+  },
+  examples(row) {
+    const unknownCountLabel = {unmeasured: 'Unmeasured', pending_oracle: 'Pending oracle filtration'}[row.filtration.state] ?? 'Pending';
+    const cell = node('td', row.filtration.example_count == null ? unknownCountLabel : number.format(row.filtration.example_count), 'num');
+    cell.title = `Retained examples after admission filtration. Not the committed task release; see Tasks. ${row.filtration.reason || ''}`.trim();
+    return cell;
+  },
+  tasks(row) {
+    const count = taskTotalsBySource.get(row.id) ?? row.task_count;
+    const cell = node('td', count == null ? 'Pending tasks' : number.format(count), 'num tasks-cell');
+    if (row.parent_source_id) {
+      cell.title = 'Child/subset member committed task release; the catalog total counts it separately from its top-level parent.';
+    } else {
+      cell.title = 'Committed task release (atlas_v2_load_sources.final_task_count). Child/subset members are counted separately in the catalog total.';
+    }
+    return cell;
+  },
+  filtration(row) {
+    const cell = node('td', undefined, 'filtration-cell'); cell.append(filtrationChip(row.filtration)); return cell;
+  },
+  use(row) { return node('td', useLabels[value(row, 'use')] ?? '—', 'use-cell'); },
+  method(row) { return node('td', value(row, 'method'), 'method-cell'); },
+  quality(row) {
+    const cell = node('td'); cell.append(qualityChip(row.quality, row.id, '', row.quality_explanation));
+    if (row.quality_review_status) cell.firstElementChild.title = [cell.firstElementChild.title, row.quality_review_status].filter(Boolean).join('. ');
+    return cell;
+  },
+  result(row) { const cell = node('td', undefined, 'result-cell'); cell.append(resultChip(row)); return cell; },
+  issue_rate(row) { return node('td', row.issue_rate == null || !row.result ? '—' : `${(100 * row.issue_rate).toFixed(2)}%`, 'num issue-rate-cell'); },
+  contamination(row) { return contaminationCell(row); },
+  overlap(row) {
+    const cell = node('td', value(row, 'overlap') == null ? '—' : number.format(value(row, 'overlap')), 'num overlap-cell');
+    cell.title = row.contamination_status === 'NOT MEASURED' ? 'No applicable current-pin lexical measurement. Historical evidence stays on the source page.' : row.lexical_contamination ? `${number.format(row.lexical_contamination.measured_tasks)} measured input tasks; exclusions and matched evaluations are in Evidence.` : 'No lexical measurement is recorded.';
+    return cell;
+  },
+  backends(row) { const cell = node('td', undefined, 'backends-cell'); cell.append(backendLink(row, state.daytonaLimit)); return cell; },
+  grading(row) { const cell = node('td'); cell.append(gradingChips(row)); return cell; },
+  grader_type(row) { const cell = node('td', undefined, 'grader-cell'); cell.append(graderChip(row)); return cell; },
+  area(row) {
+    const cell = node('td');
+    if (row.coverage?.top_area) {
+      const anchor = node('a', row.coverage.top_area.name, 'area-link');
+      anchor.href = curriculumLink(row, row.coverage.top_area);
+      anchor.title = `${number.format(row.coverage.top_area.instances)} placed examples in this subject`;
+      cell.append(anchor);
+    } else if (row.coverage?.unavailable_reason?.startsWith('Not yet computed for this pin')) {
+      const stale = node('span', 'Unknown (stale pin)', 'muted stale-pin');
+      stale.title = `${row.coverage.unavailable_reason}. The curriculum alignment awaits the re-pinned source's projection pass.`;
+      cell.append(stale);
+    } else {
+      const gap = node('span', 'Unknown', 'muted'); gap.title = row.coverage?.unavailable_reason || 'No curriculum release covers this source'; cell.append(gap);
+    }
+    return cell;
+  },
+  updated(row) {
+    const cell = node('td', day(row.updated_at), 'date-cell');
+    cell.title = row.updated_at ? 'Load time of the selected catalog snapshot (UTC)' : 'Catalog load time unavailable';
+    return cell;
+  },
+  evidence(row) {
+    const cell = node('td'), link = node('a', 'Evidence →', 'evidence-link'); link.href = evidenceLink(row); cell.append(link);
+    if (row.consumer_findings?.length) {
+      const flag = node('span', ' ⚑', 'consumer-advisory');
+      flag.setAttribute('aria-hidden', 'true'); link.append(flag);
+      link.title = `Consumer advisory: ${row.consumer_findings.join(', ')}`;
+      link.setAttribute('aria-label', 'Evidence: consumer advisory');
+    }
+    return cell;
+  },
+  difficulty(row) { const cell = node('td', undefined, 'difficulty-cell'); cell.append(AtlasDifficulty.inline(row.difficulty, row.id)); return cell; },
+};
+
+function cellsFor(row, context) {
+  return new Map(columns.map(([key]) => [key, cellBuilders[key](row, context)]));
 }
+
+// A column hides by default when its displayed value repeats for four rows in
+// five: beyond that the column carries little signal, and hiding it keeps the
+// table inside a 1440 px window. Identity and Evidence stay visible, and every
+// hidden column is one click away in the Columns menu.
+const AUTO_HIDE_SHARE = 0.8;
+const AUTO_HIDE_MINIMUM_ROWS = 10;
+
+function columnShares(prepared) {
+  const shares = new Map();
+  if (prepared.length < AUTO_HIDE_MINIMUM_ROWS) return shares;
+  for (const [key] of columns) {
+    if (alwaysVisible.has(key)) continue;
+    const counts = new Map();
+    for (const entry of prepared) {
+      const value = entry.cells.get(key).textContent.trim();
+      counts.set(value, (counts.get(value) || 0) + 1);
+    }
+    shares.set(key, Math.max(...counts.values()) / prepared.length);
+  }
+  return shares;
+}
+
+function visibleColumns(prepared) {
+  const shares = columnShares(prepared);
+  return columns.filter(([key]) => {
+    const choice = state.columnChoice.get(key);
+    if (choice !== undefined) return choice;
+    if (defaultHidden.has(key)) return false;
+    return (shares.get(key) ?? 0) < AUTO_HIDE_SHARE;
+  });
+}
+
+function renderColumnsMenu(prepared) {
+  const shares = columnShares(prepared);
+  $('columns-list').replaceChildren(...columns.map(([key, title]) => {
+    const label = node('label', undefined, 'menu-item');
+    const input = node('input');
+    input.type = 'checkbox';
+    const share = shares.get(key);
+    const uniform = share !== undefined && share >= AUTO_HIDE_SHARE;
+    const hidden = defaultHidden.has(key);
+    input.checked = state.columnChoice.get(key) ?? !(uniform || hidden);
+    input.disabled = alwaysVisible.has(key);
+    input.addEventListener('change', () => {
+      state.columnChoice.set(key, input.checked);
+      update();
+    });
+    label.append(input, node('span', title + (uniform ? ` · ${Math.round(100 * share)}% of rows` : hidden ? ' · hidden by default' : '')));
+    return label;
+  }));
+  const reset = node('button', 'Reset column widths', 'text-button menu-reset');
+  reset.type = 'button';
+  reset.addEventListener('click', () => AtlasColumns.reset(document.querySelector('.source-table'), visibleColumns(prepared)));
+  $('columns-list').append(reset);
+}
+
 function render() {
-  renderTabs();
-  $('headers').replaceChildren(...columns.map(([key, title]) => {
+  // The cards below read their first-available dates from the dashboard payload,
+  // so the dashboard receives the render before the table and cards are built.
+  AtlasDashboard.render({
+    sources: state.sources,
+    counts: catalogCounts,
+    labels: statusLabels,
+    history: state.history,
+    loadMeta,
+    buildDate: ATLAS_BUILD_DATE,
+  });
+  // One fold of child/subset task releases drives the table's Tasks column and
+  // the dashboard's charts alike.
+  taskTotalsBySource = AtlasDashboardMetrics.perSourceTasks(state.sources);
+  const rows = filtered();
+  const entries = collapsed(rows);
+  const displayed = entries.flatMap(({row, others}) => [row, ...(expandedGroups.has(row.duplicate_group?.group_id) ? others : [])]);
+  const prepared = entries.flatMap(({row, others}) => {
+    const groupId = row.duplicate_group?.group_id;
+    const open = groupId && expandedGroups.has(groupId);
+    return [{row, others, canonical: false}, ...(open ? others.map(other => ({row: other, others: [], canonical: true})) : [])];
+  }).map(entry => ({...entry, cells: cellsFor(entry.row, entry)}));
+  const visible = visibleColumns(prepared);
+
+  $('headers').replaceChildren(...visible.map(([key, title]) => {
     const th = node('th'); th.scope = 'col'; th.setAttribute('aria-label', title);
     if (['examples', 'issue_rate', 'overlap'].includes(key)) th.className = 'num';
     if (['evidence', 'examples'].includes(key) || (key === 'difficulty' && $('difficulty-model').value === 'all')) {
@@ -146,81 +320,78 @@ function render() {
     });
     th.append(button); return th;
   }));
-  const rows = filtered();
-  const entries = collapsed(rows);
-  const displayed = entries.flatMap(({row, others}) => [row, ...(expandedGroups.has(row.duplicate_group?.group_id) ? others : [])]);
-  metrics(displayed, rows);
-  $('rows').replaceChildren(...entries.flatMap(({row, others}) => {
-    const groupId = row.duplicate_group?.group_id;
-    const open = groupId && expandedGroups.has(groupId);
-    return [sourceRow(row, others), ...(open ? others.map(other => sourceRow(other, [], row)) : [])];
+  $('rows').replaceChildren(...prepared.map(entry => {
+    const tr = node('tr', undefined, entry.canonical ? 'duplicate-member' : '');
+    tr.dataset.sourceId = entry.row.id;
+    tr.append(...visible.map(([key]) => entry.cells.get(key)));
+    return tr;
   }));
   $('empty').hidden = displayed.length > 0;
-  AtlasColumns.attach(document.querySelector('.source-table'), columns);
-  const hidden = state.sources.filter(row => !eligible(row));
-  const hiddenQuality = hidden.filter(row => row.status !== 'Excluded' && row.status !== 'Pending');
-  const folded = rows.length - displayed.length;
-  $('visible-count').textContent = `${number.format(displayed.length)} displayed sources` +
-    (folded ? ` · ${number.format(folded)} duplicate/subset members folded` : '') +
-    (hiddenQuality.length ? ` · ${number.format(hiddenQuality.length)} QUICK or BAD hidden` : '');
+  $('cards-empty').hidden = entries.length > 0;
+  $('cards').replaceChildren(...entries.map(({row, others}) => sourceCard(row, others)));
+  for (const [element, control] of secondaryFilters) element.classList.toggle('active', control.value !== 'all');
+  renderColumnsMenu(prepared);
+  AtlasColumns.attach(document.querySelector('.source-table'), visible);
+  const scopeAvailable = rows.filter(row => AtlasDashboardMetrics.isAvailable(row) && AtlasDashboardMetrics.isTopLevel(row));
+  const accounting = AtlasDashboardMetrics.tableAccounting(state.sources, scopeAvailable);
+  const footer = [
+    `${number.format(accounting.presented)} rows + ${number.format(accounting.foldedDuplicates)} duplicate members = ` +
+      `${number.format(accounting.inScope)} of ${number.format(accounting.totalCanonical)} top-level Available sources`,
+    accounting.hidden ? `${number.format(accounting.hidden)} hidden by the current filters` : '',
+    `${number.format(accounting.foldedChildren)} child/subset members folded into their parents`,
+  ].filter(Boolean);
+  $('visible-count').textContent = footer.join(' · ');
 }
-function sourceRow(row, others, canonical) {
-    const tr = node('tr', undefined, canonical ? 'duplicate-member' : ''); tr.dataset.sourceId = row.id;
-    const name = node('td'), open = node('button', row.display_name, 'source-name');
-    open.title = row.display_name; open.addEventListener('click', () => details(row));
-    name.append(open);
-    if (others.length) {
-      const groupId = row.duplicate_group.group_id, expanded = expandedGroups.has(groupId);
-      const toggle = node('button', expanded ? '▾' : '▸', 'text-button duplicate-toggle');
-      toggle.title = `${others.length} duplicate/subset member${others.length === 1 ? '' : 's'}`;
-      toggle.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} duplicates/subsets for ${row.display_name}`);
-      toggle.setAttribute('aria-expanded', String(expanded));
-      toggle.addEventListener('click', () => { expanded ? expandedGroups.delete(groupId) : expandedGroups.add(groupId); update(); });
-      name.prepend(toggle);
-    }
-    const unknownCountLabel = {unmeasured: 'Unmeasured', pending_oracle: 'Pending oracle filtration'}[row.filtration.state] ?? 'Pending';
-    const examples = node('td', row.filtration.example_count == null ? unknownCountLabel : number.format(row.filtration.example_count), 'num');
-    examples.title = row.filtration.reason;
-    const filtration = node('td', undefined, 'filtration-cell'); filtration.append(filtrationChip(row.filtration));
-    const use = node('td', useLabels[value(row, 'use')] ?? '—', 'use-cell');
-    const method = node('td', value(row, 'method'), 'method-cell');
-    const quality = node('td'); quality.append(qualityChip(row.quality, row.id, '', row.quality_explanation));
-    if (row.quality_review_status) quality.firstElementChild.title = [quality.firstElementChild.title, row.quality_review_status].filter(Boolean).join('. ');
-    const result = node('td', undefined, 'result-cell'), key = resultKey(row);
-    const provisional = row.result && row.result_provisional;
-    const badge = node('span', resultLabels[key] + (provisional ? ' · provisional' : ''), `chip quality-${resultClasses[key]}${provisional ? ' result-provisional' : ''}`);
-    result.append(badge);
-    const issueRate = node('td', row.issue_rate == null || !row.result ? '—' : `${(100 * row.issue_rate).toFixed(2)}%`, 'num issue-rate-cell');
-    const overlap = node('td', value(row, 'overlap') == null ? '—' : number.format(value(row, 'overlap')), 'num overlap-cell');
-    overlap.title = row.contamination_status === 'NOT MEASURED' ? 'No applicable current-pin lexical measurement. Historical evidence stays on the source page.' : row.lexical_contamination ? `${number.format(row.lexical_contamination.measured_tasks)} measured input tasks; exclusions and matched evaluations are in Evidence.` : 'No lexical measurement is recorded.';
-    const area = node('td');
-    if (row.coverage?.top_area) {
-      const anchor = node('a', row.coverage.top_area.name, 'area-link');
-      anchor.href = curriculumLink(row, row.coverage.top_area);
-      anchor.title = `${number.format(row.coverage.top_area.instances)} placed examples in this subject`;
-      area.append(anchor);
-    } else if (row.coverage?.unavailable_reason?.startsWith('Not yet computed for this pin')) {
-      const stale = node('span', 'Unknown (stale pin)', 'muted stale-pin');
-      stale.title = `${row.coverage.unavailable_reason}. The curriculum alignment awaits the re-pinned source's projection pass.`;
-      area.append(stale);
-    } else {
-      const gap = node('span', 'Unknown', 'muted'); gap.title = row.coverage?.unavailable_reason || 'No curriculum release covers this source'; area.append(gap);
-    }
-    const updated = node('td', day(row.updated_at), 'date-cell');
-    updated.title = row.updated_at ? 'Load time of the selected catalog snapshot (UTC)' : 'Catalog load time unavailable';
-    const evidence = node('td'), link = node('a', 'Evidence →', 'evidence-link'); link.href = evidenceLink(row); evidence.append(link);
-    if (row.consumer_findings?.length) {
-      const flag = node('span', ' ⚑', 'consumer-advisory');
-      flag.setAttribute('aria-hidden', 'true'); link.append(flag);
-      link.title = `Consumer advisory: ${row.consumer_findings.join(', ')}`;
-      link.setAttribute('aria-label', 'Evidence: consumer advisory');
-    }
-    const contamination = contaminationCell(row);
-    const difficulty = node('td', undefined, 'difficulty-cell'); difficulty.append(AtlasDifficulty.comparison(row.difficulty, row.id));
-    const backends = node('td', undefined, 'backends-cell'); backends.append(backendLink(row, state.daytonaLimit));
-    const grading = node('td'); grading.append(gradingChips(row));
-    const grader = node('td', undefined, 'grader-cell'); grader.append(graderChip(row));
-    tr.append(name, examples, filtration, use, method, quality, result, issueRate, contamination, overlap, backends, grading, grader, area, updated, evidence, difficulty); return tr;
+function statusSlug(status) { return String(status || '').toLowerCase().replaceAll(' ', '-'); }
+// Mobile carries two lines on the card face: the name with its status, then the
+// task count, declared use, quality and sampled result as inline chips.
+function sourceCard(row, others) {
+  const card = node('details', undefined, 'source-card');
+  const summary = node('summary');
+  const name = node('span', row.display_name, 'card-name');
+  name.title = row.display_name;
+  const chip = node('span', statusText(row), `chip card-chip status-${statusSlug(row.status)}`);
+  chip.title = statusLabels[row.status]?.meaning || '';
+  const meta = node('div', undefined, 'card-meta');
+  // The card reports the same committed task release the tiles, charts and
+  // table Tasks column count.
+  const tasks = taskTotalsBySource.get(row.id) ?? row.task_count ?? row.filtration.example_count;
+  const count = node('span', tasks == null ? 'Pending tasks' : `${number.format(tasks)} tasks`, 'card-chip card-count');
+  count.title = row.filtration.reason;
+  const useName = {train: 'Train', eval: 'Eval'}[value(row, 'use')] ?? 'No use';
+  const use = node('span', useName, 'card-chip');
+  use.title = useLabels[value(row, 'use')] ?? 'No declared use';
+  const quality = node('span', row.quality, `chip card-chip level level-${row.quality.toLowerCase()}`);
+  quality.title = qualityExplanationText(row.quality_explanation);
+  const result = resultChip(row);
+  result.className += ' card-chip';
+  result.title = result.textContent;
+  result.textContent = resultLabels[resultKey(row)];
+  meta.append(count, use, quality, result);
+  const body = node('div', undefined, 'card-body');
+  const field = (title, content) => {
+    const dl = node('dl', undefined, 'card-field'), dd = node('dd');
+    if (content instanceof Node) dd.append(content); else dd.textContent = content ?? '—';
+    dl.append(node('dt', title), dd);
+    body.append(dl);
+  };
+  field('Origin', originOf(row));
+  const first = AtlasDashboard.firstAvailable().get(row.id);
+  if (first) field('First available', first);
+  field('Filtration', filtrationChip(row.filtration));
+  field('Method', value(row, 'method'));
+  field('Top area', row.coverage?.top_area?.name ?? 'Unknown');
+  field('Last updated', day(row.updated_at));
+  if (others.length) field('Duplicate group', `${others.length} folded duplicate/subset member${others.length === 1 ? '' : 's'}`);
+  const actions = node('div', undefined, 'card-actions');
+  const full = node('button', 'Full details', 'text-button');
+  full.type = 'button'; full.addEventListener('click', () => details(row));
+  const evidence = node('a', 'Evidence →', 'evidence-link'); evidence.href = evidenceLink(row);
+  actions.append(full, evidence);
+  body.append(actions);
+  summary.append(name, chip, meta);
+  card.append(summary, body);
+  return card;
 }
 function details(row) {
   $('detail-name').textContent = row.display_name; $('detail-notes').textContent = row.notes;
@@ -228,6 +399,7 @@ function details(row) {
   const controls = row.curation?.verification;
   const fields = [
     ['Origin', originOf(row)], ['Build path', row.build_path], ['Status', statusChip(row)], ['Quality', row.quality], ['Result', resultLabels[resultKey(row)] + (row.result && row.result_provisional ? ' · provisional' : '')],
+    ['First available', AtlasDashboard.firstAvailable().get(row.id)],
     ['Content review', row.quality_review_status],
     ['Consumer advisory', row.consumer_findings?.join(', ')],
     ['Consumer user ruling', row.consumer_decision?.user_ruling],
@@ -269,54 +441,21 @@ function details(row) {
   }
   $('detail-links').replaceChildren(...links); $('details').showModal();
 }
-function taskCounts(rows) {
-  const total = {population: 0, admitted: 0, train: 0, eval: 0, pending: 0, excluded: 0, unmeasured: 0};
-  for (const row of rows) {
-    const count = row.filtration;
-    total.population += count.population_count;
-    total.admitted += count.admitted_count ?? 0;
-    if (row.intended_use === 'train') total.train += count.admitted_count ?? 0;
-    if (row.intended_use === 'eval') total.eval += count.admitted_count ?? 0;
-    total.excluded += count.excluded_count ?? 0;
-    if (count.state === 'pending_oracle') total.pending += count.population_count;
-    else if (count.admitted_count == null) total.unmeasured += count.population_count;
-  }
-  return total;
-}
-function metrics(displayed, rows) {
-  const useCounts = items => {
-    const count = taskCounts(items);
-    return `${number.format(count.train)} / ${number.format(count.eval)}`;
-  };
-  const qualityCounts = items => ['QUICK', 'SAMPLE', 'FULL'].map(level => number.format(taskCounts(items.filter(row => row.quality === level)).population)).join(' / ');
-  $('metric-sources').textContent = `${number.format(taskCounts(state.sources).population)} / ${number.format(taskCounts(displayed).population)}`;
-  $('metric-examples').textContent = useCounts(state.sources);
-  $('metric-examples-shown').textContent = `Shown ${useCounts(displayed)}`;
-  $('metric-quality').textContent = qualityCounts(state.sources);
-  $('metric-quality-shown').textContent = `Shown ${qualityCounts(displayed)}`;
-  const hidden = state.sources.filter(row => !eligible(row));
-  const hiddenExcluded = hidden.filter(row => row.status === 'Excluded');
-  const hiddenPending = hidden.filter(row => row.status === 'Pending');
-  const hiddenQuality = hidden.filter(row => row.status !== 'Excluded' && row.status !== 'Pending');
-  const filtered = state.sources.filter(row => !hidden.includes(row) && !matchesFilters(row));
-  const folded = rows.filter(row => !displayed.includes(row));
-  const reasons = [
-    [hiddenExcluded, 'hidden (excluded status)'],
-    [hiddenPending, 'hidden (pending status)'],
-    [hiddenQuality, 'hidden (QUICK/BAD)'],
-    [filtered, 'filtered'],
-    [folded, 'folded (duplicates/subsets)'],
-  ];
-  $('task-reconciliation').textContent = reasons.filter(([items]) => items.length).map(([items, reason]) => {
-    const count = taskCounts(items);
-    return `${number.format(count.population)} tasks ${reason}`;
-  }).join(' · ') || 'All tasks shown.';
+function renderOrigins() {
+  const selected = state.origin;
+  const origins = ['all', ...[...new Set(state.sources.map(originOf))].sort()];
+  const control = $('origin');
+  control.replaceChildren(...origins.map(origin => new Option(origin === 'all' ? 'All origins' : origin, origin)));
+  control.value = origins.includes(selected) ? selected : 'all';
+  state.origin = control.value;
 }
 async function load() {
-  const [data, inventory, taxonomy] = await Promise.all([
+  const [data, inventory, taxonomy, catalogHistory, meta] = await Promise.all([
     json('api/sources?projection=table'),
     json('measurements/oracle-inventory.json'),
     loadTaxonomy(),
+    json('api/catalog-history').catch(error => ({error: error.message})),
+    json('api/load-meta').catch(error => ({error: error.message})),
   ]);
   useLabels = Object.fromEntries(Object.entries(taxonomy.use).map(([value, entry]) => [value, entry.label]));
   statusLabels = Object.fromEntries(Object.entries(taxonomy.status).map(([value, entry]) => [value, entry]));
@@ -326,13 +465,15 @@ async function load() {
   for (const [value, entry] of Object.entries(taxonomy.status)) statusFilter.append(new Option(entry.label, value));
   if (![...statusFilter.options].some(option => option.value === selected)) statusFilter.value = 'all';
   state.sources = data.sources.map(source => ({...source, oracle_inventory: boundOracleInventory(source, inventory)}));
-  const lifecycleCounts = Object.entries(data.counts).map(([status, count]) => `${statusLabels[status].label} ${number.format(count)}`);
-  $('lifecycle-counts').textContent = lifecycleCounts.join(' · ');
+  catalogCounts = data.counts;
+  state.history = catalogHistory;
+  loadMeta = meta;
   state.syncedAt = data.synced_at;
   state.daytonaLimit = data.daytona_snapshot_limit;
   $('message').hidden = true;
   $('snapshot-info').textContent = `Last updated ${day(data.synced_at)}`;
   readLocation();
+  renderOrigins();
   history.replaceState(null, '', viewUrl());
   render();
 }
@@ -345,8 +486,11 @@ function viewUrl() {
   if (state.origin !== 'all') params.set('origin', state.origin);
   if ($('show-all').checked) params.set('all', '1');
   if (expandedGroups.size) params.set('expanded', [...expandedGroups].sort().join(','));
+  if (state.columnChoice.size) params.set('cols', [...state.columnChoice].map(([key, shown]) => `${shown ? '+' : '-'}${key}`).join(','));
   if (state.sort !== 'display_name') params.set('sort', state.sort);
   if (state.direction !== 1) params.set('direction', state.direction);
+  const chart = AtlasDashboard.chartParam();
+  if (chart) for (const [key, item] of new URLSearchParams(chart)) params.set(key, item);
   return location.pathname + (params.size ? `#${params}` : '');
 }
 function readLocation() {
@@ -357,24 +501,42 @@ function readLocation() {
   $('show-all').checked = params.get('all') === '1';
   expandedGroups.clear();
   for (const group of (params.get('expanded') || '').split(',').filter(Boolean)) expandedGroups.add(group);
+  state.columnChoice.clear();
+  for (const item of (params.get('cols') || '').split(',').filter(Boolean)) {
+    state.columnChoice.set(item.slice(1), item.startsWith('+'));
+  }
   state.origin = params.get('origin') === 'Task Trove' ? 'TaskTrove' : params.get('origin') || 'all';
   const sortable = columns.filter(([key]) => !['examples', 'evidence'].includes(key)).map(([key]) => key);
   state.sort = sortable.includes(params.get('sort')) ? params.get('sort') : 'display_name';
   state.direction = params.get('direction') === '-1' ? -1 : 1;
+  AtlasDashboard.readChart(params);
 }
 function update(replace = false) {
   history[replace ? 'replaceState' : 'pushState'](null, '', viewUrl());
   render();
 }
 for (const id of ['status', 'use', 'method', 'quality', 'result', 'grader']) $(id).addEventListener('change', () => update());
+$('origin').addEventListener('change', () => { state.origin = $('origin').value; update(); });
 $('difficulty-model').addEventListener('change', () => {
   state.sort = $('difficulty-model').value === 'all' ? 'display_name' : 'difficulty';
   state.direction = state.sort === 'difficulty' ? -1 : 1;
   update();
 });
 $('show-all').addEventListener('change', () => update());
-$('reset-column-widths').addEventListener('click', () => AtlasColumns.reset(document.querySelector('.source-table'), columns));
+document.addEventListener('atlas-chart-change', () => update());
 $('filters').addEventListener('submit', event => event.preventDefault());
+// Secondary filters collapse on narrow screens; one control reveals them and
+// any active filter stays visible.
+const secondaryFilters = [...document.querySelectorAll('#filters [data-secondary]')]
+  .map(element => [element, element.matches('button') ? null : element.querySelector('select, input')])
+  .filter(([, control]) => control);
+$('toggle-filters').addEventListener('click', () => {
+  const form = $('filters');
+  const expanded = form.dataset.expanded !== 'true';
+  form.dataset.expanded = String(expanded);
+  $('toggle-filters').setAttribute('aria-expanded', String(expanded));
+  $('toggle-filters').textContent = expanded ? 'Fewer filters' : 'More filters';
+});
 // A control focused past a horizontal scroller's edge stays mostly offscreen: the browser's
 // focus scroll reveals only its leading edge, so a keyboard user cannot see what they
 // reached. Scroll the scroller until the focused control is fully inside it.
@@ -389,16 +551,21 @@ document.querySelector('.source-table').addEventListener('focusin', event => {
   const scroller = control?.closest('.table-scroller');
   if (scroller) revealInScroller(scroller, control);
 });
-// The origin strip scrolls too once the catalog has more origins than fit (R40: 33).
-$('origin-tabs').addEventListener('focusin', event => {
-  const tab = event.target.closest('.tab');
-  if (tab) revealInScroller($('origin-tabs'), tab);
-});
 $('search').addEventListener('input', () => update(true));
+// The catalog clips its children, so the Columns panel is fixed-positioned; it
+// still has to open under its own button wherever the page is scrolled.
+const columnsMenu = $('columns-menu');
+columnsMenu.addEventListener('toggle', () => {
+  if (!columnsMenu.open) return;
+  const body = $('columns-list'), anchor = columnsMenu.querySelector('summary').getBoundingClientRect();
+  body.style.top = `${Math.round(anchor.bottom + 6)}px`;
+  body.style.right = `${Math.round(innerWidth - anchor.right)}px`;
+  body.style.maxHeight = `${Math.max(160, Math.round(innerHeight - anchor.bottom - 24))}px`;
+});
 $('close-details').addEventListener('click', () => $('details').close());
 function resetFilters() {
-  $('filters').reset(); $('search').value = ''; state.origin = 'all';
-  state.sort = 'display_name'; state.direction = 1; expandedGroups.clear();
+  $('filters').reset(); $('search').value = ''; state.origin = 'all'; $('origin').value = 'all';
+  state.sort = 'display_name'; state.direction = 1; expandedGroups.clear(); state.columnChoice.clear();
 }
 $('clear-filters').addEventListener('click', () => { resetFilters(); update(); });
 $('show-everything').addEventListener('click', () => {
@@ -406,7 +573,7 @@ $('show-everything').addEventListener('click', () => {
   for (const row of state.sources) if (row.duplicate_group) expandedGroups.add(row.duplicate_group.group_id);
   update();
 });
-window.addEventListener('popstate', () => { readLocation(); render(); });
+window.addEventListener('popstate', () => { readLocation(); renderOrigins(); render(); });
 $('export').addEventListener('click', () => {
   const quote = item => `"${String(item ?? '').replaceAll('"', '""')}"`;
   const fields = columns.filter(([key]) => key !== 'evidence');

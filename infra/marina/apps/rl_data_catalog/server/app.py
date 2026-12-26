@@ -4,6 +4,7 @@
 """Serve the explicitly loaded curation catalog from Postgres."""
 
 import json
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
@@ -105,6 +106,7 @@ TABLE_SOURCE_FIELDS = frozenset(
         "origin",
         "build_path",
         "status",
+        "parent_source_id",
         "replacement_source_id",
         "notes",
         "family",
@@ -177,6 +179,266 @@ def table_source_record(source: dict[str, Any]) -> dict[str, Any]:
             if key in {"raw_count", "unique_count", "within_source_duplicates", "drop_manifest_uri"}
         }
     return row
+
+
+RECENT_CHANGE_LIMIT = 10
+"""How many source changes the revision panel lists."""
+
+V2_RELEASES_SQL = """
+WITH released AS (
+    SELECT l.load_id, l.created_at, l.available_sources, l.pending_sources, l.excluded_sources,
+        l.deprecated_sources, l.drifted_sources, l.total_tasks
+    FROM atlas_v2_loads l
+    WHERE EXISTS (
+        SELECT 1 FROM atlas_v2_release_receipts r
+        WHERE r.load_id=l.load_id AND r.stage='flip_live' AND r.status='valid'
+    )
+), drift AS (
+    SELECT ls.load_id,
+        string_agg(DISTINCT NULLIF(ls.drift_json->>'reason', ''), chr(59) || ' ') AS reason,
+        MIN(NULLIF(ls.drift_json->>'detected_at', '')) AS detected_at
+    FROM atlas_v2_load_sources ls WHERE ls.status='Drifted' GROUP BY ls.load_id
+), served AS (
+    SELECT ls.load_id, ls.source_id, ls.status, ls.final_task_count,
+        COALESCE(
+            declared.declaration->>'intended_use',
+            ls.intended_use,
+            lifecycle.record->>'intended_use',
+            ''
+        ) AS served_use
+    FROM atlas_v2_load_sources ls
+    LEFT JOIN atlas_sources declared
+        ON declared.load_id=(SELECT load_id FROM atlas_current WHERE name='latest')
+        AND declared.id=ls.source_id
+    LEFT JOIN atlas_source_lifecycle lifecycle
+        ON lifecycle.load_id=(SELECT load_id FROM atlas_current WHERE name='latest')
+        AND lifecycle.id=ls.source_id
+)
+SELECT l.load_id, l.created_at,
+    l.available_sources AS available_sources,
+    l.pending_sources AS pending_sources,
+    l.excluded_sources AS excluded_sources,
+    l.deprecated_sources AS deprecated_sources,
+    l.drifted_sources AS drifted_sources,
+    l.total_tasks AS total_tasks,
+    COALESCE(SUM(s.final_task_count) FILTER (WHERE s.status='Available' AND s.served_use='train'), 0)
+        AS train_tasks,
+    COALESCE(SUM(s.final_task_count) FILTER (WHERE s.status='Available' AND s.served_use='eval'), 0)
+        AS eval_tasks,
+    drift.reason AS drift_reason,
+    drift.detected_at AS drift_detected_at
+FROM released l
+LEFT JOIN served s ON s.load_id=l.load_id
+LEFT JOIN drift ON drift.load_id=l.load_id
+GROUP BY l.load_id, l.created_at, l.available_sources, l.pending_sources, l.excluded_sources,
+    l.deprecated_sources, l.drifted_sources, l.total_tasks, drift.reason, drift.detected_at
+ORDER BY l.created_at, l.load_id
+"""
+"""Every released Atlas v2 load with its top-level status totals and committed tasks.
+
+A load row exists before the release pipeline flips it live, so only loads with
+a valid ``flip_live`` receipt are releases: a run that never flipped stays out of
+the history. The status totals and the committed task total come from the load
+row, the same top-level Available definition the Status tab and Curriculum use.
+The train/eval split uses the served declaration and sums every Available row
+(children included), so it adds up to the load row's total. ``drift_detected_at``
+is the exact time the drift detector recorded the event, not the release time.
+"""
+
+V2_RECENT_CHANGES_SQL = f"""
+WITH released AS (
+    SELECT l.load_id, l.created_at, row_number() OVER (ORDER BY l.created_at, l.load_id) AS rn
+    FROM atlas_v2_loads l
+    WHERE EXISTS (
+        SELECT 1 FROM atlas_v2_release_receipts r
+        WHERE r.load_id=l.load_id AND r.stage='flip_live' AND r.status='valid'
+    )
+), linked AS (
+    SELECT r.load_id, r.created_at, p.load_id AS previous_load_id
+    FROM released r LEFT JOIN released p ON p.rn = r.rn - 1
+), changes AS (
+    SELECT k.created_at, ls.source_id,
+        previous.status AS previous_status, ls.status AS status,
+        previous.intended_use AS previous_use, ls.intended_use AS intended_use,
+        previous.final_task_count AS previous_tasks, ls.final_task_count AS tasks,
+        NULLIF(ls.drift_json->>'reason', '') AS drift_reason
+    FROM linked k
+    JOIN atlas_v2_load_sources ls ON ls.load_id=k.load_id
+    LEFT JOIN atlas_v2_load_sources previous
+        ON previous.load_id=k.previous_load_id AND previous.source_id=ls.source_id
+    WHERE previous.source_id IS NOT NULL
+        AND (
+            previous.status IS DISTINCT FROM ls.status
+            OR COALESCE(previous.intended_use, '') IS DISTINCT FROM COALESCE(ls.intended_use, '')
+            OR COALESCE(previous.final_task_count, -1) <> COALESCE(ls.final_task_count, -1)
+            OR COALESCE(previous.final_tasks_sha256, '') <> COALESCE(ls.final_tasks_sha256, '')
+        )
+)
+SELECT created_at, source_id, previous_status, status, previous_use, intended_use,
+    previous_tasks, tasks, drift_reason
+FROM changes ORDER BY created_at DESC, source_id LIMIT {RECENT_CHANGE_LIMIT}
+"""
+"""The most recent changes to sources that an earlier release already carried.
+
+First appearances are excluded so the list reports what moved, not what arrived:
+an edited status, declared use or task release is the actionable signal.
+"""
+
+V2_FIRST_AVAILABLE_SQL = """
+SELECT ls.source_id, MIN(l.created_at) AS first_available
+FROM atlas_v2_load_sources ls JOIN atlas_v2_loads l USING (load_id)
+WHERE ls.status='Available'
+GROUP BY ls.source_id ORDER BY ls.source_id
+"""
+"""The first release that served each source as Available."""
+
+V2_REVISIONS_SQL = """
+WITH pins AS (
+    SELECT source_id,
+        'archive:' || COALESCE(NULLIF(output_ref->>'resolved_revision',''), receipt_id::text) AS pin
+    FROM atlas_v2_stage_receipts WHERE stage='archive'
+    UNION
+    SELECT source_id, 'publish:' || (output_ref->>'final_tasks_sha256')
+    FROM atlas_v2_stage_receipts
+    WHERE stage='commit_db' AND COALESCE(output_ref->>'final_tasks_sha256','') <> ''
+)
+SELECT source_id, COUNT(*) AS revisions FROM pins GROUP BY source_id ORDER BY source_id
+"""
+"""Distinct published dataset pins per source: archived upstream revisions and published task releases."""
+
+LEGACY_RELEASES_SQL = """
+WITH task_counts AS (
+    SELECT s.load_id, s.id, s.declaration,
+        COALESCE(COALESCE(declaration->>'status', lifecycle.status), 'Pending') AS status,
+        COALESCE(declaration->>'intended_use', lifecycle.record->>'intended_use') AS intended_use,
+        COALESCE(
+            CAST(COALESCE(declaration->>'task_count', declaration->'within_source_dedup'->>'unique_count') AS BIGINT),
+            0) AS tasks
+    FROM atlas_sources s
+    LEFT JOIN atlas_source_lifecycle lifecycle ON lifecycle.load_id=s.load_id AND lifecycle.id=s.id
+)
+SELECT l.load_id, l.created_at,
+    COUNT(t.id) FILTER (WHERE t.status='Available') AS available_sources,
+    COUNT(t.id) FILTER (WHERE t.status='Pending') AS pending_sources,
+    COUNT(t.id) FILTER (WHERE t.status='Excluded') AS excluded_sources,
+    COUNT(t.id) FILTER (WHERE t.status='Deprecated') AS deprecated_sources,
+    COALESCE(SUM(t.tasks) FILTER (WHERE t.status='Available'), 0) AS total_tasks,
+    COALESCE(SUM(t.tasks) FILTER (WHERE t.status='Available' AND t.intended_use='train'), 0) AS train_tasks,
+    COALESCE(SUM(t.tasks) FILTER (WHERE t.status='Available' AND t.intended_use='eval'), 0) AS eval_tasks
+FROM atlas_loads l
+LEFT JOIN task_counts t ON t.load_id=l.load_id
+GROUP BY l.load_id, l.created_at
+HAVING COUNT(t.id) > 0
+ORDER BY l.created_at, l.load_id
+"""
+"""Every retained legacy load that still carries its source rows, with the same split.
+
+Loads whose rows the retention policy pruned report nothing rather than a
+misleading zero, so a release with no retained sources is left out.
+"""
+
+LEGACY_FIRST_AVAILABLE_SQL = """
+SELECT s.id AS source_id, MIN(l.created_at) AS first_available
+FROM atlas_sources s LEFT JOIN atlas_loads l USING (load_id)
+LEFT JOIN atlas_source_lifecycle lifecycle ON lifecycle.load_id=s.load_id AND lifecycle.id=s.id
+WHERE COALESCE(s.declaration->>'status', lifecycle.status)='Available'
+GROUP BY s.id ORDER BY s.id
+"""
+"""The first retained legacy load that served each source as Available."""
+
+LEGACY_REVISIONS_SQL = """
+SELECT id AS source_id,
+    COUNT(DISTINCT COALESCE(NULLIF(declaration->>'dataset_revision',''), 'unpinned')) AS revisions
+FROM atlas_sources GROUP BY id ORDER BY id
+"""
+"""Distinct dataset revisions pinned per source across the retained legacy loads."""
+
+
+def release_row(row: dict[str, Any]) -> dict[str, Any]:
+    """One released catalog load: its top-level status totals, committed tasks and drift summary.
+
+    Undeclared tasks are the committed tasks whose sources declare no use: the
+    committed total minus the train and eval shares.
+    """
+    released_at = row["created_at"]
+    total_tasks = int(row["total_tasks"] or 0)
+    train_tasks = int(row["train_tasks"] or 0)
+    eval_tasks = int(row["eval_tasks"] or 0)
+    return {
+        "load_id": str(row["load_id"]),
+        "released_at": released_at.isoformat() if isinstance(released_at, datetime) else str(released_at),
+        "available_sources": int(row["available_sources"] or 0),
+        "pending_sources": int(row["pending_sources"] or 0),
+        "excluded_sources": int(row["excluded_sources"] or 0),
+        "deprecated_sources": int(row["deprecated_sources"] or 0),
+        "drifted_sources": int(row.get("drifted_sources") or 0),
+        "train_tasks": train_tasks,
+        "eval_tasks": eval_tasks,
+        "undeclared_tasks": max(0, total_tasks - train_tasks - eval_tasks),
+        "total_tasks": total_tasks,
+        "drift_reason": row.get("drift_reason"),
+        "drift_detected_at": row.get("drift_detected_at"),
+    }
+
+
+def recent_change_rows(rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """One line per changed source, naming what moved since the previous release."""
+    changes = []
+    for row in rows:
+        released_at = row["created_at"]
+        parts = []
+        previous_status, status = row.get("previous_status"), row.get("status")
+        previous_tasks, tasks = int(row.get("previous_tasks") or 0), int(row.get("tasks") or 0)
+        if previous_status != status:
+            parts.append(f"Status {previous_status or 'none'} → {status}")
+            if tasks:
+                parts.append(f"{tasks:,} tasks")
+        elif previous_tasks != tasks:
+            parts.append(f"Tasks {previous_tasks:,} → {tasks:,}")
+        previous_use, use = row.get("previous_use"), row.get("intended_use")
+        if previous_use and use and previous_use != use:
+            parts.append(f"Use {previous_use} → {use}")
+        if row.get("drift_reason"):
+            parts.append(f"Drifted: {row['drift_reason']}")
+        if not parts:
+            continue
+        changes.append(
+            {
+                "source_id": str(row["source_id"]),
+                "released_at": released_at.isoformat() if isinstance(released_at, datetime) else str(released_at),
+                "change": " · ".join(parts),
+            }
+        )
+    return changes
+
+
+def first_available_rows(rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """One row per source with the date its first Available release went out."""
+    entries = []
+    for row in rows:
+        value = row["first_available"]
+        stamp = value.date().isoformat() if isinstance(value, datetime) else str(value)[:10]
+        entries.append({"source_id": str(row["source_id"]), "first_available": stamp})
+    return entries
+
+
+def merge_first_available(entries: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Earliest date per source across the merged legacy and Atlas v2 release lists."""
+    earliest: dict[str, str] = {}
+    for entry in entries:
+        source_id, stamp = entry["source_id"], entry["first_available"]
+        if source_id not in earliest or stamp < earliest[source_id]:
+            earliest[source_id] = stamp
+    return [{"source_id": source_id, "first_available": earliest[source_id]} for source_id in sorted(earliest)]
+
+
+def revision_histogram(rows: list[dict[str, Any]]) -> list[dict[str, int]]:
+    """How many sources carry each number of distinct dataset pins."""
+    histogram: dict[int, int] = {}
+    for row in rows:
+        revisions = int(row["revisions"] or 0)
+        histogram[revisions] = histogram.get(revisions, 0) + 1
+    return [{"revisions": count, "sources": histogram[count]} for count in sorted(histogram)]
 
 
 def migrate(connection: Connection) -> None:
@@ -695,6 +957,41 @@ def create_api(services: AppletServices) -> FastAPI:
         if final_key == input_key:
             inventory_responses[projection] = CachedInventory(input_key, payload)
         return payload
+
+    @api.get("/catalog-history")
+    def catalog_history() -> dict[str, Any]:
+        """The Atlas release history and per-source revision counts behind the dashboard.
+
+        Each released catalog load is one Atlas release: the load freezes what
+        main served at that moment, with its status totals and declared-use task
+        split. The curve keeps the retained legacy releases and every released
+        Atlas v2 load, so the history starts at the earliest load the retention
+        policy still holds. Revision counts are the distinct dataset pins
+        published for a source, from the archived upstream revision and the
+        published task release hash; the recent changes name what moved in the
+        last releases so the panel reports activity instead of a pin tally.
+        """
+        with engine.connect() as connection:
+            v2_active = active_v2_load(connection) is not None
+            releases = [dict(row) for row in connection.execute(text(LEGACY_RELEASES_SQL)).mappings()]
+            first = [dict(row) for row in connection.execute(text(LEGACY_FIRST_AVAILABLE_SQL)).mappings()]
+            changes: list[dict[str, Any]] = []
+            if v2_active:
+                releases += [dict(row) for row in connection.execute(text(V2_RELEASES_SQL)).mappings()]
+                first += [dict(row) for row in connection.execute(text(V2_FIRST_AVAILABLE_SQL)).mappings()]
+                changes = [dict(row) for row in connection.execute(text(V2_RECENT_CHANGES_SQL)).mappings()]
+                revisions_sql, basis = V2_REVISIONS_SQL, "atlas_v2_loads"
+            else:
+                revisions_sql, basis = LEGACY_REVISIONS_SQL, "atlas_loads"
+            revisions = [dict(row) for row in connection.execute(text(revisions_sql)).mappings()]
+        rows = sorted((release_row(row) for row in releases), key=lambda row: row["released_at"])
+        return {
+            "basis": basis,
+            "releases": rows,
+            "first_available": merge_first_available(first_available_rows(first)),
+            "revision_histogram": revision_histogram(revisions),
+            "recent_changes": recent_change_rows(changes),
+        }
 
     @api.get("/backends")
     def backends() -> dict[str, Any]:
