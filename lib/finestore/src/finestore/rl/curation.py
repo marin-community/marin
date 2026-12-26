@@ -156,6 +156,7 @@ class CatalogRecord(BaseModel):
 
 class SourceOrigin(StrEnum):
     """Upstream provider; internal campaigns belong in build_path."""
+
     AI_MO = "AI-MO"
     ASDIV = "ASDiv"
     ALLENAI = "AllenAI"
@@ -302,11 +303,6 @@ def source_display_name(source_id: str) -> str:
     if not separator or not origin or not dataset:
         raise ValueError(f"Source ID does not carry '<origin>:<dataset>': {source_id}")
     return f"{origin} · {dataset}"
-
-
-def huggingface_dataset_url(repo: str, revision: str) -> str:
-    """The canonical tree URL of one pinned Hugging Face dataset revision."""
-    return f"https://huggingface.co/datasets/{repo}/tree/{revision}"
 
 
 def source_title(name: str, subset: str | None, variant: str | None) -> str:
