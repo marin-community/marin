@@ -3,7 +3,7 @@
 
 from pathlib import Path
 
-from verifyit.grade import Reward, empty_output_policy, read_output, scored
+from verifyit.grade import Reward, empty_output_policy, read_reply, scored
 from verifyit.reasoning_markup import COMPLETED_STOP_REASON, ReasoningReply, reasoning_span_violation
 from verifyit.spec import ReasoningMarkupSpec
 
@@ -22,7 +22,7 @@ def grade_reasoning_markup_candidate(spec: ReasoningMarkupSpec, candidate: Reaso
 
 def grade(spec: ReasoningMarkupSpec, _tests_dir: Path, workspace: Path) -> Reward:
     validate_reasoning_markup(spec)
-    reply = read_output(spec, workspace)
+    reply = read_reply(spec, workspace)
     if reply is None:
         return scored(0.0, reason="no_output")
     return grade_reasoning_markup_candidate(spec, ReasoningReply(reply, COMPLETED_STOP_REASON))
