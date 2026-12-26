@@ -1,20 +1,33 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Ready #155 repaired seed-rollout datasets imported at their pinned canonical TaskSpec releases.
+"""Ready #155 datasets at their full upstream sizes.
 
-Each source imports a private open-athena release built from the approved rollout manifests or the
-full upstream training split under the #155 repair commit. License receipts quote the license
-declaration recorded on the pinned release card.
+CLI-Gym and Nemotron-RL-Finance-Tool-Calling are prebuilt canonical TaskSpec releases at their full
+upstream training splits. ProgramGym-1648 is a CurationRecipe that lowers all 1,648 pinned upstream
+Harbor task packages with the importer's own environment, verifier and reward semantics.
 """
 
 from functools import partial
 
-from experiments.post_training.task_curation.datasets.seed155_pin_release import release
-from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
+from finestore.rl.curation import huggingface_dataset_url
+from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.pipeline.models import IntendedUse
+
+from experiments.post_training.task_curation.datasets.harbor_cohorts import REGISTRY_HOSTS, convert_package
+from experiments.post_training.task_curation.datasets.seed155_pin_release import (
+    PRODUCER_REF,
+    REPAIR_COMMIT,
+    license_receipt,
+    release,
+)
+from experiments.post_training.task_curation.harbor_packages import package_rows
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, process_rows
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 RELEASE_VERSION = "2026.12.24.2"
 REPIN_RELEASE_VERSION = "2026.12.25.2"
+PROGRAMGYM_VERSION = "2026.12.25.3"
 RESOLVED_AT = "2026-12-25T05:05:00+00:00"
 BUILD_PATH = "Pinned repaired #155 rollout TaskSpec release"
 
@@ -29,11 +42,9 @@ FINANCE_TOOL_CALLING_UPSTREAM_URL = (
     "https://huggingface.co/datasets/nvidia/Nemotron-RL-Finance-Tool-Calling-v1/tree/"
     "1df6491d013a39359d94eeaccf993f4f31cdb742"
 )
-PROGRAMGYM_REPO = "open-athena/seed155-programgym-programgym-1648"
-PROGRAMGYM_REVISION = "e3e6e8101e71031054cd9fef4581cae621ff1d7b"
-PROGRAMGYM_UPSTREAM_URL = (
-    "https://huggingface.co/datasets/ProgramGym/programgym-1648/tree/f5316a06083461745124f8e12b290b4733356402"
-)
+PROGRAMGYM_REPO = "ProgramGym/programgym-1648"
+PROGRAMGYM_REVISION = "f5316a06083461745124f8e12b290b4733356402"
+PROGRAMGYM_README_SHA256 = "621b0e522ae0e0f1aad936b84eea03cdc70642e7e283823c6616f6a0cb75f8b5"
 
 _release = partial(
     release,
@@ -41,6 +52,46 @@ _release = partial(
     resolved_at=RESOLVED_AT,
     build_path=BUILD_PATH,
 )
+
+
+def _programgym() -> RlDataSource[CurationRecipe]:
+    return RlDataSource(
+        pipeline=process_rows,
+        config=CurationRecipe(
+            name="programgym-programgym-1648",
+            source=HarborRepoSource(PROGRAMGYM_REPO, PROGRAMGYM_REVISION, read=package_rows),
+            convert=convert_package,
+            version=PROGRAMGYM_VERSION,
+            intended_use=IntendedUse.TRAIN,
+            web_hosts=REGISTRY_HOSTS,
+        ),
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            origin=SourceOrigin.PROGRAMGYM,
+            upstream_dataset="programgym-1648",
+            upstream_name="ProgramGym/programgym-1648",
+            build_path="Harbor packages lowered from the pinned upstream repository",
+            family="terminal",
+            tags=("agentic", "terminal"),
+            task_format=TaskFormat.HARBOR,
+            upstream_url=huggingface_dataset_url(PROGRAMGYM_REPO, PROGRAMGYM_REVISION),
+            license_receipt=license_receipt(
+                "ProgramGym:programgym-1648",
+                PROGRAMGYM_REPO,
+                PROGRAMGYM_REVISION,
+                PROGRAMGYM_README_SHA256,
+                ["mit"],
+                "license: mit",
+                resolved_at=RESOLVED_AT,
+            ),
+            notes=(
+                "Full upstream release of ProgramGym/programgym-1648: all 1,648 pinned Harbor task packages"
+                " are lowered with the Harbor importer's own instruction, environment, tests and timeouts."
+                " The four-case #155 manifest selection is recorded as provenance only, not the population"
+                f" cap. Repair commit {REPAIR_COMMIT}; producer {PRODUCER_REF}."
+            ),
+        ),
+    )
 
 
 def sources() -> list[RlDataSource]:
@@ -55,8 +106,8 @@ def sources() -> list[RlDataSource]:
             "terminal",
             ("agentic", "terminal"),
             (
-                "Repaired #155 agentic TaskSpecs for CLI-Gym: 1,655 distinct eligible keys from the approved"
-                " v59/v58 manifests, 0 excluded keys. Upstream pin"
+                "Repaired #155 agentic TaskSpecs for CLI-Gym: full upstream training split, 1,655 distinct"
+                " eligible keys, 0 dropped. Upstream pin"
                 " ['LiberCoders/CLI-Gym@552945c5aaf07d9715549a798c98ee13bb5b7f06']."
                 f" Private canonical release {CLI_GYM_REPO}@{CLI_GYM_REVISION}."
             ),
@@ -66,6 +117,8 @@ def sources() -> list[RlDataSource]:
             "e5678e9e5433e7826c99231faa960627e9300772f9a582c645d21f67182df930",
             ["apache-2.0"],
             "Upstream source license: apache-2.0",
+            upstream_rows=1655,
+            manifest_subset_rows=1655,
             release_version=REPIN_RELEASE_VERSION,
             upstream_url=CLI_GYM_UPSTREAM_URL,
         ),
@@ -91,32 +144,9 @@ def sources() -> list[RlDataSource]:
             "ebedf9ea9b8b48e753a0bccc510cb960ace68035c133dffb4a5f039fdf957861",
             ["openmdw-1.1"],
             "Upstream source license: openmdw-1.1",
+            upstream_rows=90307,
+            manifest_subset_rows=20000,
             upstream_url=FINANCE_TOOL_CALLING_UPSTREAM_URL,
         ),
-        _release(
-            "ProgramGym:programgym-1648",
-            SourceOrigin.PROGRAMGYM,
-            "programgym-1648",
-            None,
-            None,
-            "ProgramGym/programgym-1648",
-            "terminal",
-            ("agentic", "terminal"),
-            (
-                "Approved #155 seed rollout task bindings converted to canonical TaskSpecs for"
-                " ProgramGym/programgym-1648: the four native workspace cases proven by #155 across all"
-                " eight teachers, from the approved v59/v58 manifests; proof hold lifted after #155 closed"
-                " 8/8 with 32 Hublot-confirmed grades. Upstream pin"
-                " ['ProgramGym/programgym-1648@f5316a06083461745124f8e12b290b4733356402']. Private canonical"
-                f" release {PROGRAMGYM_REPO}@{PROGRAMGYM_REVISION}."
-            ),
-            PROGRAMGYM_REPO,
-            PROGRAMGYM_REVISION,
-            4,
-            "b8cb21ee1095e499748f334a2a50b11de2bf97fda99258c37f78bf3a6cef25ce",
-            ["mit"],
-            "Upstream source license: mit",
-            release_version=REPIN_RELEASE_VERSION,
-            upstream_url=PROGRAMGYM_UPSTREAM_URL,
-        ),
+        _programgym(),
     ]
