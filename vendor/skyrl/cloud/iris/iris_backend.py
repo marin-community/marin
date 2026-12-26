@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,17 +27,18 @@ from urllib.parse import unquote, urlparse
 
 import yaml
 from finestore.rl.run_records import run_records_root
-from iris.client.client import Job
-from iris.cluster.client.job_info import get_job_info
+from iris.client.client import IrisClient, Job
+from iris.cluster.client.job_info import JobInfo, get_job_info
 from iris.cluster.constraints import Constraint, infer_preemptible_constraint
 from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_level
-from iris.cluster.types import CoschedulingConfig, ResourceSpec, gpu_device
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
+from iris.cluster.types import CoschedulingConfig, Entrypoint, EnvironmentSpec, ResourceSpec, gpu_device
 from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from omegaconf import DictConfig, OmegaConf
 from rigging.config_discovery import find_project_root
 from rigging.redaction import is_credential_env_var, redact_string
-from rigging.secrets import get_secret, list_secret_names
+from rigging.secrets import SecretBehavior, get_secret, list_secret_names, openbao_managed_secret_names
 
 from cloud.iris.launch_config import SubmissionMode, derive_launch_topology, load_launch_config
 from cloud.iris.launch import LaunchOutcome
@@ -317,7 +318,6 @@ class IrisBackend:
     """Validate and submit one resolved Hydra launch config."""
 
     def __init__(self, *, forward_env: tuple[str, ...] = ()):
-        _forwarded_environment(forward_env)
         self.forward_env = forward_env
 
     def validate(self, config_path: Path) -> None:
@@ -571,7 +571,7 @@ def _load_cluster_config(cluster_config: str) -> dict[str, Any]:
 @dataclass(frozen=True)
 class TaskSettings:
     environment: dict[str, str]
-    secrets: dict[str, str] = field(default_factory=dict, repr=False)
+    credential_names: tuple[str, ...] = ()
     egress_allow: tuple[str, ...] = ()
 
 
@@ -593,7 +593,7 @@ def _task_environment(extra: DictConfig) -> dict[str, str]:
 
 
 def config_task_settings(config: DictConfig) -> TaskSettings:
-    """Resolve the task environment and the destinations its backends need."""
+    """Resolve environment settings and the backend credential names and destinations."""
     out = _task_environment(config.runtime.task_env)
     if config.runtime.entrypoint == CHECKPOINT_EXPORT_ENTRYPOINT:
         return TaskSettings(environment=out)
@@ -611,13 +611,65 @@ def config_task_settings(config: DictConfig) -> TaskSettings:
         if host is None:
             raise ValueError("Remote judge base_url must contain a hostname")
         domains.append(host)
+    return TaskSettings(
+        environment=out,
+        credential_names=tuple(dict.fromkeys(credential_names)),
+        egress_allow=tuple(dict.fromkeys(domains)),
+    )
+
+
+def _root_environment(
+    environment: EnvironmentSpec, credential_names: tuple[str, ...], forward_env: tuple[str, ...]
+) -> EnvironmentSpec:
+    env_vars = dict(environment.env_vars or {})
     secrets = {}
     for name in credential_names:
-        value = get_secret(name)
-        if not value:
+        if not (value := get_secret(name)):
             raise ValueError(f"Missing credential: {name}")
         secrets[name] = value
-    return TaskSettings(environment=out, secrets=secrets, egress_allow=tuple(dict.fromkeys(domains)))
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "TOGETHER_API_KEY"):
+        if value := get_secret(name):
+            secrets[name] = value
+    mounted = list_secret_names()
+    for name, value in _forwarded_environment(forward_env).items():
+        if name in mounted or name in secrets or is_credential_env_var(name, value):
+            secrets[name] = value
+        else:
+            env_vars[name] = value
+    return replace(environment, env_vars=env_vars, secrets=secrets)
+
+
+def _child_environment(
+    client: IrisClient,
+    parent: JobInfo,
+    environment: EnvironmentSpec,
+    credential_names: tuple[str, ...],
+    forward_env: tuple[str, ...],
+) -> EnvironmentSpec:
+    metadata = client.job_secret_metadata(parent.job_id)
+    env_vars = dict(environment.env_vars or {})
+    if metadata.has_insecure_override or any(
+        IRIS_ENABLE_INSECURE_SECRET_ENV in env for env in (parent.env, os.environ, env_vars)
+    ):
+        raise ValueError("SkyRL child jobs require the insecure secret override to be absent")
+    managed = openbao_managed_secret_names() if metadata.secret_refs else frozenset()
+    missing = set(credential_names) - managed
+    if missing:
+        raise ValueError(f"SkyRL child credentials require parent OpenBao references: {sorted(missing)}")
+    mounted = list_secret_names()
+    for name in forward_env:
+        if name in managed:
+            continue
+        if name in mounted:
+            raise ValueError(f"SkyRL child credential {name} requires a parent OpenBao reference")
+        value = os.environ.get(name)
+        if is_credential_env_var(name, value or ""):
+            raise ValueError(f"SkyRL child credential {name} requires a parent OpenBao reference")
+        if value is None:
+            raise ValueError(f"Missing forwarded environment variable: {name}")
+        env_vars[name] = value
+    # Isolation disables implicit plaintext forwarding. Carry the parent references explicitly.
+    return replace(environment, env_vars=env_vars, secret_refs=metadata.secret_refs, secret_behavior=SecretBehavior.ISOLATE)
 
 
 def _job_scope_fr_dump_path(prefix: str, job_name: str) -> str:
@@ -661,7 +713,8 @@ def build_config_task_command(args: SimpleNamespace) -> list[str]:
 
 def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ...] = ()) -> LaunchOutcome:
     """Submit a resolved launch config and, unless detached, wait for its terminal state."""
-    if get_job_info() is not None and (args.target_cluster or args.parent_cluster_config):
+    parent = get_job_info()
+    if parent is not None and (args.target_cluster or args.parent_cluster_config):
         print(
             f"[rl-iris] In-task launch: ignoring target_cluster={args.target_cluster!r} and "
             f"parent_cluster_config={args.parent_cluster_config!r}. Child jobs run on the "
@@ -721,21 +774,6 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     if args.dry_run:
         print("[rl-iris] --dry-run: not submitting", flush=True)
         return LaunchOutcome(job_id="", job_state="prepared", exit_code=0)
-
-    # Defer heavy iris imports so --dry-run / --help stay snappy.
-    #
-    # NOTE: post iris PR #6652 (pydantic config parsing) + #6730 (multi-backend
-    # controller) the old submit API moved. The config is now a pydantic
-    # ``IrisClusterConfig`` loaded via the MODULE-LEVEL ``load_config(path)``
-    # (the ``IrisConfig`` class + its ``.load()`` / ``.provider_bundle()`` /
-    # ``.proto`` are gone). The provider bundle is now built by the module-level
-    # ``iris.cluster.composer.provider_bundle(config)``, and ``LocalCluster``
-    # moved to ``iris.cluster.local_cluster``. The job-build helpers
-    # (ResourceSpec / constraints / EnvironmentSpec / Entrypoint / job_pb2) and
-    # the ``IrisClient.remote(...)`` /
-    # ``client.submit(...)`` surface are UNCHANGED — see how the marin CLI itself
-    # now submits in iris/cli/job.py + iris/cli/connect.py, which this mirrors.
-    from iris.cluster.types import EnvironmentSpec, Entrypoint
 
     # Per-task resources: whole node, all GPUs (no co-tenant → exclusive).
     resources = _gpu_resources(
@@ -808,21 +846,20 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
                 print(f"[rl-iris] FR-slug re-scope: {_fr_cvar} {_old} -> {_new}", flush=True)
     if args.rendezvous_dir:
         env_vars["OT_AGENT_IRIS_RENDEZVOUS_DIR"] = args.rendezvous_dir
-    secrets = dict(task_settings.secrets)
-    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "TOGETHER_API_KEY"):
-        if value := get_secret(name):
-            secrets[name] = value
-    mounted = list_secret_names()
-    for name, value in _forwarded_environment(forward_env).items():
-        if name in mounted or name in secrets or is_credential_env_var(name, value):
-            secrets[name] = value
-        else:
-            env_vars[name] = value
     env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
+    environment = EnvironmentSpec(
+        env_vars=env_vars,
+        extras=["gpu"],
+        setup_scripts=[task_setup_command(args.runtime_profile)],
+    )
     with submission_client(args.cluster_config, args.target_cluster, args.parent_cluster_config, workspace) as (
         client,
         cluster_pin,
     ):
+        if parent is None:
+            environment = _root_environment(environment, task_settings.credential_names, forward_env)
+        else:
+            environment = _child_environment(client, parent, environment, task_settings.credential_names, forward_env)
         if cluster_pin is not None:
             constraints.append(cluster_pin)
         entrypoint = Entrypoint.from_command(*command)
@@ -832,12 +869,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             task_image=IRIS_TASK_IMAGE,
             container_profile=args.container_profile,
             resources=resources,
-            environment=EnvironmentSpec(
-                env_vars=env_vars,
-                secrets=secrets,
-                extras=["gpu"],
-                setup_scripts=[task_setup_command(args.runtime_profile)],
-            ),
+            environment=environment,
             constraints=constraints or None,
             egress_allow=task_settings.egress_allow,
             coscheduling=coscheduling,
