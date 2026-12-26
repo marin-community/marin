@@ -762,42 +762,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-instruction-following-citation-v2",
-                upstream_name="laion/nemotron-gym-instruction-following-citation-v2",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="instruction-following",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Grades presence of literal marker substrings; never checks the cited content.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-instruction-following-freeform-v2",
-                upstream_name="laion/nemotron-gym-instruction-following-freeform-v2",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="instruction-following",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Counts markdown tables and bullets; no content check.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__nemotron-gym-instruction-following-multiturnchat-v4",
                 upstream_name="laion/nemotron-gym-instruction-following-multiturnchat-v4",
                 subset=None,
@@ -994,28 +958,6 @@ def sources() -> list[RlDataSource]:
                 ),
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=7,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__toolscale-v4",
-                upstream_name="laion/toolscale-v4",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="tool-use",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes=(
-                    "Good design (offline tool service) but the CLI script embeds the gold calls and "
-                    "answer, and the prompt states the conclusion. Move the fixture behind a server and "
-                    "strip the success criteria."
-                ),
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=4048,
                 daytona_count_basis=(
                     "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
                 ),

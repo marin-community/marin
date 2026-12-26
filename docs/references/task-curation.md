@@ -228,6 +228,12 @@ the exact `current_release` and its `license_receipt`. Keep `PRIVATE_ALWAYS`
 data in its private store. An entry with no pipeline appears in Atlas as
 inventory and cannot supply admitted tasks.
 
+SFT-only sources — datasets with no verifiable RL reward or grader — are not
+`grader-missing` exclusions in Atlas. Register them in Datakit through the SFT
+registration workflow in the [chat dataset guide][chat-dataset] and the
+[Datakit README](https://github.com/marin-community/marin/blob/main/experiments/datakit/README.md),
+which tracks them in `marin.datakit.sft_sources.all_sft_sources`.
+
 New runnable agentic sources must ingest TaskCompendium or Harbor task
 directories. Selection accepts MarinSkyRL's internal blend format only for the
 grandfathered list in [`source.py`][source]. Follow the
@@ -564,6 +570,7 @@ that does not qualify both machine slots for Daytona. CalibForge declares an
 image for its grader.
 
 [catalog]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/curation.py
+[chat-dataset]: https://github.com/marin-community/marin/blob/main/docs/tutorials/add-chat-dataset.md
 [config]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/config.py
 [datasets]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/README.md
 [daytona]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe
