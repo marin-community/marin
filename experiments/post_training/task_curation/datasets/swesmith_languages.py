@@ -83,7 +83,8 @@ BUG_COMMIT_FILE = "/tmp/swesmith-bug-commit"
 """Where setup records the bug commit the verifier restores test files from."""
 MACHINE_CPUS = 4
 MACHINE_MEMORY_MB = 8192
-MACHINE_STORAGE_MB = 20480
+MACHINE_STORAGE_MB = 10240
+"""Daytona caps one sandbox at 10 GiB of disk, which is also the cohort's normalized shape."""
 VERIFIER_TIMEOUT = 7200.0
 FAMILY = "swe-repo"
 IMAGE_COUNT_BASIS = "distinct released image_name values over the pinned train parquet"
