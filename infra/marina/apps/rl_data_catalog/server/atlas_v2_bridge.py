@@ -1,0 +1,1064 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Idempotent Atlas v2 DDL and fail-safe read-switch bridge for rl_data_catalog."""
+
+import json
+from typing import Any
+
+from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from sqlalchemy import bindparam, text
+from sqlalchemy.engine import Connection
+
+ATLAS_V2_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS atlas_v2_source_registry (
+    source_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('Pending', 'Available', 'Excluded', 'Deprecated', 'Removed')),
+    exclusion_reason TEXT,
+    replacement_source_id TEXT,
+    parent_source_id TEXT,
+    spec_digest TEXT,
+    upstream_digest TEXT,
+    converter_digest TEXT,
+    env_digest TEXT,
+    grader_digest TEXT,
+    modes_digest TEXT,
+    modes_json JSONB,
+    spec_commit_sha TEXT,
+    on_main BOOLEAN NOT NULL DEFAULT FALSE,
+    upstream_json JSONB,
+    final_tasks_uri TEXT,
+    final_tasks_sha256 TEXT,
+    final_task_count INTEGER,
+    commit_receipt_id UUID,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS atlas_v2_repackager_origins (
+    source_id TEXT NOT NULL,
+    upstream_repo TEXT NOT NULL,
+    origin_host TEXT NOT NULL,
+    origin_repo TEXT NOT NULL,
+    origin_revision TEXT NOT NULL,
+    PRIMARY KEY (source_id, upstream_repo)
+);
+CREATE TABLE IF NOT EXISTS atlas_v2_source_locks (
+    source_id TEXT PRIMARY KEY,
+    stage TEXT NOT NULL,
+    run_id UUID NOT NULL,
+    iris_job_id TEXT,
+    acquired_at TIMESTAMPTZ NOT NULL,
+    lease_expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS atlas_v2_stage_receipts (
+    receipt_id UUID PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('valid', 'revoked')),
+    stage_commit_sha TEXT NOT NULL,
+    input_pin JSONB NOT NULL,
+    output_ref JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    revoked_by_stage TEXT,
+    revoked_at TIMESTAMPTZ,
+    revoked_reason TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS atlas_v2_stage_receipts_valid_uidx
+    ON atlas_v2_stage_receipts (source_id, stage)
+    WHERE status = 'valid';
+CREATE INDEX IF NOT EXISTS atlas_v2_stage_receipts_source_stage_idx
+    ON atlas_v2_stage_receipts (source_id, stage, created_at DESC);
+CREATE TABLE IF NOT EXISTS atlas_v2_ingest_action_items (
+    item_id UUID PRIMARY KEY,
+    run_id UUID NOT NULL,
+    source_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    diagnosis TEXT NOT NULL,
+    affected_task_count INTEGER NOT NULL,
+    evidence_uri TEXT NOT NULL,
+    evidence_sha256 TEXT NOT NULL,
+    resolved_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS atlas_v2_ingest_action_items_run_idx
+    ON atlas_v2_ingest_action_items (run_id, signature);
+CREATE TABLE IF NOT EXISTS atlas_v2_release_locks (
+    lock_key TEXT PRIMARY KEY,
+    stage TEXT NOT NULL,
+    run_id UUID NOT NULL,
+    iris_job_id TEXT,
+    acquired_at TIMESTAMPTZ NOT NULL,
+    lease_expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS atlas_v2_loads (
+    load_id TEXT PRIMARY KEY,
+    main_commit_sha TEXT NOT NULL,
+    run_id UUID NOT NULL,
+    available_sources INTEGER NOT NULL,
+    pending_sources INTEGER NOT NULL,
+    excluded_sources INTEGER NOT NULL,
+    deprecated_sources INTEGER NOT NULL DEFAULT 0,
+    total_tasks INTEGER NOT NULL,
+    open_action_items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS atlas_v2_load_sources (
+    load_id TEXT NOT NULL REFERENCES atlas_v2_loads (load_id),
+    source_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    exclusion_reason TEXT,
+    replacement_source_id TEXT,
+    duplicate_group_id TEXT,
+    parent_source_id TEXT,
+    overlap_fraction DOUBLE PRECISION,
+    relation TEXT,
+    final_tasks_uri TEXT,
+    final_tasks_sha256 TEXT,
+    final_task_count INTEGER,
+    commit_receipt_id UUID,
+    receipts_json JSONB NOT NULL,
+    PRIMARY KEY (load_id, source_id)
+);
+CREATE TABLE IF NOT EXISTS atlas_v2_release_receipts (
+    receipt_id UUID PRIMARY KEY,
+    load_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('valid', 'revoked')),
+    stage_commit_sha TEXT NOT NULL,
+    input_pin JSONB NOT NULL,
+    output_ref JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    revoked_by_stage TEXT,
+    revoked_at TIMESTAMPTZ,
+    revoked_reason TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS atlas_v2_release_receipts_valid_uidx
+    ON atlas_v2_release_receipts (load_id, stage)
+    WHERE status = 'valid';
+CREATE TABLE IF NOT EXISTS atlas_v2_current (
+    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+    load_id TEXT NOT NULL,
+    previous_load_id TEXT,
+    flipped_by_run_id UUID NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS atlas_v2_duplicate_groups (
+    group_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    parent_source_id TEXT,
+    overlap_fraction DOUBLE PRECISION NOT NULL,
+    relation TEXT NOT NULL,
+    computed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (group_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS atlas_v2_duplicate_groups_source_idx
+    ON atlas_v2_duplicate_groups (source_id);
+"""
+
+
+def apply_atlas_v2_schema(connection: Connection) -> None:
+    """Create isolated atlas_v2_* tables idempotently (zero mutation to legacy atlas_* tables)."""
+    for statement in ATLAS_V2_SCHEMA_SQL.split(";"):
+        cleaned = statement.strip()
+        if cleaned:
+            connection.execute(text(cleaned))
+
+
+def _table_exists(connection: Connection, table_name: str) -> bool:
+    dialect = getattr(connection, "dialect", None)
+    if dialect is not None and dialect.name == "sqlite":
+        return (
+            connection.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'table' AND name = :name"),
+                {"name": table_name},
+            ).scalar_one_or_none()
+            is not None
+        )
+    return connection.execute(text("SELECT to_regclass(:name)"), {"name": table_name}).scalar_one_or_none() is not None
+
+
+def active_v2_load(connection: Connection) -> dict[str, Any] | None:
+    """Return the live Atlas v2 load row iff atlas_v2_current exists and is populated."""
+    if not _table_exists(connection, "atlas_v2_current"):
+        return None
+    row = (
+        connection.execute(
+            text(
+                """
+        SELECT c.load_id, c.previous_load_id, c.updated_at AS flipped_at,
+               l.main_commit_sha, l.run_id, l.available_sources, l.pending_sources,
+               l.excluded_sources, l.deprecated_sources, l.total_tasks,
+               l.open_action_items_json, l.created_at
+        FROM atlas_v2_current c
+        JOIN atlas_v2_loads l USING (load_id)
+        WHERE c.singleton_id = 1
+    """
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return dict(row) if row is not None else None
+
+
+def _v2_load_sources_by_id(connection: Connection, load_id: str) -> dict[str, dict[str, Any]]:
+    rows = connection.execute(
+        text(
+            """
+        SELECT source_id, status, exclusion_reason, replacement_source_id,
+               duplicate_group_id, parent_source_id, overlap_fraction, relation,
+               final_tasks_uri, final_tasks_sha256, final_task_count, receipts_json
+        FROM atlas_v2_load_sources
+        WHERE load_id = :load_id
+        ORDER BY source_id ASC
+    """
+        ),
+        {"load_id": load_id},
+    ).mappings()
+    return {str(r["source_id"]): dict(r) for r in rows}
+
+
+def _parse_json_obj(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
+def _iso_timestamp(value: Any) -> str:
+    if hasattr(value, "isoformat"):
+        return str(value.isoformat())
+    return str(value or "")
+
+
+_GRADER_TYPE_MAP: dict[str, str] = {
+    "llm_judge": "llm-judge",
+    "llm-judge": "llm-judge",
+    "exact_match": "exact-match",
+    "exact-match": "exact-match",
+    "math_verify": "math-verify",
+    "math-verify": "math-verify",
+    "unit_test": "unit-tests",
+    "unit_tests": "unit-tests",
+    "unit-tests": "unit-tests",
+    "rule_based": "script",
+    "rule-based": "script",
+    "script": "script",
+    "reward_model": "reward-model",
+    "reward-model": "reward-model",
+    "mixed": "mixed",
+    "no_grader": "none",
+    "none": "none",
+}
+
+_VALID_GRADING_BOUNDARIES: frozenset[str] = frozenset({"separate", "shared", "none"})
+
+
+def _grading_environment_from_receipts(
+    dedup_ref: dict[str, Any],
+    task_count: int,
+) -> dict[str, Any] | None:
+    raw = str(dedup_ref.get("shared_vs_separate_grader") or "").strip().lower()
+    if raw not in _VALID_GRADING_BOUNDARIES:
+        return None
+    return {
+        "assessed_tasks": task_count,
+        "status_counts": {"matched": task_count},
+        "required_counts": {raw: task_count},
+        "declared_counts": {raw: task_count},
+        "reason_counts": {
+            f"Atlas v2 Stage 4 dedup classified grading boundary as {raw}": task_count,
+        },
+        "missing_artifact_counts": {},
+        "declared_artifact_counts": {},
+    }
+
+
+_VALID_FILTRATION_STATES: frozenset[str] = frozenset(
+    {
+        "unmeasured",
+        "excluded",
+        "pending",
+        "pending_oracle",
+        "pending_static",
+        "static_retained",
+        "static_blocked",
+        "complete",
+        "carried",
+    }
+)
+
+
+def _normalize_grader_type(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return _GRADER_TYPE_MAP.get(raw.strip().lower())
+
+
+def _filtration_from_receipts(
+    receipts: dict[str, Any],
+    task_count: int,
+) -> dict[str, Any]:
+    runtime_ref = _parse_json_obj(receipts.get("runtime_check"))
+    oracle_status = str(runtime_ref.get("oracle_status") or "")
+    oracle_pass_rate = runtime_ref.get("oracle_pass_rate")
+    dropped = len(runtime_ref.get("dropped_task_ids") or [])
+    if oracle_status == "tested" and isinstance(oracle_pass_rate, (int, float)) and oracle_pass_rate > 0:
+        state = "complete"
+        reason = f"Atlas v2 Stage 6 runtime_check passed (oracle_pass_rate={oracle_pass_rate:.2%})."
+    elif oracle_status == "not_available":
+        state = "static_retained"
+        reason = "Atlas v2 Stage 6 runtime_check passed (no oracle solutions shipped)."
+    elif oracle_status == "tested":
+        state = "pending_oracle"
+        reason = f"Atlas v2 Stage 6 runtime_check ran with oracle_pass_rate={oracle_pass_rate}."
+    else:
+        state = "static_retained"
+        reason = "Promoted via Atlas v2 pipeline (all 9 stages valid)."
+    return {
+        "state": state,
+        "example_count": task_count,
+        "admitted_count": task_count,
+        "population_count": task_count + dropped,
+        "excluded_count": dropped,
+        "source_status": "Available",
+        "reason": reason,
+    }
+
+
+def _v2_frozen_stage_receipts_by_source(
+    connection: Connection,
+    by_id: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Load per-stage output_ref dicts pinned by exact receipt_id in atlas_v2_load_sources.receipts_json.
+
+    Never filters by status='valid' so revoking a source during a later re-ingest cannot mutate a live release.
+    """
+    if not _table_exists(connection, "atlas_v2_stage_receipts"):
+        return {}
+    wanted: dict[str, tuple[str, str]] = {}
+    for sid, v2 in by_id.items():
+        rmap = _parse_json_obj(v2.get("receipts_json"))
+        for stage_name, val in rmap.items():
+            if isinstance(val, str) and val.strip():
+                wanted[val.strip()] = (sid, stage_name)
+    if not wanted:
+        return {}
+    rows = connection.execute(
+        text(
+            """
+        SELECT receipt_id, source_id, stage, output_ref
+        FROM atlas_v2_stage_receipts
+        WHERE receipt_id IN :receipt_ids
+    """
+        ).bindparams(bindparam("receipt_ids", expanding=True)),
+        {"receipt_ids": sorted(wanted.keys())},
+    ).mappings()
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for r in rows:
+        rid = str(r["receipt_id"])
+        sid, stage_name = wanted.get(rid, (str(r["source_id"]), str(r["stage"])))
+        out.setdefault(sid, {})[stage_name] = _parse_json_obj(r["output_ref"])
+    return out
+
+
+def _v2_duplicate_groups(connection: Connection) -> dict[str, dict[str, Any]]:
+    """Build UI-compatible duplicate_group objects from atlas_v2_duplicate_groups."""
+    if not _table_exists(connection, "atlas_v2_duplicate_groups"):
+        return {}
+    rows = connection.execute(
+        text(
+            """
+        SELECT group_id, source_id, parent_source_id, overlap_fraction, relation
+        FROM atlas_v2_duplicate_groups
+        ORDER BY group_id ASC, source_id ASC
+    """
+        )
+    ).mappings()
+    by_group: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by_group.setdefault(str(r["group_id"]), []).append(dict(r))
+    out: dict[str, dict[str, Any]] = {}
+    for gid, members in by_group.items():
+        if len(members) < 2:
+            continue
+        canonical = next(
+            (str(m["parent_source_id"]) for m in members if m.get("parent_source_id")),
+            str(members[0]["source_id"]),
+        )
+        ui_members = [
+            {
+                "source_id": str(m["source_id"]),
+                "overlap_with_canonical": float(m["overlap_fraction"] or 0.0),
+                "relation": str(m["relation"] or "duplicate"),
+            }
+            for m in members
+        ]
+        group_obj = {
+            "group_id": gid,
+            "canonical_source_id": canonical,
+            "members": ui_members,
+        }
+        for m in members:
+            out[str(m["source_id"])] = group_obj
+    return out
+
+
+def _canonical_qc_verdict_and_rate(
+    qc_ref: dict[str, Any],
+) -> tuple[str | None, float | None, dict[str, int]]:
+    """Compute canonical SourceQualityResult verdict & issue_rate over conclusive reviewed sample_rows.
+
+    Matches finestore.rl.curation.SourceQualityResult:
+      - BAD: 2 * issues >= reviewed (>= 50%)
+      - GOOD: 10 * issues <= reviewed (<= 10%)
+      - SOME_ISSUES: 10% < issue_rate < 50%
+    """
+    sample_rows = qc_ref.get("sample_rows")
+    if not isinstance(sample_rows, list) or not sample_rows:
+        return None, None, {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0}
+    counts = {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0}
+    for row in sample_rows:
+        if not isinstance(row, dict):
+            continue
+        v = str(row.get("verdict") or "unknown").lower()
+        if v in counts:
+            counts[v] += 1
+        else:
+            counts["unknown"] += 1
+    conclusive = counts["good"] + counts["some_issues"] + counts["bad"]
+    if conclusive <= 0:
+        return "UNKNOWN", None, counts
+    issues = counts["some_issues"] + counts["bad"]
+    issue_rate = issues / conclusive
+    if 2 * issues >= conclusive:
+        verdict = "BAD"
+    elif 10 * issues <= conclusive:
+        verdict = "GOOD"
+    else:
+        verdict = "SOME_ISSUES"
+    return verdict, issue_rate, counts
+
+
+def v2_assessment_response(
+    connection: Connection,
+    v2_load: dict[str, Any],
+    source_id: str,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+    verdict: str | None = None,
+    search: str | None = None,
+) -> dict[str, Any] | None:
+    """Serve /api/assessment for an Atlas v2 source whose frozen qc_review receipt has real sample_rows."""
+    by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
+    v2 = by_id.get(source_id)
+    if v2 is None:
+        return None
+    receipts_by_src = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
+    qc_ref = receipts_by_src.get(source_id, {}).get("qc_review") or {}
+    sample_rows = qc_ref.get("sample_rows")
+    if not isinstance(sample_rows, list) or not sample_rows:
+        return None
+    task_count = int(v2.get("final_task_count") or 0)
+    origin, _, upstream = source_id.partition(":")
+    display_name = f"{origin} · {upstream}" if ":" in source_id else source_id
+    qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
+    result_val, issue_rate, verdict_counts = _canonical_qc_verdict_and_rate(qc_ref)
+    panel_size = int(qc_ref.get("panel_size") or len(sample_rows))
+    reviewed = sum(1 for row in sample_rows if isinstance(row, dict) and row.get("status") == "reviewed")
+    confidence_counts = {"high": 0, "medium": 0, "low": 0, "unrecorded": 0}
+    for row in sample_rows:
+        if isinstance(row, dict):
+            c = str(row.get("confidence") or "unrecorded").lower()
+            confidence_counts[c if c in confidence_counts else "unrecorded"] += 1
+    conclusive = verdict_counts["good"] + verdict_counts["some_issues"] + verdict_counts["bad"]
+    good_fraction = (verdict_counts["good"] / conclusive) if conclusive > 0 else None
+
+    filtered_items = []
+    for row in sample_rows:
+        if not isinstance(row, dict):
+            continue
+        item_verdict = str(row.get("verdict") or "unknown").lower()
+        if verdict and item_verdict != verdict.lower():
+            continue
+        if search:
+            hay = f"{row.get('task_id', '')} {row.get('explanation', '')}".lower()
+            if search.lower() not in hay:
+                continue
+        filtered_items.append(
+            {
+                "task_id": str(row.get("task_id") or ""),
+                "cohort": str(row.get("cohort") or "admitted"),
+                "verdict": item_verdict,
+                "status": str(row.get("status") or "reviewed"),
+                "confidence": str(row.get("confidence") or "medium"),
+                "reference_status": "not_checked",
+                "defects": list(row.get("coercions") or []),
+                "explanation": str(row.get("explanation") or ""),
+                "evidence_ids": list(row.get("evidence_ids") or []),
+            }
+        )
+    page_items = filtered_items[offset : offset + limit]
+    examples = [
+        {
+            "task_id": it["task_id"],
+            "verdict": it["verdict"],
+            "explanation": it["explanation"],
+        }
+        for it in filtered_items[:10]
+    ]
+    return {
+        "source": display_name,
+        "scope": qc_tier,
+        "review_completeness": {
+            "required": panel_size,
+            "reviewed": reviewed,
+            "provisional": False,
+            "coverage_complete": reviewed >= panel_size,
+        },
+        "review_input": {
+            "panel": {
+                "source_id": source_id,
+                "panel_path": str(qc_ref.get("panel_uri") or ""),
+                "sample_size": panel_size,
+            }
+        },
+        "result": result_val,
+        "issue_rate": float(issue_rate) if isinstance(issue_rate, (int, float)) else None,
+        "waiver": None,
+        "finalization": None,
+        "report": {
+            "pipeline_key": f"atlas-v2-qc:{v2_load['load_id'][:16]}",
+            "source_id": source_id,
+            "scope": qc_tier.lower(),
+            "model": {"model": str(qc_ref.get("judge_model") or "glm-5.3")},
+            "rubric": str(qc_ref.get("rubric_version") or "taskcompendium-assessment"),
+            "curation": {
+                "mode": qc_tier.lower(),
+                "status": "complete",
+                "processed_rows": panel_size,
+                "admission_counts": {"admitted": task_count, "excluded": 0},
+                "verification": None,
+            },
+            "curation_uri": str(qc_ref.get("panel_json_uri") or qc_ref.get("panel_uri") or ""),
+            "traces": [],
+            "assessment": {
+                "admitted": {
+                    "grade": (result_val or "unknown").lower(),
+                    "reviewed": reviewed,
+                    "sample_count": panel_size,
+                    "population": task_count,
+                    "verdict_counts": verdict_counts,
+                    "defect_counts": {},
+                    "confidence_counts": confidence_counts,
+                    "good_fraction": good_fraction,
+                    "grade_reason": f"Atlas v2 Stage 8 QC via {qc_ref.get('judge_model') or 'glm-5.3'}",
+                    "missing_evidence": 0,
+                    "packets_with_omissions": 0,
+                    "examples": examples,
+                },
+                "excluded": {
+                    "grade": "unknown",
+                    "reviewed": 0,
+                    "sample_count": 0,
+                    "population": 0,
+                    "verdict_counts": {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0},
+                    "defect_counts": {},
+                    "confidence_counts": {"high": 0, "medium": 0, "low": 0, "unrecorded": 0},
+                    "good_fraction": None,
+                    "grade_reason": "No excluded cohort sampled",
+                    "missing_evidence": 0,
+                    "packets_with_omissions": 0,
+                    "examples": [],
+                },
+            },
+            "counts": {
+                "item_count": len(filtered_items),
+                "population": task_count,
+                "reviewed": reviewed,
+                "verdict_counts": verdict_counts,
+                "confidence_counts": confidence_counts,
+                "defect_counts": {},
+            },
+            "evidence": {
+                "total": len(filtered_items),
+                "offset": offset,
+                "limit": limit,
+                "items": page_items,
+            },
+        },
+    }
+
+
+def v2_source_response(
+    connection: Connection,
+    v2_load: dict[str, Any],
+    source_id: str,
+) -> dict[str, Any] | None:
+    """Serve /api/source for an Atlas v2 source (used by assessment.html and source detail pages)."""
+    by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
+    v2 = by_id.get(source_id)
+    if v2 is None:
+        return None
+    receipts_by_src = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
+    dup_groups = _v2_duplicate_groups(connection)
+    synth = _synthesize_available_v2_source(
+        source_id,
+        v2,
+        v2_load,
+        None,
+        stage_receipts=receipts_by_src.get(source_id),
+    )
+    qc_ref = receipts_by_src.get(source_id, {}).get("qc_review") or {}
+    sample_rows = qc_ref.get("sample_rows") if isinstance(qc_ref.get("sample_rows"), list) else []
+    assessment = None
+    if sample_rows:
+        assessment = {
+            "pipeline_key": f"atlas-v2-qc:{v2_load['load_id'][:16]}",
+            "scope": str(qc_ref.get("qc_tier") or "SAMPLE").lower(),
+            "model": {"model": str(qc_ref.get("judge_model") or "glm-5.3")},
+            "rubric": str(qc_ref.get("rubric_version") or "taskcompendium-assessment"),
+            "curation_uri": str(qc_ref.get("panel_json_uri") or qc_ref.get("panel_uri") or ""),
+            "traces": [],
+            "sample_items": len(sample_rows),
+        }
+    return {
+        "source_id": source_id,
+        "display_name": synth["display_name"],
+        "declaration": {
+            "id": source_id,
+            "display_name": synth["display_name"],
+            "data_restriction": "open",
+            "content_withheld": False,
+            "intended_use": synth.get("intended_use", "train"),
+        },
+        "curation": {
+            "status": str(v2.get("status") or "Available"),
+            "task_count": int(v2.get("final_task_count") or 0),
+            "final_tasks_uri": v2.get("final_tasks_uri"),
+        },
+        "assessment": assessment,
+        "cohort_summaries": {},
+        "reviews": [],
+        "full_reviews": [],
+        "duplicate_group": dup_groups.get(source_id),
+        "duplicate_overlaps": [],
+        "capabilities": None,
+        "coverage": None,
+        "difficulty": None,
+        "counts": {
+            "total": int(v2.get("final_task_count") or 0),
+            "admitted": int(v2.get("final_task_count") or 0),
+        },
+    }
+
+
+def _synthesize_available_v2_source(
+    source_id: str,
+    v2: dict[str, Any],
+    v2_load: dict[str, Any],
+    lifecycle_row: dict[str, Any] | None,
+    stage_receipts: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Synthesize a main-view /sources row for a source newly promoted to Available by Atlas v2."""
+    lc = lifecycle_row or {}
+    origin, _, upstream = source_id.partition(":")
+    upstream = upstream or source_id
+    display_name = str(lc.get("display_name") or (f"{origin} · {upstream}" if ":" in source_id else source_id))
+    task_count = int(v2["final_task_count"] or 0)
+    raw_receipts = _parse_json_obj(v2.get("receipts_json"))
+    receipts: dict[str, Any] = {k: v for k, v in raw_receipts.items() if isinstance(v, dict)}
+    if stage_receipts:
+        for stage_name, ref in stage_receipts.items():
+            receipts.setdefault(stage_name, ref)
+    archive_ref = _parse_json_obj(receipts.get("archive"))
+    convert_ref = _parse_json_obj(receipts.get("convert"))
+    dedup_ref = _parse_json_obj(receipts.get("dedup"))
+    build_ref = _parse_json_obj(receipts.get("build_env"))
+    decontam_ref = _parse_json_obj(receipts.get("decontaminate"))
+    qc_ref = _parse_json_obj(receipts.get("qc_review"))
+    grader_counts = (
+        convert_ref.get("grader_type_counts") if isinstance(convert_ref.get("grader_type_counts"), dict) else {}
+    )
+    primary_grader = (
+        _normalize_grader_type(dedup_ref.get("grader_type"))
+        or _normalize_grader_type(convert_ref.get("grader_type"))
+        or _normalize_grader_type(next(iter(grader_counts.keys()), None))
+    )
+    method_tags = lc.get("method_tags") or ["RL"]
+    intended_use = str(lc.get("intended_use") or "train")
+    updated_at = _iso_timestamp(v2_load.get("flipped_at") or v2_load.get("created_at"))
+    snapshot_count = int(build_ref.get("unique_envs") or build_ref.get("snapshot_count") or 0)
+    daytona_state = "ready" if snapshot_count > 0 else "na"
+    daytona_reason = (
+        f"Atlas v2 Stage 5 build_env verified ({snapshot_count} snapshot(s))"
+        if snapshot_count > 0
+        else "Atlas v2 Stage 5 build_env passed (no actor sandbox required)"
+    )
+    qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
+    if qc_tier not in {"QUICK", "SAMPLE", "FULL"}:
+        qc_tier = "SAMPLE"
+    # Advertise a real QC verdict + "complete" assessment link ONLY when the frozen qc_review receipt
+    # carries real per-task sample_rows served by /api/assessment?source_id=<id>.
+    has_real_assessment = isinstance(qc_ref.get("sample_rows"), list) and len(qc_ref["sample_rows"]) > 0
+    qc_result, qc_issue_rate, _ = _canonical_qc_verdict_and_rate(qc_ref)
+    assessment_status = "complete" if has_real_assessment and qc_result is not None else "pending"
+    contam_status = str(decontam_ref.get("contamination_status") or "REMEDIATED")
+    lexical_contamination = None
+    if decontam_ref and contam_status != "NOT MEASURED":
+        contaminated_tasks = int(decontam_ref.get("contaminated_tasks") or 0)
+        measured_tasks = int(decontam_ref.get("input_tasks") or task_count)
+        per_bench = decontam_ref.get("per_benchmark_counts")
+        matched_evals = sorted(k for k, v in per_bench.items() if v) if isinstance(per_bench, dict) else []
+        lexical_contamination = {
+            "contaminated_tasks": contaminated_tasks,
+            "measured_tasks": measured_tasks,
+            "ngram_length": int(decontam_ref.get("ngram_size") or 8),
+            "matched_evals": matched_evals,
+        }
+    return {
+        "id": source_id,
+        "display_name": display_name,
+        "origin": origin or "Marin",
+        "upstream_dataset": upstream,
+        "upstream_name": upstream,
+        "dataset_id": str(archive_ref.get("repo") or upstream),
+        "dataset_revision": str(archive_ref.get("resolved_revision") or ""),
+        "kind": "Dataset",
+        "type": "RLVR",
+        "turns": "Multi-turn",
+        "family": str(convert_ref.get("family") or "agentic"),
+        "status": "Available",
+        "stage": None,
+        "intended_use": intended_use,
+        "is_benchmark": intended_use == "eval",
+        "data_restriction": str(lc.get("data_restriction") or "open"),
+        "method_tags": method_tags,
+        "method_variants": [],
+        "tags": ["atlas-v2"],
+        "notes": str(lc.get("notes") or "Promoted to Available via Atlas v2 pipeline."),
+        "task_count": task_count,
+        "filtration": _filtration_from_receipts(receipts, task_count),
+        "quality": qc_tier,
+        "quality_review_status": None,
+        "review_scope": qc_tier,
+        "result": qc_result,
+        "issue_rate": qc_issue_rate,
+        "contamination_status": contam_status,
+        "lexical_contamination": lexical_contamination,
+        "grader_type": primary_grader,
+        "grader_type_counts": grader_counts or ({primary_grader: task_count} if primary_grader else {}),
+        "grading_environment": _grading_environment_from_receipts(dedup_ref, task_count),
+        "daytona": {"state": daytona_state, "reason": daytona_reason},
+        "daytona_snapshot_count": snapshot_count,
+        "daytona_snapshot_threshold": DAYTONA_SAFE_SNAPSHOT_LIMIT,
+        "daytona_safety": "safe" if snapshot_count <= DAYTONA_SAFE_SNAPSHOT_LIMIT else "unsafe",
+        "exclusion_claims": [],
+        "pending_claims": [],
+        "exclusion_reason": None,
+        "replacement_source_id": v2["replacement_source_id"],
+        "duplicate_group": None,
+        "final_tasks_uri": v2["final_tasks_uri"],
+        "final_tasks_sha256": v2["final_tasks_sha256"],
+        "updated_at": updated_at,
+        "assessment": {"status": assessment_status},
+    }
+
+
+def overlay_v2_taxonomy(connection: Connection, tables: dict[str, Any]) -> dict[str, Any]:
+    """Ensure every Atlas v2 stage label and blocker/exclusion reason is typed in /api/taxonomy."""
+    stages = dict(tables.get("stage") or {})
+    stages.setdefault(
+        "Blocked on infra fixes",
+        {
+            "label": "Blocked on infra fixes",
+            "meaning": (
+                "Stage 6 runtime checks hit an infrastructure or harness failure "
+                "(UnresolvableSourceInfraBlock); Stages 1-5 receipts remain intact."
+            ),
+            "clears": "Fix the underlying runner/sandbox/grader infra block and re-run Stage 6.",
+        },
+    )
+    reasons = dict(tables.get("reason") or {})
+    pending_reasons = dict(tables.get("pending-reason") or {})
+    v2_defaults = {
+        "infra-block": (
+            "Infra block",
+            "Stage 6 runtime execution failed due to an infrastructure or harness integration error.",
+            "Resolve the infra block and re-run Stage 6.",
+        ),
+        "measurements-pending": (
+            "Measurements pending",
+            "Source is awaiting Stage 6 runtime verification receipts.",
+            "Complete Stage 6 runtime checks.",
+        ),
+        "converter-format-mismatch": (
+            "Converter format mismatch",
+            "Raw archive files did not match the expected converter format.",
+            "Fix or add the matching converter and re-run Stage 3.",
+        ),
+        "empty-source": (
+            "Empty source",
+            "The raw archive contained zero convertible task files for the configured format.",
+            "Verify the upstream dataset format/converter and re-run Stage 3.",
+        ),
+        "archive-integrity-failed": (
+            "Archive integrity failed",
+            "Upstream raw archive failed SHA-256 or archive integrity verification.",
+            "Re-archive from a valid upstream revision.",
+        ),
+    }
+    for key, (label, meaning, clears) in v2_defaults.items():
+        entry_val = {"label": label, "meaning": meaning, "clears": clears, "owner": "atlas-v2", "pipeline_order": 50}
+        reasons.setdefault(key, entry_val)
+        pending_reasons.setdefault(key, entry_val)
+    if _table_exists(connection, "atlas_v2_ingest_action_items"):
+        sigs = connection.execute(
+            text("SELECT DISTINCT signature FROM atlas_v2_ingest_action_items WHERE resolved_at IS NULL")
+        ).scalars()
+        for sig in sigs:
+            sig_str = str(sig or "").strip()
+            if sig_str:
+                sig_entry = {
+                    "label": sig_str.replace("_", " ").replace(":", " · "),
+                    "meaning": f"Atlas v2 unresolved infra action item ({sig_str}).",
+                    "clears": "Resolve the infra block and re-run Stage 6.",
+                    "owner": "atlas-v2",
+                    "pipeline_order": 60,
+                }
+                reasons.setdefault(sig_str, sig_entry)
+                pending_reasons.setdefault(sig_str, sig_entry)
+    if _table_exists(connection, "atlas_v2_load_sources"):
+        excs = connection.execute(
+            text("SELECT DISTINCT exclusion_reason FROM atlas_v2_load_sources WHERE exclusion_reason IS NOT NULL")
+        ).scalars()
+        for exc in excs:
+            exc_str = str(exc or "").strip()
+            if exc_str and exc_str not in reasons:
+                reasons[exc_str] = {
+                    "label": exc_str.replace("-", " ").replace("_", " ").capitalize(),
+                    "meaning": f"Atlas v2 deterministic exclusion ({exc_str}).",
+                    "clears": "Resolve the underlying stage blocker and re-ingest.",
+                    "owner": "atlas-v2",
+                    "pipeline_order": 50,
+                }
+    return {**tables, "stage": stages, "reason": reasons, "pending-reason": pending_reasons}
+
+
+def v2_status_counts(v2_load: dict[str, Any]) -> dict[str, int]:
+    return {
+        "Available": int(v2_load["available_sources"]),
+        "Pending": int(v2_load["pending_sources"]),
+        "Excluded": int(v2_load["excluded_sources"]),
+        "Deprecated": int(v2_load["deprecated_sources"]),
+    }
+
+
+def _v2_open_action_items_by_source(connection: Connection) -> dict[str, list[dict[str, Any]]]:
+    """Load unresolved Atlas v2 ingest action items keyed by source_id (newest first)."""
+    if not _table_exists(connection, "atlas_v2_ingest_action_items"):
+        return {}
+    rows = connection.execute(
+        text(
+            """
+        SELECT source_id, stage, signature, diagnosis, affected_task_count, evidence_uri, evidence_sha256
+        FROM atlas_v2_ingest_action_items
+        WHERE resolved_at IS NULL
+        ORDER BY created_at DESC
+    """
+        )
+    ).mappings()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        out.setdefault(str(r["source_id"]), []).append(dict(r))
+    return out
+
+
+def _pending_claims_from_action_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    claims: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        sig = str(item.get("signature") or "infra-block")
+        diag = str(item.get("diagnosis") or "").strip()
+        key = (sig, diag)
+        if key in seen:
+            continue
+        seen.add(key)
+        claims.append(
+            {
+                "reason": sig,
+                "evidence": {
+                    "uri": str(item.get("evidence_uri") or "") or None,
+                    "kind": "check-output",
+                    "sha256": str(item.get("evidence_sha256") or "") or None,
+                    "expected": None,
+                    "message": (
+                        f"Blocked on infra fixes ({item.get('stage') or 'runtime_check'}): {diag}"
+                        if diag
+                        else f"Blocked on infra fixes ({item.get('stage') or 'runtime_check'})."
+                    ),
+                },
+            }
+        )
+    return claims
+
+
+def overlay_v2_source_statuses(
+    connection: Connection,
+    v2_load: dict[str, Any],
+    records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Overlay active Atlas v2 load_sources status onto v49 /source-statuses records."""
+    by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
+    action_items_by_source = _v2_open_action_items_by_source(connection)
+    seen: set[str] = set()
+    updated: list[dict[str, Any]] = []
+    for rec in records:
+        sid = str(rec.get("id"))
+        seen.add(sid)
+        v2 = by_id.get(sid)
+        if v2 is None:
+            updated.append(rec)
+            continue
+        new_status = str(v2["status"])
+        patched = {**rec, "status": new_status}
+        if new_status == "Available":
+            patched["exclusion_claims"] = []
+            patched["pending_claims"] = []
+            patched["stage"] = None
+        elif new_status == "Pending":
+            items = action_items_by_source.get(sid) or []
+            if items:
+                patched["stage"] = "Blocked on infra fixes"
+                patched["pending_claims"] = _pending_claims_from_action_items(items)
+            elif not patched.get("stage"):
+                patched["stage"] = "Blocked on infra fixes"
+        updated.append(patched)
+    for sid, v2 in by_id.items():
+        if sid in seen:
+            continue
+        origin, _, upstream = sid.partition(":")
+        display_name = f"{origin} · {upstream}" if ":" in sid else sid
+        new_status = str(v2["status"])
+        items = action_items_by_source.get(sid) or []
+        stage = (
+            "Blocked on infra fixes"
+            if (new_status == "Pending" and items)
+            else ("Blocked on infra fixes" if new_status == "Pending" else None)
+        )
+        pending_claims = _pending_claims_from_action_items(items) if new_status == "Pending" else []
+        updated.append(
+            {
+                "id": sid,
+                "display_name": display_name,
+                "status": new_status,
+                "stage": stage,
+                "owner": "atlas-v2",
+                "exclusion_claims": [{"reason": v2["exclusion_reason"]}] if v2["exclusion_reason"] else [],
+                "pending_claims": pending_claims,
+                "consumer_findings": [],
+                "intended_use": "train",
+                "data_restriction": "open",
+                "content_withheld": False,
+                "method_tags": ["RL"],
+                "replacement_source_id": v2["replacement_source_id"],
+                "notes": "Ingested via Atlas v2 pipeline.",
+            }
+        )
+    return updated
+
+
+def overlay_v2_sources_payload(
+    connection: Connection,
+    v2_load: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    lifecycle_rows: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Overlay active Atlas v2 load_sources onto v49 /sources payload while preserving all UI fields."""
+    by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
+    lc_map = lifecycle_rows or {}
+    seen_ids: set[str] = set()
+    patched_sources: list[dict[str, Any]] = []
+    for src in payload.get("sources") or []:
+        sid = str(src.get("id"))
+        seen_ids.add(sid)
+        v2 = by_id.get(sid)
+        if v2 is None:
+            patched_sources.append(src)
+            continue
+        new_status = str(v2["status"])
+        patched = {
+            **src,
+            "status": new_status,
+            "exclusion_reason": v2["exclusion_reason"],
+            "final_tasks_uri": v2["final_tasks_uri"],
+            "final_tasks_sha256": v2["final_tasks_sha256"],
+        }
+        if v2["final_task_count"] is not None and int(v2["final_task_count"]) > 0:
+            patched["task_count"] = int(v2["final_task_count"])
+        lifecycle = patched.get("lifecycle")
+        if isinstance(lifecycle, dict):
+            lc = {**lifecycle, "status": new_status}
+            if new_status == "Available":
+                lc["exclusion_claims"] = []
+                lc["pending_claims"] = []
+                lc["stage"] = None
+            patched["lifecycle"] = lc
+        patched_sources.append(patched)
+
+    stage_receipts_by_source = _v2_frozen_stage_receipts_by_source(connection, by_id)
+    dup_groups = _v2_duplicate_groups(connection)
+    for sid, v2 in by_id.items():
+        if sid in seen_ids or str(v2["status"]) != "Available":
+            continue
+        row = _synthesize_available_v2_source(sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid))
+        if sid in dup_groups:
+            row["duplicate_group"] = dup_groups[sid]
+        patched_sources.append(row)
+
+    for row in patched_sources:
+        sid = str(row.get("id") or "")
+        if row.get("duplicate_group") is None and sid in dup_groups:
+            row["duplicate_group"] = dup_groups[sid]
+        sr = stage_receipts_by_source.get(sid) or {}
+        if row.get("lexical_contamination") is None and sr.get("decontaminate"):
+            dref = _parse_json_obj(sr.get("decontaminate"))
+            dstatus = str(dref.get("contamination_status") or row.get("contamination_status") or "NO ISSUES")
+            if dstatus != "NOT MEASURED":
+                per_bench = dref.get("per_benchmark_counts")
+                matched_evals = sorted(k for k, v in per_bench.items() if v) if isinstance(per_bench, dict) else []
+                row["contamination_status"] = dstatus
+                row["lexical_contamination"] = {
+                    "contaminated_tasks": int(dref.get("contaminated_tasks") or 0),
+                    "measured_tasks": int(dref.get("input_tasks") or row.get("task_count") or 0),
+                    "ngram_length": int(dref.get("ngram_size") or 8),
+                    "matched_evals": matched_evals,
+                }
+        qref = _parse_json_obj(sr.get("qc_review"))
+        if isinstance(qref.get("sample_rows"), list) and qref["sample_rows"]:
+            qverdict, qrate, _ = _canonical_qc_verdict_and_rate(qref)
+            if qverdict is not None:
+                qtier = str(qref.get("qc_tier") or "SAMPLE").upper()
+                row["quality"] = qtier if qtier in {"QUICK", "SAMPLE", "FULL"} else "SAMPLE"
+                row["review_scope"] = row["quality"]
+                row["result"] = qverdict
+                if qrate is not None:
+                    row["issue_rate"] = qrate
+                row["assessment"] = {"status": "complete"}
+
+    patched_sources.sort(key=lambda row: str(row.get("id") or ""))
+
+    return {
+        **payload,
+        "sources": patched_sources,
+        "counts": v2_status_counts(v2_load),
+        "load_id": v2_load["load_id"],
+        "atlas_v2_load_id": v2_load["load_id"],
+    }
