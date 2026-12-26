@@ -8,7 +8,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-import fsspec
+from rigging.filesystem.storage_path import StoragePath
 
 DB = "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/results/swesmith/atlas_v2.db"
 SOURCES = ("SWE-bench:SWE-smith-java/train", "SWE-bench:SWE-smith-go/train")
@@ -29,16 +29,9 @@ KEYS = (
 )
 
 
-def fetch(uri: str) -> Path:
-    fs, path = fsspec.core.url_to_fs(uri)
-    dest = Path(tempfile.mkdtemp()) / "atlas.db"
-    with fs.open(path, "rb") as src, dest.open("wb") as dst:
-        dst.write(src.read())
-    return dest
-
-
 def main() -> None:
-    db = fetch(DB)
+    db = Path(tempfile.mkdtemp()) / "atlas.db"
+    StoragePath.parse(DB).download_to(str(db))
     conn = sqlite3.connect(db)
     for sid in SOURCES:
         print(f"=== {sid}", flush=True)
