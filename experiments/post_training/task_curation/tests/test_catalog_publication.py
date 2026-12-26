@@ -24,6 +24,9 @@ from finestore.rl.curation import (
     CurationSummary,
     DaytonaSafety,
     IndependentQC,
+    LanguageFacetCounts,
+    LanguageFacetReceipt,
+    LanguageRole,
     OracleValidation,
     SnapshotSource,
     Verdict,
@@ -36,6 +39,7 @@ from rigging.filesystem.distributed_lock import LeaseLostError, LocalFileLease
 
 from experiments.post_training.task_curation.catalog_snapshot import publish_catalog
 from experiments.post_training.task_curation.curation_catalog import RUNS
+from experiments.post_training.task_curation.language_census import write_language_receipt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, SourceReference
 from experiments.post_training.task_curation.tests.numbers_pipeline import NumbersConfig, number_source, numbers_pipeline
 
@@ -487,3 +491,35 @@ def test_a_lost_publication_lease_cannot_replace_the_selected_snapshot(tmp_path,
     assert CurationCatalog(root).current() == first
     publish_catalog(root, "next", [source])
     assert selected_sources(root)[source.info.id].assessment_key == "key-b"
+
+
+def language_receipt(source_id: str) -> LanguageFacetReceipt:
+    return LanguageFacetReceipt(
+        source_id=source_id,
+        detector_version="atlas-language-census-v1",
+        task_digest="0" * 64,
+        roles={
+            LanguageRole.TRAIN.value: LanguageFacetCounts(
+                task_count=3,
+                resolved_count=3,
+                unresolved_count=0,
+                language_counts={"Python": 2, "Go": 1},
+                evidence_counts={"gold patch": 3},
+            )
+        },
+    )
+
+
+def test_publication_carries_the_published_language_census_to_the_inventory(tmp_path):
+    """A receipt published under the catalog root reaches the source it measures, and a
+    receipt for a source this publication does not declare stays out of it."""
+    root = str(tmp_path / "production")
+    source = number_source(tmp_path / "input")
+    receipt = language_receipt(source.info.id)
+    write_language_receipt(receipt, root)
+    write_language_receipt(language_receipt("Marin:retired"), root)
+    record_attempt(root, source, "first", "2026-10-16T10:00:00Z", "key-a")
+    publish_catalog(root, "first", [source])
+    rows = selected_sources(root)
+    assert rows[source.info.id].declaration.language_facets == receipt
+    assert set(rows) == {source.info.id}

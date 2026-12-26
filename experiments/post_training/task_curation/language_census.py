@@ -6,7 +6,8 @@
 The census reads the curation export's normalized shards — ``task_id``,
 ``task_json``, ``raw_json``, ``tags``, ``labels`` and ``admission`` — and derives
 each admitted task's target language from the evidence the task itself carries.
-Run it in the source's storage region next to the export it measures.
+Run it in the source's storage region next to the export it measures, and write
+the receipt under the catalog root so publication publishes the facets.
 """
 
 import json
@@ -16,12 +17,15 @@ from typing import Any
 import click
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from finestore.rl.curation import LanguageFacetReceipt, LanguageRole, SourceDeclaration
+from finestore.rl.curation import LanguageFacetReceipt, LanguageRole
 from finestore.rl.language_facets import UpstreamLanguageIndex, build_language_receipt
+from finestore.rl.language_facets import population_digest as task_population_digest
 from rigging.filesystem.storage_path import StoragePath
 
 CENSUS_COLUMNS = ("task_id", "task_json", "raw_json", "tags", "labels", "admission")
 ADMITTED = "admitted"
+RECEIPTS = "language_receipts"
+"""The catalog-root prefix publication reads receipts from."""
 
 
 def parquet_shards(root: str) -> list[str]:
@@ -45,37 +49,61 @@ def admitted_rows(paths: Iterable[str]) -> Iterator[dict[str, Any]]:
 
 def census(
     paths: Iterable[str],
-    role: LanguageRole,
+    roles: Iterable[LanguageRole],
     *,
+    source_id: str,
     upstream: UpstreamLanguageIndex | None = None,
     task_digest: str | None = None,
 ) -> LanguageFacetReceipt:
-    """Census a published export into one receipt for the given role."""
+    """Census a published export into one receipt covering each requested role.
+
+    Without a caller-supplied digest the receipt records the digest of the export
+    shards and roles it read: the census measures only admitted rows, so the same
+    export and roles always produce the same digest.
+    """
+    requested = list(roles)
+    shards = list(paths)
+    digest = task_digest or task_population_digest(
+        f"{path}:{role.value}" for path in sorted(shards) for role in requested
+    )
     return build_language_receipt(
-        [(role, row) for row in admitted_rows(paths)], upstream=upstream, task_digest=task_digest
+        [(role, row) for row in admitted_rows(shards) for role in requested],
+        source_id=source_id,
+        upstream=upstream,
+        task_digest=digest,
     )
 
 
-def upstream_index(paths: Iterable[str], *, role: LanguageRole = LanguageRole.TRAIN) -> UpstreamLanguageIndex:
+def upstream_index(paths: Iterable[str]) -> UpstreamLanguageIndex:
     """Index another release's tasks by stable identity, for repacks that retain no patch."""
     return UpstreamLanguageIndex.from_rows(admitted_rows(paths))
 
 
-def census_repack(
-    normalized: Iterable[str], upstream_normalized: Iterable[str], role: LanguageRole
-) -> LanguageFacetReceipt:
-    """Census a repack, resolving the rows that retain no patch through the upstream release."""
-    return census(normalized, role, upstream=upstream_index(upstream_normalized))
+def receipt_path(root: str, source_id: str) -> str:
+    """The catalog-root path publication reads a source's receipt from."""
+    return str(StoragePath(root) / RECEIPTS / (source_id.replace("/", "_") + ".json"))
 
 
-def attach_language_facets(declaration: SourceDeclaration, receipt: LanguageFacetReceipt) -> SourceDeclaration:
-    """Publish a source's census on its declaration; the API projects the facets."""
-    return declaration.model_copy(update={"language_facets": receipt})
+def write_language_receipt(receipt: LanguageFacetReceipt, root: str) -> str:
+    """Publish a receipt under a catalog root, where the release build picks it up."""
+    path = receipt_path(root, receipt.source_id)
+    StoragePath(path).write_bytes((receipt.model_dump_json(indent=2) + "\n").encode())
+    return path
+
+
+def published_language_receipts(root: str) -> dict[str, LanguageFacetReceipt]:
+    """Read every receipt under a catalog root, keyed by the source each measures."""
+    receipts: dict[str, LanguageFacetReceipt] = {}
+    for path in sorted(str(item) for item in (StoragePath(root) / RECEIPTS / "*.json").glob()):
+        receipt = LanguageFacetReceipt.model_validate_json(StoragePath(path).read_text())
+        receipts[receipt.source_id] = receipt
+    return receipts
 
 
 @click.command(help=__doc__)
 @click.option("--normalized", "normalized", multiple=True, required=True, help="Frozen export root or shard.")
-@click.option("--role", "role", type=click.Choice([role.value for role in LanguageRole]), required=True)
+@click.option("--source-id", "source_id", required=True, help="The catalog source this census measures.")
+@click.option("--role", "role", multiple=True, required=True, type=click.Choice([role.value for role in LanguageRole]))
 @click.option(
     "--upstream-normalized",
     "upstream_normalized",
@@ -83,25 +111,31 @@ def attach_language_facets(declaration: SourceDeclaration, receipt: LanguageFace
     help="Pinned upstream export whose census resolves a repack's language.",
 )
 @click.option("--task-digest", "task_digest", default=None, help="Digest of the export the census measured.")
-@click.option("--output", "output", default=None, help="Write the receipt JSON here instead of stdout.")
+@click.option(
+    "--catalog-root",
+    "catalog_root",
+    default=None,
+    help="Publish the receipt under this catalog root; otherwise print it.",
+)
 def main(
     normalized: tuple[str, ...],
-    role: str,
+    source_id: str,
+    role: tuple[str, ...],
     upstream_normalized: tuple[str, ...],
     task_digest: str | None,
-    output: str | None,
+    catalog_root: str | None,
 ) -> None:
     receipt = census(
         (shard for root in normalized for shard in parquet_shards(root)),
-        LanguageRole(role),
+        [LanguageRole(value) for value in role],
+        source_id=source_id,
         upstream=upstream_index(shard for root in upstream_normalized for shard in parquet_shards(root)) or None,
         task_digest=task_digest,
     )
-    payload = json.dumps(receipt.model_dump(mode="json"), indent=2, sort_keys=True)
-    if output is None:
-        click.echo(payload)
+    if catalog_root is None:
+        click.echo(json.dumps(receipt.model_dump(mode="json"), indent=2, sort_keys=True))
     else:
-        StoragePath(output).write_bytes((payload + "\n").encode())
+        click.echo(write_language_receipt(receipt, catalog_root))
 
 
 if __name__ == "__main__":

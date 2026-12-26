@@ -116,23 +116,28 @@ from ranked evidence:
 4. Repository metadata, a reference solution, then an explicit output contract.
 5. The prompt's stated target, only for a task that carries no patch or identity.
 
-A terminal harness is not a language. Command-oriented tasks carry a terminal facet;
-a `language:bash` facet appears only where a task's own answer is a shell program.
-Incidental Python test runners, Markdown code fences and a repository's primary
-language never establish a task target.
+A terminal harness is not a language. A command-oriented task records terminal
+evidence and no language facet, and a `language:bash` facet appears only where a
+task's own answer is a shell program. Incidental Python test runners, Markdown
+code fences and a repository's primary language never establish a task target.
 
-The census persists one receipt per source and task role, with the population
-digest, detector version, per-evidence counts and the unresolved count. The API
-serves the computed `language:*` tags with `language_counts` and the receipt's
-summary beside them, and keeps the declaration's provenance, licensing and other
-tags unchanged.
+The census persists one receipt per source and task role, with the source it
+measures, the population digest, detector version, per-evidence counts and the
+unresolved count. Publish it under the catalog root and the release build attaches
+it to that source's declaration; the API then serves the computed `language:*`
+tags with `language_counts` and the receipt's summary beside them, and keeps the
+declaration's provenance, licensing and other tags unchanged. A receipt for a
+source a publication does not declare is ignored, and a declaration published
+before its source was censused keeps its authored language tags.
 
 ```bash
-# Census one source's frozen export in its storage region.
+# Census a source's frozen export in its storage region and publish the receipt.
 uv run python -m experiments.post_training.task_curation.language_census \
-  --normalized "$NORMALIZED_ROOT" --role train --output receipt.json
+  --normalized "$NORMALIZED_ROOT" --source-id "$SOURCE_ID" \
+  --role train --role eval --catalog-root "$CATALOG_ROOT"
 ```
 
+`--upstream-normalized` resolves a repack through its original release.
 `finestore.rl.language_facets` owns the detector, the vocabulary and the receipt;
 `LanguageFacetReceipt` on the source declaration carries it into Atlas.
 

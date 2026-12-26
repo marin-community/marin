@@ -46,6 +46,7 @@ from zephyr.readers import load_parquet
 
 from experiments.post_training.task_curation.campaign import CampaignStatus
 from experiments.post_training.task_curation.curation_catalog import RUNS
+from experiments.post_training.task_curation.language_census import published_language_receipts
 from experiments.post_training.task_curation.source import RlDataSource
 
 
@@ -208,8 +209,16 @@ def published_source_starts(catalog: CurationCatalog) -> dict[str, datetime]:
 
 
 def publish_catalog(root: str, run_id: str, sources: Iterable[RlDataSource]) -> CatalogSnapshot:
-    """Archive selected outputs before publishing their typed catalog snapshot."""
-    declarations = [source.declaration for source in sources]
+    """Archive selected outputs before publishing their typed catalog snapshot.
+
+    A source whose language census was published under the catalog root carries
+    that receipt, and Atlas then serves the facets it computed in place of the
+    declaration's authored ones.
+    """
+    receipts = published_language_receipts(root)
+    declarations = [
+        source.declaration.model_copy(update={"language_facets": receipts.get(source.info.id)}) for source in sources
+    ]
     by_id = {row.id: row for row in declarations}
     if len(by_id) != len(declarations):
         raise ValueError("Catalog source IDs must be unique")
@@ -283,6 +292,7 @@ def publish_catalog(root: str, run_id: str, sources: Iterable[RlDataSource]) -> 
                                 "daytona_count_basis": declaration.daytona_count_basis,
                                 "daytona_snapshot_threshold": declaration.daytona_snapshot_threshold,
                                 "oracle_validation": declaration.oracle_validation,
+                                "language_facets": declaration.language_facets,
                             }
                         )
                     rows.append(prior.model_copy(update=update))

@@ -924,11 +924,13 @@ class LanguageFacetCounts(CatalogRecord):
 class LanguageFacetReceipt(CatalogRecord):
     """A source's build-time language census, by task role.
 
-    The receipt is the only source of published ``language:*`` facets: the source
-    API projects them from here and suppresses the authored ones the census
-    supersedes. ``finestore.rl.language_facets`` builds the census.
+    The receipt supersedes a declaration's authored ``language:*`` facets where
+    it exists: the source API projects them from here. A declaration published
+    before its source was censused keeps its authored tags.
+    ``finestore.rl.language_facets`` builds the census.
     """
 
+    source_id: str = Field(min_length=1)
     detector_version: str = Field(min_length=1)
     task_digest: str = Field(min_length=64, max_length=64)
     """Digest of the frozen task population the census measured."""
@@ -1139,8 +1141,6 @@ class QualifiedSourceDeclaration(CatalogRecord):
     quality_result_waiver: ContentEvidenceReference | None = None
     exclusion_claims: list[ExclusionClaim] = Field(default_factory=list)
     """Typed exclusion reasons with evidence; an Excluded source carries at least one."""
-    language_facets: LanguageFacetReceipt | None = None
-    """The source's build-time language census; the API projects its facets."""
 
     @model_validator(mode="after")
     def _canonical_identity(self) -> "QualifiedSourceDeclaration":

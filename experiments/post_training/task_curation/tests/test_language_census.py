@@ -8,164 +8,111 @@ import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 from click.testing import CliRunner
-from finestore.rl.curation import LanguageRole, SourceDeclaration
-from taskcompendium.pipeline.audit_schema import TASK_SCHEMA
+from finestore.rl.curation import LanguageRole
 
 from experiments.post_training.task_curation.language_census import (
     admitted_rows,
-    attach_language_facets,
     census,
-    census_repack,
     main,
     parquet_shards,
+    published_language_receipts,
+    upstream_index,
+    write_language_receipt,
 )
 
 
-def declaration() -> SourceDeclaration:
-    return SourceDeclaration(
-        id="TaskTrove:repack",
-        name="repack",
-        display_name="Repack",
-        origin="TaskTrove",
-        family="swe-repo",
-        tags=["agentic", "language:unknown", "license:mit"],
-        notes="",
-        dataset_id="example/repack",
-        dataset_revision="0" * 40,
-        url=None,
-        type="Agentic",
-        turns="Multi-turn",
-        is_benchmark=False,
-        kind="Dataset",
-        status="Available",
-        pipeline=None,
-    )
-
-
-def test_the_census_measures_only_the_rows_a_source_retained(tmp_path):
-    root = tmp_path / "normalize"
-    root.mkdir()
+def exported(root, rows) -> str:
+    """Write one frozen normalized shard with the columns the census reads."""
+    root.mkdir(parents=True, exist_ok=True)
     pq.write_table(
         pa.table(
             {
-                "task_id": ["one", "two", "three"],
-                "task_json": [json.dumps({"tags": []})] * 3,
-                "raw_json": [
-                    json.dumps({"patch": "diff --git a/a.py b/a.py\n"}),
-                    json.dumps({"patch": "diff --git a/main.go b/main.go\n"}),
-                    json.dumps({"patch": "diff --git a/lib.rs b/lib.rs\n"}),
-                ],
-                "tags": [[], [], []],
-                "labels": [[], [], []],
-                "admission": ["admitted", "admitted", "rejected"],
+                "task_id": [row["task_id"] for row in rows],
+                "task_json": [json.dumps(row.get("task", {"tags": []})) for row in rows],
+                "raw_json": [json.dumps(row.get("raw", {})) for row in rows],
+                "tags": [list(row.get("tags", ())) for row in rows],
+                "labels": [[] for _ in rows],
+                "admission": [row.get("admission", "admitted") for row in rows],
             }
         ),
         root / "tasks-00000.parquet",
     )
-    receipt = census(parquet_shards(str(root)), LanguageRole.TRAIN)
+    return str(root)
+
+
+def patch(path: str) -> str:
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+
+
+def test_the_census_measures_only_the_rows_a_source_retained(tmp_path):
+    root = exported(
+        tmp_path / "normalize",
+        [
+            {"task_id": "one", "raw": {"patch": patch("a.py")}},
+            {"task_id": "two", "raw": {"patch": patch("main.go")}},
+            {"task_id": "three", "raw": {"patch": patch("lib.rs")}, "admission": "rejected"},
+        ],
+    )
+    receipt = census(parquet_shards(root), [LanguageRole.TRAIN], source_id="fixture:source")
     counts = receipt.roles[LanguageRole.TRAIN.value]
     assert counts.language_counts == {"Go": 1, "Python": 1}
     assert (counts.task_count, counts.resolved_count, counts.unresolved_count) == (2, 2, 0)
+    assert receipt.source_id == "fixture:source"
+
+
+def test_one_export_censuses_every_role_it_serves(tmp_path):
+    """A source used for both training and evaluation publishes one receipt covering both roles."""
+    root = exported(tmp_path / "normalize", [{"task_id": "one", "raw": {"patch": patch("a.ts")}}])
+    receipt = census(parquet_shards(root), [LanguageRole.TRAIN, LanguageRole.EVAL], source_id="fixture:source")
+    assert set(receipt.roles) == {"train", "eval"}
+    assert receipt.language_counts == {"TypeScript": 2}
 
 
 def test_a_repack_resolves_against_the_upstream_release(tmp_path):
-    upstream_root = tmp_path / "upstream"
-    upstream_root.mkdir()
-    pq.write_table(
-        pa.table(
-            {
-                "task_id": ["django__django-1234"],
-                "task_json": [json.dumps({"tags": []})],
-                "raw_json": [json.dumps({"patch": "diff --git a/db/models.py b/db/models.py\n"})],
-                "tags": [[]],
-                "labels": [[]],
-                "admission": ["admitted"],
-            }
-        ),
-        upstream_root / "tasks-00000.parquet",
+    upstream = exported(
+        tmp_path / "upstream", [{"task_id": "django__django-1234", "raw": {"patch": patch("db/models.py")}}]
     )
-    repack_root = tmp_path / "repack"
-    repack_root.mkdir()
-    pq.write_table(
-        pa.table(
-            {
-                "task_id": ["pivot-7"],
-                "task_json": [json.dumps({"tags": ["agentic"], "context": {"events": []}})],
-                "raw_json": [json.dumps({"instance_id": "django__django-1234"})],
-                "tags": [["agentic"]],
-                "labels": [[]],
-                "admission": ["admitted"],
-            }
-        ),
-        repack_root / "tasks-00000.parquet",
+    repack = exported(tmp_path / "repack", [{"task_id": "pivot-7", "raw": {"instance_id": "django__django-1234"}}])
+    receipt = census(
+        parquet_shards(repack),
+        [LanguageRole.TRAIN],
+        source_id="fixture:repack",
+        upstream=upstream_index(parquet_shards(upstream)),
     )
-    receipt = census_repack(parquet_shards(str(repack_root)), parquet_shards(str(upstream_root)), LanguageRole.TRAIN)
     assert receipt.language_counts == {"Python": 1}
     assert receipt.evidence_counts == {"upstream task join": 1}
 
 
-def test_the_census_publishes_on_the_source_declaration(tmp_path):
-    root = tmp_path / "normalize"
-    root.mkdir()
-    pq.write_table(
-        pa.table(
-            {
-                "task_id": ["one"],
-                "task_json": [json.dumps({"tags": []})],
-                "raw_json": [json.dumps({"patch": "diff --git a/a.ts b/a.ts\n"})],
-                "tags": [[]],
-                "labels": [[]],
-                "admission": ["admitted"],
-            }
-        ),
-        root / "tasks-00000.parquet",
-    )
-    receipt = census(parquet_shards(str(root)), LanguageRole.EVAL)
-    published = attach_language_facets(declaration(), receipt)
-    assert published.language_facets == receipt
-    assert published.tags == ["agentic", "language:unknown", "license:mit"]
+def test_a_receipt_publishes_under_the_catalog_root_and_reads_back(tmp_path):
+    root = exported(tmp_path / "normalize", [{"task_id": "one", "raw": {"patch": patch("a.lean")}}])
+    receipt = census(parquet_shards(root), [LanguageRole.EVAL], source_id="Harbor:proofs")
+    path = write_language_receipt(receipt, str(tmp_path / "catalog"))
+    assert path.endswith("language_receipts/Harbor:proofs.json")
+    assert published_language_receipts(str(tmp_path / "catalog")) == {"Harbor:proofs": receipt}
 
 
-def test_the_census_cli_writes_a_receipt_for_one_role(tmp_path):
-    root = tmp_path / "normalize"
-    root.mkdir()
-    pq.write_table(
-        pa.table(
-            {
-                "task_id": ["one"],
-                "task_json": [json.dumps({"tags": []})],
-                "raw_json": [json.dumps({"patch": "diff --git a/a.lean b/a.lean\n"})],
-                "tags": [[]],
-                "labels": [[]],
-                "admission": ["admitted"],
-            }
-        ),
-        root / "tasks-00000.parquet",
-    )
-    output = tmp_path / "receipt.json"
+def test_the_census_cli_publishes_one_receipt_for_the_named_roles(tmp_path):
+    root = exported(tmp_path / "normalize", [{"task_id": "one", "raw": {"patch": patch("a.lean")}}])
     result = CliRunner().invoke(
-        main, ["--normalized", str(root), "--role", "train", "--output", str(output)]
+        main,
+        [
+            "--normalized",
+            root,
+            "--source-id",
+            "fixture:proofs",
+            "--role",
+            "train",
+            "--role",
+            "eval",
+            "--catalog-root",
+            str(tmp_path / "catalog"),
+        ],
     )
     assert result.exit_code == 0, result.output
-    receipt = json.loads(output.read_text())
-    assert receipt["roles"]["train"]["language_counts"] == {"Lean": 1}
-    assert receipt["detector_version"].startswith("atlas-language-census-")
+    receipt = published_language_receipts(str(tmp_path / "catalog"))["fixture:proofs"]
+    assert set(receipt.roles) == {"train", "eval"}
 
 
 def test_a_rejected_row_carries_no_facet(tmp_path):
-    root = tmp_path / "normalize"
-    root.mkdir()
-    pq.write_table(
-        pa.table(
-            {
-                "task_id": ["one"],
-                "task_json": [json.dumps({"tags": []})],
-                "raw_json": [json.dumps({"patch": "diff --git a/a.lean b/a.lean\n"})],
-                "tags": [[]],
-                "labels": [[]],
-                "admission": ["rejected"],
-            }
-        ),
-        root / "tasks-00000.parquet",
-    )
-    assert list(admitted_rows(parquet_shards(str(root)))) == []
+    root = exported(tmp_path / "normalize", [{"task_id": "one", "admission": "rejected"}])
+    assert list(admitted_rows(parquet_shards(root))) == []

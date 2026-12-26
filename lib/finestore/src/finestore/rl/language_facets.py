@@ -17,10 +17,10 @@ the evidence a task carries about the language it asks the model to produce:
 5. Repository metadata, a reference solution, then an explicit output contract.
 6. The prompt's stated target, only for tasks that carry no patch or identity.
 
-A terminal harness is not a language. Command-oriented tasks carry a separate
-terminal facet; ``Shell`` is derived only when a task's own answer is a shell
-program. Incidental Python test runners, Markdown fences and a repository's
-primary language never establish a task target.
+A terminal harness is not a language: a command-oriented task records terminal
+evidence and no language facet, and ``Shell`` is derived only when the task's own
+answer is a shell program. Incidental Python test runners, Markdown fences and a
+repository's primary language never establish a task target.
 
 The census records one :class:`LanguageFacetReceipt` per source and task role,
 with the population digest, detector version, evidence counts and the number of
@@ -214,11 +214,12 @@ REPOSITORY_LANGUAGE_KEYS = ("primary_language", "repo_language")
 GOLD_PATCH_KEYS = ("gold_patch", "patch", "reference_patch", "solution_patch", "implementation_patch", "fix_patch")
 TEST_PATCH_KEYS = ("test_patch", "tests_patch", "test_diff")
 REFERENCE_KEYS = ("reference_solution", "canonical_solution", "reference_code", "code", "reference_sql", "solution")
-IDENTITY_KEYS = ("instance_id", "task_id", "original_path", "repo", "repository", "repo_name", "pr_number")
 
 STRUCTURED_PAYLOAD_PATHS = ("task.json", "ground_truth.json", "config.json", "grader.json", "task.toml")
 MAX_PAYLOAD_BYTES = 4_000_000
 """Bound on one decoded resource or retained row field; longer text is not parsed."""
+MAX_PROMPT_CHARS = 75_000
+"""Bound on the prompt text a cue search reads."""
 
 _PATCH_PATH = re.compile(r"(?m)^(?:diff --git \S+ [ab]/|\+\+\+ [ab]/|--- [ab]/)([^\n\t\r]+)")
 _FENCE = re.compile(r"(?m)^\s*```([A-Za-z][\w+#.-]*)[^\S\n]*\n")
@@ -277,7 +278,7 @@ class LanguageEvidence(StrEnum):
     OUTPUT_CONTRACT = "required output contract"
     VERIFIER_CONTRACT = "verifier contract"
     PROMPT_TARGET = "target in prompt"
-    TERMINAL = "authored shell answer"
+    TERMINAL = "terminal task contract"
     UNRESOLVED = "task evidence lacks a language"
     NO_EVIDENCE = "no task evidence"
 
@@ -324,9 +325,10 @@ def dominant_language(languages: Iterable[str | None]) -> str | None:
 class UpstreamLanguageIndex:
     """Languages the original release recorded, keyed by stable task identity.
 
-    A repackaged task keeps its upstream identity in ``instance_id``, the
-    repository and pull-request number, or its original path. The index resolves
-    through those keys only; a row that does not match stays unresolved.
+    A repackaged task keeps its upstream identity in its instance ID, the
+    repository and pull-request number, its original path, or the source row it
+    came from. The index resolves through those keys only; a row that does not
+    match stays unresolved.
     """
 
     by_identity: Mapping[str, str]
@@ -369,9 +371,7 @@ def identity_keys(row: Mapping[str, Any]) -> list[str]:
     return keys
 
 
-def detect_task_language(
-    row: Mapping[str, Any], *, upstream: UpstreamLanguageIndex | None = None
-) -> TaskLanguage:
+def detect_task_language(row: Mapping[str, Any], *, upstream: UpstreamLanguageIndex | None = None) -> TaskLanguage:
     """Resolve one frozen task row's target language from its own evidence.
 
     ``row`` carries the curation export's frozen columns: ``task_json`` names the
@@ -382,13 +382,17 @@ def detect_task_language(
     task = _as_dict(_json_value(row.get("task_json")))
     fields = _task_fields(row)
     prompt = _prompt(row)
-    gold = _patch_fields(fields, GOLD_PATCH_KEYS)
-    tests = _patch_fields(fields, TEST_PATCH_KEYS)
-    references = [value for key in REFERENCE_KEYS if isinstance(value := fields.get(key), str) and value.strip()]
+    gold = _text_fields(fields, GOLD_PATCH_KEYS)
+    tests = _text_fields(fields, TEST_PATCH_KEYS)
+    references = _text_fields(fields, REFERENCE_KEYS)
     output_paths = [path for path in task.get("output_paths") or () if isinstance(path, str)]
     resources = _resources(task)
-    gold.extend(text for path, text in resources if path.lower().endswith((".patch", ".diff")) and "test" not in path.lower())
-    tests.extend(text for path, text in resources if path.lower().endswith((".patch", ".diff")) and "test" in path.lower())
+    gold.extend(
+        text for path, text in resources if path.lower().endswith((".patch", ".diff")) and "test" not in path.lower()
+    )
+    tests.extend(
+        text for path, text in resources if path.lower().endswith((".patch", ".diff")) and "test" in path.lower()
+    )
     identity = _join_identity(fields, str(row.get("task_id") or ""), prompt)
     repository_task = bool(gold or tests or identity or (fields.get("repo") and _REPOSITORY_ACTION.search(prompt)))
 
@@ -413,7 +417,7 @@ def detect_task_language(
         return TaskLanguage(None, LanguageEvidence.UNRESOLVED)
     if language := _prompt_language(prompt):
         return TaskLanguage(language, LanguageEvidence.PROMPT_TARGET)
-    if _is_terminal(task, prompt, set(task.get("tags") or ())):
+    if _is_terminal(prompt, set(task.get("tags") or ())):
         return TaskLanguage(None, LanguageEvidence.TERMINAL)
     if _has_code_intent(prompt):
         return TaskLanguage(None, LanguageEvidence.UNRESOLVED)
@@ -467,13 +471,13 @@ def _prompt(row: Mapping[str, Any]) -> str:
     raw = _as_dict(row.get("raw_json"))
     for value in (raw.get("prompt"), raw.get("description"), raw.get("question"), raw.get("instruction")):
         if isinstance(value, str) and value.strip():
-            return value[:75_000]
+            return value[:MAX_PROMPT_CHARS]
     events = _as_dict(task.get("context")).get("events") or ()
     return "\n".join(
         event["content"]
         for event in events
         if isinstance(event, dict) and event.get("role") == "user" and isinstance(event.get("content"), str)
-    )[:75_000]
+    )[:MAX_PROMPT_CHARS]
 
 
 def _system_text(row: Mapping[str, Any]) -> str:
@@ -514,17 +518,14 @@ def _resource_text(resource: Mapping[str, Any]) -> str:
         return ""
 
 
-def _patch_fields(fields: Mapping[str, Any], keys: Iterable[str]) -> list[str]:
+def _text_fields(fields: Mapping[str, Any], keys: Iterable[str]) -> list[str]:
+    """The non-empty text values a row carries under any of ``keys``."""
     return [value for key in keys if isinstance(value := fields.get(key), str) and value.strip()]
 
 
 def _patch_language(patches: Iterable[str]) -> str | None:
     """The dominant language across the files a patch set touches."""
-    paths = {
-        path.strip().strip('"')
-        for patch in patches
-        for path in _PATCH_PATH.findall(patch[:MAX_PAYLOAD_BYTES])
-    }
+    paths = {path.strip().strip('"') for patch in patches for path in _PATCH_PATH.findall(patch[:MAX_PAYLOAD_BYTES])}
     languages = [file_language(path) for path in paths]
     substantive = [language for language in languages if language not in {None, "Shell", "CSS", "HTML"}]
     if substantive:
@@ -566,14 +567,25 @@ def _structured_target(fields: Mapping[str, Any], resources: Iterable[tuple[str,
 def _join_identity(fields: Mapping[str, Any], task_id: str, prompt: str) -> tuple[str, str] | None:
     """The repository and pull request a repackaged task came from, when it names one."""
     repo = next(
-        (fields[key] for key in ("repo", "repository", "repository_name", "repo_name") if isinstance(fields.get(key), str)),
+        (
+            fields[key]
+            for key in ("repo", "repository", "repository_name", "repo_name")
+            if isinstance(fields.get(key), str)
+        ),
         None,
     )
     pr = next(
-        (fields[key] for key in ("pr_number", "pull_number", "pull_request_number") if isinstance(fields.get(key), (str, int))),
+        (
+            fields[key]
+            for key in ("pr_number", "pull_number", "pull_request_number")
+            if isinstance(fields.get(key), (str, int))
+        ),
         None,
     )
-    for identifier in (*[str(fields[key]) for key in ("instance_id", "task_id", "original_path") if fields.get(key)], task_id):
+    for identifier in (
+        *[str(fields[key]) for key in ("instance_id", "task_id", "original_path") if fields.get(key)],
+        task_id,
+    ):
         match = _SWE_IDENTITY.search(identifier)
         if match:
             return (match.group(1).replace("__", "/").lower(), str(match.group(2)))
@@ -593,7 +605,9 @@ def _repository_language(fields: Mapping[str, Any]) -> str | None:
 
 def _reference_language(references: Iterable[str]) -> str | None:
     """The language of a reference solution's fenced block or signature."""
-    fenced = dominant_language(canonical_language(name) for text in references for name in _FENCE.findall(text[:100_000]))
+    fenced = dominant_language(
+        canonical_language(name) for text in references for name in _FENCE.findall(text[:100_000])
+    )
     if fenced:
         return fenced
     signatures = {
@@ -605,14 +619,18 @@ def _reference_language(references: Iterable[str]) -> str | None:
         "Java": r"(?m)^\s*(?:import java\.|public (?:final )?class \w+)",
         "C#": r"(?m)^\s*using System[.;]",
         "JavaScript": r"(?m)^\s*(?:export )?(?:async )?function \w+\([^\n]*\)\s*\{",
-        "TypeScript": r"(?m)^\s*(?:export\s+)?(?:interface \w+\s*\{|function \w+\([^\n]*:\s*(?:string|number|boolean)\b)",
+        "TypeScript": (
+            r"(?m)^\s*(?:export\s+)?(?:interface \w+\s*\{|function \w+\([^\n]*:\s*(?:string|number|boolean)\b)"
+        ),
         "PHP": r"(?i)<\?php\b",
         "SQL": r"(?is)^\s*(?:select\b.+?\bfrom\b|with\s+\w+\s+as\s*\()",
         "Lean": r"(?m)^\s*(?:theorem|lemma|example)\s+[^\n]+:=\s*(?:by\b|\n)",
         "Fortran": r"(?im)^\s*implicit none\b",
-        "Shell": r"(?m)^\s*#!\s*/?(?:usr/)?bin/(?:env\s+)?(?:ba|z|da)?sh\b",
+        "Shell": _SHELL_PROGRAM.pattern,
     }
-    matches = {language for text in references for language, pattern in signatures.items() if re.search(pattern, text[:30_000])}
+    matches = {
+        language for text in references for language, pattern in signatures.items() if re.search(pattern, text[:30_000])
+    }
     if "C++" in matches:
         matches.discard("C")
     return next(iter(matches)) if len(matches) == 1 else None
@@ -662,16 +680,18 @@ def _incidental(name: str, context: str) -> bool:
     if lowered == "scratch":
         return not re.search(r"(?i)\b(?:sprite|stage|blocks?|sb3|scratch vm|scratch programming)\b", context)
     if lowered in {"assembly", "x86 assembly", "x86-64 assembly"}:
-        return not re.search(r"(?i)\b(?:x86|arm|risc-v|assembly code|assembly language|assemble|registers?|nasm|assembler)\b", context)
+        return not re.search(
+            r"(?i)\b(?:x86|arm|risc-v|assembly code|assembly language|assemble|registers?|nasm|assembler)\b", context
+        )
     return False
 
 
 def _has_code_intent(prompt: str) -> bool:
-    """Whether the task asks for code without yet naming what language it is in."""
+    """Whether the prompt asks for code or names a code artifact at all."""
     return bool(_CODE_ACTION.search(prompt) or _CODE_VERBS.search(prompt))
 
 
-def _is_terminal(task: Mapping[str, Any], prompt: str, tags: set[str]) -> bool:
+def _is_terminal(prompt: str, tags: set[str]) -> bool:
     """Whether the task's contract is a command-oriented terminal interaction."""
     if _SHELL_PROGRAM.search(prompt) or _TERMINAL_ACTION.search(prompt):
         return True
@@ -690,6 +710,7 @@ def population_digest(task_ids: Iterable[str]) -> str:
 def build_language_receipt(
     rows: Iterable[tuple[LanguageRole, Mapping[str, Any]]],
     *,
+    source_id: str,
     task_digest: str | None = None,
     upstream: UpstreamLanguageIndex | None = None,
     detector_version: str = DETECTOR_VERSION,
@@ -727,6 +748,7 @@ def build_language_receipt(
             evidence_counts=dict(sorted(evidence.items())),
         )
     return LanguageFacetReceipt(
+        source_id=source_id,
         detector_version=detector_version,
         task_digest=task_digest or population_digest(task_ids),
         roles=roles,

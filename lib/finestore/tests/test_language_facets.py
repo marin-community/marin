@@ -7,7 +7,6 @@ import base64
 import json
 from typing import Any
 
-import pytest
 from finestore.rl.curation import LanguageFacetCounts, LanguageFacetReceipt, LanguageRole
 from finestore.rl.language_facets import (
     DETECTOR_VERSION,
@@ -61,9 +60,7 @@ def test_a_test_patch_is_weaker_than_the_gold_patch():
     row = frozen_row({}, {"patch": patch("src/Main.java"), "test_patch": patch("src/MainTest.py")})
     assert detect_task_language(row).language == "Java"
     only_tests = frozen_row({}, {"test_patch": patch("cmd/server/main.go")})
-    assert detect_task_language(only_tests) == TaskLanguage(
-        "Go", LanguageEvidence.TEST_PATCH
-    )
+    assert detect_task_language(only_tests) == TaskLanguage("Go", LanguageEvidence.TEST_PATCH)
 
 
 def test_a_repository_language_is_weaker_than_a_patch():
@@ -176,6 +173,7 @@ def test_the_atlas_vocabulary_normalizes_aliases_and_tags():
 def receipt(**counts: int) -> LanguageFacetReceipt:
     resolved = sum(counts.values())
     return LanguageFacetReceipt(
+        source_id="fixture:source",
         detector_version=DETECTOR_VERSION,
         task_digest="0" * 64,
         roles={
@@ -197,7 +195,7 @@ def test_a_census_partitions_the_population_it_measured():
         (LanguageRole.TRAIN, frozen_row({}, {"patch": patch("main.go")}, task_id="three")),
         (LanguageRole.TRAIN, frozen_row({}, {"prompt": "Rewrite it."}, task_id="four")),
     ]
-    result = build_language_receipt(rows)
+    result = build_language_receipt(rows, source_id="fixture:source")
     counts = result.roles[LanguageRole.TRAIN.value]
     assert counts.language_counts == {"Go": 1, "Python": 2}
     assert (counts.task_count, counts.resolved_count, counts.unresolved_count) == (4, 3, 1)
@@ -205,9 +203,13 @@ def test_a_census_partitions_the_population_it_measured():
     assert result.task_digest == population_digest(["one", "two", "three", "four"])
 
 
-def test_a_receipt_refuses_counts_that_do_not_partition_its_population():
-    with pytest.raises(ValueError):
-        LanguageFacetCounts(task_count=2, resolved_count=1, unresolved_count=0, language_counts={"Go": 1}, evidence_counts={})
+def test_a_census_with_no_evidence_keeps_every_row_unresolved():
+    """A population the census cannot resolve still publishes a complete, partitioned count."""
+    rows = [(LanguageRole.EVAL, frozen_row({"tags": []}, {"prompt": "Summarize the passage."}, task_id="one"))]
+    counts = build_language_receipt(rows, source_id="fixture:source").roles[LanguageRole.EVAL.value]
+    assert counts.language_counts == {}
+    assert (counts.task_count, counts.resolved_count, counts.unresolved_count) == (1, 0, 1)
+    assert counts.evidence_counts == {"no task evidence": 1}
 
 
 def test_the_source_api_projects_computed_facets_and_keeps_authored_ones():
