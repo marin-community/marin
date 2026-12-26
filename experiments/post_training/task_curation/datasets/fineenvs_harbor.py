@@ -107,7 +107,7 @@ def _receipt(
 
 
 def apache_card_receipt(dataset: str, revision: str, readme_sha256: str) -> LicenseReceipt:
-    """An Apache-2.0 release card that redistributes permissively licensed upstream commit content."""
+    """An Apache-2.0 release card over content whose upstream sources are permissively licensed."""
     return _receipt(
         dataset,
         revision,
@@ -207,7 +207,10 @@ def _egress_guard_host_pins(directory: Path) -> list[str] | None:
 
 
 def _write_host_pins(directory: Path, pins: list[str]) -> float:
-    """Append the guard's host pins to ``/etc/hosts`` from the environment setup step, as Compose does."""
+    """Append the guard's host pins to ``/etc/hosts`` from the environment setup step, as Compose does.
+
+    Returns the setup timeout the caller passes to the importer's job settings.
+    """
     path = directory / "task.toml"
     config = tomlkit.parse(path.read_text(encoding="utf-8"))
     if "environment" not in config:
