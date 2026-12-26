@@ -184,18 +184,14 @@ def reference_golden(task: TaskSpec) -> Reply | None:
 CONTROLS = Controls(golden=reference_golden)
 
 
-def _judged_task(row: RawRow, config: str, tags: tuple[str, ...]) -> TaskSpec | ImportRejection:
+def convert_knowledge(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    """A Knowledge row: the source question graded against its short or sentence reference."""
     pair = _query_and_reference(row)
     if isinstance(pair, ImportRejection):
         return pair
     query, reference = pair
     task = answer_task(row, prompt=query, spec=reference_judge(query, reference), evidence=_evidence(row))
-    return _tagged(task, config, tags)
-
-
-def convert_knowledge(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    """A Knowledge row: the source question graded against its short or sentence reference."""
-    return _judged_task(row, KNOWLEDGE, ("knowledge", "stem"))
+    return _tagged(task, KNOWLEDGE, ("knowledge", "stem"))
 
 
 def _source(
