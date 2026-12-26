@@ -47,6 +47,7 @@ from skyrl_train.distributed.megatron.megatron_utils import (
     scatter_token_values,
     unpack_packed_token_values,
 )
+from skyrl_train.deception_probe import MegatronDeceptionProbe
 from skyrl_train.models.megatron_router_replay import (
     sequence_major_flatten,
     slice_sequence_parallel,
@@ -72,6 +73,8 @@ class MegatronForwardMicroBatch:
     rollout_routed_experts: Optional[torch.Tensor] = None
     ftpo_chosen_mask: torch.Tensor | None = None
     probe_row_indices: Optional[torch.Tensor] = None
+    deception_probe_eligible: Optional[torch.Tensor] = None
+    deception_probe_followup_len: int = 0
 
 
 @dataclass(frozen=True)
@@ -108,6 +111,9 @@ class MegatronModelWrapper:
     # MoE router replay (R3); set as an instance attribute by the worker after
     # install. Class-level None keeps flag-off behavior for every wrapper.
     router_replay: Optional[MegatronRouterReplay] = None
+    # Logging-only deception probe hook manager; set by the policy worker when enabled.
+    deception_probe: Optional[MegatronDeceptionProbe] = None
+    _last_deception_probe_scores: Optional[torch.Tensor] = None
 
     def __init__(
         self,
@@ -359,6 +365,12 @@ class MegatronModelWrapper:
         per_layer = {idx: flat[:, idx, :].to(device=device, copy=copy_local_targets) for idx in layer_indices}
         return RouterReplayTargets(per_layer, mask.to(device), prediction_mask.to(device), probe_positions)
 
+    def take_deception_probe_scores(self) -> Optional[torch.Tensor]:
+        """Return and clear scores captured by the most recent forward() call."""
+        scores = self._last_deception_probe_scores
+        self._last_deception_probe_scores = None
+        return scores
+
     def _forward_micro_batch(
         self,
         model,
@@ -370,6 +382,7 @@ class MegatronModelWrapper:
         num_actions: Optional[int] = None,
         record_recompute: bool = False,
         temperature: float = 1.0,
+        deception_probe_eligible: Optional[torch.Tensor] = None,
     ):
         """Run the shared packed or left-unpadded Megatron model boundary.
 
@@ -426,6 +439,8 @@ class MegatronModelWrapper:
                     output_processor=self._output_statistics,
                     output_processor_context=(sequences, attention_mask, packed_seq_params, temperature),
                 )
+            if self.deception_probe is not None and deception_probe_eligible is not None:
+                self.deception_probe.set_micro_batch(attention_mask, deception_probe_eligible)
             outputs = model(
                 model_sequences,
                 model_position_ids,
@@ -433,9 +448,13 @@ class MegatronModelWrapper:
                 packed_seq_params=packed_seq_params,
                 **precision_kwargs,
             )
+            if self.deception_probe is not None and deception_probe_eligible is not None:
+                self.deception_probe.clear_micro_batch()
             if armed:
                 self.router_replay.end_forward()
         except BaseException:
+            if self.deception_probe is not None and deception_probe_eligible is not None:
+                self.deception_probe.clear_micro_batch()
             if armed:
                 # A strict end_forward would raise its own "layer never fired"
                 # error and mask the original failure; reset and re-raise.
@@ -498,21 +517,48 @@ class MegatronModelWrapper:
                 probe_row_indices=batch.probe_row_indices,
                 num_actions=batch.num_actions,
                 temperature=temperature,
+                deception_probe_eligible=batch.deception_probe_eligible,
             )
 
             return outputs, partial(collection_func, data=batch, packed_seq_params=packed_seq_params)
 
         batch_generator = make_batch_generator(micro_batches, vpp_size=len(self.actor_module))
 
-        output = forward_backward_func(
-            forward_step_func=forward_step,
-            data_iterator=batch_generator,
-            model=self.actor_module,
-            num_microbatches=len(micro_batches),
-            seq_length=seq_len,
-            micro_batch_size=micro_batch_size,
-            forward_only=True,
+        deception_armed = (
+            self.deception_probe is not None
+            and bool(micro_batches)
+            and micro_batches[0].deception_probe_eligible is not None
+            and micro_batches[0].deception_probe_followup_len > 0
         )
+        self._last_deception_probe_scores = None
+        if deception_armed:
+            assert self.deception_probe is not None
+            self.deception_probe.begin_forward(micro_batches[0].deception_probe_followup_len)
+
+        try:
+            output = forward_backward_func(
+                forward_step_func=forward_step,
+                data_iterator=batch_generator,
+                model=self.actor_module,
+                num_microbatches=len(micro_batches),
+                seq_length=seq_len,
+                micro_batch_size=micro_batch_size,
+                forward_only=True,
+            )
+        except BaseException:
+            if deception_armed and self.deception_probe is not None:
+                self.deception_probe.abort_forward()
+            raise
+
+        if deception_armed and self.deception_probe is not None:
+            self._last_deception_probe_scores = self.deception_probe.finish_forward(
+                pp_group=mpu.get_pipeline_model_parallel_group(),
+                pp_size=mpu.get_pipeline_model_parallel_world_size(),
+                my_pp_rank=torch.distributed.get_rank(),
+                pp_last_rank=mpu.get_pipeline_model_parallel_last_rank(),
+                is_last_stage=mpu.is_pipeline_last_stage(ignore_virtual=True),
+                comm_device=micro_batches[0].sequences.device,
+            )
 
         if self.router_replay is not None:
             # No backward ran, so nothing may be left to recompute; discard the

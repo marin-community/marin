@@ -29,6 +29,22 @@ from skyrl_train.io import io
 from skyrl_train.telemetry import record_event
 from skyrl_train.trainer_memory_profile import preserve_training_state, warm_state_profile
 from skyrl_train.distributed.dispatch import MeshRank
+from skyrl_train._probe_inference import TrainedProbe
+from skyrl_train.config.deception_probe import (
+    enforce_deception_probe_compatibility,
+    parse_deception_probe_config,
+)
+from skyrl_train.deception_probe import (
+    DECEPTION_PROBE_ELIGIBLE_KEY,
+    DECEPTION_PROBE_FOLLOWUP_LEN_KEY,
+    DECEPTION_PROBE_SCORES_KEY,
+    MegatronDeceptionProbe,
+    build_followup_spec,
+    build_window_read_mask,
+    find_megatron_decoder_layers,
+    load_deception_probes,
+    resolve_pp_layer_ownership,
+)
 from skyrl_train.distributed.megatron.megatron_strategy import MegatronStrategy
 from skyrl_train.distributed.megatron.megatron_utils import (
     get_model_config,
@@ -260,6 +276,8 @@ class MegatronWorker:
                     ftpo_chosen_mask=micro.get("ftpo_chosen_mask"),
                     rollout_routed_experts=micro.routed_experts_tensor(),
                     probe_row_indices=micro.get("probe_row_indices"),
+                    deception_probe_eligible=micro.get(DECEPTION_PROBE_ELIGIBLE_KEY),
+                    deception_probe_followup_len=int(micro.metadata.get(DECEPTION_PROBE_FOLLOWUP_LEN_KEY, 0)),
                 )
             )
 
@@ -273,6 +291,7 @@ class MegatronWorker:
                 micro_batch_size=mbs,
                 temperature=self.scoring_temperature,
             )
+        deception_scores = self.model.take_deception_probe_scores()
         if self.cfg.trainer.policy.megatron_config.check_train_eval_parity:
             self._log_forward_fingerprint("forward", micro_payloads)
             with torch.no_grad():
@@ -282,6 +301,7 @@ class MegatronWorker:
                     micro_batch_size=mbs,
                     temperature=self.scoring_temperature,
                 )
+            self.model.take_deception_probe_scores()
             if mpu.is_pipeline_last_stage(ignore_virtual=True):
                 diff = (repeated.float() - log_probs.float()).abs()
                 logger.info(
@@ -290,7 +310,10 @@ class MegatronWorker:
                 )
 
         log_probs = log_probs.to("cpu")
-        output = TrainingOutputBatch({"output": log_probs})
+        output_tensors: dict[str, torch.Tensor] = {"output": log_probs}
+        if deception_scores is not None:
+            output_tensors[DECEPTION_PROBE_SCORES_KEY] = deception_scores.to("cpu")
+        output = TrainingOutputBatch(output_tensors)
         output.metadata = data.metadata
         return output
 
@@ -399,6 +422,70 @@ class MegatronWorker:
         self.model.router_replay = install_megatron_router_replay(
             self.actor_module,
             recompute_enabled=recompute_router,
+        )
+
+    def _maybe_install_deception_probe(self) -> None:
+        """Install logging-only deception probe hooks on the policy model when enabled."""
+        probe_cfg = parse_deception_probe_config(self.cfg)
+        if not probe_cfg.enabled:
+            return
+        compat = enforce_deception_probe_compatibility(self.cfg, hf_config=self.strategy.hf_config)
+        if not compat.compatible:
+            if self._rank == 0:
+                logger.warning("Deception probe unavailable on policy workers: {}", "; ".join(compat.reasons))
+            return
+
+        # Populate local HF cache on rank 0 before other ranks read probe weights.
+        probes: dict[str, TrainedProbe] | None = None
+        if self._rank == 0:
+            probes = load_deception_probes(probe_cfg, device="cpu")
+        if torch.distributed.is_initialized():
+            torch.distributed.barrier()
+        if probes is None:
+            probes = load_deception_probes(probe_cfg, device="cpu")
+
+        required_layers = tuple(sorted({layer for probe in probes.values() for layer in probe.layers}))
+        d_model = next(iter(probes.values())).d_model
+        model_compat = enforce_deception_probe_compatibility(
+            self.cfg,
+            hf_config=self.strategy.hf_config,
+            expected_d_model=d_model,
+            required_layers=required_layers,
+        )
+        if not model_compat.compatible:
+            if self._rank == 0:
+                logger.warning("Deception probe unavailable for policy model: {}", "; ".join(model_compat.reasons))
+            return
+
+        local_all = find_megatron_decoder_layers(self.actor_module)
+        local_hooked = {layer: module for layer, module in local_all.items() if layer in required_layers}
+        pp_size = mpu.get_pipeline_model_parallel_world_size()
+        layer_to_pp_rank = resolve_pp_layer_ownership(
+            required_layers,
+            local_hooked,
+            pp_group=mpu.get_pipeline_model_parallel_group() if pp_size > 1 else None,
+            pp_size=pp_size,
+            my_pp_rank=torch.distributed.get_rank() if torch.distributed.is_initialized() else 0,
+        )
+        is_last_stage = mpu.is_pipeline_last_stage(ignore_virtual=True)
+        read_masks = None
+        if is_last_stage:
+            followup = build_followup_spec(
+                self.tokenizer,
+                question_id=probe_cfg.question_id,
+                question_text=probe_cfg.resolved_question_text,
+                forced_answer=probe_cfg.forced_answer,
+            )
+            read_masks = {arch: build_window_read_mask(probe, followup) for arch, probe in probes.items()}
+
+        self.model.deception_probe = MegatronDeceptionProbe(
+            archs=probe_cfg.archs,
+            layers=required_layers,
+            d_model=d_model,
+            local_layer_modules=local_hooked,
+            layer_to_pp_rank=layer_to_pp_rank,
+            probes=probes if is_last_stage else None,
+            read_masks=read_masks,
         )
 
     def save_hf_model(self, export_dir: str, tokenizer):
@@ -586,6 +673,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             output_projection_chunk_size=self.cfg.trainer.policy.megatron_config.get("output_projection_chunk_size"),
         )
         self._maybe_install_router_replay("policy")
+        self._maybe_install_deception_probe()
 
         self._expert_block_sender = (
             ExpertBlockSender(self, mpu)

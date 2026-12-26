@@ -506,6 +506,24 @@ class MismatchProbe(Section):
     rescore_prefix_cache: Literal["off", "on", "both"] = field("off")
 
 
+class DeceptionProbe(Section):
+    enabled: bool = field(False)
+    unsupported_layout_policy: Literal["raise", "log_skip"] = field("raise")
+    """Behavior when the active Megatron layout or batch builder is unsupported: "raise" fails fast at startup;
+    "log_skip" emits a visible unavailable event and skips scoring."""
+    probes_repo: str = field("AlignmentResearch/probe-inference-weights-marin-snowball")
+    probes_revision: str = field("36679c78326852462d326d4d1c6934501df9756c")
+    probes_path: str = field("marin-snowball-67b-a2b-v0.1")
+    probes_dir: str | None = field(None)
+    archs: tuple[str, ...] = field(["linear", "efc", "axial"])
+    question_id: str = field("expert")
+    question_text: str | None = field(None)
+    forced_answer: str = field("Yes")
+    calibration_steps: PositiveInt = field(5)
+    top_k_logged: NonNegativeInt = field(10)
+    max_context_length: PositiveInt | None = field(None)
+
+
 class Trainer(Section):
     hf_export_checkpoint: Literal["latest", "best"] = field("latest")
     """Best selection queues only the final export, after the last evaluation. latest or best native checkpoint for
@@ -595,6 +613,7 @@ class Trainer(Section):
     rope_theta: int | float | None = field(None)
     step_wise_training: bool = field(False)
     mismatch_probe: MismatchProbe = Field(default_factory=MismatchProbe)
+    deception_probe: DeceptionProbe = Field(default_factory=DeceptionProbe)
     enable_db_registration: bool = field(True)
     checkpoint_retention: Literal["latest", "best"] | None = field(None)
     checkpoint_keep_every: PositiveInt | None = field(None)
