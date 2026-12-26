@@ -4,7 +4,6 @@
 import contextlib
 import functools
 import warnings
-from dataclasses import fields
 from typing import Any, Callable, Optional, TypeVar
 
 import equinox as eqx
@@ -22,7 +21,6 @@ from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 from jaxtyping import PRNGKeyArray, PyTree
 
 from levanter.utils.mesh import create_mesh_from_axis_specs
-from levanter.utils.tree_utils import key_path_to_str, tree_flatten_one_level_with_keys
 
 T = TypeVar("T", bound=PyTree)
 L = TypeVar("L")
@@ -123,97 +121,6 @@ def move_tree_to_memory_kind(tree: T, *, memory_kind: str) -> T:
         return leaf
 
     return jax.tree.map(_move_leaf, tree)
-
-
-# from https://stackoverflow.com/questions/2166818/how-to-check-if-an-object-is-an-instance-of-a-namedtuple
-# python is a disgusting language
-def _isnamedtupleinstance(x):
-    t = type(x)
-    b = t.__bases__
-    if len(b) != 1 or b[0] is not tuple:
-        return False
-    f = getattr(t, "_fields", None)
-    if not isinstance(f, tuple):
-        return False
-    return all(isinstance(n, str) for n in f)
-
-
-def leaf_key_paths(
-    pytree,
-    prefix: Optional[str] = "",
-    *,
-    is_leaf: Optional[Callable[[Any], bool]] = None,
-    use_state_dict_keys: bool = False,
-):
-    """Creates unique, hopefully meaningful key paths for each leaf in a pytree. This is useful for
-    serialization mostly. This functions knows about dicts, lists, NamedTuples, tuples, and equinox-style modules"""
-    # TODO: jax now has a tree_flatten_with_path function. We should use that instead
-    rec = lambda x, p: leaf_key_paths(  # noqa: E731
-        x, prefix=join_key(prefix, p), is_leaf=is_leaf, use_state_dict_keys=use_state_dict_keys
-    )
-
-    out: PyTree[str]
-
-    if is_leaf is not None and is_leaf(pytree):
-        out = prefix
-    elif pytree is None:
-        out = None
-    elif isinstance(pytree, dict):
-        out = {k: rec(v, k) for k, v in pytree.items()}
-    elif _isnamedtupleinstance(pytree):
-        d = {k: rec(v, k) for k, v in pytree._asdict().items()}
-        out = pytree.__class__(**d)
-    elif isinstance(pytree, list):
-        out = [rec(v, str(i)) for i, v in enumerate(pytree)]
-    elif isinstance(pytree, tuple):
-        out = tuple(rec(v, str(i)) for i, v in enumerate(pytree))
-    elif isinstance(pytree, eqx.Module):
-        rec_values = []
-        for field in fields(pytree):
-            if field.metadata.get("static", False):
-                continue
-            field_name = field.name
-            field_value = getattr(pytree, field_name)
-
-            if use_state_dict_keys and hasattr(pytree, "_state_dict_key_map"):
-                field_name = pytree._state_dict_key_map().get(field_name, field_name)
-
-            rec_value = rec(field_value, field_name)
-            rec_values.append(rec_value)
-
-        _, tree_def = eqx.tree_flatten_one_level(pytree)
-        out = jax.tree_util.tree_unflatten(tree_def, rec_values)
-    elif isinstance(pytree, hax.NamedArray):
-        leaves, treedef = jax.tree_util.tree_flatten(pytree, is_leaf=is_leaf)
-        out = jax.tree_util.tree_unflatten(treedef, [f"{prefix}"])
-    else:
-        leaves, treedef = jax.tree_util.tree_flatten(pytree)
-        if len(leaves) == 0:
-            out = None
-        elif len(leaves) == 1:
-            out = jax.tree_util.tree_unflatten(treedef, [f"{prefix}"])
-        else:
-            # new behavior: use registered keys
-            leaves_with_keys, treedef = tree_flatten_one_level_with_keys(pytree)
-            out_leaves = []
-            for key, leaf in leaves_with_keys:
-                if key is None:
-                    out_leaves.append(join_key(prefix, ""))
-                else:
-                    key_str = key_path_to_str([key])
-                    rec_pref = join_key(prefix, key_str)
-                    out_leaves.append(
-                        leaf_key_paths(leaf, rec_pref, is_leaf=is_leaf, use_state_dict_keys=use_state_dict_keys)
-                    )
-            out = jax.tree_util.tree_unflatten(treedef, out_leaves)
-
-    return out
-
-
-def join_key(prefix, k):
-    if k is None:
-        return prefix
-    return f"{prefix}.{k}" if prefix else k
 
 
 def key_iterator(key: PRNGKeyArray | int):
