@@ -419,13 +419,13 @@ def _lower_directory_package(
     normalize_resources: bool,
     fold_setup_commands: bool = False,
 ) -> TaskSpec | ImportRejection:
-    if prepare is not None:
-        try:
+    try:
+        if prepare is not None:
             prepare(directory)
-        except UnsupportedHarborFeature as error:
-            return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
-    with _stash_environment_context(directory / "environment"):
-        task = lower_directory(directory, row)
+        with _stash_environment_context(directory / "environment"):
+            task = lower_directory(directory, row)
+    except UnsupportedHarborFeature as error:
+        return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
     if isinstance(task, ImportRejection):
         return task
     if task.environment_requirements.docker_build is None:
