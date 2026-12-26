@@ -99,7 +99,7 @@ const FORWARD_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Relay liveness travels independently of row delivery. This cadence is short enough
 /// for a two-minute missing-heartbeat alert to tolerate several dropped reports.
-const RELAY_STATUS_INTERVAL: Duration = Duration::from_secs(30);
+pub(crate) const RELAY_STATUS_INTERVAL: Duration = Duration::from_secs(30);
 const RELAY_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A relay's bounded internal scan may need to open a cold set of remote L0s.
