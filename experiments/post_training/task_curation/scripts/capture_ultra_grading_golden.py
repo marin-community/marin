@@ -76,7 +76,11 @@ def task(path: str, lock: Path) -> TaskSpec:
 
 def lean_rows() -> list[dict[str, Any]]:
     """The pre-fold Lean assertions from ``test_nemotron_ultra_grading.py``, which needs its own image."""
-    assertions = (("```lean4\nby trivial\n```", 1.0), ("```lean4\nby no_such_tactic\n```", 0.0))
+    assertions = (
+        ("```lean4\nby trivial\n```", 1.0),
+        ("```lean4\nby no_such_tactic\n```", 0.0),
+        ("```lean4\nby sorry\n```", 0.0),
+    )
     return [
         {
             "component": LEAN,

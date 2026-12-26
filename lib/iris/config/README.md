@@ -8,7 +8,7 @@ Naming convention:
 
 - **Live clusters** — bare names. CoreWeave hub: `marin.yaml`; CoreWeave
   spokes: `cw-<region>.yaml` (e.g. `cw-us-east-02a.yaml`, `cw-rno2a.yaml`,
-  `cw-us-east-08a.yaml`, `cw-us-west-04a.yaml`).
+  `cw-us-east-08a.yaml`, `cw-us-west-01a.yaml`, `cw-us-west-04a.yaml`).
 - **`ci-*.yaml`** — CI and test-harness configs; not real long-lived clusters.
 - **`examples/`** — reference templates. Deliberately outside name resolution;
   pass an explicit path to use one.
