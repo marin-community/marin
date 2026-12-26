@@ -177,5 +177,6 @@ def copy_rootfs(source: Path, target: Path) -> Path:
     an image may carry. GNU ``cp -a`` reproduces hard-link groups, permissions, ownership
     and special files.
     """
+    target.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["cp", "-a", "--", str(source), str(target)], check=True, capture_output=True, text=True)
     return target
