@@ -20,7 +20,7 @@ import urllib.parse
 import zlib
 from dataclasses import dataclass
 from enum import StrEnum
-from functools import lru_cache, partial
+from functools import lru_cache
 from typing import Any, Callable, Literal, Optional, Sequence
 
 import equinox
@@ -47,6 +47,7 @@ from levanter.utils.byte_budget import HostByteBudget
 logger = logging.getLogger(__name__)
 
 ARRAY_DRIVER = "zarr3"
+_ZARR_METADATA_SUFFIX = "/zarr.json"
 FileIoLocking = Literal["os", "lockfile", "none"]
 KVSTORE_DRIVER = "ocdbt"
 _FILE_KVSTORE_DRIVER = "file"
@@ -804,8 +805,10 @@ async def _list_ocdbt_keys(checkpoint_root: str) -> list[str]:
     return [key.decode("utf-8") for key in keys_bytes]
 
 
-def _is_none(x):
-    return x is None
+def _checkpoint_paths(pytree, structure: jtu.PyTreeDef) -> list[str]:
+    """Use the same tree order and structural None nodes for reads and writes."""
+    keys = structure.flatten_up_to(tree_utils.leaf_key_paths(pytree))
+    return [key.replace(".", "/") for key in keys]
 
 
 def _flatten_serializable_leaves(pytree) -> tuple[list[str], list[Any]]:
@@ -814,14 +817,14 @@ def _flatten_serializable_leaves(pytree) -> tuple[list[str], list[Any]]:
     Paths come from tree position with dots turned into slashes: ``model.layers.0.w_q``
     becomes ``model/layers/0/w_q``. Python scalars become arrays.
     """
-    paths = jax.tree.leaves(tree_utils.leaf_key_paths(pytree))
-    arrays = jax.tree.leaves(pytree)
+    arrays, structure = jtu.tree_flatten(pytree)
+    paths = _checkpoint_paths(pytree, structure)
     keys, values = [], []
     for path, leaf in zip(paths, arrays, strict=True):
         if isinstance(leaf, (int, float, bool, complex)):
             leaf = jnp.array(leaf)
         if equinox.is_array_like(leaf):
-            keys.append(path.replace(".", "/"))
+            keys.append(path)
             values.append(leaf)
     return keys, values
 
@@ -1562,19 +1565,15 @@ def restore_sharding(leaf, mesh: Mesh | None) -> Sharding | None:
     if leaf is None:
         return None
 
-    def _concretize_sharding(sharding: jax.sharding.Sharding) -> jax.sharding.Sharding:
-        # `eqx.filter_eval_shape` can produce `NamedSharding(mesh=AbstractMesh(...))`, but JAX array
-        # deserialization requires a concrete device assignment (i.e., a concrete Mesh).
-        if isinstance(sharding, jax.sharding.NamedSharding) and isinstance(sharding.mesh, jax.sharding.AbstractMesh):
-            concrete_mesh = mesh or get_concrete_mesh()
-            if concrete_mesh is not None and not concrete_mesh.empty:
-                # Preserve memory_kind: an offloaded run's leaves carry `pinned_host`, and dropping it
-                # here would silently reload the state into device memory.
-                return jax.sharding.NamedSharding(concrete_mesh, sharding.spec, memory_kind=sharding.memory_kind)
+    sharding = getattr(leaf, "sharding", None)
+    if isinstance(sharding, NamedSharding) and isinstance(sharding.mesh, jax.sharding.AbstractMesh):
+        # eval_shape can leave a logical partition spec without a device assignment.
+        concrete_mesh = mesh or get_concrete_mesh()
+        if concrete_mesh.empty:
+            raise ValueError("A concrete mesh is required to restore an abstract sharding")
+        return NamedSharding(concrete_mesh, sharding.spec, memory_kind=sharding.memory_kind)
+    if sharding is not None:
         return sharding
-
-    if getattr(leaf, "sharding", None) is not None:
-        return _concretize_sharding(leaf.sharding)
     if equinox.is_array_like(leaf) or isinstance(leaf, jax.ShapeDtypeStruct):
         concrete_mesh = mesh or get_concrete_mesh()
         if concrete_mesh.empty:
@@ -1620,6 +1619,15 @@ def _replica_count(staging_sharding: NamedSharding) -> int:
 
 
 @dataclass(frozen=True)
+class _CheckpointRead:
+    index: int
+    path: str
+    shape: tuple[int, ...]
+    sharding: Sharding
+    spec: dict
+
+
+@dataclass(frozen=True)
 class _LeafReadPlan:
     path: str
     store: ts.TensorStore
@@ -1640,15 +1648,16 @@ class _RestoreReadResult:
 
 
 async def _leaf_read_plan(
-    path: str,
-    sharding: Sharding,
-    tensorstore_spec: dict,
+    request: _CheckpointRead,
     *,
     context: ts.Context,
     config: TensorStoreReadConfig,
 ) -> _LeafReadPlan:
-    store = await ts.open(tensorstore_spec, open=True, context=context)
+    store = await ts.open(request.spec, open=True, context=context)
     shape = tuple(store.shape)
+    if shape != request.shape:
+        raise ValueError(f"Checkpoint array {request.path!r} has shape {shape}, expected {request.shape}")
+    sharding = request.sharding
     dtype = np.dtype(jax.dtypes.canonicalize_dtype(store.dtype.numpy_dtype))
     shard_shape = tuple(sharding.shard_shape(shape))
     shard_bytes = math.prod(shard_shape) * np.dtype(dtype).itemsize
@@ -1675,7 +1684,7 @@ async def _leaf_read_plan(
         # The collective input remains live after the pageable TensorStore destination is copied.
         temporary_bytes += shard_bytes
     return _LeafReadPlan(
-        path=path,
+        path=request.path,
         store=store,
         sharding=sharding,
         shape=shape,
@@ -1787,21 +1796,13 @@ def _read_batches(plans: Sequence[_LeafReadPlan], limit_bytes: int) -> list[list
     return batches
 
 
-def _deserialize_leaves(
-    paths: list[str],
-    shardings: list[Sharding],
-    tensorstore_specs: list[dict],
-    config: TensorStoreReadConfig,
-) -> list:
+def _deserialize_leaves(requests: list[_CheckpointRead], config: TensorStoreReadConfig) -> list[jax.Array]:
     """Restore leaves into their requested shardings and memory kinds."""
     context = _tensorstore_read_context(config)
 
     async def read_all():
         plans = await asyncio.gather(
-            *(
-                _leaf_read_plan(path, sharding, spec, context=context, config=config)
-                for path, sharding, spec in zip(paths, shardings, tensorstore_specs)
-            )
+            *(_leaf_read_plan(request, context=context, config=config) for request in requests)
         )
         leaves = []
         store_bytes = 0
@@ -1840,157 +1841,25 @@ def _deserialize_leaves(
     return result.leaves
 
 
-def _restore_ocdbt(
-    checkpoint_root: str,
-    paths: list[str],
-    real_indices: list[int],
-    shardings_leaves: list,
-    leaf_key_paths,
-    read_config: TensorStoreReadConfig,
-    allow_missing: bool,
-) -> tuple[list, list[int]]:
-    """Restore arrays from an OCDBT checkpoint."""
-    manifest = read_manifest(checkpoint_root)
-    if manifest is not None:
-        # Listing the kvstore walks every chunk key.
-        present = manifest.array_paths
-    else:
-        keys = asyncio.run(_list_ocdbt_keys(checkpoint_root))
-        present = {key[: -len("/zarr.json")] for key in keys if key.endswith("/zarr.json")}
-
-    paths_to_load = []
-    indices_to_load = []
-    shardings_to_load = []
-    missing_paths = []
-    missing_indices = []
-
-    for i in real_indices:
-        path = paths[i]
-
-        if path not in present:
-            missing_paths.append(path)
-            missing_indices.append(i)
-            continue
-
-        paths_to_load.append(path)
-        indices_to_load.append(i)
-        shardings_to_load.append(shardings_leaves[i])
-
-    # Check for missing paths
-    if missing_paths:
-        if not allow_missing:
-            raise FileNotFoundError(
-                f"Missing {len(missing_paths)} arrays in OCDBT checkpoint {checkpoint_root}: {missing_paths}."
-                f" The checkpoint holds {sorted(present)}"
-            )
-        else:
-            to_log = f"Several keys were missing from the OCDBT checkpoint {checkpoint_root}:"
-            leaf_paths = jtu.tree_leaves(leaf_key_paths, is_leaf=_is_none)
-            for i in missing_indices:
-                to_log += f"\n  - {leaf_paths[i]}"
-            logger.warning(to_log)
-
-    tspecs_to_load = []
-    for path in paths_to_load:
-        spec = _create_ocdbt_spec(checkpoint_root, path)
-        tspecs_to_load.append(spec)
-
-    deser_leaves = _deserialize_leaves(paths_to_load, shardings_to_load, tspecs_to_load, read_config)
-    return deser_leaves, indices_to_load
+def _checkpoint_root(path: str) -> str:
+    """A subtree restore can start below the root containing the OCDBT manifest."""
+    current = path
+    while current and current != os.path.dirname(current):
+        if StoragePath(prefix_join(current, "metadata.json")).exists():
+            return current
+        current = os.path.dirname(current)
+    return path
 
 
-def _restore_old_ts(
+def _checkpoint_reads(
     checkpoint_dir: str,
     paths: list[str],
-    real_indices: list[int],
-    shardings_leaves: list,
-    leaf_key_paths,
-    read_config: TensorStoreReadConfig,
-    allow_missing: bool,
-) -> tuple[list, list[int]]:
-    """Restore arrays from an old (non-OCDBT) tensorstore checkpoint."""
-    paths = [prefix_join(checkpoint_dir, p) for p in paths]
-
-    paths_to_load = []
-    indices_to_load = []
-    shardings_to_load = []
-
-    missing_paths = []
-    missing_indices = []
-
-    for i in real_indices:
-        path = paths[i]
-
-        if not StoragePath(path).exists():
-            missing_paths.append(path)
-            missing_indices.append(i)
-            continue
-
-        paths_to_load.append(path)
-        indices_to_load.append(i)
-        shardings_to_load.append(shardings_leaves[i])
-
-    # Check for missing paths
-    if missing_paths:
-        if not allow_missing:
-            raise FileNotFoundError(f"Missing paths: {missing_paths}")
-        else:
-            to_log = f"Several keys were missing from the checkpoint directory {checkpoint_dir}:"
-            leaf_paths = jtu.tree_leaves(leaf_key_paths, is_leaf=_is_none)
-            for i in missing_indices:
-                to_log += f"\n  - {leaf_paths[i]}"
-            logger.warning(to_log)
-
-    tspecs_to_load = [array_ser.get_tensorstore_spec(path) for path in paths_to_load]
-    deser_leaves = _deserialize_leaves(paths_to_load, shardings_to_load, tspecs_to_load, read_config)
-    return deser_leaves, indices_to_load
-
-
-def tree_deserialize_leaves_tensorstore(
-    checkpoint_dir,
-    pytree,
+    leaves: list[Any],
+    shardings: Sequence[Sharding | None],
     *,
-    mesh: Optional[Mesh] = None,
-    shardings: PyTree[Sharding | None] | None = None,
-    allow_missing: bool = False,
-    read_config: Optional[TensorStoreReadConfig] = None,
-):
-    """Deserialize a checkpoint into the shape of ``pytree``.
-
-    Infer placement from the template and concrete mesh, or supply resolved
-    a sharding tree matching the template. Missing leaves retain their template values
-    when ``allow_missing`` is set.
-    """
-    read_config = read_config or TensorStoreReadConfig()
-
-    # Pre-charge the cross-region budget from the exemplar pytree, an upper bound under
-    # `allow_missing=True`. See the save path.
-    out_leaves, structure = jtu.tree_flatten(pytree, is_leaf=_is_none)
-    record_transfer(sum(_estimate_array_nbytes(leaf) for leaf in out_leaves if leaf is not None), checkpoint_dir)
-
-    if shardings is None:
-        shardings = jtu.tree_map(partial(restore_sharding, mesh=mesh), pytree, is_leaf=_is_none)
-    leaf_key_paths = tree_utils.leaf_key_paths(shardings, is_leaf=_is_none)
-    paths = jtu.tree_map(lambda kp: kp.replace(".", "/"), leaf_key_paths)
-    paths = jtu.tree_leaves(paths, is_leaf=_is_none)
-    shardings_leaves = structure.flatten_up_to(shardings)
-    assert len(out_leaves) == len(shardings_leaves) == len(paths)
-    # ok, so, jax really doesn't want any Nones in the leaves here, so we need to temporarily partition the pytree
-    real_indices = [i for i, x in enumerate(shardings_leaves) if x is not None]
-
-    # The checkpoint code has munged our paths to add the subpath in explicitly to the `checkpoint_dir`.
-    # For OCDBT, we need to determine the actual root and then adjust the requests tensor paths accordingly.
-    def find_checkpoint_root(path):
-        """Find the checkpoint root by looking for metadata.json"""
-        current = path
-        while current and current != os.path.dirname(current):
-            metadata_path = prefix_join(current, "metadata.json")
-            if StoragePath(metadata_path).exists():
-                return current
-            current = os.path.dirname(current)
-        return path  # fallback to original path
-
-    checkpoint_root = find_checkpoint_root(checkpoint_dir)
+    allow_missing: bool,
+) -> list[_CheckpointRead]:
+    checkpoint_root = _checkpoint_root(checkpoint_dir)
     manifest = read_manifest(checkpoint_root)
     if manifest is not None:
         if manifest.array_driver != ARRAY_DRIVER:
@@ -2004,20 +1873,75 @@ def tree_deserialize_leaves_tensorstore(
         is_ocdbt_checkpoint = StoragePath(prefix_join(checkpoint_root, "manifest.ocdbt")).exists()
 
     if is_ocdbt_checkpoint:
-        subpath = os.path.relpath(checkpoint_dir, start=find_checkpoint_root(checkpoint_dir))
+        subpath = pathlib.Path(os.path.relpath(checkpoint_dir, start=checkpoint_root)).as_posix()
         if subpath != ".":
-            logger.info("Adjusting paths for OCDBT checkpoint with subpath: %s", subpath)
-            paths = [os.path.join(subpath, p) for p in paths]
-        deser_leaves, indices_to_load = _restore_ocdbt(
-            checkpoint_root, paths, real_indices, shardings_leaves, leaf_key_paths, read_config, allow_missing
-        )
+            paths = [prefix_join(subpath, path) if path else subpath for path in paths]
+        if manifest is not None:
+            present = manifest.array_paths
+        else:
+            keys = asyncio.run(_list_ocdbt_keys(checkpoint_root))
+            present = {key.removesuffix(_ZARR_METADATA_SUFFIX) for key in keys if key.endswith(_ZARR_METADATA_SUFFIX)}
     else:
-        deser_leaves, indices_to_load = _restore_old_ts(
-            checkpoint_dir, paths, real_indices, shardings_leaves, leaf_key_paths, read_config, allow_missing
-        )
+        paths = [prefix_join(checkpoint_dir, path) for path in paths]
+        present = None
 
-    for i, x in zip(indices_to_load, deser_leaves, strict=True):
-        out_leaves[i] = x
+    requests = []
+    missing_paths = []
+    for i, (path, sharding) in enumerate(zip(paths, shardings, strict=True)):
+        if sharding is None:
+            continue
+        exists = path in present if present is not None else StoragePath(path).exists()
+        if not exists:
+            missing_paths.append(path)
+            continue
+        spec = (
+            _create_ocdbt_spec(checkpoint_root, path) if is_ocdbt_checkpoint else array_ser.get_tensorstore_spec(path)
+        )
+        requests.append(_CheckpointRead(i, path, np.shape(leaves[i]), sharding, spec))
+
+    if missing_paths:
+        message = f"Missing {len(missing_paths)} arrays in checkpoint {checkpoint_root}: {missing_paths}"
+        if not allow_missing:
+            raise FileNotFoundError(message)
+        logger.warning(message)
+
+    return requests
+
+
+def tree_deserialize_leaves_tensorstore(
+    checkpoint_dir,
+    pytree,
+    *,
+    mesh: Optional[Mesh] = None,
+    shardings: PyTree[Sharding] | None = None,
+    allow_missing: bool = False,
+    read_config: Optional[TensorStoreReadConfig] = None,
+):
+    """Deserialize a checkpoint into the shape of ``pytree``.
+
+    Infer placement from the template and concrete mesh, or supply a matching
+    tree of resolved shardings. Missing leaves retain their template values
+    when ``allow_missing`` is set. Present arrays must match the template shapes.
+    """
+    read_config = read_config or TensorStoreReadConfig()
+    out_leaves, structure = jtu.tree_flatten(pytree)
+    paths = _checkpoint_paths(pytree, structure)
+    if shardings is None:
+        shardings_leaves = [restore_sharding(leaf, mesh) for leaf in out_leaves]
+    else:
+        if mesh is not None:
+            raise ValueError("Supply either a mesh or resolved shardings")
+        shardings_leaves, sharding_structure = jtu.tree_flatten(shardings)
+        if sharding_structure != structure:
+            raise ValueError("The sharding tree must match the checkpoint template")
+
+    # Pre-charge the cross-region budget before reading the checkpoint.
+    record_transfer(sum(_estimate_array_nbytes(leaf) for leaf in out_leaves), checkpoint_dir)
+
+    requests = _checkpoint_reads(checkpoint_dir, paths, out_leaves, shardings_leaves, allow_missing=allow_missing)
+    restored = _deserialize_leaves(requests, read_config)
+    for request, array in zip(requests, restored, strict=True):
+        out_leaves[request.index] = array
 
     # The original treedef restores array wrappers and their static metadata.
     return jtu.tree_unflatten(structure, out_leaves)

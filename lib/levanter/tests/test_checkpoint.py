@@ -10,6 +10,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import timedelta
 
@@ -1163,12 +1164,40 @@ def test_checkpoint_initialization_uses_callers_axis_mapping(tmp_path, restore):
                 assert leaf.array.sharding.spec == jax.sharding.PartitionSpec("data")
 
 
+def test_checkpoint_preserves_ordered_mapping_keys(tmp_path):
+    state = OrderedDict(z=jnp.array(1), a=jnp.array(2))
+    save_checkpoint(state, step=0, checkpoint_path=tmp_path)
+    restored = load_checkpoint({"a": jnp.array(0), "z": jnp.array(0)}, tmp_path)
+    assert restored["a"] == 2
+    assert restored["z"] == 1
+
+
+def test_checkpoint_round_trips_registered_dataclass_with_optional_array(tmp_path):
+    @jtu.register_dataclass
+    @dataclasses.dataclass(frozen=True)
+    class Layer:
+        weight: jax.Array
+        bias: jax.Array | None = None
+
+    save_checkpoint({"layer": Layer(jnp.arange(4))}, step=0, checkpoint_path=tmp_path)
+    restored = load_checkpoint({"layer": Layer(jnp.zeros(4, dtype=jnp.int32))}, tmp_path)
+    np.testing.assert_array_equal(restored["layer"].weight, np.arange(4))
+    assert restored["layer"].bias is None
+
+
+def test_load_checkpoint_rejects_mismatched_named_axis_size(tmp_path):
+    with use_test_mesh():
+        save_checkpoint({"weight": hax.arange(Axis("hidden", 4))}, step=0, checkpoint_path=tmp_path)
+        with pytest.raises(ValueError):
+            load_checkpoint({"weight": hax.arange(Axis("hidden", 8))}, tmp_path, allow_partial=True)
+
+
 def test_load_filtered_named_arrays_from_subpath(tmp_path):
     hidden = Axis("hidden", 4)
     model = {"weight": hax.arange(hidden), "bias": hax.ones(hidden)}
     with use_test_mesh():
         save_checkpoint({"model": model}, step=0, checkpoint_path=tmp_path)
-        template = eqx.filter(model, {"weight": True, "bias": False})
+        template = eqx.filter(jax.eval_shape(lambda: model), {"weight": True, "bias": False})
         restored = load_checkpoint(template, tmp_path, subpath="model")
     np.testing.assert_array_equal(restored["weight"].array, np.arange(4))
     assert restored["weight"].axes == (hidden,)
