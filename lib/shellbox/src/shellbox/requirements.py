@@ -25,7 +25,13 @@ from shellbox.machine import (
 DOCKER_IMAGE_PATTERN = r"^[^\s@]+@sha256:[0-9a-f]{64}$"
 
 MAX_DECLARED_STARTUP_TIMEOUT = 3600.0
-"""Upper bound on an environment's declared startup budget, in seconds: no task may hold a rollout worker longer."""
+"""The largest start budget an environment may declare, in seconds.
+
+A declaration sets the machine request's start deadline, and a launch's attempt deadline
+defaults to one hour, so a longer declaration could never be honored by a rollout. The
+deployment's own configured timeout is not bounded here; `rolloutengine.validate_spec`
+rejects an effective deadline at or beyond the attempt deadline it holds.
+"""
 
 
 def validate_workspace_path(path: str) -> PurePosixPath:

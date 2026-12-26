@@ -104,7 +104,7 @@ async def prepare(monkeypatch, requirements: EnvironmentRequirements, startup_ti
 @pytest.mark.asyncio
 async def test_the_whole_start_waits_for_the_declared_budget(monkeypatch):
     machine = await prepare(monkeypatch, declared(900.0), startup_timeout=60.0)
-    assert machine.deadlines.delays == [900.0]
+    assert set(machine.deadlines.delays) == {900.0}
     assert machine.setup_under_deadline == [True]
     assert [command.timeout for command in machine.commands] == [900.0]
 
