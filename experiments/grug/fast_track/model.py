@@ -115,6 +115,8 @@ class DenseMlpKind(StrEnum):
     """``QuadrantMLP``: ReLU^2 with both projections built from shared per-chunk pieces."""
     LOW_RANK_RELU2 = "low_rank_relu2"
     """``LowRankMLP``: ReLU^2 with both projections rank ``low_rank_dim``."""
+    RELU2_COMBOS = "relu2_combos"
+    """``ComboReluSquaredMLP``: dense ReLU^2 plus ``intermediate_dim`` neurons built from its quadrants."""
 
 
 class GradProbeSite(StrEnum):
@@ -1236,7 +1238,40 @@ class LowRankMLP(eqx.Module):
         return _relu2_mlp(x, w_up, w_down)
 
 
-DENSE_MLPS = (DenseMLP, ReluSquaredMLP, QuadrantMLP, LowRankMLP)
+def _chunk_pieces(rows: jax.Array, chunks: int) -> jax.Array:
+    """``[n, d]`` neuron rows as ``[Q, n, d / Q]`` pieces: chunk ``q`` of neuron ``j`` is piece ``j`` of chunk ``q``."""
+    return rearrange(rows, "n (q c) -> q n c", q=chunks)
+
+
+class ComboReluSquaredMLP(eqx.Module):
+    """Dense ReLU^2 with ``n`` neurons plus ``n`` combo neurons from the same weights. Split each dense neuron's read
+    (up) and write (down) row into Q chunks; combo neuron ``j`` reads chunk ``q`` with dense neuron ``table[j, q]``'s
+    piece (fixed random table) times its own scale, and writes its activation back the same way through the down
+    rows. The dense weights are the only matrices (plus ``2 n Q`` scales), so the hidden layer doubles at the dense
+    layer's parameters; built here as a ``2n``-wide dense layer (a quality test)."""
+
+    w_up: jax.Array  # [d, n]
+    w_down: jax.Array  # [n, d]
+    read_scales: jax.Array  # [n, Q]
+    write_scales: jax.Array  # [n, Q]
+
+    @staticmethod
+    def init(cfg: "GrugModelConfig", *, key: PRNGKeyArray) -> "ComboReluSquaredMLP":
+        dense = ReluSquaredMLP.init(cfg.hidden_dim, cfg.intermediate_dim, cfg.initializer_std, key=key)
+        ones = reshard(jnp.ones((cfg.intermediate_dim, cfg.quadrant_chunks), jnp.float32), P(None, None))
+        return ComboReluSquaredMLP(w_up=dense.w_up, w_down=dense.w_down, read_scales=ones, write_scales=ones)
+
+    @named_call
+    def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
+        chunks = self.read_scales.shape[1]
+        combo_up = _quadrant_weight(_chunk_pieces(self.w_up.T, chunks), self.read_scales, salt=2)
+        combo_down = _quadrant_weight(_chunk_pieces(self.w_down, chunks), self.write_scales, salt=3)
+        w_up = jnp.concatenate([self.w_up, combo_up.T.astype(self.w_up.dtype)], axis=1)
+        w_down = jnp.concatenate([self.w_down, combo_down.astype(self.w_down.dtype)], axis=0)
+        return _relu2_mlp(x, w_up, w_down)
+
+
+DENSE_MLPS = (DenseMLP, ReluSquaredMLP, QuadrantMLP, LowRankMLP, ComboReluSquaredMLP)
 """The block MLP types of ``dense_mlp``."""
 
 
@@ -1247,6 +1282,8 @@ def _dense_block_mlp(cfg: "GrugModelConfig", *, key: PRNGKeyArray):
         return ReluSquaredMLP.init(cfg.hidden_dim, cfg.intermediate_dim, cfg.initializer_std, key=key)
     if cfg.dense_mlp_kind == DenseMlpKind.QUADRANT_RELU2:
         return QuadrantMLP.init(cfg, key=key)
+    if cfg.dense_mlp_kind == DenseMlpKind.RELU2_COMBOS:
+        return ComboReluSquaredMLP.init(cfg, key=key)
     return LowRankMLP.init(cfg, key=key)
 
 
@@ -1441,7 +1478,7 @@ class Block(eqx.Module):
     attn: CausalSelfAttention | KimiDeltaAttention
     rms_mlp: RMSNorm
     mlp_gated_norm: GatedNorm | None
-    mlp: MoEMLP | DenseMLP | ReluSquaredMLP | QuadrantMLP | LowRankMLP
+    mlp: MoEMLP | DenseMLP | ReluSquaredMLP | QuadrantMLP | LowRankMLP | ComboReluSquaredMLP
     shared: tuple[DenseMLP, ...] | None
     sconv_attn: ShortConv | None
     sconv_mlp: ShortConv | None
