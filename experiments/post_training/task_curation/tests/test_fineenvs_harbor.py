@@ -71,14 +71,9 @@ def test_the_five_declared_sources_are_agentic_harbor_repositories():
         assert "agentic" in source.info.tags
         assert source.declaration.status == "Available"
         assert source.config.source.root == "tasks"
+        assert source.config.source.repo == f"FineEnvs/{source.info.upstream_dataset}"
         assert source.config.source.revision == source.info.license_receipt.revision
-
-
-@pytest.mark.parametrize("source", sources(), ids=lambda source: source.info.id)
-def test_each_source_names_one_pinned_hugging_face_repository(source):
-    assert source.config.source.repo in source.info.upstream_url
-    assert source.config.source.revision in source.info.upstream_url
-    assert source.config.dataset.revision == source.config.source.revision
+        assert source.config.source.revision in source.info.upstream_url
 
 
 def test_the_mimo_healthcheck_becomes_the_environment_setup_step():
@@ -170,7 +165,7 @@ def test_a_compose_file_that_declares_more_than_host_pins_defers_the_task(compos
     assert rejection.detail == detail
 
 
-def test_a_go_build_step_uses_the_toolchain_the_image_ships():
+def test_a_go_build_step_fetches_the_toolchain_go_mod_requires():
     dockerfile = (
         f"FROM {IMAGE}\n"
         "RUN export PATH=/usr/local/go125/bin:$PATH && cd /workspace && go mod download && go build ./...\n"

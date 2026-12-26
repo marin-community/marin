@@ -22,9 +22,10 @@ creates; their build step is pointed at the image's own Go and at the toolchain 
 
 import re
 import shlex
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 import tomlkit
 import yaml
@@ -39,23 +40,23 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, I
 
 from experiments.post_training.task_curation.datasets.harbor_cohorts import lower_directory
 from experiments.post_training.task_curation.harbor_packages import package_rows
-from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, process_rows
+from experiments.post_training.task_curation.pipeline import Converter, CurationRecipe, HarborRepoSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 from experiments.post_training.task_curation.task_tars import open_task_tar
 
-MIMO_TERMINAL = "FineEnvs/MiMo-V2.6-RL-harbor-terminal"
+MIMO_TERMINAL_DATASET = "MiMo-V2.6-RL-harbor-terminal"
 MIMO_TERMINAL_REVISION = "b74a53f26a1c7a4070a32a2c96b0dc301dce9472"
 MIMO_TERMINAL_README_SHA256 = "a49abe3e94674d6aa01e35fa8676340bce89fd18ec84bd890d62693e4089305c"
-MIMO_WEBDEV = "FineEnvs/MiMo-V2.6-RL-harbor-webdev"
+MIMO_WEBDEV_DATASET = "MiMo-V2.6-RL-harbor-webdev"
 MIMO_WEBDEV_REVISION = "884ed0a8c1bdb0ce91498a1d7d8e39272385038f"
 MIMO_WEBDEV_README_SHA256 = "674e0ad103c8e2b5146f6a19733184bc7a60c185683622bc4ec891b3e4b34486"
-CLI_GYM = "FineEnvs/repo2rlenv-cli-gym"
+CLI_GYM_DATASET = "repo2rlenv-cli-gym"
 CLI_GYM_REVISION = "bf3c054aef9ac2cf0b73df1c278cd2af0fb63a99"
 CLI_GYM_LICENSES_SHA256 = "a43c6507cce60210beebd71923219ea346732fe736c02e3897f6a846974f07e1"
-CODE_INSTRUCT = "FineEnvs/repo2rlenv-code-instruct"
+CODE_INSTRUCT_DATASET = "repo2rlenv-code-instruct"
 CODE_INSTRUCT_REVISION = "76763ee6066461a63705ed6ba9caec55b2c759cd"
 CODE_INSTRUCT_README_SHA256 = "dc6596735f30579bdaeb61996e483e1a51675927961e8213970400f3699c8caf"
-COMMIT_RUNTIME = "FineEnvs/repo2rlenv-commit-runtime"
+COMMIT_RUNTIME_DATASET = "repo2rlenv-commit-runtime"
 COMMIT_RUNTIME_REVISION = "24cba17e662625326d006b420ab6fa50f35c4bad"
 COMMIT_RUNTIME_README_SHA256 = "f60dcf43e0da2cef0f408b270614aee40bb12c47d9e4f4dfed15918404edfd20"
 MIMO_VERSION = "2026.12.26.1"
@@ -68,20 +69,24 @@ MISSING_GO_PATH = re.compile(r"export PATH=/usr/local/go\d+/bin:\$PATH")
 GO_TOOLCHAIN_AUTO = "export GOTOOLCHAIN=auto && export PATH=$PATH:/usr/local/go/bin"
 
 
-def _readme_receipt(
-    source_id: str,
-    repo: str,
+def repository(dataset: str) -> str:
+    """The FineEnvs Hugging Face repository that ships one release."""
+    return f"FineEnvs/{dataset}"
+
+
+def _receipt(
+    dataset: str,
     revision: str,
     *,
     filename: str,
     sha256: str,
     license_ids: list[str],
     quoted_lines: list[str],
-    bundled_third_party: bool,
     unidentified_third_party_terms: bool = False,
 ) -> LicenseReceipt:
+    repo = repository(dataset)
     return LicenseReceipt(
-        source_id=source_id,
+        source_id=source_identifier(SourceOrigin.FINEENVS, dataset, None, None),
         dataset_id=repo,
         revision=revision,
         resolved_at=RESOLVED_AT,
@@ -96,45 +101,27 @@ def _readme_receipt(
                 unidentified_third_party_terms=unidentified_third_party_terms,
             )
         ],
-        bundled_third_party=bundled_third_party,
+        bundled_third_party=True,
         model_generated_outputs=False,
     )
 
 
-def mimo_license_receipt(source_id: str, repo: str, revision: str, readme_sha256: str) -> LicenseReceipt:
-    """The MiMo release card's Apache-2.0 license, whose NOTICE lists the MIT files vendored from mimoagent."""
-    return _readme_receipt(
-        source_id,
-        repo,
+def apache_card_receipt(dataset: str, revision: str, readme_sha256: str) -> LicenseReceipt:
+    """An Apache-2.0 release card that redistributes permissively licensed upstream commit content."""
+    return _receipt(
+        dataset,
         revision,
         filename="README.md",
         sha256=readme_sha256,
         license_ids=["apache-2.0"],
         quoted_lines=["license: apache-2.0"],
-        bundled_third_party=True,
-    )
-
-
-def repo2rlenv_license_receipt(source_id: str, repo: str, revision: str, readme_sha256: str) -> LicenseReceipt:
-    """The Repo2RLEnv release card's Apache-2.0 license over the mined commits it redistributes."""
-    return _readme_receipt(
-        source_id,
-        repo,
-        revision,
-        filename="README.md",
-        sha256=readme_sha256,
-        license_ids=["apache-2.0"],
-        quoted_lines=["license: apache-2.0"],
-        bundled_third_party=True,
     )
 
 
 def cli_gym_license_receipt() -> LicenseReceipt:
     """The CLI-Gym card's ``other`` license, whose LICENSES.md keeps each source's own terms."""
-    source_id = source_identifier(SourceOrigin.FINEENVS, "repo2rlenv-cli-gym", None, None)
-    return _readme_receipt(
-        source_id,
-        CLI_GYM,
+    return _receipt(
+        CLI_GYM_DATASET,
         CLI_GYM_REVISION,
         filename="LICENSES.md",
         sha256=CLI_GYM_LICENSES_SHA256,
@@ -143,30 +130,39 @@ def cli_gym_license_receipt() -> LicenseReceipt:
             "This is a mixed-source research collection. Repository files and attributed source "
             "material retain their original licenses; this release does not relicense them."
         ],
-        bundled_third_party=True,
         unidentified_third_party_terms=True,
     )
 
 
+@contextmanager
+def package_directory(row: RawRow) -> Iterator[Path]:
+    """Extract one row's Harbor package archive into a scratch directory."""
+    with TemporaryDirectory(prefix="fineenvs-package-") as root:
+        directory = Path(root) / str(row.data["name"])
+        with open_task_tar(row.data["archive"]) as package:
+            package.extractall(directory, filter="data")
+        yield directory
+
+
 def _migrate_healthcheck_setup(directory: Path) -> float | None:
-    """Move the MiMo environment healthcheck, which runs the task's one-time setup, into the setup step.
+    """Rewrite the MiMo healthcheck as the setup command and return its timeout, or None without one.
 
     The shipped harness runs the healthcheck once before the agent and treats its success as the task
     being ready, so the command is setup work rather than a readiness poll. The importer models a
-    healthcheck as a start probe with Harbor's retry semantics, and these packages carry
-    ``retries = 0``: the probe would allow no time at all for the setup it performs.
+    healthcheck as a start probe, and these packages declare ``retries = 0``: that probe would allow
+    no time at all for the setup it performs.
     """
     path = directory / "task.toml"
     config = tomlkit.parse(path.read_text(encoding="utf-8"))
     environment = config.get("environment")
-    if environment is None:
+    if environment is None or "healthcheck" not in environment:
         return None
-    healthcheck = environment.pop("healthcheck", None)
-    if healthcheck is None:
-        return None
+    healthcheck = environment.pop("healthcheck")
     if "setup" in environment:
         raise ValueError(f"{directory.name} declares both a healthcheck and a setup command")
-    timeout = float(healthcheck.get("timeout_sec") or 1200.0)
+    timeout = float(healthcheck.get("timeout_sec") or 0.0)
+    if timeout <= 0:
+        raise ValueError(f"{directory.name} declares a healthcheck without a timeout")
     environment["setup"] = tomlkit.table()
     environment["setup"]["command"] = str(healthcheck["command"])
     environment["setup"]["timeout_sec"] = timeout
@@ -176,21 +172,18 @@ def _migrate_healthcheck_setup(directory: Path) -> float | None:
 
 def convert_mimo_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one MiMo package after moving its one-time healthcheck setup onto the environment."""
-    with TemporaryDirectory(prefix="fineenvs-package-") as root:
-        directory = Path(root) / str(row.data["name"])
-        with open_task_tar(row.data["archive"]) as package:
-            package.extractall(directory, filter="data")
+    with package_directory(row) as directory:
         setup_timeout = _migrate_healthcheck_setup(directory)
         return lower_directory(directory, row, JobSettings(setup_timeout=setup_timeout))
 
 
-def _egress_guard_hosts(directory: Path) -> list[str] | None:
-    """Remove a Repo2RLEnv anti-contamination Compose guard and return the hosts it blackholes.
+def _egress_guard_host_pins(directory: Path) -> list[str] | None:
+    """Remove a Repo2RLEnv anti-contamination Compose guard and return its ``/etc/hosts`` lines.
 
     The guard declares ``services.main.extra_hosts`` only: every listed name resolves to ``0.0.0.0``
-    so an agent cannot fetch the repository's published fix or hidden tests. Harbor and the importer
-    model neither host pins nor sidecars, so a file that declares any other service or setting defers
-    the task rather than losing that behavior silently.
+    so an agent cannot fetch the repository's published fix or hidden tests. The importer models
+    neither host pins nor sidecars, so a file that declares any other service or setting defers the
+    task rather than losing that behavior silently.
     """
     environment = directory / "environment"
     compose = next((environment / name for name in COMPOSE_FILENAMES if (environment / name).is_file()), None)
@@ -203,17 +196,17 @@ def _egress_guard_hosts(directory: Path) -> list[str] | None:
     main = services["main"] or {}
     if not isinstance(main, dict) or set(main) - {"extra_hosts"}:
         raise UnsupportedHarborFeature("compose_service_settings")
-    hosts: list[str] = []
+    pins: list[str] = []
     for entry in main.get("extra_hosts") or ():
         host, separator, address = str(entry).partition(":")
         if not separator or not host or not address:
             raise UnsupportedHarborFeature("compose_extra_hosts_without_an_address")
-        hosts.append(f"{address} {host}")
+        pins.append(f"{address} {host}")
     compose.unlink()
-    return hosts or None
+    return pins or None
 
 
-def _write_host_pins(directory: Path, hosts: list[str]) -> float:
+def _write_host_pins(directory: Path, pins: list[str]) -> float:
     """Append the guard's host pins to ``/etc/hosts`` from the environment setup step, as Compose does."""
     path = directory / "task.toml"
     config = tomlkit.parse(path.read_text(encoding="utf-8"))
@@ -222,7 +215,7 @@ def _write_host_pins(directory: Path, hosts: list[str]) -> float:
     environment = config["environment"]
     if "setup" in environment:
         raise UnsupportedHarborFeature("compose_host_pins_on_a_package_with_its_own_setup")
-    entries = " ".join(shlex.quote(line) for line in hosts)
+    entries = " ".join(shlex.quote(pin) for pin in pins)
     environment["setup"] = tomlkit.table()
     environment["setup"]["command"] = f"printf '%s\\n' {entries} >> /etc/hosts"
     environment["setup"]["timeout_sec"] = GUARD_SETUP_TIMEOUT
@@ -231,12 +224,11 @@ def _write_host_pins(directory: Path, hosts: list[str]) -> float:
 
 
 def _repair_go_toolchain(directory: Path) -> None:
-    """Point a Go build step at the image's toolchain instead of a version-specific path it never installs.
+    """Point a Go build step at the image's Go and at the toolchain version ``go.mod`` requires.
 
-    Several commit-runtime packages prefix the build with ``export PATH=/usr/local/go125/bin:$PATH``, a
-    directory their ``golang:1.23`` base does not create, and then run ``go mod download`` against a
-    module that requires a newer toolchain. Letting Go fetch the version ``go.mod`` names, as the other
-    packages' Dockerfiles already do, builds the same commit with the toolchain it asks for.
+    Some packages prefix the build with ``export PATH=/usr/local/goNNN/bin:$PATH``, a directory their
+    base image never creates, which leaves Go at the image's older version and fails on the module's
+    version requirement. ``GOTOOLCHAIN=auto`` fetches the requested version, as sibling packages do.
     """
     dockerfile = directory / "environment" / "Dockerfile"
     if not dockerfile.is_file():
@@ -250,12 +242,9 @@ def _repair_go_toolchain(directory: Path) -> None:
 def convert_repo2rlenv_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one Repo2RLEnv package, keeping its anti-contamination host pins as environment setup."""
     try:
-        with TemporaryDirectory(prefix="fineenvs-package-") as root:
-            directory = Path(root) / str(row.data["name"])
-            with open_task_tar(row.data["archive"]) as package:
-                package.extractall(directory, filter="data")
-            hosts = _egress_guard_hosts(directory)
-            setup_timeout = _write_host_pins(directory, hosts) if hosts else None
+        with package_directory(row) as directory:
+            pins = _egress_guard_host_pins(directory)
+            setup_timeout = _write_host_pins(directory, pins) if pins else None
             _repair_go_toolchain(directory)
             return lower_directory(directory, row, JobSettings(setup_timeout=setup_timeout))
     except UnsupportedHarborFeature as error:
@@ -265,7 +254,6 @@ def convert_repo2rlenv_package(row: RawRow, _context: ConversionContext) -> Task
 def _recipe(
     *,
     dataset: str,
-    repo: str,
     revision: str,
     upstream_name: str,
     family: str,
@@ -273,9 +261,10 @@ def _recipe(
     notes: str,
     recipe_name: str,
     version: str,
-    convert: Any,
+    convert: Converter,
     license_receipt: LicenseReceipt,
 ) -> RlDataSource[CurationRecipe]:
+    repo = repository(dataset)
     info = SourceInfo(
         data_restriction=DataRestriction.OPEN,
         origin=SourceOrigin.FINEENVS,
@@ -305,8 +294,7 @@ def _recipe(
 def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
         _recipe(
-            dataset="MiMo-V2.6-RL-harbor-terminal",
-            repo=MIMO_TERMINAL,
+            dataset=MIMO_TERMINAL_DATASET,
             revision=MIMO_TERMINAL_REVISION,
             upstream_name="MiMo-V2.6-RL Terminal (Harbor)",
             family="terminal",
@@ -318,16 +306,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             recipe_name="fineenvs-mimo-harbor-terminal",
             version=MIMO_VERSION,
             convert=convert_mimo_package,
-            license_receipt=mimo_license_receipt(
-                source_identifier(SourceOrigin.FINEENVS, "MiMo-V2.6-RL-harbor-terminal", None, None),
-                MIMO_TERMINAL,
-                MIMO_TERMINAL_REVISION,
-                MIMO_TERMINAL_README_SHA256,
+            license_receipt=apache_card_receipt(
+                MIMO_TERMINAL_DATASET, MIMO_TERMINAL_REVISION, MIMO_TERMINAL_README_SHA256
             ),
         ),
         _recipe(
-            dataset="MiMo-V2.6-RL-harbor-webdev",
-            repo=MIMO_WEBDEV,
+            dataset=MIMO_WEBDEV_DATASET,
             revision=MIMO_WEBDEV_REVISION,
             upstream_name="MiMo-V2.6-RL Webdev (Harbor)",
             family="web-dev",
@@ -339,16 +323,10 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             recipe_name="fineenvs-mimo-harbor-webdev",
             version=MIMO_VERSION,
             convert=convert_mimo_package,
-            license_receipt=mimo_license_receipt(
-                source_identifier(SourceOrigin.FINEENVS, "MiMo-V2.6-RL-harbor-webdev", None, None),
-                MIMO_WEBDEV,
-                MIMO_WEBDEV_REVISION,
-                MIMO_WEBDEV_README_SHA256,
-            ),
+            license_receipt=apache_card_receipt(MIMO_WEBDEV_DATASET, MIMO_WEBDEV_REVISION, MIMO_WEBDEV_README_SHA256),
         ),
         _recipe(
-            dataset="repo2rlenv-cli-gym",
-            repo=CLI_GYM,
+            dataset=CLI_GYM_DATASET,
             revision=CLI_GYM_REVISION,
             upstream_name="Repo2RLEnv CLI-Gym",
             family="terminal",
@@ -363,8 +341,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             license_receipt=cli_gym_license_receipt(),
         ),
         _recipe(
-            dataset="repo2rlenv-code-instruct",
-            repo=CODE_INSTRUCT,
+            dataset=CODE_INSTRUCT_DATASET,
             revision=CODE_INSTRUCT_REVISION,
             upstream_name="Repo2RLEnv code-instruct",
             family="swe-repo",
@@ -376,16 +353,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             recipe_name="fineenvs-repo2rlenv-code-instruct",
             version=REPO2RLENV_VERSION,
             convert=convert_repo2rlenv_package,
-            license_receipt=repo2rlenv_license_receipt(
-                source_identifier(SourceOrigin.FINEENVS, "repo2rlenv-code-instruct", None, None),
-                CODE_INSTRUCT,
-                CODE_INSTRUCT_REVISION,
-                CODE_INSTRUCT_README_SHA256,
+            license_receipt=apache_card_receipt(
+                CODE_INSTRUCT_DATASET, CODE_INSTRUCT_REVISION, CODE_INSTRUCT_README_SHA256
             ),
         ),
         _recipe(
-            dataset="repo2rlenv-commit-runtime",
-            repo=COMMIT_RUNTIME,
+            dataset=COMMIT_RUNTIME_DATASET,
             revision=COMMIT_RUNTIME_REVISION,
             upstream_name="Repo2RLEnv commit-runtime",
             family="swe-repo",
@@ -400,11 +373,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             recipe_name="fineenvs-repo2rlenv-commit-runtime",
             version=REPO2RLENV_VERSION,
             convert=convert_repo2rlenv_package,
-            license_receipt=repo2rlenv_license_receipt(
-                source_identifier(SourceOrigin.FINEENVS, "repo2rlenv-commit-runtime", None, None),
-                COMMIT_RUNTIME,
-                COMMIT_RUNTIME_REVISION,
-                COMMIT_RUNTIME_README_SHA256,
+            license_receipt=apache_card_receipt(
+                COMMIT_RUNTIME_DATASET, COMMIT_RUNTIME_REVISION, COMMIT_RUNTIME_README_SHA256
             ),
         ),
     ]
