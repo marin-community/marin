@@ -560,7 +560,7 @@ class RolloutLimits(BaseModel):
     tool_turn_timeout: float | None = Field(gt=0)
     total_turn_timeout: float | None = Field(gt=0)
     total_tool_time: float | None = Field(default=None, gt=0)
-    """Cumulative wall time spent in tool turns, excluding model inference time."""
+    """The cumulative tool-turn time the attempt may spend; the deadline pauses during model requests."""
     attempt_timeout: float | None = Field(gt=0)
     verifier_timeout: float | None = Field(gt=0)
     cleanup_timeout: float = Field(gt=0)

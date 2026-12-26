@@ -34,7 +34,7 @@ SCORED_OUTCOMES = frozenset({"graded", "submission_failure"})
 SUMMARY_REVISION = "2026.11.08.1"
 # Bump when a stored root's summary changes but stays comparable; Evaldash then rescores every known root.
 SCORE_REVISION = "2026.12.14.1"
-# rolloutengine's stop reasons for rollouts that hit a token limit or turn-time limit.
+# rolloutengine's stop reasons for rollouts that hit a token limit or a time limit.
 LENGTH_STOP_REASON = "length"
 TIMEOUT_STOP_REASON = "total_turn_timeout"
 TOOL_TIME_STOP_REASON = "total_tool_time"

@@ -20,7 +20,7 @@ from typing import Any
 from evalrecords.policy_release import release_tag
 from evalrecords.policy_runs import agent_token_budgets, reply_token_budget
 from evalrecords.records import EvaluationSelection
-from evalrecords.rollout_results import LENGTH_STOP_REASON, TIMEOUT_STOP_REASON
+from evalrecords.rollout_results import LENGTH_STOP_REASON, TIMEOUT_STOP_REASON, TOOL_TIME_STOP_REASON
 from marin.evaluation.model_config import ModelConfig, ServeBackend, prompt_format
 from marin.evaluation.task_worker import (
     DEFAULT_MAX_ATTEMPTS,
@@ -345,8 +345,8 @@ def render_runtime_thresholds(root: Path, ref: str) -> str:
         (
             "Turn-timeout hit rate",
             f"`> {timeout_pct}`",
-            f"Flags compliant runs where more than {timeout_pct} of scored attempts ended at "
-            f'`stop_reason="{TIMEOUT_STOP_REASON}"`.',
+            f"Flags compliant runs where more than {timeout_pct} of scored attempts ended at a timeout "
+            f'(`stop_reason="{TIMEOUT_STOP_REASON}"` or `"{TOOL_TIME_STOP_REASON}"`).',
             thresholds_link,
         ),
         (
