@@ -160,6 +160,7 @@ class SourceOrigin(StrEnum):
     EVALCHEMY = "Evalchemy"
     FACET_TERMINAL = "FACET-Terminal"
     FWEINDEL = "FWeindel"
+    FINEENVS = "FineEnvs"
     GOEDEL_LM = "GoedelLM"
     GOOGLE_DEEPMIND = "google-deepmind"
     GPQA = "GPQA"
