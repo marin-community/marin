@@ -1,0 +1,162 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Deterministic, eval-disjoint vocabularies for the LCE synthetic generators.
+
+Every identifier is derived from a hash of ``(VOCAB_VERSION, namespace, split,
+index)``, so a rerun reproduces the same names and a version bump rotates them.
+Names are syllable assemblies with consonant clusters that english text rarely
+produces, which keeps them clear of eval entity lists and ordinary prose.
+
+Splits hash in a split salt, so the ``dev`` and ``train`` name spaces are
+distinct and a template-memorized model is not scored by a leaked vocabulary.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import random
+from collections.abc import Sequence
+
+VOCAB_VERSION = "2026.12.19.v1"
+
+# Indices per split. The windows are wide enough that a shard never exhausts one.
+SPLIT_INDEX_BASE = {"train": 0, "dev": 500_000, "internal_test": 900_000}
+SPLIT_SALT = {"train": "t", "dev": "d", "internal_test": "i"}
+
+ONSETS = (
+    "b",
+    "d",
+    "f",
+    "g",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "r",
+    "s",
+    "t",
+    "v",
+    "z",
+    "br",
+    "dr",
+    "gl",
+    "kr",
+    "pl",
+    "sk",
+    "tr",
+    "vl",
+    "zh",
+    "thr",
+    "skr",
+)
+VOWELS = ("a", "e", "i", "o", "u", "ae", "ei", "ou", "ia")
+CODAS = ("b", "d", "g", "k", "l", "m", "n", "r", "s", "t", "x", "sk", "rn", "lt")
+
+# Subject identifiers are built in one namespace: ``svc-kvarn``.
+SUBJECT_NAMESPACE = "svc"
+
+# A metric's unit is part of its identity; sampling them independently produced
+# "p99_latency_ms: 988 events/min", which is not text a reader could trust.
+METRIC_UNITS = {
+    "p50_latency_ms": "ms",
+    "p99_latency_ms": "ms",
+    "error_rate_bps": "bps",
+    "queue_depth": "rows",
+    "replica_count": "replicas",
+    "commit_lag_s": "s",
+    "checkpoint_bytes": "MiB",
+    "gc_pause_ms": "ms",
+    "retry_budget": "retries",
+    "ingest_rows": "rows",
+}
+METRIC_NAMES = tuple(METRIC_UNITS)
+# Ticket indices stay below this bound; the ticket id is the digest's low six hex digits.
+TICKET_INDEX_BOUND = 10_000_000
+STATES = ("open", "mitigated", "closed", "superseded")
+SEVERITIES = ("S1", "S2", "S3", "S4")
+PARAM_NAMES = (
+    "max_conn",
+    "cache_ttl_s",
+    "batch_rows",
+    "lease_s",
+    "shard_count",
+    "flush_bytes",
+)
+
+
+def _digest(*parts: str) -> int:
+    return int.from_bytes(hashlib.blake2s("|".join(parts).encode(), digest_size=8).digest(), "big")
+
+
+def _syllable_word(digest: int, syllables: int) -> str:
+    word = ""
+    state = digest
+    for _ in range(syllables):
+        word += ONSETS[state % len(ONSETS)]
+        state //= len(ONSETS)
+        word += VOWELS[state % len(VOWELS)]
+        state //= len(VOWELS)
+        word += CODAS[state % len(CODAS)]
+        state //= len(CODAS)
+    return word
+
+
+def codename(namespace: str, index: int, *, syllables: int = 2) -> str:
+    """A stable pseudo-word for ``(namespace, index)``, e.g. ``trobliask``."""
+    return _syllable_word(_digest(VOCAB_VERSION, namespace, str(index)), syllables)
+
+
+def subject_id(namespace: str, split: str, index: int) -> str:
+    """A subject identifier in a split-private namespace, e.g. ``svc-trobliask``."""
+    local = SPLIT_INDEX_BASE[split] + index
+    body = codename(f"{namespace}:{SPLIT_SALT[split]}", local)
+    return f"{namespace}-{body}"
+
+
+def ticket_id(split: str, index: int) -> str:
+    """A split-private ticket identifier, e.g. ``TKT-4F91C2``."""
+    digest = _digest(VOCAB_VERSION, "ticket", SPLIT_SALT[split], str(index))
+    return f"TKT-{digest % 0xFFFFFF:06X}"
+
+
+def version_string(index: int) -> str:
+    """A semver triple used as a confusability discriminator."""
+    digest = _digest(VOCAB_VERSION, "version", str(index))
+    return f"v{1 + digest % 4}.{(digest // 17) % 20}.{(digest // 331) % 20}"
+
+
+def hash_prefix(split: str, index: int) -> str:
+    """The anti-hallucination prefix (lowercase hex, 8 chars)."""
+    digest = _digest(VOCAB_VERSION, "hash", SPLIT_SALT[split], str(index))
+    return f"{digest:016x}"[:8]
+
+
+def next_ticket_index(rng: random.Random) -> int:
+    """A random ticket index; keeps every generator inside ``TICKET_INDEX_BOUND``."""
+    return rng.randrange(TICKET_INDEX_BOUND)
+
+
+def hash_for_seed(split: str, seed: int) -> str:
+    """The anti-hallucination prefix for one sample seed."""
+    return hash_prefix(split, seed % 10**12)
+
+
+def unit_for(metric: str) -> str:
+    return METRIC_UNITS[metric]
+
+
+def choose(options: Sequence[str], digest: int) -> str:
+    """Pick from ``options`` deterministically for a caller-supplied digest."""
+    return options[digest % len(options)]
+
+
+def digest_of(*parts: object) -> int:
+    """A stable integer digest over printable parts, for deterministic choices."""
+    return _digest(VOCAB_VERSION, *(str(part) for part in parts))
+
+
+def build_subject_pool(split: str, count: int) -> list[str]:
+    """``count`` subject identifiers for ``split``, in stable order."""
+    return [subject_id(SUBJECT_NAMESPACE, split, index) for index in range(count)]
