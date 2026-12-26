@@ -26,7 +26,6 @@ dependencies = [
     "jaxtyping>=0.2.20",
     "jmp>=0.0.4",
     "safetensors>=0.4.3",
-    "aqtp>=0.8.2",
 ]
 dynamic =[ "version" ]
 

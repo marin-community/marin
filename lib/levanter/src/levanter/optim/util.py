@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
+import functools
 from typing import Any, Callable, Literal, TypeVar
 
 import chex
@@ -19,10 +20,36 @@ from haliax.nn import Linear
 
 from levanter.models.linear import has_linear_like_marker
 import levanter.tracker
-from levanter.utils.tree_utils import scan_aware_tree_map
+from levanter.layers.stacked import ArrayStacked, layer_in_axes
 
 
 T = TypeVar("T")
+
+
+def scan_aware_tree_map(fn, tree, *rest, is_leaf: Callable[[Any], bool] | None = None):
+    """Apply a pytree transform independently to each layer of scanned modules.
+
+    Supports native ``ArrayStacked`` and named ``haliax.nn.Stacked`` containers,
+    preserving their structure and treating named arrays as leaves.
+    """
+
+    def stop_at(node):
+        return isinstance(node, ArrayStacked) or (is_leaf is not None and is_leaf(node))
+
+    mapped_fn = functools.partial(scan_aware_tree_map, fn, is_leaf=is_leaf)
+
+    def apply(node, *others):
+        if isinstance(node, ArrayStacked):
+            bodies = (node.stacked, *[other.stacked for other in others])
+            in_axes = tuple(
+                layer_in_axes(body, node.num_layers, is_array_like=lambda leaf: isinstance(leaf, jax.Array))
+                for body in bodies
+            )
+            inner = jax.vmap(mapped_fn, in_axes=in_axes)(*bodies)
+            return dataclasses.replace(node, stacked=inner)
+        return fn(node, *others)
+
+    return hax.tree_util.scan_aware_tree_map(apply, tree, *rest, is_leaf=stop_at)
 
 
 def is_linear_like_module(node: Any) -> bool:

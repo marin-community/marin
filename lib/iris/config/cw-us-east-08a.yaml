@@ -100,6 +100,8 @@ auth:
   # remaining non-openathena identities are interactive principals.
   allowed_submitters:
     - principal:human-080
+    - principal:human-088
+    - principal:human-089
     - "*@openathena.ai"
     - wg0420@princeton.edu
     - percyliang@gmail.com
