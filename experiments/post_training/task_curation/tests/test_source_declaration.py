@@ -24,7 +24,7 @@ from finestore.rl.licenses import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.datasets.skyrl import math, preference
+from experiments.post_training.task_curation.datasets.skyrl import hardmath, preference
 from experiments.post_training.task_curation.datasets.upstream_licenses import UPSTREAM_LICENSES
 from experiments.post_training.task_curation.source import (
     DEPRECATED_TAG,
@@ -205,7 +205,7 @@ def test_status_prefers_deprecated_then_excluded_then_inventory():
 
 def test_a_repackager_is_admitted_through_its_declared_upstream_lineage():
     """HARDMath's card names no license; admission rests on the MIT upstream at its pin."""
-    source = math.math_source(next(item for item in math.SOURCES if item.name == "hardmath"))
+    source = hardmath.sources()[0]
     assert source.dataset is not None
     repackaged = RlDataSource(
         pipeline=source.pipeline,
@@ -245,7 +245,7 @@ def test_a_repackager_is_admitted_through_its_declared_upstream_lineage():
 
 def test_a_repackager_with_its_own_custom_terms_is_not_admitted_by_its_permissive_upstream():
     """A repackager's own custom license escalates; a permissive upstream does not override it."""
-    source = math.math_source(next(item for item in math.SOURCES if item.name == "hardmath"))
+    source = hardmath.sources()[0]
     assert source.dataset is not None
     repackaged = RlDataSource(
         pipeline=source.pipeline,
