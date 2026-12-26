@@ -148,9 +148,14 @@ class _Conversation:
         if self.pending is not None:
             # Token evidence belongs to the attempt even if the harness did not finish handling the turn.
             steps = (*steps, replace(self.pending, transition=incomplete))
+        messages = [dict(message) for message in self.messages]
+        for step in steps:
+            reasoning = step.turn.metadata.get("reasoning")
+            if reasoning and "reasoning" not in messages[step.message_index]:
+                messages[step.message_index]["reasoning"] = reasoning
         prompt = self.trace.prompt if self.unserved_prompt is None else self.unserved_prompt
         return ConversationRecord(
-            tuple(self.messages),
+            tuple(messages),
             prompt,
             self.trace.response,
             self.trace.loss_mask,

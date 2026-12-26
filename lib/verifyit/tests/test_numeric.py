@@ -140,3 +140,30 @@ def test_float_numeric_grader_preserves_binary_subtraction(expected, candidate, 
     result = grade_math.grade_numeric_candidate_float(expected, candidate, tolerance_abs=tolerance)
     assert (result.status, result.reward) == (Status.SCORED, reward)
     assert result.detail == {"extracted": candidate, "expected": expected}
+
+
+@pytest.mark.parametrize(
+    "expected,candidate,scale,want",
+    [
+        ("-4.95861", "-5.95", 3.0, 0.8436),
+        ("10.0", "10.0", 3.0, 1.0),
+        ("10.0", "11.0", 3.0, 0.9566),
+        ("10.0", "15.0", 3.0, 0.4251),
+        ("10.0", "20.0", 3.0, 0.0993),
+        ("0", "0.5", 3.0, 0.4250960349422805),
+        ("1.0", "1e9", 3.0, 0.0),
+    ],
+)
+def test_numeric_sech_scale_matches_envcommons_adme(tmp_path, expected, candidate, scale, want):
+    spec = NumericSpec(expected, tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=scale)
+    _answer(tmp_path, candidate)
+    result = dispatch(spec, tmp_path, tmp_path)
+    assert result.status == Status.SCORED
+    assert result.reward == pytest.approx(want, abs=1e-6)
+
+
+@pytest.mark.parametrize("bad_scale", [0.0, -3.0, float("inf"), float("nan")])
+def test_numeric_sech_scale_rejects_nonpositive_or_nonfinite(tmp_path, bad_scale):
+    spec = NumericSpec("1.0", tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=bad_scale)
+    _answer(tmp_path, "1.0")
+    assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK
