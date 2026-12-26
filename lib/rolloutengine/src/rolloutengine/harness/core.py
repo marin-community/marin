@@ -85,11 +85,20 @@ class ModelSession(Protocol):
     raises, so a harness that asks again in a loop does not stop other attempts.
     """
 
-    async def start(self, prompt: Prompt) -> ModelTurn:
+    async def start(
+        self,
+        prompt: Prompt,
+        *,
+        observations: tuple[dict[str, Any], ...] = (),
+        tool_actions: tuple[ToolAction, ...] = (),
+    ) -> ModelTurn:
         """Start a new conversation with ``prompt`` and return the model's turn.
 
         A later ``start`` replaces the chat, for example after the harness makes its history shorter or
-        changes its tools. The rollout keeps the earlier conversations.
+        changes its tools. The rollout keeps the earlier conversations. ``observations`` are messages that the
+        engine does not send as new observations, such as ones a restarting agent already put in ``prompt``;
+        they end the last turn's step. ``tool_actions`` are the calls of the completed turn that this request
+        answers, for the optional stall limit.
         """
         ...
 
@@ -106,8 +115,7 @@ class ModelSession(Protocol):
         ``token_ids`` pins the exact tokens of the next prompt. They must start with the tokens served so far:
         under ``TraceMode.EXACT_TOKENS``, other tokens break the token contract before the request is sent.
         ``options`` supplies the full options for the request. Only the output limits may change.
-        Supply one ``tool_actions`` entry per tool result in ``observations``, in the same order,
-        to apply the optional stall limit to the calls and result contents.
+        ``tool_actions`` are the completed turn's calls, to apply the optional stall limit.
         """
         ...
 
