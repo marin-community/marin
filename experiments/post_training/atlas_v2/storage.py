@@ -6,8 +6,10 @@
 import hashlib
 import io
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO, Protocol
 from uuid import uuid4
 
@@ -18,6 +20,10 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.post_training.atlas_v2.models import IntegrityError, sha256_bytes
 
 ARCHIVE_CHUNK_BYTES = 8 * 1024 * 1024
+
+
+class MissingObjectError(IntegrityError):
+    """Raised when an expected immutable object does not exist in storage."""
 
 
 class ObjectStore(Protocol):
@@ -33,6 +39,8 @@ class ObjectStore(Protocol):
     ) -> tuple[str, str]: ...
 
     def read_bytes_verified(self, uri: str, expected_sha256: str) -> bytes: ...
+
+    def open_verified_file(self, uri: str, expected_sha256: str) -> AbstractContextManager[Path]: ...
 
     def write_stream_immutable(
         self,
@@ -131,11 +139,30 @@ class BaseObjectStore:
     def read_bytes_verified(self, uri: str, expected_sha256: str) -> bytes:
         data = self._read_raw_if_exists(uri)
         if data is None:
-            raise IntegrityError(f"Object not found: {uri}")
+            raise MissingObjectError(f"Object not found: {uri}")
         digest = sha256_bytes(data)
         if digest != expected_sha256:
             raise IntegrityError(f"Read integrity failure for {uri}: expected {expected_sha256}, got {digest}")
         return data
+
+    @contextmanager
+    def open_verified_file(self, uri: str, expected_sha256: str) -> Iterator[Path]:
+        """Stream an object to a temporary file and verify its SHA-256 before yielding the path."""
+        with TemporaryDirectory(prefix="atlas-verified-") as directory:
+            target = Path(directory) / "object"
+            hasher = hashlib.sha256()
+            source = self._path(uri)
+            try:
+                with source.open("rb") as reader, target.open("wb") as writer:
+                    while chunk := reader.read(ARCHIVE_CHUNK_BYTES):
+                        hasher.update(chunk)
+                        writer.write(chunk)
+            except FileNotFoundError as error:
+                raise MissingObjectError(f"Object not found: {uri}") from error
+            digest = hasher.hexdigest()
+            if digest != expected_sha256:
+                raise IntegrityError(f"Read integrity failure for {uri}: expected {expected_sha256}, got {digest}")
+            yield target
 
     def write_json_immutable(self, uri: str, payload: Any) -> tuple[str, str]:
         data = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
@@ -183,3 +210,14 @@ class LocalObjectStore(BaseObjectStore):
         if not target.is_relative_to(root_resolved):
             raise IntegrityError(f"URI escapes store root: {uri}")
         return StoragePath.parse(str(target))
+
+    @contextmanager
+    def open_verified_file(self, uri: str, expected_sha256: str) -> Iterator[Path]:
+        path = Path(str(self._path(uri)))
+        if not path.is_file():
+            raise MissingObjectError(f"Object not found: {uri}")
+        with path.open("rb") as reader:
+            digest = hashlib.file_digest(reader, "sha256").hexdigest()
+        if digest != expected_sha256:
+            raise IntegrityError(f"Read integrity failure for {uri}: expected {expected_sha256}, got {digest}")
+        yield path

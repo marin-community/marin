@@ -144,7 +144,8 @@ def _make_handler(db: AtlasDb, pinned_load_id: str | None) -> type[BaseHTTPReque
                     self._send_json(200, project_api_assessment(db, load_id, source_id))
                     return
                 if route == "/api/difficulty":
-                    self._send_json(200, {"load_id": load_id, "seals": []})
+                    seal = db.get_difficulty_seal(load_id)
+                    self._send_json(200, {"load_id": load_id, "seals": [seal] if seal is not None else []})
                     return
                 if route == "/api/curriculum":
                     self._send_json(200, {"load_id": load_id, "nodes": []})
