@@ -127,16 +127,20 @@ def atlas_ground_truth_source_ids(connection: Connection) -> list[str] | None:
     """Return top-level Available source IDs from Atlas v2 ground truth, or None if unavailable."""
     if not inspect(connection).has_table("atlas_v2_source_registry"):
         return None
-    rows = connection.execute(
-        text(
-            """
+    rows = (
+        connection.execute(
+            text(
+                """
             SELECT source_id
             FROM atlas_v2_source_registry
             WHERE status = 'Available' AND parent_source_id IS NULL
             ORDER BY source_id
             """
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if not rows:
         return None
     allowed: set[str] = set()
@@ -460,7 +464,8 @@ def source_restrictions(rows: list[dict[str, Any]]) -> dict[str, DataRestriction
 CONFIDENCE_SQL = """
 SELECT metric,subject_id,node_id,instances FROM curriculum_confidence
 WHERE load_id=:load_id AND scope_id=:scope_id
-AND (CAST(:atlas_ground_truth AS TEXT[]) IS NULL OR scope_id LIKE '@%' OR scope_id = ANY(CAST(:atlas_ground_truth AS TEXT[])))
+AND (CAST(:atlas_ground_truth AS TEXT[]) IS NULL OR scope_id LIKE '@%'
+     OR scope_id = ANY(CAST(:atlas_ground_truth AS TEXT[])))
 AND (:intended_use='all' OR scope_id LIKE '@%' OR EXISTS (
     SELECT 1 FROM curriculum_sources s WHERE s.load_id=:load_id AND s.source_id=:scope_id
     AND s.alignment->>'intended_use'=:intended_use))
@@ -667,7 +672,9 @@ def invariant_document(
         "release_id": metadata["release_id"],
         "taxonomy": metadata["manifest"]["nodes"],
         "views": {
-            use: coverage_document(query, metadata, CoverageQuery(use, "", metadata["release_id"]), "", atlas_ground_truth)
+            use: coverage_document(
+                query, metadata, CoverageQuery(use, "", metadata["release_id"]), "", atlas_ground_truth
+            )
             for use in ("all", "train", "eval")
         },
         "sources": [
@@ -686,7 +693,9 @@ def register_curriculum_routes(api: FastAPI, engine: Engine) -> None:
     def invariants(release: str = "") -> dict[str, Any]:
         with engine.connect() as connection:
             ground_truth = atlas_ground_truth_source_ids(connection)
-            return invariant_document(partial(connection_rows, connection), loaded_release(connection, release), ground_truth)
+            return invariant_document(
+                partial(connection_rows, connection), loaded_release(connection, release), ground_truth
+            )
 
     @api.get("/curriculum/releases")
     def releases() -> dict[str, Any]:
