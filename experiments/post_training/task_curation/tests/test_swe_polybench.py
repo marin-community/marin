@@ -67,7 +67,9 @@ def test_the_task_runs_in_the_released_image_and_its_own_test_command():
     environment = task.environment_requirements
     assert environment.docker_image == f"{swe_polybench.RELEASE_IMAGE.format(instance=INSTANCE)}@{DIGEST}"
     assert environment.working_directory == "/testbed"
-    assert environment.setup_commands[0].endswith("git rev-parse HEAD > /tmp/swe-polybench-base-commit")
+    setup = environment.setup_commands[0]
+    assert "echo missing" in setup
+    assert "git checkout --force --quiet 0adcdc80d5ef3a40086a8abd6e2f55164a7c2597" in setup
     assert isinstance(task.grader, ScriptGrader)
     assert isinstance(task.grader.placement, AgentMachine)
     assert task.grader.argv == ("python3", "/tests/swe_polybench_grade.py", "/tests", "/testbed")
@@ -229,16 +231,22 @@ def _config(repository: Path, base_commit: str, root: Path, *, parser: str = "mo
     }
 
 
-def _grade(root: Path, repository: Path, config: dict) -> str:
+def _run_grade(root: Path, repository: Path, config: dict) -> subprocess.CompletedProcess:
     tests = root / "tests"
     tests.mkdir(parents=True, exist_ok=True)
     (tests / "swe_polybench_grade.py").write_bytes((swe_polybench.HERE / "swe_polybench_grade.py").read_bytes())
     (tests / "config.json").write_text(json.dumps(config))
-    logs = root / "logs"
-    subprocess.run(
-        ("python3", str(tests / "swe_polybench_grade.py"), str(tests), str(repository), str(logs)), check=True
+    return subprocess.run(
+        ("python3", str(tests / "swe_polybench_grade.py"), str(tests), str(repository), str(root / "logs")),
+        check=True,
+        capture_output=True,
+        text=True,
     )
-    return (logs / "reward.txt").read_text().strip()
+
+
+def _grade(root: Path, repository: Path, config: dict) -> str:
+    _run_grade(root, repository, config)
+    return (root / "logs/reward.txt").read_text().strip()
 
 
 def test_the_verifier_rewards_a_passing_report_and_zero_for_a_failing_one(tmp_path):
@@ -299,3 +307,21 @@ def test_the_shipped_verifier_and_its_configuration_grade_the_task_they_belong_t
     )
     assert (logs / "reward.txt").read_text().strip() == "1"
     assert FAIL_TO_PASS[0] in (logs / "test_output.txt").read_text()
+
+
+def test_the_verifier_grades_an_image_that_ships_no_git_checkout(tmp_path):
+    """Some released images carry the repository without its Git directory."""
+    repository, commit = _fixture_repository(tmp_path, MOCHA_PASS)
+    subprocess.run(("rm", "-rf", str(repository / ".git")), check=True)
+    config = _config(repository, commit, tmp_path)
+    assert _grade(tmp_path, repository, config) == "1"
+    report = (tmp_path / "logs/control_report.txt").read_text()
+    assert "no git checkout" in report
+
+
+def test_the_verifier_prints_why_a_control_failed(tmp_path):
+    """A failed control must explain itself in the job's output, which is all the operator sees."""
+    repository, commit = _fixture_repository(tmp_path, MOCHA_FAIL)
+    completed = _run_grade(tmp_path, repository, _config(repository, commit, tmp_path))
+    assert "F2P\tmissing\tadds a snippet argument" in completed.stdout
+    assert "--- suite output head ---" in completed.stdout
