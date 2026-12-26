@@ -66,9 +66,8 @@ CARD_SHA256 = "3a9ffcfc3328b5d0c433a64747354734c680aabc6e6348476f58e733368e83e2"
 """The pinned dataset card, whose ``license: mit`` declaration the receipt quotes."""
 LICENSE = "mit"
 RELEASE_IMAGE = "ghcr.io/timesler/swe-polybench.eval.x86_64.{instance}"
-PUBLISHED_IMAGES = json.loads((HERE / "swe_polybench_images.json").read_text(encoding="utf-8"))
-"""Each published instance's release tag and manifest digest, resolved in-region by
-[swe_polybench_images](swe_polybench_images.py). Instances the release did not publish are absent."""
+IMAGE_TAGS = ("v1.1", "v1.0", "latest")
+"""The tags the release published, newest first; the first that resolves is pinned."""
 VERSION = "2026.12.26.2"
 GRADE_SCRIPT = "swe_polybench_grade.py"
 WORKDIR = "/testbed"
@@ -110,6 +109,24 @@ ID_PREVIEW = 40
 PATCH_BUDGET_BYTES = 600_000
 """A verifier's resources hold both patches and must stay inside the 1 MB resource budget."""
 WORKDIR_RE = re.compile(r"(?m)^\s*WORKDIR\s+(\S+)")
+
+
+@dataclass(frozen=True)
+class PublishedImage:
+    """One instance's released image: the tag it was published under and its manifest digest."""
+
+    tag: str
+    digest: str
+
+
+def _published_images() -> dict[str, PublishedImage]:
+    """Read the pinned fixture that [swe_polybench_images](swe_polybench_images.py) resolves in-region."""
+    payload = json.loads((HERE / "swe_polybench_images.json").read_text(encoding="utf-8"))
+    return {instance: PublishedImage(tag=entry["tag"], digest=entry["digest"]) for instance, entry in payload.items()}
+
+
+PUBLISHED_IMAGES = _published_images()
+"""Instances the release published an image for, keyed by instance id. Unpublished instances are absent."""
 
 
 @dataclass(frozen=True)
@@ -248,17 +265,9 @@ def _verifier_resources(state: ConversionState) -> tuple:
     )
 
 
-def _image(instance_id: str) -> dict[str, str] | None:
-    """The release tag and manifest digest of the image the release published for this instance."""
-    return PUBLISHED_IMAGES.get(instance_id)
-
-
 def conversion_state(data: dict) -> ConversionState:
     """Read the fields every later stage of the conversion needs from one released row."""
-    language = {
-        "JavaScript": "javascript",
-        "TypeScript": "typescript",
-    }[str(data["language"])]
+    language = LANGUAGE_TAG[str(data["language"])]
     dockerfile = str(data.get("Dockerfile") or "")
     match = WORKDIR_RE.search(dockerfile)
     return ConversionState(
@@ -284,8 +293,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     defect = _find_rejection(data)
     if defect is not None:
         return source_defect(defect, str(data.get("instance_id") or ""))
-    digest = _image(str(data["instance_id"]))
-    if digest is None:
+    image = PUBLISHED_IMAGES.get(str(data["instance_id"]))
+    if image is None:
         return source_defect("image_not_published", str(data["instance_id"]))
     state = conversion_state(data)
     task = TaskSpec(
@@ -294,7 +303,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         context=ConversationInput(events=(TextMessage(role="user", content=_instruction(state)),)),
         environment_requirements=EnvironmentRequirements(
             command_semantics=CommandSemantics.LINUX_PROCESS,
-            docker_image=f"{RELEASE_IMAGE.format(instance=state.instance_id.lower())}@{digest['digest']}",
+            docker_image=f"{RELEASE_IMAGE.format(instance=state.instance_id.lower())}@{image.digest}",
             working_directory=state.workdir,
             setup_commands=(_setup_command(state.workdir),),
             network=NetworkPolicy.ALLOW,
