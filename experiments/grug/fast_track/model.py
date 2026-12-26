@@ -381,6 +381,9 @@ class GrugModelConfig:
     back) and averages its ``n`` passes through the same MLP. 0: the standard single-query gate."""
     attn_res_mlp_query_bias: float = 2.0
     """Initial logit bias of each ``attn_res_mlp_queries`` query on its own source age (0 elsewhere)."""
+    attn_res_mlp_bias_ages: tuple[int, ...] = ()
+    """The source age each ``attn_res_mlp_queries`` query starts biased toward, one per query (-1: no bias, a
+    uniform start). Empty: query ``j`` toward age ``j``."""
     attn_res_query_mult: float = 1.0
     """Every AttnRes query is used as ``attn_res_query_mult * q``: with Adam this scales the queries' effective
     learning rate by the multiplier (0 freezes them at their zero init, a uniform mix)."""
@@ -519,6 +522,9 @@ class GrugModelConfig:
                 raise ValueError("attn_res_mlp_queries needs attn_res without attn_res_plain_sum")
             if self.attn_res_mlp_queries < 0:
                 raise ValueError(f"attn_res_mlp_queries must be >= 0, got {self.attn_res_mlp_queries}")
+            ages = self.attn_res_mlp_bias_ages
+            if ages and (len(ages) != self.attn_res_mlp_queries or not all(-1 <= a <= self.num_layers for a in ages)):
+                raise ValueError(f"attn_res_mlp_bias_ages {ages} must give one age in -1..num_layers per query")
         if self.attn_res_kv_layers:
             if not self.attn_res:
                 raise ValueError("attn_res_kv_layers needs attn_res")
@@ -1565,7 +1571,11 @@ class Block(eqx.Module):
             ),
             attn_res_mlp_age_bias=(
                 reshard(
-                    _mlp_age_bias_init(cfg.attn_res_mlp_queries, cfg.num_layers + 1, cfg.attn_res_mlp_query_bias),
+                    _mlp_age_bias_init(
+                        cfg.attn_res_mlp_bias_ages or tuple(range(cfg.attn_res_mlp_queries)),
+                        cfg.num_layers + 1,
+                        cfg.attn_res_mlp_query_bias,
+                    ),
                     P(None, None),
                 )
                 if cfg.attn_res_mlp_queries
@@ -1841,10 +1851,11 @@ def _gate_z(logits: list[jax.Array]) -> jax.Array:
     return jnp.mean(jnp.square(jax.nn.logsumexp(jnp.stack(logits), axis=0)))
 
 
-def _mlp_age_bias_init(num_queries: int, num_ages: int, bias: float) -> jax.Array:
-    """``[n, A]`` logit bias over source age (0 = newest source): query ``j`` gets ``bias`` at age ``j``."""
+def _mlp_age_bias_init(bias_ages: tuple[int, ...], num_ages: int, bias: float) -> jax.Array:
+    """``[n, A]`` logit bias over source age (0 = newest source): query ``j`` gets ``bias`` at age ``bias_ages[j]``
+    (none for -1)."""
     ages = jnp.arange(num_ages)[None, :]
-    return jnp.where(ages == jnp.arange(num_queries)[:, None], bias, 0.0).astype(jnp.float32)
+    return jnp.where(ages == jnp.asarray(bias_ages)[:, None], bias, 0.0).astype(jnp.float32)
 
 
 @named_call
