@@ -95,19 +95,28 @@ def _grade_python_cases(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Re
         or spec.float_tolerance != 1e-6
     ):
         raise InvalidTask("python-case grading takes no command, build, special judge or shell comparison")
+    per_case_timeout = spec.per_case_timeout
+    if (
+        isinstance(per_case_timeout, bool)
+        or not isinstance(per_case_timeout, int | float)
+        or not math.isfinite(per_case_timeout)
+        or not float(per_case_timeout).is_integer()
+        or per_case_timeout < 1
+    ):
+        raise InvalidTask("the python-case runner takes a whole number of seconds per case")
+    timeout = int(per_case_timeout)
     cases_path = tests_dir / spec.cases
     if not cases_path.is_file():
         raise InvalidTask(f"case document not found: {cases_path}")
     try:
         source = json.loads(read_text(cases_path))
         cases = json.loads(_livecodebench().normalize_lcb_ground_truth(source))
-    except ValueError as error:
+    except (TypeError, ValueError) as error:
+        # The evaluator reports a layout it cannot read as TypeError or ValueError, depending on the
+        # field; both describe the task's document, not a failure of the grader.
         raise InvalidTask(f"case document is not a valid LiveCodeBench layout: {error}") from error
     if len(cases) < spec.min_cases:
         raise InvalidTask(f"python-case grading needs at least {spec.min_cases} cases, found {len(cases)}")
-    timeout = int(spec.per_case_timeout)
-    if float(timeout) != spec.per_case_timeout or timeout < 1:
-        raise InvalidTask("the python-case runner takes a whole number of seconds per case")
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
@@ -118,7 +127,8 @@ def _grade_python_cases(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Re
 
 
 def _livecodebench():
-    # The evaluator needs numpy and pandas, which only the Python-case runner installs.
+    # The evaluator needs numpy and pandas, which the livecodebench extra provides; the shell runner
+    # stays importable without them.
     from verifyit.modes import livecodebench  # noqa: PLC0415
 
     return livecodebench

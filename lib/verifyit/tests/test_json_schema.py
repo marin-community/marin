@@ -4,7 +4,7 @@
 import json
 
 import pytest
-from verifyit.candidate import candidate_spec
+from verifyit.candidate import candidate_spec, grade_candidate
 from verifyit.grade import InvalidTask, Status
 from verifyit.modes import grade_json_schema
 from verifyit.spec import JsonSchemaSpec, SchemaFormat, SchemaResponse
@@ -410,3 +410,13 @@ def test_the_candidate_path_grades_the_serialized_final_action():
     action = json.dumps(_action("call", "report", {"count": 3}))
     verdict = grade_json_schema.grade_json_resource_candidate(spec, action, schema)
     assert verdict.reward == 1.0
+
+
+def test_a_serialized_action_with_a_reasoning_delimiter_grades_the_same_in_process(tmp_path):
+    schema = {"type": "object", "required": ["note"], "properties": {"note": {"type": "string"}}}
+    action = json.dumps(_action("call", "report", {"note": "the reply said </think> and continued"}))
+    tests, workspace = _staged(tmp_path, schema, action)
+    spec = JsonSchemaSpec(response=SchemaResponse.TOOL_CALL)
+    staged = grade_json_schema.grade(spec, tests, workspace)
+    in_process = grade_candidate(spec, action, {spec.schema: json.dumps(schema).encode()})
+    assert (staged.reward, staged.status) == (in_process.reward, in_process.status) == (1.0, Status.SCORED)
