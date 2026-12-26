@@ -1758,7 +1758,9 @@ async def close_group_members(
         for monitor in monitors:
             if not monitor.done():
                 monitor.cancel()
-        failures.extend(_teardown_failures(await asyncio.gather(*monitors, return_exceptions=True)))
+        # A monitor ends with whatever ended the machine, so its result is discarded
+        # rather than reported as a teardown failure.
+        await asyncio.gather(*monitors, return_exceptions=True)
     finally:
         if admission is not None and admission_handle is not None:
             admission.release(admission_handle)
