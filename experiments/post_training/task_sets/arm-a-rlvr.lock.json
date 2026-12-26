@@ -1,0 +1,13 @@
+{
+  "content_sha256": "39e975b52e284df1367294809276b2f05bca9f6d3dea7bd62aa2c01b3864ab8c",
+  "definition_sha256": "9cfc169ae111c800b2a9f5dbe9f5cba1c78a267e8b287d9b07ecf1c2302ff465",
+  "held_out": {
+    "eval-lite": "2026.11.25.1"
+  },
+  "kind": "selection",
+  "rows": {
+    "skipped": 0,
+    "train": 185895
+  },
+  "version": "2026.12.22.1"
+}

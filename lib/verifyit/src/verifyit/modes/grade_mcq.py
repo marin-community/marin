@@ -1,10 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Grade a standalone option letter or the last ``Answer: X`` in the output.
+"""Grade a multiple-choice answer according to its ``McqExtraction`` mode.
 
-Answer lines may wrap the letter in boxes, markdown or brackets. A bare letter must
-occupy the entire stripped output; prose ending in a letter is not an answer.
+``ANSWER_LINE`` reads a standalone option letter or the last ``Answer: X`` line; ``FINAL_CHOICE``
+extracts one boxed, labeled, or bare option letter (or matching option text) from the final answer;
+``SUPERGPQA_REFERENCE`` and ``MEDMCQA_COT_REFERENCE`` match their benchmark runners.
 """
 
 import math
@@ -17,6 +18,17 @@ from pathlib import Path
 from verifyit.adapters.completion import final_text
 from verifyit.compat import StrEnum
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
+from verifyit.modes.extract import (
+    BOLD_MARKERS,
+    BOXED,
+    EMPHASIS,
+    brace_end,
+    collapse_whitespace,
+    extract_boxed,
+    last_line,
+    strip_math_delimiters,
+    unwrap_bold_answer,
+)
 from verifyit.spec import McqExtraction, McqSpec
 from verifyit.supergpqa_extraction import SUPERGPQA_LETTERS, supergpqa_reference_answer
 
@@ -27,6 +39,216 @@ WRAPPERS = re.compile(r"[*`_()\[\]]")
 # The trailing boundary is Marin's: lm-eval reads `Final Answer: Bone marrow` as B.
 MEDMCQA_FINAL_ANSWER = re.compile(r"Final Answer:\s*(?:\*\*)?\s*([A-D])(?![A-Za-z0-9])")
 MAX_OPTIONS = len(string.ascii_uppercase)
+
+_LATEX_TEXT_WRAPPERS = (r"\textbf", r"\text", r"\mathbf", r"\mathrm", r"\mathit", r"\mbox")
+_ENCLOSING_COMMANDS = (*_LATEX_TEXT_WRAPPERS, r"\boxed")
+_CLAIM_BODY = r"(?:the\s+)?(?:final\s+)?(?:correct\s+)?(?:answer|option|choice)(?:\s+is\s*:?|\s*:)"
+_CHOICE_CLAIM = re.compile(
+    rf"(?:^|[.?!,;]\s+)(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?{_CLAIM_BODY}\s*(?P<answer>.+)$",
+    re.IGNORECASE,
+)
+_ENCLOSED_LETTER = re.compile(r"^(?:\(\s*([A-Za-z])\s*\)|\[\s*([A-Za-z])\s*\]|([A-Za-z]))[.)]?$")
+_CONJUNCTIONS = r"(?i:or|and|but|instead|rather)"
+_CONJUNCTED_LETTER = re.compile(rf"\b{_CONJUNCTIONS}\b(?:\s+(?:option|choice|answer)\b)?[^\w]*([A-Z])(?![A-Za-z0-9])")
+"""A letter joined to a preceding conjunction, as in `\\boxed{D} or B`: a second stated answer."""
+_LEADING_CONJUNCTED_LETTER = re.compile(rf"(?<![A-Za-z0-9])([A-Za-z])(?![A-Za-z0-9])[^\w]*{_CONJUNCTIONS}\b")
+"""A letter joined to a following conjunction, as in `B or \\boxed{D}`."""
+_TRAILING_LETTER = re.compile(r"(?<![A-Za-z0-9])([A-Za-z])[)\]}*_$.,;:!\s]*$")
+"""A lone letter that ends the line, as in `\\boxed{D}, B` or `\\boxed{D} or b`."""
+_NOT_BEFORE = re.compile(r"(?i)\bnot$")
+"""A letter `not` excludes states no answer, so `\\boxed{D}, not B` reads as D alone."""
+_LABELED_CHOICE_PREFIX = re.compile(
+    r"^(?:\(\s*([A-Za-z])\s*\)|\[\s*([A-Za-z])\s*\]|([A-Za-z])[.)])\s*(?:[~:]|\\[\s,;:]|\s)*(.+)$",
+    re.DOTALL,
+)
+_LATEX_SPACES = re.compile(r"(?:\\(?:quad|qquad|,|;|:|\s)|~)+")
+_EMPHASIS_MARKS = re.compile("|".join(BOLD_MARKERS))
+
+
+def _boxed_spans(text: str) -> list[tuple[int, int]]:
+    """Start and end index of each outermost brace-balanced ``\\boxed{...}`` in ``text``, in order."""
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while (start := text.find(BOXED, pos)) >= 0:
+        end = brace_end(text, start + len(BOXED))
+        if end < 0:
+            break
+        spans.append((start, end + 1))
+        pos = end + 1
+    return spans
+
+
+def _all_boxed(text: str) -> list[str]:
+    """Brace-balanced contents of each outermost ``\\boxed{...}`` in ``text``, in order."""
+    return [text[start + len(BOXED) : end - 1].strip() for start, end in _boxed_spans(text)]
+
+
+def _strip_boxed(text: str) -> str:
+    """``text`` with every ``\\boxed{...}`` removed."""
+    pieces: list[str] = []
+    pos = 0
+    for start, end in _boxed_spans(text):
+        pieces.append(text[pos:start])
+        pos = end
+    pieces.append(text[pos:])
+    return "".join(pieces)
+
+
+def _leading_letter(text: str) -> str | None:
+    """The uppercase option letter ``text`` opens with after its wrappers; lowercase is prose."""
+    match = re.match(r"[\s(\[{*_$\\]*([A-Z])(?![A-Za-z0-9])", _strip_choice_wrappers(text))
+    return match.group(1) if match else None
+
+
+def _unwrap_latex_group(text: str, prefix: str) -> tuple[str, str] | None:
+    """If ``text`` starts with ``prefix{...}``, return ``(inner, rest)`` using balanced braces."""
+    if not text.startswith(prefix + "{"):
+        return None
+    body = len(prefix) + 1
+    end = brace_end(text, body)
+    if end < 0:
+        return None
+    return text[body:end].strip(), text[end + 1 :].strip()
+
+
+def _choice_prose(text: str) -> str:
+    """``text`` with math spans and LaTeX or Markdown decoration removed."""
+    value = re.sub(r"\$[^$]*\$", " ", text)
+    value = re.sub(r"\\[A-Za-z]+", " ", value)
+    return re.sub(r"[{}$*_]", " ", value)
+
+
+def _unboxed_choices(text: str) -> set[str]:
+    """Option letters ``text`` states outside a box.
+
+    A letter states a choice when an answer claim introduces it, when a conjunction joins
+    it, or when it ends the line. An article, an acronym, or a math variable does not.
+    """
+    cleaned = _choice_prose(text)
+    letters: set[str] = set()
+    if claim := _CHOICE_CLAIM.search(cleaned):
+        if (claimed := _leading_letter(claim.group("answer"))) is not None:
+            letters.add(claimed)
+    for match in _CONJUNCTED_LETTER.finditer(cleaned):
+        letters.add(match.group(1).upper())
+    for match in _LEADING_CONJUNCTED_LETTER.finditer(cleaned):
+        letters.add(match.group(1).upper())
+    for match in _TRAILING_LETTER.finditer(cleaned):
+        if _NOT_BEFORE.search(cleaned[: match.start()].rstrip(" ([")):
+            continue
+        letters.add(match.group(1).upper())
+    return letters
+
+
+def _strip_choice_wrappers(text: str) -> str:
+    """Strip enclosing math delimiters, Markdown emphasis, LaTeX text commands, and boxes."""
+    value = text.strip()
+    changed = True
+    while changed:
+        # A sentence-ending mark sits outside the wrapper, so it would hide the wrapper
+        # from the checks below: `The answer is $D$.` and `\textbf{(D)}.` are answers.
+        value = value.rstrip(".,;:").strip()
+        changed = False
+        unwrapped = unwrap_bold_answer(strip_math_delimiters(value))
+        for marker in EMPHASIS:
+            if unwrapped.startswith(marker) and unwrapped.endswith(marker) and len(unwrapped) > 2 * len(marker):
+                unwrapped = unwrapped[len(marker) : -len(marker)].strip()
+        if unwrapped != value:
+            value = unwrapped
+            changed = True
+            continue
+        for command in _ENCLOSING_COMMANDS:
+            group = _unwrap_latex_group(value, command)
+            if group is not None and not group[1]:
+                value = group[0]
+                changed = True
+                break
+    return value
+
+
+def _normalize_option_text(text: str) -> str:
+    """Normalize an option value for exact comparison after stripping LaTeX spacing/wrappers."""
+    value = _LATEX_SPACES.sub(" ", text)
+    value = _strip_choice_wrappers(value)
+    return collapse_whitespace(value).rstrip(".").strip()
+
+
+def _parse_choice_expression(expr: str, letters: tuple[str, ...], option_texts: tuple[str, ...]) -> str | None:
+    """Parse one candidate expression into a single option letter in ``letters``, or ``None``."""
+    cleaned = _strip_choice_wrappers(expr)
+    if not cleaned:
+        return None
+    # Standalone letter (with optional parentheses/brackets/period).
+    if match := _ENCLOSED_LETTER.fullmatch(cleaned):
+        letter = (match.group(1) or match.group(2) or match.group(3)).upper()
+        return letter if letter in letters else None
+    # Leading LaTeX-wrapped label followed by option text, e.g. `\textbf{(D)}~182`.
+    label_prefix: str | None = None
+    remainder = ""
+    for command in _LATEX_TEXT_WRAPPERS:
+        group = _unwrap_latex_group(cleaned, command)
+        if group is not None and group[1]:
+            inner_match = _ENCLOSED_LETTER.fullmatch(_strip_choice_wrappers(group[0]))
+            if inner_match is not None:
+                label_prefix = (inner_match.group(1) or inner_match.group(2) or inner_match.group(3)).upper()
+                remainder = _LATEX_SPACES.sub(" ", group[1]).lstrip(" :~").strip()
+                break
+    if label_prefix is None:
+        if prefix_match := _LABELED_CHOICE_PREFIX.fullmatch(cleaned):
+            label_prefix = (prefix_match.group(1) or prefix_match.group(2) or prefix_match.group(3)).upper()
+            remainder = prefix_match.group(4).strip()
+    if label_prefix is not None:
+        if label_prefix not in letters or not option_texts:
+            return None
+        expected_text = _normalize_option_text(option_texts[letters.index(label_prefix)])
+        if expected_text and _normalize_option_text(remainder) == expected_text:
+            return label_prefix
+        return None
+    # Option-text-only answer, e.g. `182` or `\boxed{182}`.
+    if option_texts:
+        normalized_expr = _normalize_option_text(cleaned)
+        matches = [
+            letters[idx] for idx, option in enumerate(option_texts) if _normalize_option_text(option) == normalized_expr
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def extract_final_choice(text: str, letters: tuple[str, ...], option_texts: tuple[str, ...]) -> str | None:
+    """Extract one option letter from the final answer of ``text``, failing closed on ambiguity.
+
+    Checks boxed expression(s) on the final line (requiring agreement when multiple boxes appear),
+    then an explicit answer/option claim on the final line, then the last ``\\boxed{...}`` earlier
+    in the response, and finally a bare choice or exact option text on the final line.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return None
+    line = last_line(stripped)
+    assert line is not None
+    # 1. Boxed expression(s) on the final line: all must parse and agree.
+    line_boxes = _all_boxed(line)
+    if line_boxes:
+        parsed = [_parse_choice_expression(box, letters, option_texts) for box in line_boxes]
+        if any(choice is None for choice in parsed):
+            return None
+        unique = set(parsed)
+        if len(unique) != 1:
+            return None
+        # A different option letter stated outside the boxes contradicts the boxed answer
+        # (`\boxed{D} or B`, `Answer: B, not \boxed{D}.`), so the line is ambiguous.
+        stated = _unboxed_choices(_strip_boxed(line)) & set(letters)
+        return parsed[0] if stated <= {parsed[0]} else None
+    # 2. Explicit answer/option claim on the final line (e.g. `The answer is (D).`, `Answer: **D**`).
+    #    Markdown emphasis can wrap the whole claim (`**The answer is D.**`), so it is removed first.
+    if claim := _CHOICE_CLAIM.search(_EMPHASIS_MARKS.sub("", line)):
+        return _parse_choice_expression(claim.group("answer"), letters, option_texts)
+    # 3. Last boxed expression earlier in the response.
+    if (boxed := extract_boxed(stripped)) is not None:
+        return _parse_choice_expression(boxed, letters, option_texts)
+    # 4. Bare final line (standalone letter, labeled option text, or exact option text).
+    return _parse_choice_expression(line, letters, option_texts)
 
 
 class LikelihoodScoring(StrEnum):
@@ -159,10 +381,13 @@ def validate_mcq(spec: McqSpec) -> None:
             raise InvalidTask("SuperGPQA reference extraction requires one option text per option")
     if spec.extraction is McqExtraction.MEDMCQA_COT_REFERENCE and spec.options != 4:
         raise InvalidTask(f"MedMCQA reference extraction requires 4 options, got {spec.options}")
+    if spec.extraction is McqExtraction.FINAL_CHOICE and spec.option_texts:
+        if len(spec.option_texts) != spec.options or not all(isinstance(text, str) for text in spec.option_texts):
+            raise InvalidTask("final_choice extraction requires one option text per option when option_texts is set")
 
 
 def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
-    """Score an extracted MCQ option letter, or the full response under a reference extraction."""
+    """Score an extracted option letter (``ANSWER_LINE``) or the full response for other modes."""
     validate_mcq(spec)
     letters = tuple(string.ascii_uppercase[: spec.options])
     expected = spec.expected.strip().upper()
@@ -172,6 +397,9 @@ def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
     if spec.extraction is McqExtraction.MEDMCQA_COT_REFERENCE:
         match = MEDMCQA_FINAL_ANSWER.search(final_text(candidate))
         answer = match.group(1) if match else None
+        return scored(float(answer == expected), extracted=answer, expected=expected)
+    if spec.extraction is McqExtraction.FINAL_CHOICE:
+        answer = extract_final_choice(final_text(candidate), letters, spec.option_texts)
         return scored(float(answer == expected), extracted=answer, expected=expected)
     extracted = candidate.strip().upper()
     if not extracted:
@@ -186,7 +414,11 @@ def grade(spec: McqSpec, tests_dir: Path, workspace: Path) -> Reward:
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
-    if spec.extraction in (McqExtraction.SUPERGPQA_REFERENCE, McqExtraction.MEDMCQA_COT_REFERENCE):
+    if spec.extraction in (
+        McqExtraction.SUPERGPQA_REFERENCE,
+        McqExtraction.MEDMCQA_COT_REFERENCE,
+        McqExtraction.FINAL_CHOICE,
+    ):
         return grade_mcq_candidate(spec, text)
     matches = answer_letters(text)
     if matches:

@@ -81,7 +81,8 @@ from levanter.compat.hf_checkpoints import (
     upload_to_hub,
 )
 from levanter.utils.cloud_utils import temp_dir_before_upload
-from levanter.utils.jax_utils import join_key, key_iterator, leaf_key_paths
+from levanter.utils.jax_utils import key_iterator
+from levanter.utils.tree_utils import join_key, leaf_key_paths
 from levanter.utils.logging import silence_transformer_nag
 
 
