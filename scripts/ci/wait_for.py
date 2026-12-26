@@ -443,6 +443,15 @@ def is_progress_placeholder(body: str) -> bool:
 
 def is_clean_verdict(body: str) -> bool:
     """Whether a body leads with a verdict that clears the whole review."""
+    # A pass can report no findings while the overall review still needs attention.
+    if re.search(r"\bsecurity:\s*(?:blocked|incomplete)\b", body, re.IGNORECASE):
+        return False
+    if "<!-- marin-holistic-review:" in body:
+        return (
+            re.findall(r"<!-- marin-review-result:(\S+) -->", body) == ["clean"]
+            and re.findall(r"<!-- marin-security-verdict:(\S+) -->", body) == ["clear"]
+            and "<!-- marin-holistic-verdict:needs-rework -->" not in body
+        )
     verdict = _CLEAN_RE.search(body[:_CLEAN_HEAD])
     if not verdict:
         return False

@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import optax
 from levanter.optim.config import OptimizerConfig
 from levanter.optim.util import CoefficientType
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 
 from experiments.grug.moe_hero_ep.adamh import scale_by_adamh
 from experiments.grug.moe_hero_ep.grugmuon_hero import _grug_scale_with_muon_hero, _target_named_sharding
