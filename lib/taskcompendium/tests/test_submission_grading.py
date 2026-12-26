@@ -55,7 +55,6 @@ from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.task_grading import grade_task
 from taskcompendium.submission import (
     accepted_submission_types,
-    require_submission_compatibility,
     submission_compatibility,
 )
 
@@ -466,4 +465,3 @@ def test_a_tool_call_schema_grader_requires_a_final_action(answer_type, answer_f
         source=Source(dataset="test", revision="1", row="0", importer_revision="1"),
     )
     assert submission_compatibility(task).compatible == compatible
-
