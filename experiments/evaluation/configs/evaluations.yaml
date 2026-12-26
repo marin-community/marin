@@ -275,6 +275,20 @@ evaluations:
       concurrency: 32
       task_machine:
         image_build: declarative
+  science-ramp:
+    benchmark: science-ramp
+    protocol: full-context
+    run:
+      concurrency: 32
+      task_machine:
+        image_build: declarative
+  science-ramp-lite:
+    benchmark: science-ramp
+    protocol: full-context
+    run:
+      limit: 2
+      task_machine:
+        image_build: declarative
   gaia:
     benchmark: gaia
     protocol: terminus-2
