@@ -13,13 +13,16 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
+from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition, exception_identity
 from shellbox.image import DockerfileSource, RegistryImage
-from shellbox.machine import Backend, ExitReason, UnsupportedMachineSpec, finish_setup
+from shellbox.machine import Backend, ExitReason, MachineOperationFailed, UnsupportedMachineSpec, finish_setup
 from shellbox.task import MachineFactory
+from shellbox.task_errors import ERROR_CATEGORIES
 from taskcompendium.runtime.environment import resolve_host_environment, setup_commands
 
 from experiments.post_training.atlas_v2.models import ControlMode, TaskSpec
 from experiments.post_training.atlas_v2.stages.build_env import (
+    INFRA_FAILURE_CLASS,
     BackendStartProbeResult,
     BackendStartTarget,
     EnvBuildResult,
@@ -177,15 +180,28 @@ class DaytonaEnvBuilder:
         )
 
 
-def _classify_start_probe_error(message: str) -> str:
+def _classify_environment_defect(message: str) -> str | None:
+    """Return the environment defect a provider message names, if any."""
     lowered = message.lower()
     if "exceeds maximum allowed size" in lowered or "snapshot size" in lowered:
         return "snapshot_size_exceeded"
     if "manifest" in lowered or "pull" in lowered or "not found" in lowered or "no matching manifest" in lowered:
         return "image_pull_failed"
-    if "timeout" in lowered or "timed out" in lowered:
-        return "startup_timeout"
-    return "start_error"
+    return None
+
+
+def _provider_identity(error: BaseException) -> ErrorIdentity:
+    if isinstance(error, MachineOperationFailed) and error.failure is not None:
+        return error.failure
+    return exception_identity(error, categories=ERROR_CATEGORIES)
+
+
+def _classify_start_probe_failure(error: BaseException) -> str:
+    """Name the probe failure class; provider and transport failures are INFRA rather than task defects."""
+    identity = _provider_identity(error)
+    if identity.category is ErrorCategory.INFRASTRUCTURE or identity.retry_disposition is RetryDisposition.TRANSIENT:
+        return INFRA_FAILURE_CLASS
+    return _classify_environment_defect(str(error)) or INFRA_FAILURE_CLASS
 
 
 class DaytonaStartProber:
@@ -224,6 +240,15 @@ class DaytonaStartProber:
                 await finish_setup(machine, spec)
                 return replace(result, status="ready", startup_seconds=self._clock() - started)
         except TimeoutError as error:
+            if machine is None:
+                # The provider never started a sandbox, so nothing about the task or environment was measured.
+                return replace(
+                    result,
+                    status="start_failed",
+                    startup_seconds=self._clock() - started,
+                    failure_class=INFRA_FAILURE_CLASS,
+                    error=str(error) or "Daytona never started the sandbox within the declared startup timeout",
+                )
             return replace(
                 result,
                 status="timeout_undersized",
@@ -232,14 +257,11 @@ class DaytonaStartProber:
                 error=str(error) or "Daytona startup exceeded the declared timeout",
             )
         except (RuntimeError, UnsupportedMachineSpec) as error:
-            failure_class = _classify_start_probe_error(str(error))
-            if failure_class == "start_error" and not isinstance(error, UnsupportedMachineSpec):
-                raise
             return replace(
                 result,
                 status="start_failed",
                 startup_seconds=self._clock() - started,
-                failure_class=failure_class,
+                failure_class=_classify_start_probe_failure(error),
                 error=str(error),
             )
         finally:

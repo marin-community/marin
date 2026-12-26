@@ -3,6 +3,7 @@
 
 """Regression tests for Stage 5 (build_env) multi-platform Shellbox admission, static hygiene, and live start smoke."""
 
+import asyncio
 import base64
 import subprocess
 from dataclasses import replace
@@ -21,11 +22,14 @@ from experiments.post_training.atlas_v2.models import (
     TASKCOMPENDIUM_SPEC_KEY,
     ExecutionMode,
     GraderType,
+    SourceInfraBlock,
     SourceStatus,
     StageName,
     TaskSpec,
 )
 from experiments.post_training.atlas_v2.stages.build_env import (
+    INFRA_FAILURE_CLASS,
+    INFRA_PROBE_MAX_ATTEMPTS,
     BackendStartProbeResult,
     BackendStartTarget,
     check_shellbox_admission,
@@ -612,3 +616,258 @@ def test_daytona_prober_runs_setup_in_admitted_environment(tmp_path: Path, setup
     assert report.status == ("ready" if setup_exit == 0 else "setup_failed")
     assert (tmp_path / "receipt.txt").read_text(encoding="utf-8") == "setup ran"
     assert machine.closed
+
+
+def _daytona_target(
+    *,
+    task_id: str,
+    image: str,
+    declared_startup_timeout: float = 120.0,
+    setup_commands: list[str] | None = None,
+) -> BackendStartTarget:
+    admission = check_shellbox_admission(
+        [
+            _task_with_spec(
+                task_id=task_id,
+                declared_startup_timeout=declared_startup_timeout,
+                task_env={
+                    "docker_image": image,
+                    "command_semantics": "linux_process",
+                    "required_backend": "daytona",
+                    "network": "deny",
+                    "setup_commands": setup_commands or [],
+                },
+            )
+        ]
+    )
+    (target,) = admission.admitted_targets
+    return target
+
+
+def test_daytona_prober_classifies_a_timeout_before_sandbox_start_as_infra() -> None:
+    class NeverStartingFactory(MachineFactory):
+        backend = Backend.DAYTONA
+
+        async def create(self, spec: MachineSpec) -> Machine:
+            raise TimeoutError("DaytonaConnectionError: proxy.app.daytona.io unreachable")
+
+    report = DaytonaStartProber(NeverStartingFactory()).probe_start(_daytona_target(task_id="stalled", image=_SWE_IMAGE))
+
+    assert report.status == "start_failed"
+    assert report.failure_class == INFRA_FAILURE_CLASS
+
+
+def test_daytona_prober_keeps_timeout_undersized_for_a_started_sandbox_command() -> None:
+    class HangingMachine(Machine):
+        async def run(self, command: Command) -> Result:
+            await asyncio.sleep(30)
+            raise AssertionError("asyncio.timeout must interrupt a started sandbox's own command")
+
+        async def close(self) -> None:
+            pass
+
+    class StartedFactory(MachineFactory):
+        backend = Backend.DAYTONA
+
+        async def create(self, spec: MachineSpec) -> Machine:
+            return HangingMachine()
+
+    target = _daytona_target(
+        task_id="hanging-setup",
+        image=_SWE_IMAGE,
+        declared_startup_timeout=0.5,
+        setup_commands=["echo started"],
+    )
+    report = DaytonaStartProber(StartedFactory()).probe_start(target)
+
+    assert report.status == "timeout_undersized"
+    assert report.failure_class == "startup_timeout"
+
+
+def test_stage5_infra_probe_failure_retries_then_fails_the_stage_with_zero_drops(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    class NeverStartingFactory(MachineFactory):
+        backend = Backend.DAYTONA
+        create_calls = 0
+
+        async def create(self, spec: MachineSpec) -> Machine:
+            self.create_calls += 1
+            raise TimeoutError("DaytonaConnectionError: the sandbox never started")
+
+    source_id = "swe-rebench/provider-stall"
+    run_id = uuid4()
+    _seed_stage5_prereqs(
+        atlas_db=atlas_db,
+        object_store=object_store,
+        source_id=source_id,
+        tasks=[
+            _task_with_spec(
+                task_id="stalled_1",
+                task_env={"command_semantics": "linux_process", "docker_image": _SWE_IMAGE},
+            ),
+            _task_with_spec(
+                task_id="stalled_2",
+                task_env={"command_semantics": "linux_process", "docker_image": _SWE_IMAGE},
+            ),
+        ],
+    )
+    factory = NeverStartingFactory()
+    result = run_build_env(
+        storage_root=".",
+        db=atlas_db,
+        store=object_store,
+        builder=FakeEnvBuilder(),
+        source_id=source_id,
+        run_id=run_id,
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+        start_prober=DaytonaStartProber(factory),
+    )
+
+    assert isinstance(result, SourceInfraBlock)
+    assert factory.create_calls == INFRA_PROBE_MAX_ATTEMPTS
+    assert atlas_db.get_valid_receipt(source_id, StageName.BUILD_ENV) is None
+    row = atlas_db.get_registry_row(source_id)
+    assert row is not None
+    assert row.status == SourceStatus.PENDING
+    assert row.exclusion_reason is None
+    (item,) = atlas_db.list_ingest_action_items(run_id)
+    assert item.signature == "build_env:infra-probe-failure"
+    assert item.stage == StageName.BUILD_ENV.value
+    assert item.affected_task_count == 2
+    assert item.evidence_uri == result.evidence_uri
+
+
+def _uniform_timeout_prober() -> _RecordingStartProber:
+    return _RecordingStartProber(
+        outcomes_by_image={
+            _SWE_IMAGE: BackendStartProbeResult(
+                signature_digest="",
+                image=_SWE_IMAGE,
+                backend="daytona",
+                machine_role="task_machine",
+                status="timeout_undersized",
+                startup_seconds=600.0,
+                declared_startup_timeout=600.0,
+                failure_class="startup_timeout",
+                error="declared_startup_timeout=600 < 1.5x measured startup=900",
+            ),
+            _MATH_TIR_IMAGE: BackendStartProbeResult(
+                signature_digest="",
+                image=_MATH_TIR_IMAGE,
+                backend="daytona",
+                machine_role="task_machine",
+                status="timeout_undersized",
+                startup_seconds=600.0,
+                declared_startup_timeout=600.0,
+                failure_class="startup_timeout",
+                error="declared_startup_timeout=600 < 1.5x measured startup=900",
+            ),
+        }
+    )
+
+
+def test_stage5_uniform_probe_failure_class_fails_the_stage_instead_of_dropping(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    source_id = "swe-rebench/uniform-stall"
+    run_id = uuid4()
+    _seed_stage5_prereqs(
+        atlas_db=atlas_db,
+        object_store=object_store,
+        source_id=source_id,
+        tasks=[
+            _task_with_spec(
+                task_id="uniform_swe",
+                task_env={"command_semantics": "linux_process", "docker_image": _SWE_IMAGE},
+            ),
+            _task_with_spec(
+                task_id="uniform_math",
+                task_env={"command_semantics": "linux_process", "docker_image": _MATH_TIR_IMAGE},
+            ),
+            _task_with_spec(task_id="image_free", task_env={}),
+        ],
+    )
+    prober = _uniform_timeout_prober()
+    result = run_build_env(
+        storage_root=".",
+        db=atlas_db,
+        store=object_store,
+        builder=FakeEnvBuilder(),
+        source_id=source_id,
+        run_id=run_id,
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+        start_prober=prober,
+    )
+
+    assert isinstance(result, SourceInfraBlock)
+    assert len(prober.probed_targets) == 2
+    assert atlas_db.get_valid_receipt(source_id, StageName.BUILD_ENV) is None
+    row = atlas_db.get_registry_row(source_id)
+    assert row is not None
+    assert row.status == SourceStatus.PENDING
+    (item,) = atlas_db.list_ingest_action_items(run_id)
+    assert item.signature == "build_env:uniform-probe-failure"
+    assert item.affected_task_count == 3
+
+
+def test_stage5_non_uniform_probe_failure_drops_only_the_failing_task(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    source_id = "demo/one-slow-image"
+    _seed_stage5_prereqs(
+        atlas_db=atlas_db,
+        object_store=object_store,
+        source_id=source_id,
+        tasks=[
+            _task_with_spec(
+                task_id="slow_math",
+                task_env={"command_semantics": "linux_process", "docker_image": _SWE_IMAGE},
+            ),
+            _task_with_spec(
+                task_id="fast_math",
+                task_env={"command_semantics": "linux_process", "docker_image": _MATH_TIR_IMAGE},
+            ),
+        ],
+    )
+    prober = _RecordingStartProber(
+        outcomes_by_image={
+            _SWE_IMAGE: BackendStartProbeResult(
+                signature_digest="",
+                image=_SWE_IMAGE,
+                backend="daytona",
+                machine_role="task_machine",
+                status="timeout_undersized",
+                startup_seconds=18.0,
+                declared_startup_timeout=20.0,
+                failure_class="startup_timeout",
+                error="declared_startup_timeout=20 < 1.5x measured startup=27",
+            )
+        }
+    )
+    receipt = run_build_env(
+        storage_root=".",
+        db=atlas_db,
+        store=object_store,
+        builder=FakeEnvBuilder(),
+        source_id=source_id,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+        start_prober=prober,
+    )
+
+    assert receipt.output_ref["disposition"] == "pass"
+    assert receipt.output_ref["dropped_task_ids"] == ["slow_math"]
+    assert receipt.output_ref["retained_tasks"] == 1
+    probe_rows = object_store.read_parquet_verified(
+        receipt.output_ref["start_probes_uri"],
+        expected_sha256=receipt.output_ref["start_probes_sha256"],
+    )
+    failed_row = next(row for row in probe_rows if row["image"] == _SWE_IMAGE)
+    assert failed_row["failure_class"] == "startup_timeout"

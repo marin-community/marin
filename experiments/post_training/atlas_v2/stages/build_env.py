@@ -41,7 +41,11 @@ from experiments.post_training.atlas_v2.models import (
     DOWNSTREAM_CASCADE,
     TASKCOMPENDIUM_SPEC_KEY,
     ExecutionMode,
+    InfraActionItem,
     PrerequisiteMissingError,
+    SourceInfraBlock,
+    SourceLock,
+    SourceStatus,
     StageName,
     StageReceipt,
     TaskSpec,
@@ -58,6 +62,10 @@ from experiments.post_training.task_curation.environment_fidelity import DOCKERF
 BUILD_ENV_LEASE_TTL = 3600
 ENV_ARTIFACT_NAMESPACE = "envs"
 STARTUP_TIMEOUT_SAFETY_FACTOR = 1.5
+INFRA_FAILURE_CLASS = "infra"
+INFRA_PROBE_MAX_ATTEMPTS = 3
+INFRA_PROBE_FAILURE_SIGNATURE = "build_env:infra-probe-failure"
+UNIFORM_PROBE_FAILURE_SIGNATURE = "build_env:uniform-probe-failure"
 
 _PINNED_DIGEST_RE = re.compile(r"[^\s]+@sha256:[0-9a-f]{64}")
 _AGENT_MACHINE_FORBIDDEN_KEYS = frozenset({"environment", "collect", "artifacts"})
@@ -161,6 +169,11 @@ class BackendStartProbeResult:
     failure_class: str | None = None
     snapshot_name: str | None = None
     error: str | None = None
+    attempts: int = 1
+
+    @property
+    def is_infra_failure(self) -> bool:
+        return self.failure_class == INFRA_FAILURE_CLASS
 
     @classmethod
     def unprobed(cls, target: BackendStartTarget) -> "BackendStartProbeResult":
@@ -829,6 +842,16 @@ def _build_and_partition_envs(
     return _PartitionedEnvBuilds(all_results=all_results, ready=ready, failed=failed)
 
 
+def _probe_with_infra_retry(prober: BackendStartProber, target: BackendStartTarget) -> BackendStartProbeResult:
+    """Retry provider and transport failures, which never identify a task or environment defect."""
+    result = prober.probe_start(target)
+    attempts = 1
+    while result.is_infra_failure and attempts < INFRA_PROBE_MAX_ATTEMPTS:
+        result = prober.probe_start(target)
+        attempts += 1
+    return replace(result, attempts=attempts)
+
+
 def _probe_admitted_targets(
     targets: Sequence[BackendStartTarget],
     *,
@@ -836,18 +859,13 @@ def _probe_admitted_targets(
 ) -> list[BackendStartProbeResult]:
     results: list[BackendStartProbeResult] = []
     for target in targets:
-        res = prober.probe_start(target)
+        res = _probe_with_infra_retry(prober, target)
         if res.status == "ready" and res.declared_startup_timeout < res.startup_seconds * STARTUP_TIMEOUT_SAFETY_FACTOR:
-            res = BackendStartProbeResult(
-                signature_digest=res.signature_digest,
-                image=res.image,
-                backend=res.backend,
-                machine_role=res.machine_role,
+            # The sandbox started, so the measured startup is the environment's own cost.
+            res = replace(
+                res,
                 status="timeout_undersized",
-                startup_seconds=res.startup_seconds,
-                declared_startup_timeout=res.declared_startup_timeout,
                 failure_class="startup_timeout",
-                snapshot_name=res.snapshot_name,
                 error=(
                     f"declared_startup_timeout={res.declared_startup_timeout} < "
                     f"1.5x measured startup={res.startup_seconds}"
@@ -855,6 +873,54 @@ def _probe_admitted_targets(
             )
         results.append(res)
     return results
+
+
+def _uniform_probe_failure_class(results: Sequence[BackendStartProbeResult]) -> str | None:
+    """Return the one failure class shared by every probed target, or None when any target differs."""
+    probed = [r for r in results if r.status != "unprobed"]
+    if not probed or any(r.status == "ready" for r in probed):
+        return None
+    classes = {r.failure_class for r in probed}
+    if len(classes) != 1:
+        return None
+    (failure_class,) = classes
+    return failure_class or None
+
+
+def _commit_probe_infra_block(
+    *,
+    db: AtlasDb,
+    lock: SourceLock,
+    source_id: str,
+    run_id: UUID,
+    evidence_uri: str,
+    evidence_sha256: str,
+    signature: str,
+    diagnosis: str,
+    affected_tasks: int,
+) -> SourceInfraBlock:
+    """Record a probe infrastructure block without a stage receipt, so the source keeps all its tasks."""
+    item = InfraActionItem(
+        signature=signature,
+        diagnosis=diagnosis,
+        affected_task_count=affected_tasks,
+        source_id=source_id,
+        stage=StageName.BUILD_ENV.value,
+        evidence_uri=evidence_uri,
+        evidence_sha256=evidence_sha256,
+    )
+    with db.transaction() as tx:
+        tx.record_ingest_action_items(
+            run_id=run_id,
+            source_id=source_id,
+            stage=StageName.BUILD_ENV,
+            items=[item],
+            evidence_uri=evidence_uri,
+            evidence_sha256=evidence_sha256,
+        )
+        tx.set_source_status(source_id, SourceStatus.PENDING)
+        tx.release_source_lock(lock)
+    return SourceInfraBlock(source_id=source_id, action_items=[item], evidence_uri=evidence_uri)
 
 
 def run_build_env(
@@ -870,7 +936,7 @@ def run_build_env(
     storage_root: str,
     admission_profiles: Sequence[ShellboxAdmissionProfile] = DEFAULT_ADMISSION_PROFILES,
     start_prober: BackendStartProber | None = None,
-) -> StageReceipt:
+) -> StageReceipt | SourceInfraBlock:
     """Execute Stage 5 (build_env) atomically for a single source."""
     with db.stage_lease(
         source_id=source_id,
@@ -997,6 +1063,8 @@ def run_build_env(
         # Gate 5C: Live backend start smoke on each distinct admitted signature of retained tasks.
         probe_results: list[BackendStartProbeResult] = []
         failed_probes: list[BackendStartProbeResult] = []
+        infra_probes: list[BackendStartProbeResult] = []
+        uniform_failure_class: str | None = None
         probes_uri: str | None = None
         probes_sha256: str | None = None
         probe_dropped_ids: set[str] = set()
@@ -1012,7 +1080,9 @@ def run_build_env(
             if active_targets:
                 probe_results = _probe_admitted_targets(active_targets, prober=start_prober)
                 failed_probes = [r for r in probe_results if r.status not in ("ready", "unprobed")]
-                failed_sigs = {r.signature_digest for r in failed_probes}
+                infra_probes = [r for r in failed_probes if r.is_infra_failure]
+                uniform_failure_class = _uniform_probe_failure_class(probe_results)
+                failed_sigs = {r.signature_digest for r in failed_probes if not r.is_infra_failure}
                 probe_dropped_ids = {
                     task.task_id
                     for task in tasks
@@ -1034,6 +1104,37 @@ def run_build_env(
         probes_checked = len(probe_results) - unprobed_count
         dropped_task_ids = sorted(env_dropped_ids | probe_dropped_ids)
         retained_count = len(tasks) - len(dropped_task_ids)
+
+        # An infrastructure failure is absent, never scored: it drops no task, and the stage fails closed.
+        # A failure class shared by every probe is systematic for the same reason.
+        if infra_probes or (retained_count > 0 and uniform_failure_class is not None):
+            assert probes_uri is not None and probes_sha256 is not None
+            failure_classes = ", ".join(sorted({r.failure_class or r.status for r in failed_probes}))
+            if infra_probes:
+                signature = INFRA_PROBE_FAILURE_SIGNATURE
+                diagnosis = (
+                    f"{len(infra_probes)}/{probes_checked} live start probes failed with provider or transport "
+                    f"errors ({failure_classes}) through {INFRA_PROBE_MAX_ATTEMPTS} attempts; "
+                    "the source retains every task and is not excluded"
+                )
+            else:
+                signature = UNIFORM_PROBE_FAILURE_SIGNATURE
+                diagnosis = (
+                    f"every live start probe ({len(failed_probes)}/{probes_checked}) failed with {failure_classes}; "
+                    "one failure class across all probes is systematic, so the source retains every task and is "
+                    "not excluded"
+                )
+            return _commit_probe_infra_block(
+                db=db,
+                lock=lock,
+                source_id=source_id,
+                run_id=run_id,
+                evidence_uri=probes_uri,
+                evidence_sha256=probes_sha256,
+                signature=signature,
+                diagnosis=diagnosis,
+                affected_tasks=len(tasks) - len(env_dropped_ids),
+            )
 
         if (build_mode == ExecutionMode.STRICT and failed_probes) or (failed_probes and retained_count == 0):
             only_timeout = all(r.status == "timeout_undersized" for r in failed_probes)
