@@ -1,6 +1,6 @@
 """Finalize trajectory metadata, rewards, and token alignment metrics."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from skyrl_train.metric_names import (
@@ -44,25 +44,30 @@ def propagate_teacher_routes(input_batch: TaskRequestBatch, output: TrajectoryBa
     output["teacher_route_keys"] = route_keys
 
 
-def propagate_data_sources(input_batch: TaskRequestBatch, output: TrajectoryBatch) -> None:
-    """Keep request source labels aligned with whole or step-wise rollout rows."""
-    sources = [row.data_source for row in input_batch.metadata]
-
+def _output_row_labels(
+    input_batch: TaskRequestBatch, output: TrajectoryBatch, labels: Sequence[str | None], name: str
+) -> list[str | None] | None:
+    """Align one label per request with whole or step-wise rollout rows, or return None without row identity."""
     request_ids = input_batch.trajectory_ids
     output_ids = output.get("trajectory_ids")
     if request_ids is None or output_ids is None:
-        if len(sources) == len(output["response_ids"]):
-            output["data_sources"] = sources
-        return
-    if len(request_ids) != len(sources) or len(output_ids) != len(output["response_ids"]):
-        raise ValueError("trajectory IDs and source labels must align with their rows")
-    sources_by_id = {(item.instance_id, item.repetition_id): source for item, source in zip(request_ids, sources)}
-    if len(sources_by_id) != len(request_ids):
-        raise ValueError("request trajectory IDs must be unique to map source labels")
+        return list(labels) if len(labels) == len(output["response_ids"]) else None
+    if len(request_ids) != len(labels) or len(output_ids) != len(output["response_ids"]):
+        raise ValueError(f"trajectory IDs and {name} labels must align with their rows")
+    labels_by_id = {(item.instance_id, item.repetition_id): label for item, label in zip(request_ids, labels)}
+    if len(labels_by_id) != len(request_ids):
+        raise ValueError(f"request trajectory IDs must be unique to map {name} labels")
     try:
-        output["data_sources"] = [sources_by_id[(item.instance_id, item.repetition_id)] for item in output_ids]
+        return [labels_by_id[(item.instance_id, item.repetition_id)] for item in output_ids]
     except KeyError as error:
-        raise ValueError("output trajectory ID has no matching request source label") from error
+        raise ValueError(f"output trajectory ID has no matching request {name} label") from error
+
+
+def propagate_data_sources(input_batch: TaskRequestBatch, output: TrajectoryBatch) -> None:
+    """Keep request source labels aligned with whole or step-wise rollout rows."""
+    sources = _output_row_labels(input_batch, output, [row.data_source for row in input_batch.metadata], "source")
+    if sources is not None:
+        output["data_sources"] = sources
 
 
 def finalize_trajectory_batch(
@@ -83,7 +88,12 @@ def finalize_trajectory_batch(
             metrics[key] = metrics.get(key, 0) + 1
     output["rollout_metrics"] = metrics
     with rollout_phase("finalize"):
-        shape_trajectory_rewards(output, config.get("trajectory_reward_shaping"))
+        families = [row.family for row in input_batch.metadata]
+        shape_trajectory_rewards(
+            output,
+            config.get("trajectory_reward_shaping"),
+            families=_output_row_labels(input_batch, output, families, "family") if any(families) else None,
+        )
         add_alignment_metrics(output)
     return output
 

@@ -11,6 +11,7 @@ from jaxtyping import Float, Integer
 
 from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
 from skyrl_train.dataset.replay_buffer import Experience
+from skyrl_train.dataset.sampler_topk import SamplerTopK
 from skyrl_train.ftpo import FTPOTargets
 from skyrl_train.distillation import distillation_input_from_tensors
 
@@ -360,6 +361,9 @@ class TrainingInput(TypedDict, total=False):
     student_topk_indices: Optional[Integer[torch.Tensor, "batch_size seq_len top_k"]]
     behavior_topk_logprobs: Optional[Float[torch.Tensor, "batch_size seq_len top_k"]]
     teacher_on_student_logprobs: Optional[Float[torch.Tensor, "batch_size seq_len top_k"]]
+    # Sampler head for score centering, kept apart from the teacher and FTPO candidates above.
+    centering_topk_indices: Optional[Integer[torch.Tensor, "batch_size seq_len top_k"]]
+    centering_topk_logprobs: Optional[Float[torch.Tensor, "batch_size seq_len top_k"]]
     ftpo_chosen_mask: Optional[Integer[torch.Tensor, "batch_size seq_len top_k"]]
     ftpo_reference_logits: Optional[Float[torch.Tensor, "batch_size vocab"]]
     ftpo_repair_mask: Optional[Integer[torch.Tensor, "batch_size seq_len"]]
@@ -539,6 +543,9 @@ class TrainingBatchIterator(Iterator[Experience]):
                 batch.get("ftpo_weights"),
             )
             if "ftpo_chosen_mask" in batch
+            else None,
+            sampler_topk=SamplerTopK(batch["centering_topk_indices"], batch["centering_topk_logprobs"])
+            if "centering_topk_indices" in batch
             else None,
             rollout_routed_experts=batch.routed_experts_tensor(),
             response_span_tags=batch.get("response_span_tags"),

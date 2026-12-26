@@ -486,7 +486,9 @@ def scatter_token_values(
 ) -> torch.Tensor:
     """Restore compact per-token values to their original padded positions."""
     output_len = attention_mask.shape[1] - int(drop_last)
-    output = torch.zeros((attention_mask.shape[0], output_len), dtype=values.dtype, device=values.device)
+    output = torch.zeros(
+        (attention_mask.shape[0], output_len, *values.shape[2:]), dtype=values.dtype, device=values.device
+    )
     for i in range(attention_mask.shape[0]):
         positions = attention_mask[i].nonzero(as_tuple=False).flatten()
         if drop_last:
@@ -502,11 +504,11 @@ def unpack_packed_token_values(
     attention_mask: torch.Tensor,
     post_process: bool = True,
 ) -> torch.Tensor:
-    """Restore packed scalar values without materializing padded vocab logits."""
+    """Restore packed per-token values, shaped [1, T, ...], without materializing padded vocab logits."""
     if not post_process:
         return output
-    if output.ndim != 2 or output.shape[0] != 1:
-        raise ValueError(f"Expected packed scalar values with shape [1, T], got {tuple(output.shape)}.")
+    if output.ndim < 2 or output.shape[0] != 1:
+        raise ValueError(f"Expected packed values with shape [1, T, ...], got {tuple(output.shape)}.")
 
     # -------------------------------------------------------------------------
     # Move the lengths and offsets needed for subsequent Python-level indexing to the CPU in advance,
@@ -516,11 +518,11 @@ def unpack_packed_token_values(
     seq_lens_cpu: list[int] = attention_mask.sum(dim=1, dtype=torch.int32).cpu().tolist()
 
     batch_size, seq_len = attention_mask.shape
-    shape = [batch_size, seq_len]
+    shape = [batch_size, seq_len, *output.shape[2:]]
     output_new = torch.zeros(shape, dtype=output.dtype, device=output.device)
 
     cp_size = mpu.get_context_parallel_world_size()
-    # All-gather scalar values across context-parallel ranks.
+    # All-gather per-token values across context-parallel ranks.
     if cp_size > 1:
         gathered_input = output.detach().contiguous()
         output_list = [torch.empty_like(gathered_input) for _ in range(cp_size)]
@@ -538,7 +540,7 @@ def unpack_packed_token_values(
         half_seqlen = s_len_padded_chunk // 2
         s_len = seq_lens_cpu[i]
         s_len_padded = s_len_padded_chunk * cp_size
-        tmp = torch.empty(s_len_padded, device=output.device, dtype=output.dtype)
+        tmp = torch.empty((s_len_padded, *output.shape[2:]), device=output.device, dtype=output.dtype)
         for j in range(cp_size):
             o = output_list[j][0]
             # split to 2 chunks

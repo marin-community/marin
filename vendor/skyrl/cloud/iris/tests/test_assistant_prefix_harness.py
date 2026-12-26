@@ -9,6 +9,7 @@ from dataclasses import replace
 
 from rigging.task_errors import RetrySettings
 import pytest
+import numpy as np
 from shellbox.context import ShellboxContext
 from omegaconf import OmegaConf
 from rolloutengine.harness.assistant_prefix import assistant_prefix_prompt
@@ -436,8 +437,8 @@ async def test_assistant_prefix_real_client_preserves_prompt_and_raw_completion_
     assert output["prompt_ids"] == [[1, 2]]
     assert output["response_ids"] == [[3, 4]]
     assert output["response_logprobs"] == [[-0.3, -0.4]]
-    assert output["student_topk_indices"] == [[[3], [4]]]
-    assert output["behavior_topk_logprobs"] == [[[-0.3], [-0.4]]]
+    np.testing.assert_array_equal(output["student_topk_indices"], [[[3], [4]]])
+    np.testing.assert_array_equal(output["behavior_topk_logprobs"], np.asarray([[[-0.3], [-0.4]]], dtype=np.float32))
     assert output["response_policy_steps"] == [[7, 7]]
     assert output["responses"] == ["</think> tail"]
     assert output["assistant_messages"] == [{"role": "assistant", "content": "</think> tail"}]

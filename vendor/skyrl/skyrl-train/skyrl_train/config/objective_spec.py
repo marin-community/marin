@@ -165,6 +165,40 @@ def off_policy_correction(algorithm: DictConfig) -> OffPolicyCorrection:
     return load_correction("none" if name is None else str(name))
 
 
+def score_centering_ratio_cap(algorithm: DictConfig) -> float | None:
+    """Return the token importance-weight cap that score centering applies, or None without a correction."""
+    rules = off_policy_correction(algorithm).rules
+    if not rules:
+        return None
+    if len(rules) > 1 or not isinstance(rules[0], TokenRule) or rules[0].action is not CorrectionAction.TRUNCATE:
+        raise ValueError("score_centering supports off_policy_correction none, tis, or one token truncate rule")
+    return float(rules[0].high)
+
+
+def validate_score_centering(cfg: DictConfig) -> None:
+    """Reject settings under which the stored sampler head cannot center the policy gradient."""
+    algorithm = cfg.trainer.algorithm
+    if not algorithm.get("score_centering", False):
+        return
+    score_centering_ratio_cap(algorithm)
+    megatron = cfg.trainer.policy.megatron_config
+    requirements = {
+        "generator.sampling_params.logprobs > 0, the sampler top-K width": (cfg.generator.sampling_params.logprobs or 0)
+        > 0,
+        "trainer.algorithm.policy_loss_type=importance_sampling": algorithm.policy_loss_type
+        == PolicyLossType.IMPORTANCE_SAMPLING,
+        "no trainer.algorithm.distillation": algorithm.get("distillation") is None,
+        # A second optimizer step would center against a policy that no longer matches the stored weights.
+        "trainer.update_epochs_per_batch=1": cfg.trainer.update_epochs_per_batch == 1,
+        "trainer.policy_mini_batch_size equal to trainer.train_batch_size": cfg.trainer.policy_mini_batch_size
+        == cfg.trainer.train_batch_size,
+        "tensor_model_parallel_size=1": megatron.tensor_model_parallel_size == 1,
+    }
+    unmet = [name for name, met in requirements.items() if not met]
+    if unmet:
+        raise ValueError(f"trainer.algorithm.score_centering requires {'; '.join(unmet)}")
+
+
 @dataclass(frozen=True)
 class TopKLossParams:
     objective: DistillationObjectiveKind
@@ -199,12 +233,17 @@ def rollout_logprobs_required(algorithm: DictConfig, *, loss_spec: LossSpec | No
         and distillation.reward_mode == DistillationRewardMode.REPLACE
     ):
         return False
-    return spec.anchor is RatioAnchor.ROLLOUT or bool(off_policy_correction(algorithm).rules)
+    return (
+        spec.anchor is RatioAnchor.ROLLOUT
+        or bool(off_policy_correction(algorithm).rules)
+        or bool(algorithm.get("score_centering", False))
+    )
 
 
 def validate_objective(cfg: DictConfig, *, loss_spec: LossSpec | None = None) -> None:
     """Reject objective settings that cannot affect the selected training rows correctly."""
     validate_ftpo(cfg)
+    validate_score_centering(cfg)
     limit = cfg.trainer.policy.max_consecutive_nonfinite_steps
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
         raise ValueError("trainer.policy.max_consecutive_nonfinite_steps must be null or an integer >= 1")

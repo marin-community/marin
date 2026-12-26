@@ -148,6 +148,7 @@ def _empty_components() -> RewardShapingComponents:
         "non_termination": 0.0,
         "overlong": 0.0,
         "successful_length": 0.0,
+        "length_penalty": 0.0,
         "reasoning_span": 0.0,
         "loop": 0.0,
     }
@@ -418,6 +419,9 @@ def reward_shaping_metrics(
         f"{SHAPING_METRIC_PREFIX}/successful_length_penalty_mean": float(
             np.mean([values["successful_length"] for values in trajectory_components])
         ),
+        f"{SHAPING_METRIC_PREFIX}/length_penalty_mean": float(
+            np.mean([values["length_penalty"] for values in trajectory_components])
+        ),
         f"{SHAPING_METRIC_PREFIX}/overlong_penalty_mean": float(
             np.mean([values["overlong"] for values in trajectory_components])
         ),
@@ -475,7 +479,10 @@ def _charge_reasoning_spans(
 
 
 def shape_trajectory_rewards(
-    output: TrajectoryBatch, raw_config: Mapping[str, Any] | None
+    output: TrajectoryBatch,
+    raw_config: Mapping[str, Any] | None,
+    *,
+    families: Sequence[str | None] | None = None,
 ) -> None:
     """Build runner-independent reward penalties and token-local loop credit.
 
@@ -489,6 +496,9 @@ def shape_trajectory_rewards(
     trajectories, cap jointly at the larger magnitude, and raise if a passing
     row is ever charged. Neither path alters pass-rate or verifier-accuracy
     metrics that consume the raw channel.
+
+    ``length_penalty`` instead charges passing and failing trajectories alike.
+    ``families`` names each row's task family for its per-family settings.
     """
     config = parse_trajectory_reward_shaping_config(raw_config)
     if not config.enabled:
@@ -500,6 +510,11 @@ def shape_trajectory_rewards(
     batch_size = len(response_ids)
     if not (len(loss_masks) == len(rewards) == batch_size):
         raise ValueError("response IDs, loss masks, and rewards must have the same batch size")
+
+    if families is None:
+        families = [None] * batch_size
+    if len(families) != batch_size:
+        raise ValueError("task families must have one entry per generated row")
 
     stop_reasons = output.get("stop_reasons")
     if stop_reasons is None:
@@ -604,6 +619,12 @@ def shape_trajectory_rewards(
                     config.successful_length.max_penalty,
                     charged_tokens * config.successful_length.penalty_per_token,
                 )
+            final_components["length_penalty"] = config.length_penalty.charge(
+                trajectory_length,
+                reward=normalized_rewards[final_index].total,
+                passed=outcomes[final_index] > 0,
+                family=families[final_index],
+            )
             final_components["reasoning_span"] = _charge_reasoning_spans(
                 group, reasoning_violations, violation_tokens, loop_advantages, token_penalties, config.reasoning_span
             )

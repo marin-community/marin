@@ -9,8 +9,9 @@ import hashlib
 import itertools
 import os
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
+import numpy as np
 import torch
 import torch.distributed as dist
 from marinskyrl.runtime_options import POLICY_MODEL_ID
@@ -26,6 +27,7 @@ from skyrl_train.inference_engines.base import (
 )
 from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
 from skyrl_train.inference_engines.policy_steps import PolicyStepStamps
+from skyrl_train.inference_engines.response_topk import CHAT_TOPK_WIDTH_KEY, CHOICE_TOPK_KEY, ResponseTopK
 from skyrl_train.inference_engines.vllm.stats import (
     IntervalReadMode,
     VLLMCumulativeStats,
@@ -228,6 +230,16 @@ class CPURefWorker(CPUPolicyWorker):
         raise RuntimeError("the reference model checkpoints with the trainer state")
 
 
+class Generation(NamedTuple):
+    """One sampled response, with the sampler's top-K as ``(token_ids, logprobs)`` per token."""
+
+    token_ids: list[int]
+    logprobs: list[float]
+    head: list[tuple[list[int], list[float]]]
+    stop_reason: str
+    policy_steps: Any
+
+
 class CPUInferenceEngine(InferenceEngineInterface):
     """Sample from a Hugging Face causal LM with vLLM's pause, abort, and weight-update semantics.
 
@@ -266,16 +278,24 @@ class CPUInferenceEngine(InferenceEngineInterface):
                 for prompt_ids, session_id in zip(prompts, session_ids, strict=True)
             )
         )
-        response_ids, response_logprobs, stop_reasons, policy_steps = map(list, zip(*results, strict=True))
+        response_ids = [result.token_ids for result in results]
+        stop_reasons = [result.stop_reason for result in results]
         self._generated_tokens += sum(len(ids) for ids in response_ids)
-        return InferenceEngineOutput(
+        result = InferenceEngineOutput(
             responses=[self.tokenizer.decode(ids, skip_special_tokens=True) for ids in response_ids],
             response_ids=response_ids,
             stop_reasons=stop_reasons,
-            response_logprobs=response_logprobs if sampling_params.get("logprobs") is not None else None,
+            response_logprobs=(
+                [result.logprobs for result in results] if sampling_params.get("logprobs") is not None else None
+            ),
             prompt_logprobs=None,
-            response_policy_steps=policy_steps,
+            response_policy_steps=[result.policy_steps for result in results],
         )
+        if sampling_params.get("logprobs"):
+            heads = [generation.head for generation in results]
+            result["student_topk_indices"] = [[ids for ids, _ in head] for head in heads]
+            result["behavior_topk_logprobs"] = [[scores for _, scores in head] for head in heads]
+        return result
 
     async def _generate_one(self, prompt_ids, sampling_params, session_id):
         if self._decoder is None:
@@ -294,10 +314,11 @@ class CPUInferenceEngine(InferenceEngineInterface):
         self._pending.append((list(prompt_ids), dict(sampling_params), future, generator, request_id))
         self._wake.set()
         try:
-            response_ids, logprobs, stop_reason = await future
+            response_ids, logprobs, head, stop_reason = await future
         finally:
             self._live_requests.discard(request_id)
-        return response_ids, logprobs, stop_reason, self._policy_steps.finish(request_id, len(response_ids))
+        policy_steps = self._policy_steps.finish(request_id, len(response_ids))
+        return Generation(response_ids, logprobs, head, stop_reason, policy_steps)
 
     async def _decode_loop(self):
         while True:
@@ -344,6 +365,7 @@ class CPUInferenceEngine(InferenceEngineInterface):
             attention_mask[index, prompt_width - len(prompt_ids) :] = 1
         response_ids = [[] for _ in range(batch_size)]
         response_logprobs = [[] for _ in range(batch_size)]
+        heads = [[] for _ in range(batch_size)]
         stop_reasons = ["length"] * batch_size
         live_sequences = torch.ones(batch_size, dtype=torch.bool)
         past_key_values = None
@@ -379,6 +401,9 @@ class CPUInferenceEngine(InferenceEngineInterface):
                     continue
                 response_ids[index].append(int(token_ids[index]))
                 response_logprobs[index].append(float(token_logprobs[index]))
+                if top_k := items[index][1].get("logprobs"):
+                    scores, ids = log_probs[index].topk(top_k)
+                    heads[index].append((ids.tolist(), scores.tolist()))
                 self._policy_steps.observe(request_ids[index], 1, sampled_at)
                 if int(token_ids[index]) == self.eos_token_id and not ignore_eos:
                     stop_reasons[index] = "stop"
@@ -391,7 +416,10 @@ class CPUInferenceEngine(InferenceEngineInterface):
             attention_mask = torch.cat([attention_mask, live_sequences.long()[:, None]], 1)
             position_ids = position_ids[:, -1:] + 1
             await asyncio.sleep(0)
-        return [(response_ids[index], response_logprobs[index], stop_reasons[index]) for index in range(batch_size)]
+        return [
+            (response_ids[index], response_logprobs[index], heads[index], stop_reasons[index])
+            for index in range(batch_size)
+        ]
 
     async def get_stats(self, read_mode: IntervalReadMode = IntervalReadMode.RESET) -> VLLMEngineStatsSnapshot:
         return VLLMEngineStatsSnapshot(
@@ -421,10 +449,12 @@ class CPUInferenceEngine(InferenceEngineInterface):
         prompt = body.get(EXACT_PROMPT_TOKEN_IDS_KEY)
         if prompt is None:
             prompt = (await self.tokenize({"json": {**body, "add_generation_prompt": True}}))["tokens"]
+        top_k = request_payload.get(CHAT_TOPK_WIDTH_KEY)
         sampling = {
             "temperature": body.get("temperature", 1.0),
             "max_tokens": body["max_completion_tokens"],
-            "logprobs": body.get("logprobs"),
+            # Numeric capture asks for K candidates; the public flag asks for sampled scores only.
+            "logprobs": top_k if top_k is not None else 0 if body.get("logprobs") else None,
             **{key: body[key] for key in (*NEUTRAL_SAMPLING_PARAMS, "min_tokens", "stop", "ignore_eos") if key in body},
         }
         result = await self.generate(
@@ -436,6 +466,13 @@ class CPUInferenceEngine(InferenceEngineInterface):
         )
         tokens = result["response_ids"][0]
         logprobs = result["response_logprobs"]
+        capture = {}
+        if top_k is not None:
+            capture[CHOICE_TOPK_KEY] = ResponseTopK(
+                logprobs[0],
+                np.asarray(result["student_topk_indices"][0], dtype=np.int32).reshape(-1, top_k),
+                np.asarray(result["behavior_topk_logprobs"][0], dtype=np.float32).reshape(-1, top_k),
+            )
         return {
             "id": request_payload.get("headers", {}).get("x-request-id", "cpu-completion"),
             "object": "chat.completion",
@@ -448,13 +485,14 @@ class CPUInferenceEngine(InferenceEngineInterface):
                     CHOICE_POLICY_STEPS_KEY: result["response_policy_steps"][0],
                     "finish_reason": result["stop_reasons"][0],
                     "logprobs": None
-                    if logprobs is None
+                    if logprobs is None or top_k is not None
                     else {
                         "content": [
                             {"token": self.tokenizer.decode([token]), "logprob": score, "top_logprobs": []}
                             for token, score in zip(tokens, logprobs[0], strict=True)
                         ]
                     },
+                    **capture,
                 }
             ],
             "usage": {

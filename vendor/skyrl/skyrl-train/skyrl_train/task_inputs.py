@@ -22,6 +22,7 @@ class TrajectoryMetadata:
     metric_class: str
     data_source: str | None = None
     teacher_route: str | None = None
+    family: str | None = None
     metric_tags: tuple[str, ...] = ()
     task_id: str | None = None
     subset_id: str | None = None

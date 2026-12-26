@@ -45,9 +45,10 @@ from skyrl_train.utils.importance_ratio_diagnostics import (
 from skyrl_train.learner_memory import LearnerCudaMetrics
 from skyrl_train.timing_observability import PhaseBreakdown
 from skyrl_train.telemetry import WORKER_ROLE, ProcessTelemetry, TelemetryConfig
-from skyrl_train.config.objective_spec import topk_loss_params
+from skyrl_train.config.objective_spec import score_centering_ratio_cap, topk_loss_params
 from skyrl_train.objective.objective import TopKTeacherBatch, build_objective_micro_batch, compute_policy_objective
 from skyrl_train.objective.reduction import StepCounts, policy_data_weights, step_counts
+from skyrl_train.objective.score_centering import ScoreCenteringBatch, select_logit_gaps
 from skyrl_train.distillation import student_topk_logprobs
 from skyrl_train.dataset.replay_buffer import Experience
 from skyrl_train.training_batch import (
@@ -1231,6 +1232,16 @@ class PolicyWorkerBase(Worker):
                     topk_loss_params(self.cfg.trainer.algorithm),
                     output["logits"].shape[-1],
                 )
+            centering = None
+            if experience.sampler_topk is not None:
+                _, gaps = select_logit_gaps(
+                    output["logits"][:, -num_actions - 1 : -1],
+                    experience.sampler_topk.token_ids,
+                    sequences[:, -num_actions:],
+                )
+                centering = ScoreCenteringBatch(
+                    experience.sampler_topk, gaps, score_centering_ratio_cap(self.cfg.trainer.algorithm)
+                )
             batch = build_objective_micro_batch(
                 action_log_probs=action_log_probs,
                 old_action_log_probs=old_action_log_probs,
@@ -1243,6 +1254,7 @@ class PolicyWorkerBase(Worker):
                 token_entropy=token_entropy,
                 think_token_weight=self.cfg.trainer.algorithm.think_token_weight,
                 teacher=teacher,
+                centering=centering,
             )
             objective = compute_policy_objective(
                 batch,

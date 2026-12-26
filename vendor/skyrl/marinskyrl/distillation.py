@@ -725,7 +725,8 @@ def validate_generation_logprobs(cfg: DictConfig) -> None:
     if logprobs is None:
         return
     assert isinstance(logprobs, int)
-    if logprobs > 0 and not ftpo_requested(cfg.get("trainer", {}).get("algorithm", {})):
+    algorithm = cfg.get("trainer", {}).get("algorithm", {})
+    if logprobs > 0 and not ftpo_requested(algorithm) and not algorithm.get("score_centering", False):
         plan = compile_distillation_plan_from_config(cfg)
         widths = {teacher.top_k for teacher in plan.teachers} if plan is not None else set()
         if (
@@ -736,7 +737,7 @@ def validate_generation_logprobs(cfg: DictConfig) -> None:
         ):
             raise ValueError(
                 "positive generator.sampling_params.logprobs requires a local vLLM "
-                "student_topk_policy_surrogate plan with matching teacher top_k, or FTPO"
+                "student_topk_policy_surrogate plan with matching teacher top_k, FTPO, or trainer.algorithm.score_centering"
             )
     if not generator.get("run_engines_locally", False):
         raise NotImplementedError("Remote inference mode doesn't support `sampling_params.logprobs`")
