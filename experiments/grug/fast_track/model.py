@@ -375,6 +375,12 @@ class GrugModelConfig:
     the embedding). Empty: every ``num_layers // attn_res_num_blocks``-th layer, at most ``attn_res_num_blocks``
     sources. Otherwise exactly ``attn_res_num_blocks`` strictly increasing layers starting at 0, e.g.
     (0, 2, 4, 6, 8, 10, 12, 13) at 14 layers: two-layer blocks with the last two layers kept apart."""
+    attn_res_mlp_queries: int = 0
+    """Multi-query AttnRes MLP gate: with ``n >= 1`` each MLP reads ``n`` AttnRes mixes of the history (``n`` zero-init
+    queries plus a learned per-query logit bias over source age, query ``j`` starting peaked on the source ``j`` steps
+    back) and averages its ``n`` passes through the same MLP. 0: the standard single-query gate."""
+    attn_res_mlp_query_bias: float = 2.0
+    """Initial logit bias of each ``attn_res_mlp_queries`` query on its own source age (0 elsewhere)."""
     attn_res_plain_sum: bool = False
     """Every AttnRes gate (and the final gate) returns the plain sum of its sources instead of a softmax mix: the
     standard residual stream (embedding + every earlier sublayer output), keeping the AttnRes loop's features
@@ -505,6 +511,11 @@ class GrugModelConfig:
             raise ValueError("skip_adapter_dim needs attn_res")
         if self.skip_router_layers and (not self.attn_res or not 0.0 < self.skip_router_frac < 1.0):
             raise ValueError("skip_router_layers needs attn_res and 0 < skip_router_frac < 1")
+        if self.attn_res_mlp_queries:
+            if not self.attn_res or self.attn_res_plain_sum:
+                raise ValueError("attn_res_mlp_queries needs attn_res without attn_res_plain_sum")
+            if self.attn_res_mlp_queries < 0:
+                raise ValueError(f"attn_res_mlp_queries must be >= 0, got {self.attn_res_mlp_queries}")
         if self.attn_res_kv_layers:
             if not self.attn_res:
                 raise ValueError("attn_res_kv_layers needs attn_res")
@@ -1493,6 +1504,9 @@ class Block(eqx.Module):
     attn_res_query_attn: Float[Array, " D"] | None
     attn_res_query_mlp: Float[Array, " D"] | None
     attn_res_query_kv: Float[Array, " D"] | None  # cfg.attn_res_kv_layers (every layer carries one; those read it)
+    # cfg.attn_res_mlp_queries: the MLP gate's n queries and their [n, num_layers + 1] logit bias over source age.
+    attn_res_mlp_queries: Float[Array, "N D"] | None
+    attn_res_mlp_age_bias: Float[Array, "N A"] | None
 
     @staticmethod
     def init(cfg: GrugModelConfig, *, key: PRNGKeyArray, use_kda: bool = False) -> "Block":
@@ -1541,6 +1555,19 @@ class Block(eqx.Module):
             attn_res_query_attn=attn_res_query,
             attn_res_query_mlp=attn_res_query,
             attn_res_query_kv=attn_res_query if cfg.attn_res_kv_layers else None,
+            attn_res_mlp_queries=(
+                reshard(jnp.zeros((cfg.attn_res_mlp_queries, cfg.hidden_dim), jnp.float32), P(None, None))
+                if cfg.attn_res_mlp_queries
+                else None
+            ),
+            attn_res_mlp_age_bias=(
+                reshard(
+                    _mlp_age_bias_init(cfg.attn_res_mlp_queries, cfg.num_layers + 1, cfg.attn_res_mlp_query_bias),
+                    P(None, None),
+                )
+                if cfg.attn_res_mlp_queries
+                else None
+            ),
         )
 
     def attn_input(self, x: Float[Array, "... D"]) -> Float[Array, "... D"]:
@@ -1811,6 +1838,42 @@ def _gate_z(logits: list[jax.Array]) -> jax.Array:
     return jnp.mean(jnp.square(jax.nn.logsumexp(jnp.stack(logits), axis=0)))
 
 
+def _mlp_age_bias_init(num_queries: int, num_ages: int, bias: float) -> jax.Array:
+    """``[n, A]`` logit bias over source age (0 = newest source): query ``j`` gets ``bias`` at age ``j``."""
+    ages = jnp.arange(num_ages)[None, :]
+    return jnp.where(ages == jnp.arange(num_queries)[:, None], bias, 0.0).astype(jnp.float32)
+
+
+@named_call
+def _multi_query_mix(
+    sources: list[jax.Array], queries: Float[Array, "N D"], age_bias: Float[Array, "N A"], eps: float
+) -> tuple[list[jax.Array], jax.Array, jax.Array]:
+    """``attn_res_mlp_queries``: ``n`` AttnRes mixes of ``sources`` (oldest first). Each query's logit on a source is
+    ``q . rms_norm(source)`` plus its bias for that source's age; ages past the oldest source fold into it
+    (their max), so a query aimed deeper than the history starts on the embedding.
+
+    Returns the ``n`` mixes, the mean z-loss term over the queries and query 0's token-mean source weights.
+    """
+    num = len(sources)
+    bias = age_bias[:, :num][:, ::-1]  # [n, num] in source order: the newest source (age 0) is last
+    bias = bias.at[:, 0].set(jnp.max(age_bias[:, num - 1 :], axis=1))
+    logits = jnp.stack([_attn_res_source_logits(src, queries, eps) for src in sources])  # [num, n, B, S]
+    logits = logits + bias.T[:, :, None, None]
+    weights = jax.nn.softmax(logits, axis=0)
+    mixes = [
+        reshard(
+            functools.reduce(
+                jnp.add, [weights[k, j][..., None] * src.astype(jnp.float32) for k, src in enumerate(sources)]
+            ).astype(sources[0].dtype),
+            _batch_spec(),
+        )
+        for j in range(queries.shape[0])
+    ]
+    z = jnp.mean(jnp.square(jax.nn.logsumexp(logits, axis=0)))
+    mean_weights = jax.lax.stop_gradient(jnp.mean(weights[:, 0], axis=(1, 2)))
+    return mixes, z, mean_weights
+
+
 @named_call
 def _attn_res_mix(
     blocks: tuple[jax.Array, ...],
@@ -1892,8 +1955,17 @@ def _attn_res_layer(
     if skip_keep is not None:
         attn_out = attn_out * skip_keep[..., None].astype(attn_out.dtype)
     partial = attn_out if partial is None else partial + attn_out
-    h, z_mlp, w_mlp = mix(partial, 2 * layer_index + 1)
-    mlp_out, router_stats = layer.mlp_branch(h, mask)
+    if layer.attn_res_mlp_queries is None:
+        h, z_mlp, w_mlp = mix(partial, 2 * layer_index + 1)
+        mlp_out, router_stats = layer.mlp_branch(h, mask)
+    else:
+        assert layer.attn_res_mlp_age_bias is not None
+        mixes, z_mlp, w_mlp = _multi_query_mix(
+            [*blocks, partial], layer.attn_res_mlp_queries, layer.attn_res_mlp_age_bias, eps
+        )
+        outs = [layer.mlp_branch(h, mask) for h in mixes]
+        mlp_out = functools.reduce(jnp.add, [o for o, _ in outs]) / len(outs)
+        router_stats = outs[0][1]
     if skip_keep is not None:
         mlp_out = mlp_out * skip_keep[..., None].astype(mlp_out.dtype)
     return partial + mlp_out, {
