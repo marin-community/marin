@@ -9,6 +9,8 @@ import json
 import os
 import signal
 import sys
+import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
@@ -416,6 +418,19 @@ def fast_reconnect_sleep(monkeypatch):
     monkeypatch.setattr("shellbox.backends.daytona.process.asyncio.sleep", no_sleep)
 
 
+@pytest.fixture
+def advance_loop_clock(monkeypatch) -> Callable[[float], None]:
+    """Stop the event loop's clock, so a deadline passes only when the test advances it, however slow the runner."""
+    now = time.monotonic()
+    monkeypatch.setattr(asyncio.BaseEventLoop, "time", lambda _loop: now)
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    return advance
+
+
 class _ReplayProcessAPI:
     """Simulates Daytona's log-file websocket: each call replays from byte 0 then optionally disconnects."""
 
@@ -633,7 +648,9 @@ def test_daytona_process_stops_reconnecting_on_persistent_disconnect(fast_reconn
     asyncio.run(scenario())
 
 
-def test_daytona_process_reconnected_stream_that_falls_silent_is_a_lost_connection(fast_reconnect_sleep, monkeypatch):
+def test_daytona_process_reconnected_stream_that_falls_silent_is_a_lost_connection(
+    fast_reconnect_sleep, advance_loop_clock, monkeypatch
+):
     monkeypatch.setattr("shellbox.backends.daytona.process.STREAM_SILENCE_TIMEOUT", 0.2)
     request = encode_frame(STDOUT, b"request-1\n").decode("ascii")
     pad = encode_frame(PAD, b"").decode("ascii")
@@ -644,6 +661,7 @@ def test_daytona_process_reconnected_stream_that_falls_silent_is_a_lost_connecti
 
         async def get_session_command_logs_async(self, name, command, stdout, stderr):
             await super().get_session_command_logs_async(name, command, stdout, stderr)
+            advance_loop_clock(0.2)
             try:
                 await asyncio.Event().wait()
             finally:
@@ -668,7 +686,9 @@ def test_daytona_process_reconnected_stream_that_falls_silent_is_a_lost_connecti
     asyncio.run(scenario())
 
 
-def test_daytona_process_stream_carrying_only_heartbeats_is_not_cut(monkeypatch):
+def test_daytona_process_stream_carrying_only_heartbeats_is_not_cut(
+    fast_reconnect_sleep, advance_loop_clock, monkeypatch
+):
     monkeypatch.setattr("shellbox.backends.daytona.process.STREAM_SILENCE_TIMEOUT", 0.5)
     pad = encode_frame(PAD, b"").decode("ascii")
     reply = encode_frame(STDOUT, b"reply\n").decode("ascii") + pad
@@ -681,7 +701,9 @@ def test_daytona_process_stream_carrying_only_heartbeats_is_not_cut(monkeypatch)
             self.log_calls += 1
             for _ in range(30):
                 await stdout(pad * 2)
-                await asyncio.sleep(0.05)
+                advance_loop_clock(0.05)
+                # Yield to the loop, which would end the stream here if the heartbeat had not moved its deadline.
+                await asyncio.sleep(0)
             await stdout(reply + exit_frame)
 
     api = HeartbeatAPI([])
@@ -701,7 +723,9 @@ def test_daytona_process_stream_carrying_only_heartbeats_is_not_cut(monkeypatch)
     asyncio.run(scenario())
 
 
-def test_daytona_process_reader_that_falls_behind_does_not_cut_the_stream(monkeypatch):
+def test_daytona_process_reader_that_falls_behind_does_not_cut_the_stream(
+    fast_reconnect_sleep, advance_loop_clock, monkeypatch
+):
     monkeypatch.setattr("shellbox.backends.daytona.process.STREAM_SILENCE_TIMEOUT", 0.2)
     pad = encode_frame(PAD, b"").decode("ascii")
     # Four full frames, twice the session's output buffer, so delivery waits for the reader.
@@ -709,7 +733,17 @@ def test_daytona_process_reader_that_falls_behind_does_not_cut_the_stream(monkey
     frames = [
         encode_frame(STDOUT, data[offset : offset + 65536]).decode("ascii") for offset in range(0, len(data), 65536)
     ]
-    api = _ReplayProcessAPI(
+    delivering = asyncio.Event()
+
+    class BackpressureAPI(_ReplayProcessAPI):
+        async def get_session_command_logs_async(self, name, command, stdout, stderr):
+            async def deliver(text: str) -> None:
+                delivering.set()
+                await stdout(text)
+
+            await super().get_session_command_logs_async(name, command, deliver, stderr)
+
+    api = BackpressureAPI(
         [("".join(frame + pad for frame in frames) + encode_frame(EXIT, b"0").decode("ascii"), "", None)]
     )
 
@@ -720,8 +754,10 @@ def test_daytona_process_reader_that_falls_behind_does_not_cut_the_stream(monkey
             AsyncExitStack(),
         )
         session = await machine.open_process(Command(("true",)))
-        # The reader stays away for five silence bounds while the provider waits on it.
-        await asyncio.sleep(1)
+        await asyncio.wait_for(delivering.wait(), 5)
+        # The provider now waits on the reader inside its callback; the reader stays away for five silence bounds.
+        advance_loop_clock(1)
+        await asyncio.sleep(0)
         assert await asyncio.wait_for(output(session), 5) == data
         assert await asyncio.wait_for(session.wait(), 5) == 0
         assert api.log_calls == 1
