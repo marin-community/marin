@@ -580,9 +580,9 @@ class ActorConfig:
     the actor. Use >1 for actors that need to handle concurrent calls, e.g.
     coordinators that block while workers call back.
 
-    `max_restarts` overrides the backend default for automatic actor restarts.
-    Set to 0 for actors that must NOT auto-restart on preemption because they
-    require remote initialization beyond __init__.
+    `max_restarts` overrides the backend default for actor restarts after
+    preemption. On Iris it sets the per-task preemption retry budget. Use 0
+    when the actor requires remote initialization beyond __init__.
 
     `max_task_retries` controls how many times a failed task (or actor
     initialisation) is retried before being marked as permanently failed.
