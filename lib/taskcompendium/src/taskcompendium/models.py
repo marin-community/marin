@@ -387,8 +387,11 @@ class VerifierArtifact(BaseModel):
 class StdoutReward(BaseModel):
     """The command exits zero and its last nonempty stdout line is one finite number.
 
-    Earlier lines, such as library output, are ignored. The runtime retains only the first 16 KiB of
-    stdout, so a grader keeps its output below that for its reward line to be read.
+    Earlier lines, such as library output, are ignored. The runtime retains the
+    last 16 KiB of stdout, so a grader keeps the reward line and any trailing
+    whitespace within that window as long as the line ends in a newline; a
+    capture cut before that line break begins mid-line, and its suffix is not
+    read as a reward.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

@@ -1154,7 +1154,7 @@ def test_daytona_block_all_policy_creates_online_specs_offline() -> None:
 
 
 @pytest.mark.requires_host_setsid
-def test_daytona_binary_command_and_files(tmp_path: Path) -> None:
+def test_daytona_binary_command_and_files(tmp_path: Path, tail_retention) -> None:
     async def scenario() -> None:
         client = LocalDaytona()
         workdir = tmp_path / "work"
@@ -1188,6 +1188,8 @@ def test_daytona_binary_command_and_files(tmp_path: Path) -> None:
             assert result.stdout == b"abc\x00"
             assert result.stdout_truncated
             assert result.stderr == b"\x00\xff"
+
+            await tail_retention(machine)
 
             source = tmp_path / "input.bin"
             source.write_bytes(b"\x00\xffpayload")

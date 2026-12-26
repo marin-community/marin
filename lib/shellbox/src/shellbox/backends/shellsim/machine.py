@@ -52,6 +52,7 @@ from shellbox.machine import (
     ShellStatus,
     ShellUpdate,
     UnsupportedMachineSpec,
+    exited_result,
     matches_execution_requirements,
 )
 from shellbox.task import MachineFactory
@@ -290,25 +291,8 @@ class ShellSimMachine(Machine):
         except TimeoutError:
             return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
         except shellsim.SimulationError as error:
-            stderr = str(error).encode()
-            limit = command.output_limit_bytes
-            return Result(
-                SIMULATOR_PANIC_EXIT_CODE,
-                b"",
-                stderr[:limit],
-                False,
-                len(stderr) > limit,
-                ExitReason.EXITED,
-            )
-        limit = command.output_limit_bytes
-        return Result(
-            result.returncode,
-            result.stdout[:limit],
-            result.stderr[:limit],
-            len(result.stdout) > limit,
-            len(result.stderr) > limit,
-            ExitReason.EXITED,
-        )
+            return exited_result(SIMULATOR_PANIC_EXIT_CODE, b"", str(error).encode(), command)
+        return exited_result(result.returncode, result.stdout, result.stderr, command)
 
     async def upload_resource(self, resource: TaskResource) -> None:
         if resource.mtime_ns is not None:

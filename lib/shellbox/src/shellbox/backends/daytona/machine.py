@@ -78,6 +78,7 @@ from shellbox.machine import (
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
+    OutputRetention,
     ProcessMachine,
     ProcessScope,
     Result,
@@ -612,14 +613,17 @@ class DaytonaMachine(ProcessMachine):
         finally:
             self._acquisitions.discard(acquisition)
 
-    async def _command_result(self, exit_code: int, stdout_path: str, stderr_path: str, limit: int) -> Result:
+    async def _command_result(
+        self, exit_code: int, stdout_path: str, stderr_path: str, limit: int, retention: OutputRetention
+    ) -> Result:
         # Measure and cap both streams in a single provider round trip. The files
         # stay under the command directory until its normal cleanup.
+        clip = "tail -c" if retention is OutputRetention.TAIL else "head -c"
         count = await self._control(
             "measure_and_cap() { "
             'size=$(wc -c < "$1") || return; '
             'if [ "$size" -gt "$2" ] && [ "$2" -gt 0 ]; then '
-            f'head -c "$2" "$1" > "$1{CLIPPED_OUTPUT_SUFFIX}" || return; '
+            f'{clip} "$2" "$1" > "$1{CLIPPED_OUTPUT_SUFFIX}" || return; '
             'fi; printf "%d" "$size"; }; '
             f"out=$(measure_and_cap {shlex.quote(stdout_path)} {limit}) && "
             f"err=$(measure_and_cap {shlex.quote(stderr_path)} {limit}) && "
@@ -833,7 +837,11 @@ class DaytonaMachine(ProcessMachine):
                 async with asyncio.timeout(self.output_collection_timeout):
                     try:
                         return await self._command_result(
-                            exit_code, stdout_path, stderr_path, command.output_limit_bytes
+                            exit_code,
+                            stdout_path,
+                            stderr_path,
+                            command.output_limit_bytes,
+                            command.retain_output,
                         )
                     except Exception as error:
                         error.add_note(
