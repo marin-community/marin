@@ -94,11 +94,12 @@ check('table footer accounting closes', () => {
   assert.equal(accounting.presented, 2);
   assert.equal(accounting.foldedDuplicates, 1);
   assert.equal(accounting.foldedChildren, 1);
+  assert.equal(accounting.renderedChildren, 0);
   assert.equal(accounting.presented + accounting.foldedDuplicates, accounting.inScope);
   assert.equal(accounting.inScope + accounting.hidden, accounting.totalCanonical);
 });
 
-check('table footer folded children equals SOURCES AVAILABLE child count even without duplicate_group', () => {
+check('a child without a duplicate group is reported as its own row, not folded', () => {
   const payload = fixture();
   payload.sources.push({
     id: 'Org:child-no-dup', display_name: 'Child No Dup', origin: 'Org', status: 'Available',
@@ -108,8 +109,23 @@ check('table footer folded children equals SOURCES AVAILABLE child count even wi
   const tiles = metrics.tileValues(payload);
   const accounting = metrics.tableAccounting(payload.sources);
   assert.equal(tiles.childSources, 2);
-  assert.equal(accounting.foldedChildren, 2);
+  assert.equal(accounting.foldedChildren, 1);
+  assert.equal(accounting.renderedChildren, 1);
   assert.deepEqual(metrics.reconcile(payload), []);
+});
+
+check('a Pending row reports no committed task release', () => {
+  const [parent, pending] = [fixture().sources[0], fixture().sources[4]];
+  assert.equal(metrics.committedTasks(parent), 120);
+  assert.equal(pending.task_count, null);
+  assert.equal(metrics.committedTasks(pending), null);
+  assert.equal(metrics.committedTasks({...pending, status: 'Excluded', task_count: 40}), null);
+});
+
+check('an unfiltered child count closes against the SOURCES AVAILABLE child tile', () => {
+  const payload = fixture();
+  const accounting = metrics.tableAccounting(payload.sources);
+  assert.equal(accounting.foldedChildren + accounting.renderedChildren, metrics.tileValues(payload).childSources);
 });
 
 check('an orphan child keeps its tasks in the totals', () => {

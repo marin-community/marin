@@ -20,7 +20,6 @@ const qualityOrder = {QUICK: 0, SAMPLE: 1, FULL: 2};
 const state = {sources: [], sort: 'display_name', direction: 1, origin: 'all', syncedAt: null, daytonaLimit: null, history: null, columnChoice: new Map()};
 let catalogCounts = {};
 let loadMeta = null;
-let taskTotalsBySource = new Map();
 const day = value => value ? new Date(value).toLocaleDateString('en-US', {month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC'}) : '—';
 
 function resultKey(row) { return row.result || 'none'; }
@@ -29,7 +28,7 @@ function resultChip(row) {
   return node('span', resultLabels[key] + (provisional ? ' · provisional' : ''), `chip quality-${resultClasses[key]}${provisional ? ' result-provisional' : ''}`);
 }
 function value(row, key) {
-  if (key === 'tasks') return taskTotalsBySource.get(row.id) ?? row.task_count;
+  if (key === 'tasks') return AtlasDashboardMetrics.committedTasks(row);
   if (key === 'examples') return row.filtration.example_count;
   if (key === 'filtration') return row.filtration.state;
   if (key === 'use') return AtlasDashboardMetrics.useOf(row);
@@ -157,9 +156,11 @@ const cellBuilders = {
     return cell;
   },
   tasks(row) {
-    const count = taskTotalsBySource.get(row.id) ?? row.task_count;
-    const cell = node('td', count == null ? 'Pending tasks' : number.format(count), 'num tasks-cell');
-    if (row.parent_source_id) {
+    const count = AtlasDashboardMetrics.committedTasks(row);
+    const cell = node('td', count == null ? '—' : number.format(count), 'num tasks-cell');
+    if (row.status !== 'Available') {
+      cell.title = 'No committed task release: this source is not Available. Its input population is the Retained examples column.';
+    } else if (row.parent_source_id) {
       cell.title = 'Child/subset member committed task release; the catalog total counts it separately from its top-level parent.';
     } else {
       cell.title = 'Committed task release (atlas_v2_load_sources.final_task_count). Child/subset members are counted separately in the catalog total.';
@@ -292,9 +293,6 @@ function render() {
     loadMeta,
     buildDate: ATLAS_BUILD_DATE,
   });
-  // One fold of child/subset task releases drives the table's Tasks column and
-  // the dashboard's charts alike.
-  taskTotalsBySource = AtlasDashboardMetrics.perSourceTasks(state.sources);
   const rows = filtered();
   const entries = collapsed(rows);
   const displayed = entries.flatMap(({row, others}) => [row, ...(expandedGroups.has(row.duplicate_group?.group_id) ? others : [])]);
@@ -338,7 +336,8 @@ function render() {
     `${number.format(accounting.presented)} rows + ${number.format(accounting.foldedDuplicates)} duplicate members = ` +
       `${number.format(accounting.inScope)} of ${number.format(accounting.totalCanonical)} top-level Available sources`,
     accounting.hidden ? `${number.format(accounting.hidden)} hidden by the current filters` : '',
-    `${number.format(accounting.foldedChildren)} child/subset members folded into their parents`,
+    `${number.format(accounting.foldedChildren)} child/subset members folded into their parents` +
+      (accounting.renderedChildren ? `, ${number.format(accounting.renderedChildren)} presented as their own rows` : ''),
   ].filter(Boolean);
   $('visible-count').textContent = footer.join(' · ');
 }
@@ -354,10 +353,12 @@ function sourceCard(row, others) {
   chip.title = statusLabels[row.status]?.meaning || '';
   const meta = node('div', undefined, 'card-meta');
   // The card reports the same committed task release the tiles, charts and
-  // table Tasks column count.
-  const tasks = taskTotalsBySource.get(row.id) ?? row.task_count ?? row.filtration.example_count;
-  const count = node('span', tasks == null ? 'Pending tasks' : `${number.format(tasks)} tasks`, 'card-chip card-count');
-  count.title = row.filtration.reason;
+  // table Tasks column count; a source without a release shows none.
+  const tasks = AtlasDashboardMetrics.committedTasks(row);
+  const count = node('span', tasks == null ? 'No release' : `${number.format(tasks)} tasks`, 'card-chip card-count');
+  count.title = tasks == null
+    ? 'No committed task release: this source is not Available. Its input population is the Retained examples column.'
+    : row.filtration.reason;
   const useName = {train: 'Train', eval: 'Eval'}[value(row, 'use')] ?? 'Eval';
   const use = node('span', useName, 'card-chip');
   use.title = useLabels[value(row, 'use')] ?? 'Eval';
