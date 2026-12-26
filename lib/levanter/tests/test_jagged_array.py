@@ -59,6 +59,25 @@ def test_read_only_open_does_not_create_directories(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_jagged_array_round_trips_empty_multidimensional_rows(tmp_path):
+    path = str(tmp_path / "store")
+    rows = [np.empty(shape, dtype=np.float32) for shape in [(0, 3, 4), (2, 0, 7), (2, 3, 0), (0, 0, 0)]]
+    rows.append(np.arange(6, dtype=np.float32).reshape(1, 2, 3))
+    writer = JaggedArrayStore.open(path, mode="w", item_rank=3, dtype=np.float32)
+    writer.extend(rows[:2])
+    await writer.extend_async(rows[2:])
+
+    reader = await JaggedArrayStore.open_async(path, mode="r", item_rank=3, dtype=np.float32)
+    indices = list(range(len(rows)))
+    for actual in (await reader.get_batch(indices), reader.get_batch_sync(indices)):
+        for expected, row in zip(rows, actual, strict=True):
+            np.testing.assert_array_equal(row, expected)
+    for index, expected in enumerate(rows):
+        np.testing.assert_array_equal(reader[index], expected)
+        np.testing.assert_array_equal(await reader.get_item_async(index), expected)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cache_metadata", [True, False])
 async def test_repeated_row_zero_batches_preserve_every_complete_prefix(tmp_path, cache_metadata):
     rows = [np.asarray([10, 11, 12, 13, 14], np.int32), np.asarray([20, 21], np.int32)]

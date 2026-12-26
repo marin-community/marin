@@ -40,6 +40,7 @@ from taskcompendium.models import (
     JsonSubmission,
     JsonValueAnswer,
     PlainText,
+    StatedFormat,
     StateSubmission,
     Submission,
     SubmissionFailure,
@@ -212,6 +213,8 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
     match visible_format(answer_format):
         case PlainText(instruction=instruction):
             return instruction or "Give your answer as plain text."
+        case StatedFormat():
+            return ""
         case Boxed():
             return "Put your final answer within \\boxed{}."
         case JsonAnswer():
@@ -231,7 +234,11 @@ def render_instruction(task: TaskSpec) -> str:
     require_submission_compatibility(task)
     if isinstance(visible_format(task.answer_format), FinalAction):
         return format_conversation(task.context.events)
-    return f"{format_conversation(task.context.events)}\n\n{submission_instruction(task.answer_format)}\n"
+    instruction = submission_instruction(task.answer_format)
+    conversation = format_conversation(task.context.events)
+    if not instruction:
+        return f"{conversation}\n"
+    return f"{conversation}\n\n{instruction}\n"
 
 
 def conversation_messages(events: tuple[ConversationEvent, ...]) -> list[dict[str, Any]]:
