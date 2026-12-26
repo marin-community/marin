@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -27,6 +28,7 @@ import fsspec
 from iris.client.client import iris_ctx
 from iris.cluster.types import JobName
 from marin.inference.openai_chat import OpenAIChatClient
+from rigging.filesystem.transfer import TransferError, copy
 from rigging.secrets import get_secret
 from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection
 from shellbox.backends.local.machine import LocalMachineFactory
@@ -146,32 +148,36 @@ class _CappedControlExecutor:
 
 
 def s3_download(uri: str, dest: Path) -> None:
-    fs, path = fsspec.core.url_to_fs(uri)
-    with fs.open(path, "rb") as src, dest.open("wb") as dst:
-        dst.write(src.read())
+    """Stage a storage object locally through the routed filesystem, which re-reads rotated credentials."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    copy(uri, str(dest))
 
 
 def s3_upload_bytes(uri: str, data: bytes, *, attempts: int = 4) -> None:
-    """Upload ``data`` to ``uri``, re-minting the pod's credential on a transient storage failure.
+    """Upload ``data`` to ``uri``, re-minting the pod's credentials on a transient storage failure.
 
-    The mounted S3 key is minted per call, and one wave lost its whole DB to a single
-    `NoCredentialsError` on this upload while the same path had worked minutes earlier (§4p), so a
-    short retry keeps a finished batch's receipts.
+    A direct `fsspec.core.url_to_fs` session keeps whatever key the pod first mounted; this wave
+    region's mounted S3 key expires after a few minutes, so the upload goes through the routed
+    filesystem (which re-reads the rotated credential) and retries a transient storage failure.
     """
-    for attempt in range(1, attempts + 1):
-        try:
-            # A cached S3FileSystem keeps the first botocore session; a wave that runs past the
-            # pod credential's lifetime (code-contests ran 17 min) then dies with NoCredentialsError
-            # even though the credential-refresh sidecar has already minted a fresh file.
-            fs, path = fsspec.core.url_to_fs(uri, skip_instance_cache=True)
-            with fs.open(path, "wb") as f:
-                f.write(data)
-            return
-        except (OSError, botocore.exceptions.BotoCoreError) as exc:
-            if attempt == attempts:
-                raise
-            print(f"[m3] upload of {uri} failed ({type(exc).__name__}), retrying ({attempt}/{attempts})", flush=True)
-            time.sleep(2**attempt)
+    with tempfile.NamedTemporaryFile(prefix="atlas-wave-", suffix=".bin", delete=False) as handle:
+        handle.write(data)
+        local = Path(handle.name)
+    try:
+        for attempt in range(1, attempts + 1):
+            try:
+                copy(str(local), uri)
+                return
+            except (OSError, TransferError, botocore.exceptions.BotoCoreError) as exc:
+                if attempt == attempts:
+                    raise
+                print(
+                    f"[m3] upload of {uri} failed ({type(exc).__name__}), retrying ({attempt}/{attempts})",
+                    flush=True,
+                )
+                time.sleep(2**attempt)
+    finally:
+        local.unlink(missing_ok=True)
 
 
 @click.command()
