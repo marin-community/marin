@@ -3,8 +3,7 @@
 
 """Judge a reply against a rubric of independent yes or no criteria."""
 
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Sequence
 
 from verifyit.judges import JUDGE_REQUEST_TIMEOUT
 from verifyit.spec import RUBRIC_CHECKLIST, EmptyOutputPolicy, JudgeSpec, StripReasoningBlocks
