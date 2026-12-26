@@ -151,6 +151,7 @@ class SourceOrigin(StrEnum):
     AI_MO = "AI-MO"
     ASDIV = "ASDiv"
     ALLENAI = "AllenAI"
+    AMAZON_SCIENCE = "AmazonScience"
     ANTHROPIC = "Anthropic"
     BAIDU_FRONTIER_RESEARCH = "baidu-frontier-research"
     BIRDSQL = "birdsql"
