@@ -37,7 +37,6 @@ from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
 
 import haliax as hax
 from haliax import Axis, NamedArray
-from haliax.jax_utils import named_call
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
@@ -69,6 +68,7 @@ from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
 from levanter.sharding import partition_spec_of
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 
 silence_transformer_nag()

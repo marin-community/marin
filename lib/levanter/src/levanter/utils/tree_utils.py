@@ -2,44 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
-import functools
-from typing import Any, Callable, Sequence, TypeVar
+from typing import Any, Callable, Optional, Sequence, TypeVar
 
 import equinox as eqx
 import jax
 from jax._src.tree_util import DictKey, FlattenedIndexKey, GetAttrKey, KeyEntry, PyTreeDef, SequenceKey
 from jaxtyping import PyTree
 from enum import Enum
-
-import haliax as hax
-
-from levanter.layers.stacked import ArrayStacked, layer_in_axes
-
-
-def scan_aware_tree_map(fn, tree, *rest, is_leaf: Callable[[Any], bool] | None = None):
-    """Apply a pytree transform independently to each layer of scanned modules.
-
-    Supports native ``ArrayStacked`` and named ``haliax.nn.Stacked`` containers,
-    preserving their structure and treating named arrays as leaves.
-    """
-
-    def stop_at(node):
-        return isinstance(node, ArrayStacked) or (is_leaf is not None and is_leaf(node))
-
-    mapped_fn = functools.partial(scan_aware_tree_map, fn, is_leaf=is_leaf)
-
-    def apply(node, *others):
-        if isinstance(node, ArrayStacked):
-            bodies = (node.stacked, *[other.stacked for other in others])
-            in_axes = tuple(
-                layer_in_axes(body, node.num_layers, is_array_like=lambda leaf: isinstance(leaf, jax.Array))
-                for body in bodies
-            )
-            inner = jax.vmap(mapped_fn, in_axes=in_axes)(*bodies)
-            return dataclasses.replace(node, stacked=inner)
-        return fn(node, *others)
-
-    return hax.tree_util.scan_aware_tree_map(apply, tree, *rest, is_leaf=stop_at)
 
 
 class NonePolicy(str, Enum):
@@ -170,3 +139,90 @@ def key_path_to_str(path: Sequence) -> str:
         out = out[1:]
 
     return out
+
+
+def _isnamedtupleinstance(x):
+    t = type(x)
+    b = t.__bases__
+    if len(b) != 1 or b[0] is not tuple:
+        return False
+    f = getattr(t, "_fields", None)
+    if not isinstance(f, tuple):
+        return False
+    return all(isinstance(n, str) for n in f)
+
+
+def leaf_key_paths(
+    pytree,
+    prefix: Optional[str] = "",
+    *,
+    is_leaf: Optional[Callable[[Any], bool]] = None,
+    use_state_dict_keys: bool = False,
+):
+    """Return the tree's dotted leaf paths, preserving single-leaf wrapper names."""
+    rec = lambda x, p: leaf_key_paths(  # noqa: E731
+        x, prefix=join_key(prefix, p), is_leaf=is_leaf, use_state_dict_keys=use_state_dict_keys
+    )
+
+    out: PyTree[str]
+
+    if is_leaf is not None and is_leaf(pytree):
+        out = prefix
+    elif pytree is None:
+        out = None
+    elif isinstance(pytree, dict):
+        # Registered mappings such as OrderedDict may flatten in a different order from dict.
+        out = jax.tree.map_with_path(
+            lambda path, value: rec(value, path[0].key) if path else prefix,
+            pytree,
+            is_leaf=lambda node: node is not pytree,
+        )
+    elif _isnamedtupleinstance(pytree):
+        d = {k: rec(v, k) for k, v in pytree._asdict().items()}
+        out = pytree.__class__(**d)
+    elif isinstance(pytree, list):
+        out = [rec(v, str(i)) for i, v in enumerate(pytree)]
+    elif isinstance(pytree, tuple):
+        out = tuple(rec(v, str(i)) for i, v in enumerate(pytree))
+    elif isinstance(pytree, eqx.Module):
+        rec_values = []
+        state_dict_keys = getattr(pytree, "_state_dict_key_map", None) if use_state_dict_keys else None
+        key_map = state_dict_keys() if state_dict_keys is not None else {}
+        for field in dataclasses.fields(pytree):
+            if field.metadata.get("static", False):
+                continue
+            field_name = field.name
+            field_value = getattr(pytree, field_name)
+
+            rec_value = rec(field_value, key_map.get(field_name, field_name))
+            rec_values.append(rec_value)
+
+        _, tree_def = eqx.tree_flatten_one_level(pytree)
+        out = jax.tree_util.tree_unflatten(tree_def, rec_values)
+    else:
+        leaves, treedef = jax.tree_util.tree_flatten(pytree, is_leaf=is_leaf)
+        if len(leaves) == 0:
+            out = pytree
+        elif len(leaves) == 1:
+            out = jax.tree_util.tree_unflatten(treedef, [f"{prefix}"])
+        else:
+            leaves_with_keys, treedef = tree_flatten_one_level_with_keys(pytree)
+            out_leaves = []
+            for key, leaf in leaves_with_keys:
+                if key is None:
+                    out_leaves.append(join_key(prefix, ""))
+                else:
+                    key_str = key_path_to_str([key])
+                    rec_pref = join_key(prefix, key_str)
+                    out_leaves.append(
+                        leaf_key_paths(leaf, rec_pref, is_leaf=is_leaf, use_state_dict_keys=use_state_dict_keys)
+                    )
+            out = jax.tree_util.tree_unflatten(treedef, out_leaves)
+
+    return out
+
+
+def join_key(prefix, k):
+    if k is None:
+        return prefix
+    return f"{prefix}.{k}" if prefix else k

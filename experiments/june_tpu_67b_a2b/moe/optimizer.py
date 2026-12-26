@@ -9,7 +9,7 @@ import optax
 from levanter.optim.config import OptimizerConfig
 from levanter.optim.grugmuon import _grug_scale_with_muon
 from levanter.optim.util import CoefficientType
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 
 from experiments.grug.moe_hero_ep.optimizer import ExpertNormalization
 from experiments.grug.moe_hero_ep.optimizer import scale_with_grug_muonh as scale_with_hero_muonh

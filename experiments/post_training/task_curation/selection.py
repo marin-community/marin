@@ -13,7 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, overload
+from typing import Annotated, Any, Literal, Protocol, overload
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -107,8 +107,8 @@ FAMILY_CATEGORIES = MappingProxyType(
         "polaris": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
-        "stem_mcqa_rima": "scientific_reasoning",
         "swe_rebench": "coding",
+        "stem_mcqa_rima": "scientific_reasoning",
         "taskforge": "agents",
         "terminal_pivot": "agents",
         STRUCTURAL_FAMILY: "format",
@@ -155,12 +155,23 @@ class HeldoutSource(BaseModel):
     format: PanelFormat
 
 
-class ReleasedSource(HeldoutSource):
-    format: Literal[PanelFormat.TASK_SPEC] | Literal[PanelFormat.LOWERED]
+class ReleasedSource(BaseModel):
+    """A pre-published task file pinned by content hash and keyed by its canonical source ID."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str
     family: str
+    uri: str
+    version: str
+    rows: PositiveInt
     sha256: str
+    format: Literal[PanelFormat.TASK_SPEC] | Literal[PanelFormat.LOWERED]
     agentic: bool
     license: str
+
+    def records(self) -> Iterator[tuple[TaskSpec, str]]:
+        return _release_tasks(self)
 
 
 class SelectionRecipe(BaseModel):
@@ -171,7 +182,8 @@ class SelectionRecipe(BaseModel):
     name: str
     version: str
     sources: dict[str, str]
-    family_limits: dict[str, PositiveInt]
+    # None retains every eligible task after exclusions and deduplication.
+    family_limits: dict[str, PositiveInt | None]
     source_limits: dict[str, PositiveInt] | None = None
     heldout: tuple[HeldoutSource, ...]
     exclusions: tuple[HeldoutSource, ...] = ()
@@ -200,11 +212,28 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
 register_fingerprint(SelectionRecipe, _selection_recipe_fingerprint)
 
 
+class TaskSource(Protocol):
+    """A training source that yields each task with the exact JSON to publish."""
+
+    @property
+    def source_id(self) -> str: ...
+
+    @property
+    def family(self) -> str: ...
+
+    def records(self) -> Iterator[tuple[TaskSpec, str]]: ...
+
+
 @dataclass(frozen=True)
 class SelectionInput:
+    """A curated source resolved to its admitted artifact."""
+
     source_id: str
     family: str
     root: str
+
+    def records(self) -> Iterator[tuple[TaskSpec, str]]:
+        return _admitted_records(self)
 
 
 @dataclass(frozen=True)
@@ -410,7 +439,8 @@ def _panel_source_tasks(
     elif source.format == PanelFormat.HISTORICAL:
         tasks = (validation_task(row, grader_environments) for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN))
     else:
-        tasks = (TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]) for row in _parquet_rows(root, TASK_SPEC_COLUMN))
+        column = LOWERED_TASK_SPEC_COLUMN if source.format == PanelFormat.LOWERED else TASK_SPEC_COLUMN
+        tasks = (_parse_task_spec(row[column], column) for row in _parquet_rows(root, column))
     for task in tasks:
         count += 1
         yield task
@@ -614,18 +644,16 @@ def write_training(
     unknown_skip_ids = set(config.recipe.skip)
     skipped_ids: list[str] = []
     selected_contracts: set[str] = set()
-    releases = {source.uri: source for source in config.recipe.released}
-    inputs = (*config.sources, *(SelectionInput(uri, source.family, uri) for uri, source in releases.items()))
+    releases = {source.source_id for source in config.recipe.released}
+    inputs: tuple[TaskSource, ...] = (*config.sources, *config.recipe.released)
     counts = {source.source_id: SourceCounts() for source in inputs}
     families = {source.source_id: source.family for source in inputs}
 
-    def candidates(sources: tuple[SelectionInput, ...]) -> Iterator[Candidate]:
+    def candidates(sources: tuple[TaskSource, ...]) -> Iterator[Candidate]:
         seen_ids: set[str] = set()
         seen_contracts: set[str] = set()
         for source in sources:
-            release = releases.get(source.source_id)
-            rows = _release_tasks(release) if release is not None else _admitted_records(source)
-            for task, task_json in rows:
+            for task, task_json in source.records():
                 source_counts = counts[source.source_id]
                 source_counts.input += 1
                 unknown_skip_ids.discard(task.id)
@@ -665,11 +693,14 @@ def write_training(
             ]
         )
         for group, limit, sources in groups:
-            count, sample = seeded_sample(
-                candidates(sources), size=limit, key=lambda row: seeded_order(row.task_id, config.recipe.seed)
-            )
-            if count < limit:
-                raise ValueError(f"Selection shortfall for {group}: requested {limit}, eligible {count}")
+            if limit is None:
+                sample = sorted(candidates(sources), key=lambda row: seeded_order(row.task_id, config.recipe.seed))
+            else:
+                count, sample = seeded_sample(
+                    candidates(sources), size=limit, key=lambda row: seeded_order(row.task_id, config.recipe.seed)
+                )
+                if count < limit:
+                    raise ValueError(f"Selection shortfall for {group}: requested {limit}, eligible {count}")
             for row in sample:
                 selected_ids.add(row.task_id)
                 selected_contracts.add(row.contract)
@@ -944,7 +975,12 @@ def canonical_recipe(recipe: SelectionRecipe | EvalLiteRecipe) -> SelectionRecip
     if isinstance(recipe, EvalLiteRecipe):
         return recipe.model_copy(update={"sources": _canonical_eval_lite_sources(recipe.sources)})
     limits = _canonical_ids(recipe.source_limits) if recipe.source_limits is not None else None
-    return recipe.model_copy(update={"sources": _canonical_ids(recipe.sources), "source_limits": limits})
+    released = tuple(
+        source.model_copy(update={"source_id": canonical_source_id(source.source_id)}) for source in recipe.released
+    )
+    return recipe.model_copy(
+        update={"sources": _canonical_ids(recipe.sources), "source_limits": limits, "released": released}
+    )
 
 
 def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
@@ -955,7 +991,7 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
         raise ValueError(f"Selection requires curation sources: {', '.join(sorted(missing))}")
     if uncategorized := sorted({source.family for source in recipe.released} - FAMILY_CATEGORIES.keys()):
         raise ValueError(f"Released families require categories: {', '.join(uncategorized)}")
-    source_families = {**recipe.sources, **{source.uri: source.family for source in recipe.released}}
+    source_families = {**recipe.sources, **{source.source_id: source.family for source in recipe.released}}
     if len(source_families) != len(recipe.sources) + len(recipe.released):
         raise ValueError("Selection sources must have distinct IDs")
     if not source_families or set(source_families.values()) != recipe.family_limits.keys():

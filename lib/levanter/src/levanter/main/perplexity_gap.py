@@ -40,7 +40,8 @@ from levanter.analysis.perplexity_gap import (
     write_report_files,
 )
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
-from levanter.data.text.examples import GrugLmExample, named_lm_example_from_grug
+from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.named_examples import named_lm_example_from_grug
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.models.lm_model import LmConfig, LmHeadModel

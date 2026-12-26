@@ -1,19 +1,28 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import gzip
 import hashlib
 import json
 
 import msgspec
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from haliax import Axis
+from levanter.data.text.datasets import DatasetComponent, dataset_for_component
+from marin.datakit.chat_normalize import normalize_chat_to_parquet
+from marin.datakit.chat_render import MASKED_CHAT_FORMAT, build_masked_chat_cache
 from marin.datakit.download import nemotron_chat_prompts
 from marin.datakit.download.nemotron_chat_prompts import restore_chat_row
+from marin.datakit.download.nemotron_lean_upgrade import load_lean_upgrade
 from marin.datakit.download.nemotron_sft_v3 import (
+    INSTRUCTION_FOLLOWING_CHAT_SCHEMA,
     load_excluded_uuids,
     load_jsonl_with_skips,
     row_to_chat_doc,
+    train_messages_from_source,
     transform_chat,
 )
 
@@ -90,7 +99,7 @@ def test_v3_chat_enrichment_joins_seed_conversations(tmp_path, monkeypatch):
     assert [message["content"] for message in restored["messages"]] == ["Help with coding.", prompt]
 
 
-def test_v3_chat_retains_source_training_turn_annotation():
+def test_v3_chat_supervises_only_the_final_assistant_turn(tmp_path, gpt2_tokenizer):
     row = {
         "uuid": "chat-example",
         "messages": [
@@ -114,7 +123,50 @@ def test_v3_chat_retains_source_training_turn_annotation():
         "assistant",
     ]
     assert document["source_train_turns"] == [False, False, False, True]
+    assert document["train_messages"] == [False, False, False, True, True]
     assert document["source_id"] == "chat-example"
+
+    processed = tmp_path / "processed"
+    processed.mkdir()
+    pq.write_table(pa.Table.from_pylist(documents, schema=INSTRUCTION_FOLLOWING_CHAT_SCHEMA), processed / "chat.parquet")
+    normalized = normalize_chat_to_parquet(
+        input_path=str(processed),
+        output_path=str(tmp_path / "normalized"),
+        output_schema=INSTRUCTION_FOLLOWING_CHAT_SCHEMA,
+    )
+    cache_dir = str(tmp_path / "cache")
+    cache = build_masked_chat_cache(normalized.main_output_dir, cache_dir, gpt2_tokenizer)
+    dataset = dataset_for_component(
+        DatasetComponent(format=MASKED_CHAT_FORMAT, cache_dir=cache_dir, pack=False),
+        Axis("position", 512),
+        cache,
+        eos_id=gpt2_tokenizer.eos_token_id,
+        block_cross_document_attention=True,
+        remainder="pad",
+    )
+    example = dataset.as_sync_dataset()[0]
+    tokens = np.asarray(example.tokens)
+    weights = np.asarray(example.loss_weight)
+    context = gpt2_tokenizer.decode(tokens.tolist())
+    supervised = gpt2_tokenizer.decode(tokens[1:][weights[:-1] > 0].tolist())
+
+    assert "Earlier answer" in context
+    assert supervised == "<|start_think|>I should clarify.<|end_think|>Final answer<|eot_id|>"
+
+
+def test_train_messages_follow_split_assistant_turns():
+    flags = train_messages_from_source(
+        ["user", "assistant", "user", "assistant"],
+        [False, True, False, False],
+        ["user", "assistant", "assistant", "user", "assistant"],
+    )
+
+    assert flags == [False, True, True, False, False]
+
+
+def test_train_messages_reject_mismatched_assistant_turns():
+    with pytest.raises(ValueError):
+        train_messages_from_source(["user", "assistant"], [False, True], ["user", "assistant", "user", "assistant"])
 
 
 def test_v2_anonymized_name_is_retained():
@@ -313,3 +365,73 @@ def test_lean_rows_on_the_failed_attempt_list_are_dropped(tmp_path):
 
     documents = [doc for path in (tmp_path / "output").glob("*.parquet") for doc in pq.read_table(path).to_pylist()]
     assert [doc["source_id"] for doc in documents] == ["verified-proof"]
+
+
+LEAN_STATEMENT = (
+    "theorem sum_le (n : Nat) (a : Real) (ha : 0 < a) (h : ∑ i in Finset.range n, (i : Real) ≤ 2 * a) :\n"
+    "    (∑ i in Finset.range n, (i : Real)) / a ≤ 2 := by"
+)
+LEAN_PROOF = "\n  -- clear the denominator\n  rw [div_le_iff ha]\n  linarith\n"
+
+
+def _lean_row(uuid: str) -> dict:
+    return {
+        "uuid": uuid,
+        "messages": [
+            {"role": "user", "content": f"Complete the following Lean 4 code.\n\n```lean4\n{LEAN_STATEMENT} sorry```"},
+            {
+                "role": "assistant",
+                "reasoning_content": "Clear the denominator with `div_le_iff`, then bound ∑ i in Finset.range n by h.",
+                "content": f"```lean4\nimport Mathlib\n{LEAN_STATEMENT}{LEAN_PROOF}```",
+            },
+        ],
+    }
+
+
+def test_lean_rows_keep_only_source_proofs_that_pass_on_lean_v4_34_1(tmp_path):
+    source = tmp_path / "input" / "data" / "lean.jsonl"
+    source.parent.mkdir(parents=True)
+    rows = [_lean_row(uuid) for uuid in ("unchanged", "renamed", "repaired-by-a-model", "failed-attempt")]
+    source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    upgraded_lean = (
+        "import Mathlib\nimport Aesop\n\nset_option maxHeartbeats 0\n\n"
+        + LEAN_STATEMENT.replace(" in ", " ∈ ")
+        + "\n  rw [div_le_iff₀ ha]\n  linarith"
+    )
+    upgrade = tmp_path / "upgrade" / "proofs.jsonl.gz"
+    upgrade.parent.mkdir()
+    with gzip.open(upgrade, "wt") as f:
+        for uuid, verified_by, lean in [
+            ("unchanged", "as_is", "unused"),
+            ("renamed", "mechanical", upgraded_lean),
+            ("repaired-by-a-model", "terra", "unused"),
+        ]:
+            f.write(json.dumps({"uuid": uuid, "name": "sum_le", "verified_by": verified_by, "lean": lean}) + "\n")
+
+    transform_chat(
+        str(tmp_path / "input"),
+        str(tmp_path / "output"),
+        family="math_proofs_v1",
+        partition_name="lean",
+        lean_upgrade=load_lean_upgrade(str(tmp_path / "upgrade"), "proofs.jsonl.gz"),
+    )
+
+    documents = {
+        doc["source_id"]: doc
+        for path in (tmp_path / "output").glob("*.parquet")
+        for doc in pq.read_table(path).to_pylist()
+    }
+    assert sorted(documents) == ["renamed", "unchanged"]
+    assert _texts(documents["unchanged"]) == _texts(
+        row_to_chat_doc(rows[0], family="math_proofs_v1", partition_name="lean")[0]
+    )
+    statement = LEAN_STATEMENT.replace(" in ", " ∈ ")
+    assert _texts(documents["renamed"]) == [
+        f"Complete the following Lean 4 code.\n\n```lean4\n{statement} sorry```",
+        "Clear the denominator with `div_le_iff₀`, then bound ∑ i ∈ Finset.range n by h.",
+        f"```lean4\nimport Mathlib\n{statement}{LEAN_PROOF.replace('div_le_iff', 'div_le_iff₀')}```",
+    ]
+
+
+def _texts(document: dict) -> list[str]:
+    return [part["text"] for message in document["messages"] for part in message["content"]]

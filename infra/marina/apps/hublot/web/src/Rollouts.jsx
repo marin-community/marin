@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { LiveStatus, usePoll } from './Live.jsx';
 import { flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
 import { ROLLOUT_COLUMNS, ROLLOUT_PAGE_SIZE, ROLLOUT_SEARCH_MAX_LENGTH, ROLLOUT_TASK_COLUMNS } from './contracts.js';
-import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLink } from './rolloutLinks.js';
+import { attemptLink, latestLink, listParams, matchesRolloutPage, rolloutRequest, taskLink, tasksLink } from './rolloutLinks.js';
 import Conversation from './Conversation.jsx';
 import './rollouts.css';
 
@@ -181,10 +181,13 @@ function RolloutTable({ data, request, navigate, followLink, columnVisibility, s
   </>;
 }
 
-function RolloutDetail({ data: { record, counts, conversation_seconds: seconds }, request, followLink }) {
+function RolloutDetail({ data: { record, counts, commit_id: commit, conversation_seconds: seconds }, request, followLink }) {
   const [copyStatus, setCopyStatus] = useState('');
   const { attempt, conversations } = record;
   const { field, location, task } = request;
+  const decodeQuery = new URLSearchParams(request.query);
+  decodeQuery.set('commit_id', commit);
+  decodeQuery.delete('rollout');
   const raw = field || location.has('raw');
   const toggle = new URLSearchParams(location);
   toggle.delete('field');
@@ -225,7 +228,7 @@ function RolloutDetail({ data: { record, counts, conversation_seconds: seconds }
     </div>
     {raw ? <Suspense fallback={<p role="status">Opening rollout JSON…</p>}>
       <RolloutTree record={record} field={field} />
-    </Suspense> : <Conversation record={record} location={location} followLink={followLink} />}
+    </Suspense> : <Conversation decodeQuery={decodeQuery.toString()} record={record} location={location} followLink={followLink} />}
   </>;
 }
 
@@ -260,30 +263,45 @@ function useColumns() {
 }
 
 function useRolloutRequest(path, query, read, mode) {
+  const [retrying, setRetrying] = useState(false);
   const following = mode === 'follow';
-  const [request, setRequest] = useState(null);
+  // Keep the last list while inspecting one attempt.
+  const list = useState(null);
+  const detail = useState(null);
+  const [request, setRequest] = path === 'rollout' ? detail : list;
   const [retry, setRetry] = useState(0);
-  const current = request?.path === path && request.query === query ? request : null;
+  const params = new URLSearchParams(query);
+  const commit = params.get('commit_id');
+  const pinned = commit !== null;
+  params.delete('commit_id');
+  const page = params.toString();
+  const exact = request?.query === query && request.path === path;
+  const current = exact || matchesRolloutPage(request, path, page, commit) ? request : null;
 
   async function load(signal) {
     try {
-      const data = await read(path, query, { signal });
+      const search = new URLSearchParams(query);
+      if (!pinned && current?.data?.commit_id) search.set('known_commit', current.data.commit_id);
+      const data = await read(path, search, { signal, onRetry: () => setRetrying(true) });
       if (signal.aborted) return;
       if (data.state === 'loading') {
-        setRequest({ ...current, path, query, retry, data: current?.data ?? data, loading: true, manual: !following });
+        setRequest({ ...current, path, query, page, retry, data: current?.data ?? data, loading: true, manual: !following });
       } else {
-        setRequest({ path, query, retry, data, checked: Date.now() });
+        setRequest({ path, query, page, retry, data: data.state === 'unchanged' ? current.data : data, checked: Date.now() });
       }
     } catch (error) {
-      if (!signal.aborted) setRequest({ ...current, path, query, retry, loading: false, error: error.message });
+      if (!signal.aborted) setRequest({ ...current, path, query, page, retry, loading: false, error: error.message });
+    } finally {
+      setRetrying(false);
     }
   }
 
   const loading = current?.loading && (!current.checked || following || current.manual);
-  const immediate = !current || (retry !== current.retry && (mode !== 'paused' || !current.checked));
+  const manual = retry !== current?.retry && (mode !== 'paused' || !current?.checked);
+  const immediate = !current || (!pinned && !exact) || manual;
   const key = immediate || following || loading ? path + query + ':' + retry : null;
   const reading = usePoll(key, loading ? buildPollMs : 10000, load, immediate);
-  return { current, refreshing: reading || loading, reload: () => setRetry((count) => count + 1) };
+  return { current, retrying: reading && retrying, loading, refreshing: reading || loading, reload: () => setRetry((count) => count + 1) };
 }
 
 export default function Rollouts({ run, date, ended, runError, setRolloutLocation, urlSearch: search, read, navigate, followLink }) {
@@ -296,18 +314,18 @@ export default function Rollouts({ run, date, ended, runError, setRolloutLocatio
   const inspect = Boolean(term) || request.page > 0 || task !== null;
   const hold = paused || pinned || detail || inspect;
   const mode = paused ? 'paused' : hold || ended ? 'once' : 'follow';
-  const { current, refreshing, reload } = useRolloutRequest(path, query, read, mode);
+  const { current, refreshing, retrying, loading, reload } = useRolloutRequest(path, query, read, mode);
   useEffect(() => { setInput(term); }, [term, path, task]);
   const data = current?.data;
   if (data?.commit_id) location.set('commit_id', data.commit_id);
   useEffect(() => {
-    if (data?.commit_id && !new URLSearchParams(search).has('commit_id')) {
+    if (current?.query === query && data?.commit_id && !new URLSearchParams(search).has('commit_id')) {
       const pinned = new URLSearchParams(search);
       pinned.set('commit_id', data.commit_id);
       history.replaceState(null, '', '?' + pinned);
     }
     setRolloutLocation({ run, search: hold || ended ? window.location.search : search });
-  }, [data?.commit_id, search, run, hold, ended, setRolloutLocation]);
+  }, [current?.query, query, data?.commit_id, search, run, hold, ended, setRolloutLocation]);
 
   function submitSearch(text) {
     const params = listParams(location);
@@ -326,15 +344,12 @@ export default function Rollouts({ run, date, ended, runError, setRolloutLocatio
   }
   function latest() {
     setPaused(false);
-    if (pinned) {
-      navigate(latestLink(search));
-    } else {
-      reload();
-    }
+    if (pinned) navigate(latestLink(search));
+    reload();
   }
   return <>
     <LiveStatus ended={ended} paused={hold} checked={current?.checked} once={inspect}
-      error={runError || current?.error} finished={data?.latest_finish_ms}
+      retrying={retrying} partial={loading && !!current?.checked} error={runError || current?.error} finished={data?.latest_finish_ms}
       loading={!data || data.state === 'loading'} waiting={!data?.total} refreshing={refreshing}
       onPause={() => setPaused(true)} onResume={latest}>
       <span>A finished attempt may wait for its group and grading before it appears.</span>

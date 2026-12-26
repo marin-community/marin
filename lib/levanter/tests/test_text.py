@@ -26,7 +26,8 @@ from levanter.data.text.datasets import (
     count_corpus_sizes,
     dataset_for_component,
 )
-from levanter.data.text.examples import GrugLmExample, grug_lm_example_from_named, named_lm_example_from_grug
+from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.named_examples import grug_lm_example_from_named, named_lm_example_from_grug
 from levanter.data.text.formats import (
     ChatLmDatasetFormat,
     LmDatasetFormatBase,

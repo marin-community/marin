@@ -13,6 +13,7 @@ from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
 from levanter.layers.paged_attention import _tpu_v3_available, ragged_paged_attention_append
 from levanter.inference.page_table import PageBatchInfo
+from levanter.inference.utils import INVALID
 from levanter.testing.devices import use_test_devices
 
 
@@ -131,6 +132,25 @@ def test_grug_tpu_paged_attention_matches_reference(runtime_scale, kv_heads):
     )
     expected = _dense_reference(args, 5, None, _SCALE)
     np.testing.assert_allclose(np.asarray(actual, np.float32), np.asarray(expected, np.float32), atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.tpu
+@pytest.mark.skipif(jax.default_backend() != "tpu", reason="TPU Pallas kernel")
+def test_grug_tpu_paged_attention_with_evicted_window_page():
+    page_size, head_dim = 4, 128
+    pages = jnp.zeros((2, page_size, 2, head_dim), dtype=jnp.float32)
+    pages = pages.at[1, :, 1].set(jnp.arange(1, page_size + 1, dtype=jnp.float32)[:, None])
+    q = jnp.zeros((1, 1, 4, head_dim), dtype=jnp.float32)
+    attend = jax.jit(partial(_attend_cached, sm_scale=head_dim**-0.5, implementation="tpu", sliding_window=page_size))
+    result, _ = attend(
+        q,
+        pages,
+        jnp.array([2 * page_size], dtype=jnp.int32),
+        jnp.array([[INVALID, 1]], dtype=jnp.int32),
+        jnp.array([0, 1], dtype=jnp.int32),
+        jnp.asarray(1, dtype=jnp.int32),
+    )
+    np.testing.assert_array_equal(result, jnp.full(q.shape, (page_size + 1) / 2))
 
 
 @pytest.mark.tpu
@@ -357,3 +377,34 @@ def test_grug_tpu_wide_fused_prefill_matches_separate_append(window):
             np.testing.assert_array_equal(actual, expected)
             assert actual_pages.sharding == pages.sharding
             assert actual.sharding == q.sharding
+
+
+@pytest.mark.tpu
+@pytest.mark.skipif(jax.default_backend() != "tpu", reason="TPU Pallas kernel")
+def test_grug_tpu_paged_attention_compacts_distinct_packed_windows():
+    rng = np.random.default_rng(21)
+    head_dim = 128
+    num_pages = 32
+    pages_per_sequence = 12
+    args = _PagedCase(
+        q=jnp.asarray(rng.normal(size=(8, 5, 4, head_dim)), jnp.float32),
+        kv_pages=jnp.asarray(rng.normal(size=(num_pages, 128, 10, head_dim)), jnp.float32),
+        kv_lens=jnp.array([643, 1191, -1], jnp.int32),
+        page_indices=jnp.array(
+            [rng.choice(num_pages, pages_per_sequence, replace=False) for _ in range(2)] + [[-1] * pages_per_sequence],
+            jnp.int32,
+        ),
+        cu_q_lens=jnp.array([0, 3, 4, -1], jnp.int32),
+        num_seqs=jnp.array(2, jnp.int32),
+    )
+    attention = jax.jit(partial(_attend_cached, sm_scale=head_dim**-0.5, sliding_window=128, implementation="tpu"))
+    actual, _ = attention(*args)
+    # One extra empty row makes a compact cache larger than the original.
+    # Keep the active queries, physical pages and tile size identical.
+    untrimmed = args._replace(
+        kv_lens=jnp.pad(args.kv_lens, (0, 1), constant_values=-1),
+        page_indices=jnp.pad(args.page_indices, ((0, 1), (0, 0)), constant_values=-1),
+        cu_q_lens=jnp.pad(args.cu_q_lens, (0, 1), constant_values=-1),
+    )
+    expected, _ = attention(*untrimmed)
+    np.testing.assert_array_equal(actual, expected)

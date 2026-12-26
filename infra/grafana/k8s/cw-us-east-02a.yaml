@@ -11,6 +11,9 @@
 # against the independent Marin Internal Root CA synced from `secret/shared/internal-ca`.
 # Local scratch data stays on an emptyDir at GF_PATHS_DATA (/var/lib/grafana-data) so
 # /var/lib/grafana/plugins remains visible from the image.
+# Public access: Cloudflare proxies grafana.oa.dev to the Traefik Ingress below,
+# which admits only Cloudflare addresses. Cloudflare Access application
+# `Marin Grafana` signs a JWT for each request, and Grafana verifies it (auth.jwt).
 apiVersion: v1
 kind: List
 items:
@@ -107,6 +110,22 @@ items:
       destination:
         create: true
         name: grafana-slack-alerts
+  # Optional. GRAFANA_EDITOR_EMAILS: comma-separated lowercase emails that get the
+  # Editor role. All other Access users get Viewer (see src/grafana_jwt_role.py).
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-editors
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/editors
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-editors
   - apiVersion: secrets.hashicorp.com/v1beta1
     kind: VaultStaticSecret
     metadata:
@@ -174,7 +193,7 @@ items:
           terminationGracePeriodSeconds: 30
           containers:
             - name: grafana
-              image: ghcr.io/marin-community/grafana:cw-cutover-amd64@sha256:baa288dcfda2dae7c05f85eaaafc9b70005e8eed1e757f9793ea90905124864e
+              image: ghcr.io/marin-community/grafana:bd1be61@sha256:f417380e72daeca7ed7c4ed134e53ce3db115a2a2468afbeba68408131c96e66
               imagePullPolicy: IfNotPresent
               ports:
                 - name: http
@@ -189,10 +208,21 @@ items:
                   value: /var/lib/grafana/plugins
                 - name: GF_SERVER_ROOT_URL
                   value: https://grafana.oa.dev
-                - name: GF_AUTH_PROXY_HEADER_NAME
-                  value: Cf-Access-Authenticated-User-Email
-                - name: GF_AUTH_PROXY_HEADER_PROPERTY
+                - name: GF_AUTH_JWT_ENABLED
+                  value: "true"
+                - name: GF_AUTH_JWT_HEADER_NAME
+                  value: Cf-Access-Jwt-Assertion
+                - name: GF_AUTH_JWT_JWK_SET_URL
+                  value: https://openathena-ai-pages.cloudflareaccess.com/cdn-cgi/access/certs
+                # The AUD tag of the Access application `Marin Grafana`.
+                - name: GF_AUTH_JWT_EXPECT_CLAIMS
+                  value: '{"aud": ["e371bd8a66eeadce6034e13ad2b540b289c6067604b9ee0af17222bfd15e077b"], "iss": "https://openathena-ai-pages.cloudflareaccess.com"}'
+                - name: GF_AUTH_JWT_EMAIL_CLAIM
                   value: email
+                - name: GF_AUTH_JWT_USERNAME_CLAIM
+                  value: email
+                - name: GF_AUTH_JWT_AUTO_SIGN_UP
+                  value: "true"
                 - name: MARIN_FINELOG_URL
                   value: http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001
                 - name: MARIN_IRIS_URL
@@ -249,6 +279,12 @@ items:
                       name: grafana-slack-alerts
                       key: SLACK_ALERTS_BOT_TOKEN
                       optional: true
+                - name: GRAFANA_EDITOR_EMAILS
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-editors
+                      key: GRAFANA_EDITOR_EMAILS
+                      optional: true
               resources:
                 requests:
                   cpu: "1"
@@ -304,6 +340,72 @@ items:
           port: 8080
           targetPort: http
           protocol: TCP
+  # Only Cloudflare edge addresses can get to the Ingress, so each request goes
+  # through Cloudflare Access. The list is the same as the live
+  # `iris-hub-cloudflare-only` Middleware (CLOUDFLARE_IP_RANGES in
+  # infra/control-plane/iris_hub.py).
+  - apiVersion: traefik.io/v1alpha1
+    kind: Middleware
+    metadata:
+      name: grafana-cloudflare-only
+      namespace: grafana
+      labels:
+        marin.oa.dev/plane: control-plane
+    spec:
+      ipAllowList:
+        sourceRange:
+          - 173.245.48.0/20
+          - 103.21.244.0/22
+          - 103.22.200.0/22
+          - 103.31.4.0/22
+          - 141.101.64.0/18
+          - 108.162.192.0/18
+          - 190.93.240.0/20
+          - 188.114.96.0/20
+          - 197.234.240.0/22
+          - 198.41.128.0/17
+          - 162.158.0.0/15
+          - 104.16.0.0/13
+          - 104.24.0.0/14
+          - 172.64.0.0/13
+          - 131.0.72.0/22
+          - 2400:cb00::/32
+          - 2606:4700::/32
+          - 2803:f800::/32
+          - 2405:b500::/32
+          - 2405:8100::/32
+          - 2a06:98c0::/29
+          - 2c0f:f248::/32
+  # The DNS-01 issuer gets the certificate before the `grafana` DNS record
+  # points at Traefik.
+  - apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: grafana
+      namespace: grafana
+      labels:
+        app: grafana
+        marin.oa.dev/plane: control-plane
+      annotations:
+        cert-manager.io/cluster-issuer: letsencrypt-dns01-prod
+        traefik.ingress.kubernetes.io/router.middlewares: grafana-grafana-cloudflare-only@kubernetescrd
+    spec:
+      ingressClassName: traefik
+      tls:
+        - hosts:
+            - grafana.oa.dev
+          secretName: grafana-tls
+      rules:
+        - host: grafana.oa.dev
+          http:
+            paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: grafana
+                    port:
+                      name: http
   # Egress allowlist (the same mechanism as
   # lib/iris/src/iris/cluster/platforms/k8s/egress_allowlist.py). Cilium blocks
   # all other egress from the Grafana pod. The Cilium DNS proxy gives REFUSED for
@@ -313,7 +415,8 @@ items:
   # - The Finelog hub and CloudNativePG Postgres cluster are in the cluster, so
   #   they need endpoint rules. toFQDNs admits only addresses outside the cluster.
   # - HTTPS: Iris through Cloudflare, the k8s API servers in K8S_CLUSTERS of
-  #   src/config.py, the CoreWeave Prometheus API, W&B, and Slack.
+  #   src/config.py, the CoreWeave Prometheus API, W&B, Slack, and the Cloudflare
+  #   Access signing keys (GF_AUTH_JWT_JWK_SET_URL).
   # toFQDNs admits the IP addresses that DNS gives for these names. Cloudflare
   # also serves other names from some of these addresses.
   - apiVersion: cilium.io/v2
@@ -351,6 +454,7 @@ items:
                   - matchName: observe.coreweave.com
                   - matchName: api.wandb.ai
                   - matchName: slack.com
+                  - matchName: openathena-ai-pages.cloudflareaccess.com
         - toEndpoints:
             - matchLabels:
                 k8s:io.kubernetes.pod.namespace: finelog-hub
@@ -376,6 +480,7 @@ items:
             - matchName: observe.coreweave.com
             - matchName: api.wandb.ai
             - matchName: slack.com
+            - matchName: openathena-ai-pages.cloudflareaccess.com
           toPorts:
             - ports:
                 - port: "443"
