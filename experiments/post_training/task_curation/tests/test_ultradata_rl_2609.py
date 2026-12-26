@@ -6,7 +6,6 @@ from finestore.rl.licenses import LicenseCheckRule, check_license
 from taskcompendium.models import Source, TaskSpec, verifyit_spec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
-from verifyit.modes.grade_judge import grade_judge_candidate
 from verifyit.modes.grade_math import grade_math_candidate
 from verifyit.spec import RUBRIC_REFERENCE, JudgeSpec, MathSpec
 
@@ -15,7 +14,6 @@ from experiments.post_training.task_curation.datasets.ultradata_rl_2609 import (
     MATH,
     convert_knowledge,
     convert_math,
-    reference_judge,
 )
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
@@ -65,16 +63,20 @@ def test_knowledge_row_judges_the_reply_against_its_reference_over_the_whole_que
     assert spec.rubric == RUBRIC_REFERENCE
     assert spec.question == KNOWLEDGE_QUERY
     assert spec.references == ("Garching",)
-    assert spec.exact_gate
+    assert spec.exact_gate is False
+    assert spec.max_completion_tokens == ultradata_rl_2609.REFERENCE_JUDGE_COMPLETION_TOKENS
 
 
-def test_only_the_reference_clears_the_exact_gate_without_a_judge_call() -> None:
-    spec = reference_judge(KNOWLEDGE_QUERY, "Garching")
+def test_each_golden_control_submits_the_rows_own_reference() -> None:
+    math_task = convert_math(_row(MATH_QUERY, "10"), ConversionContext({}, None))
+    knowledge_task = convert_knowledge(_row(KNOWLEDGE_QUERY, "Garching", "Knowledge"), ConversionContext({}, None))
 
-    assert grade_judge_candidate(spec, "Garching", runtime=None).reward == 1.0
-    assert grade_judge_candidate(spec, "$\\boxed{Garching}$", runtime=None).reward == 1.0
-    with pytest.raises(RuntimeError, match="explicit endpoint"):
-        grade_judge_candidate(spec, "Munich", runtime=None)
+    assert isinstance(math_task, TaskSpec)
+    assert isinstance(knowledge_task, TaskSpec)
+    math_golden = ultradata_rl_2609.reference_golden(math_task)
+    knowledge_golden = ultradata_rl_2609.reference_golden(knowledge_task)
+    assert math_golden is not None and math_golden.event.content == "\\boxed{10}"
+    assert knowledge_golden is not None and knowledge_golden.event.content == "Garching"
 
 
 @pytest.mark.parametrize(

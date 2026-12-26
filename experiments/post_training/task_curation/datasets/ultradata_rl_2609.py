@@ -13,8 +13,9 @@ Math rows ask for a step-by-step solution with the final answer in
 ``\\boxed{}`` and carry one extractable reference, so the verifyit symbolic
 comparator grades the reply. Knowledge rows mix numeric, short-phrase and
 full-sentence references, so the standard judge compares the reply with the
-reference behind an exact gate: a verbatim reference answer scores 1 without a
-model call.
+reference and returns the verdict. The judge runs without the reference rubric's
+exact gate, because a control decided by that gate never reaches the model and
+the pipeline records it as an unverified judge control.
 
 ``Long-Context`` and ``Code`` are not declared here. A Long-Context row averages
 197 KB of document in its query, so its converted artifact is 6.2 GB and the
@@ -94,10 +95,7 @@ NOTES = (
     "prompt and its ground_truth the reference. {grading} No source solution or assistant turn is reproduced."
 )
 MATH_GRADING = "The verifyit math comparator grades the last boxed answer against that reference."
-JUDGE_GRADING = (
-    "The standard judge compares the reply with that reference behind an exact gate, so a verbatim reference "
-    "answer scores 1 without a model call."
-)
+JUDGE_GRADING = "The standard judge compares the reply with that reference and returns the verdict."
 
 
 def license_receipt(source_id: str) -> LicenseReceipt:
@@ -165,7 +163,7 @@ def reference_judge(query: str, reference: str) -> JudgeSpec:
         rubric=RUBRIC_REFERENCE,
         question=query,
         references=(reference,),
-        exact_gate=True,
+        exact_gate=False,
         sampling=JudgeSamplingParams(temperature=0.0),
         max_completion_tokens=REFERENCE_JUDGE_COMPLETION_TOKENS,
     )
@@ -174,8 +172,8 @@ def reference_judge(query: str, reference: str) -> JudgeSpec:
 def reference_golden(task: TaskSpec) -> Reply | None:
     """The task's own reference answer as the known-correct control submission.
 
-    A judge task submits its reference verbatim, which the reference rubric's exact gate
-    scores 1 without a model call; every other task uses verifyit's own reference reply.
+    A judge task submits its reference verbatim so the judge can return a verdict on it;
+    every other task uses verifyit's own reference reply.
     """
     spec = verifyit_spec(task.grader)
     if isinstance(spec, JudgeSpec) and spec.references:
