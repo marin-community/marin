@@ -7,7 +7,34 @@
 const number = new Intl.NumberFormat('en-US');
 const PRIORITY_VALUES = ['P0', 'P1', 'P2', 'P3'];
 const PRIORITY_RANK = {P0: 0, P1: 1, P2: 2, P3: 3};
+const PRIVILEGED_ORIGIN = 'https://applets.marina.oa.dev';
+const ATLAS_APPLET_ID = 'c9742a15-fb46-4d56-bc88-aa916351ebd3';
+const IS_PUBLIC_READONLY =
+  location.hostname === 'atlas.oa.dev' || location.hostname.startsWith('public.');
 const state = {rows: [], inputs: [], declaration: null, load: null, search: '', input: 'all', use: 'all', priority: 'all'};
+
+function privilegedCandidatesUrl() {
+  const path = location.pathname.startsWith(`/a/${ATLAS_APPLET_ID}`)
+    ? location.pathname
+    : `/a/${ATLAS_APPLET_ID}${location.pathname}`;
+  return `${PRIVILEGED_ORIGIN}${path}${location.search}${location.hash}`;
+}
+
+function renderAuthAction() {
+  const action = $('auth-mode-action');
+  if (!action) return;
+  action.hidden = false;
+  if (IS_PUBLIC_READONLY) {
+    action.textContent = 'Sign in to edit priorities →';
+    action.href = privilegedCandidatesUrl();
+    action.title = 'Open the authenticated Marina view (Cloudflare Access) to edit P0–P3 priorities.';
+  } else {
+    action.textContent = 'Privileged mode · editable';
+    action.removeAttribute('href');
+    action.setAttribute('aria-disabled', 'true');
+    action.title = 'Authenticated Marina session — P0–P3 priority changes save directly to Atlas.';
+  }
+}
 
 function originLabel(url) {
   if (!url) return null;
@@ -76,7 +103,12 @@ function priorityCell(row) {
   select.append(new Option('—', ''));
   for (const value of PRIORITY_VALUES) select.append(new Option(value, value));
   select.value = row.priority || '';
-  select.addEventListener('change', () => savePriority(row, select));
+  if (IS_PUBLIC_READONLY) {
+    select.disabled = true;
+    select.title = 'Read-only on atlas.oa.dev — click "Sign in to edit priorities" to enter privileged mode.';
+  } else {
+    select.addEventListener('change', () => savePriority(row, select));
+  }
   cell.append(select);
   return cell;
 }
@@ -196,6 +228,7 @@ async function load() {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  renderAuthAction();
   load().catch(error => {
     $('message').textContent = error.message;
     $('message').classList.add('error');
