@@ -81,6 +81,7 @@ nav:
       - Evaluation: explanations/evaluation.md
       - Eval Policy: explanations/eval-policy.md
       - Experiments: explanations/experiments.md
+      - Belay training costs: explanations/belay-training-costs.md
       - Lazy artifacts: explanations/lazy-artifacts.md
       - Guidelines: explanations/guidelines.md
   - Experiments:
