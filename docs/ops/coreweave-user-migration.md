@@ -75,13 +75,14 @@ Use `https://cwobject.com` from laptops. `http://cwlota.com` resolves only insid
 
 ### Active regions and spoke targeting
 
-`marin` is a federation hub backed by three CoreWeave spokes. GCP TPU clusters in `hai-gcp-models` remain offline until a clean `iris-gcp` leaf is attached.
+`marin` is a federation hub backed by CoreWeave spokes. GCP TPU clusters in `hai-gcp-models` remain offline until a clean `iris-gcp` leaf is attached.
 
 | Peer (`--target-cluster`) | Region (`--region`) | Hardware | Primary bucket |
 | --- | --- | --- | --- |
 | `cw-us-east-02a` | `US-EAST-02A` | H100 8x + Genoa CPU | `s3://marin-us-east-02a` |
 | `cw-rno2a` | `RNO2A` | H100 8x + Turin CPU | `s3://marin-rno2a` |
 | `cw-us-east-08a` | `US-EAST-08A` | GB200 NVL72 + Emerald Rapids CPU | `s3://marin-us-east-02a` |
+| `cw-us-west-01a` | `US-WEST-01A` | H100 8x, burst capacity until about 2027-02-02 | `s3://marin-us-east-08a` |
 
 Pin a spoke with `--target-cluster <peer>` (for example `--target-cluster cw-rno2a`) or constrain placement with `--region <REGION>`.
 
