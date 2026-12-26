@@ -711,6 +711,7 @@ so call it off the event loop, and call it before the client closes.
 | `ShellHarness(command_timeout=...)` | Each shell-tool command, including separate calls within one model turn |
 | `tool_turn_timeout` | The time from a model turn to the harness's next request or its end, including its tool operations; a cancelled request starts it again |
 | `total_turn_timeout` | The time from the first model request or the end of explicit agent setup, across all turns in one attempt |
+| `total_tool_time` | The cumulative time in tool turns across the attempt, from the end of each model turn to the harness's next request or its end; model requests are excluded |
 | `attempt_timeout` | Task startup, the harness, and final verification |
 | `verifier_timeout` | Output capture and the full `grade` call, including separate verifier startup and artifact transfer |
 | `RolloutLimits.cleanup_timeout` | Each cleanup action, outside the attempt deadline |
@@ -718,6 +719,8 @@ so call it off the event loop, and call it before the client closes.
 
 The total-turn deadline excludes task startup and final verification. Pi and Terminus-2 start it as soon as they finish setup when setup has its own timeout.
 Its expiration cancels the harness and starts grading with `stop_reason="total_turn_timeout"`.
+The total-tool deadline pauses during each model request, so a slow model spends the budget only on the harness's tool work.
+Its expiration cancels the harness and starts grading with `stop_reason="total_tool_time"`; `attempt_timeout` still bounds the attempt's wall time.
 A conversation grader receives no submission when the model never replies. A workspace grader can still score work left on the machine.
 Backend command limits also stop commands that outlive an enclosing coroutine deadline.
 The command limit is separate from the tool-turn deadline.
