@@ -48,8 +48,17 @@ def answer_text(text: str, *, strip: bool = True, unfinished_error: str | None =
         return ""
     if strip:
         text = text.strip()
-    text = text.removesuffix(EOT_MARKER)
-    return text.strip() if strip else text
+        text = text.removesuffix(EOT_MARKER)
+        return text.strip()
+    return _without_trailing_eot(text)
+
+
+def _without_trailing_eot(text: str) -> str:
+    """Remove a trailing end-of-turn marker while keeping the whitespace that follows it."""
+    body = text.rstrip()
+    if not body.endswith(EOT_MARKER):
+        return text
+    return body[: -len(EOT_MARKER)] + text[len(body) :]
 
 
 _TRUNCATED_STOP_REASONS = frozenset({"length", "repetition"})

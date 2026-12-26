@@ -7,6 +7,7 @@ import pytest
 from verifyit.candidate import grade_candidate
 from verifyit.closure_scoring import ClosureFormat
 from verifyit.grade import Status
+from verifyit.modes import grade_structure_closure
 from verifyit.spec import StructureClosureSpec, parse_spec, render_spec
 from verifyit.structure_closure import MAX_JSON_DEPTH
 
@@ -76,3 +77,10 @@ def test_structure_closure_task_depth_limit():
     assert grade_candidate(at_limit, "]" * depth, {}).reward == 1.0
     past_limit = StructureClosureSpec("[" * (depth + 1), "[" * (depth + 1) + "]" * (depth + 1), ClosureFormat.JSON)
     assert grade_candidate(past_limit, "]" * (depth + 1), {}).status == Status.INVALID_TASK
+
+
+def test_structure_closure_file_grading_keeps_the_reasoning_continuation(tmp_path):
+    spec = StructureClosureSpec("<|start_think|>A", "<|start_think|>Answer.<|end_think|>", ClosureFormat.REASONING)
+    (tmp_path / "answer.txt").write_text("nswer.<|end_think|>")
+    reward = grade_structure_closure.grade(spec, tmp_path, tmp_path)
+    assert (reward.status, reward.reward) == (Status.SCORED, 1.0)
