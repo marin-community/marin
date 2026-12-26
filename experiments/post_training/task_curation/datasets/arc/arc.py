@@ -47,7 +47,6 @@ from taskcompendium.pipeline.models import (
 from verifyit.spec import DEFAULT_OUTPUT, ExactSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
-from experiments.post_training.task_curation.datasets.nemotron_ultra.graders import ULTRA_BASE
 from experiments.post_training.task_curation.datasets.tasktrove.archives import tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import archive_resources
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
@@ -61,9 +60,12 @@ TRANSDUCTIVE_AGENT = "nvarc_transductive_simple_agent"
 HERE = Path(__file__).parent
 SCORERS = HERE / "scorers"
 NVARC_MODULES = "skyrl_gym/envs/nemotron_ultra"
+SKYRL_PACKAGE = shipped_files(
+    SCORERS, "skyrl_gym/__init__.py", "skyrl_gym/envs/__init__.py", f"{NVARC_MODULES}/__init__.py"
+)
 ARC_GRADE = grade_script(
     HERE / "arc_grade.py",
-    *ULTRA_BASE,
+    *SKYRL_PACKAGE,
     *shipped_files(SCORERS, f"{NVARC_MODULES}/nvarc.py", f"{NVARC_MODULES}/sandbox.py", "local_sandbox.py"),
 )
 SOLUTION_PATH = "/app/solution.py"

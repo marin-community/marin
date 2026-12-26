@@ -398,11 +398,24 @@ def grade_mcq_likelihoods(
     )
 
 
+def option_letters(spec: McqSpec) -> tuple[str, ...]:
+    """The declared option letters in order, defaulting to ``A`` onward for ``spec.options`` options."""
+    if spec.letters is not None:
+        return spec.letters
+    return tuple(string.ascii_uppercase[: spec.options])
+
+
 def validate_mcq(spec: McqSpec) -> None:
     empty_output_policy(spec)
     if type(spec.options) is not int or not 1 <= spec.options <= MAX_OPTIONS:
         raise InvalidTask(f"mcq options must be 1..{MAX_OPTIONS}, got {spec.options}")
-    letters = tuple(string.ascii_uppercase[: spec.options])
+    letters = option_letters(spec)
+    if (
+        len(letters) != spec.options
+        or len(set(letters)) != len(letters)
+        or not all(isinstance(letter, str) and len(letter) == 1 and letter.isalpha() for letter in letters)
+    ):
+        raise InvalidTask("mcq option letters must name each option once, in order")
     if not isinstance(spec.expected, str):
         raise InvalidTask("mcq expected must be a string")
     expected = spec.expected.strip().upper()
@@ -427,7 +440,7 @@ def grade_mcq_choice(spec: McqSpec, choice: str) -> Reward:
     labels or reasoning goes through :func:`grade_mcq_candidate`.
     """
     validate_mcq(spec)
-    letters = tuple(string.ascii_uppercase[: spec.options])
+    letters = option_letters(spec)
     expected = spec.expected.strip().upper()
     extracted = choice.strip()
     if not extracted:
@@ -440,7 +453,7 @@ def grade_mcq_choice(spec: McqSpec, choice: str) -> Reward:
 def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
     """Score a reply, or text a caller already extracted from it, under the spec's extraction."""
     validate_mcq(spec)
-    letters = tuple(string.ascii_uppercase[: spec.options])
+    letters = option_letters(spec)
     expected = spec.expected.strip().upper()
     if spec.extraction is McqExtraction.SUPERGPQA_BENCHMARK:
         answer = supergpqa_reference_answer(final_text(candidate), spec.option_texts)

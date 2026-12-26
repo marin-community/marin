@@ -7,6 +7,7 @@ import re
 from fractions import Fraction
 
 from verifyit.modes.extract import BOXED, extract_boxed, last_line, strip_math_delimiters
+from verifyit.spec import NumericWrapper
 
 MAX_NUMERIC_DIGITS = 4096
 MAX_LITERAL_LENGTH = 2 * (MAX_NUMERIC_DIGITS + (MAX_NUMERIC_DIGITS - 1) // 3) + 32
@@ -16,6 +17,8 @@ LITERAL = re.compile(rf"(?:{INTEGER}\s*/\s*{INTEGER}|{DECIMAL})")
 # Boundaries keep malformed numbers and numbers embedded in words from yielding partial literals.
 NUMERIC_TOKEN = re.compile(rf"(?<![\w.,/]){LITERAL.pattern}(?![\w/]|[.,][\w.,])")
 NUMERIC_START = re.compile(r"(?<!\w)(?:[0-9]|\.[0-9])")
+DOUBLE_PARENTHESIZED = re.compile(r"\(\((.+)\)\)")
+"""The wrapped answer form some sources ask for, as in ``((42))``."""
 
 
 class NumericCandidateError(ValueError):
@@ -52,6 +55,28 @@ def numeric_literal(text: str) -> Fraction:
     if digits + abs(exponent) > MAX_NUMERIC_DIGITS:
         raise ValueError("numeric literal exceeds the digit limit")
     return Fraction(value)
+
+
+def extract_wrapped_numeric_candidate(text: str, wrapper: NumericWrapper) -> Fraction:
+    """Read the last value inside the answer wrapper the task requires."""
+    if wrapper is NumericWrapper.ANY:
+        return extract_numeric_candidate(text)
+    if wrapper is NumericWrapper.BOX:
+        if BOXED not in text:
+            raise NumericCandidateError("the reply does not box its answer")
+        candidate = extract_boxed(text)
+    else:
+        matches = DOUBLE_PARENTHESIZED.findall(text)
+        if not matches:
+            raise NumericCandidateError("the reply does not double-parenthesize its answer")
+        candidate = matches[-1]
+    if not candidate:
+        raise NumericCandidateError("the wrapped numeric answer is empty or malformed")
+    candidate = strip_math_delimiters(candidate)
+    try:
+        return numeric_literal(candidate)
+    except ValueError as error:
+        raise NumericCandidateError(str(error)) from error
 
 
 def extract_numeric_candidate(text: str) -> Fraction:

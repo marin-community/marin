@@ -28,7 +28,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.nemotron_ultra import PLACEHOLDER_FIELD, blend_component
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import Controls, Converter, IntendedUse
+from taskcompendium.pipeline.models import Controls, Converter, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.pipeline.sources import prepared_component_path, prepared_manifest_path
 from verifyit.spec import RUBRIC_CHECKLIST, JudgeSamplingParams, JudgeSpec, StripReasoningBlocks
 from zephyr.context import ZephyrContext
@@ -39,7 +39,7 @@ from zephyr.writers import write_parquet_file
 
 from experiments.post_training.task_curation.datasets.arc.arc import ULTRA_ARC_CONTROLS, convert_ultra_arc
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES, LEAN_GRADER_PACKAGES
-from experiments.post_training.task_curation.datasets.nemotron_ultra.graders import (
+from experiments.post_training.task_curation.datasets.nemotron_ultra.convert import (
     ABSTENTION_CONTROLS,
     CODE_CONTROLS,
     DAPO,
@@ -74,6 +74,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.graders imp
     convert_ungraded,
     convert_ungraded_agent,
 )
+from experiments.post_training.task_curation.datasets.nemotron_ultra.repairs import repair_blend_row
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
@@ -505,8 +506,14 @@ REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
 ANSWER_FORMAT_RECIPE_VERSION = "13"
 """The recipe variant carried by every source whose converter declares its answer format."""
-RECIPE_VERSIONS = {
+_PRE_FOLD_RECIPE_VERSIONS = {
+    "ultra_sft_step3200_abstention": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_math_cot": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_math_tir": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_nvarc_inductive": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_nvarc_transductive": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa_cot_rima_new": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,
     "ultra_v3_agentic_rl_step73_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
@@ -515,15 +522,11 @@ RECIPE_VERSIONS = {
     "ultra_sft_step3200_comp_coding": PARENT_COMPARISON_RECIPE_VERSION,
     "ultra_sft_step3200_lean": EXECUTABLE_GRADER_RECIPE_VERSION,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM_RECIPE_VERSION,
-    "ultra_sft_step3200_abstention": ANSWER_FORMAT_RECIPE_VERSION,
-    "ultra_sft_step3200_math_cot": ANSWER_FORMAT_RECIPE_VERSION,
-    "ultra_sft_step3200_math_tir": ANSWER_FORMAT_RECIPE_VERSION,
-    "ultra_sft_step3200_nvarc_inductive": ANSWER_FORMAT_RECIPE_VERSION,
-    "ultra_sft_step3200_stem_mcqa": ANSWER_FORMAT_RECIPE_VERSION,
-    "ultra_sft_step3200_stem_mcqa_cot_rima_new": ANSWER_FORMAT_RECIPE_VERSION,
 }
-"""Recipe revisions for components with calibrated or deterministic graders; a repaired component
-re-mints under its bumped version."""
+"""The revisions each component carried before the verifyit cut-over."""
+RECIPE_VERSIONS = {path: str(int(_PRE_FOLD_RECIPE_VERSIONS.get(path, BASE_RECIPE_VERSION)) + 1) for path in COMPONENTS}
+"""Every component re-mints under the next revision: its conversion or packaged grader changed with
+the cut-over, even where the golden replay shows an identical reward."""
 
 
 # Counts come from a complete selection audit of ULTRA_REVISION's blend files,
@@ -1327,6 +1330,19 @@ PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {
 }
 
 
+def _with_repairs(converter: Converter) -> Converter:
+    """Apply the source-data repairs before a row is converted, keeping their change records."""
+
+    def convert(row: RawRow, context: ConversionContext):
+        data, changes = repair_blend_row(row.data)
+        result = converter(replace(row, data=data), context)
+        if isinstance(result, NormalizedTask):
+            return replace(result, changes=(*changes, *result.changes))
+        return result
+
+    return convert
+
+
 def _source(blend: str, path: str) -> RlDataSource:
     cohort = PREBUILT_COHORTS.get((blend, path))
     if cohort is not None:
@@ -1359,7 +1375,7 @@ def _source(blend: str, path: str) -> RlDataSource:
                 prepare=prepare_blend,
                 prepared_component=name,
             ),
-            convert=component.convert,
+            convert=_with_repairs(component.convert),
             version=RECIPE_VERSIONS.get(path, BASE_RECIPE_VERSION),
             intended_use=IntendedUse.TRAIN,
             rubric=component.rubric,

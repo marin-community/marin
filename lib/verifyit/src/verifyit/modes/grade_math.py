@@ -48,8 +48,8 @@ from verifyit.modes.extract import (
     strip_math_delimiters,
     strip_trailing_sentence_punctuation,
 )
-from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
-from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
+from verifyit.numeric import LITERAL, NumericCandidateError, extract_wrapped_numeric_candidate, numeric_literal
+from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec, NumericWrapper
 
 SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
 
@@ -1011,6 +1011,8 @@ def validate_numeric(spec: NumericSpec) -> None:
     """Validate the tolerances, the rounding range, and that the reference is already rounded."""
     empty_output_policy(spec)
     numeric_tolerance(spec)
+    if not isinstance(spec.wrapper, NumericWrapper):
+        raise InvalidTask("numeric wrapper must be any, box or double_paren")
     if spec.rounding is not None:
         if type(spec.rounding) is not int or not 0 <= spec.rounding <= MAX_ROUNDING_DIGITS:
             raise InvalidTask(f"numeric rounding must be 0..{MAX_ROUNDING_DIGITS} decimal places")
@@ -1023,9 +1025,9 @@ def validate_numeric(spec: NumericSpec) -> None:
 
 
 def grade_numeric_text_candidate(spec: NumericSpec, text: str) -> Reward:
-    """Extract one exact numeric literal and apply the task's tolerances."""
+    """Extract one exact numeric literal and apply the task's wrapper and tolerances."""
     try:
-        value = extract_numeric_candidate(text)
+        value = extract_wrapped_numeric_candidate(text, spec.wrapper)
     except NumericCandidateError as error:
         return scored(0.0, reason="invalid_numeric_candidate", error=str(error))
     return grade_numeric_candidate(spec, value)
