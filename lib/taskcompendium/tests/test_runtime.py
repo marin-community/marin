@@ -783,7 +783,7 @@ def test_stdout_grader_printing_past_the_capture_cap_still_scores_from_its_last_
     assert len(process["stdout"].encode(errors="replace")) <= DIAGNOSTIC_OUTPUT_BYTES
 
 
-def test_stdout_grader_whose_reward_line_was_cut_is_not_scored():
+def test_stdout_grader_whose_reward_line_is_an_unterminated_fragment_is_not_scored():
     grader = ScriptGrader(
         argv=("bash", "/tests/grade.sh"),
         placement=GraderMachine(environment=GRADER_ENVIRONMENT),

@@ -389,7 +389,9 @@ class StdoutReward(BaseModel):
 
     Earlier lines, such as library output, are ignored. The runtime retains the
     last 16 KiB of stdout, so a grader keeps the reward line and any trailing
-    whitespace within that window.
+    whitespace within that window as long as the line ends in a newline; a
+    capture cut before that line break begins mid-line, and its suffix is not
+    read as a reward.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

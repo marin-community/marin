@@ -52,7 +52,6 @@ from shellbox.machine import (
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
-    OutputRetention,
     Result,
     UnsupportedMachineSpec,
 )
@@ -193,7 +192,7 @@ def test_zero_resource_requests_cannot_silently_select_iris_defaults(resource):
         MachineSpec(source=RegistryImage("ubuntu:24.04"), **{resource: 0})
 
 
-def test_iris_binary_command_and_file_round_trip(tmp_path: Path) -> None:
+def test_iris_binary_command_and_file_round_trip(tmp_path: Path, tail_retention) -> None:
     async def scenario() -> None:
         machine, job = local_machine(tmp_path)
         try:
@@ -205,14 +204,7 @@ def test_iris_binary_command_and_file_round_trip(tmp_path: Path) -> None:
             assert result.stdout_truncated
             assert result.stderr == b"\x00\xff"
 
-            tail = await machine.run(
-                Command(
-                    ("/bin/sh", "-c", "printf 0123456789abcdef"),
-                    output_limit_bytes=4,
-                    retain_output=OutputRetention.TAIL,
-                )
-            )
-            assert (tail.stdout, tail.stdout_truncated) == (b"cdef", True)
+            await tail_retention(machine)
 
             source = tmp_path / "input.bin"
             source.write_bytes(b"\x00\xffpayload")
