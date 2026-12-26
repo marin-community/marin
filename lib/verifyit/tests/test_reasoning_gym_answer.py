@@ -7,7 +7,7 @@ from decimal import Decimal
 
 import pytest
 import reasoning_gym
-from verifyit.candidate import grade_candidate
+from verifyit.candidate import candidate_spec, grade_candidate
 from verifyit.grade import InvalidTask, Status, main, run, write_reward
 from verifyit.modes import grade_reasoning_gym
 from verifyit.modes.extract import strip_math_delimiters
@@ -630,3 +630,15 @@ def test_in_process_grading_bounds_a_reply_the_scorer_cannot_finish(monkeypatch)
     verdict = grade_candidate(spec, "9**9**9", {spec.entry: json.dumps(entry).encode()})
 
     assert verdict.status is Status.INFRA_ERROR
+
+
+@pytest.mark.parametrize("entry", ["", "/tests/entry.json", "../entry.json"])
+def test_candidate_spec_rejects_an_entry_outside_the_tests_directory(entry):
+    with pytest.raises(InvalidTask):
+        candidate_spec("reasoning-gym", {"dataset": "needle_haystack", "entry": entry})
+
+
+def test_candidate_spec_accepts_a_params_file_for_the_file_grader():
+    spec = candidate_spec("reasoning-gym", {"dataset": "needle_haystack", "params": "params.json"})
+
+    assert spec.params == "params.json"
