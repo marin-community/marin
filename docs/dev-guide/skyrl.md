@@ -662,10 +662,9 @@ rows with trainable transcripts and any required behavior logprobs. This require
 `AgentTimeoutError`'s effective training treatment to be mask — the same
 classification the projection applies, so listing the exception in
 `error_handling.passthrough_exceptions` as well as `mask_exceptions` is rejected
-— plus whole-trajectory projection. A run with `apply_overlong_filtering` keeps
-a timeout whose response does not end in EOS unjudged, because the overlong
-filter would strip its tokens. A flagged training verdict restores the loss
-mask, returns the row to the group baseline, refreshes
+— plus whole-trajectory projection. `apply_overlong_filtering` masks only
+replies stopped at the generation limit, so it never strips these rows. A
+flagged training verdict restores the loss mask, returns the row to the group baseline, refreshes
 `generate/tis/aligned_tokens` by the restored tokens, and applies the loop
 penalty to its zero task reward. Clean verdicts, failed calls, and evaluation
 preserve the mask.

@@ -93,8 +93,6 @@ def test_a_verifier_timeout_after_a_model_failure_names_the_attempt(failure, exc
 
 
 class EvidenceTokenizer:
-    eos_token_id = 99
-
     def decode(self, token_ids):
         return " ".join(str(token) for token in token_ids)
 
@@ -125,7 +123,7 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
     )
     config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
     tokenizer = EvidenceTokenizer()
-    projection = WholeTaskProjection(config, tokenizer)
+    projection = WholeTaskProjection(config)
     request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
     batches = [projection.project([rollout], request) for rollout in (succeeded, failed)]
     combined = normalize_trajectory_batches(
@@ -243,7 +241,7 @@ def _attached_project(
 
 
 def _project_decision(rollout: TrainingRollout, handling: ErrorHandlingConfig):
-    projection = WholeTaskProjection(_projection_config(), EvidenceTokenizer(), error_handling=handling)
+    projection = WholeTaskProjection(_projection_config(), error_handling=handling)
     request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
     return _attached_project(projection, [rollout], request)
 
@@ -256,9 +254,7 @@ def _masked_timeout_group_test_batch(
     ``masked`` picks the run's opt-in: MASK excludes the rows from training,
     ZERO classifies them but keeps them trainable.
     """
-    projection = WholeTaskProjection(
-        _projection_config(), EvidenceTokenizer(), error_handling=_opted_in_error_handling(masked)
-    )
+    projection = WholeTaskProjection(_projection_config(), error_handling=_opted_in_error_handling(masked))
     rows = tuple(task_input(lowered_task(text_task(f"task-{name}"))) for name in instance_ids)
     ids = tuple(TrajectoryID(name, 0) for name in instance_ids)
     return _attached_project(projection, rollouts, TaskRequestBatch(rows=rows, trajectory_ids=ids))
@@ -340,7 +336,7 @@ def test_judge_opt_in_retains_the_transcript_of_a_masked_timeout_only():
     )
 
     def project(rollout, *, runner_config=config, error_handling=handling):
-        projection = WholeTaskProjection(runner_config, EvidenceTokenizer(), error_handling=error_handling)
+        projection = WholeTaskProjection(runner_config, error_handling=error_handling)
         request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
         return _attached_project(projection, [rollout], request)
 
@@ -358,11 +354,10 @@ def test_judge_opt_in_retains_the_transcript_of_a_masked_timeout_only():
     # A preserved behavior logprob per response token is part of the opt-in.
     preserved = replace(_timeout_rollout("total_turn_timeout", 0.0), logprobs=(-0.1, -0.2))
     assert masks(preserved, runner_config=logprobs_required) == [[1, 1]]
-    # A run that overlong-filters still withholds a truncated timeout transcript.
+    # The overlong filter masks only length stops, so it leaves a timeout
+    # transcript to the judge however its last token reads.
     overlong = OmegaConf.merge(config, {"apply_overlong_filtering": True})
-    assert masks(preserved, runner_config=overlong) == [None]
-    ended = replace(preserved, response_token_ids=(2, EvidenceTokenizer.eos_token_id))
-    assert masks(ended, runner_config=overlong) == [[1, 1]]
+    assert masks(preserved, runner_config=overlong) == [[1, 1]]
     # Every condition that leaves the row without a usable masked transcript keeps
     # it out of the judge's reach.
     assert masks(_timeout_rollout("total_turn_timeout", 0.0), runner_config=logprobs_required) == [None]
@@ -458,9 +453,7 @@ def _step_rewarded_timeout_rollout() -> TrainingRollout:
 
 
 def test_step_projection_masks_every_turn_of_a_failed_timeout():
-    projection = StepTaskProjection(
-        _projection_config(), EvidenceTokenizer(), error_handling=_opted_in_error_handling(masked=True)
-    )
+    projection = StepTaskProjection(_projection_config(), error_handling=_opted_in_error_handling(masked=True))
     rows = (task_input(lowered_task(text_task("fixture"))),)
     request = TaskRequestBatch(rows=rows, trajectory_ids=(TrajectoryID("fixture", 0),))
     batch = _attached_project(projection, [_multi_turn_timeout_rollout()], request)
