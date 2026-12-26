@@ -12,20 +12,20 @@ from hero_runs import (
     INITIALIZING_PHASE,
     LEVANTER_METRICS_TABLE,
     PHASE_METRIC,
-    TELEMETRY_GONE_AGE,
     TRAINING_PHASE,
     HeroRun,
     as_utc,
     run_id_predicate,
     sql_epoch_ms,
     sql_timestamp,
+    training_went_silent,
 )
 
 _TRAINING_STALL_AGE = timedelta(minutes=15)
 _INITIALIZING_STALL_AGE = timedelta(minutes=45)
 _PROGRESS_LOOKBACK = 2 * _TRAINING_STALL_AGE
-# The phase heartbeat reaches back a day so a run that went silent hours ago is
-# still recognisable as one that stopped publishing, which is TrainingTelemetryGone's
+# The phase heartbeat reaches back a day so a training run that went silent hours
+# ago is still recognisable as one that stopped publishing, which is TrainingTelemetryGone's
 # case. Without the reach this rule calls a silent training run `initializing_stale`
 # and pages beside it. Phase is one row a minute for one process.
 _PHASE_LOOKBACK = timedelta(hours=24)
@@ -166,9 +166,9 @@ def _classify(run: HeroRun, observed: ExecutionMetrics | None, now: datetime) ->
     reason = "healthy"
     value = 0
     is_training = phase == TRAINING_PHASE or step > 0
-    if observed is not None and now - observed.observed_at > TELEMETRY_GONE_AGE:
-        # TrainingTelemetryGone covers silence during training. Silence during
-        # initialization can suppress both alerts (issue #12479).
+    if phase is not None and observed is not None and training_went_silent(phase, observed.observed_at, now):
+        # TrainingTelemetryGone pages this silence, because the phase sample it tests is at
+        # least as old as observed_at. Silence after any other phase keeps the budgets below.
         reason = "telemetry_gone"
     elif phase == FINISHED_PHASE:
         reason = "finished"
