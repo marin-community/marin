@@ -9,7 +9,8 @@ gradient clip, router bias mode and capacity factor, and scales the rest:
 - Steps: the recipe's share of Mochi's pretraining tokens, applied to the rung's own pretraining tokens (4K
   schedule plus all three LCE phases). The rung therefore sees a uniform sample of the SFT stores rather than
   a full epoch.
-- Mixture: one block spans the whole run. The recipe's replay share of the run's sequences is split over the
+- Mixture: the run is split into the fewest equal mixture blocks Levanter accepts (under 2^16 sequences each;
+  one block for every rung but d2048). The recipe's replay share of a block's sequences is split over the
   Harrier long-context components by largest remainder, and the rest come from the pooled SFT stores.
 - Learning rates: the recipe's Muon and Adam rates, each as a ratio of Mochi's peak Muon rate, applied to the
   rung's peak Muon rate. Constant, then a linear decay to 0.1x over the final tenth, with no warmup or weight
@@ -97,6 +98,10 @@ MOCHI_PRETRAINING_TOKENS = 18_005_144_633_344
 SFT_SEQ_LEN = LCE_262K.seq_len
 
 
+# Levanter packs a mixture block index and dataset id into 32 bits, so a block holds fewer than 2^16 sequences.
+MAX_MIXTURE_BLOCK_SIZE = 2**16
+
+
 @dataclasses.dataclass(frozen=True)
 class LadderSftPlan:
     start_step: int
@@ -113,6 +118,16 @@ class LadderSftPlan:
     @property
     def run_sequences(self) -> int:
         return self.steps * self.batch_size
+
+    @property
+    def block_sequences(self) -> int:
+        """The largest mixture block that divides the run into equal blocks Levanter accepts."""
+        blocks = next(
+            k
+            for k in range(1, self.run_sequences + 1)
+            if self.run_sequences % k == 0 and self.run_sequences // k < MAX_MIXTURE_BLOCK_SIZE
+        )
+        return self.run_sequences // blocks
 
 
 def ladder_sft_plan(schedule: LadderSchedule, recipe: MochiSFT) -> LadderSftPlan:
@@ -139,12 +154,12 @@ def ladder_sft_plan(schedule: LadderSchedule, recipe: MochiSFT) -> LadderSftPlan
 
 
 def replay_sequence_counts(plan: LadderSftPlan, replay_weights: Mapping[str, float]) -> dict[str, int]:
-    """Sequences each replay component contributes to the run, for components that contribute any.
+    """Sequences each replay component contributes to one mixture block, for components that contribute any.
 
-    The run's replay sequences are split in proportion to ``replay_weights`` by largest remainder. A short
+    A block's replay sequences are split in proportion to ``replay_weights`` by largest remainder. A short
     run has fewer replay sequences than replay components, so the smallest components get none.
     """
-    replay_sequences = round(plan.replay_fraction * plan.run_sequences)
+    replay_sequences = round(plan.replay_fraction * plan.block_sequences)
     total = sum(replay_weights.values())
     targets = {name: replay_sequences * weight / total for name, weight in replay_weights.items()}
     counts = {name: int(target) for name, target in targets.items()}
@@ -295,15 +310,15 @@ def build_h100_ladder_sft_run(
         assert replay_stage is not None
         # The mixture truncates each component's share of a block to whole sequences and gives the leftover to
         # the largest component, the pooled SFT stores. Fractional weights over about 200 replay components
-        # therefore lose replay: 7.71% instead of 11.06% at the default 2,048-sequence block. Whole-run integer
-        # counts in a single block are drawn as given.
+        # therefore lose replay: 7.71% instead of 11.06% at the default 2,048-sequence block. Integer counts per
+        # block are drawn as given, and the run is a whole number of blocks.
         replay_counts = replay_sequence_counts(plan, {name_: w for name_, w in replay_stage.items() if w > 0})
         components: dict[str, DatasetComponentBase] = {
             SFT_POOLED_COMPONENT: ConcatDatasetComponent(
                 children={n: _store_component(s) for n, s in sorted(stores.items())}
             )
         }
-        counts = {SFT_POOLED_COMPONENT: plan.run_sequences - sum(replay_counts.values())}
+        counts = {SFT_POOLED_COMPONENT: plan.block_sequences - sum(replay_counts.values())}
         for name_, count in replay_counts.items():
             components[REPLAY_COMPONENT_PREFIX + name_] = replay.components[name_]
             counts[REPLAY_COMPONENT_PREFIX + name_] = count
@@ -311,11 +326,11 @@ def build_h100_ladder_sft_run(
             tokenizer=SFT_TOKENIZER,
             cache_dir=None,
             components=components,
-            train_weights={name_: count / plan.run_sequences for name_, count in counts.items()},
+            train_weights={name_: count / plan.block_sequences for name_, count in counts.items()},
             auto_build_caches=False,
             shuffle=True,
             block_cross_document_attention=True,
-            mixture_block_size=plan.run_sequences,
+            mixture_block_size=plan.block_sequences,
             stop_strategy=StopStrategy.RESTART_STRATEGY,
             mixture_start_step=plan.start_step,
         )
