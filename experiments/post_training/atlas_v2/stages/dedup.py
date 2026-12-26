@@ -326,12 +326,22 @@ def _validate_dedup_metadata(source_id: str | None, dedup_out: DedupOutput) -> N
         )
 
 
+@dataclass(frozen=True)
+class DedupArtifacts:
+    """The immutable dedup task and fingerprint artifacts written for one source."""
+
+    tasks_uri: str
+    tasks_sha256: str
+    fingerprints_uri: str
+    fingerprints_sha256: str
+
+
 def write_dedup_outputs(
     store: ObjectStore,
     *,
     out_prefix: str,
     dedup_out: DedupOutput,
-) -> tuple[str, str, str, str]:
+) -> DedupArtifacts:
     """Write the canonical dedup tasks.parquet + fingerprints.parquet pair under a prefix."""
     tasks_uri, tasks_sha256 = store.write_parquet_immutable(
         prefix_join(out_prefix, "tasks.parquet"),
@@ -341,7 +351,12 @@ def write_dedup_outputs(
         prefix_join(out_prefix, "fingerprints.parquet"),
         [fp.to_row() for fp in dedup_out.fingerprints],
     )
-    return tasks_uri, tasks_sha256, fp_uri, fp_sha256
+    return DedupArtifacts(
+        tasks_uri=tasks_uri,
+        tasks_sha256=tasks_sha256,
+        fingerprints_uri=fp_uri,
+        fingerprints_sha256=fp_sha256,
+    )
 
 
 def dedup_output_ref(
@@ -354,7 +369,7 @@ def dedup_output_ref(
     fp_sha256: str,
     input_tasks: int,
 ) -> dict[str, Any]:
-    """Build the canonical Stage 4 dedup receipt output_ref shared by run_dedup and its enrichments."""
+    """Build the Stage 4 dedup receipt output_ref, rejecting non-canonical grader metadata."""
     _validate_dedup_metadata(source_id, dedup_out)
     return {
         "disposition": "pass",
@@ -445,9 +460,7 @@ def run_dedup(
         )
         if reapplied_ids:
             out_prefix = out_prefix / sha256_json(sorted(reapplied))
-        tasks_uri, tasks_sha256, fp_uri, fp_sha256 = write_dedup_outputs(
-            store, out_prefix=str(out_prefix), dedup_out=out
-        )
+        artifacts = write_dedup_outputs(store, out_prefix=str(out_prefix), dedup_out=out)
 
         with db.transaction() as tx:
             receipt = tx.insert_stage_receipt(
@@ -458,10 +471,10 @@ def run_dedup(
                 output_ref=dedup_output_ref(
                     out,
                     source_id=source_id,
-                    tasks_uri=tasks_uri,
-                    tasks_sha256=tasks_sha256,
-                    fp_uri=fp_uri,
-                    fp_sha256=fp_sha256,
+                    tasks_uri=artifacts.tasks_uri,
+                    tasks_sha256=artifacts.tasks_sha256,
+                    fp_uri=artifacts.fingerprints_uri,
+                    fp_sha256=artifacts.fingerprints_sha256,
                     input_tasks=len(tasks),
                 ),
             )
@@ -470,7 +483,7 @@ def run_dedup(
                 by_stage=StageName.DEDUP,
                 stages=DOWNSTREAM_CASCADE[StageName.DEDUP],
                 output_key="tasks_sha256",
-                new_value=tasks_sha256,
+                new_value=artifacts.tasks_sha256,
             )
             tx.release_source_lock(lock)
         return receipt
