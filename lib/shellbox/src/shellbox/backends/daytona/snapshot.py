@@ -29,12 +29,13 @@ from daytona import (
     Image,
     Resources,
 )
+from daytona._async.object_storage import AsyncObjectStorage
 from daytona.common.snapshot import Snapshot
 from daytona_api_client_async import SnapshotState
 from rigging.timing import ExponentialBackoff
 
 from shellbox.backends.daytona.transient import retry_transient
-from shellbox.image import DockerfileSource, RegistryImage, image_source_key
+from shellbox.image import DockerfileSource, RegistryImage, image_source_key, tree_fingerprint_parts
 from shellbox.machine import MachineSpec, UnsupportedMachineSpec
 
 SNAPSHOT_PREFIX = "shellbox-"
@@ -47,6 +48,24 @@ SNAPSHOT_REQUEST_POLLS = 10
 FAILED_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED, SnapshotState.INACTIVE})
 _SNAPSHOT_POLL_INITIAL = 1
 _SNAPSHOT_POLL_MAXIMUM = 10
+CONTEXT_KEY_VERSION = "shellbox-context-v1"
+
+
+def _context_key(path: Path, archive_path: str) -> str:
+    digest = hashlib.md5(usedforsecurity=False)
+    digest.update(f"{CONTEXT_KEY_VERSION}\0{archive_path}\0{path.lstat().st_mode}\0".encode())
+    for part in tree_fingerprint_parts(path):
+        digest.update(part)
+    return digest.hexdigest()
+
+
+async def _context_hash(self: AsyncObjectStorage, path_str: str, archive_base_path: str | None = None) -> str:
+    """Key a build context by everything its tar records; the SDK's key ignores file type and mode."""
+    archive_path = archive_base_path if archive_base_path is not None else self.compute_archive_base_path(path_str)
+    return await asyncio.to_thread(_context_key, Path(path_str), archive_path)
+
+
+AsyncObjectStorage._compute_hash_for_path_md5 = _context_hash  # type: ignore[method-assign]
 
 
 @dataclass(frozen=True)
@@ -151,6 +170,8 @@ def snapshot_name(source: RegistryImage | DockerfileSource, resources: Resources
     A Docker build context is identified by its current contents.
     """
     identity = f"{image_source_key(source)}\0" f"{json.dumps(asdict(resources), sort_keys=True)}"
+    if isinstance(source, DockerfileSource):
+        identity += f"\0{CONTEXT_KEY_VERSION}"
     return f"{SNAPSHOT_PREFIX}{hashlib.sha256(identity.encode()).hexdigest()[:40]}"
 
 
