@@ -15,12 +15,25 @@ from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
 
 RELEASE_VERSION = "2026.12.24.1"
+FULL_TRAIN_VERSION = "2026.12.24.2"
+"""Artifact version for cohorts repinned from the starter subsets to the full upstream train split.
+
+The artifact address is ``name@version``, and a step whose output already succeeded is served from
+cache, so a repinned cohort keeps its old artifact unless its version changes.
+"""
 RESOLVED_AT = "2026-12-24T21:50:00+00:00"
 BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 
 _release = partial(
     release,
     release_version=RELEASE_VERSION,
+    resolved_at=RESOLVED_AT,
+    build_path=BUILD_PATH,
+)
+
+_full_train_release = partial(
+    release,
+    release_version=FULL_TRAIN_VERSION,
     resolved_at=RESOLVED_AT,
     build_path=BUILD_PATH,
 )
@@ -118,7 +131,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ["cc-by-sa-4.0"],
             "Upstream source license: cc-by-sa-4.0",
         ),
-        _release(
+        _full_train_release(
             "dattasid:draftforge-cad-engineering-drawings",
             SourceOrigin.DATTASID,
             "draftforge-cad-engineering-drawings",
@@ -128,16 +141,17 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "cad",
             ("agentic", "cad", "vision"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for dattasid/draftforge-cad-engineering-drawings: 32"
-                "distinct eligible keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['dattasid/draftforge-cad-engineering-drawings@c9bd71eaf44075f8a589f38297d5b4312cd9dafa']."
+                "Full upstream training split of dattasid/draftforge-cad-engineering-drawings converted to"
+                " canonical TaskSpecs with the #155 repair: 21,918 upstream train rows, 21,916 published tasks,"
+                " 2 dropped (oversized_image: 2). Upstream pin"
+                "['dattasid/draftforge-cad-engineering-drawings@0bc085237c4abea45accacb01b27525e95417dc7']."
                 "Private canonical release"
-                "open-athena/seed155-dattasid-draftforge-cad-engineering-drawings@7d781e524347a835d6f34c24f91f80da12523fd6."
+                "open-athena/seed155-dattasid-draftforge-cad-engineering-drawings-repair-2fb25f65@28387cc4effafdb0ab785e89d18edacd970cdb8a."
             ),
-            "open-athena/seed155-dattasid-draftforge-cad-engineering-drawings",
-            "7d781e524347a835d6f34c24f91f80da12523fd6",
-            32,
-            "1c06a125ed77c64384d1279f2ac9554d7d367abcc3831dbb32cecc0701423fb5",
+            "open-athena/seed155-dattasid-draftforge-cad-engineering-drawings-repair-2fb25f65",
+            "28387cc4effafdb0ab785e89d18edacd970cdb8a",
+            21916,
+            "bb4064a5d1f66cb7f92f1b28bb9e4a6a451c172f1e22ab029896e24ea0cddff2",
             ["cc-by-4.0"],
             "Upstream source license: cc-by-4.0",
         ),
@@ -187,7 +201,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ["apache-2.0"],
             "Upstream source license: apache-2.0",
         ),
-        _release(
+        _full_train_release(
             "vinod-anbalagan:chart-reasoning-verified",
             SourceOrigin.VINOD_ANBALAGAN,
             "chart-reasoning-verified",
@@ -197,16 +211,16 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             "chart-reasoning",
             ("agentic", "vision", "chart"),
             (
-                "Repaired seed-rollout agentic TaskSpecs for vinod-anbalagan/chart-reasoning-verified: 32"
-                "distinct eligible keys from the approved v59/v58 manifests, 0 excluded keys. Upstream pin"
-                "['vinod-anbalagan/chart-reasoning-verified@05eaa0153e41abcdcc76879bbcc1f6b0db3e2f27']. Private"
-                "canonical release"
-                "open-athena/seed155-vinod-anbalagan-chart-reasoning-verified@00dffc18130f6b9c8ae2988df53516c1468fe290."
+                "Full upstream training split of vinod-anbalagan/chart-reasoning-verified converted to canonical"
+                " TaskSpecs with the #155 repair: 6,883 upstream train rows, 6,883 published tasks, 0 dropped."
+                " Upstream pin ['vinod-anbalagan/chart-reasoning-verified@05eaa0153e41abcdcc76879bbcc1f6b0db3e2f27']."
+                " Private canonical release"
+                "open-athena/seed155-vinod-anbalagan-chart-reasoning-verified-repair-2fb25f65@66b7f7e190e2df681472cc894bf616dbcb4285df."
             ),
-            "open-athena/seed155-vinod-anbalagan-chart-reasoning-verified",
-            "00dffc18130f6b9c8ae2988df53516c1468fe290",
-            32,
-            "396c7661c611abf74b0c588c1459e050b47f7905ac744d57fb7bd3bf7680e928",
+            "open-athena/seed155-vinod-anbalagan-chart-reasoning-verified-repair-2fb25f65",
+            "66b7f7e190e2df681472cc894bf616dbcb4285df",
+            6883,
+            "6cafb25541ce6e4be255eab9725445ddb95610376c89f986cbdbdb6cecc62f25",
             ["cc-by-4.0"],
             "Upstream source license: cc-by-4.0",
         ),
