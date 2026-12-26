@@ -67,7 +67,7 @@ auth:
     ttl_seconds: 43200
   trusted_cidrs: [127.0.0.1/32, "::1/128"]
 
-budget_peers: [cw-rno2a, cw-us-east-02a, cw-us-east-08a]
+budget_peers: [cw-rno2a, cw-us-east-02a, cw-us-east-08a, cw-us-west-01a]
 
 peers:
   cw-rno2a:
@@ -76,6 +76,8 @@ peers:
     controller_address: https://iris-cw-us-east-02a.oa.dev
   cw-us-east-08a:
     controller_address: https://iris-cw-us-east-08a.oa.dev
+  cw-us-west-01a:
+    controller_address: https://iris-cw-us-west-01a.oa.dev
 
 # Pure federation hub: empty worker_provider advertises zero local capacity so
 # jobs always route to federated peers instead of trying to run in iris-hub.

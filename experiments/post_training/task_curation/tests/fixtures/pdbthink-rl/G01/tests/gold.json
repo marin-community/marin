@@ -1,0 +1,1 @@
+{"answer_schema": "distance", "definition_version": "v1.1.0", "gold_answer": {"value": 11.9}, "parameters": {"atom1": "P:A43:CB", "atom2": "P:I46:CB", "tolerance": 0.02}, "reward": "exact_correct", "scoring_version": "1.1.0", "version": "1.1.0"}
