@@ -85,6 +85,7 @@ def lean_rows() -> list[dict[str, Any]]:
         {
             "component": LEAN,
             "reply": content,
+            "tool_call": None,
             "status": Outcome.GRADED.value,
             "reward": reward,
             "source": (
@@ -125,6 +126,7 @@ def reply_matrix() -> dict[str, list[Reply]]:
             reply("\\boxed{A}"),
             reply("Answer: B"),
             reply("\\boxed{B} or A"),
+            reply("\\boxed{B} \\boxed{A}"),
             reply(""),
         ],
         "ultra_sft_step3200_comp_coding": [

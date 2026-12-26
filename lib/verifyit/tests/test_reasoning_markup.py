@@ -67,6 +67,18 @@ def test_answer_text_preserves_whitespace_when_asked():
     assert answer_text("<|start_think|>Plan.<|end_think|>\n 4 \n", strip=False) == "\n 4 \n"
 
 
+@pytest.mark.parametrize(
+    "text,answer",
+    [
+        ("answer<|eot_id|>\n", "answer\n"),
+        ("answer<|eot_id|>  \n", "answer  \n"),
+        ("<|eot_id|>\n", "\n"),
+    ],
+)
+def test_answer_text_removes_a_trailing_end_of_turn_marker_before_whitespace(text, answer):
+    assert answer_text(text, strip=False) == answer
+
+
 def test_answer_text_can_report_unfinished_reasoning():
     with pytest.raises(RuntimeError, match="unfinished"):
         answer_text("<|start_think|>Unfinished", unfinished_error="unfinished")

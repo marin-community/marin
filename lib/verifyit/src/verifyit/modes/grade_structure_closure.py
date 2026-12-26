@@ -10,7 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from verifyit.closure_scoring import ClosureFormat, closure_state, score_closure_region
-from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
+from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_reply, scored
 from verifyit.spec import StructureClosureSpec
 from verifyit.structure_closure import PrefixStatus
 
@@ -42,7 +42,7 @@ def grade_structure_closure_candidate(spec: StructureClosureSpec, candidate: str
 
 def grade(spec: StructureClosureSpec, tests_dir: Path, workspace: Path) -> Reward:
     validate_structure_closure(spec)
-    continuation = read_output(spec, workspace)
+    continuation = read_reply(spec, workspace)
     if continuation is None:
         return scored(0.0, reason="no_output")
     return grade_structure_closure_candidate(spec, continuation)

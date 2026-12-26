@@ -702,6 +702,22 @@ def _step_from_table(name: str, table: Any) -> CandidateStep:
     return step_type(**table)
 
 
+MCQ_EXTRACTION_UPGRADES = {
+    "answer_line": McqExtraction.FINAL_CHOICE.value,
+    "supergpqa_reference": McqExtraction.SUPERGPQA_BENCHMARK.value,
+    "medmcqa_cot_reference": McqExtraction.MEDMCQA_BENCHMARK.value,
+}
+"""Extraction names an already staged MCQ spec may hold, mapped to the current names."""
+
+
+def upgrade_mcq_table(table: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade the extraction name of an MCQ spec staged before the fail-closed default."""
+    extraction = table.get("extraction")
+    if extraction not in MCQ_EXTRACTION_UPGRADES:
+        return table
+    return {**table, "extraction": MCQ_EXTRACTION_UPGRADES[extraction]}
+
+
 def upgrade_judge_table(table: dict[str, Any]) -> dict[str, Any]:
     """Upgrade candidate preprocessing and sampling in previously serialized judges."""
     if "strip_candidate_reasoning_blocks" not in table and "temperature" not in table:
@@ -739,6 +755,8 @@ def spec_from_table(table: dict[str, Any]) -> Spec:
     mode = Mode(table["mode"])
     if mode is Mode.JUDGE:
         table = upgrade_judge_table(table)
+    elif mode is Mode.MCQ:
+        table = upgrade_mcq_table(table)
     spec_type = MODE_DESCRIPTORS[mode].spec_type
     declared = {f.name: f for f in fields(spec_type)}
     unknown = sorted(set(table) - set(declared) - {"mode"})
