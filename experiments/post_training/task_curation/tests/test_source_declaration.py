@@ -4,6 +4,7 @@
 """Daytona safety and catalog status."""
 
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 import pytest
 from finestore.rl.curation import (
@@ -15,6 +16,11 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 
+from experiments.evaluation.benchmarks.terminal_bench import (
+    TERMINAL_BENCH_2_1_COMMIT,
+    TERMINAL_BENCH_2_1_REPOSITORY,
+)
+from experiments.post_training.task_curation.pipeline import HarborArchiveSource, download_hosts
 from experiments.post_training.task_curation.source import (
     DEPRECATED_TAG,
     EXCLUDED_TAG,
@@ -177,3 +183,23 @@ def test_quick_curation_cannot_admit_tasks():
     # Rejections alone do not trigger the guard; only admissions do.
     rejected = CurationSummary(mode=CurationMode.QUICK, admission_counts=AdmissionCounts(rejected=3), **summary)
     assert rejected.admission_counts.rejected == 3
+
+
+TERMINAL_BENCH_2_1_SOURCES = ("Harbor:terminal-bench-2.1", "Harbor:terminal-bench-2.1-3trial")
+TERMINAL_BENCH_2_1_ARCHIVE = f"https://codeload.github.com/{TERMINAL_BENCH_2_1_REPOSITORY}/tar.gz/"
+
+
+def test_terminal_bench_declarations_pin_the_commit_addressed_corpus_tree():
+    """Both policies resolve one commit-addressed archive and grant its host."""
+    sources = all_sources()
+    pins = [sources[source_id].config.recipe.source for source_id in TERMINAL_BENCH_2_1_SOURCES]
+    assert all(isinstance(pin, HarborArchiveSource) for pin in pins)
+    archive = pins[0]
+    assert all(pin == archive for pin in pins)
+    assert archive.url == f"{TERMINAL_BENCH_2_1_ARCHIVE}{TERMINAL_BENCH_2_1_COMMIT}"
+    assert archive.root == "tasks"
+    for source_id in TERMINAL_BENCH_2_1_SOURCES:
+        declaration = sources[source_id].declaration.pipeline
+        assert declaration.source == archive.url
+        assert declaration.revision == archive.sha256
+        assert download_hosts(sources[source_id].config.recipe) == (urlsplit(TERMINAL_BENCH_2_1_ARCHIVE).hostname,)
