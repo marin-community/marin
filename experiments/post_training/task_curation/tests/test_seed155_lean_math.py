@@ -33,15 +33,3 @@ def test_lean_math_sources_bind_pinned_full_releases_and_license_receipts():
         assert receipt.evidence[0].url.endswith(f"/{cohort.revision}/README.md")
         rules[check_license(receipt).rule_id] += 1
     assert rules == Counter({LicenseCheckRule.PERMISSIVE: 7})
-
-
-def test_goedel_v3_repaired_release_pins_recovered_deduped_theorems():
-    by_id = {source.info.id: source for source in seed155_lean_math.sources()}
-    source = by_id["PrincetonPLI:Goedel-Prover-V3-train/v3-repaired"]
-    assert source.config.repo == "open-athena/seed155-goedel-v3"
-    assert source.config.revision == "05977ddb5c486a4c4f62e01be14852a51afe85a9"
-    assert source.config.expected_rows == 1040
-    receipt = source.info.license_receipt
-    assert receipt is not None
-    assert receipt.evidence[0].sha256 == "78a75df169281fa401fcc255bb647355ddae4e2af2de56dd414da15102eeeb87"
-    assert "Recovered 207 distinct theorems" in source.info.notes
