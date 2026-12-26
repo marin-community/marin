@@ -184,6 +184,8 @@ class MultiStepTrial(Trial):
         step: StepConfig,
         step_result: StepResult,
     ) -> bool:
+        if self._environment_cleanup_failed:
+            return True
         if step_result.exception_info and not step_result.verifier_result:
             self.logger.warning(f"Step '{step.name}' failed, aborting remaining steps")
             return True
