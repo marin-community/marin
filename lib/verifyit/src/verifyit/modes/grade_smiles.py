@@ -11,11 +11,20 @@ from pathlib import Path
 from verifyit.grade import GradingInfraError, InvalidTask, Reward, empty_output_policy, read_output, scored
 from verifyit.spec import SmilesSpec
 
+# Every element a heavy-atom formula may name: hydrogen is implicit and never a heavy atom, and a
+# symbol outside the periodic table cannot be matched by any molecule.
+HEAVY_ATOM_SYMBOLS = frozenset(
+    "He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr "
+    "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm "
+    "Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No "
+    "Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og".split()
+)
 FORMULA_TOKEN = re.compile(r"([A-Z][a-z]?)(\d*)")
 FENCED_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
 FINAL_ANSWER_LINE = re.compile(r"(?:FINAL ANSWER|ANSWER)\s*[:\uff1a]\s*(.+)", re.IGNORECASE)
 BACKTICK_TOKEN = re.compile(r"`([^`\s]+)`")
 SMILES_TOKEN = re.compile(r"[A-Za-z0-9@+\-\[\]\(\)=#$:/\\%.]{2,}")
+SINGLE_ATOM_TOKEN = re.compile(r"(?<![A-Za-z0-9@+\-\[\]\(\)=#$:/\\%.])(?:[A-Z][a-z]?|[bcnops])(?![A-Za-z0-9])")
 
 
 def _parse_formula(formula: str) -> Counter[str]:
@@ -28,7 +37,12 @@ def _parse_formula(formula: str) -> Counter[str]:
         if match.start() != position:
             raise InvalidTask(f"invalid heavy_atom_formula: {formula!r}")
         symbol, count_text = match.groups()
-        counts[symbol] += int(count_text) if count_text else 1
+        count = int(count_text) if count_text else 1
+        if symbol not in HEAVY_ATOM_SYMBOLS:
+            raise InvalidTask(f"heavy_atom_formula names a non-heavy element: {symbol} in {formula!r}")
+        if count < 1:
+            raise InvalidTask(f"heavy_atom_formula needs positive atom counts: {formula!r}")
+        counts[symbol] += count
         position = match.end()
     if position != len(cleaned) or not counts:
         raise InvalidTask(f"invalid heavy_atom_formula: {formula!r}")
@@ -71,6 +85,13 @@ def _candidate_tokens(text: str) -> list[str]:
             if cleaned and cleaned not in seen:
                 seen.add(cleaned)
                 tokens.append(cleaned)
+    # A one-atom molecule such as ``C`` or ``O`` is a whole candidate, not a token of a longer run,
+    # so single element symbols come last and never shadow an answer written out in full.
+    for block in candidates:
+        for token in SINGLE_ATOM_TOKEN.findall(block):
+            if token not in seen:
+                seen.add(token)
+                tokens.append(token)
     return tokens
 
 
