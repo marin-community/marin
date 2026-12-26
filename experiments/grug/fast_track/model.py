@@ -381,6 +381,9 @@ class GrugModelConfig:
     back) and averages its ``n`` passes through the same MLP. 0: the standard single-query gate."""
     attn_res_mlp_query_bias: float = 2.0
     """Initial logit bias of each ``attn_res_mlp_queries`` query on its own source age (0 elsewhere)."""
+    attn_res_query_mult: float = 1.0
+    """Every AttnRes query is used as ``attn_res_query_mult * q``: with Adam this scales the queries' effective
+    learning rate by the multiplier (0 freezes them at their zero init, a uniform mix)."""
     attn_res_plain_sum: bool = False
     """Every AttnRes gate (and the final gate) returns the plain sum of its sources instead of a softmax mix: the
     standard residual stream (embedding + every earlier sublayer output), keeping the AttnRes loop's features
@@ -1961,7 +1964,7 @@ def _attn_res_layer(
     else:
         assert layer.attn_res_mlp_age_bias is not None
         mixes, z_mlp, w_mlp = _multi_query_mix(
-            [*blocks, partial], layer.attn_res_mlp_queries, layer.attn_res_mlp_age_bias, eps
+            [*blocks, partial], cfg.attn_res_query_mult * layer.attn_res_mlp_queries, layer.attn_res_mlp_age_bias, eps
         )
         outs = [layer.mlp_branch(h, mask) for h in mixes]
         mlp_out = functools.reduce(jnp.add, [o for o, _ in outs]) / len(outs)
@@ -2320,7 +2323,9 @@ class Transformer(eqx.Module):
             assert layer.attn_res_query_attn is not None and layer.attn_res_query_mlp is not None
             gate_queries.append(jnp.stack([layer.attn_res_query_attn, layer.attn_res_query_mlp]))
         kv_queries = [layer.attn_res_query_kv[None] for layer in layers] if cfg.attn_res_kv_layers else []
-        queries = jnp.concatenate([*gate_queries, *kv_queries, self.attn_res_query_final[None]])
+        queries = cfg.attn_res_query_mult * jnp.concatenate(
+            [*gate_queries, *kv_queries, self.attn_res_query_final[None]]
+        )
         layer_fn = (
             _attn_res_layer_remat
             if cfg.attn_res_layer_backward == AttnResLayerBackward.RECOMPUTE
