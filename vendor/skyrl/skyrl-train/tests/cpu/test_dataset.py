@@ -13,6 +13,7 @@ import pytest
 from marinskyrl.task_sources import PreparedTaskCacheSource
 from omegaconf import OmegaConf
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
+from shellbox.image import DockerBuildContext
 from shellbox.machine import NetworkPolicy
 from shellbox.requirements import machine_spec
 from skyrl_train import task_inputs
@@ -26,6 +27,7 @@ from skyrl_train.entrypoints.main_base import BasePPOExp
 from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.task_inputs import task_messages
 from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
+from taskcompendium.runtime.resources import inline_resource
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace, WhitespaceSplit
@@ -40,18 +42,22 @@ class _StubTokenizer:
 
 
 @pytest.mark.parametrize(
-    ("family", "setup", "network", "online_setup"),
+    ("family", "setup", "network", "build_image", "online_setup"),
     [
-        ("listed", ("install-dependencies",), None, True),
-        ("other", ("install-dependencies",), None, False),
-        ("listed", (), None, False),
-        ("listed", ("prepare-workspace",), NetworkPolicy.DENY, False),
+        ("listed", ("install-dependencies",), None, False, True),
+        ("other", ("install-dependencies",), None, False, False),
+        ("listed", (), None, False, False),
+        ("listed", ("prepare-workspace",), NetworkPolicy.DENY, False, False),
+        ("listed", (), NetworkPolicy.ALLOW, True, True),
     ],
 )
-def test_actor_network_during_setup(family, setup, network, online_setup):
+def test_actor_network_during_setup(family, setup, network, build_image, online_setup):
     config = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)
     config["task_spec"]["online_setup_families"] = ["listed"]
     environment = NATIVE_ENVIRONMENT.model_copy(update={"setup_commands": setup, "network": network})
+    if build_image:
+        build = DockerBuildContext(files=(inline_resource("Dockerfile", b"FROM scratch\n"),))
+        environment = environment.model_copy(update={"docker_image": None, "docker_build": build})
     task = text_task().model_copy(update={"environment_requirements": environment})
     row = {TASK_SPEC_COLUMN: task.model_dump_json(), FAMILY_COLUMN: family}
 

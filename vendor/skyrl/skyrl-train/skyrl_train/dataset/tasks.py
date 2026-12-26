@@ -273,7 +273,10 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     if (
         actor is not None
         and family in config.get("online_setup_families", ())
-        and environment.setup_commands
+        and (
+            environment.setup_commands
+            or (environment.docker_build is not None and environment.network is NetworkPolicy.ALLOW)
+        )
         and environment.network is not NetworkPolicy.DENY
         and environment.required_backend is None
     ):
