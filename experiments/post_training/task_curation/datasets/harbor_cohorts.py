@@ -21,7 +21,13 @@ A conversion job therefore needs egress to ``REGISTRY_HOSTS``, which the declara
 """
 
 import base64
+import io
 import json
+import shutil
+import tarfile
+from collections.abc import Callable, Mapping
+from contextlib import contextmanager
+from enum import StrEnum
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -32,10 +38,12 @@ from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import InlineFile, TaskResource
+from shellbox.machine import NetworkPolicy
+from taskcompendium.importers.harbor.compose import COMPOSE_FILENAMES, read_compose
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.images import resolve_image_digest
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, image_references, lower_package
-from taskcompendium.importers.harbor.sources import pinner
+from taskcompendium.importers.harbor.sources import DOCKERFILE, pinner
 from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
@@ -44,11 +52,15 @@ from experiments.post_training.task_curation.calibforge_fixtures import (
     NORMALIZED_CPUS,
     NORMALIZED_MEMORY_MB,
     NORMALIZED_STORAGE_MB,
-    pack_tar,
+    write_tar_gz,
 )
 from experiments.post_training.task_curation.environment_fidelity import (
+    EXTERNAL_IMAGE_COPY_SUPPORT,
+    RAW_BUILD_REQUIRED,
+    SETUP_NETWORK_RE,
     SETUP_ROOT,
     EnvironmentLoweringError,
+    FixtureFile,
     PackageOverlay,
     compile_package_environment,
 )
@@ -95,6 +107,20 @@ OVERLAY_ARCHIVE = "harbor-environment-fixtures.tar.gz"
 OVERLAY_SCRIPT = "harbor-environment-setup.sh"
 SETUP_RESOURCE_PREFIX = SETUP_ROOT.lstrip("/")
 """The per-task setup archive and script staged under the Harbor setup root."""
+
+
+class OverlayFallback(StrEnum):
+    """Whether an overlay lowering failure keeps the pinned build context or defers the row."""
+
+    DEFER = "defer"
+    KEEP_PINNED_BUILD = "keep-pinned-build"
+
+
+class SetupCommandPlacement(StrEnum):
+    """Whether the package's setup commands stay separate or run inside the overlay script."""
+
+    SEPARATE = "separate"
+    IN_OVERLAY = "in-overlay"
 
 
 SCALE_SWE_SETUP_TIMEOUT = 1800.0
@@ -243,21 +269,57 @@ def _normalized_requirements(requirements: EnvironmentRequirements) -> Environme
     )
 
 
-def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
+def _fixture_archive(files: Mapping[str, FixtureFile]) -> bytes:
+    """Pack fixture files with modes and deterministic tar headers, streaming file bytes."""
+
+    def fill(archive: tarfile.TarFile) -> None:
+        for name in sorted(files):
+            fixture = files[name]
+            info = tarfile.TarInfo(name)
+            info.mode = fixture.mode
+            if fixture.path is not None:
+                info.size = fixture.path.stat().st_size
+                with fixture.path.open("rb") as content:
+                    archive.addfile(info, content)
+            else:
+                info.size = len(fixture.content)
+                archive.addfile(info, io.BytesIO(fixture.content))
+
+    return write_tar_gz(fill)
+
+
+def _overlay_task(
+    task: TaskSpec,
+    overlay: PackageOverlay,
+    *,
+    setup_command_placement: SetupCommandPlacement = SetupCommandPlacement.SEPARATE,
+) -> TaskSpec:
     requirements = task.environment_requirements
     reference = overlay.base_reference
     pinned = pinner({reference: image_digest(reference)})(reference)
     setup_command = f"sh {SETUP_ROOT}/{OVERLAY_SCRIPT}"
-    contents = {name: fixture.content for name, fixture in overlay.fixture_files.items()}
-    modes = {name: fixture.mode for name, fixture in overlay.fixture_files.items()}
+    setup_commands = tuple(requirements.setup_commands)
+    setup_script = overlay.setup_script
+    if setup_command_placement is SetupCommandPlacement.IN_OVERLAY:
+        if setup_commands:
+            setup_script = setup_script.rstrip("\n") + "\n" + "\n".join(setup_commands) + "\n"
+        setup_commands = (setup_command,)
+    else:
+        setup_commands = (setup_command, *setup_commands)
+    needs_network = overlay.needs_network or any(
+        SETUP_NETWORK_RE.search(command) for command in requirements.setup_commands
+    )
+    network_update: dict[str, Any] = {}
+    if needs_network and requirements.network is NetworkPolicy.DENY:
+        network_update = {"network": NetworkPolicy.ALLOW, "offline_after_setup": True}
     archive_resource = TaskResource(
         path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_ARCHIVE}",
-        source=InlineFile(content_base64=base64.b64encode(pack_tar(contents, modes)).decode("ascii")),
+        source=InlineFile(content_base64=base64.b64encode(_fixture_archive(overlay.fixture_files)).decode("ascii")),
         mode="0644",
     )
     script_resource = TaskResource(
         path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_SCRIPT}",
-        source=InlineFile(content_base64=base64.b64encode(overlay.setup_script.encode()).decode("ascii")),
+        source=InlineFile(content_base64=base64.b64encode(setup_script.encode()).decode("ascii")),
         mode="0644",
     )
     reserved = {archive_resource.path, script_resource.path}
@@ -267,45 +329,135 @@ def _overlay_task(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
         update={
             "docker_image": pinned,
             "docker_build": None,
-            "setup_commands": (setup_command, *requirements.setup_commands),
+            "working_directory": requirements.working_directory or overlay.workdir,
+            "setup_commands": setup_commands,
             "environment_variables": {
                 **overlay.environment_variables,
                 **requirements.environment_variables,
             },
+            "execution_user": (
+                overlay.execution_user if overlay.execution_user is not None else requirements.execution_user
+            ),
+            **network_update,
         }
     )
     resources = task.resources.model_copy(update={"worker": (*task.resources.worker, archive_resource, script_resource)})
     return task.model_copy(update={"environment_requirements": environment, "resources": resources})
 
 
-def convert_package_with_shared_bases(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    """Lower one package onto its shared pinned base and per-task setup overlay.
+@contextmanager
+def _stash_environment_context(environment_dir: Path):
+    """Hide build-context files while the Harbor importer lowers an overlay-backed package.
 
-    A package that already names a prebuilt image keeps it and only normalizes the task shape.
+    The overlay compiler reads the files itself; the importer would otherwise base64 the whole
+    build context into a DockerBuildContext that the overlay discards.
     """
-    with TemporaryDirectory(prefix="harbor-cohort-") as root:
-        directory = Path(root) / row.data["name"]
-        with open_task_tar(row.data["archive"]) as package:
-            package.extractall(directory, filter="data")
-        task = lower_directory(directory, row)
-        if isinstance(task, ImportRejection):
-            return task
-        if task.environment_requirements.docker_build is None:
-            environment = _normalized_requirements(task.environment_requirements)
-            return task.model_copy(update={"environment_requirements": environment})
-        try:
-            overlay = compile_package_environment(
-                directory / "environment",
-                archive_name=OVERLAY_ARCHIVE,
-                script_name=OVERLAY_SCRIPT,
-            )
-            return _overlay_task(task, overlay)
-        except EnvironmentLoweringError as error:
+    if not (environment_dir / DOCKERFILE).is_file():
+        yield
+        return
+    compose = read_compose(environment_dir)
+    if compose is not None and any(service.build is not None for service in compose.sidecars.values()):
+        yield
+        return
+    keep = {DOCKERFILE, ".dockerignore", *COMPOSE_FILENAMES}
+    stash = environment_dir.parent / ".stashed-environment"
+    moved: list[tuple[Path, Path]] = []
+    for path in sorted(environment_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(environment_dir).as_posix()
+        if relative in keep:
+            continue
+        target = stash / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(target))
+        moved.append((target, path))
+    try:
+        yield
+    finally:
+        for source, destination in moved:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(destination))
+
+
+def _lower_directory_package(
+    directory: Path,
+    row: RawRow,
+    *,
+    prepare: Callable[[Path], None] | None,
+    overlay_fallback: OverlayFallback,
+    setup_command_placement: SetupCommandPlacement,
+) -> TaskSpec | ImportRejection:
+    try:
+        if prepare is not None:
+            prepare(directory)
+        with _stash_environment_context(directory / "environment"):
+            task = lower_directory(directory, row)
+    except UnsupportedHarborFeature as error:
+        return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
+    if isinstance(task, ImportRejection):
+        return task
+    if task.environment_requirements.docker_build is None:
+        environment = _normalized_requirements(task.environment_requirements)
+        return task.model_copy(update={"environment_requirements": environment})
+    try:
+        overlay = compile_package_environment(
+            directory / "environment",
+            archive_name=OVERLAY_ARCHIVE,
+            script_name=OVERLAY_SCRIPT,
+        )
+        result = _overlay_task(
+            task,
+            overlay,
+            setup_command_placement=setup_command_placement,
+        )
+    except EnvironmentLoweringError as error:
+        if overlay_fallback is OverlayFallback.KEEP_PINNED_BUILD and str(error) in {
+            EXTERNAL_IMAGE_COPY_SUPPORT,
+            RAW_BUILD_REQUIRED,
+        }:
+            raw = lower_directory(directory, row)
+            if isinstance(raw, ImportRejection):
+                return raw
+            environment = _normalized_requirements(raw.environment_requirements)
+            result = raw.model_copy(update={"environment_requirements": environment})
+        else:
             return ImportRejection(
                 kind=ImportFailureKind.UNSUPPORTED,
                 reason="harbor_feature",
                 detail=f"environment_overlay:{error}",
             )
+    return result
+
+
+def convert_package_with_shared_bases(
+    row: RawRow,
+    _context: ConversionContext,
+    *,
+    prepare: Callable[[Path], None] | None = None,
+    overlay_fallback: OverlayFallback = OverlayFallback.DEFER,
+    setup_command_placement: SetupCommandPlacement = SetupCommandPlacement.SEPARATE,
+) -> TaskSpec | ImportRejection:
+    """Lower one package onto its shared pinned base and per-task setup overlay.
+
+    A package that already names a prebuilt image keeps it and only normalizes the task shape.
+    ``prepare`` rewrites the extracted package before lowering. ``overlay_fallback`` chooses
+    whether a Dockerfile that needs an external image stage or a raw build keeps its pinned build
+    context; other lowering failures defer the row.
+    ``setup_command_placement`` either keeps the declared environment setup commands separate
+    or runs them at the end of the overlay script so start probes only validate the base image.
+    """
+    with TemporaryDirectory(prefix="harbor-cohort-") as root:
+        directory = Path(root) / row.data["name"]
+        with open_task_tar(row.data["archive"]) as package:
+            package.extractall(directory, filter="data")
+        return _lower_directory_package(
+            directory,
+            row,
+            prepare=prepare,
+            overlay_fallback=overlay_fallback,
+            setup_command_placement=setup_command_placement,
+        )
 
 
 def convert_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
