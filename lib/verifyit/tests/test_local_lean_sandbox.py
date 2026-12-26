@@ -6,12 +6,7 @@
 from pathlib import Path
 
 import pytest
-
-from experiments.post_training.task_curation.datasets.nemotron_ultra.scorers.local_lean_sandbox import (
-    LEAN_PROJECT_DIR,
-    SCRATCH_DIR_NAME,
-    LocalLeanSandbox,
-)
+from verifyit.modes.local_lean_sandbox import LEAN_PROJECT_DIR, SCRATCH_DIR_NAME, LocalLeanSandbox
 
 # Stands in for `lake env --dir PROJECT lean FILE`: the proof file's first line is a verdict. `ok`
 # prints a line to stdout and exits 0; `fail` reports a Lean-style error at the file's path and
@@ -47,7 +42,7 @@ def test_a_compiling_proof_completes_with_its_output(sandbox: LocalLeanSandbox):
     assert result["process_status"] == "completed"
     assert result["stdout"].startswith(f"compiled {sandbox.project_dir / SCRATCH_DIR_NAME}/")
     assert result["stderr"] == ""
-    assert "output_truncated" not in result
+    assert result["output_truncated"] is False
 
 
 def test_a_rejected_proof_fails_with_the_diagnostic_at_the_project_path(sandbox: LocalLeanSandbox):
@@ -58,7 +53,8 @@ def test_a_rejected_proof_fails_with_the_diagnostic_at_the_project_path(sandbox:
 
 
 def test_a_proof_past_the_deadline_times_out_with_partial_output(sandbox: LocalLeanSandbox):
-    result = sandbox.execute("hang\n", language="lean4", timeout_seconds=0.5)
+    # The deadline must outlast the fake compiler's startup so its partial line is written first.
+    result = sandbox.execute("hang\n", language="lean4", timeout_seconds=2)
     assert result["process_status"] == "timeout"
     assert result["stdout"] == "partial\n"
     assert "timed out" in result["stderr"]
