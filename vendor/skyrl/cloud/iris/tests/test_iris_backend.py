@@ -167,7 +167,6 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     assert not request.environment.secrets
     assert "DAYTONA_RL_API_KEY" not in request.environment.env_vars
     assert IRIS_ENABLE_INSECURE_SECRET_ENV not in request.environment.env_vars
-    assert "test-mount-value" not in OmegaConf.to_yaml(config)
     assert request.name == result["iris_job_id"]
     assert request.resources.disk_bytes == 512 * 1024**3
     assert (request.max_retries_failure, request.max_task_failures, request.max_retries_preemption) == (
@@ -185,6 +184,7 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
 
     assert not spill.exists()
     payload = base64.b64decode(request.environment.env_vars[RL_CONFIG_PAYLOAD_ENV])
+    assert b"test-mount-value" not in payload
     digest = hashlib.sha256(payload).hexdigest()[:16]
     expected_profile = "megatron-export" if entrypoint == CHECKPOINT_EXPORT_ENTRYPOINT else "megatron"
     assert request.environment.setup_scripts == [

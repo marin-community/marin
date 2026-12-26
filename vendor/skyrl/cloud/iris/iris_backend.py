@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,12 +27,12 @@ from urllib.parse import unquote, urlparse
 
 import yaml
 from finestore.rl.run_records import run_records_root
-from iris.client.client import Job
-from iris.cluster.client.job_info import get_job_info
+from iris.client.client import IrisClient, Job
+from iris.cluster.client.job_info import JobInfo, get_job_info
 from iris.cluster.constraints import Constraint, infer_preemptible_constraint
 from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_level
 from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
-from iris.cluster.types import CoschedulingConfig, ResourceSpec, gpu_device
+from iris.cluster.types import CoschedulingConfig, Entrypoint, EnvironmentSpec, ResourceSpec, gpu_device
 from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from omegaconf import DictConfig, OmegaConf
@@ -618,6 +618,60 @@ def config_task_settings(config: DictConfig) -> TaskSettings:
     )
 
 
+def _root_environment(
+    environment: EnvironmentSpec, credential_names: tuple[str, ...], forward_env: tuple[str, ...]
+) -> EnvironmentSpec:
+    env_vars = dict(environment.env_vars or {})
+    secrets = {}
+    for name in credential_names:
+        if not (value := get_secret(name)):
+            raise ValueError(f"Missing credential: {name}")
+        secrets[name] = value
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "TOGETHER_API_KEY"):
+        if value := get_secret(name):
+            secrets[name] = value
+    mounted = list_secret_names()
+    for name, value in _forwarded_environment(forward_env).items():
+        if name in mounted or name in secrets or is_credential_env_var(name, value):
+            secrets[name] = value
+        else:
+            env_vars[name] = value
+    return replace(environment, env_vars=env_vars, secrets=secrets)
+
+
+def _child_environment(
+    client: IrisClient,
+    parent: JobInfo,
+    environment: EnvironmentSpec,
+    credential_names: tuple[str, ...],
+    forward_env: tuple[str, ...],
+) -> EnvironmentSpec:
+    metadata = client.job_secret_metadata(parent.job_id)
+    env_vars = dict(environment.env_vars or {})
+    if metadata.has_insecure_override or any(
+        IRIS_ENABLE_INSECURE_SECRET_ENV in env for env in (parent.env, os.environ, env_vars)
+    ):
+        raise ValueError("SkyRL child jobs require the insecure secret override to be absent")
+    managed = openbao_managed_secret_names() if metadata.secret_refs else frozenset()
+    missing = set(credential_names) - managed
+    if missing:
+        raise ValueError(f"SkyRL child credentials require parent OpenBao references: {sorted(missing)}")
+    mounted = list_secret_names()
+    for name in forward_env:
+        if name in managed:
+            continue
+        if name in mounted:
+            raise ValueError(f"SkyRL child credential {name} requires a parent OpenBao reference")
+        value = os.environ.get(name)
+        if is_credential_env_var(name, value or ""):
+            raise ValueError(f"SkyRL child credential {name} requires a parent OpenBao reference")
+        if value is None:
+            raise ValueError(f"Missing forwarded environment variable: {name}")
+        env_vars[name] = value
+    # Isolation disables implicit plaintext forwarding. Carry the parent references explicitly.
+    return replace(environment, env_vars=env_vars, secret_refs=metadata.secret_refs, secret_behavior=SecretBehavior.ISOLATE)
+
+
 def _job_scope_fr_dump_path(prefix: str, job_name: str) -> str:
     """Rewrite a JOB-SCOPED NCCL flight-recorder dump path so its slug segment is the
     ACTUAL job name, e.g. ``/tmp/fr_dumps/<slug>/nccl_fr_rank`` -> ``/tmp/fr_dumps/
@@ -721,21 +775,6 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
         print("[rl-iris] --dry-run: not submitting", flush=True)
         return LaunchOutcome(job_id="", job_state="prepared", exit_code=0)
 
-    # Defer heavy iris imports so --dry-run / --help stay snappy.
-    #
-    # NOTE: post iris PR #6652 (pydantic config parsing) + #6730 (multi-backend
-    # controller) the old submit API moved. The config is now a pydantic
-    # ``IrisClusterConfig`` loaded via the MODULE-LEVEL ``load_config(path)``
-    # (the ``IrisConfig`` class + its ``.load()`` / ``.provider_bundle()`` /
-    # ``.proto`` are gone). The provider bundle is now built by the module-level
-    # ``iris.cluster.composer.provider_bundle(config)``, and ``LocalCluster``
-    # moved to ``iris.cluster.local_cluster``. The job-build helpers
-    # (ResourceSpec / constraints / EnvironmentSpec / Entrypoint / job_pb2) and
-    # the ``IrisClient.remote(...)`` /
-    # ``client.submit(...)`` surface are UNCHANGED — see how the marin CLI itself
-    # now submits in iris/cli/job.py + iris/cli/connect.py, which this mirrors.
-    from iris.cluster.types import EnvironmentSpec, Entrypoint
-
     # Per-task resources: whole node, all GPUs (no co-tenant → exclusive).
     resources = _gpu_resources(
         args.gpu_variant,
@@ -808,51 +847,19 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     if args.rendezvous_dir:
         env_vars["OT_AGENT_IRIS_RENDEZVOUS_DIR"] = args.rendezvous_dir
     env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
+    environment = EnvironmentSpec(
+        env_vars=env_vars,
+        extras=["gpu"],
+        setup_scripts=[task_setup_command(args.runtime_profile)],
+    )
     with submission_client(args.cluster_config, args.target_cluster, args.parent_cluster_config, workspace) as (
         client,
         cluster_pin,
     ):
-        secrets: dict[str, str] = {}
-        secret_refs: tuple[str, ...] = ()
-        secret_behavior = SecretBehavior.INHERIT
-        mounted = list_secret_names()
         if parent is None:
-            for name in task_settings.credential_names:
-                if not (value := get_secret(name)):
-                    raise ValueError(f"Missing credential: {name}")
-                secrets[name] = value
-            for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "TOGETHER_API_KEY"):
-                if value := get_secret(name):
-                    secrets[name] = value
-            for name, value in _forwarded_environment(forward_env).items():
-                if name in mounted or name in secrets or is_credential_env_var(name, value):
-                    secrets[name] = value
-                else:
-                    env_vars[name] = value
+            environment = _root_environment(environment, task_settings.credential_names, forward_env)
         else:
-            metadata = client.job_secret_metadata(parent.job_id)
-            if metadata.has_insecure_override or any(
-                IRIS_ENABLE_INSECURE_SECRET_ENV in env for env in (parent.env, os.environ, env_vars)
-            ):
-                raise ValueError("SkyRL child jobs require the insecure secret override to be absent")
-            managed = openbao_managed_secret_names()
-            required = set(task_settings.credential_names)
-            missing = required - managed if metadata.secret_refs else required
-            if missing:
-                raise ValueError(f"SkyRL child credentials require parent OpenBao references: {sorted(missing)}")
-            for name in forward_env:
-                if name in managed and metadata.secret_refs:
-                    continue
-                if name in mounted:
-                    raise ValueError(f"SkyRL child credential {name} requires a parent OpenBao reference")
-                value = os.environ.get(name)
-                if is_credential_env_var(name, value or ""):
-                    raise ValueError(f"SkyRL child credential {name} requires a parent OpenBao reference")
-                if value is None:
-                    raise ValueError(f"Missing forwarded environment variable: {name}")
-                env_vars[name] = value
-            secret_refs = metadata.secret_refs
-            secret_behavior = SecretBehavior.ISOLATE
+            environment = _child_environment(client, parent, environment, task_settings.credential_names, forward_env)
         if cluster_pin is not None:
             constraints.append(cluster_pin)
         entrypoint = Entrypoint.from_command(*command)
@@ -862,14 +869,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             task_image=IRIS_TASK_IMAGE,
             container_profile=args.container_profile,
             resources=resources,
-            environment=EnvironmentSpec(
-                env_vars=env_vars,
-                secrets=secrets,
-                secret_refs=secret_refs,
-                secret_behavior=secret_behavior,
-                extras=["gpu"],
-                setup_scripts=[task_setup_command(args.runtime_profile)],
-            ),
+            environment=environment,
             constraints=constraints or None,
             egress_allow=task_settings.egress_allow,
             coscheduling=coscheduling,
