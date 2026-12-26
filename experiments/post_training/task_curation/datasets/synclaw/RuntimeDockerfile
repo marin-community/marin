@@ -1,0 +1,17 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+FROM ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd9c8cc712ad286b61b33781070bdc29ab9f9a6ab
+
+ENV HF_HUB_OFFLINE="1"
+ENV PYTHONPATH="/opt/synclaw/src:/opt/synclaw/runtime"
+ENV PYTHONUNBUFFERED="1"
+ENV TRANSFORMERS_OFFLINE="1"
+
+COPY synclaw/ /opt/synclaw/
+COPY image_runtime/ /opt/synclaw/runtime/synclaw_runtime/
+COPY state.json /opt/synclaw/state.json
+COPY requirements.lock /opt/synclaw/requirements.lock
+COPY synclaw.sqlite /opt/synclaw/synclaw.sqlite
+RUN uv pip sync --system --no-cache --require-hashes /opt/synclaw/requirements.lock
+RUN python3 -c "import sys; sys.path.insert(0, '/opt/synclaw/src'); import synclaw, rdkit; assert synclaw.__version__ == '0.1.1'"
