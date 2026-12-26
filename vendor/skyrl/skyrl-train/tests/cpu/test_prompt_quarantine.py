@@ -7,28 +7,9 @@ from skyrl_train.config.utils import get_default_config
 from skyrl_train.group_admission import AdmissionRejection
 from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.rollouts.loader import QUARANTINE_STEPS, QUARANTINED_PROMPTS_METRIC, PromptLoader, SeededPasses
+from tests.rollout_support import Prompts
 
 UNUSABLE = AdmissionRejection.BELOW_MINIMUM_GROUP_SIZE.value
-
-
-class Prompts:
-    def __init__(self, num_rows: int):
-        self.num_rows = num_rows
-
-    def __len__(self) -> int:
-        return self.num_rows
-
-    def __getitem__(self, index: int) -> int:
-        return index
-
-    def uid(self, index: int) -> str:
-        return str(index)
-
-    def label(self, index: int) -> str:
-        return f"task-{index}"
-
-    def collate_fn(self, items: list[int]) -> list[dict]:
-        return [{"uid": str(item)} for item in items]
 
 
 def loader(num_rows: int, batch_size: int, max_unusable_groups: int = 2, *, open_slots: int | None = None) -> PromptLoader:
