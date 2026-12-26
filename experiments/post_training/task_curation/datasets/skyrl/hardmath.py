@@ -46,7 +46,6 @@ class QuestionType(StrEnum):
 
 
 HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
-HARDMATH_SYMBOLIC_TYPE = QuestionType.NONDIMENSIONALIZATION_SYMBOLIC.value
 HARDMATH_SYMBOLIC_COEFFICIENTS = ("a_1", "a_2", "a_3")
 HARDMATH_POSITIVE_PREMISE = "Assume $a_1$, $a_2$, and $a_3$ are positive."
 
