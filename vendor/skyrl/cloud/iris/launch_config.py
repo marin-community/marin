@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from finestore.rl.rl_progress import GRADER_REPORTS_DIR
+from finestore.rl.strata import read_selection_grader_kind_counts
 from omegaconf import MISSING, DictConfig, OmegaConf, open_dict
 from pyarrow import parquet
 
@@ -67,8 +68,17 @@ from marinskyrl.resource_locator import is_cloud_uri, is_hugging_face_repo_id, j
 from marinskyrl.runtime_options import WeightSyncTransport
 from marinskyrl.task_sources import DirectoryDataSource, data_source
 from marinskyrl.agent_harnesses import AgentHarnessSettings
+from marinskyrl.task_requirements import (
+    REMOTE_JUDGE_SESSION,
+    TaskRequirements,
+    apply_task_requirements,
+    read_task_requirements,
+    task_files,
+)
 
 DEFAULT_DRAFT_MODEL_CACHE_TTL_DAYS = 14
+REMOTE_JUDGE_GRADER_KIND = "remote_judge"
+JUDGE_SESSION_FIELDS = "{base_url, api_key_env}"
 
 
 class RunMode(StrEnum):
@@ -316,6 +326,7 @@ def load_launch_config(path: Path) -> DictConfig:
         if config.run.mode != RunMode.TRAIN:
             raise ValueError("checkpoint_export launch configs must already contain a composed SkyRL subtree")
         config = _compose_source_recipe(config)
+        derive_task_sessions(config)
     probe = config.skyrl.get("trainer", {}).get("mismatch_probe", {})
     if probe.get("enabled") and not probe.get("archive_uri"):
         artifact_root = posixpath.dirname(str(config.artifacts.resolved_config_uri))
@@ -422,6 +433,43 @@ def _validate_launch_family_pools(
     validate_family_pools(groups_per_family, counts, batches)
 
 
+def _judged_task_source(inputs: dict[str, Any]) -> str | None:
+    """Name the first task file whose declared metadata needs a judge endpoint.
+
+    Derivation reads the rows themselves. This guard covers a selection whose
+    metadata says judge-graded while no row names a judge, as a packed TaskTrove
+    source does, so the launch still fails before Iris allocates GPUs.
+    """
+    if inputs["data_kind"] != "tasks":
+        return None
+    for role, source in task_files(inputs):
+        counts = read_selection_grader_kind_counts(source.uri, source.relative_path)
+        if counts is not None and counts.get(REMOTE_JUDGE_GRADER_KIND):
+            return f"inputs.{role.value} task file ({join_resource_path(source.uri, source.relative_path)})"
+    return None
+
+
+def _validate_judge_graded_tasks(raw: dict[str, Any]) -> None:
+    """Reject a judge-graded task mix without a judge endpoint before Iris allocates GPUs.
+
+    A judged task otherwise surfaces as a grading failure inside the first
+    rollout step, after the fleet is up. The mix's declared grader kinds come
+    from the selection metadata, so this reads no task rows.
+    """
+    if raw["run"]["mode"] == RunMode.CHECKPOINT_EXPORT:
+        return
+    task_sessions = raw["skyrl"].get("environment", {}).get("task_sessions") or {}
+    if task_sessions.get(REMOTE_JUDGE_SESSION) is not None:
+        return
+    judged = _judged_task_source(raw["inputs"])
+    if judged is None:
+        return
+    raise ValueError(
+        f"{judged} contains judge-graded tasks but environment.task_sessions.remote_judge is unset; "
+        f"set environment.task_sessions.remote_judge {JUDGE_SESSION_FIELDS} so rollout workers can grade it"
+    )
+
+
 def derive_launch_topology(config: dict[str, Any]) -> LaunchTopology:
     """Derive placement from one role plan and check the requested allocation."""
     skyrl = config["skyrl"]
@@ -462,6 +510,27 @@ def derive_launch_topology(config: dict[str, Any]) -> LaunchTopology:
     )
 
 
+def derive_task_sessions(config: DictConfig) -> None:
+    """Derive each task session's judge endpoint and machine credentials from the selected sources.
+
+    The selected task specs decide which judge endpoint and which Daytona
+    accounts the run needs, so the launch declares none of them by hand. An
+    explicit setting must match what the sources need, or this fails.
+    """
+    if config.run.mode == RunMode.CHECKPOINT_EXPORT:
+        return
+    if config.inputs.data_kind != "tasks":
+        # Only task-kind inputs carry TaskSpecs; a raw parquet mix declares no grader or machine.
+        return
+    requirements = read_task_requirements(OmegaConf.to_container(config.inputs, resolve=True))
+    if requirements == TaskRequirements():
+        return
+    sessions = OmegaConf.to_container(config.skyrl.environment.get("task_sessions", {})) or {}
+    apply_task_requirements(sessions, requirements)
+    with open_dict(config.skyrl.environment):
+        config.skyrl.environment.task_sessions = sessions
+
+
 def validate_launch_config(config: DictConfig) -> LaunchTopology:
     """Validate launch semantics before an Iris job can be submitted."""
     raw = _resolved_config(config)
@@ -476,6 +545,7 @@ def validate_launch_config(config: DictConfig) -> LaunchTopology:
     if raw["iris"]["timeout"] < 0:
         raise ValueError("iris.timeout cannot be negative")
     _validate_inputs(raw["inputs"])
+    _validate_judge_graded_tasks(raw)
     backends = raw["skyrl"].get("trainer", {}).get("logger", ())
     if "records" in backends and raw["iris"]["max_retries"] != 0:
         raise ValueError("The records backend requires iris.max_retries=0 and a fresh attempt_id per execution")

@@ -995,6 +995,8 @@ class TaskSpec(BaseModel):
     grader: Grader
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE
     source: Source
+    max_turns: int | None = Field(default=None, gt=0)
+    """Conversation turns a rollout may use; a launch takes the largest selected value."""
     schema_version: str = SCHEMA_VERSION
     resources: ResourceGroups = Field(default_factory=ResourceGroups)
     tags: tuple[str, ...] = ()
