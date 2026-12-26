@@ -207,7 +207,7 @@ def run_env_condense(
     out_prefix = str(
         StoragePath.parse(storage_root) / "deduped" / slug(child_source.source_id) / "condensed" / str(effective_run_id)
     )
-    tasks_uri, tasks_sha256, fp_uri, fp_sha256 = write_dedup_outputs(store, out_prefix=out_prefix, dedup_out=dedup_out)
+    artifacts = write_dedup_outputs(store, out_prefix=out_prefix, dedup_out=dedup_out)
     _inherit_and_stage_child_receipts(
         db=db,
         parent_source_id=parent_source_id,
@@ -215,10 +215,10 @@ def run_env_condense(
         child_source=child_source,
         condensed_tasks=condensed_tasks,
         dedup_out=dedup_out,
-        tasks_uri=tasks_uri,
-        tasks_sha256=tasks_sha256,
-        fp_uri=fp_uri,
-        fp_sha256=fp_sha256,
+        tasks_uri=artifacts.tasks_uri,
+        tasks_sha256=artifacts.tasks_sha256,
+        fp_uri=artifacts.fingerprints_uri,
+        fp_sha256=artifacts.fingerprints_sha256,
         stage_commit_sha=stage_commit_sha,
         main_commit_sha=main_commit_sha,
         run_id=effective_run_id,
@@ -283,7 +283,7 @@ def run_env_condense(
 
     dropped_ids = set(env_receipt.output_ref["dropped_task_ids"]) | set(rt_result.output_ref["dropped_task_ids"])
     retained_tasks = [task for task in dedup_out.unique_tasks if task.task_id not in dropped_ids]
-    final_uri, final_sha256 = tasks_uri, tasks_sha256
+    final_uri, final_sha256 = artifacts.tasks_uri, artifacts.tasks_sha256
     if dropped_ids:
         final_uri, final_sha256 = store.write_parquet_immutable(
             str(StoragePath.parse(out_prefix) / "retained.parquet"), [task.to_row() for task in retained_tasks]

@@ -176,7 +176,7 @@ def test_real_localhost_http_release_pipeline_and_snapshot_immutability(
     assert rolled is not None and rolled.load_id == rel_1.load_id
 
 
-def test_real_origin_main_source_end_to_end_through_real_http_compat_probe(
+def test_checkout_declaration_end_to_end_through_real_http_compat_probe(
     tmp_path: Path,
     atlas_db: LocalAtlasDb,
     object_store: LocalObjectStore,

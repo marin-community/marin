@@ -110,7 +110,7 @@ def _extract_source_id(row: Any) -> str | None:
 
 
 def _advertises_assessment(row: dict[str, Any]) -> bool:
-    """Return True if a /api/sources row claims a completed assessment or non-null QC result."""
+    """Return True if a /api/sources row claims a completed assessment or a non-blank QC result."""
     assessment = row.get("assessment")
     if isinstance(assessment, dict) and assessment.get("status") == "complete":
         return True
