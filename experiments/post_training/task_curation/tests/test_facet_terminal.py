@@ -95,6 +95,28 @@ def test_conversion_ingests_published_task_unchanged_under_the_row_identity():
     assert resources["instruction.md"] == prompt.encode()
 
 
+def test_conversion_preserves_the_published_verifier_group():
+    payload = _published_task()
+    verifier = {
+        "test.sh": (b"#!/bin/bash\npytest /tests/test_state.py\n", "0755"),
+        "test_state.py": (b"def test_state():\n    assert data['secret'] == 'SECRET_ANSWER_123'\n", "0644"),
+    }
+    payload["resources"] = {
+        "verifier": [
+            {
+                "path": path,
+                "source": {"kind": "inline_file", "content_base64": base64.b64encode(content).decode()},
+                "mode": mode,
+            }
+            for path, (content, mode) in verifier.items()
+        ]
+    }
+    task = facet_terminal.convert(_row(json.dumps(payload)), ConversionContext({}, None))
+
+    published = {resource.path: (resource_bytes(resource), resource.mode) for resource in task.resources.verifier}
+    assert published == verifier
+
+
 def test_conversion_rejects_rows_without_a_task_spec_document():
     with pytest.raises(ValueError, match="no task_spec document"):
         facet_terminal.convert(_row(None), ConversionContext({}, None))
