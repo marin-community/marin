@@ -8,8 +8,8 @@ from collections.abc import Sequence
 from verifyit.judges import JUDGE_REQUEST_TIMEOUT
 from verifyit.spec import RUBRIC_CHECKLIST, EmptyOutputPolicy, JudgeSpec, StripReasoningBlocks
 
-CHECKLIST_CONTEXT = "multichallenge_context.json"
-"""The name a converter stages this checklist's context under; it is opaque to the judge."""
+CHECKLIST_CONTEXT = "checklist_context.json"
+"""The default path of the context a caller stages: the conversation and the criteria as source data."""
 
 
 def checklist_criteria(criteria: Sequence[tuple[str, str]]) -> tuple[str, ...]:
@@ -34,16 +34,20 @@ def checklist_criteria(criteria: Sequence[tuple[str, str]]) -> tuple[str, ...]:
 
 
 def checklist_spec(
-    rubric: Sequence[tuple[str, str]],
+    criteria: Sequence[tuple[str, str]],
     *,
     model: str,
+    context: str = CHECKLIST_CONTEXT,
     request_timeout: float = JUDGE_REQUEST_TIMEOUT,
 ) -> JudgeSpec:
-    """Score every ``(question, expected verdict)`` rubric entry against the complete conversation."""
+    """Score one yes/no criterion per ``(question, expected verdict)`` entry against the staged context.
+
+    ``context`` names the file the caller stages for the judge; the source keeps its own name.
+    """
     return JudgeSpec(
-        criteria=checklist_criteria(rubric),
+        criteria=checklist_criteria(criteria),
         question="Evaluate the assistant's final response against the complete conversation.",
-        context=CHECKLIST_CONTEXT,
+        context=context,
         rubric=RUBRIC_CHECKLIST,
         model=model,
         candidate_steps=(StripReasoningBlocks(),),

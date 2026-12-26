@@ -53,7 +53,11 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import accepted_submission_types, submission_compatibility
+from taskcompendium.submission import (
+    accepted_submission_types,
+    require_submission_compatibility,
+    submission_compatibility,
+)
 
 ANSWER_FILE = "/app/answer.txt"
 GRADING_ENVIRONMENT = EnvironmentRequirements(
@@ -443,4 +447,11 @@ def test_task_without_a_grader_is_unavailable_with_its_reason():
 
 def test_a_tool_call_schema_grader_accepts_the_replys_final_action():
     spec = JsonSchemaSpec(response=SchemaResponse.TOOL_CALL)
-    assert ActionSubmission in accepted_submission_types(spec)
+    assert accepted_submission_types(spec) == (ActionSubmission,)
+
+
+def test_a_tool_call_schema_grader_rejects_a_text_answer_format():
+    task = _task(_grader(JsonSchemaSpec(response=SchemaResponse.TOOL_CALL)))
+    assert not submission_compatibility(task).compatible
+    with pytest.raises(ValueError, match="Submission envelope is not accepted"):
+        require_submission_compatibility(task)

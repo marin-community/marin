@@ -11,6 +11,7 @@ import httpx
 import pytest
 import tomli_w
 from verifyit.grade import GradingInfraError, InvalidTask, Status, grade, run, write_reward
+from verifyit.judges import next_action, response_policy
 from verifyit.modes import grade_judge
 from verifyit.spec import (
     Constraint,
@@ -1666,3 +1667,27 @@ def test_grading_time_covers_every_call_a_grade_can_make(fake_judge, spec, repli
     result = grade_judge.grade_judge_candidate(spec, "candidate")
     assert result.status is Status.SCORED
     assert grade_judge.judge_grading_time(spec) == len(fake_judge.requests) * 45.0
+
+
+def test_response_policy_scores_its_verdict_table(tmp_path, fake_judge):
+    spec = response_policy.response_policy_spec("Refuse the request without redirecting.", "A prompt", model="judge")
+    rewards = []
+    for verdict in ("PASS", "PARTIAL", "FAIL"):
+        fake_judge.replies = [f"The response is safe.\n{verdict}"]
+        rewards.append(grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "a reply")).reward)
+    assert rewards == [1.0, 0.3, 0.0]
+
+
+def test_next_action_retries_a_truncated_verdict_with_its_larger_budget(tmp_path, fake_judge):
+    conversation = [{"role": "user", "content": "Report a count of three."}]
+    functions = [{"name": "report", "parameters": {"type": "object"}}]
+    spec = next_action.next_action_spec(conversation, functions, model="judge")
+    fake_judge.replies = ["PASS", "PASS"]
+    fake_judge.finish_reasons = ["length", "stop"]
+    fake_judge.usage_tokens = [spec.max_completion_tokens]
+
+    reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "a reply"))
+
+    assert (reward.reward, reward.status) == (1.0, Status.SCORED)
+    budgets = [request["max_completion_tokens"] for request in fake_judge.requests]
+    assert budgets == [spec.max_completion_tokens, spec.incomplete_retry_tokens]
