@@ -18,6 +18,10 @@ let loadMeta = null;
 const day = value => value ? new Date(value).toLocaleDateString('en-US', {month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC'}) : '—';
 
 function resultKey(row) { return row.result || 'none'; }
+function resultChip(row) {
+  const key = resultKey(row), provisional = row.result && row.result_provisional;
+  return node('span', resultLabels[key] + (provisional ? ' · provisional' : ''), `chip quality-${resultClasses[key]}${provisional ? ' result-provisional' : ''}`);
+}
 function value(row, key) {
   if (key === 'examples') return row.filtration.example_count;
   if (key === 'filtration') return row.filtration.state;
@@ -206,10 +210,8 @@ function sourceRow(row, others, canonical) {
     const method = node('td', value(row, 'method'), 'method-cell');
     const quality = node('td'); quality.append(qualityChip(row.quality, row.id, '', row.quality_explanation));
     if (row.quality_review_status) quality.firstElementChild.title = [quality.firstElementChild.title, row.quality_review_status].filter(Boolean).join('. ');
-    const result = node('td', undefined, 'result-cell'), key = resultKey(row);
-    const provisional = row.result && row.result_provisional;
-    const badge = node('span', resultLabels[key] + (provisional ? ' · provisional' : ''), `chip quality-${resultClasses[key]}${provisional ? ' result-provisional' : ''}`);
-    result.append(badge);
+    const result = node('td', undefined, 'result-cell');
+    result.append(resultChip(row));
     const issueRate = node('td', row.issue_rate == null || !row.result ? '—' : `${(100 * row.issue_rate).toFixed(2)}%`, 'num issue-rate-cell');
     const overlap = node('td', value(row, 'overlap') == null ? '—' : number.format(value(row, 'overlap')), 'num overlap-cell');
     overlap.title = row.contamination_status === 'NOT MEASURED' ? 'No applicable current-pin lexical measurement. Historical evidence stays on the source page.' : row.lexical_contamination ? `${number.format(row.lexical_contamination.measured_tasks)} measured input tasks; exclusions and matched evaluations are in Evidence.` : 'No lexical measurement is recorded.';
@@ -256,11 +258,9 @@ function sourceCard(row, others) {
   const count = node('span', tasks == null ? 'Pending tasks' : `${number.format(tasks)} tasks`, 'card-count');
   count.title = row.filtration.reason;
   const use = node('span', useLabels[value(row, 'use')] ?? 'No declared use');
-  const key = resultKey(row), provisional = row.result && row.result_provisional;
-  const result = node('span', resultLabels[key] + (provisional ? ' · provisional' : ''), `chip quality-${resultClasses[key]}${provisional ? ' result-provisional' : ''}`);
   const quality = node('span', row.quality, `chip level level-${row.quality.toLowerCase()}`);
   quality.title = qualityExplanationText(row.quality_explanation);
-  meta.append(count, use, quality, result);
+  meta.append(count, use, quality, resultChip(row));
   const body = node('div', undefined, 'card-body');
   const field = (title, content) => {
     const dl = node('dl', undefined, 'card-field'), dd = node('dd');
@@ -350,8 +350,8 @@ async function load() {
     json('api/sources?projection=table'),
     json('measurements/oracle-inventory.json'),
     loadTaxonomy(),
-    json('api/catalog-history').catch(() => null),
-    json('api/load-meta').catch(() => null),
+    json('api/catalog-history').catch(error => ({error: error.message})),
+    json('api/load-meta').catch(error => ({error: error.message})),
   ]);
   useLabels = Object.fromEntries(Object.entries(taxonomy.use).map(([value, entry]) => [value, entry.label]));
   statusLabels = Object.fromEntries(Object.entries(taxonomy.status).map(([value, entry]) => [value, entry]));

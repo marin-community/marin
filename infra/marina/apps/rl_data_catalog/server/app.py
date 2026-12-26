@@ -4,6 +4,7 @@
 """Serve the explicitly loaded curation catalog from Postgres."""
 
 import json
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
@@ -208,7 +209,7 @@ def catalog_history_row(row: dict[str, Any]) -> dict[str, Any]:
     created_at = row["created_at"]
     return {
         "load_id": str(row["load_id"]),
-        "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        "created_at": created_at.isoformat() if isinstance(created_at, datetime) else str(created_at),
         "available_sources": int(row["available_sources"] or 0),
         "pending_sources": int(row["pending_sources"] or 0),
         "excluded_sources": int(row["excluded_sources"] or 0),

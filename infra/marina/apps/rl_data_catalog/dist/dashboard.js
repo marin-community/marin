@@ -132,7 +132,7 @@ window.AtlasDashboard = (() => {
   }
 
   function historyGroups(history) {
-    if (!history || !history.loads?.length) return {groups: []};
+    if (!history || history.error || !history.loads?.length) return {groups: []};
     const loads = history.loads;
     return {groups: [
       barGroup('Admitted tasks at each frozen load', 'tasks', loads.map(load => ({
@@ -162,7 +162,8 @@ window.AtlasDashboard = (() => {
     if (state.chart === 'origins') return `Sources grouped by declared origin, top ten with the remainder grouped.${aside}`;
     if (state.chart === 'status') return 'Every catalog row carries one lifecycle status; hover for the admitted tasks it holds.';
     const history = state.data.history;
-    if (!history || !history.loads?.length) return 'The serviced catalog has no retained load history.';
+    if (history?.error) return `Catalog history is unavailable: ${history.error}.`;
+    if (!history || !history.loads?.length) return 'The served catalog has no retained load history.';
     if (history.loads.length === 1) {
       return `One catalog load is retained (${day(history.loads[0].created_at)}); the curve appears once a second load freezes.`;
     }
@@ -335,7 +336,7 @@ window.AtlasDashboard = (() => {
       if (state.data.history?.loads?.length) {
         holder.append(historyChart());
       } else {
-        holder.append(node('p', 'No retained catalog loads are recorded.', 'chart-empty'));
+        holder.append(node('p', 'No retained catalog loads are available.', 'chart-empty'));
       }
       return;
     }
@@ -400,8 +401,11 @@ window.AtlasDashboard = (() => {
     const share = value => (sourceTotal ? `${Math.round((100 * value) / sourceTotal)}% of ${number.format(sourceTotal)} sources` : '');
     const tasks = totals.train + totals.eval;
     const taskShare = value => (tasks ? `${Math.round((100 * value) / tasks)}% of ${number.format(tasks)} tasks` : '');
-    const load = loadMeta || {};
+    const load = loadMeta?.error ? {} : loadMeta || {};
     const revision = load.load_id ? String(load.load_id).slice(0, 8) : '—';
+    const catalogNote = loadMeta?.error
+      ? 'catalog metadata unavailable'
+      : `${loadMeta?.created_at ? `loaded ${day(loadMeta.created_at)}` : 'live snapshot'} · build ${state.data.buildDate}`;
     $('dash-tiles').replaceChildren(
       tile('SOURCES AVAILABLE', number.format(counts.Available || 0), share(counts.Available || 0), {
         status: 'Available', title: 'Catalog rows whose current admission evidence is Available',
@@ -421,7 +425,7 @@ window.AtlasDashboard = (() => {
       tile('SOURCES EXCLUDED', number.format(counts.Excluded || 0), share(counts.Excluded || 0), {
         status: 'Excluded', title: 'Catalog rows with a typed exclusion and its evidence',
       }),
-      tile('CATALOG', revision, `${loadMeta?.created_at ? `loaded ${day(loadMeta.created_at)}` : 'live snapshot'} · build ${state.data.buildDate}`, {
+      tile('CATALOG', revision, catalogNote, {
         title: 'The served catalog load and the Atlas build that serves it',
       }),
     );
