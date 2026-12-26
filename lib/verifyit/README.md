@@ -33,6 +33,7 @@ process exit after a verdict has been written.
 | `xml-elements` | required XML elements and attributes |
 | `csv-columns` | required CSV header columns |
 | `ifeval` | deterministic instruction-following constraints |
+| `calendar` | JSON event schedule against a tests-directory contract of durations, windows and constraints |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
 | `stdio` | program stdout over hidden cases |
 | `pytest` | pytest JSON report with required and protected tests |
