@@ -78,6 +78,8 @@ from shellbox.task import MachineFactory, Task, TaskSpec, single_container_task
 logger = logging.getLogger(__name__)
 
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ROOT_GUEST_ACCOUNT = (0, 0)
+"""The uid and gid a root-default image's guest runs as, the account both the sandbox and the keeper wait use."""
 # Resolve the program through sh, as the container backends do: a missing or unexecutable program
 # or working directory becomes a failed command (127 or 126 for the program) rather than an exception.
 RUN_SCRIPT = 'cd "$1" || exit; shift; exec "$@"'
@@ -323,7 +325,7 @@ def _image_sandbox_argv(
         use_user_namespace = (capabilities & required) != required
     argv = [str(bwrap)]
     if use_user_namespace:
-        guest_uid, guest_gid = account or (0, 0)
+        guest_uid, guest_gid = account or ROOT_GUEST_ACCOUNT
         argv += ["--unshare-user", "--uid", str(guest_uid), "--gid", str(guest_gid)]
     argv += [
         "--unshare-ipc",
@@ -719,7 +721,7 @@ class LocalMachine(ProcessMachine):
                 self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
             expected = self.root.stat()
             # The guest's map holds the image's own uid, which is 0 only for a root image.
-            expected_uid = os.geteuid() if self.image is None else (self.image.account or (0, 0))[0]
+            expected_uid = os.geteuid() if self.image is None else (self.image.account or ROOT_GUEST_ACCOUNT)[0]
             async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
                 while True:
                     # The inherited file description shares bwrap's write
