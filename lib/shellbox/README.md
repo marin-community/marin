@@ -55,6 +55,8 @@ memory values remain advisory when the worker cannot apply them.
 
 The package provides a Harbor-independent machine interface. QEMU and Docker factories accept a registry reference or a local Dockerfile. QEMU also accepts a `PreparedImage` or a prebuilt guest bundle; Docker accepts a local image. `ShellSimMachineFactory` and `LocalMachineFactory` accept `PackageSpec(pypi_packages=..., tools=...)`; the local factory also accepts `HostImage()`, `PreparedImage` and registry references. Daytona accepts registry images and Dockerfiles at the build context root. By default it builds each distinct image once into a reusable account snapshot; `DaytonaImageBuild.DECLARATIVE` builds the image for every sandbox instead and creates no snapshot. Iris accepts registry image references. Local gVisor accepts the same images as Docker. Each `create` returns a fresh machine with a persistent writable filesystem. `run` returns bytes, exit status, and output truncation flags. `upload`, `download`, and `close` complete the common interface.
 
+Local machines share one unpacked read-only rootfs per OCI image on a node, so concurrent starts do not each write their own copy of a multi-GiB task image. Each machine gets a private writable root: a bwrap `--overlay` upper directory when the installed bwrap supports one, otherwise a clone that reflinks when the filesystem allows it, and `reflink_required` refuses an image start on a host that can do neither. `max_concurrent_machines` caps concurrent machines per node, so a start queues instead of overcommitting node memory, and `admission_limit` sizes that cap from the node's memory limit and one machine's reservation. A queued start's wait is not startup work: `create_queued` reports admission, and the caller's startup budget starts there.
+
 Shared contracts and OCI image preparation live at the package root. Backend machines live under `shellbox.backends.{qemu,shellsim,docker,gvisor,daytona,iris,local}`. Harbor owns the local, Daytona, QEMU and ShellSim environment adapters. Machines retain their runtime between commands; QEMU and ShellSim also support persistent Bash sessions.
 
 | Backend | Image source | Network policy | Host requirement |
@@ -547,10 +549,11 @@ systemd-run --user --unit=shellbox-limits --collect --wait --pipe \
 ```
 
 For an OCI image, pass a `PreparedImage` from `ImageCache.prepare` or a
-`RegistryImage` reference pinned by digest. Trusted host preparation
-resolves the image; `umoci unpack --rootless` then creates a fresh writable root
-for every machine, applying layers and whiteouts. No host program directories
-are mounted into this root. OCI `ENV` becomes the machine environment; use
+`RegistryImage` reference pinned by digest. Trusted host preparation resolves
+the image; `umoci unpack --rootless` then unpacks it once per node into the
+shared read-only rootfs, applying layers and whiteouts, and every machine
+starts from that tree. No host program directories are mounted into this root.
+OCI `ENV` becomes the machine environment; use
 `MachineSpec(image, workdir="")` to select the image's working directory instead
 of the API default `/workspace`. Only root image users are currently supported.
 A container starts its image's `ENTRYPOINT` and `CMD` unless its
