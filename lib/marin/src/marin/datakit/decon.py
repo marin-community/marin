@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Decontaminate normalized data against the eval items: a rarest-key scan, then a pair scorer.
+"""Decontaminate normalized data against the eval items: scored candidate pairs, then marks.
 
 Each stage is a step, resumable shard by shard:
 
@@ -20,6 +20,10 @@ Each stage is a step, resumable shard by shard:
      probability that the excerpt holds the item;
    - mark (:func:`decon_mark_step`): a record is contaminated when one of its pairs scores at or above the
      cutoff. A cutoff change re-runs only this step.
+
+   A post-training source (SFT conversations, RL tasks) takes the shingle-containment scorer of
+   :mod:`marin.datakit.decon_shingles` in place of the scan and score steps. It needs no keys, writes the same
+   scored pairs and is marked by the same step, at its own cutoff.
 
 The marks are a co-partitioned attributes dataset, one file per input shard in input order (the contract that
 the datakit store reads): ``id``, ``partition_id``, ``contaminated``, ``max_score`` (the record's best pair
@@ -123,7 +127,7 @@ FLAGGED_SCHEMA = pa.schema(
         ("matched_evals", pa.list_(pa.string())),
     ]
 )
-_SCORE_COLUMNS = ["record", "item", "eval", "right", "score"]
+SCORE_COLUMNS = ["record", "item", "eval", "right", "score"]
 
 
 class DeconKeys(BaseModel):
@@ -461,7 +465,7 @@ def _make_score(
             for path, frame in zip(todo, frames, strict=True):
                 part = pairs.iloc[start : start + len(frame)]
                 start += len(frame)
-                write_frame(part[_SCORE_COLUMNS], prefix_join(scores_dir, os.path.basename(path)))
+                write_frame(part[SCORE_COLUMNS], prefix_join(scores_dir, os.path.basename(path)))
             counters.pipeline.update_counter("decon/scored_pairs", len(pairs))
             yield {"pairs": len(pairs)}
 
@@ -524,7 +528,7 @@ def _record_scores(
     matched: dict[str, list[tuple[str, str]]] = {}
     if not StoragePath(scores_path).exists():
         return best, matched
-    columns = read_table(scores_path, _SCORE_COLUMNS).to_pydict()
+    columns = read_table(scores_path, SCORE_COLUMNS).to_pydict()
     rows = zip(columns["record"], columns["item"], columns["eval"], columns["right"], columns["score"], strict=True)
     for record, item, eval_name, right, score in sorted(rows, key=lambda row: -float(row[4])):
         best.setdefault(str(record), (float(score), str(right)))
@@ -599,7 +603,7 @@ def _make_mark(scores_dir: str, output_dir: str, cutoff: float, flagged_sample_s
     return mark
 
 
-def _shards(normalized: NormalizedData) -> list[str]:
+def normalized_shards(normalized: NormalizedData) -> list[str]:
     files = parquet_files(normalized.main_output_dir, "**/*.parquet")
     if not files:
         raise FileNotFoundError(f"no .parquet files under {normalized.main_output_dir}")
@@ -621,7 +625,7 @@ def scan_source(
     zephyr_context: ZephyrContext | None = None,
 ) -> DeconScan:
     """The candidate pairs of every record of *normalized* (see the module docstring)."""
-    files = _shards(normalized)
+    files = normalized_shards(normalized)
     pairs_dir = prefix_join(output_path, "pairs")
     context = zephyr_context or ZephyrContext(
         name="decon-scan",
@@ -686,7 +690,7 @@ def mark_source(
     zephyr_context: ZephyrContext | None = None,
 ) -> DeconAttributes:
     """Mark the records of *normalized* whose best pair in *scores* reaches *cutoff* (see the module docstring)."""
-    files = _shards(normalized)
+    files = normalized_shards(normalized)
     context = zephyr_context or ZephyrContext(
         name="decon-mark", resources=worker_resources, max_workers=min(max_workers, len(files))
     )
