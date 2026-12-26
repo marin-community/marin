@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import tarfile
+import tomllib
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -57,6 +58,7 @@ from experiments.evaluation.benchmarks.harbor import (
     lock_images,
     package_tests,
     pi_install,
+    workspace_tree_command,
 )
 from experiments.evaluation.benchmarks.swebench_pro import SWEBENCH_PRO_EDITS, TEST_WORKDIR, WORKSPACE
 from experiments.post_training.task_curation.harbor_packages import (
@@ -82,6 +84,16 @@ def write_package(directory: Path, config: str) -> None:
     (directory / "instruction.md").write_text(f"Solve {directory.name}.\n")
     (directory / "tests" / "test.sh").write_text("echo 1 > /logs/verifier/reward.txt\n")
     (directory / "tests" / "test.sh").chmod(0o775)
+
+
+def run_git(workspace, *args):
+    return subprocess.run(["git", "-C", str(workspace), *args], check=True, capture_output=True)
+
+
+def commit_verifier_fixture(workspace):
+    run_git(workspace, "init", "-q")
+    run_git(workspace, "add", "-A")
+    run_git(workspace, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
 
 
 def test_package_archives_depend_only_on_names_contents_and_the_executable_bit(tmp_path):
@@ -269,20 +281,15 @@ def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new
     image = tmp_path / "image"
     image.mkdir()
 
-    def git(directory, *args):
-        subprocess.run(["git", "-C", str(directory), *args], check=True, capture_output=True)
-
-    git(image, "init", "-q")
     (image / "tracked.txt").write_text("a\n")
     (image / "deleted.txt").write_text("gone\n")
-    git(image, "add", "-A")
-    git(image, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+    commit_verifier_fixture(image)
     (image / "built.txt").write_text("left untracked by the image\n")
     # The image build records the workspace, untracked files included, as a git tree.
-    git(image, "add", "-A")
-    tree = subprocess.run(["git", "-C", str(image), "write-tree"], check=True, capture_output=True, text=True)
-    git(image, "reset", "-q")
-    (tmp_path / "tree").write_text(tree.stdout)
+    run_git(image, "add", "-A")
+    tree = run_git(image, "write-tree")
+    run_git(image, "reset", "-q")
+    (tmp_path / "tree").write_bytes(tree.stdout)
     agent, verifier = tmp_path / "agent", tmp_path / "verifier"
     shutil.copytree(image, agent)
     shutil.copytree(image, verifier)
@@ -290,19 +297,11 @@ def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new
     (agent / "deleted.txt").unlink()
     (agent / "built.txt").write_text("changed\n")
     (agent / "new file.bin").write_bytes(bytes(range(256)) * 16)
-    git(agent, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the agent commits")
+    run_git(agent, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the agent commits")
     (agent / "core").write_bytes(b"\0" * (PATCH_LARGE_FILE_BYTES + 1))
 
-    def run_in(workspace, script):
-        localized = (
-            script.replace(WORKSPACE_TREE, str(tmp_path / "tree"))
-            .replace(ARTIFACTS, str(tmp_path / "artifacts"))
-            .replace(SWEBENCH_WORKSPACE, str(workspace))
-        )
-        subprocess.run(["bash", "-c", localized], check=True, capture_output=True)
-
-    run_in(agent, SWEBENCH_COLLECT)
-    run_in(verifier, SWEBENCH_APPLY)
+    run_workspace_script(agent, tmp_path, SWEBENCH_COLLECT)
+    run_workspace_script(verifier, tmp_path, SWEBENCH_APPLY)
 
     def contents(workspace):
         return {path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()}
@@ -310,6 +309,56 @@ def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new
     expected = contents(agent)
     del expected["core"]
     assert contents(verifier) == expected
+
+
+def run_workspace_script(workspace, scratch, script):
+    localized = (
+        script.replace(WORKSPACE_TREE, str(scratch / "tree"))
+        .replace(str(Path(WORKSPACE_TREE).parent), str(scratch))
+        .replace(ARTIFACTS, str(scratch / "artifacts"))
+        .replace(SWEBENCH_WORKSPACE, str(workspace))
+    )
+    subprocess.run(["bash", "-c", localized], check=True, capture_output=True)
+
+
+@pytest.mark.parametrize(
+    ("package_name", "setup_path"),
+    [
+        ("projectlombok__lombok-3350", "buildScripts/tests.ant.xml"),
+        ("jekyll__jekyll-8167", "Gemfile"),
+    ],
+)
+def test_multilingual_verifier_setup_survives_agent_workspace_reset(tmp_path, package_name, setup_path):
+    package = tmp_path / package_name
+    write_package(package, SWEBENCH_ENVIRONMENT)
+    (package / "environment").mkdir()
+    (package / "environment" / "Dockerfile").write_text(f"FROM {IMAGE}\nRUN mkdir -p /logs\n")
+    (package / "tests" / "test.sh").write_text('exec > >(tee "$LOG_FILE") 2>&1\n')
+    edit_package(package, SWEBENCH_MULTILINGUAL.edits)
+    config = tomllib.loads((package / "task.toml").read_text())
+    [collect] = config["verifier"]["collect"]
+
+    image = tmp_path / "image"
+    image.mkdir()
+
+    setup = image / setup_path
+    setup.parent.mkdir(parents=True, exist_ok=True)
+    setup.write_text("upstream setup\n")
+    (image / "production.txt").write_text("before\n")
+    commit_verifier_fixture(image)
+    setup.write_text("trusted verifier setup\n")
+    run_workspace_script(image, tmp_path, workspace_tree_command(SWEBENCH_WORKSPACE))
+    agent, verifier = tmp_path / "agent", tmp_path / "verifier"
+    shutil.copytree(image, agent)
+    shutil.copytree(image, verifier)
+    run_git(agent, "checkout", "--", setup_path)
+    (agent / "production.txt").write_text("fixed\n")
+    run_workspace_script(agent, tmp_path, collect["command"])
+    run_workspace_script(verifier, tmp_path, SWEBENCH_APPLY)
+
+    assert (agent / setup_path).read_text() == "upstream setup\n"
+    assert (verifier / setup_path).read_text() == "trusted verifier setup\n"
+    assert (verifier / "production.txt").read_text() == "fixed\n"
 
 
 @pytest.mark.parametrize(
