@@ -81,6 +81,8 @@ TEST_TIMEOUT = 2400.0
 VERIFIER_TIMEOUT = 7200.0
 FAMILY = "swe-repo"
 LANGUAGE_TAG = {"JavaScript": "javascript", "TypeScript": "typescript"}
+TASK_TAGS = ("eval", "agentic", "multi-turn", "swe", FAMILY, "benchmark")
+"""The task-kind tags every row carries; the source adds its language and licence."""
 PARSER_BY_REPOSITORY = {
     "sveltejs/svelte": "mocha",
     "prettier/prettier": "jest",
@@ -330,7 +332,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
             timeout=VERIFIER_TIMEOUT,
         ),
         resources=ResourceGroups(verifier=_verifier_resources(state)),
-        tags=("eval", "agentic", "multi-turn", "swe", FAMILY, "benchmark", f"language:{state.language}"),
+        tags=(*TASK_TAGS, f"language:{state.language}"),
         labels={
             "language": state.language,
             "repository": state.repository,
@@ -409,7 +411,7 @@ def _source(
             build_path="Per-instance release images on GHCR with the release's own test commands",
             daytona_snapshot_count=published,
             daytona_count_basis="instances whose released image the registry serves anonymously, resolved by digest",
-            tags=("eval", "agentic", "multi-turn", "swe", FAMILY, "benchmark", f"language:{name}", "license:mit"),
+            tags=(*TASK_TAGS, f"language:{name}", "license:mit"),
             license_receipt=license_receipt(name),
             notes=(
                 f"The release's {rows:,} {language} rows at the {REPO} pin, over {repositories} repositories. "

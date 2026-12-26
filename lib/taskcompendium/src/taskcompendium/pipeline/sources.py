@@ -29,7 +29,12 @@ CSV_FIELD_BYTES = 32 * 1024 * 1024
 
 
 def csv_rows(stream: Iterable[str]) -> Iterator[dict[str, Any]]:
-    """Read CSV records from ``stream``, allowing the large quoted fields dataset payloads carry."""
+    """Read CSV records from ``stream``, allowing the large quoted fields dataset payloads carry.
+
+    Python caps one field at 128 KiB by default, and the cap is interpreter-wide. Raising it to
+    ``CSV_FIELD_BYTES`` only relaxes a defensive bound for every other reader in the process, which is
+    the documented remedy for payloads that quote a patch inside one field.
+    """
     csv.field_size_limit(CSV_FIELD_BYTES)
     yield from csv.DictReader(stream)
 
