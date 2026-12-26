@@ -15,9 +15,47 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceInfo, SourceOrigin
+from experiments.post_training.task_curation.source import (
+    DEPRECATED_TAG,
+    EXCLUDED_TAG,
+    RlDataSource,
+    SourceInfo,
+    SourceOrigin,
+)
+from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 MEASURED = {"daytona_snapshot_count": 5, "daytona_count_basis": "shellbox-identity over pinned payloads"}
+
+RESOLVED_TASK_TROVE_POINTERS = {
+    # Pointer -> (terminal status, release whose id its notes name)
+    "TaskTrove:AweAI-Team__CalibForge": ("Deprecated", "TaskTrove:smartie-calibforge-rebuilt-v1"),
+    "TaskTrove:smartie-calibforge-admitted": ("Deprecated", "TaskTrove:smartie-calibforge-rebuilt-v1"),
+    "TaskTrove:smartie-swesmith-staged-v1": ("Deprecated", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
+    "TaskTrove:smartie-swesmith-staged-v2": ("Deprecated", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__code": ("Excluded", "FWeindel:validated-tasks/mimo_v1"),
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__cyber": ("Excluded", None),
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__webdev": ("Excluded", None),
+}
+"""The seven TaskTrove pointers this branch resolves, and the release that replaces each population."""
+
+
+def test_a_resolved_task_trove_pointer_is_non_runnable_and_names_a_runnable_replacement():
+    """Each resolved pointer is terminal, never selected, and names a declared, runnable replacement when one exists."""
+    sources = all_sources()
+    runnable = runnable_sources()
+    runnable_ids = {source.info.id for source in runnable.values()}
+    for source_id, (status, replacement) in RESOLVED_TASK_TROVE_POINTERS.items():
+        declaration = sources[source_id].declaration
+        assert declaration.pipeline is None, source_id
+        assert declaration.status == status, source_id
+        assert source_id not in runnable_ids, source_id
+        if replacement is None:
+            continue
+        # The declaration carries the supersession only in its notes, so the note must name the replacement.
+        assert replacement in declaration.notes, source_id
+        replacement_source = sources[replacement]
+        assert replacement_source.declaration.status == "Available", replacement
+        assert replacement_source.name in runnable, replacement
 
 
 def test_non_agentic_sources_are_daytona_safe_without_an_authored_value():
@@ -79,7 +117,7 @@ def test_status_prefers_deprecated_then_excluded_then_inventory():
             upstream_name="old",
             build_path="test",
             origin=SourceOrigin.MARIN,
-            tags=("deprecated",),
+            tags=(DEPRECATED_TAG,),
         )
     )
     excluded = RlDataSource(
@@ -89,7 +127,7 @@ def test_status_prefers_deprecated_then_excluded_then_inventory():
             upstream_name="gone",
             build_path="test",
             origin=SourceOrigin.MARIN,
-            tags=("deprecated", EXCLUDED_TAG),
+            tags=(DEPRECATED_TAG, EXCLUDED_TAG),
         )
     )
     pointer = RlDataSource(
