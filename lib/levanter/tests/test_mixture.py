@@ -153,6 +153,42 @@ async def test_mixture_dataset_all_strategy_can_exhaust_before_tail_stage():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("seed", range(8))
+async def test_first_strategy_length_stays_inside_shuffled_final_block(seed):
+    # The final block holds samples 8..11 of a 10-sample source; shuffling can put 10 or 11 before 9.
+    source = list(range(10))
+    mixture_ds = MixtureDataset(
+        {"ds": ListAsyncDataset(source)},
+        {"ds": 1.0},
+        4,
+        key=jax.random.PRNGKey(seed),
+        stop_strategy=StopStrategy.FIRST_STOP_STRATEGY,
+    )
+
+    batch = await mixture_ds.get_batch(list(range(await mixture_ds.async_len())))
+
+    assert len(set(batch)) == len(batch)
+    assert set(range(8)) <= set(batch) <= set(source)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", range(8))
+async def test_all_strategy_serves_every_sample_of_shuffled_final_block(seed):
+    sources = {"ds1": list(range(10)), "ds2": [100, 101, 102]}
+    mixture_ds = MixtureDataset(
+        {name: ListAsyncDataset(values) for name, values in sources.items()},
+        {"ds1": 0.75, "ds2": 0.25},
+        4,
+        key=jax.random.PRNGKey(seed),
+        stop_strategy=StopStrategy.ALL_STOP_STRATEGY,
+    )
+
+    batch = await mixture_ds.get_batch(list(range(await mixture_ds.async_len())))
+
+    assert set(batch) == set(sources["ds1"]) | set(sources["ds2"])
+
+
+@pytest.mark.asyncio
 async def test_mixture_dataset_first_strategy_exhausts_before_tail_stage():
     staged_weights = [(0, {"finite": 1.0, "infinite": 0.0}), (10, {"finite": 0.0, "infinite": 1.0})]
     dses = {"finite": ListAsyncDataset([1, 2, 3, 4, 5]), "infinite": InfiniteCounterDataset()}
