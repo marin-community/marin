@@ -2382,6 +2382,42 @@ mod tests {
         result.batches.iter().map(|b| b.num_rows() as i64).sum()
     }
 
+    #[tokio::test]
+    async fn a_warm_scan_of_an_object_segment_hits_the_metadata_cache() {
+        let table = TimeBoundedTable::new("metadata_cache_object_scan", true).await;
+        let fragment = table
+            .data_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let sql = r#"SELECT count(*) FROM "iris.worker""#;
+
+        table.rows(sql, true).await;
+        let cold = crate::query::metadata_cache_stats().hits;
+        let cold_entry_hits: usize = crate::query::metadata_cache_entry_hits(&fragment)
+            .iter()
+            .sum();
+        assert_eq!(
+            crate::query::metadata_cache_entry_hits(&fragment).len(),
+            table.paths.len(),
+            "the cold scan caches every segment's footer"
+        );
+        table.rows(sql, true).await;
+        let warm_entry_hits: usize = crate::query::metadata_cache_entry_hits(&fragment)
+            .iter()
+            .sum();
+        assert!(
+            warm_entry_hits >= cold_entry_hits + table.paths.len(),
+            "cold {cold_entry_hits}, warm {warm_entry_hits}"
+        );
+        assert!(crate::query::metadata_cache_stats().hits > cold);
+
+        table.store.shutdown(Duration::from_secs(1)).await;
+        std::fs::remove_dir_all(&table.data_dir).ok();
+        std::fs::remove_dir_all(&table.remote_dir).ok();
+    }
+
     fn assert_local_immutable_object(data_dir: &Path, path: &str) {
         let path = Path::new(path);
         assert!(path.starts_with(data_dir.join("_finelog/tables/iris.worker/objects")));
