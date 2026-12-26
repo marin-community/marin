@@ -5,6 +5,7 @@
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from experiments.post_training.atlas_v2.iris_worker import run_iris_ingest_worke
 from experiments.post_training.atlas_v2.models import (
     ControlMode,
     EnvSpec,
+    PromotionBlockedError,
     SourceStatus,
     StageName,
     TaskSpec,
@@ -42,6 +44,7 @@ from experiments.post_training.atlas_v2.runner import (
 )
 from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
+from experiments.post_training.atlas_v2.stages.commit_db import git_is_ancestor
 from experiments.post_training.atlas_v2.stages.decontaminate import LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.runtime_check import (
@@ -55,6 +58,7 @@ from tests.post_training.atlas_v2.support import (
     FakePlaywrightRunner,
     FakeQcJudge,
     FakeTriageJudge,
+    make_per_source_deps,
     make_source,
     write_jsonl_fixture,
 )
@@ -303,9 +307,9 @@ def test_iris_worker_cli_dry_run_captures_env_job_id(tmp_path: Path) -> None:
     assert stored["iris_job_id"] == "iris-env-42"
 
 
-def test_production_worker_rejects_checkout_ahead_of_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    subprocess.run(["git", "init", "-q"], check=True)
+def _init_git_repo_with_branch(repo_dir: Path) -> tuple[str, str]:
+    """Create a real git repo with origin/main and a worker branch commit ahead of it."""
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_dir, check=True)
     commit = [
         "git",
         "-c",
@@ -317,15 +321,115 @@ def test_production_worker_rejects_checkout_ahead_of_main(tmp_path: Path, monkey
         "commit",
         "-q",
     ]
-    subprocess.run([*commit, "--allow-empty", "-m", "main"], check=True)
-    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
-    subprocess.run([*commit, "--allow-empty", "-m", "unmerged source change"], check=True)
+    subprocess.run([*commit, "--allow-empty", "-m", "main"], cwd=repo_dir, check=True)
+    main_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", main_sha], cwd=repo_dir, check=True)
+    subprocess.run(["git", "checkout", "-q", "-b", "benfeuer/worker-branch"], cwd=repo_dir, check=True)
+    subprocess.run([*commit, "--allow-empty", "-m", "worker branch commit"], cwd=repo_dir, check=True)
+    branch_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
+    return main_sha, branch_sha
+
+
+def test_production_worker_rejects_spec_commit_not_on_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    main_sha, branch_sha = _init_git_repo_with_branch(tmp_path)
+    monkeypatch.chdir(tmp_path)
 
     db_path = tmp_path / "atlas.db"
     result = CliRunner().invoke(
         iris_worker_cli,
-        ["--source", "AI-MO:numina_math", "--dsn", str(db_path), "--decon-keys-path", str(tmp_path / "keys")],
+        [
+            "--source",
+            "AI-MO:numina_math",
+            "--dsn",
+            str(db_path),
+            "--storage-root",
+            str(tmp_path / "store"),
+            "--decon-keys-path",
+            str(tmp_path / "keys"),
+            "--spec-commit-sha",
+            branch_sha,
+        ],
     )
 
     assert result.exit_code == 2
+    assert branch_sha[:10] in result.output and main_sha[:10] in result.output
     assert not db_path.exists()
+
+
+def test_branch_worker_commits_when_spec_commit_is_on_main_and_records_worker_provenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    main_sha, branch_sha = _init_git_repo_with_branch(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    fixture_dir = tmp_path / "fixtures"
+    write_jsonl_fixture(fixture_dir, [{"id": "t1", "prompt": "1+1?", "answer": "2"}])
+    db = LocalAtlasDb(str(tmp_path / "atlas.db"))
+    store = LocalObjectStore(tmp_path / "store")
+    spec = make_source(source_id="demo/on-main", repo="demo/on-main", spec_commit_sha=main_sha)
+    deps = replace(
+        make_per_source_deps(
+            store=store,
+            fixtures_by_repo={"demo/on-main": fixture_dir},
+            licenses_by_repo={"demo/on-main": ("MIT",)},
+        ),
+        git_ancestor_fn=git_is_ancestor,
+    )
+
+    report, _ = run_iris_ingest_worker(
+        db=db,
+        deps=deps,
+        specs=[spec],
+        stage_commit_sha=branch_sha,
+        spec_commit_sha=main_sha,
+        worker_branch="benfeuer/worker-branch",
+        main_commit_sha=main_sha,
+    )
+
+    assert report.source_statuses == {"demo/on-main": "Available"}
+    assert report.stage_commit_sha == branch_sha
+    assert report.spec_commit_sha == main_sha
+    assert report.worker_branch == "benfeuer/worker-branch"
+    receipts = db.get_valid_receipts("demo/on-main")
+    assert len(receipts) == 9
+    for receipt in receipts.values():
+        assert receipt.stage_commit_sha == branch_sha
+        assert receipt.output_ref["worker_commit_sha"] == branch_sha
+        assert receipt.output_ref["worker_branch"] == "benfeuer/worker-branch"
+
+
+def test_commit_db_refuses_spec_commit_not_on_main(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    main_sha, branch_sha = _init_git_repo_with_branch(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    fixture_dir = tmp_path / "fixtures"
+    write_jsonl_fixture(fixture_dir, [{"id": "t1", "prompt": "1+1?", "answer": "2"}])
+    db = LocalAtlasDb(str(tmp_path / "atlas.db"))
+    store = LocalObjectStore(tmp_path / "store")
+    spec = make_source(source_id="demo/off-main", repo="demo/off-main", spec_commit_sha=branch_sha)
+    deps = replace(
+        make_per_source_deps(
+            store=store,
+            fixtures_by_repo={"demo/off-main": fixture_dir},
+            licenses_by_repo={"demo/off-main": ("MIT",)},
+        ),
+        git_ancestor_fn=git_is_ancestor,
+    )
+
+    with pytest.raises(PromotionBlockedError, match="not an ancestor of origin/main"):
+        run_iris_ingest_worker(
+            db=db,
+            deps=deps,
+            specs=[spec],
+            stage_commit_sha=branch_sha,
+            spec_commit_sha=branch_sha,
+            worker_branch="benfeuer/worker-branch",
+            main_commit_sha=main_sha,
+        )
+
+    row = db.get_registry_row("demo/off-main")
+    assert row is not None and row.status != SourceStatus.AVAILABLE

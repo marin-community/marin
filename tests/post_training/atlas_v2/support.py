@@ -132,6 +132,21 @@ class FakeRuntimeRunner:
         )
 
 
+def infra_failure_runner(task_id: str = "t1", stderr: str = "No space left on device") -> FakeRuntimeRunner:
+    """A runner whose control trial fails on infrastructure, not on the source."""
+    return FakeRuntimeRunner(
+        failures=[
+            ControlFailure(
+                task_id=task_id,
+                control_kind="infra",
+                reward=None,
+                exit_code=137,
+                stderr=stderr,
+            )
+        ]
+    )
+
+
 @dataclass
 class FakeTriageJudge:
     classification_by_task: dict[str, TriageClassification] = field(default_factory=dict)

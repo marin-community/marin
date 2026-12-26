@@ -191,7 +191,7 @@ def test_cli_status_revoke_and_current_roundtrip(tmp_path: Path) -> None:
     assert set(revoked_payload["revoked_stages"]) == {"decontaminate", "commit_db"}
 
     after_status = runner.invoke(cli, ["status", "--dsn", str(db_file), "--source", "demo/cli-test"])
-    assert json.loads(after_status.output)["status"] == "Pending"
+    assert json.loads(after_status.output)["status"] == "Drifted"
 
 
 def _seed_deprecation_fixtures(tmp_path: Path) -> tuple[Path, Path, PerSourceDeps, RLSource, RLSource, str]:

@@ -9,6 +9,8 @@ catalog data pointer flips. This stage owns only the `atlas_v2_current` data poi
 
 from uuid import UUID
 
+from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES
+
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
     PLAYWRIGHT_ROUTES,
@@ -16,7 +18,6 @@ from experiments.post_training.atlas_v2.models import (
     PrerequisiteMissingError,
     ReleaseReceipt,
     ReleaseStageName,
-    SourceStatus,
 )
 from experiments.post_training.atlas_v2.release.compat_probe import (
     ApiProber,
@@ -76,7 +77,7 @@ def run_flip_live(
 
         prev_load_id = current.load_id if current is not None else None
         expected_available_ids = {
-            rec.source_id for rec in db.list_load_sources(load_id) if rec.status == SourceStatus.AVAILABLE
+            rec.source_id for rec in db.list_load_sources(load_id) if rec.status in USABLE_SOURCE_STATUSES
         }
         with db.transaction() as tx:
             tx.update_atlas_current(

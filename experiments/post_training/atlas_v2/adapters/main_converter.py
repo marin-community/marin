@@ -8,13 +8,17 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import Any
 
+import fsspec
 from shellbox.context import ShellboxContext
-from shellbox.machine import UnsupportedMachineSpec
+from shellbox.machine import CommandSemantics, UnsupportedMachineSpec
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     ConversationTrace,
+    EnvironmentRequirements,
     GradingAttempt,
     NoGrader,
     Source,
@@ -29,8 +33,17 @@ from taskcompendium.pipeline.controls import (
     run_controls,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import CheckResult, CheckStatus, Controls, ImportRejection, RawRow, Reply
+from taskcompendium.pipeline.models import (
+    CheckResult,
+    CheckStatus,
+    Controls,
+    ImportRejection,
+    NormalizedTask,
+    RawRow,
+    Reply,
+)
 from taskcompendium.pipeline.source_verification import REJECTING_CHECK_STATUSES
+from taskcompendium.runtime.local import LOCK_FILE
 from taskcompendium.runtime.task_grading import grade_answer
 from verifyit.modes.grade_judge import JudgeConnection
 
@@ -44,7 +57,15 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, ControlRunResult
-from experiments.post_training.task_curation.pipeline import CurationRecipe, environment_requirements
+from experiments.post_training.task_curation.images.build import compile_lock, runtime_requirements
+from experiments.post_training.task_curation.pipeline import (
+    CurationRecipe,
+    Environment,
+    Placement,
+    environment_requirements,
+    placement,
+    planned_lock_url,
+)
 from experiments.post_training.task_curation.source import RlDataSource
 
 
@@ -66,6 +87,35 @@ def _classify_grader_type(tc_spec: TaskCompendiumSpec) -> GraderType:
     return GraderType.UNIT_TEST
 
 
+def _ensure_lock_materialized(grader: Environment, lock_url: str) -> None:
+    """Compile and upload ``requirements.lock`` once when a uv-lock grader artifact is not yet built."""
+    fs, path = fsspec.core.url_to_fs(lock_url)
+    if fs.exists(path):
+        return
+    with TemporaryDirectory(prefix="atlas-grader-lock-") as td:
+        lock_file = Path(td) / LOCK_FILE
+        compile_lock(tuple(sorted({*grader.requirements, *runtime_requirements()})), lock_file)
+        fs.makedirs(str(PurePosixPath(path).parent), exist_ok=True)
+        with fs.open(path, "wb") as dst:
+            dst.write(lock_file.read_bytes())
+
+
+def _resolve_grader_environment(grader: Environment | None) -> EnvironmentRequirements | None:
+    """Resolve ConversionContext.grader_environment for both image-backed and uv-lock environments."""
+    if grader is None:
+        return None
+    if grader.image is not None:
+        return environment_requirements(grader)
+    if placement(grader) != Placement.BUILT_IMAGE:
+        lock_url = planned_lock_url(grader)
+        _ensure_lock_materialized(grader, lock_url)
+        return EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            packages_lock=lock_url,
+        )
+    return None
+
+
 def convert_raw_rows_with_main_recipe(
     *,
     source: RlDataSource[Any],
@@ -81,18 +131,21 @@ def convert_raw_rows_with_main_recipe(
 
     recipe = source.config
     dataset_name = recipe.dataset.name if recipe.dataset is not None else source.info.upstream_dataset
-    grader_environment = (
-        environment_requirements(recipe.grader)
-        if recipe.grader is not None and recipe.grader.image is not None
-        else None
-    )
+    grader_environment = _resolve_grader_environment(recipe.grader)
     ctx = ConversionContext(inputs={}, grader_environment=grader_environment)
+    select_fn = recipe.dataset.select if recipe.dataset is not None else None
+    decode_fn = recipe.dataset.decode if recipe.dataset is not None else None
 
     tasks: list[TaskSpec] = []
     rejections: Counter[str] = Counter()
     golden_control = recipe.controls.golden if recipe.controls is not None else None
 
     for idx, raw_data in enumerate(rows):
+        row_dict = dict(raw_data)
+        if select_fn is not None and not select_fn(row_dict, ctx):
+            continue
+        if decode_fn is not None:
+            row_dict = decode_fn(row_dict, ctx)
         row = RawRow(
             id=str(idx),
             source=Source(
@@ -101,12 +154,14 @@ def convert_raw_rows_with_main_recipe(
                 row=str(idx),
                 importer_revision=importer_revision,
             ),
-            data=raw_data,
+            data=row_dict,
         )
         converted = recipe.convert(row, ctx)
         if isinstance(converted, ImportRejection):
             rejections[str(converted.reason)] += 1
             continue
+        if isinstance(converted, NormalizedTask):
+            converted = converted.task
 
         grader_type = _classify_grader_type(converted)
         golden = golden_control(converted) if golden_control is not None else None

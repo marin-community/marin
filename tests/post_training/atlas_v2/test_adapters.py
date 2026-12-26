@@ -401,20 +401,17 @@ def test_qc_receipt_uses_conclusive_review_rate(
     object_store: LocalObjectStore,
 ) -> None:
     source = make_source(source_id="demo/qc", repo="demo/qc")
+    # 20 tasks keep one unavailable review inside the 5% tolerance: 1/20 is the boundary.
+    task_ids = [f"t{i}" for i in range(1, 21)]
     fixture = write_jsonl_fixture(
-        tmp_path / "fixture", [{"task_id": f"t{i}", "prompt": f"Compute square number {i}"} for i in range(1, 5)]
+        tmp_path / "fixture",
+        [{"task_id": task_id, "prompt": f"Compute square number {task_id[1:]}"} for task_id in task_ids],
     )
-    judge = QcPanelJudge(
-        _PerTaskChatTransport(
-            {
-                "t1": _assess_task_response(task_id="t1", verdict="bad"),
-                "t2": _assess_task_response(task_id="t2", verdict="good"),
-                "t3": _assess_task_response(task_id="t3", verdict="unknown"),
-                "t4": {"choices": []},
-            }
-        ),
-        model_id="qc-test-v1",
-    )
+    responses = {task_id: _assess_task_response(task_id=task_id, verdict="good") for task_id in task_ids}
+    responses["t1"] = _assess_task_response(task_id="t1", verdict="bad")
+    responses["t2"] = _assess_task_response(task_id="t2", verdict="unknown")
+    responses["t3"] = {"choices": []}
+    judge = QcPanelJudge(_PerTaskChatTransport(responses), model_id="qc-test-v1")
     deps = make_per_source_deps(
         store=object_store,
         fixtures_by_repo={"demo/qc": fixture},
@@ -426,13 +423,13 @@ def test_qc_receipt_uses_conclusive_review_rate(
     ).outcomes
 
     receipt = outcomes[0].receipts[StageName.QC_REVIEW].output_ref
-    assert receipt["qc_result"] == "BAD"
-    assert receipt["issue_rate"] == 0.5
-    assert receipt["reviewed"] == 2
+    assert receipt["qc_result"] == "GOOD"
+    assert receipt["issue_rate"] == round(1 / 18, 6)
+    assert receipt["reviewed"] == 18
     assert receipt["unavailable_count"] == receipt["uncertain_count"] == 1
     panel = object_store.read_parquet_verified(receipt["panel_uri"], expected_sha256=receipt["panel_sha256"])
     assert {parse_task_key(row["task_key"]) for row in panel} == {
-        TaskKey(source.source_id, f"t{i}") for i in range(1, 5)
+        TaskKey(source.source_id, task_id) for task_id in task_ids
     }
 
 

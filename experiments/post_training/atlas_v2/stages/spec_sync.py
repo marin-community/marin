@@ -4,14 +4,89 @@
 """Stage 0: spec_sync front-boundary reconciler."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from finestore.rl.status_taxonomy import DriftComponent
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
+    PER_SOURCE_STAGES,
+    RegistryDigests,
     RevocationEvent,
     RLSource,
+    SourceDrift,
     SourceStatus,
     StageName,
 )
+
+
+@dataclass(frozen=True)
+class _SpecDiff:
+    """The stages and components one stored declaration diff invalidates."""
+
+    stages: frozenset[StageName]
+    components: tuple[DriftComponent, ...]
+    reasons: tuple[str, ...]
+
+    @property
+    def entry_stage(self) -> StageName:
+        """The earliest invalidated stage, in pipeline order."""
+        return next(stage for stage in PER_SOURCE_STAGES if stage in self.stages)
+
+
+def _diff_specs(old: RegistryDigests, new: RegistryDigests) -> _SpecDiff:
+    """Map a stored declaration diff onto the stages its components feed."""
+    stages: set[StageName] = set()
+    components: set[DriftComponent] = set()
+    reasons: list[str] = []
+
+    if old.upstream_digest != new.upstream_digest:
+        # User ruling 2026-11-27: license is ingest-time provenance for a source_id.
+        # An upstream-pin revision of an existing source inherits its ingest-time
+        # license_check receipt and re-enters at archive; only a new source_id runs
+        # a fresh license_check.
+        stages.add(StageName.ARCHIVE)
+        components.add(DriftComponent.UPSTREAM)
+        reasons.append("upstream pin changed")
+    if old.converter_digest != new.converter_digest:
+        stages.add(StageName.CONVERT)
+        components.add(DriftComponent.CONVERTER)
+        reasons.append("converter changed")
+    if old.env_digest != new.env_digest:
+        stages.add(StageName.BUILD_ENV)
+        components.add(DriftComponent.ENV)
+        reasons.append("env_spec changed")
+    if old.grader_digest != new.grader_digest:
+        stages.add(StageName.RUNTIME_CHECK)
+        components.add(DriftComponent.GRADER)
+        reasons.append("grader changed")
+    if old.modes_digest != new.modes_digest:
+        old_modes = old.modes
+        new_modes = new.modes
+        if old_modes.get("build_mode") != new_modes.get("build_mode"):
+            stages.add(StageName.BUILD_ENV)
+            components.add(DriftComponent.MODES)
+            reasons.append("build_mode changed")
+        if old_modes.get("runtime_mode") != new_modes.get("runtime_mode"):
+            stages.add(StageName.RUNTIME_CHECK)
+            components.add(DriftComponent.MODES)
+            reasons.append("runtime_mode changed")
+        if old_modes.get("qc_mode") != new_modes.get("qc_mode") or old_modes.get("qc_tier") != new_modes.get("qc_tier"):
+            stages.add(StageName.QC_REVIEW)
+            components.add(DriftComponent.MODES)
+            reasons.append("qc_mode/qc_tier changed")
+        if old_modes.get("decontam_mode") != new_modes.get("decontam_mode"):
+            stages.add(StageName.DECONTAMINATE)
+            components.add(DriftComponent.MODES)
+            reasons.append("decontam_mode changed")
+    if not stages:
+        # The spec digest moved on a field the component digests do not name (intended_use).
+        # Revisit the converted task rows rather than leaving stale receipts valid.
+        stages.add(StageName.CONVERT)
+        components.add(DriftComponent.CONVERTER)
+        reasons.append("intended_use changed")
+    return _SpecDiff(frozenset(stages), tuple(sorted(components, key=lambda c: c.value)), tuple(reasons))
 
 
 def run_spec_sync(
@@ -25,8 +100,11 @@ def run_spec_sync(
     """Diff desired RLSource specs against atlas_v2_source_registry and revoke affected stages.
 
     No-op fast path performs zero DB writes when stored digests match desired specs.
-    When ``reconcile_removals`` is True (for full-catalog syncs like ``snapshot_db``),
-    non-derived registry rows absent from ``specs`` are marked ``Removed`` and revoked.
+    A served (``Available``) source whose declaration changed becomes ``Drifted``: its last
+    committed task release stays usable and the recorded drift names the entry stage its
+    re-run resumes from. When ``reconcile_removals`` is True and ``specs`` is non-empty (for
+    full-catalog syncs like ``snapshot_db``), non-derived registry rows absent from ``specs``
+    are marked ``Removed`` and revoked.
     """
     desired = {source.source_id: source for source in specs}
     stored = db.get_registry_digests(list(desired))
@@ -42,49 +120,25 @@ def run_spec_sync(
         if old.spec_digest == new.spec_digest:
             continue
 
-        stages_to_revoke: set[StageName] = set()
-        reasons: list[str] = []
-
-        if old.upstream_digest != new.upstream_digest:
-            stages_to_revoke.add(StageName.LICENSE_CHECK)
-            reasons.append("upstream pin changed")
-        if old.converter_digest != new.converter_digest:
-            stages_to_revoke.add(StageName.CONVERT)
-            reasons.append("converter changed")
-        if old.env_digest != new.env_digest:
-            stages_to_revoke.add(StageName.BUILD_ENV)
-            reasons.append("env_spec changed")
-        if old.grader_digest != new.grader_digest:
-            stages_to_revoke.add(StageName.RUNTIME_CHECK)
-            reasons.append("grader changed")
-        if old.modes_digest != new.modes_digest:
-            old_modes = old.modes
-            new_modes = new.modes
-            if old_modes.get("build_mode") != new_modes.get("build_mode"):
-                stages_to_revoke.add(StageName.BUILD_ENV)
-                reasons.append("build_mode changed")
-            if old_modes.get("runtime_mode") != new_modes.get("runtime_mode"):
-                stages_to_revoke.add(StageName.RUNTIME_CHECK)
-                reasons.append("runtime_mode changed")
-            if old_modes.get("qc_mode") != new_modes.get("qc_mode") or old_modes.get("qc_tier") != new_modes.get(
-                "qc_tier"
-            ):
-                stages_to_revoke.add(StageName.QC_REVIEW)
-                reasons.append("qc_mode/qc_tier changed")
-            if old_modes.get("decontam_mode") != new_modes.get("decontam_mode"):
-                stages_to_revoke.add(StageName.DECONTAMINATE)
-                reasons.append("decontam_mode changed")
+        diff = _diff_specs(old, new)
+        revoked_reason = f"{'; '.join(diff.reasons)} @ {git_commit_sha[:10]}"
+        drift = SourceDrift(
+            entry_stage=diff.entry_stage,
+            changed_components=diff.components,
+            old_digests=old,
+            new_digests=new,
+            spec_commit_sha=git_commit_sha,
+            detected_at=datetime.now(UTC),
+        )
 
         with db.transaction() as tx:
-            if stages_to_revoke:
-                event = tx.revoke_stages(
-                    source_id=source_id,
-                    stages=sorted(stages_to_revoke, key=lambda s: s.value),
-                    revoked_by_stage="spec_sync",
-                    revoked_reason=f"{'; '.join(reasons)} @ {git_commit_sha[:10]}",
-                )
-            else:
-                event = RevocationEvent(source_id=source_id, revoked_stages=[], reasons=reasons)
+            event = tx.revoke_stages(
+                source_id=source_id,
+                stages=sorted(diff.stages, key=lambda stage: stage.value),
+                revoked_by_stage="spec_sync",
+                revoked_reason=revoked_reason,
+                drift=drift,
+            )
             tx.update_registry_digests(
                 source_id=source_id,
                 upstream=source.upstream,

@@ -43,6 +43,20 @@ def current_git_sha(*, ref: str = "HEAD") -> str:
     return res.stdout.strip()
 
 
+def current_git_branch() -> str | None:
+    """Return the current local Git branch name, or None when detached or unavailable."""
+    res = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return None
+    branch = res.stdout.strip()
+    return None if not branch or branch == "HEAD" else branch
+
+
 def _infer_host(url: str | None) -> UpstreamHost:
     if not url:
         return UpstreamHost.HF

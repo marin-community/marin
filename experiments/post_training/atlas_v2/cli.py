@@ -136,6 +136,7 @@ def revoke_cmd(dsn: str, source_id: str, stage: str, reason: str) -> None:
                 "revoked_stages": [s.value for s in event.revoked_stages],
                 "reasons": event.reasons,
                 "demoted_from_available": event.demoted_from_available,
+                "entry_stage": event.entry_stage.value if event.entry_stage is not None else None,
             },
             sort_keys=True,
         )
@@ -171,6 +172,7 @@ def improve_cmd(dsn: str, source_id: str, from_stage: str, reason: str) -> None:
                 "revoked_stages": [s.value for s in event.revoked_stages],
                 "reasons": event.reasons,
                 "demoted_from_available": event.demoted_from_available,
+                "entry_stage": event.entry_stage.value if event.entry_stage is not None else None,
                 "due_stages": _due_stages(db, source_id),
             },
             sort_keys=True,
@@ -335,6 +337,7 @@ def status_cmd(dsn: str, source_id: str) -> None:
         "exclusion_reason": row.exclusion_reason if row is not None else None,
         "replacement_source_id": row.replacement_source_id if row is not None else None,
         "final_task_count": row.final_task_count if row is not None else None,
+        "drift": row.source_drift.to_dict() if row is not None and row.source_drift is not None else None,
         "valid_stages": [s.value for s in sorted(receipts.keys(), key=lambda x: x.value)],
     }
     click.echo(json.dumps(payload, sort_keys=True))
@@ -483,6 +486,7 @@ def spec_sync_cmd(dsn: str, source_ids: tuple[str, ...], on_main: bool) -> None:
                         "revoked_stages": [s.value for s in e.revoked_stages],
                         "reasons": e.reasons,
                         "demoted_from_available": e.demoted_from_available,
+                        "entry_stage": e.entry_stage.value if e.entry_stage is not None else None,
                     }
                     for e in events
                 ],

@@ -8,10 +8,18 @@ from dataclasses import asdict
 from typing import Any
 
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES
 
 from experiments.post_training.atlas_v2.db import AtlasDb
-from experiments.post_training.atlas_v2.models import GraderType, SourceStatus
+from experiments.post_training.atlas_v2.models import GraderType, LoadSourceRecord, SourceStatus
 from experiments.post_training.atlas_v2.runner import group_action_items
+
+
+def _drift_payload(rec: LoadSourceRecord) -> dict[str, Any] | None:
+    """Typed drift metadata for /api/source-statuses: enums, digests, and commit only."""
+    if rec.status != SourceStatus.DRIFTED or rec.source_drift is None:
+        return None
+    return rec.source_drift.to_dict()
 
 
 def project_api_load_meta(db: AtlasDb, load_id: str) -> dict[str, Any]:
@@ -25,6 +33,7 @@ def project_api_load_meta(db: AtlasDb, load_id: str) -> dict[str, Any]:
         "main_commit_sha": meta.main_commit_sha,
         "run_id": str(meta.run_id),
         "available_sources": meta.available_sources,
+        "drifted_sources": meta.drifted_sources,
         "pending_sources": meta.pending_sources,
         "excluded_sources": meta.excluded_sources,
         "deprecated_sources": meta.deprecated_sources,
@@ -94,7 +103,7 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
             "shared_vs_separate_grader": rec.shared_vs_separate_grader,
             "filtration": {
                 "population_count": task_count,
-                "admitted_count": task_count if rec.status == SourceStatus.AVAILABLE else 0,
+                "admitted_count": task_count if rec.status in USABLE_SOURCE_STATUSES else 0,
                 "excluded_count": task_count if rec.status == SourceStatus.EXCLUDED else 0,
             },
             # Never advertise a completed assessment or GOOD/0.0 result without a served /api/assessment payload.
@@ -138,6 +147,7 @@ def project_api_status(db: AtlasDb, load_id: str) -> dict[str, Any]:
         "load_id": load_id,
         "status_counts": {
             "Available": meta.available_sources,
+            "Drifted": meta.drifted_sources,
             "Pending": meta.pending_sources,
             "Excluded": meta.excluded_sources,
             "Deprecated": meta.deprecated_sources,
@@ -161,6 +171,7 @@ def project_api_source_statuses(db: AtlasDb, load_id: str) -> dict[str, Any]:
             "status": rec.status.value,
             "exclusion_reason": rec.exclusion_reason,
             "replacement_source_id": rec.replacement_source_id,
+            "drift": _drift_payload(rec),
         }
         for rec in load_sources
     ]

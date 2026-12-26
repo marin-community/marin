@@ -6,12 +6,30 @@ upstream pin, converter, or grader can invalidate dependent stages.
 
 ## Ingestion
 
-The pipeline checks the source license, archives pinned input files, converts
+The pipeline checks the source license (Stage 1), archives pinned input files, converts
 and deduplicates tasks, validates execution environments, and runs grader
-controls. It reviews retained tasks for quality and runs Datakit's benchmark
+controls. Per the 2026-11-27 user ruling, license provenance is established at
+ingest time for each `source_id` and carried forward across revisions of that
+same source (for mixed per-item sources repaired at ingest to permissive-only
+items, such as OpenSWE, the permissive license set is the ingest record carried
+forward). Updating an existing source's upstream pin therefore re-enters at
+`archive` while preserving its valid `license_check` receipt; only a genuinely
+new `source_id` runs a fresh `license_check`. It reviews retained tasks for quality and runs Datakit's benchmark
 key scan followed by mmBERT encoder scoring. A successful commit records the final task
 artifact and marks the source Available. Production workers require the
 checkout commit to be on the locally tracked `origin/main`.
+
+A declaration change to a source that is already Available invalidates the
+stages its changed components feed. Instead of dropping back to Pending, the
+source becomes **Drifted**: it keeps the task artifact, digest, task count and
+commit receipt it last committed, so frozen loads and consumers keep using it,
+and the registry records the drift's entry stage (the earliest invalidated
+stage), the changed components, the old and new digests, and the commit that
+detected it. The next pipeline run resumes from the entry stage; a successful
+commit returns the source to Available and clears the drift record, a terminal
+stage verdict excludes it, and an infrastructure failure leaves it Drifted with
+its last committed tasks intact. Further drift while Drifted only moves the
+entry stage earlier.
 
 The Iris entry point is `python -m experiments.post_training.atlas_v2.iris_worker`.
 It takes explicit source IDs and requires LLM and Daytona credentials for
@@ -82,5 +100,7 @@ The default reference is the hosted Atlas applet with the legacy
 `atlas_source_registry` installed by the `m0005` migration. Pass
 `--reference-json` to replay a saved reference without Marina access.
 Available rows require a recorded grader type and sharing mode, QC verdict,
-issue rate, panel URI and panel digest.
+issue rate, panel URI and panel digest. A Drifted row snapshots the receipts,
+grader metadata and assessment pinned by the frozen load that last served its
+committed release, so the load keeps the caveat beside usable tasks.
 [Atlas stage audit and deployed schema](https://github.com/marin-community/marin/blob/024ef236ccf6775627dc42563fd03476d6917bea/docs/references/atlas-stage-audit.md#live-migration-verification).

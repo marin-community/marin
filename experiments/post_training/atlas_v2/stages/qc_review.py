@@ -26,6 +26,7 @@ from experiments.post_training.atlas_v2.storage import ObjectStore
 
 QC_LEASE_TTL = 1800
 DEFAULT_QC_SAMPLE_SIZE = 100
+MAX_QC_UNAVAILABLE_SHARE = 0.05
 
 
 @dataclass(frozen=True)
@@ -98,12 +99,17 @@ def run_qc_review(
             raise ValueError(f"qc_review for {source_id!r} requires a non-empty judge.model_id")
 
         judgment = judge.review_panel(panel)
+        if judgment.unavailable_count / len(panel) > MAX_QC_UNAVAILABLE_SHARE:
+            raise ValueError(
+                f"qc_review for {source_id!r} exceeded 5% unavailable tolerance "
+                f"({judgment.unavailable_count}/{len(panel)})"
+            )
         qc_result = normalize_qc_result(judgment.verdict)
         defective_unique = sorted(set(judgment.defective_task_ids))
         reviewed = len(panel) - judgment.unavailable_count - judgment.uncertain_count
-        if reviewed <= 0 or len(defective_unique) > reviewed:
+        if reviewed < 0 or len(defective_unique) > reviewed:
             raise ValueError(f"Invalid QC review counts for {source_id!r}")
-        issue_rate = round(len(defective_unique) / reviewed, 6)
+        issue_rate = round(len(defective_unique) / reviewed, 6) if reviewed > 0 else 0.0
         raw_evidence_rows = judgment.rows or [
             {"task_id": t.task_id, "defective": t.task_id in defective_unique} for t in panel
         ]
