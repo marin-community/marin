@@ -367,13 +367,17 @@ def test_cross_source_overlap_reads_prompts_for_old_fingerprints(
         "old/fingerprints.parquet", [{"task_id": "old", "prompt_sha256": "1" * 64}]
     )
     current_task = TaskSpec(task_id="new", prompt="solve for x.", grader_type=GraderType.UNIT_TEST)
-    tasks_uri, tasks_sha, fp_uri, fp_sha = write_dedup_outputs(
+    new_artifacts = write_dedup_outputs(
         object_store, out_prefix="new", dedup_out=dedup_fingerprint_and_tag([current_task])
     )
     with atlas_db.transaction() as tx:
         for source_id, (tasks, tasks_digest), (fingerprints, fp_digest) in (
             ("old", legacy_tasks, legacy_fingerprints),
-            ("new", (tasks_uri, tasks_sha), (fp_uri, fp_sha)),
+            (
+                "new",
+                (new_artifacts.tasks_uri, new_artifacts.tasks_sha256),
+                (new_artifacts.fingerprints_uri, new_artifacts.fingerprints_sha256),
+            ),
         ):
             tx.upsert_registry_status(source_id=source_id, status=SourceStatus.AVAILABLE)
             tx.insert_stage_receipt(

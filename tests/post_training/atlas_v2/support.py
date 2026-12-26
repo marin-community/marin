@@ -22,6 +22,7 @@ from experiments.post_training.atlas_v2.models import (
     SourceFormat,
     SourceStatus,
     StageModes,
+    StageName,
     TaskSpec,
     TriageClassification,
     UpstreamHost,
@@ -248,6 +249,54 @@ def write_jsonl_fixture(root: Path, rows: list[dict[str, Any]]) -> Path:
     path = root / "tasks.jsonl"
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     return root
+
+
+def record_available_receipts(
+    tx: Any,
+    *,
+    source: Any,
+    stage_commit_sha: str,
+    grader_type: str = "rule_based",
+    shared_vs_separate: str = "shared",
+    grading_environment: dict[str, Any] | None = None,
+    qc_panel_sha256: str = "a" * 64,
+) -> None:
+    """Register an Available source with the dedup grader and QC receipts a snapshot freezes."""
+    tx.upsert_registry_status(
+        source_id=source.source_id,
+        status=SourceStatus.AVAILABLE,
+        upstream=source.upstream,
+        digests=source.component_digests(),
+        spec_commit_sha=stage_commit_sha,
+        on_main=True,
+    )
+    tx.insert_stage_receipt(
+        source_id=source.source_id,
+        stage=StageName.DEDUP,
+        stage_commit_sha=stage_commit_sha,
+        input_pin={},
+        output_ref={
+            "disposition": "pass",
+            "grader_type": grader_type,
+            "shared_vs_separate_grader": shared_vs_separate,
+            "grading_environment": grading_environment,
+        },
+    )
+    tx.insert_stage_receipt(
+        source_id=source.source_id,
+        stage=StageName.QC_REVIEW,
+        stage_commit_sha=stage_commit_sha,
+        input_pin={},
+        output_ref={
+            "disposition": "pass",
+            "qc_tier": "SAMPLE",
+            "verdict": "Good",
+            "qc_result": "GOOD",
+            "issue_rate": 0.0,
+            "panel_uri": f"s3://bucket/qc/{source.source_id}/sample/panel.parquet",
+            "panel_sha256": qc_panel_sha256,
+        },
+    )
 
 
 def make_source(

@@ -8,7 +8,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -324,11 +324,32 @@ def _to_iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat()
 
 
-def _from_iso(value: str | datetime) -> datetime:
+def _parse_timestamp(value: object) -> datetime:
+    """Normalize a stored timestamp to UTC.
+
+    SQLite returns the ISO text this module writes; PostgreSQL returns a datetime for the same
+    column, so the driver representation is resolved here once.
+    """
     if isinstance(value, datetime):
         return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+    if not isinstance(value, str):
+        raise TypeError(f"expected a stored timestamp, got {type(value).__name__}")
     dt = datetime.fromisoformat(value)
     return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class SourceAuditEvent:
+    """One recorded catalog lifecycle event for a source."""
+
+    event_id: str
+    event_type: str
+    source_id: str
+    previous_status: str
+    new_status: str
+    replacement_source_id: str | None
+    reason: str
+    created_at: datetime
 
 
 def _to_json(payload: Any) -> str:
@@ -350,9 +371,9 @@ def _decode_stage_receipt(row: RowMapping) -> StageReceipt:
         stage_commit_sha=str(row["stage_commit_sha"]),
         input_pin=_from_json(row["input_pin"]),
         output_ref=_from_json(row["output_ref"]),
-        created_at=_from_iso(row["created_at"]),
+        created_at=_parse_timestamp(row["created_at"]),
         revoked_by_stage=row["revoked_by_stage"],
-        revoked_at=_from_iso(row["revoked_at"]) if row["revoked_at"] else None,
+        revoked_at=_parse_timestamp(row["revoked_at"]) if row["revoked_at"] else None,
         revoked_reason=row["revoked_reason"],
     )
 
@@ -366,9 +387,9 @@ def _decode_release_receipt(row: RowMapping) -> ReleaseReceipt:
         stage_commit_sha=str(row["stage_commit_sha"]),
         input_pin=_from_json(row["input_pin"]),
         output_ref=_from_json(row["output_ref"]),
-        created_at=_from_iso(row["created_at"]),
+        created_at=_parse_timestamp(row["created_at"]),
         revoked_by_stage=row["revoked_by_stage"],
-        revoked_at=_from_iso(row["revoked_at"]) if row["revoked_at"] else None,
+        revoked_at=_parse_timestamp(row["revoked_at"]) if row["revoked_at"] else None,
         revoked_reason=row["revoked_reason"],
     )
 
@@ -395,6 +416,19 @@ def _decode_registry_row(row: RowMapping) -> RegistryRow:
         final_task_count=row["final_task_count"],
         commit_receipt_id=UUID(str(row["commit_receipt_id"])) if row["commit_receipt_id"] else None,
         source_drift=SourceDrift.from_dict(_from_json(row["drift_json"])) if row["drift_json"] else None,
+    )
+
+
+def _decode_source_audit_event(row: RowMapping) -> SourceAuditEvent:
+    return SourceAuditEvent(
+        event_id=str(row["event_id"]),
+        event_type=str(row["event_type"]),
+        source_id=str(row["source_id"]),
+        previous_status=str(row["previous_status"]),
+        new_status=str(row["new_status"]),
+        replacement_source_id=str(row["replacement_source_id"]) if row["replacement_source_id"] else None,
+        reason=str(row["reason"]),
+        created_at=_parse_timestamp(row["created_at"]),
     )
 
 
@@ -720,7 +754,7 @@ class AtlasDb(Protocol):
 
     def list_all_open_action_items(self) -> list[InfraActionItem]: ...
 
-    def list_source_audit_events(self, source_id: str | None = None) -> list[dict[str, Any]]: ...
+    def list_source_audit_events(self, source_id: str | None = None) -> list[SourceAuditEvent]: ...
 
     def set_worker_branch(self, branch: str | None) -> None: ...
 
@@ -728,6 +762,25 @@ class AtlasDb(Protocol):
 # ---------------------------------------------------------------------------
 # Single Unified SQLAlchemy Core Implementation (SQLite & PostgreSQL)
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GradingEvidence:
+    """Frozen grader metadata a snapshot draws from a source's valid receipts."""
+
+    grader_type: str | None
+    shared_vs_separate: str | None
+    grading_environment: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class QcEvidence:
+    """Frozen QC verdict and panel evidence a snapshot draws from a source's receipts."""
+
+    result: str | None
+    issue_rate: float | None
+    panel_uri: str | None
+    panel_sha256: str | None
 
 
 class _SqlAtlasTx:
@@ -1298,10 +1351,10 @@ class _SqlAtlasTx:
     def _extract_grading(
         self,
         receipts: Mapping[StageName, StageReceipt],
-    ) -> tuple[str | None, str | None, dict[str, Any] | None]:
+    ) -> GradingEvidence:
         dedup = receipts.get(StageName.DEDUP)
         if dedup is None:
-            return None, None, None
+            return GradingEvidence(grader_type=None, shared_vs_separate=None, grading_environment=None)
         raw_grader = dedup.output_ref.get("grader_type")
         raw_shared = dedup.output_ref.get("shared_vs_separate_grader")
         raw_env = dedup.output_ref.get("grading_environment")
@@ -1313,15 +1366,19 @@ class _SqlAtlasTx:
         grader_type = str(raw_grader) if isinstance(raw_grader, str) and raw_grader else None
         shared_vs_separate = str(raw_shared) if isinstance(raw_shared, str) and raw_shared else None
         grading_env = dict(raw_env) if isinstance(raw_env, dict) else None
-        return grader_type, shared_vs_separate, grading_env
+        return GradingEvidence(
+            grader_type=grader_type,
+            shared_vs_separate=shared_vs_separate,
+            grading_environment=grading_env,
+        )
 
     @staticmethod
     def _extract_qc_review(
         receipts: Mapping[StageName, StageReceipt],
-    ) -> tuple[str | None, float | None, str | None, str | None]:
+    ) -> QcEvidence:
         qc = receipts.get(StageName.QC_REVIEW)
         if qc is None:
-            return None, None, None, None
+            return QcEvidence(result=None, issue_rate=None, panel_uri=None, panel_sha256=None)
         raw_result = qc.output_ref.get("qc_result") or qc.output_ref.get("verdict")
         qc_result = normalize_qc_result(str(raw_result)) if raw_result is not None else None
         raw_rate = qc.output_ref.get("issue_rate")
@@ -1330,7 +1387,12 @@ class _SqlAtlasTx:
         qc_panel_uri = str(raw_uri) if isinstance(raw_uri, str) and raw_uri.strip() else None
         raw_sha = qc.output_ref.get("panel_sha256")
         qc_panel_sha256 = str(raw_sha) if isinstance(raw_sha, str) and raw_sha.strip() else None
-        return qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256
+        return QcEvidence(
+            result=qc_result,
+            issue_rate=qc_issue_rate,
+            panel_uri=qc_panel_uri,
+            panel_sha256=qc_panel_sha256,
+        )
 
     def _last_committed_load_source(self, source_id: str, final_tasks_sha256: str | None) -> RowMapping | None:
         """The newest frozen load row pinning this exact committed release, if any."""
@@ -1371,8 +1433,8 @@ class _SqlAtlasTx:
             sid = str(row["source_id"])
             dup = dup_by_source.get(sid)
             receipts = self.get_valid_receipts(sid)
-            grader_type, shared_vs_separate, grading_env = self._extract_grading(receipts)
-            qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256 = self._extract_qc_review(receipts)
+            grading = self._extract_grading(receipts)
+            qc = self._extract_qc_review(receipts)
             pinned_receipts = {
                 s.value: str(r.receipt_id) for s, r in sorted(receipts.items(), key=lambda kv: kv[0].value)
             }
@@ -1382,13 +1444,19 @@ class _SqlAtlasTx:
                 pinned = self._last_committed_load_source(sid, row["final_tasks_sha256"])
                 if pinned is not None:
                     pinned_receipts = _from_json(pinned["receipts_json"]) or pinned_receipts
-                    grader_type = pinned["grader_type"] or grader_type
-                    shared_vs_separate = pinned["shared_vs_separate_grader"] or shared_vs_separate
-                    grading_env = _from_json(pinned["grading_environment_json"]) or grading_env
-                    qc_result = pinned["qc_result"] or qc_result
-                    qc_issue_rate = pinned["qc_issue_rate"] if pinned["qc_issue_rate"] is not None else qc_issue_rate
-                    qc_panel_uri = pinned["qc_panel_uri"] or qc_panel_uri
-                    qc_panel_sha256 = pinned["qc_panel_sha256"] or qc_panel_sha256
+                    grading = GradingEvidence(
+                        grader_type=pinned["grader_type"] or grading.grader_type,
+                        shared_vs_separate=pinned["shared_vs_separate_grader"] or grading.shared_vs_separate,
+                        grading_environment=(
+                            _from_json(pinned["grading_environment_json"]) or grading.grading_environment
+                        ),
+                    )
+                    qc = QcEvidence(
+                        result=pinned["qc_result"] or qc.result,
+                        issue_rate=pinned["qc_issue_rate"] if pinned["qc_issue_rate"] is not None else qc.issue_rate,
+                        panel_uri=pinned["qc_panel_uri"] or qc.panel_uri,
+                        panel_sha256=pinned["qc_panel_sha256"] or qc.panel_sha256,
+                    )
             inputs.append(
                 SnapshotSourceInput(
                     source_id=sid,
@@ -1404,13 +1472,13 @@ class _SqlAtlasTx:
                     final_task_count=row["final_task_count"],
                     commit_receipt_id=str(row["commit_receipt_id"]) if row["commit_receipt_id"] else None,
                     pinned_receipts=pinned_receipts,
-                    grader_type=grader_type,
-                    shared_vs_separate_grader=shared_vs_separate,
-                    grading_environment=grading_env,
-                    qc_result=qc_result,
-                    qc_issue_rate=qc_issue_rate,
-                    qc_panel_uri=qc_panel_uri,
-                    qc_panel_sha256=qc_panel_sha256,
+                    grader_type=grading.grader_type,
+                    shared_vs_separate_grader=grading.shared_vs_separate,
+                    grading_environment=grading.grading_environment,
+                    qc_result=qc.result,
+                    qc_issue_rate=qc.issue_rate,
+                    qc_panel_uri=qc.panel_uri,
+                    qc_panel_sha256=qc.panel_sha256,
                     source_drift=_from_json(row["drift_json"]) if row["drift_json"] else None,
                 )
             )
@@ -1669,7 +1737,7 @@ class SqlAtlasDb:
             with self._engine.begin() as conn:
                 row = conn.execute(select(t).where(t.c.source_id == source_id)).mappings().first()
                 if row is not None:
-                    existing_expires = _from_iso(row["lease_expires_at"])
+                    existing_expires = _parse_timestamp(row["lease_expires_at"])
                     if existing_expires > now and str(row["run_id"]) != str(run_id):
                         raise LockHeldError(
                             f"Source {source_id} locked by run={row['run_id']} stage={row['stage']} "
@@ -1776,7 +1844,7 @@ class SqlAtlasDb:
             with self._engine.begin() as conn:
                 row = conn.execute(select(t).where(t.c.lock_key == RELEASE_LOCK_KEY)).mappings().first()
                 if row is not None:
-                    existing_expires = _from_iso(row["lease_expires_at"])
+                    existing_expires = _parse_timestamp(row["lease_expires_at"])
                     if existing_expires > now and str(row["run_id"]) != str(run_id):
                         raise LockHeldError(f"Release lock held by run={row['run_id']} stage={row['stage']}")
                     conn.execute(delete(t).where(t.c.lock_key == RELEASE_LOCK_KEY))
@@ -1925,7 +1993,7 @@ class SqlAtlasDb:
                     load_id=str(row["load_id"]),
                     previous_load_id=row["previous_load_id"],
                     flipped_by_run_id=UUID(str(row["flipped_by_run_id"])),
-                    updated_at=_from_iso(row["updated_at"]),
+                    updated_at=_parse_timestamp(row["updated_at"]),
                 )
 
     def get_current_live_counts(self) -> dict[str, int]:
@@ -1990,7 +2058,7 @@ class SqlAtlasDb:
                     open_action_items=[
                         InfraActionItem(**item) for item in _from_json(row["open_action_items_json"] or "[]")
                     ],
-                    created_at=_from_iso(row["created_at"]),
+                    created_at=_parse_timestamp(row["created_at"]),
                     drifted_sources=int(row["drifted_sources"]),
                 )
 
@@ -2035,7 +2103,7 @@ class SqlAtlasDb:
         with self._mutex, self._engine.connect() as conn:
             return _open_action_items(conn)
 
-    def list_source_audit_events(self, source_id: str | None = None) -> list[dict[str, Any]]:
+    def list_source_audit_events(self, source_id: str | None = None) -> list[SourceAuditEvent]:
         t = TABLES["source_audit_events"]
         with self._mutex:
             with self._engine.connect() as conn:
@@ -2043,11 +2111,11 @@ class SqlAtlasDb:
                 if source_id is not None:
                     stmt = stmt.where(t.c.source_id == source_id)
                 rows = conn.execute(stmt).mappings().all()
-                return [dict(r) for r in rows]
+                return [_decode_source_audit_event(r) for r in rows]
 
 
 class LocalAtlasDb(SqlAtlasDb):
-    """SQLite-backed AtlasDb sharing the exact SQLAlchemy Core layer as PostgresAtlasDb."""
+    """AtlasDb over an in-memory or file SQLite database, for local runs and tests."""
 
     def __init__(
         self,
@@ -2066,7 +2134,7 @@ class LocalAtlasDb(SqlAtlasDb):
 
 
 class PostgresAtlasDb(SqlAtlasDb):
-    """PostgreSQL-backed AtlasDb sharing the exact SQLAlchemy Core layer as LocalAtlasDb."""
+    """AtlasDb over the served PostgreSQL catalog."""
 
     def __init__(
         self,

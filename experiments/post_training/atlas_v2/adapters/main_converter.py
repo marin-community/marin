@@ -218,7 +218,11 @@ class MainRecipeRowConverter:
 
 
 class MainTaskGraderBackend:
-    """Stage 6 TaskGraderBackend delegating directly to taskcompendium.runtime.task_grading.grade_answer."""
+    """Grade one submission with taskcompendium's in-process grader.
+
+    Returns the graded reward, 0.0 for a rejected submission, and no reward with a diagnostic for
+    any other grading outcome.
+    """
 
     def grade(self, *, task: TaskSpec, submission: str, backend: str) -> GradeExecutionResult:
         raw_spec = task.grader_config.get(TASKCOMPENDIUM_SPEC_KEY)

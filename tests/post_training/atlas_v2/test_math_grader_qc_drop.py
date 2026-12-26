@@ -32,7 +32,7 @@ from experiments.post_training.atlas_v2.models import (
     StageName,
     TaskSpec,
 )
-from experiments.post_training.atlas_v2.runner import run_batch_pipeline, run_source_pipeline
+from experiments.post_training.atlas_v2.runner import PerSourceDeps, run_batch_pipeline, run_source_pipeline
 from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import make_per_source_deps, make_source, write_jsonl_fixture
@@ -101,7 +101,7 @@ def _seed_available_math_source(
     rows: list[dict[str, str]],
     source_id: str = MATH_SRC,
     storage_root: str | None = None,
-) -> tuple[RLSource, Any]:
+) -> tuple[RLSource, PerSourceDeps]:
     fixture = write_jsonl_fixture(tmp_path / "math_fixture", rows)
     src = make_source(source_id=source_id, repo=source_id)
     deps = replace(
@@ -306,7 +306,6 @@ def test_qc_drop_math_grader_replies_cli_and_error_guards(tmp_path: Path) -> Non
         )
     db.close()
 
-    # CLI end-to-end invocation.
     res = CliRunner().invoke(
         cli,
         [

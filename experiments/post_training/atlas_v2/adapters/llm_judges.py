@@ -255,7 +255,18 @@ class RuntimeFailureTriageJudge:
             try:
                 classification = TriageClassification(raw_cls)
             except ValueError:
-                classification = TriageClassification.INFRA_OR_NON_SOURCE
+                decisions.append(
+                    FailureTriageDecision(
+                        task_id=failure.task_id,
+                        classification=TriageClassification.INFRA_OR_NON_SOURCE,
+                        signature="triage_unparsed_classification",
+                        diagnosis=(
+                            f"judge returned unrecognized classification {raw_cls!r}; "
+                            "failing safe to infra_or_non_source"
+                        ),
+                    )
+                )
+                continue
             decisions.append(
                 FailureTriageDecision(
                     task_id=failure.task_id,

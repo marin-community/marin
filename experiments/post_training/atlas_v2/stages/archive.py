@@ -32,6 +32,7 @@ from experiments.post_training.atlas_v2.models import (
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
 ARCHIVE_LEASE_TTL = 300
+MANIFEST_FILENAME = "manifest.json"
 _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
@@ -148,7 +149,7 @@ def run_archive(
                     name.is_absolute()
                     or ".." in name.parts
                     or str(name) != remote.relpath
-                    or str(name) in {".", "manifest.json"}
+                    or str(name) in {".", MANIFEST_FILENAME}
                     or remote.relpath in seen
                 ):
                     raise IntegrityError(f"Invalid or duplicate archive path {remote.relpath!r}")
@@ -174,7 +175,7 @@ def run_archive(
             manifest_name = (
                 f"manifest-{sha256_bytes(chr(10).join(sorted(declared_files)).encode())[:12]}.json"
                 if declared_files
-                else "manifest.json"
+                else MANIFEST_FILENAME
             )
             manifest_uri, manifest_sha256 = store.write_json_immutable(
                 prefix_join(raw_prefix, manifest_name),

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from finestore.rl.status_taxonomy import ExclusionReason
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.adapters.source_specs import license_ids_from_tags
@@ -51,7 +52,7 @@ from experiments.post_training.atlas_v2.stages.license_check import (
 )
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 
-# The Atlas stage audit records the hosted reference applet and its m0005 registry migration.
+# Applet that serves atlas.oa.dev; clean-room replay reads this app's catalog to compare against.
 LIVE_ATLAS_APPLET_ID = "c9742a15-fb46-4d56-bc88-aa916351ebd3"
 CLEAN_ROOM_EVIDENCE_ROOT = "atlas-replay"
 CLEAN_ROOM_COMMIT_SHA = "c1ea400000000000000000000000000000000001"
@@ -60,41 +61,41 @@ CLEAN_ROOM_COMMIT_SHA = "c1ea400000000000000000000000000000000001"
 # to the exact Atlas v2 stage that enforces that gate.
 EXCLUSION_REASON_TO_STAGE: dict[str, StageName] = {
     # Stage 1: license_check (license & upstream access eligibility)
-    "license-ban": StageName.LICENSE_CHECK,
-    "license-missing": StageName.LICENSE_CHECK,
+    ExclusionReason.LICENSE_BAN.value: StageName.LICENSE_CHECK,
+    ExclusionReason.LICENSE_MISSING.value: StageName.LICENSE_CHECK,
     "third-party-credentials-required": StageName.LICENSE_CHECK,
     # Stage 2: archive (raw delivery & integrity)
     "delivery-contract-missing": StageName.ARCHIVE,
-    "archive-integrity-failed": StageName.ARCHIVE,
+    ExclusionReason.ARCHIVE_INTEGRITY_FAILED.value: StageName.ARCHIVE,
     # Stage 3: convert (TaskSpec conversion & grading contract)
-    "grader-missing": StageName.CONVERT,
+    ExclusionReason.GRADER_MISSING.value: StageName.CONVERT,
     "not-taskspec-converted": StageName.CONVERT,
-    "not-rl-task-data": StageName.CONVERT,
-    "grading-census-incomplete": StageName.CONVERT,
-    "conversion-failed": StageName.CONVERT,
-    "converter-format-mismatch": StageName.CONVERT,
-    "all-rows-rejected": StageName.CONVERT,
-    "empty-source": StageName.CONVERT,
+    ExclusionReason.NOT_RL_TASK_DATA.value: StageName.CONVERT,
+    ExclusionReason.GRADING_CENSUS_INCOMPLETE.value: StageName.CONVERT,
+    ExclusionReason.CONVERSION_FAILED.value: StageName.CONVERT,
+    ExclusionReason.CONVERTER_FORMAT_MISMATCH.value: StageName.CONVERT,
+    ExclusionReason.ALL_ROWS_REJECTED.value: StageName.CONVERT,
+    ExclusionReason.EMPTY_SOURCE.value: StageName.CONVERT,
     # Stage 4: dedup (within-source dedup & static population retention)
-    "duplicate-of-source": StageName.DEDUP,
+    ExclusionReason.DUPLICATE_OF_SOURCE.value: StageName.DEDUP,
     "static-retention-zero": StageName.DEDUP,
-    "retained-population-empty": StageName.DEDUP,
+    ExclusionReason.RETAINED_POPULATION_EMPTY.value: StageName.DEDUP,
     # Stage 5: build_env (execution backend & environment buildability)
-    "no-supported-backend": StageName.BUILD_ENV,
-    "execution-requirement-missing": StageName.BUILD_ENV,
-    "environment-build-failed": StageName.BUILD_ENV,
-    "environment-timeout-undersized": StageName.BUILD_ENV,
-    "shellbox-admission-failed": StageName.BUILD_ENV,
-    "backend-start-failed": StageName.BUILD_ENV,
+    ExclusionReason.NO_SUPPORTED_BACKEND.value: StageName.BUILD_ENV,
+    ExclusionReason.EXECUTION_REQUIREMENT_MISSING.value: StageName.BUILD_ENV,
+    ExclusionReason.ENVIRONMENT_BUILD_FAILED.value: StageName.BUILD_ENV,
+    ExclusionReason.ENVIRONMENT_TIMEOUT_UNDERSIZED.value: StageName.BUILD_ENV,
+    ExclusionReason.SHELLBOX_ADMISSION_FAILED.value: StageName.BUILD_ENV,
+    ExclusionReason.BACKEND_START_FAILED.value: StageName.BUILD_ENV,
     # Stage 6: runtime_check (deterministic runtime & oracle controls)
-    "grader-defect": StageName.RUNTIME_CHECK,
-    "oracle-filtration-retained-zero": StageName.RUNTIME_CHECK,
+    ExclusionReason.GRADER_DEFECT.value: StageName.RUNTIME_CHECK,
+    ExclusionReason.ORACLE_FILTRATION_RETAINED_ZERO.value: StageName.RUNTIME_CHECK,
     "measurement-receipts-incomplete": StageName.RUNTIME_CHECK,
-    "grader-broken": StageName.RUNTIME_CHECK,
-    "positive-control-failed": StageName.RUNTIME_CHECK,
+    ExclusionReason.GRADER_BROKEN.value: StageName.RUNTIME_CHECK,
+    ExclusionReason.POSITIVE_CONTROL_FAILED.value: StageName.RUNTIME_CHECK,
     # Stage 8: decontaminate (benchmark lexical contamination)
-    "contamination-risk": StageName.DECONTAMINATE,
-    "lexical-remediation-required": StageName.DECONTAMINATE,
+    ExclusionReason.CONTAMINATION_RISK.value: StageName.DECONTAMINATE,
+    ExclusionReason.LEXICAL_REMEDIATION_REQUIRED.value: StageName.DECONTAMINATE,
 }
 
 
