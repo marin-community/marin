@@ -423,7 +423,7 @@ def _distinctive(variant: str, whole: frozenset[str]) -> bool:
     return variant in whole or len(variant.split("-")) >= 2
 
 
-def _overlap_ids(
+def overlap_ids(
     candidate_name: str, candidate_source_key: str, candidate_url: str | None, identities: Sequence[AtlasIdentity]
 ) -> list[str]:
     """Return every Atlas source id the candidate overlaps by id, name, repo or tokens."""
@@ -474,7 +474,7 @@ def _overlap_ids(
 
 
 def _match(candidate: _CandidateRow, identities: Sequence[AtlasIdentity]) -> str | None:
-    matches = _overlap_ids(candidate.name, candidate.source_key, candidate.url, identities)
+    matches = overlap_ids(candidate.name, candidate.source_key, candidate.url, identities)
     return matches[0] if matches else None
 
 
@@ -719,7 +719,7 @@ def validate_candidate(candidate: UntrackedCandidate, identities: Sequence[Atlas
             raise ValueError(f"candidate has an invalid provenance input: {item.input!r}")
         if not item.detail.strip():
             raise ValueError(f"candidate provenance is missing detail: {candidate.name!r}")
-    overlaps = _overlap_ids(candidate.name, candidate.source_key, candidate.origin_url, identities)
+    overlaps = overlap_ids(candidate.name, candidate.source_key, candidate.origin_url, identities)
     if overlaps:
         raise ValueError(f"candidate overlaps Atlas source(s) {overlaps}: {candidate.name!r}")
 
