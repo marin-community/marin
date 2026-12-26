@@ -9,6 +9,7 @@ writable directories such as ``/app``, ``/tmp``, and ``HOME``.
 """
 
 import asyncio
+import errno
 import fcntl
 import io
 import json
@@ -23,7 +24,7 @@ import signal
 import sys
 import tarfile
 import tempfile
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import replace
 from enum import StrEnum
 from functools import cached_property
@@ -555,6 +556,10 @@ class LocalProcessScope:
 
 class LocalMachine(ProcessMachine):
     """A persistent bubblewrap member, with commands entering pinned namespaces."""
+
+    # The admission cap this machine holds a slot from, released by ``_destroy``.
+    _admission: "MachineAdmission | None" = None
+    _admission_handle = None
 
     def __init__(
         self,
@@ -1130,6 +1135,17 @@ class LocalMachine(ProcessMachine):
             logger.warning("Timed out waiting for the guest launcher to reap init; forcing cleanup")
 
     async def _destroy(self) -> None:
+        try:
+            await self._destroy_resources()
+        finally:
+            # The admission slot must free even when teardown itself fails partway:
+            # a leaked slot would starve the node of machine budget until process death.
+            admission, handle = self._admission, self._admission_handle
+            self._admission = self._admission_handle = None
+            if admission is not None and handle is not None:
+                admission.release(handle)
+
+    async def _destroy_resources(self) -> None:
         await asyncio.gather(*(scope.terminate() for scope in tuple(self._scopes)))
         # Killing the launcher with the cgroup can orphan init before bwrap reaps it.
         await self._reap_guest_init()
@@ -1265,6 +1281,90 @@ async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> No
             raise RuntimeError(f"Cannot prepare {purpose}: {result.stderr.decode(errors='replace')}")
 
 
+def admission_limit(
+    node_memory_mb: int | None,
+    per_machine_mb: int | None,
+    machine_memory_fraction: float,
+) -> int | None:
+    """The concurrent local-machine cap for a node, or ``None`` when it cannot be sized.
+
+    The cap divides the allowed share of node memory by one machine's reservation and is
+    floored at one, so a small node starts machines serially rather than never.
+    """
+    if node_memory_mb is None or not per_machine_mb or per_machine_mb <= 0:
+        return None
+    return max(1, int(node_memory_mb * machine_memory_fraction) // int(per_machine_mb))
+
+
+def try_lock(descriptor: int) -> bool:
+    """Take an exclusive flock without blocking, or report that another holder has it."""
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError as error:
+        if error.errno != errno.EWOULDBLOCK:
+            raise
+        return False
+
+
+class MachineAdmission:
+    """Bound concurrent local machines so starts queue instead of overcommitting node memory.
+
+    Workers on one node run as separate processes, so a slot is a kernel file lock that a
+    dead worker releases without cleanup. Waiting takes no lock, so a cancelled waiter
+    leaves every slot as it found it. The cap is advisory headroom, not a reservation: it
+    only prevents starts from accumulating faster than timeouts and cleanup reclaim them.
+    A ``None`` limit disables admission entirely.
+    """
+
+    SLOT_PREFIX = "admission-"
+    POLL_DELAY = 0.01
+    """The first backoff between full slot sweeps while waiting for a slot."""
+    MAX_POLL_DELAY = 0.2
+    """The backoff ceiling between sweeps."""
+
+    def __init__(self, limit: int | None, directory: Path):
+        if limit is not None and limit <= 0:
+            raise ValueError("The concurrent local-machine limit must be positive")
+        self.limit = limit
+        self.directory = directory
+        if limit is not None:
+            # The slot files' directory is the image cache, which a first pull creates;
+            # admission must not depend on a pull having already happened.
+            directory.mkdir(parents=True, exist_ok=True)
+
+    def slots(self) -> list[Path]:
+        """The slot lock files for this admission limit."""
+        if self.limit is None:
+            return []
+        return [self.directory / f"{self.SLOT_PREFIX}{index}.lock" for index in range(self.limit)]
+
+    async def acquire(self):
+        """Take one admission slot, waiting until a slot frees; None disables admission.
+
+        The returned handle owns the slot until ``release``, and the kernel drops the lock
+        if the holder dies. A cancelled acquire changes nothing.
+        """
+        if self.limit is None:
+            return None
+        delay = self.POLL_DELAY
+        while True:
+            for slot in self.slots():
+                handle = open(slot, "a+b")  # noqa: SIM115 - the slot handle outlives this acquire call
+                if try_lock(handle.fileno()):
+                    return handle
+                handle.close()
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, self.MAX_POLL_DELAY)
+
+    def release(self, handle) -> None:
+        """Free a slot taken by ``acquire``; its holder's death also frees it via the kernel."""
+        if handle is None:
+            return
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
 class LocalMachineFactory(MachineFactory):
     """Run trusted commands on this host in bubblewrap sandboxes, any number of machines at a time.
 
@@ -1290,6 +1390,12 @@ class LocalMachineFactory(MachineFactory):
 
     ``bwrap`` names the executable to use. By default the factory takes the first of the bundled bwrap
     and any bwrap on ``PATH`` that starts the requested sandbox.
+
+    ``max_concurrent_machines`` caps concurrent starts per image cache directory, so factories
+    with different caches on one node do not share slots. A start holds one slot until its
+    machine is destroyed; a grouped task holds one slot for all of its containers, so the cap
+    counts tasks rather than the machines inside them. ``admission_limit`` sizes that cap from
+    the node's memory limit and one machine's reservation.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
     must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
@@ -1317,6 +1423,7 @@ class LocalMachineFactory(MachineFactory):
         cgroup_parent: Path | None = None,
         max_idle_cgroups: int = MAX_IDLE_CGROUPS,
         image_mode: LocalImageMode = LocalImageMode.HOST_AND_OCI,
+        max_concurrent_machines: int | None = None,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
@@ -1339,6 +1446,7 @@ class LocalMachineFactory(MachineFactory):
         self.system_directories = system_directories
         self._bwrap_override = bwrap
         self._selected_bwrap: Path | None = None
+        self.admission = MachineAdmission(max_concurrent_machines, self.image_cache.directory)
 
     @cached_property
     def _system_programs(self) -> tuple[tuple[Mount, ...], tuple[Path, ...]]:
@@ -1391,27 +1499,25 @@ class LocalMachineFactory(MachineFactory):
         monitors: list[asyncio.Task[Result]] = []
         expiry: asyncio.Task[None] | None = None
         closing_tasks: set[asyncio.Task[None]] = set()
+        admission: MachineAdmission | None = None
+        admission_handle = None
 
         async def close() -> None:
             if expiry is not None:
                 expiry.cancel()
-            await asyncio.gather(*(member._close_local() for member in members))
-            for monitor in monitors:
-                if not monitor.done():
-                    monitor.cancel()
-            await asyncio.gather(*monitors, return_exceptions=True)
+            await close_group_members(members, monitors, admission, admission_handle)
 
         try:
             aliases = "127.0.0.1 localhost " + " ".join(container.name for container in spec.containers) + "\n"
-            primary_machine = await self._create_primary(primary.machine, aliases)
+            primary_machine = await self._create_admitted(primary.machine, aliases)
             members.append(primary_machine)
+            admission, admission_handle = primary_machine._admission, primary_machine._admission_handle
+            primary_machine._admission = primary_machine._admission_handle = None
             containers = {primary.name: primary_machine}
             for container in spec.containers:
                 if container.name == primary.name:
                     continue
-                member = await self._create(
-                    container.machine, primary_machine._bwrap, peer=primary_machine, aliases=aliases
-                )
+                member = await self._create_admitted(container.machine, aliases, peer=primary_machine)
                 members.append(member)
                 containers[container.name] = member
             task = Task(containers, spec, close)
@@ -1457,6 +1563,33 @@ class LocalMachineFactory(MachineFactory):
                 return machine
         assert refusal is not None
         raise refusal
+
+    async def _create_admitted(
+        self,
+        spec: MachineSpec,
+        aliases: str | None,
+        *,
+        peer: LocalMachine | None = None,
+    ) -> LocalMachine:
+        """Take an admission slot, then start the machine under it.
+
+        Starts queue on this cache directory's slots while the slot is held, so
+        factories sharing one image cache on a node run no more concurrent starts
+        than its slot count allows. The kernel drops the slot's lock if the holder
+        dies, so an OOM-killed worker frees its slots without running cleanup. A
+        peer starts inside its primary's slot.
+        """
+        if peer is not None:
+            return await self._create(spec, peer._bwrap, peer=peer, aliases=aliases)
+        handle = await self.admission.acquire()
+        try:
+            machine = await self._create_primary(spec, aliases or "")
+        except BaseException:
+            self.admission.release(handle)
+            raise
+        machine._admission = self.admission
+        machine._admission_handle = handle
+        return machine
 
     async def _create(
         self,
@@ -1602,6 +1735,48 @@ class LocalMachineFactory(MachineFactory):
 async def _expire(close: Callable[[], Awaitable[None]], ttl: float) -> None:
     await asyncio.sleep(ttl)
     await close()
+
+
+async def close_group_members(
+    members: Sequence[LocalMachine],
+    monitors: Sequence[asyncio.Task[Result]],
+    admission: "MachineAdmission | None",
+    admission_handle,
+) -> None:
+    """Tear down every group member, then free the group's one admission slot.
+
+    ``asyncio.gather`` stops waiting as soon as one teardown raises, so the members are
+    gathered with ``return_exceptions=True``: the slot must stay held until every member's
+    teardown has returned, or a queued task starts while a peer still holds its memory.
+    Teardown failures surface together once the slot is free.
+    """
+    failures: list[BaseException] = []
+    try:
+        failures.extend(
+            _teardown_failures(await asyncio.gather(*(m._close_local() for m in members), return_exceptions=True))
+        )
+        for monitor in monitors:
+            if not monitor.done():
+                monitor.cancel()
+        # A monitor ends with whatever ended the machine, so its result is discarded
+        # rather than reported as a teardown failure.
+        await asyncio.gather(*monitors, return_exceptions=True)
+    finally:
+        if admission is not None and admission_handle is not None:
+            admission.release(admission_handle)
+    if len(failures) == 1:
+        raise failures[0]
+    if failures:
+        raise BaseExceptionGroup("Local task cleanup failed", failures)
+
+
+def _teardown_failures(results: Sequence[object]) -> list[BaseException]:
+    """The teardown results that failed: a returned value and a cancelled teardown are not failures."""
+    return [
+        result
+        for result in results
+        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError)
+    ]
 
 
 def _log_task_failure(task: asyncio.Task) -> None:
