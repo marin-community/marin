@@ -99,8 +99,8 @@ describes the rule, the data it reads and the commands that apply it.
 ## Language facets
 
 `language:*` source tags describe the language a task asks the model to produce.
-They are computed, not authored: the release build censuses each source's frozen
-tasks and the source API projects the result. An authored `language:*` tag is a
+They are computed, not authored: the census reads each source's frozen tasks and
+the source API projects what it measured. An authored `language:*` tag is a
 search term until a census supersedes it, and the projection drops it then.
 
 The census reads the frozen export — the normalized task, the retained source row,
@@ -121,12 +121,13 @@ evidence and no language facet, and a `language:bash` facet appears only where a
 task's own answer is a shell program. Incidental Python test runners, Markdown
 code fences and a repository's primary language never establish a task target.
 
-The census persists one receipt per source and task role, with the source it
-measures, the population digest, detector version, per-evidence counts and the
+The census persists one receipt per source, with a count per task role, the source
+it measures, the population digest, detector version, per-evidence counts and the
 unresolved count. Publish it under the catalog root and the release build attaches
 it to that source's declaration; the API then serves the computed `language:*`
 tags with `language_counts` and the receipt's summary beside them, and keeps the
-declaration's provenance, licensing and other tags unchanged. A receipt for a
+declaration's provenance, licensing and other tags unchanged. A spoken-language
+tag such as `language:zh` is not a task target and always stays. A receipt for a
 source a publication does not declare is ignored, and a declaration published
 before its source was censused keeps its authored language tags.
 

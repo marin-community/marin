@@ -934,14 +934,7 @@ class LanguageFacetReceipt(CatalogRecord):
     detector_version: str = Field(min_length=1)
     task_digest: str = Field(min_length=64, max_length=64)
     """Digest of the frozen task population the census measured."""
-    roles: dict[str, LanguageFacetCounts] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def _roles_are_known(self) -> "LanguageFacetReceipt":
-        unknown = set(self.roles) - {role.value for role in LanguageRole}
-        if unknown:
-            raise ValueError(f"Unknown task roles: {sorted(unknown)}")
-        return self
+    roles: dict[LanguageRole, LanguageFacetCounts] = Field(default_factory=dict)
 
     @property
     def language_counts(self) -> dict[str, int]:

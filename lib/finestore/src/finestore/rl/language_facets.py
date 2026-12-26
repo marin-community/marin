@@ -22,9 +22,9 @@ evidence and no language facet, and ``Shell`` is derived only when the task's ow
 answer is a shell program. Incidental Python test runners, Markdown fences and a
 repository's primary language never establish a task target.
 
-The census records one :class:`LanguageFacetReceipt` per source and task role,
-with the population digest, detector version, evidence counts and the number of
-unresolved rows. :func:`serve_language_facets` projects that receipt into the
+The census records one :class:`LanguageFacetReceipt` per source, with per-role
+counts inside it: the population digest, detector version, evidence counts and
+the number of unresolved rows. :func:`serve_language_facets` projects that receipt into the
 source API: computed facets replace the authored ``language:*`` tags while the
 declaration keeps its provenance, licensing and other tags.
 """
@@ -235,10 +235,26 @@ _TERMINAL_ACTION = re.compile(
 )
 _THREEJS = re.compile(r"(?i)\bthree\.js\b|three\.module\.min\.js|\bTHREE\.(?:Scene|Mesh|WebGLRenderer)")
 _SHELL_PROGRAM = re.compile(r"(?m)^\s*#!\s*/?(?:usr/)?bin/(?:env\s+)?(?:ba|z|da)?sh\b")
-_CODE_VERBS = re.compile(
-    r"(?i)\b(?:write|implement|generate|complete|create|provide|return|produce|develop|fix|port|"
-    r"convert|translate|patch|transform)\b"
+CODE_VERBS = (
+    "write",
+    "implement",
+    "generate",
+    "complete",
+    "create",
+    "provide",
+    "return",
+    "produce",
+    "develop",
+    "fix",
+    "port",
+    "convert",
+    "translate",
+    "patch",
+    "transform",
 )
+"""The verbs a task uses to ask for a deliverable, shared by the prompt patterns."""
+_CODE_VERB_ALTERNATION = "|".join(CODE_VERBS)
+_CODE_VERBS = re.compile(r"(?i)\b(?:" + _CODE_VERB_ALTERNATION + r")\b")
 
 _TEXT_LANGUAGE_NAMES = sorted(
     {
@@ -253,13 +269,13 @@ _TARGET_LINE = re.compile(
     + r")(?![\w+#])"
 )
 _REQUEST = re.compile(
-    r"(?i)\b(?:write|implement|generate|complete|create|provide|return|produce|develop|fix|port|convert|translate)"
+    r"(?i)\b(?:" + _CODE_VERB_ALTERNATION + r")"
     r"[^.\n]{0,100}?\b(?:in|using|to)\s+(?:the\s+)?[`*]*("
     + "|".join(re.escape(name) for name in _TEXT_LANGUAGE_NAMES)
     + r")(?![\w+#])"
 )
 _PREFIX = re.compile(
-    r"(?im)^\s*(?:write|implement|generate|complete|create|provide|return|produce|develop|fix)"
+    r"(?im)^\s*(?:" + _CODE_VERB_ALTERNATION + r")"
     r"\s+(?:(?:an?|the)\s+)?[`*]*("
     + "|".join(re.escape(name) for name in _TEXT_LANGUAGE_NAMES)
     + r")[`*]*\s+(?:code|function|program|script|query|class|proof|solution|method|file|module)\b"
@@ -374,12 +390,12 @@ def identity_keys(row: Mapping[str, Any]) -> list[str]:
 def detect_task_language(row: Mapping[str, Any], *, upstream: UpstreamLanguageIndex | None = None) -> TaskLanguage:
     """Resolve one frozen task row's target language from its own evidence.
 
-    ``row`` carries the curation export's frozen columns: ``task_json`` names the
-    normalized field, ``raw_json`` the retained source row, and ``tags``,
-    ``labels`` and ``task_id`` the task's own identity. ``upstream`` supplies the
-    join a repackaged task needs when it retains no patch of its own.
+    ``row`` carries the curation export's frozen columns: ``task_json`` holds the
+    normalized task, ``raw_json`` the retained source row, ``tags`` the admitted
+    task's tags, and ``labels`` and ``task_id`` its identity. ``upstream``
+    supplies the join a repackaged task needs when it retains no patch of its own.
     """
-    task = _as_dict(_json_value(row.get("task_json")))
+    task = _as_dict(row.get("task_json"), field="task_json")
     fields = _task_fields(row)
     prompt = _prompt(row)
     gold = _text_fields(fields, GOLD_PATCH_KEYS)
@@ -417,26 +433,25 @@ def detect_task_language(row: Mapping[str, Any], *, upstream: UpstreamLanguageIn
         return TaskLanguage(None, LanguageEvidence.UNRESOLVED)
     if language := _prompt_language(prompt):
         return TaskLanguage(language, LanguageEvidence.PROMPT_TARGET)
-    if _is_terminal(prompt, set(task.get("tags") or ())):
+    if _is_terminal(prompt, set(row.get("tags") or task.get("tags") or ())):
         return TaskLanguage(None, LanguageEvidence.TERMINAL)
     if _has_code_intent(prompt):
         return TaskLanguage(None, LanguageEvidence.UNRESOLVED)
     return TaskLanguage(None, LanguageEvidence.NO_EVIDENCE)
 
 
-def _json_value(value: Any) -> Any:
-    if isinstance(value, str):
-        if len(value) > MAX_PAYLOAD_BYTES:
-            return None
-        try:
-            return json.loads(value)
-        except (ValueError, RecursionError):
-            return None
-    return value
+def _json_value(value: Any, *, field: str) -> Any:
+    """Decode a frozen row's JSON text, refusing a corrupt export rather than censusing it."""
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value[:MAX_PAYLOAD_BYTES])
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f"Frozen task field {field} is not valid JSON") from error
 
 
-def _as_dict(value: Any) -> dict[str, Any]:
-    value = _json_value(value)
+def _as_dict(value: Any, *, field: str = "value") -> dict[str, Any]:
+    value = _json_value(value, field=field)
     if isinstance(value, Mapping):
         return dict(value)
     if isinstance(value, list) and all(isinstance(item, (list, tuple)) and len(item) == 2 for item in value):
@@ -444,17 +459,17 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return {}
 
 
-def _merged(*values: Any) -> dict[str, Any]:
+def _merged(*values: Any, field: str = "value") -> dict[str, Any]:
     merged: dict[str, Any] = {}
     for value in values:
-        merged.update(_as_dict(value))
+        merged.update(_as_dict(value, field=field))
     return merged
 
 
 def _task_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     """Every metadata layer a frozen row keeps, with later layers overriding."""
-    task = _as_dict(row.get("task_json"))
-    fields = _merged(row.get("raw_json"))
+    task = _as_dict(row.get("task_json"), field="task_json")
+    fields = _merged(row.get("raw_json"), field="raw_json")
     for key in ("metadata", "meta", "contract", "repo_metadata", "extra", "parameters", "config", "source_config"):
         fields.update(_merged(fields.get(key)))
     grader = _as_dict(task.get("grader"))
@@ -468,7 +483,7 @@ def _task_fields(row: Mapping[str, Any]) -> dict[str, Any]:
 
 def _prompt(row: Mapping[str, Any]) -> str:
     task = _as_dict(row.get("task_json"))
-    raw = _as_dict(row.get("raw_json"))
+    raw = _as_dict(row.get("raw_json"), field="raw_json")
     for value in (raw.get("prompt"), raw.get("description"), raw.get("question"), raw.get("instruction")):
         if isinstance(value, str) and value.strip():
             return value[:MAX_PROMPT_CHARS]
@@ -501,21 +516,21 @@ def _resources(task: Mapping[str, Any]) -> list[tuple[str, str]]:
             path = str(resource.get("path") or "")
             if not path:
                 continue
-            text = _resource_text(resource)
+            text = _resource_text(resource, path)
             if text:
                 decoded.append((path, text))
     return decoded
 
 
-def _resource_text(resource: Mapping[str, Any]) -> str:
-    source = _as_dict(resource.get("source"))
-    encoded = source.get("content_base64")
+def _resource_text(resource: Mapping[str, Any], path: str) -> str:
+    """Decode one inline resource, refusing a corrupt export rather than dropping its evidence."""
+    encoded = _as_dict(resource.get("source")).get("content_base64")
     if not isinstance(encoded, str) or len(encoded) > MAX_PAYLOAD_BYTES:
         return ""
     try:
         return base64.b64decode(encoded, validate=True).decode("utf-8", errors="replace")
-    except ValueError:
-        return ""
+    except ValueError as error:
+        raise ValueError(f"Frozen task resource {path} is not valid base64") from error
 
 
 def _text_fields(fields: Mapping[str, Any], keys: Iterable[str]) -> list[str]:
@@ -551,12 +566,15 @@ def _structured_target(fields: Mapping[str, Any], resources: Iterable[tuple[str,
             continue
         if name.endswith(".toml"):
             try:
-                payload: Any = tomllib.loads(text)
+                metadata = _as_dict(tomllib.loads(text)).get("metadata")
             except (ValueError, RecursionError):
                 continue
-            payload = _as_dict(_as_dict(payload).get("metadata"))
+            payload: Any = _as_dict(metadata)
         else:
-            payload = _json_value(text)
+            try:
+                payload = json.loads(text)
+            except (ValueError, RecursionError):
+                continue
         for key in LANGUAGE_FIELD_KEYS:
             value = _as_dict(payload).get(key)
             if isinstance(value, str) and (language := canonical_language(value)):
@@ -648,7 +666,7 @@ def _output_language(task: Mapping[str, Any], output_paths: Iterable[str], promp
 
 
 def _verifier_language(task: Mapping[str, Any], resources: Iterable[tuple[str, str]]) -> str | None:
-    """The language of the verifier's own test files for a non-repository task."""
+    """The language the grader's mode or its own test files name."""
     modes = {"pytest": "Python", "junit": "Java", "gotest": "Go", "lean": "Lean", "lean4": "Lean", "sql": "SQL"}
     grader = _as_dict(task.get("grader"))
     if language := modes.get(str(grader.get("mode") or "").lower()):
@@ -755,16 +773,29 @@ def build_language_receipt(
     )
 
 
+def code_language_facet(tag: str) -> bool:
+    """Whether an authored ``language:*`` tag names a task target rather than a spoken language.
+
+    A source may carry ``language:zh`` for the language its prompts are written in;
+    that is not a code-target facet and the census never supersedes it.
+    """
+    if not tag.startswith("language:"):
+        return False
+    name = tag.removeprefix("language:")
+    return name == "unknown" or canonical_language(name) is not None
+
+
 def project_language_tags(authored: Iterable[str], receipt: LanguageFacetReceipt | None) -> list[str]:
     """Replace authored language facets with the receipt's computed ones.
 
     A declaration without a receipt keeps its authored tags: the census
-    supersedes them only where it measured the population.
+    supersedes them only where it measured the population. Spoken-language tags
+    and every non-language tag stay as declared.
     """
     tags = list(authored)
     if receipt is None:
         return tags
-    kept = [tag for tag in tags if not tag.startswith("language:")]
+    kept = [tag for tag in tags if not code_language_facet(tag)]
     counts = receipt.language_counts
     computed = sorted(counts, key=lambda language: (-counts[language], language_tag(language)))
     return [*kept, *(language_tag(language) for language in computed)]

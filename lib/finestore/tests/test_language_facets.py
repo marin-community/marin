@@ -7,6 +7,7 @@ import base64
 import json
 from typing import Any
 
+import pytest
 from finestore.rl.curation import LanguageFacetCounts, LanguageFacetReceipt, LanguageRole
 from finestore.rl.language_facets import (
     DETECTOR_VERSION,
@@ -154,6 +155,13 @@ def test_a_structured_language_field_outranks_a_patch():
     assert detect_task_language(row) == TaskLanguage("Lean", LanguageEvidence.STRUCTURED_TARGET)
 
 
+def test_a_corrupt_frozen_row_fails_the_census_rather_than_resolving_nothing():
+    """A row whose frozen JSON does not parse is an export defect, not a task without evidence."""
+    row = {"task_id": "one", "task_json": "{not json", "raw_json": "{}", "tags": [], "labels": {}}
+    with pytest.raises(ValueError, match="task_json"):
+        detect_task_language(row)
+
+
 def test_an_unresolved_row_records_no_facet():
     row = frozen_row({"tags": []}, {"prompt": "Rewrite the failing function."})
     assert detect_task_language(row) == TaskLanguage(None, LanguageEvidence.UNRESOLVED)
@@ -213,15 +221,16 @@ def test_a_census_with_no_evidence_keeps_every_row_unresolved():
 
 
 def test_the_source_api_projects_computed_facets_and_keeps_authored_ones():
-    """Computed facets replace stale authored language tags; provenance tags stay."""
+    """Computed facets replace stale authored target tags; provenance and
+    spoken-language tags stay."""
     receipt_ = receipt(Python=6, Go=2)
     declaration = {
         "id": "TaskTrove:repack",
-        "tags": ["agentic", "language:javascript", "language:unknown", "license:mit"],
+        "tags": ["agentic", "language:javascript", "language:unknown", "language:zh", "license:mit"],
         "language_facets": receipt_.model_dump(mode="json"),
     }
     served = serve_language_facets(declaration)
-    assert served["tags"] == ["agentic", "license:mit", "language:python", "language:go"]
+    assert served["tags"] == ["agentic", "language:zh", "license:mit", "language:python", "language:go"]
     assert served["language_counts"] == {"Python": 6, "Go": 2}
     assert served["language_facets"] == {
         "detector_version": DETECTOR_VERSION,

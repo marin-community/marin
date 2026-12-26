@@ -10,6 +10,7 @@ Run it in the source's storage region next to the export it measures, and write
 the receipt under the catalog root so publication publishes the facets.
 """
 
+import hashlib
 import json
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -19,7 +20,6 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from finestore.rl.curation import LanguageFacetReceipt, LanguageRole
 from finestore.rl.language_facets import UpstreamLanguageIndex, build_language_receipt
-from finestore.rl.language_facets import population_digest as task_population_digest
 from rigging.filesystem.storage_path import StoragePath
 
 CENSUS_COLUMNS = ("task_id", "task_json", "raw_json", "tags", "labels", "admission")
@@ -63,15 +63,26 @@ def census(
     """
     requested = list(roles)
     shards = list(paths)
-    digest = task_digest or task_population_digest(
-        f"{path}:{role.value}" for path in sorted(shards) for role in requested
-    )
+    digest = task_digest or export_digest(shards, requested)
     return build_language_receipt(
         [(role, row) for row in admitted_rows(shards) for role in requested],
         source_id=source_id,
         upstream=upstream,
         task_digest=digest,
     )
+
+
+def export_digest(shards: Iterable[str], roles: Iterable[LanguageRole]) -> str:
+    """The digest of the export shards and roles a receipt covers.
+
+    The census reads only admitted rows, so the digest names the export it
+    measured rather than each task identity inside it.
+    """
+    digest = hashlib.sha256()
+    for name in sorted(f"{path}:{role.value}" for path in shards for role in roles):
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
 
 
 def upstream_index(paths: Iterable[str]) -> UpstreamLanguageIndex:

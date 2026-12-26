@@ -3,10 +3,6 @@
 
 """The census reads only a source's retained tasks and publishes their facets."""
 
-import json
-
-import pyarrow as pa
-import pyarrow.parquet as pq
 from click.testing import CliRunner
 from finestore.rl.curation import LanguageRole
 
@@ -19,29 +15,8 @@ from experiments.post_training.task_curation.language_census import (
     upstream_index,
     write_language_receipt,
 )
-
-
-def exported(root, rows) -> str:
-    """Write one frozen normalized shard with the columns the census reads."""
-    root.mkdir(parents=True, exist_ok=True)
-    pq.write_table(
-        pa.table(
-            {
-                "task_id": [row["task_id"] for row in rows],
-                "task_json": [json.dumps(row.get("task", {"tags": []})) for row in rows],
-                "raw_json": [json.dumps(row.get("raw", {})) for row in rows],
-                "tags": [list(row.get("tags", ())) for row in rows],
-                "labels": [[] for _ in rows],
-                "admission": [row.get("admission", "admitted") for row in rows],
-            }
-        ),
-        root / "tasks-00000.parquet",
-    )
-    return str(root)
-
-
-def patch(path: str) -> str:
-    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+from experiments.post_training.task_curation.tests.language_rows import frozen_export as exported
+from experiments.post_training.task_curation.tests.language_rows import patch
 
 
 def test_the_census_measures_only_the_rows_a_source_retained(tmp_path):

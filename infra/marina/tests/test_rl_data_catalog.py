@@ -29,13 +29,13 @@ from finestore.rl.curation import (
     CurationCatalog,
     CurationSummary,
     CurrentCatalog,
-    LanguageFacetCounts,
     LanguageFacetReceipt,
     LanguageRole,
     SnapshotSource,
     SourceDeclaration,
     register_catalog,
 )
+from finestore.rl.language_facets import build_language_receipt
 from finestore.store import DataStore
 from marina.applets import AppletServices, validate_query
 from marina.client import AppletQuery
@@ -267,21 +267,19 @@ def test_source_task_count_is_the_published_measurement(catalog_database, catalo
         assert sources["unmeasured"]["task_count"] is None
 
 
-def language_receipt(**counts: int) -> LanguageFacetReceipt:
-    resolved = sum(counts.values())
-    return LanguageFacetReceipt(
-        detector_version="atlas-language-census-v1",
-        task_digest="0" * 64,
-        roles={
-            LanguageRole.TRAIN.value: LanguageFacetCounts(
-                task_count=resolved + 1,
-                resolved_count=resolved,
-                unresolved_count=1,
-                language_counts=dict(counts),
-                evidence_counts={"gold patch": resolved, "task evidence lacks a language": 1},
-            )
-        },
-    )
+def language_receipt(source_id: str) -> LanguageFacetReceipt:
+    """A census the detector produces for a two-repository population."""
+    rows = [
+        (
+            LanguageRole.TRAIN,
+            {"task_id": task_id, "task_json": '{"tags": []}', "raw_json": json.dumps({"patch": patch}), "tags": []},
+        )
+        for task_id, patch in (
+            ("one", "diff --git a/pkg/a.py b/pkg/a.py\n"),
+            ("two", "diff --git a/cmd/main.go b/cmd/main.go\n"),
+        )
+    ]
+    return build_language_receipt(rows, source_id=source_id)
 
 
 def test_the_served_source_projects_the_published_language_census(catalog_database, catalog_query, tmp_path):
@@ -290,7 +288,7 @@ def test_the_served_source_projects_the_published_language_census(catalog_databa
     declaration = count_declaration("census").model_copy(
         update={
             "tags": ["agentic", "language:unknown", "license:mit"],
-            "language_facets": language_receipt(Python=5, Go=2),
+            "language_facets": language_receipt("census"),
         }
     )
     publish_count_rows(
@@ -311,8 +309,8 @@ def test_the_served_source_projects_the_published_language_census(catalog_databa
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         served = client.get("/sources").json()["sources"][0]
     assert served["tags"] == ["agentic", "license:mit", "language:python", "language:go"]
-    assert served["language_counts"] == {"Python": 5, "Go": 2}
-    assert served["language_facets"]["unresolved_count"] == 1
+    assert served["language_counts"] == {"Python": 1, "Go": 1}
+    assert served["language_facets"]["unresolved_count"] == 0
 
 
 def test_a_served_row_without_a_census_keeps_its_authored_tags():
