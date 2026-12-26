@@ -70,6 +70,16 @@ ReadTask = Callable[[str], TaskSpec]
 """Reads the task spec from a published row's task-spec document."""
 
 
+def require_recorded_hash(document: str, recorded_sha256: str, task_id: str) -> None:
+    """Fail when a published row's task-spec document differs from its recorded hash.
+
+    The hash covers the document a publish recorded, so a row edited after publication fails here even
+    when it still parses.
+    """
+    if hashlib.sha256(document.encode()).hexdigest() != recorded_sha256:
+        raise ValueError(f"Published task differs from its recorded hash: {task_id}")
+
+
 def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = TaskSpec.model_validate_json) -> str:
     """Download a cohort published as canonical task specs, validating every row.
 
@@ -85,8 +95,7 @@ def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = TaskSpec.mode
     seen = set()
     for row in _table_rows(local):
         task = read_task(row[TASK_SPEC_COLUMN])
-        if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
-            raise ValueError(f"Published task differs from its recorded hash: {task.id}")
+        require_recorded_hash(row[TASK_SPEC_COLUMN], row[TASK_SPEC_SHA256_COLUMN], task.id)
         if task.id in seen:
             raise ValueError(f"Duplicate published task: {task.id}")
         seen.add(task.id)

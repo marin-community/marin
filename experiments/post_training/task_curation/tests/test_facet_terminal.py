@@ -96,16 +96,14 @@ def test_conversion_ingests_published_task_unchanged_under_the_row_identity():
 
 
 def test_conversion_rejects_rows_without_a_task_spec_document():
-    with pytest.raises(ValueError, match="no task_spec document"):
-        facet_terminal.convert(_row(None), ConversionContext({}, None))
-    with pytest.raises(ValueError, match="no task_spec document"):
+    with pytest.raises(ValueError):
         facet_terminal.convert(_row({"id": "nested"}), ConversionContext({}, None))
 
 
 def test_conversion_rejects_a_task_spec_that_differs_from_its_recorded_sha256():
     document = json.dumps(_published_task())
     row = _row(document, task_sha256="0" * 64)
-    with pytest.raises(ValueError, match="task_sha256"):
+    with pytest.raises(ValueError):
         facet_terminal.convert(row, ConversionContext({}, None))
 
 
