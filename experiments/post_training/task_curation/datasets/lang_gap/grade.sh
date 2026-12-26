@@ -13,7 +13,7 @@
 
 set -u
 
-answer_path="${ANSWER:-/app/answer.txt}"
+answer_path="${ANSWER:?the grader must set ANSWER to the reply path}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work"
@@ -28,8 +28,17 @@ require_tool() {
 }
 
 # The reply is its last fenced block when it has one, otherwise the whole reply.
-awk 'BEGIN { fenced = 0 } /^[ \t]*```/ { if (fenced) { exit } fenced = 1; next } fenced { print }' \
-    "$answer_path" >"$work/reply"
+awk '
+BEGIN { fenced = 0; block = ""; last = "" }
+/^[[:space:]]*```/ {
+    if (fenced) { last = block }
+    block = ""
+    fenced = !fenced
+    next
+}
+fenced { block = block $0 "\n" }
+END { if (fenced) { last = block }; printf "%s", last }
+' "$answer_path" >"$work/reply"
 if [ ! -s "$work/reply" ]; then
     cat "$answer_path" >"$work/reply"
 fi

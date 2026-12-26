@@ -11,7 +11,7 @@ from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets.lang_gap import multilingual
 from experiments.post_training.task_curation.datasets.lang_gap.multilingual import (
-    GRAMMARS,
+    TARGETS,
     convert_mceval,
     convert_multipl_e,
     mceval_reference,
@@ -67,8 +67,8 @@ def _mceval_row(**overrides) -> dict:
 
 def test_every_declared_language_is_an_eval_benchmark_at_one_pinned_revision():
     declared = sources()
-    assert len(declared) == sum(grammar.multipl_e is not None for grammar in GRAMMARS) + sum(
-        grammar.mceval is not None for grammar in GRAMMARS
+    assert len(declared) == sum(target.multipl_e is not None for target in TARGETS) + sum(
+        target.mceval is not None for target in TARGETS
     )
     assert len({source.info.id for source in declared}) == len(declared)
     for source in declared:
@@ -133,7 +133,7 @@ def test_multipl_e_rejects_rows_that_cannot_carry_its_contract(overrides, defect
     rejected = convert_multipl_e(
         _row(_multipl_e_row(**overrides)),
         _source(MULTIPL_E_PERL).config,
-        grammar=multilingual.GRAMMARS[0],
+        target=multilingual.TARGETS[0],
     )
 
     assert isinstance(rejected, ImportRejection)
@@ -189,11 +189,6 @@ def test_mceval_rust_prefix_drops_crate_imports_the_grader_cannot_fetch():
     assert _text(converted.task, "lang.txt") == "rust-test"
 
 
-def test_mceval_rust_harness_runs_under_the_test_profile():
-    grammar = next(grammar for grammar in GRAMMARS if grammar.mceval == "Rust")
-    assert grammar.toolchain == "rust-test"
-
-
 @pytest.mark.parametrize(
     "overrides, defect",
     [
@@ -206,7 +201,7 @@ def test_mceval_rejects_rows_that_cannot_carry_its_contract(overrides, defect):
     rejected = convert_mceval(
         _row(_mceval_row(**overrides)),
         _source(MCEVAL_PERL).config,
-        grammar=GRAMMARS[0],
+        target=TARGETS[0],
     )
 
     assert isinstance(rejected, ImportRejection)

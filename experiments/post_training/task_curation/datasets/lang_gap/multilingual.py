@@ -108,8 +108,8 @@ solver.
 
 
 @dataclass(frozen=True)
-class Grammar:
-    """One target language: its Atlas subset, test-run command and grader image."""
+class Target:
+    """One target the sources ship problems for: its Atlas subset, test-run command and grader image."""
 
     label: str
     subset: str
@@ -123,18 +123,18 @@ class Grammar:
         return f"language:{self.subset.lower()}"
 
 
-GRAMMARS: tuple[Grammar, ...] = (
-    Grammar("Perl", "Perl", "perl", PERL_IMAGE, multipl_e="pl", mceval="Perl"),
-    Grammar("R", "R", "r", R_IMAGE, multipl_e="r", mceval="R"),
-    Grammar("Julia", "Julia", "julia", JULIA_IMAGE, multipl_e="jl", mceval="Julia"),
-    Grammar("Go", "Go", "go", GO_IMAGE, multipl_e="go", mceval="Go"),
+TARGETS: tuple[Target, ...] = (
+    Target("Perl", "Perl", "perl", PERL_IMAGE, multipl_e="pl", mceval="Perl"),
+    Target("R", "R", "r", R_IMAGE, multipl_e="r", mceval="R"),
+    Target("Julia", "Julia", "julia", JULIA_IMAGE, multipl_e="jl", mceval="Julia"),
+    Target("Go", "Go", "go", GO_IMAGE, multipl_e="go", mceval="Go"),
     # McEval's Rust harness is a `#[cfg(test)]` module, so it needs `rustc --test`.
-    Grammar("Rust", "Rust", "rust", RUST_IMAGE, multipl_e="rs"),
-    Grammar("Rust", "Rust", "rust-test", RUST_IMAGE, mceval="Rust"),
-    Grammar("Swift", "Swift", "swift", SWIFT_IMAGE, multipl_e="swift", mceval="Swift"),
-    Grammar("Fortran", "Fortran", "fortran", FORTRAN_IMAGE, mceval="Fortran"),
+    Target("Rust", "Rust", "rust", RUST_IMAGE, multipl_e="rs"),
+    Target("Rust", "Rust", "rust-test", RUST_IMAGE, mceval="Rust"),
+    Target("Swift", "Swift", "swift", SWIFT_IMAGE, multipl_e="swift", mceval="Swift"),
+    Target("Fortran", "Fortran", "fortran", FORTRAN_IMAGE, mceval="Fortran"),
     # McEval's Visual Basic harness asserts in a Debug build and prints "pass".
-    Grammar("Visual Basic", "VisualBasic", "vb", VISUAL_BASIC_IMAGE, mceval="Visual Basic"),
+    Target("Visual Basic", "VisualBasic", "vb", VISUAL_BASIC_IMAGE, mceval="Visual Basic"),
 )
 
 # McEval's Rust prefixes import crates the tests never use and the grader image
@@ -143,17 +143,17 @@ MCEVAL_RUST_UNUSED_IMPORTS = ("rand", "regex", "md5")
 PERL_DEEP_EQUALITY = (("use Test::Deep;", "use Test::More;"), ("eq_deeply(", "is_deeply("))
 
 
-def completion_instruction(grammar: Grammar) -> str:
+def completion_instruction(target: Target) -> str:
     """The reply contract appended to a source's program prefix."""
     return (
-        f"\n\nComplete this {grammar.label} program. Reply with only the lines that continue it, from the current "
+        f"\n\nComplete this {target.label} program. Reply with only the lines that continue it, from the current "
         "position to the end of the function or program the hidden tests expect. Do not repeat the given lines, do "
         "not explain, and do not wrap the reply in a code fence."
     )
 
 
 def polyglot_package(
-    grammar: Grammar, context: ConversionContext, *, pre: str, post: str, config: Mapping[str, Any]
+    target: Target, context: ConversionContext, *, pre: str, post: str, config: Mapping[str, Any]
 ) -> GraderPackage:
     """The shell grader with this task's prefix, tests, toolchain and reference completion.
 
@@ -164,7 +164,7 @@ def polyglot_package(
         inline_resource("grade.sh", GRADE_SCRIPT.read_bytes()),
         inline_resource("pre.txt", pre.encode()),
         inline_resource("post.txt", post.encode()),
-        inline_resource("lang.txt", grammar.toolchain.encode()),
+        inline_resource("lang.txt", target.toolchain.encode()),
         inline_resource("config.json", json.dumps(dict(config), sort_keys=True, allow_nan=False).encode()),
     )
     grader = ScriptGrader(
@@ -180,7 +180,7 @@ def polyglot_package(
 
 
 def convert_multipl_e(
-    row: RawRow, context: ConversionContext, *, grammar: Grammar
+    row: RawRow, context: ConversionContext, *, target: Target
 ) -> TaskSpec | NormalizedTask | ImportRejection:
     """A MultiPL-E prefix whose hidden harness the reply must complete."""
     data = row.data
@@ -190,10 +190,10 @@ def convert_multipl_e(
         return source_defect("missing_prefix_or_tests", "prompt and tests must be nonempty strings")
     if not isinstance(language, str) or not isinstance(name, str) or not name.strip():
         return source_defect("missing_language_or_name", "language and name must be nonempty strings")
-    if grammar.multipl_e is None or not language.startswith(grammar.multipl_e):
-        return source_defect("language_mismatch", f"expected {grammar.multipl_e!r}, found {language!r}")
+    if target.multipl_e is None or not language.startswith(target.multipl_e):
+        return source_defect("language_mismatch", f"expected {target.multipl_e!r}, found {language!r}")
     post, changes = tests, []
-    if grammar.multipl_e == "pl":
+    if target.multipl_e == "pl":
         post = _rewrite_perl_harness(tests)
         changes.append(
             NormalizationChange(
@@ -207,11 +207,11 @@ def convert_multipl_e(
             )
         )
     package = polyglot_package(
-        grammar, context, pre=prompt, post=post, config={"language": grammar.label, "toolchain": grammar.toolchain}
+        target, context, pre=prompt, post=post, config={"language": target.label, "toolchain": target.toolchain}
     )
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=prompt + completion_instruction(grammar)),),
+        events=(TextMessage(role="user", content=prompt + completion_instruction(target)),),
         package=package,
         evidence={
             "native_name": name,
@@ -222,7 +222,7 @@ def convert_multipl_e(
     )
     task = task.model_copy(
         update={
-            "tags": ("eval", "code", grammar.subset.lower(), "multipl-e"),
+            "tags": ("eval", "code", target.subset.lower(), "multipl-e"),
             "labels": {"native_name": name, "native_language": language},
         }
     )
@@ -230,7 +230,7 @@ def convert_multipl_e(
 
 
 def convert_mceval(
-    row: RawRow, context: ConversionContext, *, grammar: Grammar
+    row: RawRow, context: ConversionContext, *, target: Target
 ) -> TaskSpec | NormalizedTask | ImportRejection:
     """An McEval generation problem whose hidden harness the reply must complete."""
     data = row.data
@@ -238,12 +238,12 @@ def convert_mceval(
     if any(not isinstance(data.get(field), str) or not data[field].strip() for field in needed):
         return source_defect("incomplete_mceval_row", f"expected nonempty {', '.join(needed)}")
     task_id, prompt, tests, solution = (data[field] for field in needed)
-    if grammar.mceval is None or not task_id.startswith(f"{grammar.mceval}/"):
-        return source_defect("language_mismatch", f"expected task_id prefix {grammar.mceval!r}, found {task_id!r}")
+    if target.mceval is None or not task_id.startswith(f"{target.mceval}/"):
+        return source_defect("language_mismatch", f"expected task_id prefix {target.mceval!r}, found {task_id!r}")
     if data.get("entry_point") is not None and not isinstance(data.get("entry_point"), str):
         return source_defect("invalid_entry_point", "entry_point must be a string when present")
     shown, changes = prompt, []
-    if grammar.mceval == "Rust":
+    if target.mceval == "Rust":
         stripped = _strip_unused_rust_imports(prompt)
         if stripped != prompt:
             shown = stripped
@@ -262,17 +262,17 @@ def convert_mceval(
             )
     # McEval's Fortran test is the whole program, with the function under its
     # `contains` clause; every other harness is appended after the completed prefix.
-    pre, post = (f"{tests.rstrip()}\n\n{shown}", "") if grammar.mceval == "Fortran" else (shown, tests)
+    pre, post = (f"{tests.rstrip()}\n\n{shown}", "") if target.mceval == "Fortran" else (shown, tests)
     package = polyglot_package(
-        grammar,
+        target,
         context,
         pre=pre,
         post=post,
-        config={"language": grammar.label, "toolchain": grammar.toolchain, "reference_reply": solution},
+        config={"language": target.label, "toolchain": target.toolchain, "reference_reply": solution},
     )
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=f"{shown.rstrip()}{completion_instruction(grammar)}"),),
+        events=(TextMessage(role="user", content=f"{shown.rstrip()}{completion_instruction(target)}"),),
         package=package,
         evidence={
             "native_task_id": task_id,
@@ -283,7 +283,7 @@ def convert_mceval(
     )
     task = task.model_copy(
         update={
-            "tags": ("eval", "code", grammar.subset.lower(), "mceval"),
+            "tags": ("eval", "code", target.subset.lower(), "mceval"),
             "labels": {"native_task_id": task_id},
         }
     )
@@ -344,21 +344,21 @@ def _license_receipt(
     )
 
 
-def multipl_e_source(grammar: Grammar) -> RlDataSource[CurationRecipe]:
+def multipl_e_source(target: Target) -> RlDataSource[CurationRecipe]:
     """One MultiPL-E language: its HumanEval and MBPP translated problems."""
-    assert grammar.multipl_e is not None
-    source_id = source_identifier(SourceOrigin.NUPRL, "MultiPL-E", grammar.subset, None)
-    files = tuple(f"{split}-{grammar.multipl_e}/test-00000-of-00001.parquet" for split in ("humaneval", "mbpp"))
+    assert target.multipl_e is not None
+    source_id = source_identifier(SourceOrigin.NUPRL, "MultiPL-E", target.subset, None)
+    files = tuple(f"{split}-{target.multipl_e}/test-00000-of-00001.parquet" for split in ("humaneval", "mbpp"))
     return RlDataSource(
         info=SourceInfo(
             origin=SourceOrigin.NUPRL,
             upstream_dataset="MultiPL-E",
             upstream_name=MULTIPL_E_REPO,
-            subset=grammar.subset,
+            subset=target.subset,
             build_path="Atlas v2 language-gap intake",
             family="code",
             data_restriction=DataRestriction.OPEN,
-            tags=("eval", "benchmark", "single-turn", "code", grammar.language_tag, "license:mit"),
+            tags=("eval", "benchmark", "single-turn", "code", target.language_tag, "license:mit"),
             license_receipt=_license_receipt(
                 source_id,
                 MULTIPL_E_REPO,
@@ -372,37 +372,37 @@ def multipl_e_source(grammar: Grammar) -> RlDataSource[CurationRecipe]:
                 "HumanEval and MBPP translated into one language; each row is a program prefix plus a runnable test "
                 "harness whose reply must continue the prefix. The source publishes no reference completion, so the "
                 f"grader is verified by no-op controls only. Machine-translated per the card's annotations_creators. "
-                f"The pinned files hold {MEASURED_ROWS[('multipl-e', grammar.label)]} rows, all of which convert."
+                f"The pinned files hold {MEASURED_ROWS[('multipl-e', target.label)]} rows, all of which convert."
             ),
         ),
         config=CurationRecipe(
-            name=f"multipl-e-{grammar.subset.lower()}",
+            name=f"multipl-e-{target.subset.lower()}",
             source=HfSource(MULTIPL_E_REPO, MULTIPL_E_REVISION, files, SourceFormat.PARQUET),
-            convert=partial(convert_multipl_e, grammar=grammar),
+            convert=partial(convert_multipl_e, target=target),
             version=RECIPE_VERSION,
             intended_use=IntendedUse.EVAL,
             rubric=RUBRIC,
             controls=BOOTSTRAP_CONTROLS,
-            grader=Environment(image=grammar.image),
+            grader=Environment(image=target.image),
         ),
         pipeline=process_rows,
     )
 
 
-def mceval_source(grammar: Grammar) -> RlDataSource[CurationRecipe]:
+def mceval_source(target: Target) -> RlDataSource[CurationRecipe]:
     """One McEval language's generation problems, with the authors' completions as the oracle."""
-    assert grammar.mceval is not None
-    source_id = source_identifier(SourceOrigin.MULTILINGUAL_MULTIMODAL_NLP, "McEval", grammar.subset, None)
+    assert target.mceval is not None
+    source_id = source_identifier(SourceOrigin.MULTILINGUAL_MULTIMODAL_NLP, "McEval", target.subset, None)
     return RlDataSource(
         info=SourceInfo(
             origin=SourceOrigin.MULTILINGUAL_MULTIMODAL_NLP,
             upstream_dataset="McEval",
             upstream_name=MCEVAL_REPO,
-            subset=grammar.subset,
+            subset=target.subset,
             build_path="Atlas v2 language-gap intake",
             family="code",
             data_restriction=DataRestriction.OPEN,
-            tags=("eval", "benchmark", "single-turn", "code", grammar.language_tag, "license:cc-by-sa-4.0"),
+            tags=("eval", "benchmark", "single-turn", "code", target.language_tag, "license:cc-by-sa-4.0"),
             license_receipt=_license_receipt(
                 source_id,
                 MCEVAL_REPO,
@@ -416,24 +416,24 @@ def mceval_source(grammar: Grammar) -> RlDataSource[CurationRecipe]:
                 "McEval generation problems for one language. Only the pinned generation/*.jsonl file is ingested; the "
                 "repository's completion and explanation splits are SFT-shaped and its vendored test libraries are not "
                 "consumed. The shipped completion is the golden control. "
-                f"The pinned file holds {MEASURED_ROWS[('mceval', grammar.label)]} rows, all of which convert."
+                f"The pinned file holds {MEASURED_ROWS[('mceval', target.label)]} rows, all of which convert."
             ),
         ),
         config=CurationRecipe(
-            name=f"mceval-{grammar.subset.lower()}",
-            source=HfSource(MCEVAL_REPO, MCEVAL_REVISION, (f"generation/{grammar.mceval}.jsonl",), SourceFormat.JSONL),
-            convert=partial(convert_mceval, grammar=grammar),
+            name=f"mceval-{target.subset.lower()}",
+            source=HfSource(MCEVAL_REPO, MCEVAL_REVISION, (f"generation/{target.mceval}.jsonl",), SourceFormat.JSONL),
+            convert=partial(convert_mceval, target=target),
             version=RECIPE_VERSION,
             intended_use=IntendedUse.EVAL,
             rubric=RUBRIC,
             controls=CONTROLS,
-            grader=Environment(image=grammar.image),
+            grader=Environment(image=target.image),
         ),
         pipeline=process_rows,
     )
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
-    return [multipl_e_source(grammar) for grammar in GRAMMARS if grammar.multipl_e is not None] + [
-        mceval_source(grammar) for grammar in GRAMMARS if grammar.mceval is not None
+    return [multipl_e_source(target) for target in TARGETS if target.multipl_e is not None] + [
+        mceval_source(target) for target in TARGETS if target.mceval is not None
     ]
