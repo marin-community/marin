@@ -126,6 +126,9 @@ def test_the_golden_control_applies_the_released_pull_request_patch():
     assert command.command.startswith("set -u\ncd /testbed\n")
     assert "git apply --verbose /tmp/polybench-fix.patch" in command.command
     assert "-a\n+b" in command.command
+    # A line that starts with a shell operator is a bash syntax error, which fails every control.
+    assert not [line for line in command.command.splitlines() if line.strip().startswith(("||", "&&", "|"))]
+    subprocess.run(("bash", "-n", "-c", command.command), check=True)
 
 
 def test_both_sources_declare_an_evaluation_population_with_a_pinned_receipt():
