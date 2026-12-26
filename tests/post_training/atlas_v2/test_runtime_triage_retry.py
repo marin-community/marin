@@ -3,7 +3,6 @@
 
 """Stage 6 triage must survive one slow judge answer instead of blocking its source."""
 
-from dataclasses import field
 
 from experiments.post_training.atlas_v2.adapters.llm_judges import RuntimeFailureTriageJudge
 from experiments.post_training.atlas_v2.models import TriageClassification
