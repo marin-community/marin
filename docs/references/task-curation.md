@@ -322,13 +322,19 @@ the runtime never executes must not count as evidence. Container DNS may need an
 explicit resolver (`--docker-dns 1.1.1.1`); package installation runs for real,
 because the rebuilt setup installs the task's declared dependencies verbatim.
 
-**Empty-submission grading (sandbox).** `verify_empty_submissions` samples tasks by
-base and calls `grade_empty_in_sandbox` on a fresh grading machine. The task
-machine's setup commands do not run in this path; the grader's declared setup
-commands do. A `negative_verdict` requires exit code zero, a reward below one,
-and a positive structured executed-test count (`detail.total`). Numeric reward
-files without execution evidence report `unverified_execution`. Crashes and
-missing exit diagnostics report `verifier_error`, even when a reward is zero.
+**Empty-submission grading.** `verify_empty_submissions` samples tasks by base.
+For an `AgentMachine` grader, it runs task setup and grades on the same machine.
+For a fresh-machine grader, it runs the grader's setup and grades on a separate
+machine. The task machine receives the task's `all` and `worker` resources, as
+in a rollout; verifier resources are staged under `/tests` at grading time.
+The default network policy is `deny`. Pass `--network setup-only` to
+allow online task setup for in-place graders whose requirements permit it. This
+mode requires a backend that can cut network access before grading.
+
+A `negative_verdict` requires exit code zero, a reward below one, and a positive
+structured executed-test count (`detail.total`). Numeric reward files without
+execution evidence report `unverified_execution`. Crashes and missing exit
+diagnostics report `verifier_error`, even when a reward is zero.
 
 The offline report records payload preservation and setup execution rates. Its
 verifier results are populated only from an explicit `--liveness` JSONL file. `skipped` is the default

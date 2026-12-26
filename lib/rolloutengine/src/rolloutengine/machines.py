@@ -129,6 +129,7 @@ async def prepare_machine(
     runtime: MachineRuntimeSpec,
     *,
     cleanup_timeout: float,
+    required_capabilities: MachineCapability = MachineCapability.NONE,
 ) -> AsyncIterator[Machine]:
     """Install resources and run setup on a machine, closing it when the context exits.
 
@@ -138,7 +139,15 @@ async def prepare_machine(
     cleanup = _Cleanup(cleanup_timeout)
     try:
         async with AsyncExitStack() as owned:
-            machine = await _prepare_machine(requirements, runtime, resources, machines, cleanup, owned)
+            machine = await _prepare_machine(
+                requirements,
+                runtime,
+                resources,
+                machines,
+                cleanup,
+                owned,
+                required_capabilities=required_capabilities,
+            )
             assert machine is not None
             yield machine
     except BaseException as error:
