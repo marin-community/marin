@@ -157,7 +157,7 @@ def test_v2_releases_extend_the_legacy_history(client: TestClient, seeded: Engin
             text(
                 "INSERT INTO atlas_v2_loads (load_id, main_commit_sha, run_id, available_sources, drifted_sources, "
                 "pending_sources, excluded_sources, deprecated_sources, total_tasks, open_action_items_json, "
-                "created_at) VALUES (:load_id, :sha, :run_id, 3, 1, 2, 4, 0, 900, '[]'::jsonb, "
+                "created_at) VALUES (:load_id, :sha, :run_id, 1, 1, 0, 0, 0, 500, '[]'::jsonb, "
                 "'2026-12-01T00:00:00+00:00')"
             ),
             {"load_id": V2_LOAD, "sha": "d" * 40, "run_id": str(uuid4())},
@@ -203,6 +203,7 @@ def test_v2_releases_extend_the_legacy_history(client: TestClient, seeded: Engin
             "undeclared_tasks": 0,
             "total_tasks": 500,
             "drift_reason": None,
+            "drift_detected_at": None,
         }
     )
     # The load row states no use, so the served declaration supplies it; the
@@ -244,7 +245,7 @@ def test_v2_revision_counts_follow_published_pins(client: TestClient, seeded: En
             text(
                 "INSERT INTO atlas_v2_loads (load_id, main_commit_sha, run_id, available_sources, drifted_sources, "
                 "pending_sources, excluded_sources, deprecated_sources, total_tasks, open_action_items_json, "
-                "created_at) VALUES (:load_id, :sha, :run_id, 4, 0, 0, 0, 0, 1000, '[]'::jsonb, "
+                "created_at) VALUES (:load_id, :sha, :run_id, 2, 0, 0, 0, 0, 730, '[]'::jsonb, "
                 "'2026-12-02T00:00:00+00:00')"
             ),
             {"load_id": V2_SECOND_LOAD, "sha": "e" * 40, "run_id": str(uuid4())},

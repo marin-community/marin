@@ -28,6 +28,7 @@ RUN_ID = str(uuid4())
 
 DECLARED_EVAL = "Evalchemy:declared-eval"
 UNDECLARED = "TaskTrove:undeclared"
+CHILD = "TaskTrove:declared-eval-subset"
 DECLARED_TAGS = ["eval", "benchmark", "source:evalchemy", "single-turn"]
 
 
@@ -69,7 +70,7 @@ def declared_use_engine(database_url: str) -> Iterator[Engine]:
                 load_id, main_commit_sha, run_id, available_sources, drifted_sources, pending_sources,
                 excluded_sources, deprecated_sources, total_tasks, open_action_items_json, created_at
             ) VALUES (
-                :load_id, :main_commit_sha, :run_id, 2, 0, 0, 0, 0, 24, '[]'::jsonb, NOW()
+                :load_id, :main_commit_sha, :run_id, 2, 0, 0, 0, 0, 36, '[]'::jsonb, NOW()
             )
             """
             ),
@@ -84,6 +85,14 @@ def declared_use_engine(database_url: str) -> Iterator[Engine]:
         )
         _insert_source(connection, DECLARED_EVAL, "eval", DECLARED_TAGS)
         _insert_source(connection, UNDECLARED, None, None)
+        _insert_source(connection, CHILD, "eval", None)
+        connection.execute(
+            text(
+                "INSERT INTO atlas_v2_source_registry (source_id, status, parent_source_id) VALUES "
+                "(:eval, 'Available', NULL), (:undeclared, 'Available', NULL), (:child, 'Available', :eval)"
+            ),
+            {"eval": DECLARED_EVAL, "undeclared": UNDECLARED, "child": CHILD},
+        )
     yield engine
     engine.dispose()
 
@@ -101,12 +110,22 @@ def test_an_eval_declared_source_serves_eval_and_its_declared_tags(declared_use_
     assert declared_row["intended_use"] == "eval"
     assert declared_row["is_benchmark"] is True
     assert declared_row["tags"] == sorted({*DECLARED_TAGS, "atlas-v2"})
+    assert declared_row["parent_source_id"] is None
     assert detail is not None
     assert detail["declaration"]["intended_use"] == "eval"
+
+    # The registry's hierarchy rides on every served row: a subset child names
+    # its top-level parent, so the dashboard can fold its tasks and count 484
+    # top-level Available sources instead of the 520 served rows.
+    assert rows[CHILD]["parent_source_id"] == DECLARED_EVAL
+    assert rows[UNDECLARED]["parent_source_id"] is None
 
     declared_status = next(record for record in statuses if record["id"] == DECLARED_EVAL)
     assert declared_status["intended_use"] == "eval"
     assert declared_status["tags"] == sorted({*DECLARED_TAGS, "atlas-v2"})
+    assert declared_status["parent_source_id"] is None
+    child_status = next(record for record in statuses if record["id"] == CHILD)
+    assert child_status["parent_source_id"] == DECLARED_EVAL
 
     # An undeclared source serves no use at all: the bridge never states training on its own.
     undeclared_row = rows[UNDECLARED]
