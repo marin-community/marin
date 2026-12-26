@@ -205,8 +205,12 @@ class ShellHarness(Harness):
         if self.output_limit_bytes <= 0:
             raise ValueError(f"The output limit must be a positive number of bytes: {self.output_limit_bytes!r}")
 
+    def bound_shell_tool(self, task: TaskSpec) -> BoundShellTool | None:
+        """The shell tool this harness serves for ``task``, stating the command limit when it advertises its own."""
+        return resolve_shell_tool(task, self.shell_tool, command_timeout=self.command_timeout)
+
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
-        shell_tool = resolve_shell_tool(task, self.shell_tool)
+        shell_tool = self.bound_shell_tool(task)
         turn_limit = limits.tool_turn_timeout
         if self.command_timeout is not None and turn_limit is not None and self.command_timeout >= turn_limit:
             raise ValueError("The command timeout must be less than the tool-turn timeout")
@@ -221,7 +225,7 @@ class ShellHarness(Harness):
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
         task, machine = context.task, context.machine
-        shell_tool = resolve_shell_tool(task, self.shell_tool)
+        shell_tool = self.bound_shell_tool(task)
         provider_tools = _provider_tools(task, shell_tool, self.tools)
         if shell_tool is not None and machine is None:
             raise ValueError("Shell tools require a task machine")
