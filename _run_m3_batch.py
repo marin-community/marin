@@ -292,7 +292,20 @@ def main(
     original_probe = _Prober._probe_async
     _Prober._probe_async = _probe_with_retry
     start_prober = DaytonaStartProber(daytona_factory)
-    inner_triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=MODEL_ID)
+    # Stage 6 triage is mandatory once a control fails. The self-hosted QC server is not up, so this
+    # lane points triage at the sanctioned Together GLM substitution the grader judge already uses.
+    triage_base_url = os.environ.get("TRIAGE_BASE_URL")
+    triage_model = os.environ.get("TRIAGE_MODEL_ID", MODEL_ID)
+    together_key_early = get_secret("TOGETHER_API_KEY") or os.environ.get("TOGETHER_API_KEY")
+    if triage_base_url:
+        print(f"[m3:triage] judge base_url={triage_base_url} model={triage_model}", flush=True)
+        triage_llm = OpenAICompatibleLlmClient(
+            base_url=triage_base_url.rstrip("/"),
+            api_key=together_key_early or "not-needed",
+        )
+    else:
+        triage_llm = llm_client
+    inner_triage_judge = RuntimeFailureTriageJudge(triage_llm, model_pin=triage_model)
 
     class _LoggingTriageJudge:
         @property
