@@ -52,12 +52,12 @@ def checklist_context(
 
 
 def checklist_spec(
-    rubric: Sequence[Mapping[str, Any]],
+    rubric: Sequence[tuple[str, str]],
     *,
     model: str,
     request_timeout: float = JUDGE_REQUEST_TIMEOUT,
 ) -> JudgeSpec:
-    """Score every source MultiChallenge criterion against the complete conversation."""
+    """Score every ``(question, expected verdict)`` rubric entry against the complete conversation."""
     return JudgeSpec(
         criteria=checklist_criteria(rubric),
         question="Evaluate the assistant's final response against the complete conversation.",
