@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 LEAN_PROJECT_DIR = Path("/lean4/my_project")
 """The Mathlib project ``lean.Dockerfile`` builds; its ``scratch`` directory is world-writable."""
@@ -27,7 +28,14 @@ SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 """Where ``lake env`` finds git; the toolchain proxies come from ``lake``'s own directory."""
 OUTPUT_CUT = "<output cut>"
 
-SandboxResponse = dict[str, str | bool]
+
+class SandboxResponse(TypedDict):
+    """The fields the sandbox server returns for one compiled program."""
+
+    process_status: str
+    stdout: str
+    stderr: str
+    output_truncated: bool
 
 
 def _cut(text: str, limit: int) -> str:
@@ -94,10 +102,8 @@ class LocalLeanSandbox:
             err += f"Execution timed out after {timeout_seconds} seconds\n"
         stdout_text = _cut(out, max_output_characters)
         stderr_text = _cut(err, max_output_characters)
-        result: SandboxResponse = {"process_status": status, "stdout": stdout_text, "stderr": stderr_text}
-        if OUTPUT_CUT in stdout_text or OUTPUT_CUT in stderr_text:
-            result["output_truncated"] = True
-        return result
+        truncated = OUTPUT_CUT in stdout_text or OUTPUT_CUT in stderr_text
+        return SandboxResponse(process_status=status, stdout=stdout_text, stderr=stderr_text, output_truncated=truncated)
 
 
 def _read_head(stream, limit: int) -> str:
