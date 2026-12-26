@@ -8,12 +8,15 @@ published task unchanged under its staged row identity, so pinning a repaired
 FACET-Terminal release requires only the source pin below.
 """
 
+import hashlib
+
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, RawRow
 
+from experiments.post_training.task_curation.environment_fidelity import missing_environment
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -22,7 +25,6 @@ UPSTREAM_REVISION = "b2d02645932e3989c8332a41e57d0f0855de7002"
 PREPARED_REPO = "open-athena/facet-terminal-tasks-6k-model-repair-20261225-v1"
 PREPARED_REVISION = "099e14529dc9b2205528e1f693e6f6cece7cc271"
 CONVERTER_VERSION = "2026.12.25.2"
-COUNT = 5968
 REPAIR_PROTOCOL = "facet-terminal-model-repair-v1"
 SOURCE_ID = "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k"
 UPSTREAM_LICENSE_SHA256 = "92b4cfc6e736d9f1567eb2d7a2fa67095fba0fbd5f532bc9c01b03abfc3ebdde"
@@ -64,7 +66,13 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec:
     document = row.data.get("task_spec")
     if not isinstance(document, str):
         raise ValueError("FACET prepared row has no task_spec document")
+    recorded_sha256 = row.data.get("task_sha256")
+    if recorded_sha256 != hashlib.sha256(document.encode("utf-8")).hexdigest():
+        raise ValueError("FACET prepared row task_sha256 does not match its task_spec document")
     published = TaskSpec.model_validate_json(document)
+    unavailable = missing_environment(published)
+    if unavailable is not None:
+        raise ValueError(f"FACET prepared row has no usable environment: {unavailable}")
     return published.model_copy(update={"id": row.id, "source": row.source})
 
 
@@ -87,22 +95,22 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_url=f"https://huggingface.co/datasets/{UPSTREAM}/tree/{UPSTREAM_REVISION}",
                 build_path=(
                     "Repaired FACET-Terminal canonical TaskSpec release "
-                    f"({REPAIR_PROTOCOL}) on the native #155 pool v7 TaskSpec schema, with existing Atlas "
-                    "QC-excluded and QC-BAD rows withheld"
+                    f"({REPAIR_PROTOCOL}) on the native canonical TaskSpec schema with inline docker_build "
+                    "environments, with existing Atlas QC-excluded and QC-BAD rows withheld"
                 ),
                 family="terminal",
                 tags=("license:apache-2.0", "facet-terminal", "terminal", "pristine-image", "root-delivery"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 license_receipt=license_receipt(),
                 notes=(
-                    "Model-repaired FACET-Terminal-Tasks-6k canonical release (5,968 rows on the native "
-                    "#155 pool v7 TaskSpec schema): campaign scope 6,010 rows, 5,730 changed tasks with "
-                    "100% oracle pass, 290/290 empty-submission rejections, 201 reverted to exact upstream "
-                    "TaskSpec, 31 unbuildable-image tasks unchanged upstream. 42 rows marked by existing "
-                    "Atlas QC exclusions or exact QC BAD verdicts are withheld (bad_reintroduced == 0), "
-                    "leaving 5,968 published rows (5,689 repaired/changed, 200 reverted, 75 unchanged, "
-                    "4 invalid_json). The converter ingests each published TaskSpec unchanged under its "
-                    "staged row identity."
+                    "Model-repaired FACET-Terminal-Tasks-6k canonical release (5,968 rows, canonical TaskSpec "
+                    "schema 0.31 with inline docker_build environments): campaign scope 6,010 rows, 5,730 "
+                    "changed tasks with 100% oracle pass, 290/290 empty-submission rejections, 201 reverted "
+                    "to exact upstream TaskSpec, 31 unbuildable-image tasks unchanged upstream. 42 rows "
+                    "marked by existing Atlas QC exclusions or exact QC BAD verdicts are withheld "
+                    "(bad_reintroduced == 0), leaving 5,968 published rows (5,689 repaired/changed, 200 "
+                    "reverted, 75 unchanged, 4 invalid_json). The converter ingests each published TaskSpec "
+                    "unchanged under its staged row identity and verifies its recorded SHA-256 and environment."
                 ),
             ),
         )
