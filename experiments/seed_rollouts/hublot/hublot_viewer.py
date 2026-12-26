@@ -296,7 +296,7 @@ def _run_dry_run(dist_dir: Path) -> None:
         assert ov["totals"]["shards_complete"] == 2 and ov["totals"]["length_stops"] == 1, ov
 
         tm = client.get("/api/teacher-matrix").json()
-        assert tm["min_tasks_cap"] == 2000 and len(tm["sources"]) == 2, tm
+        assert tm["min_tasks_cap"] == 500 and len(tm["sources"]) == 2, tm
         math_row = next(s for s in tm["sources"] if s["source"] == "TestSource/Math")
         ds_cell = math_row["cells"]["deepseek-v4.1-flash-1214"]
         assert ds_cell["eligible"] is True and ds_cell["mean_reward"] == 0.5, ds_cell

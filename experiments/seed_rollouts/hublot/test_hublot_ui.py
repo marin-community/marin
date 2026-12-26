@@ -268,9 +268,19 @@ def test_matrix_heatmap_cells_meet_wcag_aa_across_full_scale_both_themes() -> No
         for step in range(51):
             v = step / 50.0
             rgb = _interpolate_rgb(ramp, v)
-            fg = _best_matrix_text_hex(rgb)
-            bg = f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
-            ratio = contrast_hex(fg, bg)
-            assert ratio >= WCAG_AA_TEXT, (
-                f"matrix ramp {name} at v={v:.2f} ({fg} on {bg}): contrast {ratio:.2f}:1 < {WCAG_AA_TEXT}:1"
-            )
+            variants = [("normal", rgb)]
+            if "active" in name:
+                gray = round(0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2])
+                desat = (
+                    round(rgb[0] + (gray - rgb[0]) * 0.55),
+                    round(rgb[1] + (gray - rgb[1]) * 0.55),
+                    round(rgb[2] + (gray - rgb[2]) * 0.55),
+                )
+                variants.append(("wide_ci_desaturated", desat))
+            for variant, c_rgb in variants:
+                fg = _best_matrix_text_hex(c_rgb)
+                bg = f"#{c_rgb[0]:02x}{c_rgb[1]:02x}{c_rgb[2]:02x}"
+                ratio = contrast_hex(fg, bg)
+                assert ratio >= WCAG_AA_TEXT, (
+                    f"matrix ramp {name} ({variant}) at v={v:.2f} ({fg} on {bg}): contrast {ratio:.2f}:1 < {WCAG_AA_TEXT}:1"
+                )

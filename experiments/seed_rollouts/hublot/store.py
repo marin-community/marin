@@ -83,7 +83,7 @@ TEACHER_SHORT: dict[str, str] = {
     "muse-spark-open-816b-a42b-nvfp4-h100": "Muse Spark",
 }
 
-TEACHER_MATRIX_MIN_TASKS = 2000
+TEACHER_MATRIX_MIN_TASKS = 500
 
 AREA_ORDER: tuple[str, ...] = (
     "Math & Formal Proofs",

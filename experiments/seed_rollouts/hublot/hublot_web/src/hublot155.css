@@ -749,6 +749,15 @@ table.data-table tfoot td {
   );
 }
 
+.matrix-swatch-wide-ci {
+  display: inline-block;
+  width: 16px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px dashed var(--muted);
+  background: #8aa3ba;
+}
+
 .matrix-star-sample {
   font-size: 12px;
   color: var(--text);
@@ -968,6 +977,22 @@ table.data-table tfoot td {
   opacity: 0.72;
 }
 
+.matrix-cell-val {
+  display: inline-block;
+}
+
+.matrix-cell-ci {
+  display: inline-block;
+  margin-left: 3px;
+  font-size: 9.5px;
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.matrix-cell.wide-ci {
+  border-style: dashed;
+}
+
 .matrix-best-star {
   position: absolute;
   top: 1px;
@@ -1021,4 +1046,29 @@ table.data-table tfoot td {
 .matrix-tooltip-grid strong {
   text-align: right;
   font-family: var(--mono);
+}
+
+.matrix-ci-bar {
+  position: relative;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.35);
+}
+
+.matrix-ci-range {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.matrix-ci-mean {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  transform: translateX(-1px);
+  background: var(--matrix-tooltip-fg);
 }

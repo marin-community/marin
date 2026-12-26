@@ -76,11 +76,26 @@ function bestTextColor(rgb) {
   return contrastWhite >= contrastBlack ? '#ffffff' : '#000000';
 }
 
-function cellColors(value, { dark, retired }) {
+const WIDE_CI_HALF_THRESHOLD = 0.05;
+const WIDE_CI_DESATURATE = 0.55;
+
+function desaturateRgb([r, g, b], amount) {
+  const gray = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
+  return [
+    Math.round(r + (gray - r) * amount),
+    Math.round(g + (gray - g) * amount),
+    Math.round(b + (gray - b) * amount),
+  ];
+}
+
+function cellColors(value, { dark, retired, wideCi = false }) {
   const ramp = retired
     ? (dark ? RETIRED_DARK : RETIRED_LIGHT)
     : (dark ? BLUES_DARK : BLUES_LIGHT);
-  const rgb = interpolateRgb(ramp, value);
+  let rgb = interpolateRgb(ramp, value);
+  if (wideCi && !retired) {
+    rgb = desaturateRgb(rgb, WIDE_CI_DESATURATE);
+  }
   return {
     backgroundColor: `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`,
     color: bestTextColor(rgb),
@@ -240,6 +255,10 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
             <span className="matrix-legend-label">&lt; min({num.format(data.min_tasks_cap)}, N)</span>
           </span>
           <span className="matrix-legend-item">
+            <span className="matrix-swatch-wide-ci" />
+            <span className="matrix-legend-label">CI &gt; ±5pp</span>
+          </span>
+          <span className="matrix-legend-item">
             <span className="matrix-star-sample">★</span>
             <span className="matrix-legend-label">Best</span>
           </span>
@@ -332,18 +351,35 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
             {tooltip.isBest ? ' · ★ Best' : ''}
           </div>
           {tooltip.cell.eligible ? (
-            <div className="matrix-tooltip-grid">
-              <span>Reward</span>
-              <strong>{pct1(tooltip.cell.mean_reward)}</strong>
-              <span>95% CI</span>
-              <strong>
-                {tooltip.cell.ci_half != null
-                  ? `[${pct1(tooltip.cell.ci_low)}, ${pct1(tooltip.cell.ci_high)}] (±${pct1(tooltip.cell.ci_half)})`
-                  : 'n=1'}
-              </strong>
-              <span>Graded</span>
-              <strong>{num.format(tooltip.cell.graded_tasks)}</strong>
-            </div>
+            <>
+              <div className="matrix-tooltip-grid">
+                <span>Reward</span>
+                <strong>{pct1(tooltip.cell.mean_reward)}</strong>
+                <span>95% CI</span>
+                <strong>
+                  {tooltip.cell.ci_half != null
+                    ? `[${pct1(tooltip.cell.ci_low)}, ${pct1(tooltip.cell.ci_high)}] (±${pct1(tooltip.cell.ci_half)})`
+                    : 'n=1'}
+                </strong>
+                <span>Graded</span>
+                <strong>{num.format(tooltip.cell.graded_tasks)}</strong>
+              </div>
+              {tooltip.cell.ci_half != null && (
+                <div className="matrix-ci-bar" aria-hidden="true">
+                  <div
+                    className="matrix-ci-range"
+                    style={{
+                      left: `${Math.max(0, Math.min(100, tooltip.cell.ci_low * 100))}%`,
+                      width: `${Math.max(1.5, Math.min(100, (tooltip.cell.ci_high - tooltip.cell.ci_low) * 100))}%`,
+                    }}
+                  />
+                  <div
+                    className="matrix-ci-mean"
+                    style={{ left: `${Math.max(0, Math.min(100, tooltip.cell.mean_reward * 100))}%` }}
+                  />
+                </div>
+              )}
+            </>
           ) : (
             <div className="matrix-tooltip-grid">
               <span>Progress</span>
@@ -401,17 +437,21 @@ function AreaSection({ group, visibleTeachers, dark, navigate, onCellEnter, onCe
                 />
               );
             }
-            const style = cellColors(cell.mean_reward, { dark, retired: t.retired });
+            const wideCi = cell.ci_half != null && cell.ci_half > WIDE_CI_HALF_THRESHOLD;
+            const style = cellColors(cell.mean_reward, { dark, retired: t.retired, wideCi });
             return (
               <td
                 key={t.teacher}
-                className={`matrix-cell eligible ${isBest ? 'best' : ''} ${t.retired ? 'retired' : ''}`}
+                className={`matrix-cell eligible ${isBest ? 'best' : ''} ${wideCi ? 'wide-ci' : ''} ${t.retired ? 'retired' : ''}`}
                 style={style}
                 onMouseEnter={(e) => onCellEnter(e, row, t, cell, isBest)}
                 onMouseLeave={onCellLeave}
                 onClick={() => navigate({ view: 'tasks', source: row.source, teacher: t.teacher }, ['task', 'page'])}
               >
                 <span className="matrix-cell-val">{pct1(cell.mean_reward)}</span>
+                {cell.ci_half != null && (
+                  <span className="matrix-cell-ci">±{(cell.ci_half * 100).toFixed(cell.ci_half >= 0.095 ? 0 : 1)}</span>
+                )}
                 {isBest && <span className="matrix-best-star" aria-label="Best eligible teacher">★</span>}
               </td>
             );

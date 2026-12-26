@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from experiments.seed_rollouts.hublot.store import SeedRolloutStore
+from experiments.seed_rollouts.hublot.store import TEACHER_MATRIX_MIN_TASKS, SeedRolloutStore
 
 
 def _make_store(tmp_path: Path) -> SeedRolloutStore:
@@ -70,6 +70,28 @@ def _insert_rollouts(
             ],
         )
         conn.commit()
+
+
+def test_default_eligibility_threshold_is_min_500_or_source_tasks(tmp_path: Path) -> None:
+    assert TEACHER_MATRIX_MIN_TASKS == 500
+    store = _make_store(tmp_path)
+    large_src = "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL"
+    _insert_shard(store, shard_id="s_500_ds", mode="chat", teacher="deepseek-v4.1-flash-1214", source=large_src, n_tasks=1000)
+    _insert_shard(store, shard_id="s_500_gm", mode="chat", teacher="glm-5.3-awq-int4", source=large_src, n_tasks=1000)
+    rows: list[tuple[str, str, str, str, float | None]] = [
+        (f"k:{i}", "deepseek-v4.1-flash-1214", "chat", large_src, 1.0 if i < 300 else 0.0) for i in range(500)
+    ] + [(f"k:{i}", "glm-5.3-awq-int4", "chat", large_src, 1.0) for i in range(499)]
+    _insert_rollouts(store, rows)
+
+    mat = store.get_teacher_matrix()
+    assert mat["min_tasks_cap"] == 500
+    large = mat["sources"][0]
+    assert large["threshold"] == 500
+    assert large["cells"]["deepseek-v4.1-flash-1214"]["eligible"] is True
+    assert large["cells"]["deepseek-v4.1-flash-1214"]["mean_reward"] == 0.6
+    assert large["cells"]["glm-5.3-awq-int4"]["eligible"] is False
+    assert large["cells"]["glm-5.3-awq-int4"]["graded_tasks"] == 499
+    assert large["cells"]["glm-5.3-awq-int4"]["mean_reward"] is None
 
 
 def test_eligibility_cap_and_distinct_task_counting(tmp_path: Path) -> None:
@@ -166,7 +188,7 @@ def test_continuous_reward_ci_area_spread_sort_and_retired_teacher(tmp_path: Pat
 
     _insert_rollouts(store, rows)
 
-    mat = store.get_teacher_matrix(min_tasks=2000)
+    mat = store.get_teacher_matrix(min_tasks=500)
     # Math & Formal Proofs comes before Science & Medicine; within Math, Goedel (spread 0.6) precedes BeyondAIME (spread 0.1).
     ordered_sources = [s["source"] for s in mat["sources"]]
     assert ordered_sources == [src_wide, src_narrow, src_science]
