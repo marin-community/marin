@@ -87,7 +87,7 @@ ones stay out of `final/`.
 | [tasktrove/math.py](tasktrove/math.py) | TaskTrove math, graded by verifyit's `math` mode in the grader sandbox; source scorer parity is not guaranteed. |
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
 | [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge.py](tasktrove/multichallenge.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
-| [ultradata_rl_2609.py](ultradata_rl_2609.py) | openbmb/UltraData-RL-2609 Math, Knowledge and Long-Context configs: the source prompt and its reference answer, with the verifyit math comparator grading Math and the standard reference judge grading the other two behind an exact gate. |
+| [ultradata_rl_2609.py](ultradata_rl_2609.py) | openbmb/UltraData-RL-2609 Math and Knowledge configs: the source prompt and its reference answer, with the verifyit math comparator grading Math and the standard reference judge grading Knowledge behind an exact gate. |
 
 ## Judge-graded sources
 

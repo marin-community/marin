@@ -6,14 +6,21 @@
 The pinned release is the MiniCPM5-2B RL corpus from UltraData's L3 refinement
 stage. Each JSONL row is one verifiable task carrying ``uuid``, ``query``,
 ``ground_truth``, ``source`` and ``domain``, and the release splits that schema
-into four configs: ``Math``, ``Knowledge``, ``Long-Context`` and ``Code``.
+into four configs: ``Math``, ``Knowledge``, ``Long-Context`` and ``Code``. This
+module declares the two short-answer configs.
 
 Math rows ask for a step-by-step solution with the final answer in
 ``\\boxed{}`` and carry one extractable reference, so the verifyit symbolic
-comparator grades the reply. Knowledge and Long-Context rows mix numeric,
-short-phrase and full-sentence references, so the standard judge compares the
-reply with the reference behind an exact gate: a verbatim reference answer
-scores 1 without a model call.
+comparator grades the reply. Knowledge rows mix numeric, short-phrase and
+full-sentence references, so the standard judge compares the reply with the
+reference behind an exact gate: a verbatim reference answer scores 1 without a
+model call.
+
+``Long-Context`` and ``Code`` are not declared here. A Long-Context row averages
+197 KB of document in its query, so its converted artifact is 6.2 GB and the
+single-process dedup stage exhausts a 64 GB worker; it needs the sharded
+pipeline. Code rows are 184 GB across twelve files and need an execution-based
+grader rather than a reference answer.
 
 The release card declares Apache-2.0 and keeps the upstream MIT, CC BY 4.0 and
 CC BY-SA 4.0 terms for derived content; every one of those licenses is permitted.
@@ -53,7 +60,6 @@ RESOLVED_AT = "2026-12-26T12:00:00+00:00"
 
 MATH = "Math"
 KNOWLEDGE = "Knowledge"
-LONG_CONTEXT = "Long-Context"
 
 MATH_FILES = (
     "data/Math/Math_part-1-of-4.jsonl",
@@ -64,10 +70,6 @@ MATH_FILES = (
 KNOWLEDGE_FILES = (
     "data/Knowledge/Knowledge_part-1-of-2.jsonl",
     "data/Knowledge/Knowledge_part-2-of-2.jsonl",
-)
-LONG_CONTEXT_FILES = (
-    "data/Long_Context/Long_Context_part-1-of-2.jsonl",
-    "data/Long_Context/Long_Context_part-2-of-2.jsonl",
 )
 
 # The standard judge reasons before it states a verdict, so a small budget truncated it to no verdict.
@@ -85,14 +87,6 @@ Preserve the question and its reference answer; the reference is the key rather 
 A reference that names a value in words or symbols is still one answer; check that it answers what was asked.
 
 Difficulty is not a defect. A reference that does not answer the question is a concrete mismatch.
-"""
-
-LONG_CONTEXT_RUBRIC = """
-The query carries the document followed by the question; the reference answer is the key.
-
-Check that the reference is supported by the document it ships with, and that the question is answerable from it.
-
-Difficulty or a long document is not a defect. Context that does not contain the answer is.
 """
 
 NOTES = (
@@ -206,11 +200,6 @@ def convert_knowledge(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     return _judged_task(row, KNOWLEDGE, ("knowledge", "stem"))
 
 
-def convert_long_context(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    """A Long-Context row: document plus question in the query, graded against the document's answer."""
-    return _judged_task(row, LONG_CONTEXT, ("long-context", "multi-hop"))
-
-
 def _source(
     *,
     config: str,
@@ -266,15 +255,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             family="qa-short-answer",
             tags=("knowledge", "llm-judge"),
             rubric=KNOWLEDGE_RUBRIC,
-            grading=JUDGE_GRADING,
-        ),
-        _source(
-            config=LONG_CONTEXT,
-            files=LONG_CONTEXT_FILES,
-            convert=convert_long_context,
-            family="qa-short-answer",
-            tags=("long-context", "llm-judge"),
-            rubric=LONG_CONTEXT_RUBRIC,
             grading=JUDGE_GRADING,
         ),
     ]

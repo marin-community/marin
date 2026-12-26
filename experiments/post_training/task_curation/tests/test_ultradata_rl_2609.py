@@ -14,7 +14,6 @@ from experiments.post_training.task_curation.datasets import ultradata_rl_2609
 from experiments.post_training.task_curation.datasets.ultradata_rl_2609 import (
     MATH,
     convert_knowledge,
-    convert_long_context,
     convert_math,
     reference_judge,
 )
@@ -26,10 +25,6 @@ MATH_QUERY = (
     "Please reason step by step, and put your final answer within \\boxed{}."
 )
 KNOWLEDGE_QUERY = "Which city hosts the European Southern Observatory's headquarters?"
-LONG_CONTEXT_QUERY = (
-    "Answer the question based on the following context:\n# Document\nGarching is home to the headquarters of the "
-    "European Southern Observatory.\n\nThe question is: Where is the European Southern Observatory headquartered?"
-)
 
 
 def _row(query: object, ground_truth: object, domain: str = "Math") -> RawRow:
@@ -73,16 +68,6 @@ def test_knowledge_row_judges_the_reply_against_its_reference_over_the_whole_que
     assert spec.exact_gate
 
 
-def test_long_context_row_keeps_the_document_inside_the_prompt() -> None:
-    task = convert_long_context(_row(LONG_CONTEXT_QUERY, "Garching", "Long_Context"), ConversionContext({}, None))
-
-    assert isinstance(task, TaskSpec)
-    assert task.context.events[0].content == LONG_CONTEXT_QUERY
-    spec = verifyit_spec(task.grader)
-    assert isinstance(spec, JudgeSpec)
-    assert spec.references == ("Garching",)
-
-
 def test_only_the_reference_clears_the_exact_gate_without_a_judge_call() -> None:
     spec = reference_judge(KNOWLEDGE_QUERY, "Garching")
 
@@ -94,7 +79,7 @@ def test_only_the_reference_clears_the_exact_gate_without_a_judge_call() -> None
 
 @pytest.mark.parametrize(
     "convert,domain",
-    [(convert_math, "Math"), (convert_knowledge, "Knowledge"), (convert_long_context, "Long_Context")],
+    [(convert_math, "Math"), (convert_knowledge, "Knowledge")],
 )
 @pytest.mark.parametrize("query,reference", [(None, "10"), ("   ", "10"), (MATH_QUERY, None), (MATH_QUERY, "  ")])
 def test_rows_without_a_query_or_reference_are_source_defects(convert, domain, query, reference) -> None:
@@ -111,7 +96,6 @@ def test_each_config_is_a_declared_pinned_permissive_source() -> None:
     assert [source.info.id for source in sources] == [
         "OpenBMB:UltraData-RL-2609/Math",
         "OpenBMB:UltraData-RL-2609/Knowledge",
-        "OpenBMB:UltraData-RL-2609/Long-Context",
     ]
     for source in sources:
         assert declared[source.info.id].config == source.config
