@@ -1264,10 +1264,13 @@ class ComboReluSquaredMLP(eqx.Module):
     @named_call
     def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
         chunks = self.read_scales.shape[1]
-        combo_up = _quadrant_weight(_chunk_pieces(self.w_up.T, chunks), self.read_scales, salt=2)
-        combo_down = _quadrant_weight(_chunk_pieces(self.w_down, chunks), self.write_scales, salt=3)
-        w_up = jnp.concatenate([self.w_up, combo_up.T.astype(self.w_up.dtype)], axis=1)
-        w_down = jnp.concatenate([self.w_down, combo_down.astype(self.w_down.dtype)], axis=0)
+        # The combo rows gather from every dense row, so build them from replicated copies of the dense weights.
+        dense_up = reshard(self.w_up, P(None, None))
+        dense_down = reshard(self.w_down, P(None, None))
+        combo_up = _quadrant_weight(_chunk_pieces(dense_up.T, chunks), self.read_scales, salt=2)
+        combo_down = _quadrant_weight(_chunk_pieces(dense_down, chunks), self.write_scales, salt=3)
+        w_up = jnp.concatenate([dense_up, combo_up.T.astype(dense_up.dtype)], axis=1)
+        w_down = jnp.concatenate([dense_down, combo_down.astype(dense_down.dtype)], axis=0)
         return _relu2_mlp(x, w_up, w_down)
 
 
