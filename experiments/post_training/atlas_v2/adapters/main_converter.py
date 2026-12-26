@@ -531,7 +531,7 @@ class MainRecipeRowConverter:
                         with ThreadPoolExecutor(max_workers=min(8, max(1, parts.count))) as pool:
                             futs = [
                                 pool.submit(
-                                    lambda i=idx, f=local_file: (i, list(parts(StoragePath(str(f)), ctx, i, None)))
+                                    lambda i=idx, f=local_file, p=parts: (i, list(p(StoragePath(str(f)), ctx, i, None)))
                                 )
                                 for idx in range(parts.count)
                             ]
