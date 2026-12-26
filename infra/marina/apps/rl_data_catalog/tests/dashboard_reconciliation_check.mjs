@@ -140,6 +140,38 @@ check('a table Tasks cell that disagrees with the chart fails reconciliation', (
   assert.ok(errors.some(error => error.includes('table Tasks cell Org:parent=999')), errors.join(' | '));
 });
 
+check('the default chart carries the 15 largest committed task releases', () => {
+  const payload = fixture();
+  for (let index = 0; index < 20; index += 1) {
+    payload.sources.push({
+      id: `Bulk:source-${index}`, display_name: `Bulk ${index}`, origin: 'Bulk', status: 'Available',
+      intended_use: 'train', task_count: 10 + index, parent_source_id: null, duplicate_group: null,
+    });
+  }
+  const ids = metrics.defaultSourceIds(payload.sources);
+  assert.equal(ids.length, 15);
+  assert.deepEqual(ids.slice(0, 3), ['Org:parent', 'Org:eval', 'Bulk:source-19']);
+  assert.equal(ids[14], 'Bulk:source-7');
+  assert.equal(ids.includes('Org:child'), false, 'a child/subset row is never its own dataset');
+  assert.equal(ids.includes('Other:duplicate'), false, 'a dataset below the top 15 is not chipped');
+  const choices = metrics.sourceChoices(payload.sources);
+  assert.deepEqual(ids, choices.slice(0, 15).map(choice => choice.id));
+  assert.deepEqual(metrics.selectedSourceChoices(payload.sources, ['Org:parent']).map(choice => choice.id), ['Org:parent']);
+  assert.deepEqual(metrics.selectedSourceChoices(payload.sources, []), []);
+  const parent = metrics.selectedSourceChoices(payload.sources, ['Org:parent'])[0];
+  assert.deepEqual({train: parent.train, eval: parent.eval, total: parent.total}, {train: 120, eval: 0, total: 120});
+});
+
+check('the plot carries no remainder or child row', () => {
+  const payload = fixture();
+  const entries = metrics.selectedSourceChoices(payload.sources, metrics.defaultSourceIds(payload.sources));
+  for (const entry of entries) {
+    assert.ok(!/^Other \(/.test(entry.label), `Other row "${entry.label}"`);
+    assert.ok(!/^Child\/subset sources \(/.test(entry.label), `child row "${entry.label}"`);
+  }
+  assert.equal(entries.length, 3);
+});
+
 const failures = checks.filter(entry => !entry.ok);
 process.stdout.write(`${JSON.stringify({checks}, null, 2)}\n`);
 if (failures.length) process.exit(1);

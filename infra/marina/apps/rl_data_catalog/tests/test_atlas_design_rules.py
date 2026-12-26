@@ -4,8 +4,9 @@
 """The landing page's presentation rules.
 
 KPI tiles and chart panels carry no secondary line of text, the source table's
-columns resize with the pointer, and no third "declared use" category exists.
-Both checks render the page's own scripts into a minimal DOM.
+columns resize with the pointer, the dataset chip picker above the plot adds and
+removes the plotted datasets, and no third "declared use" category exists.
+Every check renders the page's own scripts into a minimal DOM.
 """
 
 import shutil
@@ -16,6 +17,7 @@ import pytest
 
 CHECKS = {
     "dashboard_render_check.mjs": "the tiles and every chart panel render no subtitle or caption",
+    "dataset_picker_check.mjs": "the dataset chip picker adds, removes and resets the plotted datasets",
     "column_widths_check.mjs": "the source table columns resize with the pointer",
 }
 

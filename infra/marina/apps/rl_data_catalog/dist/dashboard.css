@@ -55,6 +55,30 @@
 .segment.selected { background: var(--surface); color: var(--green); font-weight: 600; box-shadow: 0 1px 2px var(--shadow); }
 .segmented-small { padding: 1px; }
 .segmented-small .segment { padding: 2px 7px; font-size: 11px; }
+
+/* The token input above the plot: one rounded chip per dataset on the chart,
+   plus a typeahead over every Available source. Chips stay inside the panel at
+   every width, so the page never scrolls sideways. */
+.dataset-picker { position: relative; display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+.dataset-picker[hidden] { display: none; }
+.dataset-token-field { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 220px; min-width: 0; padding: 3px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.dataset-token-field:focus-within { border-color: var(--green); }
+.dataset-chips { display: contents; }
+.dataset-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 220px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--ink); font-size: 11.5px; line-height: 1.5; }
+.dataset-chip:hover { border-color: var(--green); color: var(--green); }
+.dataset-chip:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.dataset-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dataset-chip-remove { flex: 0 0 auto; color: var(--muted); font-size: 13px; line-height: 1; }
+.dataset-input { flex: 1 1 120px; min-width: 0; border: 0; padding: 2px 4px; background: none; color: inherit; font: inherit; font-size: 12px; }
+.dataset-input:focus { outline: none; }
+.dataset-suggestions { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30; display: grid; gap: 1px; max-height: 40vh; margin: 0; padding: 4px; overflow: auto; list-style: none; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 10px 26px var(--shadow); }
+.dataset-suggestions[hidden] { display: none; }
+.dataset-suggestion { display: flex; align-items: center; gap: 10px; padding: 4px 6px; border-radius: 5px; font-size: 12px; cursor: pointer; }
+.dataset-suggestion:hover, .dataset-suggestion[aria-selected="true"] { background: var(--soft); }
+.dataset-suggestion-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dataset-suggestion-tasks { flex: 0 0 auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dataset-reset { flex: 0 0 auto; padding: 4px 2px; }
+
 #chart { position: relative; margin-top: 8px; min-height: 150px; }
 .chart-empty { color: var(--muted); font-size: 13px; margin: 18px 0; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 0 0 8px; color: var(--muted); font-size: 11px; }
@@ -226,6 +250,10 @@
   .panel-options { grid-column: 1; min-width: 0; }
   .panel-actions { grid-column: 2; margin-left: 0; justify-self: end; }
   .segment { padding: 5px 8px; font-size: 11px; }
+  .dataset-picker { flex-wrap: wrap; gap: 6px; }
+  .dataset-token-field { flex: 1 1 100%; }
+  .dataset-chip { max-width: 46%; }
+  .dataset-reset { margin-left: auto; }
   .bar-row { grid-template-columns: minmax(96px, 44%) minmax(0, 1fr) 56px; gap: 8px; }
   .bar-label { font-size: 11px; }
   .bar-value { font-size: 11px; }

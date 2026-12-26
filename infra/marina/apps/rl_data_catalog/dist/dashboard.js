@@ -30,9 +30,11 @@ window.AtlasDashboard = (() => {
     ['origin', 'Origin'],
     ['domain', 'Domain'],
   ];
-  const MAX_BARS = {source: 15, origin: 12, domain: 12};
+  const MAX_BARS = {origin: 12, domain: 12};
+  const SUGGESTION_LIMIT = 8;
+  const RESET_LABEL = 'Reset to top 15';
   const Metrics = window.AtlasDashboardMetrics;
-  const state = {chart: PANELS[0][0], groupBy: 'source', asTable: new Set(), data: null, names: new Map()};
+  const state = {chart: PANELS[0][0], groupBy: 'source', asTable: new Set(), data: null, names: new Map(), chips: null, choices: []};
   const firstAvailableCache = {history: null, dates: new Map()};
 
   const statusClass = status => `seg-status-${String(status).toLowerCase().replaceAll(' ', '-')}`;
@@ -63,9 +65,15 @@ window.AtlasDashboard = (() => {
     return {kind: 'bars', title, unit, max, rows};
   }
 
-  function populationGroups(sources) {
-    const population = Metrics.populationGroups(sources, state.groupBy, MAX_BARS[state.groupBy]);
-    const rows = population.rows.map(entry => {
+  // The plot draws exactly the chipped datasets, one row each, largest first.
+  // The rest of the population and the child/subset rows a parent folds stay in
+  // the totals and in dashboard-metrics.js, never as chart rows of their own.
+  function populationGroups() {
+    const sources = state.data?.sources || [];
+    const entries = state.groupBy === 'source'
+      ? Metrics.selectedSourceChoices(sources, state.chips || [])
+      : Metrics.populationGroups(sources, state.groupBy, MAX_BARS[state.groupBy]).rows;
+    const rows = entries.map(entry => {
       const segments = useSegments(entry);
       return {
         label: entry.label,
@@ -74,27 +82,6 @@ window.AtlasDashboard = (() => {
         total: total(segments),
       };
     });
-    // The remainder of the population is one row of its own, never a caption.
-    if (population.rest.length) {
-      const rest = population.rest.reduce((sum, entry) => ({
-        train: sum.train + entry.train,
-        eval: sum.eval + entry.eval,
-        sources: sum.sources + entry.sources,
-      }), {train: 0, eval: 0, sources: 0});
-      const segments = useSegments(rest);
-      const unit = {source: 'sources', origin: 'origins', domain: 'domains'}[state.groupBy];
-      rows.push({label: `Other (${number.format(population.rest.length)} ${unit})`, segments, total: total(segments)});
-    }
-    // Child/subset rows are their own catalog rows folded into a parent, so
-    // their committed tasks are one further row instead of a footnote.
-    if (population.childTasks) {
-      const segments = useSegments(population.childByUse);
-      rows.push({
-        label: `Child/subset sources (${number.format(population.childSources)})`,
-        segments,
-        total: total(segments),
-      });
-    }
     const title = {source: 'Committed tasks per source', origin: 'Committed tasks per origin', domain: 'Committed tasks per domain'};
     return {groups: [barGroup(title[state.groupBy], 'tasks', rows)]};
   }
@@ -129,22 +116,13 @@ window.AtlasDashboard = (() => {
   }
 
   function originGroups(sources) {
-    const population = Metrics.populationGroups(sources, 'origin', 10);
+    const population = Metrics.populationGroups(sources, 'origin', MAX_BARS.origin);
     const rows = population.rows.map(entry => ({
       label: entry.label,
       detail: `${number.format(entry.total)} top-level tasks`,
       segments: [{name: 'Sources', className: 'seg-source', value: entry.sources}],
       total: entry.sources,
     }));
-    if (population.rest.length) {
-      const count = population.rest.reduce((sum, entry) => sum + entry.sources, 0);
-      rows.push({
-        label: `Other (${number.format(population.rest.length)} origins)`,
-        detail: `${number.format(count)} sources`,
-        segments: [{name: 'Sources', className: 'seg-source', value: count}],
-        total: count,
-      });
-    }
     return {groups: [barGroup('Sources', 'sources', rows)]};
   }
 
@@ -215,7 +193,7 @@ window.AtlasDashboard = (() => {
     if (state.chart === 'revisions') return revisionGroups();
     if (state.chart === 'origins') return originGroups(allSources);
     if (state.chart === 'status') return statusGroups(sources, catalogCounts(), labels);
-    return populationGroups(allSources);
+    return populationGroups();
   }
 
   function driftRuns(releases) {
@@ -568,6 +546,164 @@ window.AtlasDashboard = (() => {
     holder.append(label, control);
   }
 
+  // The token input above the plot. Each chip is one dataset on the chart; the
+  // box typeaheads over every Available source by display name or source id.
+  const picker = {field: null, chips: null, input: null, suggestions: null, reset: null, active: 0};
+
+  // A selected chip is a button, so it is reachable by Tab and Enter removes it.
+  function chipFor(id) {
+    const name = state.names.get(id) || id.replace(':', ' · ');
+    const chip = node('button', undefined, 'dataset-chip');
+    chip.type = 'button';
+    chip.dataset.id = id;
+    chip.title = `${name} · ${id}`;
+    chip.setAttribute('aria-label', `Remove ${name} from the chart`);
+    chip.append(node('span', name, 'dataset-chip-name'), node('span', '×', 'dataset-chip-remove'));
+    chip.addEventListener('click', () => removeChip(id));
+    return chip;
+  }
+
+  function closeSuggestions() {
+    picker.suggestions.hidden = true;
+    picker.suggestions.replaceChildren();
+    picker.input.setAttribute('aria-expanded', 'false');
+    picker.input.removeAttribute('aria-activedescendant');
+  }
+
+  function pickerMatches() {
+    const query = picker.input.value.trim().toLowerCase();
+    if (!query) return [];
+    const chosen = new Set(state.chips || []);
+    return state.choices
+      .filter(choice => !chosen.has(choice.id))
+      .filter(choice => choice.name.toLowerCase().includes(query) || choice.id.toLowerCase().includes(query))
+      .slice(0, SUGGESTION_LIMIT);
+  }
+
+  function renderSuggestions() {
+    const matches = pickerMatches();
+    if (!matches.length) {
+      closeSuggestions();
+      return;
+    }
+    picker.active = Math.min(Math.max(picker.active, 0), matches.length - 1);
+    picker.suggestions.replaceChildren(...matches.map((choice, index) => {
+      const item = node('li', undefined, 'dataset-suggestion');
+      item.id = `dataset-suggestion-${index}`;
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', String(index === picker.active));
+      item.title = `${choice.name} · ${choice.id} · ${number.format(choice.total)} committed tasks`;
+      item.append(node('span', choice.name, 'dataset-suggestion-name'), node('span', number.format(choice.total), 'dataset-suggestion-tasks'));
+      item.addEventListener('click', () => addChip(choice.id));
+      return item;
+    }));
+    picker.suggestions.hidden = false;
+    picker.input.setAttribute('aria-expanded', 'true');
+    picker.input.setAttribute('aria-activedescendant', `dataset-suggestion-${picker.active}`);
+  }
+
+  function onPickerKey(event) {
+    const matches = pickerMatches();
+    if (event.key === 'ArrowDown' && matches.length) {
+      event.preventDefault();
+      picker.active = (picker.active + 1) % matches.length;
+      renderSuggestions();
+      return;
+    }
+    if (event.key === 'ArrowUp' && matches.length) {
+      event.preventDefault();
+      picker.active = (picker.active - 1 + matches.length) % matches.length;
+      renderSuggestions();
+      return;
+    }
+    if (event.key === 'Enter' && matches.length) {
+      event.preventDefault();
+      addChip(matches[picker.active].id);
+      return;
+    }
+    if (event.key === 'Backspace' && !picker.input.value) {
+      event.preventDefault();
+      removeChip((state.chips || [])[(state.chips || []).length - 1]);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeSuggestions();
+    }
+  }
+
+  function buildPicker() {
+    picker.field = node('div', undefined, 'dataset-token-field');
+    picker.chips = node('div', undefined, 'dataset-chips');
+    picker.chips.setAttribute('role', 'group');
+    picker.chips.setAttribute('aria-label', 'Datasets on the chart');
+    picker.input = node('input', undefined, 'dataset-input');
+    picker.input.type = 'text';
+    picker.input.id = 'dataset-search';
+    picker.input.autocomplete = 'off';
+    picker.input.placeholder = 'Add a dataset…';
+    picker.input.setAttribute('role', 'combobox');
+    picker.input.setAttribute('aria-label', 'Add a dataset to the chart');
+    picker.input.setAttribute('aria-autocomplete', 'list');
+    picker.input.setAttribute('aria-expanded', 'false');
+    picker.input.setAttribute('aria-controls', 'dataset-suggestions');
+    picker.input.addEventListener('input', () => {
+      picker.active = 0;
+      renderSuggestions();
+    });
+    picker.input.addEventListener('keydown', onPickerKey);
+    picker.suggestions = node('ul', undefined, 'dataset-suggestions');
+    picker.suggestions.id = 'dataset-suggestions';
+    picker.suggestions.setAttribute('role', 'listbox');
+    picker.suggestions.setAttribute('aria-label', 'Matching datasets');
+    picker.suggestions.hidden = true;
+    picker.reset = node('button', RESET_LABEL, 'text-button dataset-reset');
+    picker.reset.type = 'button';
+    picker.reset.setAttribute('aria-label', 'Reset the chart to the top 15 datasets');
+    picker.reset.addEventListener('click', resetChips);
+    picker.field.append(picker.chips, picker.input);
+    $('dataset-picker').append(picker.field, picker.suggestions, picker.reset);
+  }
+
+  function renderPicker() {
+    const holder = $('dataset-picker');
+    const shown = state.chart === 'population' && state.groupBy === 'source';
+    holder.hidden = !shown;
+    if (!picker.input) buildPicker();
+    if (!shown) {
+      closeSuggestions();
+      return;
+    }
+    picker.chips.replaceChildren(...(state.chips || []).map(chipFor));
+    renderSuggestions();
+  }
+
+  function commitChips() {
+    picker.input.value = '';
+    picker.active = 0;
+    renderChart();
+  }
+
+  function addChip(id) {
+    if (!id || !state.choices.some(choice => choice.id === id) || (state.chips || []).includes(id)) return;
+    state.chips = [...(state.chips || []), id];
+    commitChips();
+    picker.input.focus();
+  }
+
+  function removeChip(id) {
+    if (!id) return;
+    state.chips = (state.chips || []).filter(choice => choice !== id);
+    commitChips();
+    // The chip that held focus is gone, so the box keeps the keyboard flow.
+    if (!$('dataset-picker').hidden) picker.input.focus();
+  }
+
+  function resetChips() {
+    state.chips = Metrics.defaultSourceIds(state.data?.sources || []);
+    commitChips();
+  }
+
   function renderChart() {
     const holder = $('chart');
     const asTable = state.asTable.has(state.chart);
@@ -575,6 +711,7 @@ window.AtlasDashboard = (() => {
     $('chart-table-toggle').textContent = asTable ? 'Show as chart' : 'Show as table';
     $('chart-table-toggle').setAttribute('aria-pressed', String(asTable));
     renderGroupOptions();
+    renderPicker();
     if (state.chart === 'history') {
       const releases = history().releases || [];
       if (!releases.length) {
@@ -582,6 +719,10 @@ window.AtlasDashboard = (() => {
         return;
       }
       holder.append(asTable ? releaseTable(releases) : historyCharts());
+      return;
+    }
+    if (state.chart === 'population' && state.groupBy === 'source' && !(state.chips || []).length) {
+      holder.append(node('p', 'No dataset is on the chart. Add one above, or reset to the top 15.', 'chart-empty'));
       return;
     }
     const groups = panelData().groups;
@@ -686,6 +827,14 @@ window.AtlasDashboard = (() => {
   function render(data) {
     state.data = data;
     state.names = new Map((data.sources || []).map(row => [row.id, row.display_name || row.id]));
+    // The picker offers every dataset with a committed task release; a new
+    // payload drops chips whose dataset left the catalog and keeps a reader's
+    // selection otherwise, including an emptied one.
+    state.choices = Metrics.sourceChoices(data.sources || []);
+    const known = new Set(state.choices.map(choice => choice.id));
+    state.chips = state.chips === null
+      ? Metrics.defaultSourceIds(data.sources || [])
+      : state.chips.filter(id => known.has(id));
     // Every tile, chart and table cell reads the same canonical arithmetic; a
     // served payload that disagrees with itself is reported instead of drawn.
     const errors = Metrics.reconcile(data);
