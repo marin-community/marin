@@ -52,6 +52,9 @@ from experiments.evaluation.evals import DAYTONA_EVAL_SECRET, HarborDefinition, 
 from experiments.evaluation.launch import LaunchSpec, build_evaluation_steps, prepare_evaluation_batch
 from experiments.evaluation.models import models
 
+GITHUB_ARCHIVE_HOST = "codeload.github.com"
+"""The host every commit-addressed GitHub archive in a curated declaration grants."""
+
 
 @pytest.fixture
 def submitted_batches(monkeypatch):
@@ -579,10 +582,10 @@ def test_relaunch_matches_records_without_a_request_deadline(tmp_path, request_t
     ("agent_selection", "expected_hosts"),
     [
         (None, set()),
-        (EvaluationSelection(benchmark="terminal-bench-2.1"), {"codeload.github.com"}),
+        (EvaluationSelection(benchmark="terminal-bench-2.1"), {GITHUB_ARCHIVE_HOST}),
         (
             EvaluationSelection(benchmark="ot-tblite", protocol="campaign-2026-09-25"),
-            {"codeload.github.com"},
+            {GITHUB_ARCHIVE_HOST},
         ),
     ],
 )

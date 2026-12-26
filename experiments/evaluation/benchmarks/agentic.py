@@ -49,6 +49,7 @@ from experiments.evaluation.benchmarks.swebench_pro import (
 from experiments.evaluation.benchmarks.terminal_bench import (
     TERMINAL_BENCH_2_1_ARCHIVE_SHA256,
     TERMINAL_BENCH_2_1_COMMIT,
+    TERMINAL_BENCH_2_1_REPOSITORY,
 )
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.post_training.task_curation.source import RlDataSource
@@ -219,7 +220,7 @@ TERMINAL_BENCH_2_1 = HarborDataset(
     title="Terminal-Bench 2.1",
     # The 89-task tree at the pinned commit; the Harbor Hub release URL no longer serves the pinned bytes.
     source=github_packages(
-        "harbor-framework/terminal-bench-2-1",
+        TERMINAL_BENCH_2_1_REPOSITORY,
         TERMINAL_BENCH_2_1_COMMIT,
         TERMINAL_BENCH_2_1_ARCHIVE_SHA256,
         root="tasks",
