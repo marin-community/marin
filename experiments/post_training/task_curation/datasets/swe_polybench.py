@@ -68,7 +68,7 @@ LICENSE = "mit"
 RELEASE_IMAGE = "ghcr.io/timesler/swe-polybench.eval.x86_64.{instance}"
 IMAGE_TAGS = ("v1.1", "v1.0", "latest")
 """The tags the release published, newest first; the first that resolves is pinned."""
-VERSION = "2026.12.26.2"
+VERSION = "2026.12.26.3"
 GRADE_SCRIPT = "swe_polybench_grade.py"
 WORKDIR = "/testbed"
 BASE_COMMIT_FILE = "/tmp/swe-polybench-base-commit"
@@ -305,7 +305,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
             command_semantics=CommandSemantics.LINUX_PROCESS,
             docker_image=f"{RELEASE_IMAGE.format(instance=state.instance_id.lower())}@{image.digest}",
             working_directory=state.workdir,
-            setup_commands=(_setup_command(state.workdir),),
+            setup_commands=(_setup_command(state.workdir, state.base_commit),),
             network=NetworkPolicy.ALLOW,
             capabilities=("shell", "filesystem"),
             cpus=MACHINE_CPUS,
@@ -335,14 +335,22 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     return task
 
 
-def _setup_command(workdir: str) -> str:
-    """Record the tree the image starts on, which the verifier restores the hidden tests onto."""
+def _setup_command(workdir: str, base_commit: str) -> str:
+    """Check the tree out at the released commit and record it for the verifier.
+
+    The release's images carry their own checkout, so this is normally a no-op; images whose checkout
+    sits elsewhere are moved back to the commit the row's test patch and gold patch were measured
+    against. Older images ship the repository without its Git directory, so setup records that and the
+    verifier applies the hidden tests without restoring the tree.
+    """
     return "\n".join(
         [
-            "set -eu",
+            "set -u",
             f"cd {workdir}",
-            f"git config --global --add safe.directory {workdir} || true",
-            f"git rev-parse HEAD > {BASE_COMMIT_FILE}",
+            f"git config --global --add safe.directory {workdir} 2>/dev/null || true",
+            f"if git cat-file -e {base_commit}^{{commit}} 2>/dev/null; then "
+            f"git checkout --force --quiet {base_commit} 2>/dev/null || true; fi",
+            f"git rev-parse HEAD > {BASE_COMMIT_FILE} 2>/dev/null || echo missing > {BASE_COMMIT_FILE}",
         ]
     )
 

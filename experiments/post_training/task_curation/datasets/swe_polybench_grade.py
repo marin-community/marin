@@ -11,197 +11,229 @@ id was reported as passing and no released pass-to-pass id was reported as faili
 
 The release assigns a different test runner and therefore a different id convention to each
 repository: Mocha's ``fullTitle``, Jest's ``file->fullName`` or ``file->title``, TAP's numbered
-``ok`` lines, and Bazel's per-target summary lines. Every test the report establishes is recorded with
-all the spellings the release uses for that runner, so a row's ids match whichever convention the
-release recorded them in.
+``ok`` lines, and Bazel's per-target summary lines. Each reported test is recorded under every spelling
+the release uses for that runner, so a row's ids match whichever convention it recorded them in.
+
+The released images span a decade of base images, so this script runs on Python 3.4 and later and
+treats a missing Git checkout as an image that only supports patching by ``patch``. It prints its
+report, and the head of the suite output when it fails, so a control failure explains itself.
 
 Usage: ``swe_polybench_grade.py TESTS_DIR WORKDIR [LOG_DIR]`` with ``config.json`` beside this script.
 """
 
-from __future__ import annotations
-
 import json
+import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+import tempfile
+import time
 
 TESTBED = "/testbed"
 DEFAULT_LOG_DIR = "/logs/verifier"
-TEST_PATCH_FILE = "/tmp/swe-polybench-test.patch"
+TEST_PATCH_FILE = os.path.join(tempfile.gettempdir(), f"swe-polybench-test.{os.getpid()}.patch")
+"""Unique per grader process, so two graders sharing a sandbox cannot race."""
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+TAP = re.compile(r"^(not ok|ok)\s+(\d+)\s*(?:-\s*)?(.*?)(?:\s+#.*)?$")
+BAZEL_STATUS = re.compile(r"^(//\S+)\s+(PASSED|FAILED|NO STATUS|TIMEOUT)\b", re.MULTILINE)
+BAZEL_SUMMARY = re.compile(r"^(\S+)\s+\.\.\.\s+(PASSED|FAILED)\b", re.MULTILINE)
+OUTPUT_HEAD_LINES = 40
+OUTPUT_HEAD_CHARS = 6000
 
 
-def strip_ansi(text: str) -> str:
+def strip_ansi(text):
     return ANSI.sub("", text)
 
 
-def json_objects(text: str, anchor: str) -> list[dict]:
-    """Every JSON object ``text`` holds that starts at ``anchor``, in order of appearance."""
-    decoder = json.JSONDecoder()
-    found: list[dict] = []
-    start = 0
-    while (index := text.find(anchor, start)) != -1:
-        try:
-            payload, end = decoder.raw_decode(text, index)
-        except ValueError:
-            start = index + 1
-            continue
-        if isinstance(payload, dict):
-            found.append(payload)
-        start = end
-    return found
+def json_object_after(text, anchor):
+    """The first complete JSON object that starts at ``anchor``, or ``None``.
+
+    Scans for the matching closing brace outside strings so an older interpreter's ``raw_decode``
+    signature is not required.
+    """
+    start = text.find(anchor)
+    while start != -1:
+        depth = 0
+        in_string = False
+        escaped = False
+        for index in range(start, len(text)):
+            character = text[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif character == "\\":
+                    escaped = True
+                elif character == '"':
+                    in_string = False
+                continue
+            if character == '"':
+                in_string = True
+            elif character in "{[":
+                depth += 1
+            elif character in "}]":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        return json.loads(text[start : index + 1])
+                    except ValueError:
+                        break
+        start = text.find(anchor, start + 1)
+    return None
 
 
-def path_aliases(path: str) -> set[str]:
+def path_aliases(path):
     """The spellings a report and a released id may use for the same file."""
     aliases = {path}
     if path.startswith(TESTBED + "/"):
         aliases.add(path[len(TESTBED) + 1 :])
     elif path and not path.startswith("/"):
-        aliases.add(f"{TESTBED}/{path}")
+        aliases.add(TESTBED + "/" + path)
     return aliases
 
 
-def add(records: dict[str, set[str]], name: str, status: str) -> None:
-    if name:
-        records.setdefault(name, set()).add(status)
+def record(records, name, status):
+    if not name:
+        return
+    records.setdefault(name, set()).add(status)
 
 
-def record_title(records: dict[str, set[str]], file_name: str, title: str, status: str, separator: str) -> None:
+def record_title(records, file_name, title, status, separator):
     """Record one reported test under every file spelling, both joined and bare."""
-    if title:
-        for file_alias in path_aliases(file_name) if file_name else {""}:
-            if file_alias:
-                add(records, f"{file_alias}{separator}{title}", status)
-            add(records, title, status)
+    if not title:
+        return
+    aliases = path_aliases(file_name) if file_name else [""]
+    for alias in aliases:
+        if alias:
+            record(records, alias + separator + title, status)
+        record(records, title, status)
 
 
-def jest_records(text: str) -> tuple[dict[str, set[str]], bool]:
+def jest_records(text):
     """Jest's JSON report: ``testResults[].name`` plus each assertion's ``fullName`` and ``title``."""
-    records: dict[str, set[str]] = {}
-    for payload in json_objects(text, '{"numFailedTestSuites"'):
-        suites = payload.get("testResults")
-        if not isinstance(suites, list):
+    payload = json_object_after(text, '{"numFailedTestSuites"')
+    if payload is None or not isinstance(payload.get("testResults"), list):
+        return {}, False
+    records = {}
+    for suite in payload["testResults"]:
+        if not isinstance(suite, dict):
             continue
-        for suite in suites:
-            if not isinstance(suite, dict):
+        file_name = str(suite.get("name") or "")
+        for assertion in suite.get("assertionResults") or ():
+            if not isinstance(assertion, dict):
                 continue
-            file_name = str(suite.get("name") or "")
-            for assertion in suite.get("assertionResults") or ():
-                if not isinstance(assertion, dict):
-                    continue
-                status = str(assertion.get("status") or "")
-                if status not in {"passed", "failed"}:
-                    continue
-                for title in (assertion.get("fullName"), assertion.get("title")):
-                    record_title(records, file_name, str(title or ""), status, "->")
-        return records, True
-    return records, False
+            status = str(assertion.get("status") or "")
+            if status not in ("passed", "failed"):
+                continue
+            for title in (assertion.get("fullName"), assertion.get("title")):
+                record_title(records, file_name, str(title or ""), status, "->")
+    return records, True
 
 
-def mocha_records(text: str) -> tuple[dict[str, set[str]], bool]:
+def mocha_records(text):
     """Mocha's JSON report: ``passes``/``failures``, or ``tests``, with a ``fullTitle`` and usually a ``file``."""
-    records: dict[str, set[str]] = {}
-    for payload in json_objects(text, '{"stats"'):
-        if not isinstance(payload.get("passes"), list) or not isinstance(payload.get("failures"), list):
+    payload = json_object_after(text, '{"stats"')
+    if payload is None:
+        return {}, False
+    reported = []
+    if isinstance(payload.get("passes"), list) and isinstance(payload.get("failures"), list):
+        reported.extend([(test, "passed") for test in payload["passes"]])
+        reported.extend([(test, "failed") for test in payload["failures"]])
+    if isinstance(payload.get("tests"), list) and payload["tests"]:
+        reported = [
+            (test, str(test.get("status") or ""))
+            for test in payload["tests"]
+            if isinstance(test, dict) and test.get("status") in ("passed", "failed")
+        ]
+    records = {}
+    for test, status in reported:
+        if not isinstance(test, dict):
             continue
-        reported = [(test, "passed") for test in payload["passes"]] + [(test, "failed") for test in payload["failures"]]
-        tests = payload.get("tests")
-        if isinstance(tests, list) and tests:
-            reported = [
-                (test, str(test.get("status") or ""))
-                for test in tests
-                if isinstance(test, dict) and test.get("status") in {"passed", "failed"}
-            ]
-        for test, status in reported:
-            if not isinstance(test, dict):
-                continue
-            title = str(test.get("fullTitle") or "")
-            file_name = str(test.get("file") or "")
-            record_title(records, file_name, title, status, "->")
-            if file_name and title:
-                for alias in path_aliases(file_name):
-                    add(records, f"{alias} {title}", status)
-        return records, True
-    return records, False
+        title = str(test.get("fullTitle") or "")
+        file_name = str(test.get("file") or "")
+        record_title(records, file_name, title, status, "->")
+        if file_name and title:
+            for alias in path_aliases(file_name):
+                record(records, alias + " " + title, status)
+    return records, True
 
 
-TAP_RE = re.compile(r"^(not ok|ok)\s+(\d+)\s*(?:-\s*)?(.*?)(?:\s+#.*)?$")
-
-
-def tap_records(text: str) -> tuple[dict[str, set[str]], bool]:
+def tap_records(text):
     """TAP output: ``ok <n> <name>``, which the release records with the plan number included."""
-    records: dict[str, set[str]] = {}
+    records = {}
     found = False
     for line in strip_ansi(text).splitlines():
-        match = TAP_RE.match(line.strip())
+        match = TAP.match(line.strip())
         if match is None:
             continue
         found = True
         status = "passed" if match.group(1) == "ok" else "failed"
         number, name = match.group(2), match.group(3).strip()
         if name:
-            add(records, f"{number} {name}", status)
-            add(records, name, status)
+            record(records, number + " " + name, status)
+            record(records, name, status)
     return records, found
 
 
-BAZEL_PATTERNS = (
-    re.compile(r"^(//\S+)\s+(PASSED|FAILED|NO STATUS|TIMEOUT)\b", re.MULTILINE),
-    re.compile(r"^(\S+)\s+\.\.\.\s+(PASSED|FAILED)\b", re.MULTILINE),
-)
-
-
-def bazel_records(text: str) -> tuple[dict[str, set[str]], bool]:
+def bazel_records(text):
     """Bazel's summary names a target ``//path:target``, which the release records as ``/path:target``."""
-    records: dict[str, set[str]] = {}
+    records = {}
     found = False
     cleaned = strip_ansi(text)
-    for pattern in BAZEL_PATTERNS:
+    for pattern in (BAZEL_STATUS, BAZEL_SUMMARY):
         for match in pattern.finditer(cleaned):
             target, verdict = match.group(1), match.group(2)
-            if verdict in {"NO STATUS", "TIMEOUT"}:
+            if verdict in ("NO STATUS", "TIMEOUT"):
                 continue
             found = True
             status = "passed" if verdict == "PASSED" else "failed"
-            add(records, target, status)
-            add(records, target[1:] if target.startswith("//") else target, status)
+            record(records, target, status)
+            record(records, target[1:] if target.startswith("//") else target, status)
     return records, found
 
 
-PARSERS = {"jest": jest_records, "mocha": mocha_records, "tap": tap_records, "bazel": bazel_records}
+PARSERS = {
+    "jest": jest_records,
+    "mocha": mocha_records,
+    "tap": tap_records,
+    "bazel": bazel_records,
+}
 
 
-def observed_records(text: str, preferred: str) -> dict[str, set[str]]:
+def observed_records(text, preferred):
     """Read the row's runner report, trying the repository's own runner before any other.
 
-    A row's repository fixes its runner, so the first parser that finds a report is the one that
-    graded the run. The others exist because a repository's runner can also emit another runner's
-    report, such as Mocha's TAP output, when the test command selects it.
+    A row's repository fixes its runner, so the first parser that finds a report is the one that graded
+    the run. The others exist because a repository's runner can also emit another runner's report, such
+    as Mocha's TAP output, when the test command selects it.
     """
-    for name in (preferred, *(candidate for candidate in PARSERS if candidate != preferred)):
+    ordered = [preferred] + [name for name in PARSERS if name != preferred]
+    for name in ordered:
         records, found = PARSERS[name](text)
         if found:
             return records
     return {}
 
 
-def write_reward(log_dir: Path, reward: int, report_lines: list[str]) -> None:
-    log_dir.mkdir(parents=True, exist_ok=True)
-    (log_dir / "reward.txt").write_text(f"{reward}\n", encoding="utf-8")
-    (log_dir / "control_report.txt").write_text(
-        "\n".join(report_lines) + ("\n" if report_lines else ""), encoding="utf-8"
-    )
+def write_text(path, text):
+    directory = os.path.dirname(path)
+    if directory and not os.path.isdir(directory):
+        os.makedirs(directory)
+    with open(path, "w") as handle:
+        handle.write(text)
 
 
-def test_patch_paths(patch: str) -> list[str]:
+def write_reward(log_dir, reward, report_lines):
+    write_text(os.path.join(log_dir, "reward.txt"), f"{reward}\n")
+    write_text(os.path.join(log_dir, "control_report.txt"), "\n".join(report_lines) + ("\n" if report_lines else ""))
+
+
+def test_patch_paths(patch):
     """The paths a unified diff rewrites, from its ``diff --git a/... b/...`` headers."""
-    paths: list[str] = []
+    paths = []
     for line in patch.splitlines():
         if not line.startswith("diff --git "):
             continue
-        parts = line.partition("diff --git ")[2].split()
+        parts = line[len("diff --git ") :].split()
         if len(parts) != 2:
             continue
         candidate = parts[1][2:] if parts[1].startswith("b/") else parts[1]
@@ -210,99 +242,120 @@ def test_patch_paths(patch: str) -> list[str]:
     return paths
 
 
-def run(command: list[str], *, cwd: str | None = None, stdin: str | None = None, timeout: float | None = None) -> int:
+def run(command, cwd=None, timeout_seconds=None):
+    """Run ``command``, returning its (exit status, combined output)."""
+    started = time.time()
     try:
-        completed = subprocess.run(
-            command,
-            cwd=cwd,
-            input=None if stdin is None else stdin.encode(),
-            capture_output=True,
-            timeout=timeout,
-        )
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return 127
-    return completed.returncode
+        process = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError:
+        return 127, ""
+    while process.poll() is None:
+        if timeout_seconds is not None and time.time() - started > timeout_seconds:
+            process.kill()
+            process.communicate()
+            return 124, ""
+        time.sleep(0.2)
+    return process.returncode, process.communicate()[0].decode("utf-8", "replace")
 
 
-def restore_test_files(workdir: str, commit: str, paths: list[str], report: list[str]) -> None:
+def restore_test_files(workdir, commit, paths, report):
     """Put every path the test patch rewrites back to the tree the task started on."""
     for path in paths:
-        if run(["git", "-C", workdir, "cat-file", "-e", f"{commit}:{path}"]) == 0:
-            if run(["git", "-C", workdir, "checkout", "--force", commit, "--", path]) != 0:
+        status, _ = run(["git", "-C", workdir, "cat-file", "-e", commit + ":" + path])
+        if status == 0:
+            restored, _ = run(["git", "-C", workdir, "checkout", "--force", commit, "--", path])
+            if restored != 0:
                 report.append(f"could not restore {path} from {commit}")
             continue
-        absolute = Path(workdir, path)
-        if absolute.exists():
-            absolute.unlink()
+        absolute = os.path.join(workdir, path)
+        if os.path.exists(absolute):
+            os.remove(absolute)
             report.append(f"removed the untracked test file {path}")
 
 
-def apply_patch(workdir: str, patch: str, report: list[str]) -> bool:
+def apply_patch(workdir, patch, report):
     if not patch.strip():
         report.append("the released test patch is empty")
         return False
-    Path(TEST_PATCH_FILE).write_text(patch, encoding="utf-8")
-    if run(["git", "-C", workdir, "apply", "--whitespace=nowarn", "-"], stdin=patch) == 0:
+    write_text(TEST_PATCH_FILE, patch)
+    status, output = run(["git", "-C", workdir, "apply", "--whitespace=nowarn", TEST_PATCH_FILE])
+    if status == 0:
         return True
-    if run(["git", "-C", workdir, "apply", "--3way", "--whitespace=nowarn", "-"], stdin=patch) == 0:
-        return True
-    if run(["patch", "-p1", "--batch", "--fuzz=5", "-i", TEST_PATCH_FILE], cwd=workdir) == 0:
+    status, output = run(["patch", "-p1", "--batch", "--fuzz=5", "-i", TEST_PATCH_FILE], cwd=workdir)
+    if status == 0:
         return True
     report.append("the released test patch does not apply to the started tree")
+    report.extend(output.splitlines()[:5])
     return False
 
 
-def run_suite(workdir: str, command: str, timeout_seconds: float) -> str:
-    """Run the row's own test command, bounded, and return its combined output."""
-    shell = ["bash", "-c", command]
-    if run(["/bin/sh", "-c", "command -v timeout >/dev/null 2>&1"]) == 0:
-        completed = subprocess.run(
-            ["timeout", "--kill-after=30", str(int(timeout_seconds)), *shell],
-            cwd=workdir,
-            capture_output=True,
-        )
-        return completed.stdout.decode(errors="replace") + completed.stderr.decode(errors="replace")
-    try:
-        completed = subprocess.run(shell, cwd=workdir, capture_output=True, timeout=timeout_seconds)
-    except subprocess.TimeoutExpired as expired:
-        return (expired.stdout or b"").decode(errors="replace") + (expired.stderr or b"").decode(errors="replace")
-    return completed.stdout.decode(errors="replace") + completed.stderr.decode(errors="replace")
+def suite_command(command, timeout_seconds):
+    """Bound the suite with ``timeout`` when the image has it."""
+    status, _ = run(["/bin/sh", "-c", "command -v timeout >/dev/null 2>&1"])
+    if status == 0:
+        return ["timeout", "--kill-after=30", str(int(timeout_seconds)), "bash", "-c", command]
+    return ["bash", "-c", command]
 
 
-def main() -> int:
-    tests_dir = Path(sys.argv[1] if len(sys.argv) > 1 else "/tests")
+def output_head(output):
+    """The head of the suite output, so a failed control reports what the runner said."""
+    lines = output.splitlines()[:OUTPUT_HEAD_LINES]
+    head = "\n".join(lines)
+    return head[:OUTPUT_HEAD_CHARS]
+
+
+def main():
+    tests_dir = sys.argv[1] if len(sys.argv) > 1 else "/tests"
     workdir = sys.argv[2] if len(sys.argv) > 2 else TESTBED
-    log_dir = Path(sys.argv[3] if len(sys.argv) > 3 else DEFAULT_LOG_DIR)
-    config = json.loads((tests_dir / "config.json").read_text(encoding="utf-8"))
+    log_dir = sys.argv[3] if len(sys.argv) > 3 else DEFAULT_LOG_DIR
+    with open(os.path.join(tests_dir, "config.json")) as handle:
+        config = json.load(handle)
     fail_to_pass = [str(value) for value in config["fail_to_pass"]]
     pass_to_pass = [str(value) for value in config["pass_to_pass"]]
-    report: list[str] = []
 
-    if not Path(workdir, ".git").exists():
-        write_reward(log_dir, 0, [f"no git checkout at {workdir}"])
-        return 0
+    record_path = str(config["base_commit_file"])
+    starting_commit = str(config["base_commit"])
+    if os.path.exists(record_path):
+        with open(record_path) as handle:
+            recorded = handle.read().strip()
+        if recorded and recorded != "missing":
+            starting_commit = recorded
 
-    record = Path(config["base_commit_file"])
-    starting_commit = record.read_text().strip() if record.exists() else str(config["base_commit"])
     test_patch = str(config["test_patch"])
-    restore_test_files(workdir, starting_commit, test_patch_paths(test_patch), report)
+    report = []
+    has_git = os.path.isdir(os.path.join(workdir, ".git"))
+    if has_git:
+        restore_test_files(workdir, starting_commit, test_patch_paths(test_patch), report)
+    else:
+        report.append(f"no git checkout at {workdir}; applying the hidden tests without restoring the tree")
     if not apply_patch(workdir, test_patch, report):
-        write_reward(log_dir, 0, [*report, "the hidden tests could not be applied, so the row is unresolved"])
+        report.insert(0, "the hidden tests could not be applied, so the row is unresolved")
+        finish(log_dir, 0, report)
         return 0
 
-    output = run_suite(workdir, str(config["test_command"]), float(config.get("timeout_seconds") or 1200))
-    log_dir.mkdir(parents=True, exist_ok=True)
-    (log_dir / "test_output.txt").write_text(output, encoding="utf-8")
+    status, output = run(
+        suite_command(str(config["test_command"]), float(config.get("timeout_seconds") or 1200)), cwd=workdir
+    )
+    write_text(os.path.join(log_dir, "test_output.txt"), output)
 
     observed = observed_records(output, str(config.get("parser") or "mocha"))
-    passed = {name for name, statuses in observed.items() if "passed" in statuses and "failed" not in statuses}
-    failed = {name for name, statuses in observed.items() if "failed" in statuses}
+    passed = set(name for name, statuses in observed.items() if "passed" in statuses and "failed" not in statuses)
+    failed = set(name for name, statuses in observed.items() if "failed" in statuses)
     missing = [name for name in fail_to_pass if name not in passed]
     broken = [name for name in pass_to_pass if name in failed]
     report.extend(f"F2P\tmissing\t{name}" for name in missing)
     report.extend(f"P2P\tfailed\t{name}" for name in broken)
-    write_reward(log_dir, 1 if fail_to_pass and not missing and not broken else 0, report)
+    if missing or broken:
+        report.append(f"suite exit {status}; observed {len(passed)} passed and {len(failed)} failed ids")
+        report.append("--- suite output head ---")
+        report.extend(output_head(output).splitlines())
+    finish(log_dir, 1 if fail_to_pass and not missing and not broken else 0, report)
     return 0
+
+
+def finish(log_dir, reward, report):
+    write_reward(log_dir, reward, report)
+    sys.stdout.write("\n".join(report) + "\n")
 
 
 if __name__ == "__main__":
