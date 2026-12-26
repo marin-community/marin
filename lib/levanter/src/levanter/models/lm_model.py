@@ -282,6 +282,11 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
         pass
 
     @property
+    def inference_cache_axis_resources(self) -> ResourceMapping:
+        """Return model-required overrides for the inference cache's named axes."""
+        return {}
+
+    @property
     def Pos(self) -> Axis:
         return self.config.max_Pos
 
