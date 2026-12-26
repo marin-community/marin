@@ -7,6 +7,7 @@ from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
     acecode_89k,
     big_math,
+    binprey_x86_vectors,
     bixbench_instruction_following_fixes,
     campaign_releases,
     crosscode_python,
@@ -120,6 +121,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *tasktrove_repositories.sources(),
         *crosscode_python.sources(),
         *decompile_eval.sources(),
+        *binprey_x86_vectors.sources(),
         *tasktrove_math.sources(),
         *tasktrove_judged.sources(),
         *tasktrove_qa.sources(),

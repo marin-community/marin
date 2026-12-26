@@ -149,10 +149,12 @@ class SourceOrigin(StrEnum):
     """Upstream provider; internal campaigns belong in build_path."""
 
     AI_MO = "AI-MO"
+    AML_HUG = "AmL-hug"
     ASDIV = "ASDiv"
     ALLENAI = "AllenAI"
     ANTHROPIC = "Anthropic"
     BAIDU_FRONTIER_RESEARCH = "baidu-frontier-research"
+    BINPREY = "BinPrey"
     BIRDSQL = "birdsql"
     BYTEDTSINGHUA_SIA = "BytedTsinghua-SIA"
     CHILLED = "ChilleD"
