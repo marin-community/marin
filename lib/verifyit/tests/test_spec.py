@@ -168,3 +168,16 @@ def test_judge_label_tables_reject_non_numbers():
         parse_spec('mode = "judge"\nlabel_scores = { yes = "1" }\n')
     with pytest.raises(ValueError, match="expects a table of number tables"):
         parse_spec('mode = "judge"\nlabel_metrics = { yes = 2 }\n')
+
+
+@pytest.mark.parametrize(
+    "stored,current",
+    [
+        ("answer_line", "final_choice"),
+        ("supergpqa_reference", "supergpqa_benchmark"),
+        ("medmcqa_cot_reference", "medmcqa_benchmark"),
+    ],
+)
+def test_stored_mcq_extraction_names_upgrade_to_the_current_names(stored, current):
+    spec = spec_from_table({"mode": "mcq", "expected": "A", "options": 4, "extraction": stored})
+    assert spec.extraction.value == current
