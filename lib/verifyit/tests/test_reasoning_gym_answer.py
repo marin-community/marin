@@ -611,3 +611,12 @@ def test_in_process_entrypoint_rejects_a_dataset_without_a_scorer():
     verdict = grade_candidate(spec, "x", {spec.entry: json.dumps(entry).encode()})
 
     assert verdict.status is Status.INVALID_TASK
+
+
+def test_in_process_entrypoint_reports_a_deeply_nested_entry_as_a_task_defect():
+    spec = ReasoningGymSpec(dataset=NEEDLE_ENTRY["metadata"]["source_dataset"])
+    nested = ('{"metadata": ' + "[" * 100_000 + "]" * 100_000 + "}").encode()
+
+    verdict = grade_candidate(spec, "Richard", {spec.entry: nested})
+
+    assert verdict.status is Status.INVALID_TASK

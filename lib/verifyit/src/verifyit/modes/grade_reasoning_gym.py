@@ -62,7 +62,9 @@ def _decode_entry(text: str, name: str) -> dict:
     try:
         entry = json.loads(text, object_pairs_hook=unique_object)
         json.dumps(entry, allow_nan=False)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
+        # A document nested past the interpreter's limit cannot be decoded at all; it is malformed
+        # task data, not a failure of the grader.
         raise InvalidTask(f"reasoning-gym entry {name} is not JSON: {error}") from error
     if not isinstance(entry, dict) or "metadata" not in entry:
         raise InvalidTask(f"reasoning-gym entry {name} must be an object with a metadata field")
