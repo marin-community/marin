@@ -8,7 +8,8 @@ value, ``predicted_action`` the final function calls and ``reasoning_markup`` a 
 Files a specification names, such as a JSON Schema or a generated reasoning-gym entry, come from
 ``resources`` keyed by their path relative to the tests directory. Modes that execute a program or
 call a model run only through the file grader. An in-process grader that parses candidate text, as
-reasoning-gym does, states in its module that the caller owns isolation.
+reasoning-gym does, runs one score in a child process under a deadline and states that bound in its
+module.
 """
 
 from collections.abc import Mapping

@@ -620,3 +620,13 @@ def test_in_process_entrypoint_reports_a_deeply_nested_entry_as_a_task_defect():
     verdict = grade_candidate(spec, "Richard", {spec.entry: nested})
 
     assert verdict.status is Status.INVALID_TASK
+
+
+def test_in_process_grading_bounds_a_reply_the_scorer_cannot_finish(monkeypatch):
+    monkeypatch.setattr(grade_reasoning_gym, "SCORE_PROCESS_TIMEOUT", 1)
+    entry = reasoning_gym.create_dataset("polynomial_multiplication", size=1, seed=7)[0]
+    spec = ReasoningGymSpec(dataset="polynomial_multiplication")
+
+    verdict = grade_candidate(spec, "9**9**9", {spec.entry: json.dumps(entry).encode()})
+
+    assert verdict.status is Status.INFRA_ERROR
