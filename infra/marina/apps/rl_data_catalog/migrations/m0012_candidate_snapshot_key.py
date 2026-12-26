@@ -41,6 +41,4 @@ def upgrade(connection: Connection) -> None:
     if _primary_key_columns(connection, CANDIDATES_TABLE) == SNAPSHOT_KEY:
         return
     connection.execute(text(f"ALTER TABLE {CANDIDATES_TABLE} DROP CONSTRAINT IF EXISTS {CANDIDATES_TABLE}_pkey"))
-    connection.execute(
-        text(f"ALTER TABLE {CANDIDATES_TABLE} ADD PRIMARY KEY (seed_load_id, candidate_id)")
-    )
+    connection.execute(text(f"ALTER TABLE {CANDIDATES_TABLE} ADD PRIMARY KEY (seed_load_id, candidate_id)"))
