@@ -3,6 +3,12 @@
 
 """Source-data repairs run before conversion and record what they changed."""
 
+import hashlib
+import json
+
+import pytest
+
+from experiments.post_training.task_curation.datasets.nemotron_ultra.repair_release import repair_release
 from experiments.post_training.task_curation.datasets.nemotron_ultra.repairs import repair_blend_row
 from experiments.post_training.task_curation.tests.ultra_rows import (
     COUNT_SCHEMA,
@@ -72,3 +78,26 @@ def test_a_tool_call_row_without_other_defects_is_copied_unchanged():
     repaired, changes = repair_blend_row(row)
     assert repaired == row
     assert changes == ()
+
+
+def test_the_repaired_release_refuses_to_overwrite_its_files(tmp_path):
+    row = ultra_row(
+        "ultra_sft_step3200_stem_mcqa",
+        "mcqa_simple_agent",
+        "Choose {answer_letter}.",
+        options=[{"A": "3"}, {"B": "4"}],
+        expected_answer="B",
+    )
+    source = tmp_path / "blend.jsonl"
+    source.write_text(json.dumps(row) + "\n")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    destination = tmp_path / "release.jsonl"
+    repair_release(source, destination, expected_sha256=digest)
+    assert destination.exists()
+    assert destination.with_suffix(".manifest.json").exists()
+    with pytest.raises(FileExistsError):
+        repair_release(source, destination, expected_sha256=digest)
+    stray = tmp_path / "partial.jsonl"
+    stray.with_suffix(".manifest.json").write_text("{}")
+    with pytest.raises(FileExistsError):
+        repair_release(source, stray, expected_sha256=digest)

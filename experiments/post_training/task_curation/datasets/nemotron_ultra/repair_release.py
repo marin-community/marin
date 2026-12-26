@@ -43,7 +43,8 @@ def repair_release(source: Path, destination: Path, *, expected_sha256: str) -> 
     """Write the repaired JSONL beside a manifest, refusing to overwrite an existing release."""
     if hashlib.sha256(source.read_bytes()).hexdigest() != expected_sha256:
         raise ValueError(f"{source} differs from the pinned blend file")
-    if destination.exists():
+    manifest = destination.with_suffix(".manifest.json")
+    if destination.exists() or manifest.exists():
         raise FileExistsError(f"Refusing to overwrite existing release: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     lines, changes = repaired_lines(source)
@@ -54,7 +55,7 @@ def repair_release(source: Path, destination: Path, *, expected_sha256: str) -> 
         os.link(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
-    destination.with_suffix(".manifest.json").write_text(
+    manifest.write_text(
         json.dumps({"source_sha256": expected_sha256, "rows": len(lines), "changes": changes}, indent=2) + "\n"
     )
 
