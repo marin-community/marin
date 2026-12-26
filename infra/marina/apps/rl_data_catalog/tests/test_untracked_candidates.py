@@ -15,7 +15,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 from infra.marina.apps.rl_data_catalog.migrate import apply_migrations
-from infra.marina.apps.rl_data_catalog.seed_untracked_candidates import candidate_table
+from infra.marina.apps.rl_data_catalog.seed_untracked_candidates import apply_commands, candidate_table
 from infra.marina.apps.rl_data_catalog.server.app import create_api
 from infra.marina.apps.rl_data_catalog.untracked_candidates import (
     INPUT_CANDIDATES,
@@ -249,6 +249,75 @@ def _candidate(
         provenance=(Provenance(CandidateInput.QUEUE, "queued"),),
         priority=priority,
     )
+
+
+def _apply(tmp_path, *, served: str | None) -> list[str]:
+    return apply_commands(
+        app_id="app-id",
+        load_id="load-new",
+        summary={"atlas_load_id": "atlas-1", "atlas_main_commit": "abc", "summary": {"inputs": []}},
+        parquet_path=tmp_path / "candidates.parquet",
+        origin="https://public.applets.marina.oa.dev",
+        served_load_id=served,
+    )
+
+
+def test_apply_commands_stage_rows_before_the_load_switches(tmp_path) -> None:
+    commands = _apply(tmp_path, served="load-old")
+    assert [command.split()[4] for command in commands] == [
+        "sql",
+        "table",
+        "sql",
+        "sql",
+        "sql",
+    ]
+    assert "DELETE FROM atlas_v2_untracked_candidates WHERE seed_load_id =" in commands[0]
+    assert "INSERT INTO atlas_v2_untracked_candidate_loads" in commands[2]
+    assert "FROM atlas_v2_untracked_candidates WHERE seed_load_id <>" in commands[3]
+
+
+def test_apply_commands_keep_served_rows_when_the_snapshot_is_unchanged(tmp_path) -> None:
+    commands = _apply(tmp_path, served="load-new")
+    assert not any("table load" in command for command in commands)
+    assert not any("DELETE FROM atlas_v2_untracked_candidates WHERE seed_load_id =" in command for command in commands)
+    assert "INSERT INTO atlas_v2_untracked_candidate_loads" in commands[0]
+
+
+def test_candidate_snapshot_key_admits_a_staged_snapshot(database_url: str) -> None:
+    app = f"candidate_staging_{uuid4().hex[:8]}"
+    engine = engine_for(UrlDatabase(url=database_url), app)
+    provenance = json.dumps([{"input": INPUT_QUEUE, "detail": "queued"}])
+    with engine.begin() as connection:
+        apply_migrations(connection)
+        for load_id, candidate_id in (("old", "uc-shared"), ("old", "uc-dropped"), ("new", "uc-shared")):
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_v2_untracked_candidates "
+                    "(candidate_id, name, source_key, origin_url, proposed_use, rationale, provenance, seed_load_id) "
+                    "VALUES (:candidate_id, 'Shared', 'shared', NULL, 'RL', 'why', :provenance, :load_id)"
+                ),
+                {"candidate_id": candidate_id, "provenance": provenance, "load_id": load_id},
+            )
+        for load_id in ("old", "new"):
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_v2_untracked_candidate_loads "
+                    "(load_id, atlas_load_id, atlas_main_commit, summary) "
+                    "VALUES (:load_id, 'atlas', 'abc', :summary)"
+                ),
+                {"load_id": load_id, "summary": json.dumps({"inputs": []})},
+            )
+
+    @dataclass(frozen=True)
+    class Services:
+        engine_: Engine
+
+        def engine(self) -> Engine:
+            return self.engine_
+
+    payload = TestClient(create_api(Services(engine))).get("/untracked-candidates").json()
+    assert payload["load"]["load_id"] == "new"
+    assert [row["candidate_id"] for row in payload["candidates"]] == ["uc-shared"]
 
 
 def test_validator_rejects_non_dataset_rows() -> None:

@@ -12,7 +12,7 @@ Export the Source queue rows first (the app is private, so its SQL role is the
 supported read path):
 
     uv run marina apps sql fd307791-de6e-4d59-b89d-721a2ad64f8a \
-        "SELECT key, name, url, kind, category, state FROM sources ORDER BY id" \
+        "SELECT key, name, url, kind, category, priority, state FROM sources ORDER BY id" \
         > /tmp/source-queue.json
 
 Then build the snapshot:
@@ -31,8 +31,10 @@ Then build the snapshot:
 revision lineage.
 
 Review the JSON counts, then run the written commands. The app serves only the
-newest load row, so the switch is invisible until every candidate row is loaded;
-old rows are deleted after the switch.
+newest load row, and candidates are keyed by snapshot, so the staged rows sit
+beside the served ones until the load row switches; old rows are deleted after
+the switch. A reload that produces the snapshot the app already serves skips the
+row rewrite, because the parquet is derived from that same snapshot.
 """
 
 import argparse
@@ -84,6 +86,18 @@ def source_rows_from_url(url: str) -> list[dict[str, Any]]:
     return rows
 
 
+def served_candidate_load_id(url: str) -> str | None:
+    """Return the snapshot the app serves, or None when no snapshot is seeded."""
+    payload = fetch_json(url)
+    if not isinstance(payload, dict):
+        raise ValueError(f"{url} does not serve a candidate snapshot")
+    load = payload.get("load")
+    if not isinstance(load, dict):
+        return None
+    served = load.get("load_id")
+    return str(served) if served else None
+
+
 def candidate_table(payload: dict[str, Any], load_id: str) -> pa.Table:
     rows = [
         {
@@ -115,8 +129,20 @@ def candidate_table(payload: dict[str, Any], load_id: str) -> pa.Table:
     return pa.Table.from_pylist(rows, schema=schema)
 
 
-def apply_commands(*, app_id: str, load_id: str, summary: dict[str, Any], parquet_path: Path, origin: str) -> list[str]:
-    """Render the commands that publish one snapshot, oldest state last."""
+def apply_commands(
+    *,
+    app_id: str,
+    load_id: str,
+    summary: dict[str, Any],
+    parquet_path: Path,
+    origin: str,
+    served_load_id: str | None = None,
+) -> list[str]:
+    """Render the commands that publish one snapshot, oldest state last.
+
+    When the app already serves exactly this snapshot, its rows stay untouched and
+    only the load summary and the stale cleanups run.
+    """
     url_flag = "" if origin.rstrip("/") == DEFAULT_ORIGIN else f" --url {shlex.quote(origin)}"
     app = f"{app_id}{url_flag}"
     # SQL text carries no row values: the API parses ``:name`` as a bind parameter,
@@ -139,13 +165,14 @@ def apply_commands(*, app_id: str, load_id: str, summary: dict[str, Any], parque
     stale_rows = f"DELETE FROM {CANDIDATES_TABLE} WHERE seed_load_id <> {text_literal(load_id)}"
     stale_loads = f"DELETE FROM {LOADS_TABLE} WHERE load_id <> {text_literal(load_id)}"
     replace_rows = f"DELETE FROM {CANDIDATES_TABLE} WHERE seed_load_id = {text_literal(load_id)}"
-    return [
-        f"uv run marina apps sql {app} {shlex.quote(replace_rows)}",
-        f"uv run marina apps table load {app} {CANDIDATES_TABLE} {shlex.quote(str(parquet_path))}",
-        f"uv run marina apps sql {app} {shlex.quote(insert_load)} --parameters {parameters}",
-        f"uv run marina apps sql {app} {shlex.quote(stale_rows)}",
-        f"uv run marina apps sql {app} {shlex.quote(stale_loads)}",
-    ]
+    commands: list[str] = []
+    if served_load_id != load_id:
+        commands.append(f"uv run marina apps sql {app} {shlex.quote(replace_rows)}")
+        commands.append(f"uv run marina apps table load {app} {CANDIDATES_TABLE} {shlex.quote(str(parquet_path))}")
+    commands.append(f"uv run marina apps sql {app} {shlex.quote(insert_load)} --parameters {parameters}")
+    commands.append(f"uv run marina apps sql {app} {shlex.quote(stale_rows)}")
+    commands.append(f"uv run marina apps sql {app} {shlex.quote(stale_loads)}")
+    return commands
 
 
 def main() -> None:
@@ -185,12 +212,14 @@ def main() -> None:
         "atlas_main_commit": payload["atlas_main_commit"],
         "summary": {key: value for key, value in payload.items() if key != "candidates"},
     }
+    served_load_id = served_candidate_load_id(f"{api}/untracked-candidates")
     commands = apply_commands(
         app_id=args.app_id,
         load_id=load_id,
         summary=summary,
         parquet_path=args.parquet_out,
         origin=args.atlas_url,
+        served_load_id=served_load_id,
     )
     args.commands_out.write_text("set -eu\n" + "\n".join(commands) + "\n")
     args.commands_out.chmod(0o755)
