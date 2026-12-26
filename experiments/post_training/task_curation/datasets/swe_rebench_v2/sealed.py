@@ -11,8 +11,8 @@ the package's setup files go to the agent's machine and ``tests/test.sh`` grades
 
 # Build provenance: the 2026-12-26 release is the 2026-12-11 release rebuilt in region by
 # datasets/swe_rebench_v2/repair_release.py at origin/main 5d9a82c1158, so every row's solver setup
-# and archived Harbor setup are the same base-only Git checkout (#13431) and lowering adds the grader
-# warm-up (#13467). Its tasks.parquet SHA-256 is
+# and archived Harbor setup are the same base-only Git checkout and lowering adds the grader warm-up.
+# Its tasks.parquet SHA-256 is
 # 0225c0a24dda592bb9b7197a4323e65c3f8b0305d13aa4488ed79c1ccf8e7105. The 2026-12-11 release is the
 # 2026-12-07 release with each task's base image on cr.hf.co at the same digest; the 2026-12-07
 # release rewrites each package's setup to an explicit `bash -c` command on the unmerged
