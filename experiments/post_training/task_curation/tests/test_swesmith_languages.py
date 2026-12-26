@@ -82,6 +82,11 @@ def test_java_task_runs_on_the_released_image_with_the_repository_suite():
     )
     assert task.grader.argv[3] == "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true"
     assert task.grader.argv[4] == "300.0"
+    assert task.grader.argv[5:] == (
+        "/tests",
+        "/testbed",
+        swesmith_languages.BUG_COMMIT_FILE,
+    )
     assert isinstance(task.grader.reward, FileReward)
     assert [reward.path for reward in task.grader.reward.files] == ["/logs/verifier/reward.txt"]
 
@@ -137,19 +142,17 @@ def test_golden_control_reverses_the_released_mutation():
     assert command is not None
     assert "git apply --reverse --verbose /tmp/swesmith-fix.patch" in command.command
     assert "-a\n+b" in command.command
-    assert golden_fix(task).command == command.command
+    assert command.command.startswith("set -u\ncd /testbed\n")
 
 
-def test_the_declared_sources_resolve_their_license_and_their_pins():
+def test_each_receipt_is_pinned_to_the_payload_the_recipe_downloads():
     java, go = sources()
-    assert java.info.license_receipt is not None and go.info.license_receipt is not None
-    assert java.info.license_receipt.classification is LicenseClass.PERMISSIVE
-    assert go.info.license_receipt.classification is LicenseClass.PERMISSIVE
-    java.require_license()
-    go.require_license()
-    assert java.config.source.revision == "1172df9919a8232e066562dfdb6e0193156de0c4"
-    assert go.config.source.revision == "d2f6ecc2cf8ae1af00fc790801bbacfa2913e015"
-    assert java.config.controls is not None and go.config.controls is not None
+    assert [java.info.id, go.info.id] == ["SWE-bench:SWE-smith-java/train", "SWE-bench:SWE-smith-go/train"]
+    for source in (java, go):
+        receipt = source.info.license_receipt
+        assert receipt is not None and receipt.classification is LicenseClass.PERMISSIVE
+        assert (receipt.dataset_id, receipt.revision) == (source.config.source.repo, source.config.source.revision)
+        source.require_license()
 
 
 def _git(repository: Path, *arguments: str) -> str:
@@ -189,7 +192,7 @@ def _fixture_repository(tmp_path: Path, *, failure: bool) -> tuple[Path, str]:
     return repository, _git(repository, "rev-parse", "HEAD").strip()
 
 
-def _grade(tmp_path: Path, repository: Path, bug_commit: str) -> str:
+def _grade(tmp_path: Path, repository: Path, bug_commit: str | None) -> str:
     tests = tmp_path / "tests"
     tests.mkdir(parents=True, exist_ok=True)
     for name in (
@@ -202,6 +205,9 @@ def _grade(tmp_path: Path, repository: Path, bug_commit: str) -> str:
         (tests / name).write_bytes((swesmith_languages.HERE / name).read_bytes())
     (tests / "fail_to_pass.ids").write_bytes(b"ApplicationTests.saveLoad()\x1e")
     (tests / "pass_to_pass.ids").write_bytes(b"")
+    record = tmp_path / "bug-commit"
+    if bug_commit is not None:
+        record.write_text(bug_commit + "\n")
     logs = tmp_path / "logs"
     subprocess.run(
         (
@@ -212,7 +218,7 @@ def _grade(tmp_path: Path, repository: Path, bug_commit: str) -> str:
             "60",
             str(tests),
             str(repository),
-            bug_commit,
+            str(record),
             str(logs),
         ),
         check=True,
@@ -225,6 +231,13 @@ def test_the_verifier_rewards_a_passing_suite_and_zero_for_a_failing_one(tmp_pat
     assert _grade(tmp_path / "pass", passing, commit) == "1"
     failing, failing_commit = _fixture_repository(tmp_path / "fail", failure=True)
     assert _grade(tmp_path / "fail", failing, failing_commit) == "0"
+
+
+def test_the_verifier_refuses_to_grade_without_the_bug_commit_record(tmp_path):
+    repository, _ = _fixture_repository(tmp_path, failure=False)
+    assert _grade(tmp_path, repository, None) == "0"
+    report = (tmp_path / "logs/control_report.txt").read_text()
+    assert "setup did not record the tree to grade" in report
 
 
 def test_the_verifier_restores_a_deleted_test_file_before_grading(tmp_path):

@@ -79,6 +79,8 @@ JUNIT_RECORDS_AWK = "swesmith_junit_records.awk"
 GO_RECORDS_AWK = "swesmith_go_records.awk"
 REWARD_AWK = "swesmith_reward.awk"
 WORKDIR = "/testbed"
+BUG_COMMIT_FILE = "/tmp/swesmith-bug-commit"
+"""Where setup records the bug commit the verifier restores test files from."""
 MACHINE_CPUS = 4
 MACHINE_MEMORY_MB = 8192
 MACHINE_STORAGE_MB = 20480
@@ -99,7 +101,7 @@ ID_PREVIEW = 40
 """Fail-to-pass ids shown in the instruction; the suite itself lists the rest."""
 
 
-def _record_file(ids: list[str]) -> bytes:
+def _record_file(ids: tuple[str, ...]) -> bytes:
     """Encode ids with a record separator so an id may itself contain newlines."""
     return "".join(f"{value}\x1e" for value in ids).encode()
 
@@ -108,6 +110,20 @@ def _record_file(ids: list[str]) -> bytes:
 class TestProfile:
     """The released repository's test command and the suite timeout the source validated it under."""
 
+    command: str
+    timeout: float
+
+
+@dataclass(frozen=True)
+class ConversionState:
+    """The row fields the task, its instruction and its verifier share."""
+
+    instance_id: str
+    problem_statement: str
+    fail_to_pass: tuple[str, ...]
+    pass_to_pass: tuple[str, ...]
+    bug_patch: str
+    image_name: str
     command: str
     timeout: float
 
@@ -146,10 +162,9 @@ def _repository_key(repo: str) -> str:
     return f"{owner}/{repository}@{short}".lower()
 
 
-def _instruction(state: dict) -> str:
-    workdir = WORKDIR
-    lines = [PREAMBLE.format(workdir=workdir), ""]
-    statement = str(state.get("problem_statement") or "").strip()
+def _instruction(state: ConversionState) -> str:
+    lines = [PREAMBLE.format(workdir=WORKDIR), ""]
+    statement = state.problem_statement.strip()
     if statement:
         lines += ["The bug report:", "", statement, ""]
     else:
@@ -157,17 +172,17 @@ def _instruction(state: dict) -> str:
             "The repository's own test suite reports this bug and the failing tests below name it.",
             "",
         ]
-    fail_to_pass = state["fail_to_pass"]
+    fail_to_pass = state.fail_to_pass
     shown = fail_to_pass[:ID_PREVIEW]
     lines += ["These tests fail on the current tree and must pass when you are done:"]
     lines += [f"- {value.replace(chr(10), ' ')}" for value in shown]
     if len(fail_to_pass) > len(shown):
         lines += [f"- ... and {len(fail_to_pass) - len(shown)} more in the suite"]
-    lines += ["", f"{len(state['pass_to_pass'])} further tests must keep passing."]
+    lines += ["", f"{len(state.pass_to_pass)} further tests must keep passing."]
     lines += [
         "",
-        f"Run the suite from `{workdir}` with the repository's own build; the verifier runs",
-        "`" + state["command"] + "` and grades exactly these test ids.",
+        f"Run the suite from `{WORKDIR}` with the repository's own build; the verifier runs",
+        "`" + state.command + "` and grades exactly these test ids.",
     ]
     return "\n".join(lines)
 
@@ -201,19 +216,19 @@ def golden_fix(task: TaskSpec) -> OracleCommand | None:
     return OracleCommand(command=_golden_command(patch, workdir))
 
 
-def _verifier_resources(state: dict) -> tuple:
+def _verifier_resources(state: ConversionState) -> tuple:
     return (
-        inline_resource(GRADE_SCRIPT, (HERE / "swesmith_grade.sh").read_bytes()),
-        inline_resource(NORMALIZE_AWK, (HERE / "swesmith_normalize.awk").read_bytes()),
-        inline_resource(JUNIT_RECORDS_AWK, (HERE / "swesmith_junit_records.awk").read_bytes()),
-        inline_resource(GO_RECORDS_AWK, (HERE / "swesmith_go_records.awk").read_bytes()),
-        inline_resource(REWARD_AWK, (HERE / "swesmith_reward.awk").read_bytes()),
-        inline_resource("fail_to_pass.ids", _record_file(state["fail_to_pass"])),
-        inline_resource("pass_to_pass.ids", _record_file(state["pass_to_pass"])),
+        inline_resource(GRADE_SCRIPT, (HERE / GRADE_SCRIPT).read_bytes()),
+        inline_resource(NORMALIZE_AWK, (HERE / NORMALIZE_AWK).read_bytes()),
+        inline_resource(JUNIT_RECORDS_AWK, (HERE / JUNIT_RECORDS_AWK).read_bytes()),
+        inline_resource(GO_RECORDS_AWK, (HERE / GO_RECORDS_AWK).read_bytes()),
+        inline_resource(REWARD_AWK, (HERE / REWARD_AWK).read_bytes()),
+        inline_resource("fail_to_pass.ids", _record_file(state.fail_to_pass)),
+        inline_resource("pass_to_pass.ids", _record_file(state.pass_to_pass)),
         inline_resource(
             "config.json",
             json.dumps(
-                {"workdir": WORKDIR, "bug_patch": state["bug_patch"]},
+                {"workdir": WORKDIR, "bug_patch": state.bug_patch},
                 allow_nan=False,
                 sort_keys=True,
             ).encode(),
@@ -227,21 +242,20 @@ def _image_digest(reference: str) -> str:
     return resolve_image_digest(reference)
 
 
-def conversion_state(data: dict, language: str) -> dict:
-    """The row fields the task, its instruction and its verifier share."""
+def conversion_state(data: dict, language: str) -> ConversionState:
+    """Read the fields every later stage of the conversion needs from one released row."""
     profile = _profile(data, language)
     assert profile is not None
-    return {
-        "instance_id": str(data["instance_id"]),
-        "problem_statement": str(data.get("problem_statement") or ""),
-        "fail_to_pass": [str(value) for value in data["FAIL_TO_PASS"]],
-        "pass_to_pass": [str(value) for value in data["PASS_TO_PASS"]],
-        "bug_patch": str(data["patch"]),
-        "image_name": str(data["image_name"]),
-        "command": profile.command,
-        "timeout": profile.timeout,
-        "language": language,
-    }
+    return ConversionState(
+        instance_id=str(data["instance_id"]),
+        problem_statement=str(data.get("problem_statement") or ""),
+        fail_to_pass=tuple(str(value) for value in data["FAIL_TO_PASS"]),
+        pass_to_pass=tuple(str(value) for value in data["PASS_TO_PASS"]),
+        bug_patch=str(data["patch"]),
+        image_name=str(data["image_name"]),
+        command=profile.command,
+        timeout=profile.timeout,
+    )
 
 
 def convert(row: RawRow, context: ConversionContext, *, language: str) -> TaskSpec | ImportRejection:
@@ -252,16 +266,16 @@ def convert(row: RawRow, context: ConversionContext, *, language: str) -> TaskSp
     if defect is not None:
         return source_defect(defect, str(data.get("instance_id") or ""))
     state = conversion_state(data, language)
-    image = registry_reference(state["image_name"])
+    image = registry_reference(state.image_name)
     task = TaskSpec(
         id=row.id,
         source=row.source,
         context=ConversationInput(events=(TextMessage(role="user", content=_instruction(state)),)),
         environment_requirements=EnvironmentRequirements(
             command_semantics=CommandSemantics.LINUX_PROCESS,
-            docker_image=f"{image}@{_image_digest(state['image_name'])}",
+            docker_image=f"{image}@{_image_digest(state.image_name)}",
             working_directory=WORKDIR,
-            setup_commands=(_setup_command(state["instance_id"]),),
+            setup_commands=(_setup_command(state.instance_id),),
             network=NetworkPolicy.ALLOW,
             capabilities=("shell", "filesystem"),
             cpus=MACHINE_CPUS,
@@ -271,7 +285,16 @@ def convert(row: RawRow, context: ConversionContext, *, language: str) -> TaskSp
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
         grader=ScriptGrader(
-            argv=("bash", f"/tests/{GRADE_SCRIPT}", language, state["command"], str(state["timeout"])),
+            argv=(
+                "bash",
+                f"/tests/{GRADE_SCRIPT}",
+                language,
+                state.command,
+                str(state.timeout),
+                "/tests",
+                WORKDIR,
+                BUG_COMMIT_FILE,
+            ),
             cwd="/",
             placement=AgentMachine(),
             answer_path=None,
@@ -283,8 +306,8 @@ def convert(row: RawRow, context: ConversionContext, *, language: str) -> TaskSp
         labels={
             "language": language,
             "repository": str(data.get("repo") or ""),
-            "instance": state["instance_id"],
-            "issue_text": "present" if state["problem_statement"] else "absent",
+            "instance": state.instance_id,
+            "issue_text": "present" if state.problem_statement else "absent",
         },
     )
     return task
@@ -305,12 +328,10 @@ def _setup_command(instance_id: str) -> str:
 
 
 def convert_java(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
-    """Lower one SWE-smith Java row."""
     return convert(row, context, language="java")
 
 
 def convert_go(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
-    """Lower one SWE-smith Go row."""
     return convert(row, context, language="go")
 
 

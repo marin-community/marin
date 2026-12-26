@@ -4,14 +4,16 @@
 # The task starts on the bug commit, whose tests are present. The agent may edit them, so the verifier
 # restores every tracked test file from that commit before it runs the suite, then writes 1 to the
 # reward file only when every fail-to-pass and pass-to-pass id passed.
+#
+# Arguments: language, test command, timeout, tests directory, work directory, bug commit file, log directory.
 set -uo pipefail
 
 language=${1:?language}
 command=${2:?test command}
 timeout_seconds=${3:?test timeout}
-tests=${4:-/tests}
-workdir=${5:-/testbed}
-bug_commit=${6:-$(cat /tmp/swesmith-bug-commit 2>/dev/null || echo HEAD)}
+tests=${4:?tests directory}
+workdir=${5:?work directory}
+bug_commit_file=${6:?bug commit file}
 logs=${7:-/logs/verifier}
 
 mkdir -p "$logs"
@@ -23,22 +25,32 @@ observed=$(mktemp /tmp/swesmith-observed.XXXXXX)
 : >"$report"
 printf '0\n' >"$reward"
 
+case "$language" in
+java)
+  pattern='(^|/)(src/(test|it)|test|tests)/|Tests?\.java$'
+  ;;
+go)
+  pattern='_test\.go$'
+  ;;
+*)
+  echo "unknown language: $language" >>"$report"
+  rm -f "$observed"
+  exit 0
+  ;;
+esac
+
+if [ ! -s "$bug_commit_file" ]; then
+  echo "missing bug commit record at $bug_commit_file; setup did not record the tree to grade" >>"$report"
+  rm -f "$observed"
+  exit 0
+fi
+bug_commit=$(cat "$bug_commit_file")
+
 restore_tests() {
-  case "$language" in
-  java)
-    pattern='(^|/)(src/(test|it)|test|tests)/|Tests?\.java$'
-    ;;
-  go)
-    pattern='_test\.go$'
-    ;;
-  *)
-    echo "unknown language: $language" >>"$report"
-    return
-    ;;
-  esac
   git -C "$workdir" ls-tree -r --name-only "$bug_commit" 2>/dev/null | grep -E "$pattern" |
     while IFS= read -r path; do
-      git -C "$workdir" checkout --force "$bug_commit" -- "$path" 2>/dev/null || true
+      git -C "$workdir" checkout --force "$bug_commit" -- "$path" 2>/dev/null ||
+        echo "could not restore $path from $bug_commit" >>"$report"
     done
   git -C "$workdir" ls-files --others --exclude-standard 2>/dev/null | grep -E "$pattern" |
     while IFS= read -r path; do
@@ -65,9 +77,6 @@ collect_results() {
   go)
     awk -f "$tests/swesmith_normalize.awk" -f "$tests/swesmith_go_records.awk" "$log" >"$observed"
     ;;
-  *)
-    : >"$observed"
-    ;;
   esac
 }
 
@@ -80,5 +89,7 @@ if [ -d "$workdir/.git" ]; then
     -v fail_to_pass="$tests/fail_to_pass.ids" \
     -v pass_to_pass="$tests/pass_to_pass.ids" \
     -v report="$report" >"$reward"
+else
+  echo "no git checkout at $workdir" >>"$report"
 fi
 rm -f "$observed"
