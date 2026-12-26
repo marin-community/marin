@@ -197,6 +197,8 @@ def test_captured_null_state_is_a_submission_but_missing_state_is_not():
     "files,status,reward",
     [
         ({ANSWER_FILE: b"204"}, Outcome.GRADED, 1.0),
+        ({ANSWER_FILE: b"<|start_think|>work<|end_think|>204"}, Outcome.GRADED, 1.0),
+        ({ANSWER_FILE: b"204<|eot_id|>\n"}, Outcome.GRADED, 1.0),
         ({ANSWER_FILE: b"205"}, Outcome.GRADED, 0.0),
         ({}, Outcome.SUBMISSION_FAILURE, 0.0),
         ({ANSWER_FILE: b"\xff"}, Outcome.SUBMISSION_FAILURE, 0.0),

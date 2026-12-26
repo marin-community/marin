@@ -329,22 +329,80 @@ def test_text_formats_are_coerced_to_the_declared_types(schema, candidate_format
     assert (verdict.reward, verdict.status) == (reward, Status.SCORED)
 
 
-def test_a_csv_the_parser_rejects_scores_zero(monkeypatch, tmp_path):
-    def reject(_stream):
-        raise grade_json_schema.csv.Error("field larger than the parser limit")
-
-    monkeypatch.setattr(grade_json_schema.csv, "DictReader", reject)
+def test_a_csv_the_parser_rejects_scores_zero(tmp_path):
     tests = tmp_path / "tests"
     tests.mkdir()
     (tests / "schema.json").write_text(json.dumps(CSV_SCHEMA))
     workspace = tmp_path / "app"
     workspace.mkdir()
-    (workspace / "answer.txt").write_text("value,active\n1.5,true\n")
+    # A field past the parser's size limit raises csv.Error in the real parser.
+    (workspace / "answer.txt").write_text("value,active\n" + "1" * 200_000 + ",true\n")
     verdict = grade_json_schema.grade(JsonSchemaSpec(format=SchemaFormat.CSV), tests, workspace)
     assert (verdict.reward, verdict.detail["reason"]) == (0.0, "parse_error")
 
 
 CONVERSATION = "conversation.json"
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "The answer is 42",
+        "value,active",
+        "value,active\n1.5",
+        "value,active\n1.5,true,extra\n",
+    ],
+)
+def test_a_csv_without_matching_rows_scores_zero(document, tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "schema.json").write_text(json.dumps(CSV_SCHEMA))
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "answer.txt").write_text(document)
+    verdict = grade_json_schema.grade(JsonSchemaSpec(format=SchemaFormat.CSV), tests, workspace)
+    assert (verdict.reward, verdict.status, verdict.detail["reason"]) == (0.0, Status.SCORED, "parse_error")
+
+
+def test_a_csv_column_with_a_boolean_subschema_is_not_typed(tmp_path):
+    schema = {"type": "array", "items": {"type": "object", "properties": {"value": True}}}
+    instance = grade_json_schema.coerce_csv([{"value": "1.5"}], schema)
+    assert instance == [{"value": "1.5"}]
+
+
+XML_ITEM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}},
+        }
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "<items><item><name>a</name></item></items>",
+        "<items><item><name>a</name><name2>b</name2></item><item><name>c</name></item></items>",
+    ],
+)
+def test_a_single_child_element_of_a_repeated_item_is_not_unwrapped(document, tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "schema.json").write_text(json.dumps(XML_ITEM_SCHEMA))
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "answer.txt").write_text(document)
+    verdict = grade_json_schema.grade(JsonSchemaSpec(format=SchemaFormat.XML), tests, workspace)
+    assert (verdict.reward, verdict.status, verdict.detail.get("reason")) == (1.0, Status.SCORED, "valid")
+
+
+def test_an_in_process_grader_rejects_tool_call_grading():
+    with pytest.raises(InvalidTask, match="conversation"):
+        grade_json_schema.validate_json_schema_in_process(
+            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json")
+        )
 
 
 def _tool_conversation(tests, calls):
@@ -360,7 +418,7 @@ def _call(name="report", arguments=None):
 
 
 def test_a_tool_call_spec_has_no_in_process_candidate_path():
-    with pytest.raises(ValueError, match="staged conversation"):
+    with pytest.raises(InvalidTask, match="staged conversation"):
         candidate_spec("json-schema", {"response": "tool_call", "conversation": CONVERSATION})
 
 

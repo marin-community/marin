@@ -24,7 +24,6 @@ from verifyit.modes.extract import (
     EMPHASIS,
     brace_end,
     collapse_whitespace,
-    extract_boxed,
     last_line,
     strip_math_delimiters,
     unwrap_bold_answer,
@@ -58,6 +57,10 @@ _LABELED_CHOICE_PREFIX = re.compile(
     r"^(?:\(\s*([A-Za-z])\s*\)|\[\s*([A-Za-z])\s*\]|([A-Za-z])[.)])\s*(?:[~:]|\\[\s,;:]|\s)*(.+)$",
     re.DOTALL,
 )
+_CLAIM_LEADING_LETTER = re.compile(r"[\s(\[{*_$\\]*([A-Za-z])(?![A-Za-z0-9])")
+"""The letter an answer claim opens with; lowercase is a choice only after a claim."""
+_CLAIM_RATIONALE = re.compile(r"(?i)^\s*(?:[,;:.!?)\]}]+|(?:because|since|as|due|for|given)\b)")
+"""What may follow a claimed letter: punctuation or the word that introduces its rationale."""
 _LATEX_SPACES = re.compile(r"(?:\\(?:quad|qquad|,|;|:|\s)|~)+")
 _EMPHASIS_MARKS = re.compile("|".join(BOLD_MARKERS))
 
@@ -209,13 +212,41 @@ def _parse_choice_expression(expr: str, letters: tuple[str, ...], option_texts: 
         ]
         if len(matches) == 1:
             return matches[0]
-    # A claim may introduce the letter with prose after it, as in `Answer: B because ...`. The
-    # letter must not be contradicted by another stated choice later in the expression.
-    leading = re.match(r"[\s(\[{*_$\\]*([A-Z])(?![A-Za-z0-9])", cleaned)
-    if leading is not None and leading.group(1) in letters:
-        remainder = cleaned[leading.end() :]
-        if not (_unboxed_choices(remainder) & set(letters)):
-            return leading.group(1)
+    return None
+
+
+def _claimed_choice(expr: str, letters: tuple[str, ...], option_texts: tuple[str, ...]) -> str | None:
+    """The letter a claim states before its rationale, as in `Answer: B because ...`.
+
+    A claim is the only place where prose may follow the letter: a bare final line or a boxed
+    expression keeps the strict rules above. Prose that reads as an article (`Answer: A proton ...`)
+    or that names any other letter, including one this task does not offer, states no single choice.
+    """
+    cleaned = _strip_choice_wrappers(expr)
+    match = _CLAIM_LEADING_LETTER.match(cleaned)
+    if match is None:
+        return None
+    letter = match.group(1).upper()
+    if letter not in letters:
+        return None
+    remainder = cleaned[match.end() :]
+    if not _CLAIM_RATIONALE.match(remainder) or _unboxed_choices(remainder):
+        return None
+    return letter
+
+
+def _last_claimed_choice(text: str, letters: tuple[str, ...], option_texts: tuple[str, ...]) -> str | None:
+    """The choice the last explicit answer claim in ``text`` states, when it states one.
+
+    The last claim is the reply's answer: an unreadable one fails closed instead of falling back to
+    an earlier statement the reply may have revised.
+    """
+    for line in reversed(text.splitlines()):
+        claim = _CHOICE_CLAIM.search(_EMPHASIS_MARKS.sub("", line))
+        if claim is None:
+            continue
+        answer = claim.group("answer")
+        return _parse_choice_expression(answer, letters, option_texts) or _claimed_choice(answer, letters, option_texts)
     return None
 
 
@@ -223,8 +254,9 @@ def extract_final_choice(text: str, letters: tuple[str, ...], option_texts: tupl
     """Extract one option letter from the final answer of ``text``, failing closed on ambiguity.
 
     Checks boxed expression(s) on the final line (requiring agreement when multiple boxes appear),
-    then an explicit answer/option claim on the final line, then the last ``\\boxed{...}`` earlier
-    in the response, and finally a bare choice or exact option text on the final line.
+    then an explicit answer/option claim on the final line, then the last explicit claim earlier in
+    the response, and finally a bare choice or exact option text on the final line. A box the reply
+    does not state again is not a final choice: a reply that ends without one scores nothing.
     """
     stripped = text.strip()
     if not stripped:
@@ -247,10 +279,13 @@ def extract_final_choice(text: str, letters: tuple[str, ...], option_texts: tupl
     # 2. Explicit answer/option claim on the final line (e.g. `The answer is (D).`, `Answer: **D**`).
     #    Markdown emphasis can wrap the whole claim (`**The answer is D.**`), so it is removed first.
     if claim := _CHOICE_CLAIM.search(_EMPHASIS_MARKS.sub("", line)):
-        return _parse_choice_expression(claim.group("answer"), letters, option_texts)
-    # 3. Last boxed expression earlier in the response.
-    if (boxed := extract_boxed(stripped)) is not None:
-        return _parse_choice_expression(boxed, letters, option_texts)
+        return _parse_choice_expression(claim.group("answer"), letters, option_texts) or _claimed_choice(
+            claim.group("answer"), letters, option_texts
+        )
+    # 3. The last explicit answer claim earlier in the response, so an answer-first reply whose
+    #    remaining prose merely explains it keeps its choice. A later revision is a later claim.
+    if choice := _last_claimed_choice(stripped, letters, option_texts):
+        return choice
     # 4. Bare final line (standalone letter, labeled option text, or exact option text).
     return _parse_choice_expression(line, letters, option_texts)
 

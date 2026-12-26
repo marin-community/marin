@@ -351,6 +351,57 @@ VERIFYIT_ENVIRONMENT = {"kind": "verifyit", "placement": GRADER_MACHINE}
             },
             id="agent-machine-answer-file-under-verifier-logs",
         ),
+        pytest.param(
+            {
+                "grader": (
+                    VERIFYIT_ENVIRONMENT
+                    | {
+                        "mode": "json-schema",
+                        "parameters": {
+                            "schema": "schema.json",
+                            "response": "tool_call",
+                            "conversation": "../conversation.json",
+                        },
+                    }
+                )
+            },
+            id="verifyit-conversation-path-escapes-tests",
+        ),
+        pytest.param(
+            {
+                "grader": (
+                    VERIFYIT_ENVIRONMENT
+                    | {
+                        "mode": "json-schema",
+                        "parameters": {
+                            "schema": "schema.json",
+                            "response": "tool_call",
+                            "conversation": "verifier.toml",
+                        },
+                    }
+                )
+            },
+            id="verifyit-conversation-path-replaces-the-verifier-spec",
+        ),
+        pytest.param(
+            {
+                "grader": (
+                    VERIFYIT_ENVIRONMENT
+                    | {
+                        "mode": "json-schema",
+                        "parameters": {
+                            "schema": "schema.json",
+                            "response": "tool_call",
+                            "conversation": "schema.json",
+                        },
+                    }
+                ),
+                "resources": {
+                    "verifier": [{"path": "schema.json", "source": {"kind": "inline_file", "content_base64": "eA=="}}]
+                },
+            },
+            id="verifyit-conversation-path-replaces-a-verifier-resource",
+        ),
         pytest.param({"grader": {"kind": "script", "argv": ["true"]}}, id="script-without-placement"),
         pytest.param(
             {"grader": {**SCRIPT, "placement": {"kind": "grader_machine", "environment": {}}}},
