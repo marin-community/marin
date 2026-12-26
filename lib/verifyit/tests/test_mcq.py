@@ -10,7 +10,7 @@ import pytest
 from verifyit.grade import InvalidTask, Status, main
 from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_mcq
-from verifyit.spec import McqExtraction, McqSpec
+from verifyit.spec import McqExtraction, McqSpec, parse_spec, render_spec
 
 
 def _answer(workspace: Path, text: str) -> None:
@@ -344,3 +344,34 @@ def test_final_choice_grades_answer_file_through_dispatch(tmp_path):
     _answer(tmp_path, r"The answer is \boxed{\textbf{(D)}~182}")
     result = dispatch(FINAL_CHOICE_SPEC, tmp_path, tmp_path)
     assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 1.0, "D")
+
+
+def test_declared_letters_map_option_texts_without_assuming_a():
+    spec = McqSpec(
+        expected="I",
+        options=4,
+        letters=("F", "G", "H", "I"),
+        option_texts=("Oxygen", "Nitrogen", "Helium", "Carbon dioxide"),
+    )
+    assert grade_mcq.grade_mcq_candidate(spec, r"\boxed{Carbon dioxide}").reward == 1.0
+    assert grade_mcq.grade_mcq_candidate(spec, r"\boxed{Oxygen}").reward == 0.0
+    assert grade_mcq.grade_mcq_candidate(spec, r"\boxed{I}").reward == 1.0
+    assert grade_mcq.grade_mcq_candidate(spec, r"\boxed{A}").reward == 0.0
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        McqSpec(expected="I", options=4, letters=("F", "G", "H")),
+        McqSpec(expected="J", options=4, letters=("F", "G", "H", "I")),
+        McqSpec(expected="F", options=4, letters=("F", "G", "GG", "I")),
+    ],
+)
+def test_declared_letters_must_name_each_option_once_and_hold_the_answer(spec):
+    with pytest.raises(InvalidTask):
+        grade_mcq.validate_mcq(spec)
+
+
+def test_declared_letters_round_trip():
+    spec = McqSpec(expected="I", options=4, letters=("F", "G", "H", "I"))
+    assert parse_spec(render_spec(spec)) == spec

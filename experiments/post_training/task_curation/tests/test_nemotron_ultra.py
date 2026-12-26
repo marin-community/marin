@@ -5,9 +5,6 @@
 
 import json
 import re
-import subprocess
-import sys
-from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -24,6 +21,7 @@ from taskcompendium.models import (
     FinalAction,
     GradingAttempt,
     PlainText,
+    ReasoningMarkupPolicy,
     StatedFormat,
     TaskSpec,
     TextMessage,
@@ -36,13 +34,13 @@ from taskcompendium.pipeline.fingerprints import deduplication_key, semantic_dig
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection, NormalizedTask, Reply
 from taskcompendium.pipeline.sources import SourceShard, prepared_component_path, staged_raw_file_rows
-from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
 from taskcompendium.submission import chat_request, submission_instruction
+from verifyit.candidate import grade_candidate
 from verifyit.judge_contract import validated_judge_spec
 from verifyit.modes.extract import extract_markdown_answer
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
-from verifyit.spec import DEFAULT_OUTPUT, JudgeSpec
+from verifyit.spec import JudgeSpec, McqSpec, NumericWrapper
 from zephyr.context import ZephyrContext
 from zephyr.readers import load_parquet
 
@@ -54,6 +52,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.components 
     prepare_blend,
 )
 from experiments.post_training.task_curation.datasets.nemotron_ultra.convert import (
+    CODE_CONTROLS,
     DAPO,
     REASONING_GYM_CONTROLS,
 )
@@ -305,34 +304,6 @@ def reply_text(reply: object) -> str:
     return reply.event.content
 
 
-def grade_script_reward(task: TaskSpec, answer: str, root: Path) -> float:
-    """Run the task's grade script on ``answer``, with the grader machine's ``/tests`` and ``/app`` under ``root``."""
-    for resource in task.resources.verifier:
-        path = root / "tests" / resource.path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(resource_bytes(resource))
-    answer_path = root / DEFAULT_OUTPUT.lstrip("/")
-    answer_path.parent.mkdir(parents=True)
-    answer_path.write_text(answer)
-    script = (root / "tests/grade.py").read_text().replace('"/tests', f'"{root}/tests').replace('"/app', f'"{root}/app')
-    result = subprocess.run((sys.executable, "-I", "-c", script), capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    return float(result.stdout.splitlines()[-1])
-
-
-def braced_letter_task(path: str, instruction: str, output_regex: str) -> TaskSpec:
-    question = "What is 2 + 2?\nA. 3\nB. 4\nC. 5\nD. 6"
-    row = ultra_row(
-        path,
-        "mcqa_simple_agent",
-        f"{instruction}\n\n{question}",
-        options=[{"A": "3"}, {"B": "4"}, {"C": "5"}, {"D": "6"}],
-        expected_answer="B",
-        template_metadata={"output_regex": output_regex},
-    )
-    return converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
-
-
 @pytest.mark.parametrize(
     ("marker", "expected_marker"),
     [("{answer_letter}", "{X}"), ("{X}", "{X}"), ("{{X}}", "{{X}}")],
@@ -379,8 +350,50 @@ def letter_choice_task(path: str, output_regex: str) -> TaskSpec:
     return converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
 
 
-# The source fills these prompts from str.format templates such as "... as '{{answer_letter}}' ...", and the
-# rows' regexes keep the template's doubled braces.
+def test_a_row_with_shuffled_option_letters_keeps_its_own_letters():
+    task = letter_choice_task("ultra_sft_step3200_stem_mcqa_cot_rima_new", r"\boxed\{([A-Za-z])\}")
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, McqSpec)
+    assert (spec.letters, spec.expected) == (("F", "G", "H", "I"), "I")
+    assert spec.option_texts == ("Oxygen", "Nitrogen", "Helium", "Carbon dioxide")
+    assert grade_candidate(spec, r"\boxed{Carbon dioxide}", {}).reward == 1.0
+    assert grade_candidate(spec, r"\boxed{Oxygen}", {}).reward == 0.0
+
+
+def test_option_texts_follow_the_declared_letters_not_the_row_order():
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(
+        path,
+        "mcqa_simple_agent",
+        "Which number is even?\nA: 3\nB: 4",
+        options=[{"B": "4"}, {"A": "3"}],
+        expected_answer="B",
+        template_metadata={"output_regex": r"\boxed\{([A-Za-z])\}"},
+    )
+    task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, McqSpec)
+    assert (spec.letters, spec.option_texts) == (("A", "B"), ("3", "4"))
+    assert grade_candidate(spec, r"\boxed{4}", {}).reward == 1.0
+
+
+def test_the_calendar_task_rejects_a_malformed_reasoning_markup(staged):
+    task = task_for("ultra_sft_step3200_calendar_v2", staged)
+    assert task.reasoning_markup is ReasoningMarkupPolicy.REJECT
+
+
+def test_the_chemistry_task_requires_the_rows_answer_wrapper(staged):
+    task = task_for("ultra_sft_step3200_rdkit", staged)
+    spec = verifyit_spec(task.grader)
+    assert spec.wrapper is NumericWrapper.DOUBLE_PAREN
+    assert grade_candidate(spec, "((1))", {}).reward == 1.0
+    assert grade_candidate(spec, r"\boxed{1}", {}).reward == 0.0
+    assert grade_candidate(spec, "The answer is 1", {}).reward == 0.0
+
+
+def test_a_code_task_without_a_gold_solution_has_no_golden_control(staged):
+    task = task_for("ultra_sft_step3200_calendar_v2", staged)
+    assert CODE_CONTROLS.golden(task) is None
 
 
 def test_mcqa_prompt_shows_the_answer_slot_instead_of_its_name():

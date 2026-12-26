@@ -9,7 +9,7 @@ from verifyit.candidate import grade_candidate
 from verifyit.grade import Status, negative_candidate
 from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_math
-from verifyit.spec import NumericSpec, parse_spec, render_spec
+from verifyit.spec import NumericSpec, NumericWrapper, parse_spec, render_spec
 
 
 def _answer(workspace: Path, text: str) -> None:
@@ -179,3 +179,28 @@ def test_rounding_outside_the_supported_range_is_an_invalid_task(rounding, tmp_p
     _answer(tmp_path, "42")
     spec = NumericSpec("42", tolerance_abs=0, tolerance_rel=0, rounding=rounding)
     assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "text", "reward"),
+    [
+        (NumericWrapper.BOX, r"\boxed{42}", 1),
+        (NumericWrapper.BOX, "42", 0),
+        (NumericWrapper.BOX, "((42))", 0),
+        (NumericWrapper.DOUBLE_PAREN, "((42))", 1),
+        (NumericWrapper.DOUBLE_PAREN, r"\boxed{42}", 0),
+        (NumericWrapper.DOUBLE_PAREN, "42", 0),
+        (NumericWrapper.ANY, "42", 1),
+    ],
+)
+def test_a_required_wrapper_is_part_of_the_numeric_contract(tmp_path, wrapper, text, reward):
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    _answer(workspace, text)
+    spec = NumericSpec("42", tolerance_abs=0.0, tolerance_rel=0.0, wrapper=wrapper)
+    assert dispatch(spec, tmp_path, workspace).reward == reward
+
+
+def test_a_required_wrapper_round_trips():
+    spec = NumericSpec("42", tolerance_abs=0.0, tolerance_rel=0.0, wrapper=NumericWrapper.DOUBLE_PAREN)
+    assert parse_spec(render_spec(spec)) == spec

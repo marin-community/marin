@@ -82,6 +82,7 @@ from verifyit.spec import (
     MathSpec,
     McqSpec,
     NumericSpec,
+    NumericWrapper,
     ProgramRunner,
     ReasoningGymSpec,
     SchemaFormat,
@@ -109,6 +110,7 @@ TOOL_ACTION_AGENTS = (
 )
 ABSTENTION_AGENT = "abstention_simple_agent"
 MULTICHALLENGE_AGENT = "multichallenge_simple_agent"
+MULTICHALLENGE_CONTEXT = "multichallenge_context.json"
 LEAN_AGENT = "math_formal_lean_refinement_agent"
 JAILBREAK_AGENTS = (
     "jailbreak_engagement_with_disclaimer",
@@ -203,7 +205,9 @@ def convert_calendar(row: RawRow, context: ConversionContext) -> NormalizedTask 
         return request
     state = request.contract.get("exp_cal_state") or {}
     resource = inline_resource("contract.json", json.dumps(state, ensure_ascii=False, sort_keys=True).encode())
-    return _scored(row, request, CalendarSpec(), context, resources=(resource,))
+    return _scored(
+        row, request, CalendarSpec(), context, resources=(resource,), reasoning_markup=ReasoningMarkupPolicy.REJECT
+    )
 
 
 def _format_constraint(verifier: Mapping[str, Any]) -> Constraint:
@@ -295,7 +299,7 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     expected = str(request.contract.get("expected_answer") or "").strip().upper()
     if expected not in letters or not letters:
         return source_defect("invalid_reference", "The expected answer must be one of the offered options")
-    ordered = tuple(letters)
+    ordered = tuple(sorted(letters))
     option_texts = tuple(
         next((value for option in options for key, value in option.items() if key.upper() == letter), None)
         for letter in ordered
@@ -303,7 +307,7 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     texts = tuple(text if isinstance(text, str) else "" for text in option_texts)
     if not all(texts):
         texts = ()
-    spec = McqSpec(expected=expected, options=len(letters), option_texts=texts)
+    spec = McqSpec(expected=expected, options=len(ordered), letters=ordered, option_texts=texts)
     return _scored(row, request, spec, context, answer_format=StatedFormat())
 
 
@@ -384,14 +388,16 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
         return pairs
     conversation = [event.model_dump(mode="json") for event in request.context.events]
     resource = inline_resource(
-        checklist.CHECKLIST_CONTEXT,
+        MULTICHALLENGE_CONTEXT,
         json.dumps(
             {"source_context": source_context, "public_conversation": conversation, "rubric": rubric},
             ensure_ascii=False,
             sort_keys=True,
         ).encode(),
     )
-    spec = checklist.checklist_spec(pairs, model=GLM_MODEL, request_timeout=JUDGE_TIMEOUT)
+    spec = checklist.checklist_spec(
+        pairs, model=GLM_MODEL, context=MULTICHALLENGE_CONTEXT, request_timeout=JUDGE_TIMEOUT
+    )
     normalized = _scored(row, request, spec, context, resources=(resource,))
     task = normalized.task.model_copy(update={"tags": ("judge", "multichallenge")})
     return NormalizedTask(task, normalized.changes)
@@ -524,7 +530,10 @@ def convert_rdkit(row: RawRow, context: ConversionContext) -> NormalizedTask | I
     target = float(row.data["expected_answer"])
     if not math.isfinite(target):
         return source_defect("nonfinite_chemistry_target", "The rounded comparator requires a finite target")
-    spec = NumericSpec(str(row.data["expected_answer"]), tolerance_abs=0.0, tolerance_rel=0.0, rounding=0)
+    wrapper = NumericWrapper.BOX if row.data.get("use_box_format", False) else NumericWrapper.DOUBLE_PAREN
+    spec = NumericSpec(
+        str(row.data["expected_answer"]), tolerance_abs=0.0, tolerance_rel=0.0, rounding=0, wrapper=wrapper
+    )
     return _scored(row, request, spec, context)
 
 
@@ -726,7 +735,10 @@ def _resource(task: TaskSpec, path: str) -> bytes:
 
 
 def _code_golden(task: TaskSpec) -> Reply | None:
-    solution = json.loads(_resource(task, "golden.json"))["solution"]
+    golden = next((resource for resource in task.resources.verifier if resource.path == "golden.json"), None)
+    if golden is None:
+        return None
+    solution = json.loads(resource_bytes(golden))["solution"]
     reply = python_reply(solution)
     return answer_reply(task, reply) if reply is not None else None
 
@@ -764,7 +776,7 @@ def semantic_empty_negative(task: TaskSpec) -> Reply:
 
 
 def multichallenge_empty_reward(task: TaskSpec) -> float:
-    rubric = json.loads(_resource(task, checklist.CHECKLIST_CONTEXT))["rubric"]
+    rubric = json.loads(_resource(task, MULTICHALLENGE_CONTEXT))["rubric"]
     return sum(item.get("pass_criteria", "YES").upper() == "NO" for item in rubric) / len(rubric)
 
 
