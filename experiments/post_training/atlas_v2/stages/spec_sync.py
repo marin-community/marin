@@ -24,12 +24,16 @@ def run_spec_sync(
 ) -> list[RevocationEvent]:
     """Diff desired RLSource specs against atlas_v2_source_registry and revoke affected stages.
 
-    No-op fast path performs zero DB writes when stored digests match desired specs.
+    A changed declared use or tag set refreshes the registry row without revoking a
+    stage: the declaration is catalog metadata, so a source keeps every artifact it
+    already published.
+    No-op fast path performs zero DB writes when stored digests and declarations match.
     When ``reconcile_removals`` is True (for full-catalog syncs like ``snapshot_db``),
     non-derived registry rows absent from ``specs`` are marked ``Removed`` and revoked.
     """
     desired = {source.source_id: source for source in specs}
     stored = db.get_registry_digests(list(desired))
+    stored_declarations = db.get_registry_declarations(list(desired))
     events: list[RevocationEvent] = []
 
     for source_id, source in desired.items():
@@ -39,6 +43,14 @@ def run_spec_sync(
             with db.transaction() as tx:
                 tx.register_pending_source(source, new, on_main)
             continue
+        declaration = (source.intended_use, tuple(source.declared_tags))
+        if stored_declarations.get(source_id) != declaration:
+            with db.transaction() as tx:
+                tx.update_registry_declaration(
+                    source_id=source_id,
+                    intended_use=source.intended_use,
+                    declared_tags=source.declared_tags,
+                )
         if old.spec_digest == new.spec_digest:
             continue
 

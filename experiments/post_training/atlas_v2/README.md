@@ -45,6 +45,23 @@ local preview server. A live flip updates `atlas_v2_current` and rolls back if
 the post-flip checks fail. The deployed Atlas app reads the existing catalog
 tables. Deploying a v2 reader and checking its live responses is a follow-up.
 
+## Declared use and tags
+
+Every source spec carries the `intended_use` and tags its catalog declaration
+states, and both are recorded in `atlas_v2_source_registry` at Stage 0 and again
+at Stage 9 promotion. The API serves the declaration's own tags plus the derived
+`atlas-v2` provenance tag, and derives `is_benchmark` from the served tags.
+
+Nothing invents a use. A declaration that states no `intended_use` has no spec,
+so `load_checkout_sources` reports every undeclared source and refuses the
+request instead of promoting it as training data. A snapshot refuses an
+`Available` source whose row states no use, and `project_api_sources` raises
+`DeclarationMissingError` rather than serving an undeclared source.
+
+A changed declaration is catalog metadata: `spec_sync` refreshes the registry
+row's use and tags without revoking any stage, so a source keeps every artifact
+it already published.
+
 A source can be reprocessed while a previous catalog load keeps serving its
 frozen rows. The QC-drop command prunes defective tasks using stored panel
 verdicts or per-task math grader controls. The command queues the downstream stages for the production worker to

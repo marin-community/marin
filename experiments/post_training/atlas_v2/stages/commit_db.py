@@ -87,6 +87,8 @@ def run_commit_db(
                     "final_tasks_sha256": final_tasks_sha256,
                     "final_task_count": final_task_count,
                     "main_commit_sha": main_commit_sha,
+                    "intended_use": source.intended_use,
+                    "declared_tags": source.tags,
                 },
             )
             tx.promote_registry_available(
@@ -95,6 +97,8 @@ def run_commit_db(
                 final_tasks_sha256=final_tasks_sha256,
                 final_task_count=final_task_count,
                 commit_receipt_id=receipt.receipt_id,
+                intended_use=source.intended_use,
+                declared_tags=source.declared_tags,
             )
             tx.release_source_lock(lock)
         return receipt

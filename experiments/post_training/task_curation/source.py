@@ -45,7 +45,12 @@ class PinnedReference(Protocol):
 
 
 class CatalogConfig(Protocol):
-    """Catalog facts; each dataset supplies its own execution configuration."""
+    """Catalog facts; each dataset supplies its own execution configuration.
+
+    ``intended_use`` is the configuration's declared use, or ``None`` when the
+    configuration is a locator that leaves the use to the source record. A source
+    that states its use in neither place has no declared use.
+    """
 
     @property
     def name(self) -> str: ...
@@ -60,7 +65,7 @@ class CatalogConfig(Protocol):
     def files(self) -> tuple[str, ...]: ...
 
     @property
-    def intended_use(self) -> IntendedUse: ...
+    def intended_use(self) -> IntendedUse | None: ...
 
 
 class TaskFormat(StrEnum):
@@ -214,6 +219,10 @@ class SourceInfo:
         return source_title(self.upstream_name, self.subset, self.variant)
 
 
+class UndeclaredSourceUseError(ValueError):
+    """A source states no intended use in either its converter or its catalog record."""
+
+
 @dataclass(frozen=True)
 class RlDataSource[ConfigT: CatalogConfig]:
     """One source population, its dataset-owned configuration and callable.
@@ -243,13 +252,13 @@ class RlDataSource[ConfigT: CatalogConfig]:
     @property
     def intended_use(self) -> SourceUse:
         """Resolve population policy from the registered converter, or the record's declared use."""
-        if self.config is not None and self.info.intended_use is not None:
+        configured = self.config.intended_use if self.config is not None else None
+        if configured is not None and self.info.intended_use is not None:
             raise ValueError(f"Source {self.info.id} declares its use twice")
-        if self.config is not None:
-            return SourceUse(self.config.intended_use.value)
-        if self.info.intended_use is None:
-            raise ValueError(f"No registered conversion Use: {self.info.id}")
-        return SourceUse(self.info.intended_use.value)
+        declared = configured if configured is not None else self.info.intended_use
+        if declared is None:
+            raise UndeclaredSourceUseError(f"{self.info.id}: the declaration states no intended use")
+        return SourceUse(declared.value)
 
     @property
     def name(self) -> str:
