@@ -13,10 +13,12 @@ from verifyit.spec import (
     RUBRIC_LABELS,
     EmptyOutputPolicy,
     ExactSpec,
+    JsonSchemaSpec,
     JudgeSpec,
     McqSpec,
     NumericSpec,
     ReasoningMarkupSpec,
+    SchemaResponse,
     ScriptSpec,
     Spec,
     StructuredExactSpec,
@@ -26,6 +28,7 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer, gradeable_empty_text
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
+    ActionSubmission,
     AnswerType,
     AssistantToolCalls,
     ConversationInput,
@@ -50,7 +53,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import submission_compatibility
+from taskcompendium.submission import accepted_submission_types, submission_compatibility
 
 ANSWER_FILE = "/app/answer.txt"
 GRADING_ENVIRONMENT = EnvironmentRequirements(
@@ -438,3 +441,24 @@ def test_task_without_a_grader_is_unavailable_with_its_reason():
         grade_answer(task, attempt)
     result = grade_task(task, attempt)
     assert (result.status, result.reward, result.error) == (Outcome.UNAVAILABLE, None, "Source evaluator is unavailable")
+
+
+@pytest.mark.parametrize(
+    "answer_type,answer_format,compatible",
+    [(AnswerType.NATIVE_ACTION, FinalAction(), True), (AnswerType.FILE, PlainText(), False)],
+)
+def test_a_tool_call_schema_grader_requires_a_final_action(answer_type, answer_format, compatible):
+    spec = JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json")
+    assert accepted_submission_types(spec) == (ActionSubmission,)
+    grader = verifyit_package(spec, placement=GraderMachine(environment=GRADING_ENVIRONMENT)).grader
+    task = TaskSpec(
+        id="tool-call-schema",
+        context=ConversationInput(events=(TextMessage(role="user", content="Complete the task."),)),
+        environment_requirements=EnvironmentRequirements(),
+        final_tools=(FunctionDefinition(name="lookup", parameters={"type": "object", "properties": {}}),),
+        answer_type=answer_type,
+        answer_format=answer_format,
+        grader=grader,
+        source=Source(dataset="test", revision="1", row="0", importer_revision="1"),
+    )
+    assert submission_compatibility(task).compatible == compatible

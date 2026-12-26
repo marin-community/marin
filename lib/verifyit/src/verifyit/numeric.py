@@ -55,7 +55,7 @@ def numeric_literal(text: str) -> Fraction:
 
 
 def extract_numeric_candidate(text: str) -> Fraction:
-    """Read the last box or the sole numeric literal on the final nonempty line."""
+    """Read the last box, or the sole literal on the last line."""
     if BOXED in text:
         candidate = extract_boxed(text)
         if not candidate:

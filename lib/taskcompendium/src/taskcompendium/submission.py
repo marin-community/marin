@@ -14,9 +14,11 @@ from typing import Any
 
 from verifyit.spec import (
     ExactSpec,
+    JsonSchemaSpec,
     JudgeSpec,
     PredictedActionSpec,
     ReasoningMarkupSpec,
+    SchemaResponse,
     Spec,
     StructuredExactSpec,
     UnsolvableSpec,
@@ -144,6 +146,9 @@ def accepted_submission_types(verifier: Spec) -> tuple[type[Submission], ...]:
         return (ActionSubmission,)
     if isinstance(verifier, JudgeSpec | ReasoningMarkupSpec):
         return (TextSubmission, ActionSubmission)
+    if isinstance(verifier, JsonSchemaSpec) and verifier.response is SchemaResponse.TOOL_CALL:
+        # The graded instance is the reply's typed tool call, so the answer format is a final action.
+        return (ActionSubmission,)
     if isinstance(verifier, ExactSpec):
         return (TextSubmission, JsonSubmission, StateSubmission)
     return (TextSubmission,)

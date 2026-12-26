@@ -421,7 +421,7 @@ def validate_mcq(spec: McqSpec) -> None:
 
 
 def grade_mcq_choice(spec: McqSpec, choice: str) -> Reward:
-    """Score one already-extracted option letter; anything else is out of range.
+    """Score one already-extracted option letter; an empty choice and other text score zero.
 
     Adapters that apply their source's own extractor use this; a reply that still holds prose,
     labels or reasoning goes through :func:`grade_mcq_candidate`.
