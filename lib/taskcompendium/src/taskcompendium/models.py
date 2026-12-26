@@ -33,6 +33,7 @@ from verifyit.spec import (
     DEFAULT_WORKSPACE,
     EmptyOutputPolicy,
     GotestSpec,
+    JsonSchemaSpec,
     JudgeSpec,
     JunitSpec,
     PytestSpec,
@@ -498,6 +499,27 @@ def _require_finite_json(value: JsonValue) -> None:
         raise ValueError("Grader configuration numbers must be finite") from error
 
 
+VERIFIER_SPEC_NAME = "verifier.toml"
+"""The verifier spec's file name under ``/tests``; a conversation file must not replace it."""
+
+
+def verifyit_conversation_file(spec: Spec) -> str | None:
+    """The tests-relative conversation file ``spec`` reads, or ``None``.
+
+    Staging writes the file under ``/tests``, so the path must stay there and must not replace the
+    verifier spec. Raises ``ValueError`` for any other path.
+    """
+    if not isinstance(spec, JsonSchemaSpec):
+        return None
+    conversation = spec.conversation or None
+    if conversation is None:
+        return None
+    path = PurePosixPath(conversation)
+    if path.is_absolute() or ".." in path.parts or conversation == VERIFIER_SPEC_NAME:
+        raise ValueError(f"Conversation file must be a path under /tests: {conversation!r}")
+    return conversation
+
+
 def verifyit_answer_file(spec: Spec) -> str | None:
     """The file a verifyit mode reads its answer from, or ``None`` for a workspace mode."""
     if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec):
@@ -524,6 +546,7 @@ class VerifyitGrader(BaseModel):
     @model_validator(mode="after")
     def validate_grader(self) -> "VerifyitGrader":
         spec = verifyit_spec(self)
+        verifyit_conversation_file(spec)
         if self.placement is not None:
             answer = verifyit_answer_file(spec)
             if answer is not None and under_grader_root(answer):
@@ -1034,6 +1057,11 @@ class TaskSpec(BaseModel):
                 raise ValueError(f"A {self.answer_type} answer has no extracted answer to write")
             installed = {f"/tests/{resource.path}" for resource in self.resources.verifier}
             if self.grader.conversation_path in installed:
+                raise ValueError("The conversation path collides with a verifier resource")
+        if isinstance(self.grader, VerifyitGrader) and self.grader.placement is not None:
+            conversation = verifyit_conversation_file(verifyit_spec(self.grader))
+            installed = {f"/tests/{resource.path}" for resource in self.resources.verifier}
+            if conversation is not None and f"/tests/{conversation}" in installed:
                 raise ValueError("The conversation path collides with a verifier resource")
         return self
 
