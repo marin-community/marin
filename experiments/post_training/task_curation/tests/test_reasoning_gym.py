@@ -194,6 +194,103 @@ def test_row_whose_reference_is_an_unevaluated_integral_is_rejected(recipe):
 
 @pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
 @pytest.mark.parametrize(
+    ("task_name", "index", "answer"),
+    [
+        # Entry 3 asks what Ava is to Eleanor. Ava is married to Eleanor's son, so Ava is Eleanor's daughter-in-law.
+        ("family_relationships", 3, "mother-in-law"),
+        # Entry 1 gives Susan's circle 5 women and James's 6, so Matilda has (5 - 1) + (6 - 1) + 1 = 10.
+        ("aiw", 1, "6"),
+        # To make entry 4 impossible, the generator removed the knight move A3-B1 from the board it scores on, but on
+        # the squares the question shows, the knights swap in 18 moves.
+        ("knight_swap", 4, "No"),
+        # Entry 12's sentence is "The moon is immeasurably ... our communication is fully established."; ordering the
+        # words by their first position moves the second "is" next to the first.
+        (
+            "sentence_reordering",
+            12,
+            "The moon is is immeasurably less distant than Mars, yet with Mars our communication fully established.",
+        ),
+        # Entry 0 asks for -37.5067^4, which is -(37.5067^4) by standard precedence, but the reference is positive.
+        ("power_function", 0, "1978952.7225544918"),
+    ],
+)
+def test_row_whose_generator_computes_a_wrong_reference_is_rejected(recipe, task_name, index, answer):
+    row = generated_row(task_name, index)
+    entry = row["entry"]
+    assert entry["answer"] == answer
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "wrong_reference")
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+@pytest.mark.parametrize(
+    ("task_name", "index", "shown_input"),
+    [
+        # Entry 0's input contains none of the five patterns.
+        ("string_insertion", 0, "EBEBADADBDBEEDAACECC"),
+        # None of entry 2's three rules applies to its input.
+        ("string_manipulation", 2, "abbaabb"),
+        # Entry 16 average-pools with a kernel of size 1; its reference prints the same numbers as floats.
+        ("pool_matrix", 16, "9 2 4\n3 9 4"),
+    ],
+)
+def test_row_whose_shown_input_earns_full_reward_is_rejected(recipe, task_name, index, shown_input):
+    row = generated_row(task_name, index)
+    entry = row["entry"]
+    assert shown_input in entry["question"]
+    assert score_reasoning_gym_answer(task_name, entry, shown_input) == 1.0
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "gold_leak")
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+@pytest.mark.parametrize(
+    ("task_name", "index", "answer"),
+    [
+        ("family_relationships", 0, "brother"),
+        ("aiw", 2, "6"),
+        ("sentence_reordering", 0, "The awakening is to take place here in my house."),
+        # Entry 2 asks for -518.129^-1; with an odd exponent both readings of the sign agree.
+        ("power_function", 2, "-0.001930021288134808"),
+        # Entry 50's input ABCCCEEBDEABE contains DEAB, so the reference inserts a D.
+        ("string_insertion", 50, "ABCCCEEBDEABDE"),
+        # Entry 6's rules transform its input cbacc three times.
+        ("string_manipulation", 6, "zzbabab"),
+        # Entry 10 max-pools a 3 by 5 matrix with a kernel of size 3.
+        ("pool_matrix", 10, "9 9"),
+    ],
+)
+def test_other_rows_of_the_checked_families_are_kept(recipe, task_name, index, answer):
+    row = generated_row(task_name, index)
+    entry = row["entry"]
+    assert entry["answer"] == answer
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, TaskSpec | NormalizedTask)
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+@pytest.mark.parametrize(
+    ("index", "num_steps"),
+    [
+        # The generator removed the knight move C3-D1 from entry 0's board, and the knights cannot swap on the
+        # squares the question shows either, so its "No" (zero steps) is right.
+        (0, 0),
+        # Entry 1 stores a 14-move swap.
+        (1, 14),
+    ],
+)
+def test_knight_swap_row_whose_reference_holds_on_the_shown_board_is_kept(recipe, index, num_steps):
+    row = generated_row("knight_swap", index)
+    entry = row["entry"]
+    assert entry["metadata"]["num_steps"] == num_steps
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, TaskSpec | NormalizedTask)
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+@pytest.mark.parametrize(
     ("task_name", "comment"), [("intermediate_integration", "  # Integral"), ("polynomial_multiplication", "  # Poly")]
 )
 def test_reference_naming_the_class_only_in_a_comment_is_kept(recipe, task_name, comment):
