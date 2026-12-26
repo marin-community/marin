@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from types import MappingProxyType
 from typing import ClassVar, Protocol
 
-from rigging.task_errors import ErrorIdentity
+from rigging.task_errors import ErrorIdentity, RetryDisposition
 
 from shellbox.image import (
     DockerBuildContext,
@@ -294,6 +294,13 @@ class MachineStartupRefused(MachineOperationFailed):
 
 class MachineTerminated(RuntimeError):
     """The machine ended before ``close``: killed, expired, preempted, or lost with its host."""
+
+
+class MachinePreempted(MachineTerminated):
+    """The scheduler confirmed that it preempted the machine."""
+
+    def retry_disposition(self) -> RetryDisposition:
+        return RetryDisposition.TRANSIENT
 
 
 class MachineResourceExhausted(MachineTerminated):

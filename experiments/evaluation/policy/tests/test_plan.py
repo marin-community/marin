@@ -162,6 +162,7 @@ def test_plan_launch_enforces_chat_and_agent_infra_limits_without_changing_input
         lambda _selection, _runtime: (SimpleNamespace(lower=lambda: SimpleNamespace(output_path=corpus)),),
     )
     monkeypatch.setattr(task_worker.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(task_worker, "MODEL_REQUEST_RETRIES", 0)
     secrets_dir = tmp_path / "secrets"
     secrets_dir.mkdir()
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
@@ -209,18 +210,19 @@ def test_plan_launch_enforces_chat_and_agent_infra_limits_without_changing_input
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             prompt = body["messages"][-1]["content"]
-            choices = (
-                []
-                if prompt == "p3"
-                else [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}]
-            )
+            if prompt == "p3":
+                self.send_response(503)
+                self.end_headers()
+                return
             payload = json.dumps(
                 {
                     "id": "resp",
                     "object": "chat.completion",
                     "created": 0,
                     "model": "served-alias",
-                    "choices": choices,
+                    "choices": [
+                        {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}
+                    ],
                     "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
                 }
             ).encode()

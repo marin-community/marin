@@ -51,6 +51,7 @@ from shellbox.machine import (
     Machine,
     MachineCancelled,
     MachineCapability,
+    MachinePreempted,
     MachineResourceExhausted,
     MachineSpec,
     MachineStartupRefused,
@@ -639,7 +640,9 @@ class IrisMachine(Machine):
             return None
         detail = str(status.error_message or cause)
         kind = MachineTerminated
-        if "oomkilled" in detail.lower():
+        if status.state is TaskState.PREEMPTED:
+            kind = MachinePreempted
+        elif "oomkilled" in detail.lower():
             kind = MachineResourceExhausted
             detail += f" (memory request: {self.spec.memory_mb or DEFAULT_MEMORY_MB} MiB)"
         return kind(f"Iris sandbox task {self.task.task_id} is {status.state}: {detail}")
@@ -1025,6 +1028,8 @@ class IrisMachineFactory(MachineFactory):
                         return machine
                     if status.state is TaskState.KILLED:
                         raise MachineCancelled(f"Iris sandbox task was killed before running: {status.error_message}")
+                    if status.state is TaskState.PREEMPTED:
+                        raise MachinePreempted(f"Iris sandbox task was preempted before running: {status.error_message}")
                     if status.state not in (TaskState.PENDING, TaskState.BUILDING, TaskState.ASSIGNED):
                         raise MachineTerminated(f"Iris sandbox task failed before running: {status.error_message}")
                 await asyncio.sleep(2)
