@@ -3,8 +3,9 @@
 
 """Deterministic procedural parquet for the CatCountCanary environment.
 
-Each row is a task graded in process by verifyit's exact matcher: the reply must be
-the requested word repeated exactly ``n`` times.
+Each row asks for ``n`` repetitions of one word and is graded in process by verifyit's
+instruction-following checks: a reply earns the share of "at least k" thresholds it
+meets, so a canary run has reward variance to learn from instead of one 0/1 verdict.
 """
 
 from __future__ import annotations
@@ -18,8 +19,8 @@ from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep
 from marin.execution.remote import remote
 from rigging.filesystem.storage_path import prefix_join
-from taskcompendium.convert.answers import exact_answer_task, source_row
-from taskcompendium.pipeline.models import ImportRejection
+from taskcompendium.convert.answers import answer_task, source_row
+from verifyit.spec import Constraint, IfevalAggregation, IfevalSpec
 from zephyr.writers import write_parquet_file
 
 logger = logging.getLogger(__name__)
@@ -59,17 +60,23 @@ def cat_count_eval_ns(train_ns: tuple[int, ...]) -> tuple[int, ...]:
     return (*train_ns, *HELDOUT_NS, *EXTRAPOLATION_NS)
 
 
-def cat_count_record(n: int, split: str, index: int) -> dict[str, object]:
-    """One task whose exact-match grader expects ``n`` repetitions of the target word."""
-    prompt = f"Reply with the word cat exactly {n} times, separated by single spaces. Nothing else."
-    task = exact_answer_task(
-        source_row(CAT_COUNT_SOURCE, CAT_COUNT_REVISION, index, CAT_COUNT_IMPORTER_REVISION),
-        prompt=prompt,
-        answers=(" ".join([TARGET_WORD] * n),),
-        ignore_case=True,
+def count_constraints(n: int) -> tuple[Constraint, ...]:
+    """One "at least k" threshold for every count up to ``n``, so partial counts score."""
+    if n < 1:
+        raise ValueError(f"n must be >= 1, got {n}")
+    return tuple(
+        Constraint("keywords:frequency", {"keyword": TARGET_WORD, "frequency": k, "relation": "at least"})
+        for k in range(1, n + 1)
     )
-    if isinstance(task, ImportRejection):
-        raise ValueError(f"cat-count row {index} is unusable: {task.reason}")
+
+
+def cat_count_record(n: int, split: str, index: int) -> dict[str, object]:
+    """One counting task that scores the share of its repetition thresholds the reply meets."""
+    prompt = f"Reply with the word cat exactly {n} times, separated by single spaces. Nothing else."
+    spec = IfevalSpec(count_constraints(n), aggregation=IfevalAggregation.FRACTION)
+    task = answer_task(
+        source_row(CAT_COUNT_SOURCE, CAT_COUNT_REVISION, index, CAT_COUNT_IMPORTER_REVISION), prompt=prompt, spec=spec
+    )
     return {"task_spec": task.model_dump_json(), "data_source": cat_count_data_source(n)}
 
 

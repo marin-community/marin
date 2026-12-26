@@ -56,8 +56,11 @@ def test_parquet_writes_typed_rows(tmp_path):
     for task_json, source in train.fetchall():
         task = TaskSpec.model_validate_json(task_json)
         n = int(source.removeprefix("cat_count_n"))
-        assert task.grader.mode == "exact"
-        assert task.grader.parameters["expected"] == [" ".join(["cat"] * n)]
+        assert task.grader.mode == "ifeval"
+        assert task.grader.parameters["aggregation"] == "fraction"
+        assert [constraint["params"]["frequency"] for constraint in task.grader.parameters["constraints"]] == list(
+            range(1, n + 1)
+        )
         assert task.context.events[-1].content == (
             f"Reply with the word cat exactly {n} times, separated by single spaces. Nothing else."
         )
