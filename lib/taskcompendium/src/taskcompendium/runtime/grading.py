@@ -65,6 +65,7 @@ from taskcompendium.models import (
     under_grader_root,
     validate_output_paths,
     verifyit_answer_file,
+    verifyit_conversation_file,
     verifyit_spec,
 )
 from taskcompendium.runtime.environment import resolve_env_vars, resolve_host_environment, setup_commands
@@ -523,6 +524,10 @@ def _grading_files(
         files.append(StagedFile(STATE_PATH, json.dumps(attempt.state.value, allow_nan=False).encode()))
     if grading.spec is not None:
         files.append(StagedFile(SPEC_PATH, render_spec(grading.spec).encode()))
+        conversation = verifyit_conversation_file(grading.spec)
+        if conversation is not None:
+            messages = conversation_messages(attempt.conversation.events)
+            files.append(StagedFile(f"/tests/{conversation}", json.dumps(messages, allow_nan=False).encode()))
     if isinstance(grading.grader, ScriptGrader):
         messages = conversation_messages(attempt.conversation.events)
         files.append(StagedFile(grading.grader.conversation_path, json.dumps(messages, allow_nan=False).encode()))

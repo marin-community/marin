@@ -201,6 +201,8 @@ def test_captured_null_state_is_a_submission_but_missing_state_is_not():
     "files,status,reward",
     [
         ({ANSWER_FILE: b"204"}, Outcome.GRADED, 1.0),
+        ({ANSWER_FILE: b"<|start_think|>work<|end_think|>204"}, Outcome.GRADED, 1.0),
+        ({ANSWER_FILE: b"204<|eot_id|>\n"}, Outcome.GRADED, 1.0),
         ({ANSWER_FILE: b"205"}, Outcome.GRADED, 0.0),
         ({}, Outcome.SUBMISSION_FAILURE, 0.0),
         ({ANSWER_FILE: b"\xff"}, Outcome.SUBMISSION_FAILURE, 0.0),
@@ -445,13 +447,23 @@ def test_task_without_a_grader_is_unavailable_with_its_reason():
     assert (result.status, result.reward, result.error) == (Outcome.UNAVAILABLE, None, "Source evaluator is unavailable")
 
 
-def test_a_tool_call_schema_grader_accepts_the_replys_final_action():
-    spec = JsonSchemaSpec(response=SchemaResponse.TOOL_CALL)
+@pytest.mark.parametrize(
+    "answer_type,answer_format,compatible",
+    [(AnswerType.NATIVE_ACTION, FinalAction(), True), (AnswerType.FILE, PlainText(), False)],
+)
+def test_a_tool_call_schema_grader_requires_a_final_action(answer_type, answer_format, compatible):
+    spec = JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json")
     assert accepted_submission_types(spec) == (ActionSubmission,)
+    grader = verifyit_package(spec, placement=GraderMachine(environment=GRADING_ENVIRONMENT)).grader
+    task = TaskSpec(
+        id="tool-call-schema",
+        context=ConversationInput(events=(TextMessage(role="user", content="Complete the task."),)),
+        environment_requirements=EnvironmentRequirements(),
+        final_tools=(FunctionDefinition(name="lookup", parameters={"type": "object", "properties": {}}),),
+        answer_type=answer_type,
+        answer_format=answer_format,
+        grader=grader,
+        source=Source(dataset="test", revision="1", row="0", importer_revision="1"),
+    )
+    assert submission_compatibility(task).compatible == compatible
 
-
-def test_a_tool_call_schema_grader_rejects_a_text_answer_format():
-    task = _task(_grader(JsonSchemaSpec(response=SchemaResponse.TOOL_CALL)))
-    assert not submission_compatibility(task).compatible
-    with pytest.raises(ValueError, match="Submission envelope is not accepted"):
-        require_submission_compatibility(task)
