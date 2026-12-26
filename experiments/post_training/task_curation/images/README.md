@@ -147,6 +147,12 @@ pull anonymously, so any replacement repository must be public. Built images are
 separate from the Zephyr worker image, which carries the grading code that starts
 each grader machine.
 
+The OpenResearcher full-index actor image is built from its own checked-in recipe:
+[`../datasets/openresearcher/runtime.py`](../datasets/openresearcher/runtime.py) builds the runtime
+base through this environment builder and [`../datasets/openresearcher/image_context.py`](../datasets/openresearcher/image_context.py)
+layers the verified index and state over that digest; see the
+[OpenResearcher README](../datasets/openresearcher/README.md#rebuilding) for the commands and pins.
+
 ## Publishing digest-pinned grader images via CI
 
 Named recipes in `IMAGE_RECIPES` (`images/__main__.py`, such as

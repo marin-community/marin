@@ -3,8 +3,12 @@
 
 """The ported declarations publish and select the Atlas-served source identities."""
 
+from collections.abc import Callable
+from functools import partial
+
 import pytest
 from evalrecords.records import PromptFormat
+from taskcompendium.models import TaskSpec
 
 from experiments.evaluation.benchmark import ProtocolVariant
 from experiments.evaluation.benchmarks import gsm8k as gsm8k_benchmark
@@ -15,7 +19,7 @@ from experiments.post_training.task_curation.datasets import (
     openresearcher_retained,
 )
 from experiments.post_training.task_curation.prebuilt import import_canonical_prebuilt
-from experiments.post_training.task_curation.source import TaskFormat
+from experiments.post_training.task_curation.source import CurationPipeline, TaskFormat
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 OPENRESEARCHER = "OpenResearcher:OpenResearcher-Dataset"
@@ -29,6 +33,24 @@ def _source_pin(source) -> tuple[str, str, tuple[str, ...]]:
     """The pinned input every recipe variant of these populations must share."""
     dataset = source.config.recipe.source
     return dataset.repo, dataset.revision, dataset.files
+
+
+COHORT_READERS = (
+    (openresearcher_retained, openresearcher_retained.retrieval_task),
+    (crosscode_python, TaskSpec.model_validate_json),
+)
+"""Each published cohort and the row reader its module binds into the canonical import."""
+
+
+def _bound_reader(pipeline: CurationPipeline) -> Callable[[str], TaskSpec]:
+    """The row reader a cohort source binds into the canonical prebuilt import."""
+    if isinstance(pipeline, partial):
+        assert pipeline.func is import_canonical_prebuilt
+        assert pipeline.args == ()
+        assert tuple(pipeline.keywords) == ("read_task",)
+        return pipeline.keywords["read_task"]
+    assert pipeline is import_canonical_prebuilt
+    return TaskSpec.model_validate_json
 
 
 @pytest.mark.parametrize("source_id", SERVED_IDS)
@@ -45,10 +67,10 @@ def test_every_served_source_is_available_and_selectable(source_id):
 
 def test_the_cohort_sources_import_their_published_cohorts():
     """OpenResearcher and CrossCode read back the cohort their module publishes."""
-    for module in (openresearcher_retained, crosscode_python):
+    for module, reader in COHORT_READERS:
         source = module.sources()[0]
         assert source.config is module.COHORT
-        assert source.pipeline is import_canonical_prebuilt
+        assert _bound_reader(source.pipeline) == reader
         assert source.declaration.dataset_id == module.COHORT.repo
         assert source.declaration.dataset_revision == module.COHORT.revision
         assert source.declaration.pipeline is not None
