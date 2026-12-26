@@ -37,5 +37,36 @@ window.AtlasDifficulty = (() => {
     }
     return chart;
   }
-  return {comparison, selected, solvers, titles};
+
+  // The dense table renders the same four measurements as one short row of
+  // meters; the drawer keeps the labelled comparison.
+  function inline(summary, sourceId) {
+    const chart = document.createElement(sourceId ? 'a' : 'div');
+    chart.className = 'difficulty-inline';
+    if (sourceId) {
+      chart.href = `attempts.html?${new URLSearchParams({source: sourceId})}`;
+      chart.setAttribute('aria-label', `Browse difficulty measurement evidence for ${sourceId}`);
+    }
+    for (const solver of solvers) {
+      const model = selected(summary, solver), measured = model?.status === 'measured';
+      const holder = document.createElement('span');
+      holder.className = `difficulty-mini difficulty-${solver}`;
+      holder.title = tooltip(model, titles[solver]);
+      holder.setAttribute('aria-label', holder.title);
+      const label = document.createElement('span');
+      label.className = 'difficulty-mini-label';
+      label.textContent = titles[solver].slice(0, 2).toLowerCase();
+      const meter = document.createElement('span');
+      meter.className = `difficulty-track${measured ? '' : ' difficulty-unmeasured'}`;
+      meter.setAttribute('aria-hidden', 'true');
+      const fill = document.createElement('span');
+      fill.className = 'difficulty-fill';
+      fill.style.width = `${measured ? 100 * model.solve_rate : 0}%`;
+      meter.append(fill);
+      holder.append(label, meter);
+      chart.append(holder);
+    }
+    return chart;
+  }
+  return {comparison, inline, selected, solvers, titles};
 })();
