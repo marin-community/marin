@@ -189,9 +189,7 @@ def ccp_problems(repo: str, revision: str) -> list[ProblemRecord]:
                     ProblemRecord(
                         problem_id=str(row["id"]),
                         source=str(row.get("source") or ""),
-                        statement_prefix=statement_prefix(
-                            str(row.get("title") or ""), str(row.get("description") or "")
-                        ),
+                        statement_prefix=statement_prefix(str(row.get("description") or "")),
                         case_count=len(row.get("test_cases") or []),
                     )
                 )
