@@ -42,7 +42,7 @@ def test_a_compiling_proof_completes_with_its_output(sandbox: LocalLeanSandbox):
     assert result["process_status"] == "completed"
     assert result["stdout"].startswith(f"compiled {sandbox.project_dir / SCRATCH_DIR_NAME}/")
     assert result["stderr"] == ""
-    assert "output_truncated" not in result
+    assert result["output_truncated"] is False
 
 
 def test_a_rejected_proof_fails_with_the_diagnostic_at_the_project_path(sandbox: LocalLeanSandbox):
@@ -53,7 +53,8 @@ def test_a_rejected_proof_fails_with_the_diagnostic_at_the_project_path(sandbox:
 
 
 def test_a_proof_past_the_deadline_times_out_with_partial_output(sandbox: LocalLeanSandbox):
-    result = sandbox.execute("hang\n", language="lean4", timeout_seconds=0.5)
+    # The deadline must outlast the fake compiler's startup so its partial line is written first.
+    result = sandbox.execute("hang\n", language="lean4", timeout_seconds=2)
     assert result["process_status"] == "timeout"
     assert result["stdout"] == "partial\n"
     assert "timed out" in result["stderr"]

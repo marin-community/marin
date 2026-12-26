@@ -35,6 +35,7 @@ process exit after a verdict has been written.
 | `ifeval` | deterministic instruction-following constraints |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
 | `stdio` | program stdout over hidden cases |
+| `compile` | a completion of a fixed scaffold compiled by the image's toolchain |
 | `pytest` | pytest JSON report with required and protected tests |
 | `junit` | JUnit XML report |
 | `gotest` | `go test -json` events |
