@@ -75,6 +75,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.graders imp
     convert_ungraded_agent,
 )
 from experiments.post_training.task_curation.environment import Environment
+from experiments.post_training.task_curation.environment_fidelity import PINNED_BASES
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     HfSource,
@@ -379,7 +380,13 @@ MATH = Component(
     convert_math, MATH_ANSWER_RUBRIC, MATH_CONTROLS, decode=attach_placeholder_source, inputs=PLACEHOLDER_INPUTS
 )
 MATH_PROOF = Component(convert_lean, MATH_PROOF_RUBRIC, LEAN_CONTROLS, grader=LEAN_GRADER_PACKAGES)
-MCQA = scored(convert_mcqa, QA_MULTIPLE_CHOICE_RUBRIC, MCQA_CONTROLS)
+# The MCQA verifier and its inline resources use only the Python standard library.
+MCQA = Component(
+    convert_mcqa,
+    QA_MULTIPLE_CHOICE_RUBRIC,
+    MCQA_CONTROLS,
+    grader=Environment(image=PINNED_BASES["python:3.12-slim"]),
+)
 MULTICHALLENGE = scored(convert_multichallenge, INSTRUCTION_FOLLOWING_RUBRIC, MULTICHALLENGE_CONTROLS)
 NEXT_ACTION = scored(convert_tool_action, SWE_REPO_RUBRIC, TOOL_ACTION_CONTROLS)
 NVARC = scored(convert_ultra_arc, ARC_RUBRIC, ULTRA_ARC_CONTROLS)
@@ -505,6 +512,8 @@ REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
 ANSWER_FORMAT_RECIPE_VERSION = "13"
 """The recipe variant carried by every source whose converter declares its answer format."""
+MCQA_RECIPE_VERSION = "14"
+"""The MCQA recipe variant: it accepts bare option letters on top of the answer-format declaration."""
 RECIPE_VERSIONS = {
     "ultra_sft_step3200_nvarc_transductive": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
@@ -519,8 +528,8 @@ RECIPE_VERSIONS = {
     "ultra_sft_step3200_math_cot": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_math_tir": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_nvarc_inductive": ANSWER_FORMAT_RECIPE_VERSION,
-    "ultra_sft_step3200_stem_mcqa": ANSWER_FORMAT_RECIPE_VERSION,
-    "ultra_sft_step3200_stem_mcqa_cot_rima_new": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa": MCQA_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa_cot_rima_new": MCQA_RECIPE_VERSION,
 }
 """Recipe revisions for components with calibrated or deterministic graders; a repaired component
 re-mints under its bumped version."""

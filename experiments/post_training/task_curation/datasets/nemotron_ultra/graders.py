@@ -93,6 +93,7 @@ SCORER_TIMEOUT = 60.0
 CODE_SCORER_TIMEOUT = 330.0
 LEAN_GRADER_MEMORY_MB = 8192
 
+MCQA_OUTPUT_REGEX = "output_regex"
 MCQA_REASONING_ANNOTATION = "\n\n{reasoning effort: efficient}"
 MCQA_REASONING_PLACEHOLDER = re.compile(r"\{reasoning[_ ]effort(?:\s*:[^{}\r\n]*)?\}", re.IGNORECASE)
 
@@ -420,6 +421,7 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
         return request
     request = _strip_mcqa_annotation(request)
     request = _optional_choice_decoration(_unescape_template_braces(request))
+    request = _allow_bare_mcqa_letter(request)
     request = _shown_answer_slot(request)
     if unresolved := _unresolved_mcqa_placeholder(request):
         return unresolved
@@ -464,19 +466,95 @@ def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
     template = request.contract.get("template_metadata")
     if not isinstance(template, dict):
         return request
-    pattern = template.get("output_regex")
+    pattern = template.get(MCQA_OUTPUT_REGEX)
     if not isinstance(pattern, str) or r"\{\{" not in pattern:
         return request
     if any("{{" in event.content for event in request.context.events if isinstance(event, TextMessage)):
         return request
     repaired = pattern.replace(r"\{\{", r"\{").replace(r"\}\}", r"\}")
-    change = NormalizationChange(
-        field="template_metadata.output_regex",
+    return _record_mcqa_regex_change(
+        request,
+        template,
+        pattern,
+        repaired,
         reason="Match the single braces the prompt shows; the regex kept its str.format template's doubled braces",
-        original=pattern,
-        replacement=repaired,
     )
-    contract = {**request.contract, "template_metadata": {**template, "output_regex": repaired}}
+
+
+MCQA_DECORATIONS = (
+    (r"\*\*", r"\*\*"),
+    (r"\{\{", r"\}\}"),
+    (r"\[\[", r"\]\]"),
+    (r"\(\(", r"\)\)"),
+    ("<<", ">>"),
+    (r"\*", r"\*"),
+    (r"\{", r"\}"),
+    ("{", "}"),
+    (r"\[", r"\]"),
+    (r"\(", r"\)"),
+    (r"\|", r"\|"),
+    ("<", ">"),
+    ("<final_answer>", "</final_answer>"),
+    ("## ", "##"),
+)
+MCQA_LETTER_CAPTURE = re.compile(r"(.*)\(\[A-Z(?:a-z(?:0-9)?)?\]\)(.*)")
+MCQA_ANSWER_LABEL = re.compile(r"(?:[A-Za-z :#=>_-]|\\s\*)*")
+MCQA_REGEX_PADDING = r"\s*"
+
+
+def _allow_bare_mcqa_letter(request: BlendRequest) -> BlendRequest:
+    """Accept bare option letters for decorated regexes not already relaxed by ``_optional_choice_decoration``.
+
+    Covers unlabeled wrappers (for example ``{X}``, ``<X>``, ``{{X}}``), label-enclosing forms (for example
+    ``<Answer: X>``), and doubled-delimiter labeled forms (for example ``Answer: **X**``).
+    """
+    template = request.contract.get("template_metadata")
+    if not isinstance(template, dict):
+        return request
+    pattern = template.get(MCQA_OUTPUT_REGEX)
+    if not isinstance(pattern, str) or (match := MCQA_LETTER_CAPTURE.fullmatch(pattern)) is None:
+        return request
+    prefix, suffix = match.groups()
+    if suffix.startswith(MCQA_REGEX_PADDING):
+        prefix = prefix.removesuffix(MCQA_REGEX_PADDING)
+        suffix = suffix.removeprefix(MCQA_REGEX_PADDING)
+    for opening, closing in MCQA_DECORATIONS:
+        if suffix != closing:
+            continue
+        if prefix.endswith(opening):
+            label = prefix.removesuffix(opening)
+        elif prefix.startswith(opening):
+            label = prefix.removeprefix(opening)
+        else:
+            continue
+        if MCQA_ANSWER_LABEL.fullmatch(label) is None:
+            continue
+
+        # The last regex match wins. Keep both forms in one pattern so a bare final answer can supersede an earlier
+        # decorated answer. An unlabelled bare letter must occupy the final line.
+        bare = r"([A-Za-z])(?![A-Za-z0-9])[ \t]*\.?[ \t]*"
+        final_line = rf"(?m:^[ \t]*(?:(?:Final[ \t]+)?Answer(?:[ \t]+Choice)?[ \t]*:[ \t]*)?{bare}\Z)"
+        repaired = f"{pattern}|{final_line}"
+        if label:
+            sep = "" if label.endswith(MCQA_REGEX_PADDING) else "[ \t]*"
+            repaired += rf"|(?m:\b{label}{sep}{bare}$)"
+        return _record_mcqa_regex_change(
+            request,
+            template,
+            pattern,
+            repaired,
+            reason="Accept a bare option letter after an answer label or alone on the final line",
+        )
+    return request
+
+
+def _record_mcqa_regex_change(
+    request: BlendRequest, template: dict[str, Any], original: str, replacement: str, *, reason: str
+) -> BlendRequest:
+    change = NormalizationChange(
+        field=f"template_metadata.{MCQA_OUTPUT_REGEX}", reason=reason, original=original, replacement=replacement
+    )
+    contract = {**request.contract, "template_metadata": {**template, MCQA_OUTPUT_REGEX: replacement}}
     return replace(request, contract=contract, changes=(*request.changes, change))
 
 
@@ -489,7 +567,7 @@ def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
     template = request.contract.get("template_metadata")
     if not isinstance(template, dict):
         return request
-    pattern = template.get("output_regex")
+    pattern = template.get(MCQA_OUTPUT_REGEX)
     match = DECORATED_CHOICE.fullmatch(pattern) if isinstance(pattern, str) else None
     if match is None:
         return request
@@ -499,14 +577,13 @@ def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
         f"{match['label']}(?:{match['opening']}{match['opening_space']})?{match['letter']}{STANDALONE_LETTER}"
         f"{match['closing_space']}{match['closing']}?"
     )
-    change = NormalizationChange(
-        field="template_metadata.output_regex",
+    return _record_mcqa_regex_change(
+        request,
+        template,
+        pattern,
+        relaxed,
         reason="Accept the labeled choice letter without its decoration when no word follows it on its line",
-        original=pattern,
-        replacement=relaxed,
     )
-    contract = {**request.contract, "template_metadata": {**template, "output_regex": relaxed}}
-    return replace(request, contract=contract, changes=(*request.changes, change))
 
 
 def _shown_answer_slot(request: BlendRequest) -> BlendRequest:
@@ -1132,7 +1209,7 @@ def convert_math(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
 
 def mcqa_reference(contract: Mapping[str, Any]) -> str | None:
     """The gold letter in the row's answer format, for the standard letter grading modes only."""
-    if "output_regex" in (contract.get("template_metadata") or {}):
+    if MCQA_OUTPUT_REGEX in (contract.get("template_metadata") or {}):
         return None
     gold = str(contract.get("expected_answer") or "").strip().upper()
     allowed = {
