@@ -15,7 +15,7 @@ import asyncio
 import sys
 
 import pytest
-from shellbox.backends.local.machine import LocalMachineFactory, MachineAdmission, admission_limit
+from shellbox.backends.local.machine import LocalMachineFactory, MachineAdmission, admission_limit, try_lock
 from shellbox.machine import HostImage, MachineSpec
 from shellbox.task import single_container_task
 
@@ -153,6 +153,11 @@ def test_machine_creation_failure_releases_the_admission_slot(tmp_path, monkeypa
     factory = LocalMachineFactory(max_concurrent_machines=1, image_cache=tmp_path / "cache")
 
     async def failing_create(self, spec, bwrap, peer=None, aliases=None):
+        # The failing start holds the group's only slot while it runs, so its
+        # failure is what has to free it.
+        slot = factory.admission.slots()[0]
+        with open(slot, "a+b") as handle:
+            assert not try_lock(handle.fileno()), "the failing start must hold the group's slot"
         raise RuntimeError("simulated creation failure")
 
     monkeypatch.setattr(LocalMachineFactory, "_create", failing_create)

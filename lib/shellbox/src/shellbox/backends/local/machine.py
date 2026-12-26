@@ -1391,10 +1391,11 @@ class LocalMachineFactory(MachineFactory):
     ``bwrap`` names the executable to use. By default the factory takes the first of the bundled bwrap
     and any bwrap on ``PATH`` that starts the requested sandbox.
 
-    ``max_concurrent_machines`` caps concurrent machines per image cache directory, so factories
-    with different caches on one node do not share slots, and a start takes one slot, which a
-    grouped task holds for its primary, before it begins and keeps until its machine is destroyed.
-    ``admission_limit`` sizes that cap from the node's memory limit and one machine's reservation.
+    ``max_concurrent_machines`` caps concurrent starts per image cache directory, so factories
+    with different caches on one node do not share slots. A start holds one slot until its
+    machine is destroyed; a grouped task holds one slot for all of its containers, so the cap
+    counts tasks rather than the machines inside them. ``admission_limit`` sizes that cap from
+    the node's memory limit and one machine's reservation.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
     must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
@@ -1498,20 +1499,30 @@ class LocalMachineFactory(MachineFactory):
         monitors: list[asyncio.Task[Result]] = []
         expiry: asyncio.Task[None] | None = None
         closing_tasks: set[asyncio.Task[None]] = set()
+        admission: MachineAdmission | None = None
+        admission_handle = None
 
         async def close() -> None:
-            if expiry is not None:
-                expiry.cancel()
-            await asyncio.gather(*(member._close_local() for member in members))
-            for monitor in monitors:
-                if not monitor.done():
-                    monitor.cancel()
-            await asyncio.gather(*monitors, return_exceptions=True)
+            try:
+                if expiry is not None:
+                    expiry.cancel()
+                await asyncio.gather(*(member._close_local() for member in members))
+                for monitor in monitors:
+                    if not monitor.done():
+                        monitor.cancel()
+                await asyncio.gather(*monitors, return_exceptions=True)
+            finally:
+                # The task owns the group's one slot, so it frees only once every
+                # member's teardown has returned, not when the primary's starts.
+                if admission is not None and admission_handle is not None:
+                    admission.release(admission_handle)
 
         try:
             aliases = "127.0.0.1 localhost " + " ".join(container.name for container in spec.containers) + "\n"
             primary_machine = await self._create_admitted(primary.machine, aliases)
             members.append(primary_machine)
+            admission, admission_handle = primary_machine._admission, primary_machine._admission_handle
+            primary_machine._admission = primary_machine._admission_handle = None
             containers = {primary.name: primary_machine}
             for container in spec.containers:
                 if container.name == primary.name:
@@ -1570,16 +1581,13 @@ class LocalMachineFactory(MachineFactory):
         *,
         peer: LocalMachine | None = None,
     ) -> LocalMachine:
-        """Take an admission slot for the machine's lifetime, then start the machine.
+        """Take an admission slot, then start the machine under it.
 
         Starts queue on this cache directory's slots while the slot is held, so
         factories sharing one image cache on a node run no more concurrent starts
-        than its memory reserves room for. The kernel drops the slot's lock if the
-        holder dies, so an OOM-killed worker frees its slots without running cleanup.
-
-        A grouped task holds one slot, for its primary, and its peers start inside
-        that slot: a slot per container would let two concurrent two-container tasks
-        take the cap with their primaries and wait forever for their peers.
+        than its slot count allows. The kernel drops the slot's lock if the holder
+        dies, so an OOM-killed worker frees its slots without running cleanup. A
+        peer starts inside its primary's slot.
         """
         if peer is not None:
             return await self._create(spec, peer._bwrap, peer=peer, aliases=aliases)
