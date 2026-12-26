@@ -328,7 +328,6 @@ async function load() {
     generated_at: declaration.updated_at,
   }));
   requireTypedRows(state.rows);
-  $('metric-date').textContent = catalog.synced_at ? new Date(catalog.synced_at).toISOString().slice(0, 10) : '—';
   if (catalog.snapshot_id) {
     $('snapshot-info').textContent = `Catalog snapshot ${catalog.snapshot_id} · loaded ${catalog.synced_at || ''}`;
   }

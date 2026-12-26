@@ -183,7 +183,6 @@ function renderCounts() {
       )
     )
   );
-  $('metric-date').textContent = state.load?.created_at ? new Date(state.load.created_at).toISOString().slice(0, 10) : '—';
   if (state.load) {
     const atlas = state.load.atlas_load_id ? ` · Atlas load ${String(state.load.atlas_load_id).slice(0, 12)}` : '';
     $('snapshot-info').textContent = `Candidate snapshot ${String(state.load.load_id).slice(0, 12)}${atlas} · seeded ${new Date(state.load.created_at).toISOString()}`;

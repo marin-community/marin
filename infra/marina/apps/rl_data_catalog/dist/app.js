@@ -296,7 +296,6 @@ function metrics(displayed, rows) {
   $('metric-examples-shown').textContent = `Shown ${samples(displayed)}`;
   $('metric-quality').textContent = qualityCounts(state.sources);
   $('metric-quality-shown').textContent = `Shown ${qualityCounts(displayed)}`;
-  $('metric-date').textContent = day(state.syncedAt);
   const hidden = state.sources.filter(row => !eligible(row));
   const hiddenExcluded = hidden.filter(row => row.status === 'Excluded');
   const hiddenPending = hidden.filter(row => row.status === 'Pending');
