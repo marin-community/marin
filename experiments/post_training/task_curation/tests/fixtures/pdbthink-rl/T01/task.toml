@@ -1,0 +1,22 @@
+schema_version = "1.4"
+[task]
+name = "open-athena/pdbthink-t01-a8484741f506c5eaec88"
+version = "1.5.0"
+description = "Interpretation of protein coordinates without tools: T01"
+authors = [{name = "Open Athena"}]
+keywords = ["protein", "coordinate-reasoning", "no-tools", "T01"]
+[metadata]
+family = "T01"
+task_track = "coordinate_reasoning"
+requires_tool_free_runner = true
+answer_path = "/app/answer.txt"
+reward = "exact_correct"
+[agent]
+timeout_sec = 7200
+[verifier]
+timeout_sec = 60
+[environment]
+cpus = 1
+memory_mb = 512
+storage_mb = 1024
+network_mode = "no-network"
