@@ -375,7 +375,7 @@ def _pipeline_config(
     *,
     seed: int,
     quality_sample_size: int,
-    verification_sample_size: int,
+    verification_sample_size: int | None,
     max_workers: int,
     worker_resources: ResourceConfig,
     normalized_shards: int,

@@ -565,6 +565,50 @@ def test_control_sample_skips_or_runs_individual_validation(tmp_path, initial_st
     assert first_ids[unavailable_id] != second_ids[unavailable_id]
 
 
+def test_unsampled_policy_controls_each_task_even_when_a_sample_would_pass(tmp_path):
+    rows = [
+        {
+            "task_id": task_id,
+            "task_json": schema_task(task_id, OBJECT_SCHEMA).model_dump_json(),
+            "filter_status": "keep",
+            "filter_reasons": [],
+        }
+        for task_id in ("one", "two", "three", "four")
+    ]
+    sampled_id = sample_rows(iter(rows), size=1, seed=0).rows[0]["task_id"]
+    failed_id = next(row["task_id"] for row in rows if row["task_id"] != sampled_id)
+    source = tmp_path / "source"
+    (source / "audit").mkdir(parents=True)
+    (source / "manifest.json").write_text(json.dumps({"input_rows": len(rows)}))
+    pq.write_table(pa.Table.from_pylist(rows, schema=TASK_SCHEMA), source / "audit/part-00000.parquet")
+    suite = CheckSuite(
+        id="controls",
+        revision="1",
+        parameters={},
+        run=partial(assigned_controls, outcomes={failed_id: CheckStatus.FAIL}),
+    )
+    with ZephyrContext(max_workers=2, name="exhaustive-controls") as context:
+        sampled = verify_source(
+            str(source), str(tmp_path / "sampled"), SourceVerificationPolicy(1, 0, 1, 0.95), suite, 2, context=context
+        )
+        exhaustive = verify_source(
+            str(source),
+            str(tmp_path / "exhaustive"),
+            SourceVerificationPolicy(None, 0, 1, 0.95),
+            suite,
+            2,
+            context=context,
+        )
+    assert sampled["verification"]["status"] == "passed"
+    assert failed_id in {row["task_id"] for row in pq.read_table(tmp_path / "sampled/accepted").to_pylist()}
+    assert exhaustive["verification"]["status"] == "validated"
+    assert exhaustive["verification"]["sample_count"] == exhaustive["verification"]["eligible_count"] == 4
+    assert exhaustive["dispositions"] == {"keep": 3, "reject": 1}
+    accepted = pq.read_table(tmp_path / "exhaustive/accepted").to_pylist()
+    assert {row["task_id"] for row in accepted} == {"one", "two", "three", "four"} - {failed_id}
+    assert all(row["grader_readiness"] == "ready" for row in accepted)
+
+
 def recovering_controls(task: TaskSpec, *, unavailable: str, failed: str, flag: str) -> VerificationReport:
     status = (
         CheckStatus.FAIL
