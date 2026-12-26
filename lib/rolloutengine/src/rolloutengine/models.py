@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
+from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.task_errors import ErrorIdentity, RetryDisposition
@@ -66,11 +67,16 @@ def session_id_scope(session_id: str) -> Iterator[None]:
 
 
 def pop_request_extra_headers(options: dict[str, Any]) -> dict[str, str]:
-    """Pop ``extra_headers`` from ``options`` and attach ``X-Session-ID`` when a rollout session is active."""
+    """Pop ``extra_headers`` from ``options`` and attach ``X-Session-ID`` when a rollout session is active.
+
+    The session id is percent-encoded because a rollout id is an unrestricted string, while an HTTP
+    header value cannot carry non-ASCII text or line breaks. Encoding at this boundary keeps the
+    attempt keyed and its request sendable; the value only has to be stable per attempt.
+    """
     headers: dict[str, str] = dict(options.pop("extra_headers", None) or {})
     session_id = _SESSION_ID.get()
     if session_id is not None:
-        headers[SESSION_ID_HEADER] = session_id
+        headers[SESSION_ID_HEADER] = quote(session_id, safe="")
     return headers
 
 
