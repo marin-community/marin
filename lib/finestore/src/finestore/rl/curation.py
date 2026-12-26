@@ -188,6 +188,7 @@ class SourceOrigin(StrEnum):
     OPEN_R1 = "Open-R1"
     OPENAI = "OpenAI"
     OPENATHENA = "OpenAthena"
+    OPENBMB = "OpenBMB"
     OPENRESEARCHER = "OpenResearcher"
     POLARIS_PROJECT = "POLARIS-Project"
     PRIME_RL = "PRIME-RL"

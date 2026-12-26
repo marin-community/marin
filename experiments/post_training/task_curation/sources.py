@@ -52,6 +52,7 @@ from experiments.post_training.task_curation.datasets import (
     terminus_pivot_v2,
     thoughtcrime,
     ultracyber,
+    ultradata_rl_2609,
     unconverted,
     workplace,
 )
@@ -174,6 +175,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *rtl_single_rl_pool.sources(),
         *nemotron_math_proofs.sources(),
         *silicon_gym.sources(),
+        *ultradata_rl_2609.sources(),
         *unconverted.sources(),
     ]
     identifiers = [source.info.id for source in sources]
