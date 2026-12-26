@@ -65,6 +65,7 @@ from experiments.post_training.task_curation.environment_fidelity import (
     ENVIRONMENT_PREFIX,
     PINNED_BASES,
     EnvironmentLoweringError,
+    FixtureFile,
     parse_dockerfile_instructions,
     stage_copy_files,
 )
@@ -1347,8 +1348,9 @@ def _stage_copy(
     if item.flags:
         raise DeferredRebuild("requires_copy_flags_support")
     *sources, destination = item.args
+    fixtures = {name: FixtureFile(content, modes.get(name, 0o644)) for name, content in files.items()}
     try:
-        commands, staged, copied = stage_copy_files(sources, destination, workdir, files, modes)
+        commands, staged, copied = stage_copy_files(sources, destination, workdir, fixtures)
     except EnvironmentLoweringError as error:
         raise DeferredRebuild(str(error)) from error
     for name, fixture in staged.items():
