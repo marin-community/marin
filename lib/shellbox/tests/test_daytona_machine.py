@@ -3036,10 +3036,32 @@ def test_daytona_failure_keeps_safe_provider_diagnostics(error_code, kept):
     assert failure.diagnostics == {
         "provider_sdk_call": "unknown",
         **({"provider_error_code": error_code} if kept else {}),
+        "provider_error_message": "Failed: https://[REDACTED]@proxy.example/sandbox",
         "provider_rate_limits": {"retry-after": 7},
         "provider_operation": "create",
         "provider_elapsed": 1.5,
     }
+
+
+def test_daytona_generic_error_keeps_sanitized_provider_detail():
+    class GenericError(Exception):
+        pass
+
+    detail = (
+        "snapshot upload refused at https://user:hf_" + "Q" * 32 + "@proxy.example/path?token=secret-value "
+        "Authorization: Bearer short-token"
+    )
+    provider_error = _sdk_error(GenericError(detail))
+
+    failure = daytona_operation_failure(provider_error, operation="create", elapsed=1.0)
+
+    assert failure.cause_type == "GenericError"
+    assert failure.provider_status_code is None
+    message = failure.diagnostics["provider_error_message"]
+    assert "snapshot upload refused at https://[REDACTED]@proxy.example/path?token=[REDACTED]" in message
+    assert "hf_" + "Q" * 32 not in message
+    assert "secret-value" not in message
+    assert "short-token" not in message
 
 
 def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
@@ -3077,6 +3099,8 @@ def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
     # The state is the one Shellbox read while classifying the failure.
     assert diagnostics == {
         "provider_sdk_call": "unknown",
+        "provider_error_message": "Failed to download file: invalid request: https://[REDACTED]@proxy.example/",
+        "provider_response_body": '{"message": "invalid request: https://[REDACTED]@proxy.example/"}',
         "provider_request_id": "RXAQv1E84dI0_3jiUm9j90Rov==",
         "provider_operation": "run",
         "sandbox_id": "sandbox-1",
@@ -3115,11 +3139,13 @@ def test_daytona_status_less_startup_failure_records_its_sandbox_and_phase(probe
     diagnostics = caught.value.failure.diagnostics
     assert diagnostics.keys() == {
         "provider_sdk_call",
+        "provider_error_message",
         "provider_operation",
         "provider_elapsed",
         "sandbox_id",
         "sandbox_state",
     }
+    assert diagnostics["provider_error_message"] == "Failed to execute command"
     assert (diagnostics["provider_operation"], diagnostics["sandbox_id"], diagnostics["sandbox_state"]) == (
         "start",
         "fixture",
