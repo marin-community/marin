@@ -8,6 +8,7 @@ import os
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -31,10 +32,12 @@ from iris.cluster.types import JobName
 from iris.env_resources import _read_iris_resource_proto
 from iris.jax.compile_cache import configure_jax_compilation_cache
 from iris.jax.init import initialize_jax
+from iris.testing.endpoints import InMemoryEndpointNamespace
 
-INITIAL_ATTEMPT_ENDPOINT_NAME = "jax_coordinator-attempt-0"
-RETRY_ATTEMPT_ENDPOINT_NAME = "jax_coordinator-attempt-3"
-COORDINATOR_ATTEMPT_ENDPOINT_NAME = "jax_coordinator-attempt-5"
+JOB_ENDPOINT_NAME = f"jax_coordinator-{JobName.from_string('/testuser/testjob').to_safe_token()}"
+INITIAL_ATTEMPT_ENDPOINT_NAME = f"{JOB_ENDPOINT_NAME}-attempt-0"
+RETRY_ATTEMPT_ENDPOINT_NAME = f"{JOB_ENDPOINT_NAME}-attempt-3"
+COORDINATOR_ATTEMPT_ENDPOINT_NAME = f"{JOB_ENDPOINT_NAME}-attempt-5"
 _DISABLED_AUTOTUNE_FLAG = "--xla_gpu_autotune_level=0"
 _AUTOTUNE_TEST_NOW = timing.Timestamp.from_ms(1796212800000)  # 2026-12-02 12:00 UTC
 _AUTOTUNE_TEST_DAY = "2026-12-02"
@@ -298,6 +301,45 @@ def test_initialize_jax_peer_tracks_coordinator_retry(
 
     assert mock_jax_init.call_args.args == ("10.0.0.9:8476", 2, 1)
     assert fake_clock.current > 0
+
+
+@pytest.mark.parametrize("supervised", [False, True], ids=["one-process-per-task", "supervised"])
+@patch("jax.distributed.initialize")
+@patch("iris.jax.init.iris_ctx")
+@patch("iris.jax.init.get_job_info")
+def test_initialize_jax_sibling_jobs_under_one_root_join_their_own_coordinators(
+    mock_get_job_info: MagicMock,
+    mock_iris_ctx: MagicMock,
+    mock_jax_init: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    supervised: bool,
+) -> None:
+    namespace = InMemoryEndpointNamespace()
+    first_attempt = SimpleNamespace(task_status=lambda task_id: FakeTaskStatus(current_attempt_number=0))
+    mock_iris_ctx.return_value = SimpleNamespace(registry=namespace, resolver=namespace, client=first_attempt)
+    coordinator_hosts = {"train-a": "10.0.1.1", "train-b": "10.0.2.1"}
+
+    def start_rank(child: str, rank: int) -> tuple[Any, ...]:
+        """Start global rank ``rank`` of the 2-process world of ``/testuser/sweep/<child>``."""
+        task_index = 0 if supervised else rank
+        if supervised:
+            monkeypatch.setenv("IRIS_MULTIGPU_PROCESS_COUNT", "2")
+            monkeypatch.setenv("IRIS_MULTIGPU_PROCESS_INDEX", str(rank))
+            monkeypatch.setenv("IRIS_MULTIGPU_LOCAL_DEVICE_IDS", str(rank))
+        mock_get_job_info.return_value = JobInfo(
+            task_id=JobName.from_string(f"/testuser/sweep/{child}/{task_index}"),
+            num_tasks=1 if supervised else 2,
+            advertise_host=coordinator_hosts[child] if rank == 0 else "10.0.9.9",
+            ports={"jax": 8476},
+        )
+        initialize_jax(poll_timeout=0)
+        return mock_jax_init.call_args.args
+
+    for child in coordinator_hosts:
+        start_rank(child, 0)
+    peers = {child: start_rank(child, 1) for child in coordinator_hosts}
+
+    assert peers == {child: (f"{host}:8476", 2, 1) for child, host in coordinator_hosts.items()}
 
 
 @contextmanager

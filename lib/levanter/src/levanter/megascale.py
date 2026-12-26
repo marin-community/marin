@@ -36,6 +36,10 @@ LEVANTER_MEGASCALE_TIMEOUT = "LEVANTER_MEGASCALE_TIMEOUT"
 LEVANTER_MEGASCALE_POLL_INTERVAL = "LEVANTER_MEGASCALE_POLL_INTERVAL"
 
 
+def _ready_endpoint_name(job_info: JobInfo, task_index: int) -> str:
+    return job_info.job_scoped_endpoint_name(f"{MEGASCALE_READY_ENDPOINT_PREFIX}{task_index}")
+
+
 def _wait_for_all_tasks_ready(
     job_info: JobInfo,
     *,
@@ -43,7 +47,7 @@ def _wait_for_all_tasks_ready(
     poll_interval: float,
 ) -> None:
     ctx = iris_ctx()
-    endpoint_name = f"{MEGASCALE_READY_ENDPOINT_PREFIX}{job_info.task_index}"
+    endpoint_name = _ready_endpoint_name(job_info, job_info.task_index)
     endpoint_id = ctx.registry.register(endpoint_name, job_info.advertise_host)
     atexit.register(ctx.registry.unregister, endpoint_id)
 
@@ -51,7 +55,7 @@ def _wait_for_all_tasks_ready(
         missing = [
             task_index
             for task_index in range(job_info.num_tasks)
-            if ctx.resolver.resolve(f"{MEGASCALE_READY_ENDPOINT_PREFIX}{task_index}").is_empty
+            if ctx.resolver.resolve(_ready_endpoint_name(job_info, task_index)).is_empty
         ]
         if missing:
             logger.info("Waiting for Iris tasks before Megascale init; missing task indexes: %s", missing)
@@ -132,7 +136,7 @@ def megascale_env_for_iris_task(
         MEGASCALE_COORDINATOR_ADDRESS: _coordinator_address(
             job_info,
             port=port,
-            endpoint_name=endpoint_name,
+            endpoint_name=job_info.job_scoped_endpoint_name(endpoint_name),
             timeout=timeout,
             poll_interval=poll_interval,
         ),
