@@ -27,6 +27,57 @@ returns `NormalizedTask` when it records changes to the source (for example a
 prompt rewrite), and `ImportRejection` with a stable reason code for rows it
 cannot convert.
 
+## Materialize verified Parquet repairs
+
+Use [`write_verified_deltas`](repair_deltas.py) at the end of a repair job. The
+caller supplies a fresh storage prefix and a `ParquetSource`: a revision and
+an ordered list of source Parquet files, each with its byte SHA-256 and row
+count. A row ordinal is zero-based across those files. The writer keeps one
+Parquet delta and one JSON receipt file per part and writes `manifest.json`
+last. Pass the returned `ArtifactRef` (URI and byte hash) to downstream jobs;
+never discover uncommitted parts by globbing a prefix.
+
+Each `VerifiedReplacement` contains the full replacement row and a receipt
+with its ordinal, input and output row digests, and the repair IDs and
+versions that were applied. Row digests hash the canonical JSON of the row
+mapping, not just its serialized TaskSpec column. Produce them with
+[`canonical_sha256`](../identity.py). Use the schema the delta actually writes:
+if a column materializes as null in Arrow, include that null in the output
+row digest. Only verified replacements belong in deltas. Store other repair
+outcomes and private control evidence separately.
+
+Build one [`MaterializationPlan`](parquet_materialization.py) per output, with
+explicit delta manifests on the same source, nullable column additions if
+needed, and a new output prefix. Pass the plans to an entered Zephyr context:
+
+```python
+from taskcompendium.pipeline.parquet_materialization import (
+    MaterializationPlan,
+    materialize_parquet_outputs,
+    read_materialization_manifest,
+)
+
+# source and delta sets come from the pinned source and completed repair jobs.
+plan = MaterializationPlan(source, (first_delta, retry_delta), output_prefix)
+[ref] = materialize_parquet_outputs([plan], context=zephyr)
+result = read_materialization_manifest(ref)
+```
+
+Each plan writes one complete `tasks.parquet` in source order, with the
+source file schema plus declared nullable additions. Disjoint replacements
+apply together, and identical outputs for one ordinal apply once. Competing
+verified outputs keep that row unchanged and go in `conflicts.jsonl`; the
+output manifest is then `needs_resolution`. It must not be published. Other
+rows still materialize. Stale inputs, bad hashes, or malformed delta parts
+fail without an output manifest. To sequence dependent repairs, apply them
+inline before writing a replacement, or run the next repair against the
+materialized output as its new pinned source. Never resolve conflicts by
+prefix order or timestamp.
+
+`ready` means assembly and Parquet read-back passed, not that a curation run
+or upload has happened. The caller owns semantic release validation and
+publication. Any temporary files live on the writer's worker scratch disk.
+
 ## Conversion without a recipe
 
 Caller-owned ingestion supplies decoded `RawRow` values and source provenance to
