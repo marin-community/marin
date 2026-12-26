@@ -21,6 +21,11 @@ def main() -> None:
     parser.add_argument("--job-name", default="hublot-155")
     parser.add_argument("--endpoint-name", default="hublot-155")
     parser.add_argument("--refresh-interval", type=int, default=120)
+    parser.add_argument("--cpu", type=int, default=4)
+    parser.add_argument("--memory", default="64GB")
+    parser.add_argument("--disk", default="24GB")
+    parser.add_argument("--max-retries", type=int, default=4)
+    parser.add_argument("--seed-sqlite", default=None, help="Optional S3 URL of SQLite index snapshot to restore on boot")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     json.loads(args.shard_sources.read_text())
@@ -50,13 +55,15 @@ def main() -> None:
             "isolate",
             "--enable-extra-resources",
             "--cpu",
-            "2",
+            str(args.cpu),
             "--memory",
-            "16GB",
+            args.memory,
             "--disk",
-            "12GB",
+            args.disk,
             "--timeout",
             "0",
+            "--max-retries",
+            str(args.max_retries),
             "--egress-policy",
             "egress_policy_cluster",
             "--tracking-category",
@@ -68,10 +75,8 @@ def main() -> None:
             "--include",
             f"{stage}/**",
             "--",
-            "uv",
-            "run",
-            "--no-sync",
-            "python",
+        ]
+        viewer_args = [
             "-m",
             "experiments.seed_rollouts.hublot.hublot_viewer",
             "--shard-sources",
@@ -83,6 +88,26 @@ def main() -> None:
             "--refresh-interval",
             str(args.refresh_interval),
         ]
+        if args.seed_sqlite:
+            bootstrap = (
+                "from contextlib import closing\n"
+                "from pathlib import Path\n"
+                "import os, sqlite3, sys\n"
+                "from rigging.filesystem.factory import url_to_fs\n"
+                "from rigging.filesystem.s3_compat import configure_coreweave_s3\n"
+                "configure_coreweave_s3()\n"
+                "target = Path('/tmp/hublot155_index.sqlite3')\n"
+                "staging = target.with_suffix('.restoring')\n"
+                f"fs, key = url_to_fs({args.seed_sqlite!r})\n"
+                "fs.get_file(key, str(staging))\n"
+                "with closing(sqlite3.connect(staging)) as conn:\n"
+                "    assert conn.execute('PRAGMA quick_check').fetchone() == ('ok',)\n"
+                "staging.replace(target)\n"
+                "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
+            )
+            cmd.extend(["uv", "run", "--no-sync", "python", "-c", bootstrap, *viewer_args])
+        else:
+            cmd.extend(["uv", "run", "--no-sync", "python", *viewer_args])
         if args.dry_run:
             print(json.dumps(cmd))
             return

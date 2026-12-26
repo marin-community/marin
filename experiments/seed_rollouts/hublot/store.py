@@ -72,6 +72,114 @@ TEACHER_DISPLAY: dict[str, str] = {
     "muse-spark-open-816b-a42b-nvfp4-h100": "Muse Spark Open",
 }
 
+TEACHER_SHORT: dict[str, str] = {
+    "amazon-ergo-1.0": "Ergo 1.0",
+    "deepseek-v4.1-flash-1214": "DeepSeek",
+    "glm-5.3-awq-int4": "GLM-5.3",
+    "hy4-nvfp4-h100": "Hy4",
+    "inkling-2-small-h100": "Inkling",
+    "kimi-k3.1-pro-reap50-h100": "Kimi K3.1",
+    "mistral-5-flash-preview": "Mistral 5",
+    "muse-spark-open-816b-a42b-nvfp4-h100": "Muse Spark",
+}
+
+TEACHER_MATRIX_MIN_TASKS = 2000
+
+AREA_ORDER: tuple[str, ...] = (
+    "Math & Formal Proofs",
+    "Coding, SWE & Terminal",
+    "Tool Use, Search & Agents",
+    "Instruction Following & Reasoning",
+    "Graphics, Vision & Multimodal",
+    "Science & Medicine",
+    "Finance & Law",
+    "Security & Cyber",
+    "Other",
+)
+
+SOURCE_AREA_MAP: dict[str, str] = {
+    # Math & Formal Proofs
+    "ByteDance-Seed/BeyondAIME (fuzzed)": "Math & Formal Proofs",
+    "Goedel v3": "Math & Formal Proofs",
+    "GoedelLM:RL_dataset_V2/lean4_completion": "Math & Formal Proofs",
+    "GoedelLM:RL_dataset_V2/lean4_revision": "Math & Formal Proofs",
+    "marcusm117:ProofNet-Verified (fuzzed)": "Math & Formal Proofs",
+    "math_tir": "Math & Formal Proofs",
+    "nvidia/Nemotron-Math-Proofs-v3-RL": "Math & Formal Proofs",
+    "project-numina/Kimina-Prover-Promptset": "Math & Formal Proofs",
+    "piyushgupta53/english-to-latex-notation-sft": "Math & Formal Proofs",
+    # Coding, SWE & Terminal
+    "AI-Institute-BSC/SystemVerilog-RL-12k": "Coding, SWE & Terminal",
+    "CLI-Gym": "Coding, SWE & Terminal",
+    "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k": "Coding, SWE & Terminal",
+    "OpenSWE-OSS": "Coding, SWE & Terminal",
+    "ProgramGym/programgym-1648": "Coding, SWE & Terminal",
+    "SWE-Rebench v2.1": "Coding, SWE & Terminal",
+    "ai-and/termgrade-environments": "Coding, SWE & Terminal",
+    "birdsql/six-gym-pg-1.5": "Coding, SWE & Terminal",
+    "birdsql/six-gym-sqlite": "Coding, SWE & Terminal",
+    "harness-hub/automation-adapter-envs": "Coding, SWE & Terminal",
+    "silicon-evol/SiliconGym-Data": "Coding, SWE & Terminal",
+    # Tool Use, Search & Agents
+    "Alibaba-NLP/Open-DeepResearch": "Tool Use, Search & Agents",
+    "Calibforge": "Tool Use, Search & Agents",
+    "Spreadsheet-RL/Spreadsheet-RL": "Tool Use, Search & Agents",
+    "TaskTrove:laion__toolscale-v4": "Tool Use, Search & Agents",
+    "WebUniverse-NSL/WebUniverse-Env (fuzzed)": "Tool Use, Search & Agents",
+    "Zhanli-Li/DataWorld-Train-2k-part1": "Tool Use, Search & Agents",
+    "artillerywu/DeepResearch-9K": "Tool Use, Search & Agents",
+    "baidu-frontier-research/OfficeRL-500": "Tool Use, Search & Agents",
+    "nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Seed-v1": "Tool Use, Search & Agents",
+    "nvidia/Nemotron-RL-SysBench-v1": "Tool Use, Search & Agents",
+    "nvidia/When2Call": "Tool Use, Search & Agents",
+    # Instruction Following & Reasoning
+    "ByteDance-Seed/DiscoX (fuzzed)": "Instruction Following & Reasoning",
+    "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL": "Instruction Following & Reasoning",
+    "OpenStellarTeam/Chinese-SimpleQA (fuzzed)": "Instruction Following & Reasoning",
+    "Ricardo Stage 3": "Instruction Following & Reasoning",
+    "TIGER-Lab/WebInstruct-verified": "Instruction Following & Reasoning",
+    "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2": "Instruction Following & Reasoning",
+    "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2": "Instruction Following & Reasoning",
+    "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2": "Instruction Following & Reasoning",
+    "cyberagent/AdTEC (fuzzed)": "Instruction Following & Reasoning",
+    "facebook/AdvancedIF (fuzzed)": "Instruction Following & Reasoning",
+    "nvidia/Nemotron-RL-Instruction-Following-Structured-Outputs-v2": "Instruction Following & Reasoning",
+    "nvidia/Nemotron-RL-litmus-bench-v0.3": "Instruction Following & Reasoning",
+    # Graphics, Vision & Multimodal
+    "FineEnvs/geoguesser-tasks": "Graphics, Vision & Multimodal",
+    "Praha-Labs/tikz-qwen4-datikz-422k": "Graphics, Vision & Multimodal",
+    "alea-institute/alea-web-svg": "Graphics, Vision & Multimodal",
+    "ccore/ThreeJS-3D-Scenes-v2": "Graphics, Vision & Multimodal",
+    "crawlshark/text-to-svg": "Graphics, Vision & Multimodal",
+    "datajuicer/VeriSciQA": "Graphics, Vision & Multimodal",
+    "dattasid/draftforge-cad-engineering-drawings": "Graphics, Vision & Multimodal",
+    "extreme1228/ScaleCUA": "Graphics, Vision & Multimodal",
+    "kyhe/spec-first-geometry-tikz": "Graphics, Vision & Multimodal",
+    "vinod-anbalagan/chart-reasoning-verified": "Graphics, Vision & Multimodal",
+    "xlangai/CUA-Gym": "Graphics, Vision & Multimodal",
+    # Science & Medicine
+    "EnvCommons/ADME": "Science & Medicine",
+    "EnvCommons/BioActive": "Science & Medicine",
+    "LiteFold/RetroEnv-Curated": "Science & Medicine",
+    "MBZUAI/medix-rl-data": "Science & Medicine",
+    "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B": "Science & Medicine",
+    "abachaa/MEDEC (fuzzed)": "Science & Medicine",
+    "sagawa/ZINC-canonicalized": "Science & Medicine",
+    "wanglab/bioreason-pro-rl-reasoning-data": "Science & Medicine",
+    # Finance & Law
+    "nvidia/Nemotron-RL-Agentic-Finance-v1": "Finance & Law",
+    "nvidia/Nemotron-RL-Finance-Tool-Calling-v1": "Finance & Law",
+    "nvidia/Nemotron-SFT-Finance-Document-Grounded-Reasoning-v1": "Finance & Law",
+    "ricdomolm/caselawqa-8k": "Finance & Law",
+    # Security & Cyber
+    "EnvCommons/EnigmaDecrypt": "Security & Cyber",
+    "harness-hub/UltraCyber": "Security & Cyber",
+}
+
+
+def source_area(source: str) -> str:
+    return SOURCE_AREA_MAP.get(source, "Other")
+
 TEACHER_ALIAS_MAP: dict[str, str] = {
     "amazon-ergo-1.0": "amazon-ergo-1.0",
     "amazon-fmr/ergo": "amazon-ergo-1.0",
@@ -2854,6 +2962,176 @@ class SeedRolloutStore:
                 },
                 *(self._manifest_info.get("extra_manifests") or []),
             ],
+            "refresh": self.status_dict(),
+        }
+
+    def get_teacher_matrix(self, *, min_tasks: int = TEACHER_MATRIX_MIN_TASKS) -> dict[str, Any]:
+        """Per-source x per-teacher mean reward matrix with eligibility gating and 95% CIs.
+
+        A teacher is eligible for comparison on a source only once it has graded at least
+        ``min(min_tasks, total_tasks_in_source)`` distinct tasks for that source.
+        """
+        with self._connect() as conn:
+            planned_rows = conn.execute(
+                """
+                SELECT source, teacher, SUM(n_tasks) AS planned_tasks
+                FROM shards
+                WHERE in_manifest = 1
+                GROUP BY source, teacher
+                """
+            ).fetchall()
+
+            unique_rows = conn.execute(
+                """
+                SELECT source, COUNT(DISTINCT pool_task_key) AS unique_tasks
+                FROM rollouts
+                GROUP BY source
+                """
+            ).fetchall()
+
+            cell_rows = conn.execute(
+                """
+                WITH task_grades AS (
+                    SELECT source, teacher, pool_task_key, AVG(grade) AS task_grade
+                    FROM rollouts
+                    WHERE grade IS NOT NULL
+                    GROUP BY source, teacher, pool_task_key
+                )
+                SELECT source,
+                       teacher,
+                       COUNT(*) AS graded_tasks,
+                       AVG(task_grade) AS mean_reward,
+                       SUM(task_grade) AS sum_grade,
+                       SUM(task_grade * task_grade) AS sum_sq_grade
+                FROM task_grades
+                GROUP BY source, teacher
+                """
+            ).fetchall()
+
+        max_planned_by_source: dict[str, int] = {}
+        seen_teachers: set[str] = set()
+        for r in planned_rows:
+            src = r["source"]
+            pt = int(r["planned_tasks"] or 0)
+            if pt > max_planned_by_source.get(src, 0):
+                max_planned_by_source[src] = pt
+            if r["teacher"]:
+                seen_teachers.add(r["teacher"])
+
+        unique_by_source: dict[str, int] = {r["source"]: int(r["unique_tasks"] or 0) for r in unique_rows}
+
+        cell_stats: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in cell_rows:
+            cell_stats[(r["source"], r["teacher"])] = dict(r)
+            if r["teacher"]:
+                seen_teachers.add(r["teacher"])
+
+        all_teachers = list(TEACHER_ORDER) + sorted(t for t in seen_teachers if t not in TEACHER_ORDER)
+        active_teachers = [t for t in all_teachers if t not in RETIRED_TEACHERS]
+        all_sources = sorted(set(max_planned_by_source) | set(unique_by_source))
+
+        area_rank = {a: idx for idx, a in enumerate(AREA_ORDER)}
+        present_areas: set[str] = set()
+        sources_out: list[dict[str, Any]] = []
+
+        for src in all_sources:
+            total_tasks = max(max_planned_by_source.get(src, 0), unique_by_source.get(src, 0))
+            if total_tasks <= 0:
+                continue
+            threshold = min(min_tasks, total_tasks)
+            area = source_area(src)
+            present_areas.add(area)
+
+            cells: dict[str, dict[str, Any]] = {}
+            for teacher in all_teachers:
+                st = cell_stats.get((src, teacher))
+                graded_tasks = int(st["graded_tasks"]) if st else 0
+                eligible = graded_tasks >= threshold
+                if eligible and st is not None:
+                    mean_reward = float(st["mean_reward"])
+                    n = graded_tasks
+                    sum_g = float(st["sum_grade"])
+                    sum_sq = float(st["sum_sq_grade"])
+                    if n >= 2:
+                        sample_var = max(0.0, (sum_sq - (sum_g * sum_g) / n) / (n - 1))
+                        ci_half: float | None = round(1.96 * math.sqrt(sample_var / n), 4)
+                        ci_low = round(max(0.0, mean_reward - ci_half), 4)
+                        ci_high = round(min(1.0, mean_reward + ci_half), 4)
+                    else:
+                        ci_half = None
+                        ci_low = round(mean_reward, 4)
+                        ci_high = round(mean_reward, 4)
+                    cells[teacher] = {
+                        "eligible": True,
+                        "graded_tasks": graded_tasks,
+                        "threshold": threshold,
+                        "mean_reward": round(mean_reward, 4),
+                        "ci_low": ci_low,
+                        "ci_high": ci_high,
+                        "ci_half": ci_half,
+                    }
+                else:
+                    cells[teacher] = {
+                        "eligible": False,
+                        "graded_tasks": graded_tasks,
+                        "threshold": threshold,
+                        "mean_reward": None,
+                        "ci_low": None,
+                        "ci_high": None,
+                        "ci_half": None,
+                    }
+
+            active_eligible = [
+                (t, cells[t]["mean_reward"])
+                for t in active_teachers
+                if cells[t]["eligible"] and cells[t]["mean_reward"] is not None
+            ]
+            if active_eligible:
+                best_val = max(r for _, r in active_eligible)
+                worst_val = min(r for _, r in active_eligible)
+                spread: float | None = round(best_val - worst_val, 4) if len(active_eligible) >= 2 else 0.0
+                best_teachers = [t for t, r in active_eligible if abs(r - best_val) < 1e-9]
+            else:
+                spread = None
+                best_teachers = []
+
+            sources_out.append(
+                {
+                    "source": src,
+                    "area": area,
+                    "total_tasks": total_tasks,
+                    "threshold": threshold,
+                    "eligible_teachers": len(active_eligible),
+                    "spread": spread,
+                    "best_teachers": best_teachers,
+                    "cells": cells,
+                }
+            )
+
+        sources_out.sort(
+            key=lambda x: (
+                area_rank.get(x["area"], len(AREA_ORDER)),
+                0 if x["spread"] is not None else 1,
+                -(x["spread"] if x["spread"] is not None else -1.0),
+                -x["eligible_teachers"],
+                x["source"],
+            )
+        )
+
+        areas_out = [a for a in AREA_ORDER if a in present_areas] + sorted(present_areas - set(AREA_ORDER))
+        return {
+            "min_tasks_cap": min_tasks,
+            "areas": areas_out,
+            "teachers": [
+                {
+                    "teacher": t,
+                    "display_name": TEACHER_DISPLAY.get(t, t),
+                    "short_name": TEACHER_SHORT.get(t, t),
+                    "retired": t in RETIRED_TEACHERS,
+                }
+                for t in all_teachers
+            ],
+            "sources": sources_out,
             "refresh": self.status_dict(),
         }
 

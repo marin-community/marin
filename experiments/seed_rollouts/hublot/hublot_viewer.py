@@ -57,6 +57,10 @@ def create_app(store: SeedRolloutStore, dist_dir: Path) -> FastAPI:
     def get_overview(mode: Literal["all", "chat", "agentic"] = "all") -> JSONResponse:
         return JSONResponse(store.get_overview(mode=mode), headers=NO_STORE)
 
+    @app.get("/api/teacher-matrix")
+    def get_teacher_matrix() -> JSONResponse:
+        return JSONResponse(store.get_teacher_matrix(), headers=NO_STORE)
+
     @app.get("/api/tasks")
     def get_tasks(
         q: str = Query("", max_length=512),
@@ -290,6 +294,12 @@ def _run_dry_run(dist_dir: Path) -> None:
 
         ov = client.get("/api/overview").json()
         assert ov["totals"]["shards_complete"] == 2 and ov["totals"]["length_stops"] == 1, ov
+
+        tm = client.get("/api/teacher-matrix").json()
+        assert tm["min_tasks_cap"] == 2000 and len(tm["sources"]) == 2, tm
+        math_row = next(s for s in tm["sources"] if s["source"] == "TestSource/Math")
+        ds_cell = math_row["cells"]["deepseek-v4.1-flash-1214"]
+        assert ds_cell["eligible"] is True and ds_cell["mean_reward"] == 0.5, ds_cell
 
         tasks = client.get("/api/tasks", params={"length_stop": "yes"}).json()
         assert tasks["total_tasks"] == 1 and tasks["rows"][0]["task_id"] == "t2", tasks

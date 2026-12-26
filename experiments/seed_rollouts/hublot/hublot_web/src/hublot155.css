@@ -636,3 +636,346 @@ table.data-table tfoot td {
   border-top: 1px solid #e2e8f0;
   opacity: 0.92;
 }
+
+/* ── Teacher Reward Matrix Heatmap ───────────────────────────────────── */
+:root {
+  --matrix-hatch-a: #f1f5f9;
+  --matrix-hatch-b: #e2e8f0;
+  --matrix-area-bg: #f1f5f9;
+  --matrix-best-ring: #0f172a;
+  --matrix-tooltip-bg: #0f172a;
+  --matrix-tooltip-fg: #f8fafc;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1120;
+    --surface: #111827;
+    --surface-alt: #1e293b;
+    --border: #263348;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #3b82f6;
+    --accent-soft: #172554;
+    --matrix-hatch-a: #131c2e;
+    --matrix-hatch-b: #1e293b;
+    --matrix-area-bg: #172033;
+    --matrix-best-ring: #f8fafc;
+    --matrix-tooltip-bg: #f8fafc;
+    --matrix-tooltip-fg: #0f172a;
+  }
+}
+
+.matrix-card {
+  padding: 12px 14px;
+}
+
+.matrix-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.matrix-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.matrix-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.matrix-ramp {
+  display: inline-block;
+  width: 112px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+}
+
+.matrix-swatch-ineligible {
+  display: inline-block;
+  width: 16px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--matrix-hatch-a),
+    var(--matrix-hatch-a) 3px,
+    var(--matrix-hatch-b) 3px,
+    var(--matrix-hatch-b) 6px
+  );
+}
+
+.matrix-star-sample {
+  font-size: 12px;
+  color: var(--text);
+  line-height: 1;
+}
+
+.matrix-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.matrix-retired-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.matrix-teacher-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.matrix-chip {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.matrix-chip.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.matrix-chip.retired {
+  border-style: dashed;
+  opacity: 0.72;
+}
+
+.matrix-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.matrix-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+}
+
+.matrix-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 7px 6px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.matrix-col-source {
+  position: sticky;
+  left: 0;
+  z-index: 4 !important;
+  text-align: left;
+  min-width: 260px;
+  max-width: 340px;
+  padding-left: 10px !important;
+  border-right: 1px solid var(--border);
+}
+
+.matrix-col-spread {
+  text-align: right;
+  width: 54px;
+  color: var(--muted) !important;
+  border-right: 1px solid var(--border);
+}
+
+.matrix-col-teacher {
+  text-align: center;
+  min-width: 82px;
+}
+
+.matrix-col-teacher.retired {
+  color: var(--muted) !important;
+  font-style: italic;
+}
+
+.matrix-area-row td {
+  background: var(--matrix-area-bg);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 5px 10px;
+  font-weight: 700;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.matrix-area-count {
+  margin-left: 6px;
+  font-weight: 500;
+  opacity: 0.75;
+}
+
+.matrix-row td {
+  border-bottom: 1px solid var(--border);
+}
+
+.matrix-source-cell {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 4px 10px;
+  max-width: 340px;
+}
+
+.matrix-source-link {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.matrix-source-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.matrix-spread-cell {
+  text-align: right;
+  padding: 4px 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  border-right: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.matrix-cell {
+  position: relative;
+  text-align: center;
+  padding: 5px 6px;
+  height: 28px;
+  min-width: 82px;
+  border-right: 1px solid rgba(148, 163, 184, 0.22);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  user-select: none;
+}
+
+.matrix-cell.eligible {
+  cursor: pointer;
+}
+
+.matrix-cell.eligible:hover {
+  filter: brightness(0.95);
+}
+
+.matrix-cell.ineligible {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--matrix-hatch-a),
+    var(--matrix-hatch-a) 4px,
+    var(--matrix-hatch-b) 4px,
+    var(--matrix-hatch-b) 8px
+  );
+  cursor: default;
+}
+
+.matrix-cell.best {
+  box-shadow: inset 0 0 0 2px var(--matrix-best-ring);
+}
+
+.matrix-cell.retired {
+  opacity: 0.72;
+}
+
+.matrix-best-star {
+  position: absolute;
+  top: 1px;
+  right: 3px;
+  font-size: 9px;
+  line-height: 1;
+}
+
+.matrix-tooltip {
+  position: fixed;
+  z-index: 1000;
+  pointer-events: none;
+  width: 248px;
+  background: var(--matrix-tooltip-bg);
+  color: var(--matrix-tooltip-fg);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
+}
+
+.matrix-tooltip.above {
+  transform: translateY(-100%);
+}
+
+.matrix-tooltip-title {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  word-break: break-word;
+  margin-bottom: 2px;
+}
+
+.matrix-tooltip-sub {
+  font-size: 11px;
+  opacity: 0.8;
+  margin-bottom: 6px;
+}
+
+.matrix-tooltip-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  font-size: 11.5px;
+}
+
+.matrix-tooltip-grid span {
+  opacity: 0.78;
+}
+
+.matrix-tooltip-grid strong {
+  text-align: right;
+  font-family: var(--mono);
+}

@@ -1,0 +1,194 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for the per-source x per-teacher reward matrix endpoint and eligibility rules."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+from experiments.seed_rollouts.hublot.store import SeedRolloutStore
+
+
+def _make_store(tmp_path: Path) -> SeedRolloutStore:
+    return SeedRolloutStore(
+        db_path=tmp_path / "matrix.sqlite3",
+        nonagentic_root=str(tmp_path / "chat"),
+        agentic_root=str(tmp_path / "agentic"),
+        configure_s3=False,
+    )
+
+
+def _insert_shard(
+    store: SeedRolloutStore,
+    *,
+    shard_id: str,
+    mode: str,
+    teacher: str,
+    source: str,
+    n_tasks: int,
+    in_manifest: int = 1,
+) -> None:
+    with store._connect() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO shards (
+                shard_id, mode, teacher, source, state, in_manifest, manifest_version, n_tasks
+            ) VALUES (?, ?, ?, ?, 'complete', ?, 1, ?)
+            """,
+            (shard_id, mode, teacher, source, in_manifest, n_tasks),
+        )
+        conn.commit()
+
+
+def _insert_rollouts(
+    store: SeedRolloutStore,
+    rows: list[tuple[str, str, str, str, float | None]],
+) -> None:
+    """Insert (pool_task_key, teacher, mode, source, grade) tuples into rollouts."""
+    with store._connect() as conn:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO rollouts (
+                pool_task_key, teacher, mode, task_id, source, harness,
+                shard_id, row_index, parquet_path, grade, outcome
+            ) VALUES (?, ?, ?, ?, ?, ?, 's0', 0, 'p0.parquet', ?, ?)
+            """,
+            [
+                (
+                    key,
+                    teacher,
+                    mode,
+                    key,
+                    source,
+                    "chat" if mode == "chat" else "pi",
+                    grade,
+                    "graded" if grade is not None else "ungraded",
+                )
+                for key, teacher, mode, source, grade in rows
+            ],
+        )
+        conn.commit()
+
+
+def test_eligibility_cap_and_distinct_task_counting(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    large_src = "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL"
+    small_src = "ByteDance-Seed/BeyondAIME (fuzzed)"
+
+    # Large source: 5,000 planned tasks -> threshold capped at min(2000, 5000) = 2000.
+    _insert_shard(store, shard_id="s_l_ds", mode="chat", teacher="deepseek-v4.1-flash-1214", source=large_src, n_tasks=5000)
+    _insert_shard(store, shard_id="s_l_gm", mode="chat", teacher="glm-5.3-awq-int4", source=large_src, n_tasks=5000)
+    _insert_shard(store, shard_id="s_l_mi", mode="chat", teacher="mistral-5-flash-preview", source=large_src, n_tasks=5000)
+
+    # Small source: 10 planned tasks -> threshold = min(2000, 10) = 10.
+    _insert_shard(store, shard_id="s_s_ds", mode="agentic", teacher="deepseek-v4.1-flash-1214", source=small_src, n_tasks=10)
+    _insert_shard(store, shard_id="s_s_gm", mode="agentic", teacher="glm-5.3-awq-int4", source=small_src, n_tasks=10)
+
+    # Use min_tasks=20 to keep test fast while exercising both capped (5000 -> 20) and uncapped (10 -> 10).
+    rows: list[tuple[str, str, str, str, float | None]] = []
+    # DeepSeek on large_src: 20 distinct graded tasks (15 pass, 5 fail -> 0.75) -> ELIGIBLE
+    for i in range(20):
+        rows.append((f"l:{i}", "deepseek-v4.1-flash-1214", "chat", large_src, 1.0 if i < 15 else 0.0))
+    # GLM on large_src: 19 distinct graded tasks + 1 ungraded -> INELIGIBLE (19 / 20)
+    for i in range(19):
+        rows.append((f"l:{i}", "glm-5.3-awq-int4", "chat", large_src, 1.0))
+    rows.append(("l:19", "glm-5.3-awq-int4", "chat", large_src, None))
+    # Mistral on large_src: 15 distinct keys duplicated across chat+agentic (30 rows, only 15 distinct tasks) -> INELIGIBLE
+    for i in range(15):
+        rows.append((f"l:{i}", "mistral-5-flash-preview", "chat", large_src, 1.0))
+        rows.append((f"l:{i}", "mistral-5-flash-preview", "agentic", large_src, 1.0))
+
+    # Small source: DeepSeek has 10/10 graded (eligible), GLM has 9/10 graded (ineligible).
+    for i in range(10):
+        rows.append((f"s:{i}", "deepseek-v4.1-flash-1214", "agentic", small_src, 1.0 if i < 8 else 0.0))
+    for i in range(9):
+        rows.append((f"s:{i}", "glm-5.3-awq-int4", "agentic", small_src, 1.0))
+
+    _insert_rollouts(store, rows)
+
+    mat = store.get_teacher_matrix(min_tasks=20)
+    by_src = {s["source"]: s for s in mat["sources"]}
+
+    large = by_src[large_src]
+    assert large["total_tasks"] == 5000
+    assert large["threshold"] == 20
+    assert large["cells"]["deepseek-v4.1-flash-1214"]["eligible"] is True
+    assert large["cells"]["deepseek-v4.1-flash-1214"]["mean_reward"] == 0.75
+    assert large["cells"]["glm-5.3-awq-int4"]["eligible"] is False
+    assert large["cells"]["glm-5.3-awq-int4"]["graded_tasks"] == 19
+    assert large["cells"]["glm-5.3-awq-int4"]["mean_reward"] is None
+    assert large["cells"]["mistral-5-flash-preview"]["eligible"] is False
+    assert large["cells"]["mistral-5-flash-preview"]["graded_tasks"] == 15
+    assert large["cells"]["mistral-5-flash-preview"]["mean_reward"] is None
+
+    small = by_src[small_src]
+    assert small["total_tasks"] == 10
+    assert small["threshold"] == 10
+    assert small["cells"]["deepseek-v4.1-flash-1214"]["eligible"] is True
+    assert small["cells"]["deepseek-v4.1-flash-1214"]["mean_reward"] == 0.8
+    assert small["cells"]["glm-5.3-awq-int4"]["eligible"] is False
+    assert small["cells"]["glm-5.3-awq-int4"]["graded_tasks"] == 9
+    assert small["cells"]["glm-5.3-awq-int4"]["mean_reward"] is None
+
+
+def test_continuous_reward_ci_area_spread_sort_and_retired_teacher(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    # Two sources in the same area ("Math & Formal Proofs") with different active spreads:
+    # - Goedel v3: DeepSeek 0.90, GLM 0.30 -> spread 0.60
+    # - BeyondAIME: DeepSeek 0.50, GLM 0.40, Hy4 (retired) 1.00 -> active spread 0.10 (Hy4 excluded from active spread/best)
+    src_wide = "Goedel v3"
+    src_narrow = "ByteDance-Seed/BeyondAIME (fuzzed)"
+    src_science = "EnvCommons/ADME"
+
+    for sid, t, s in (
+        ("w1", "deepseek-v4.1-flash-1214", src_wide),
+        ("w2", "glm-5.3-awq-int4", src_wide),
+        ("n1", "deepseek-v4.1-flash-1214", src_narrow),
+        ("n2", "glm-5.3-awq-int4", src_narrow),
+        ("n3", "hy4-nvfp4-h100", src_narrow),
+        ("a1", "deepseek-v4.1-flash-1214", src_science),
+    ):
+        _insert_shard(store, shard_id=sid, mode="agentic", teacher=t, source=s, n_tasks=4)
+
+    rows: list[tuple[str, str, str, str, float | None]] = []
+    # Continuous rewards on ADME: [0.2, 0.4, 0.6, 0.8] -> mean 0.5, sample_var = 0.2/3, se = sqrt(0.2/12)
+    for i, g in enumerate((0.2, 0.4, 0.6, 0.8)):
+        rows.append((f"adme:{i}", "deepseek-v4.1-flash-1214", "chat", src_science, g))
+
+    for i in range(4):
+        rows.append((f"w:{i}", "deepseek-v4.1-flash-1214", "agentic", src_wide, 0.9))
+        rows.append((f"w:{i}", "glm-5.3-awq-int4", "agentic", src_wide, 0.3))
+        rows.append((f"n:{i}", "deepseek-v4.1-flash-1214", "agentic", src_narrow, 0.5))
+        rows.append((f"n:{i}", "glm-5.3-awq-int4", "agentic", src_narrow, 0.4))
+        rows.append((f"n:{i}", "hy4-nvfp4-h100", "agentic", src_narrow, 1.0))
+
+    _insert_rollouts(store, rows)
+
+    mat = store.get_teacher_matrix(min_tasks=2000)
+    # Math & Formal Proofs comes before Science & Medicine; within Math, Goedel (spread 0.6) precedes BeyondAIME (spread 0.1).
+    ordered_sources = [s["source"] for s in mat["sources"]]
+    assert ordered_sources == [src_wide, src_narrow, src_science]
+
+    by_src = {s["source"]: s for s in mat["sources"]}
+    assert by_src[src_wide]["spread"] == 0.6
+    assert by_src[src_wide]["best_teachers"] == ["deepseek-v4.1-flash-1214"]
+
+    # Retired Hy4 has 1.0 in cells, but active spread/best excludes retired teachers.
+    narrow = by_src[src_narrow]
+    assert narrow["cells"]["hy4-nvfp4-h100"]["eligible"] is True
+    assert narrow["cells"]["hy4-nvfp4-h100"]["mean_reward"] == 1.0
+    assert narrow["spread"] == 0.1
+    assert narrow["best_teachers"] == ["deepseek-v4.1-flash-1214"]
+    hy4_meta = next(t for t in mat["teachers"] if t["teacher"] == "hy4-nvfp4-h100")
+    assert hy4_meta["retired"] is True
+
+    # Verify exact 95% CI on ADME continuous rewards
+    adme_cell = by_src[src_science]["cells"]["deepseek-v4.1-flash-1214"]
+    expected_se = math.sqrt((0.2 / 3.0) / 4.0)
+    expected_half = round(1.96 * expected_se, 4)
+    assert adme_cell["mean_reward"] == 0.5
+    assert adme_cell["ci_half"] == expected_half
+    assert adme_cell["ci_low"] == round(0.5 - expected_half, 4)
+    assert adme_cell["ci_high"] == round(0.5 + expected_half, 4)

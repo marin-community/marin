@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import MarkdownView from './MarkdownView.jsx';
+import TeacherMatrixView from './TeacherMatrixView.jsx';
 import { ToolCallView, ToolResponseView } from './ToolView.jsx';
 import './hublot155.css';
 
@@ -1195,6 +1196,12 @@ function App() {
               Overview
             </button>
             <button
+              className={`nav-btn ${view === 'matrix' ? 'active' : ''}`}
+              onClick={() => navigate({ view: 'matrix' }, ['task', 'page'])}
+            >
+              Teacher Matrix
+            </button>
+            <button
               className={`nav-btn ${view === 'tasks' ? 'active' : ''}`}
               onClick={() => navigate({ view: 'tasks' }, ['task'])}
             >
@@ -1223,6 +1230,7 @@ function App() {
       </header>
 
       {view === 'overview' && <OverviewPage params={params} navigate={navigate} />}
+      {view === 'matrix' && <TeacherMatrixView apiGet={apiGet} navigate={navigate} />}
       {view === 'tasks' && <TaskBrowserPage params={params} navigate={navigate} />}
       {view === 'task' && <TaskDetailPage params={params} navigate={navigate} />}
     </div>
