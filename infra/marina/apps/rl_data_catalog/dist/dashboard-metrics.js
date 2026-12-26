@@ -53,7 +53,7 @@
 
   // The committed task release of each served source is its own final_task_count.
   // A subset child's release is a separate row; the catalog total includes both,
-  // and the dashboard reports the child contribution as its own summary line.
+  // and the dashboard draws the child contribution as its own bar row.
   function perSourceTasks(sources) {
     const own = new Map();
     for (const row of sources || []) {
@@ -77,16 +77,22 @@
     return Array.isArray(value) ? value : value ? [value] : [];
   }
 
-  const useKey = row => {
-    const uses = declaredUses(row);
-    if (uses.includes('train') && uses.includes('eval')) return 'both';
-    if (uses.includes('train')) return 'train';
-    if (uses.includes('eval')) return 'eval';
-    return 'none';
-  };
+  // The catalog has two uses. A source or task that declares no training use
+  // counts as Eval, so the tiles, charts, history and table split one task
+  // total into Train and Eval with no third category to disagree about.
+  const useOf = row => (declaredUses(row).includes('train') ? 'train' : 'eval');
+
+  function childUseTotals(sources) {
+    const totals = {train: 0, eval: 0};
+    for (const row of sources || []) {
+      if (!isAvailable(row) || isTopLevel(row)) continue;
+      totals[useOf(row)] += taskCount(row);
+    }
+    return totals;
+  }
 
   function taskTotals(sources) {
-    const totals = {available: 0, train: 0, eval: 0, undeclared: 0, sources: 0};
+    const totals = {available: 0, train: 0, eval: 0, sources: 0};
     for (const row of canonicalSources(sources)) {
       totals.sources += 1;
     }
@@ -94,16 +100,14 @@
       if (!isAvailable(row)) continue;
       const count = taskCount(row);
       totals.available += count;
-      if (row.intended_use === 'train') totals.train += count;
-      else if (row.intended_use === 'eval') totals.eval += count;
-      else totals.undeclared += count;
+      totals[useOf(row)] += count;
     }
     return totals;
   }
 
   function usePartition(sources) {
-    const partition = {train: 0, eval: 0, both: 0, none: 0};
-    for (const row of canonicalSources(sources)) partition[useKey(row)] += 1;
+    const partition = {train: 0, eval: 0};
+    for (const row of canonicalSources(sources)) partition[useOf(row)] += 1;
     return partition;
   }
 
@@ -120,22 +124,24 @@
         : groupBy === 'domain'
           ? (row.coverage?.top_area?.name || 'No curriculum area')
           : (row.display_name || row.id);
-      const entry = groups.get(key) || {label: key, train: 0, eval: 0, unknown: 0, sources: 0};
-      const use = useKey(row);
-      entry[use === 'train' ? 'train' : use === 'eval' ? 'eval' : 'unknown'] += tasksFor(row, own);
+      const entry = groups.get(key) || {label: key, train: 0, eval: 0, sources: 0};
+      entry[useOf(row)] += tasksFor(row, own);
       entry.sources += 1;
       groups.set(key, entry);
     }
     const sorted = [...groups.values()]
-      .map(entry => ({...entry, total: entry.train + entry.eval + entry.unknown}))
+      .map(entry => ({...entry, total: entry.train + entry.eval}))
       .filter(entry => entry.total > 0)
       .sort((a, b) => b.total - a.total);
     return {
       rows: sorted.slice(0, limit),
       rest: sorted.slice(limit),
       whole: sorted.reduce((sum, entry) => sum + entry.total, 0),
+      // The child/subset rows are separate catalog rows a parent's bar does not
+      // carry, so their committed tasks and use split travel beside the groups.
       childTasks: childTaskTotal(sources),
       childSources: (sources || []).filter(row => isAvailable(row) && !isTopLevel(row)).length,
+      childByUse: childUseTotals(sources),
     };
   }
 
@@ -144,7 +150,6 @@
     return [
       {key: 'train', label: 'Train', value: totals.train, total: totals.train},
       {key: 'eval', label: 'Eval', value: totals.eval, total: totals.eval},
-      {key: 'unknown', label: 'No declared use', value: totals.undeclared, total: totals.undeclared},
     ];
   }
 
@@ -166,7 +171,6 @@
       tasksAvailable: totals.available,
       trainTasks: totals.train,
       evalTasks: totals.eval,
-      undeclaredTasks: totals.undeclared,
       sourcesPending: Number(counts.Pending) || 0,
       sourcesExcluded: Number(counts.Excluded) || 0,
     };
@@ -225,9 +229,9 @@
     if (Number.isFinite(Number(counts.Available)) && counts.Available !== canonical.length) {
       errors.push(`Status tab Available bar ${counts.Available} != SOURCES AVAILABLE tile ${canonical.length}`);
     }
-    const split = tiles.trainTasks + tiles.evalTasks + tiles.undeclaredTasks;
+    const split = tiles.trainTasks + tiles.evalTasks;
     if (split !== tiles.tasksAvailable) {
-      errors.push(`TASKS AVAILABLE ${tiles.tasksAvailable} != Train+Eval+No use ${split}`);
+      errors.push(`TASKS AVAILABLE ${tiles.tasksAvailable} != Train+Eval ${split}`);
     }
     const sourceChart = populationGroups(sources, 'source', Infinity);
     const chartTotal = sourceChart.whole + sourceChart.childTasks;
@@ -282,6 +286,7 @@
     tableAccounting,
     taskTotals,
     tileValues,
+    useOf,
     usePartition,
   };
 });

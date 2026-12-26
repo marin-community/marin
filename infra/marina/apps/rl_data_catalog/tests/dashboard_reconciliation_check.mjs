@@ -59,8 +59,23 @@ check('child task release folds into its top-level parent', () => {
   assert.equal(totals.available, 175);
   assert.equal(totals.train, 145);
   assert.equal(totals.eval, 30);
-  assert.equal(totals.undeclared, 0);
   assert.equal(totals.sources, 3);
+});
+
+check('a source that declares no use counts as Eval', () => {
+  const payload = fixture();
+  payload.sources.push({
+    id: 'Org:undeclared', display_name: 'Undeclared', origin: 'Org', status: 'Available',
+    intended_use: null, task_count: 60, parent_source_id: null, duplicate_group: null,
+  });
+  payload.counts = {...payload.counts, Available: 4};
+  payload.history = {basis: 'atlas_v2_loads', releases: [{available_sources: 4, total_tasks: 235}]};
+  const totals = metrics.taskTotals(payload.sources);
+  assert.equal(totals.train, 145);
+  assert.equal(totals.eval, 90);
+  assert.equal(totals.train + totals.eval, totals.available);
+  assert.deepEqual(metrics.usePartition(payload.sources), {train: 2, eval: 2});
+  assert.deepEqual(metrics.reconcile(payload), []);
 });
 
 check('tiles, charts, status bar and history reconcile', () => {

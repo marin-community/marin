@@ -127,13 +127,14 @@ def test_an_eval_declared_source_serves_eval_and_its_declared_tags(declared_use_
     child_status = next(record for record in statuses if record["id"] == CHILD)
     assert child_status["parent_source_id"] == DECLARED_EVAL
 
-    # An undeclared source serves no use at all: the bridge never states training on its own.
+    # A source that declares no use is served as Eval: the landing page has two
+    # uses only, so its totals split into Train plus Eval with no third category.
     undeclared_row = rows[UNDECLARED]
-    assert undeclared_row["intended_use"] is None
+    assert undeclared_row["intended_use"] == "eval"
     assert undeclared_row["is_benchmark"] is False
     assert undeclared_row["tags"] == ["atlas-v2"]
     undeclared_status = next(record for record in statuses if record["id"] == UNDECLARED)
-    assert undeclared_status["intended_use"] is None
+    assert undeclared_status["intended_use"] == "eval"
 
 
 def _load_source_columns(connection) -> set[str]:

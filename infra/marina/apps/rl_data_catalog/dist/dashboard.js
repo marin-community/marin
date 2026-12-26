@@ -19,10 +19,11 @@ window.AtlasDashboard = (() => {
     ['status', 'Status'],
   ];
   const STATUS_ORDER = ['Available', 'Pending', 'Excluded', 'Deprecated', 'Drifted', 'Removed'];
+  // Every task and source carries one of the catalog's two uses; a source that
+  // declares none is served as Eval, so a third segment never exists.
   const USE_SEGMENTS = [
     ['train', 'Train', 'seg-train'],
     ['eval', 'Eval', 'seg-eval'],
-    ['unknown', 'No declared use', 'seg-muted'],
   ];
   const GROUPS = [
     ['source', 'Source'],
@@ -57,9 +58,9 @@ window.AtlasDashboard = (() => {
 
   // Every bar group carries one unit and its own scale, so a panel with tasks
   // beside sources reads as two charts instead of one mixed axis.
-  function barGroup(title, unit, rows, summary = null) {
+  function barGroup(title, unit, rows) {
     const max = Math.max(1, ...rows.map(row => row.total));
-    return {kind: 'bars', title, unit, max, rows, summary};
+    return {kind: 'bars', title, unit, max, rows};
   }
 
   function populationGroups(sources) {
@@ -73,22 +74,29 @@ window.AtlasDashboard = (() => {
         total: total(segments),
       };
     });
-    let summary = null;
+    // The remainder of the population is one row of its own, never a caption.
     if (population.rest.length) {
-      const restTasks = population.rest.reduce((sum, entry) => sum + entry.total, 0);
-      const restSources = population.rest.reduce((sum, entry) => sum + entry.sources, 0);
-      const share = population.whole ? `${Math.round((100 * restTasks) / population.whole)}%` : '0%';
-      const counts = state.groupBy === 'source'
-        ? `${number.format(population.rest.length)} sources`
-        : `${number.format(population.rest.length)} groups · ${number.format(restSources)} sources`;
-      summary = `Other ${counts} · ${number.format(restTasks)} tasks (${share} of top-level tasks)`;
+      const rest = population.rest.reduce((sum, entry) => ({
+        train: sum.train + entry.train,
+        eval: sum.eval + entry.eval,
+        sources: sum.sources + entry.sources,
+      }), {train: 0, eval: 0, sources: 0});
+      const segments = useSegments(rest);
+      const unit = {source: 'sources', origin: 'origins', domain: 'domains'}[state.groupBy];
+      rows.push({label: `Other (${number.format(population.rest.length)} ${unit})`, segments, total: total(segments)});
     }
+    // Child/subset rows are their own catalog rows folded into a parent, so
+    // their committed tasks are one further row instead of a footnote.
     if (population.childTasks) {
-      const child = `${number.format(population.childTasks)} tasks carried by ${number.format(population.childSources)} child/subset members`;
-      summary = [summary, child].filter(Boolean).join(' · ');
+      const segments = useSegments(population.childByUse);
+      rows.push({
+        label: `Child/subset sources (${number.format(population.childSources)})`,
+        segments,
+        total: total(segments),
+      });
     }
     const title = {source: 'Committed tasks per source', origin: 'Committed tasks per origin', domain: 'Committed tasks per domain'};
-    return {groups: [barGroup(title[state.groupBy], 'tasks', rows, summary)]};
+    return {groups: [barGroup(title[state.groupBy], 'tasks', rows)]};
   }
 
   function useGroups(sources, allSources) {
@@ -96,24 +104,16 @@ window.AtlasDashboard = (() => {
     const whole = totals.available;
     const share = (value, base) => (base ? `${Math.round((100 * value) / base)}%` : '0%');
     const taskRows = USE_SEGMENTS
-      .map(([key, name, className]) => {
-        const value = key === 'unknown' ? totals.undeclared : totals[key];
-        return {
-          key,
-          label: name,
-          detail: share(value, whole),
-          segments: [{name, className, value}],
-          total: value,
-        };
-      })
+      .map(([key, name, className]) => ({
+        key,
+        label: name,
+        detail: share(totals[key], whole),
+        segments: [{name, className, value: totals[key]}],
+        total: totals[key],
+      }))
       .filter(row => row.total > 0);
     const partition = Metrics.usePartition(sources);
-    const sourceRows = [
-      ['train', 'Train only', 'seg-train'],
-      ['eval', 'Eval only', 'seg-eval'],
-      ['both', 'Both', 'seg-both'],
-      ['none', 'No declared use', 'seg-muted'],
-    ]
+    const sourceRows = USE_SEGMENTS
       .map(([key, name, className]) => ({
         key,
         label: name,
@@ -136,15 +136,16 @@ window.AtlasDashboard = (() => {
       segments: [{name: 'Sources', className: 'seg-source', value: entry.sources}],
       total: entry.sources,
     }));
-    let summary = null;
     if (population.rest.length) {
       const count = population.rest.reduce((sum, entry) => sum + entry.sources, 0);
-      const restTasks = population.rest.reduce((sum, entry) => sum + entry.total, 0);
-      const share = population.whole ? `${Math.round((100 * restTasks) / population.whole)}%` : '0%';
-      summary = `Other ${number.format(population.rest.length)} origins · ${number.format(count)} sources · ` +
-        `${number.format(restTasks)} tasks (${share} of top-level tasks)`;
+      rows.push({
+        label: `Other (${number.format(population.rest.length)} origins)`,
+        detail: `${number.format(count)} sources`,
+        segments: [{name: 'Sources', className: 'seg-source', value: count}],
+        total: count,
+      });
     }
-    return {groups: [barGroup('Sources', 'sources', rows, summary)]};
+    return {groups: [barGroup('Sources', 'sources', rows)]};
   }
 
   function statusGroups(sources, counts, labels) {
@@ -265,35 +266,7 @@ window.AtlasDashboard = (() => {
     return `${eventStamp(run)} · ${number.format(run.peak)} sources marked Drifted${recovered}`;
   }
 
-  function panelNote() {
-    const releases = history().releases || [];
-    if (state.chart === 'population') {
-      const by = {source: 'source', origin: 'origin', domain: 'curriculum domain'}[state.groupBy];
-      return `Committed tasks by ${by}, largest ${MAX_BARS[state.groupBy]} top-level sources; the remainder is the summary line and child/subset members are reported separately.`;
-    }
-    if (state.chart === 'use') {
-      const available = Metrics.tileValues(state.data).sourcesAvailable;
-      return `Committed tasks for every served Available row and top-level Available sources by declared use; child/subset tasks sit in the task bars while the source bars count only the ${number.format(available)} top-level sources.`;
-    }
-    if (state.chart === 'revisions') {
-      return releases.length
-        ? 'Catalog releases per day, the last ten changes to already-released sources, and dataset pins per source.'
-        : 'No released catalog history is retained.';
-    }
-    if (state.chart === 'origins') return 'Sources by declared origin, largest ten with the remainder in the summary line.';
-    if (state.chart === 'status') {
-      const available = Metrics.tileValues(state.data).sourcesAvailable;
-      return `Catalog rows by lifecycle status; Available counts the ${number.format(available)} top-level sources this page serves.`;
-    }
-    if (!releases.length) return 'No released catalog history is retained.';
-    const runs = driftRuns(releases);
-    const drift = runs.length
-      ? ` · Drift: ${runs.map(run => `${eventStamp(run)} (${number.format(run.peak)} sources)`).join(', ')}`
-      : '';
-    return `${number.format(releases.length)} releases since ${shortDay(releases[0].released_at)}${drift}.`;
-  }
-
-  const LEGEND_ORDER = ['seg-train', 'seg-eval', 'seg-both', 'seg-muted', 'seg-status-available', 'seg-status-pending',
+  const LEGEND_ORDER = ['seg-train', 'seg-eval', 'seg-status-available', 'seg-status-pending',
     'seg-status-excluded', 'seg-status-deprecated', 'seg-status-drifted', 'seg-status-removed', 'seg-source'];
 
   function legendFor(groups) {
@@ -407,7 +380,7 @@ window.AtlasDashboard = (() => {
     const table = node('table', undefined, 'chart-table release-table');
     const head = node('thead'), headings = node('tr');
     for (const [title, className] of [['Released', ''], ['Available sources', 'num'], ['Train tasks', 'num'],
-      ['Eval tasks', 'num'], ['No use tasks', 'num'], ['Total tasks', 'num']]) {
+      ['Eval tasks', 'num'], ['Total tasks', 'num']]) {
       headings.append(node('th', title, className));
     }
     head.append(headings);
@@ -418,7 +391,6 @@ window.AtlasDashboard = (() => {
       tr.append(node('td', number.format(release.available_sources), 'num'));
       tr.append(node('td', number.format(release.train_tasks), 'num'));
       tr.append(node('td', number.format(release.eval_tasks), 'num'));
-      tr.append(node('td', number.format(release.undeclared_tasks), 'num'));
       tr.append(node('td', number.format(release.total_tasks), 'num'));
       body.append(tr);
     }
@@ -429,15 +401,15 @@ window.AtlasDashboard = (() => {
   }
 
   // The release history reads as a Grafana-style pair of time series: stacked
-  // train/eval/undeclared tasks and available sources, both plotted against
-  // release time. A drift window gets a marker because a wave of Drifted sources
-  // lowers the Available line without the catalog losing any source.
+  // train/eval tasks and available sources, both plotted against release time.
+  // A drift window gets a marker because a wave of Drifted sources lowers the
+  // Available line without the catalog losing any source.
   function historyCharts() {
     const releases = history().releases || [];
     const host = node('div', undefined, 'history-charts');
     const legend = node('div', undefined, 'chart-legend');
     for (const [className, name] of [['seg-train', 'Train tasks'], ['seg-eval', 'Eval tasks'],
-      ['seg-muted', 'No declared use'], ['seg-source', 'Available sources']]) {
+      ['seg-source', 'Available sources']]) {
       const item = node('span', undefined, 'legend-item');
       item.append(node('span', undefined, `legend-swatch ${className}`), node('span', name));
       legend.append(item);
@@ -468,7 +440,7 @@ window.AtlasDashboard = (() => {
     const left = 54, right = 14, top = 12, bottom = 26;
     const plotWidth = width - left - right, plotHeight = height - top - bottom;
     const values = mode === 'tasks'
-      ? releases.map(release => release.train_tasks + release.eval_tasks + release.undeclared_tasks)
+      ? releases.map(release => release.train_tasks + release.eval_tasks)
       : releases.map(release => release.available_sources);
     const max = Math.max(1, ...values);
     const scale = timeScale(releases, width, left, right);
@@ -504,22 +476,16 @@ window.AtlasDashboard = (() => {
       const baseline = top + plotHeight;
       const train = points.map(([x, release]) => `${x},${y(release.train_tasks)}`);
       const evalTop = points.map(([x, release]) => `${x},${y(release.train_tasks + release.eval_tasks)}`);
-      const fullTop = points.map(([x, release]) =>
-        `${x},${y(release.train_tasks + release.eval_tasks + release.undeclared_tasks)}`);
-      const undeclaredArea = svgEl('polygon', {
-        points: `${fullTop.join(' ')} ${[...evalTop].reverse().join(' ')}`,
-        class: 'chart-area chart-area-undeclared',
-      });
       const evalArea = svgEl('polygon', {
         points: `${evalTop.join(' ')} ${points[points.length - 1][0]},${baseline} ${points[0][0]},${baseline}`,
-        class: 'chart-area seg-eval-area',
+        class: 'chart-area chart-area-eval',
       });
       const evalLine = svgEl('polyline', {points: evalTop.join(' '), class: 'chart-line chart-line-eval'});
       const trainArea = svgEl('polygon', {
         points: `${train.join(' ')} ${points[points.length - 1][0]},${baseline} ${points[0][0]},${baseline}`,
         class: 'chart-area chart-area-train',
       });
-      svg.append(undeclaredArea, evalArea, evalLine, trainArea);
+      svg.append(evalArea, evalLine, trainArea);
     } else {
       const line = points.map(([x, release]) => `${x},${y(release.available_sources)}`);
       svg.append(svgEl('polygon', {
@@ -550,14 +516,14 @@ window.AtlasDashboard = (() => {
         ? ` · ${number.format(release.drifted_sources)} drifted${release.drift_reason ? ` (${release.drift_reason})` : ''}`
         : '';
       tooltip.textContent = mode === 'tasks'
-        ? `${day(release.released_at)} · ${number.format(release.train_tasks)} train, ${number.format(release.eval_tasks)} eval, ${number.format(release.undeclared_tasks)} undeclared tasks · ${number.format(release.available_sources)} available, ${number.format(release.pending_sources)} pending, ${number.format(release.excluded_sources)} excluded sources${drift}`
+        ? `${day(release.released_at)} · ${number.format(release.train_tasks)} train, ${number.format(release.eval_tasks)} eval tasks · ${number.format(release.available_sources)} available, ${number.format(release.pending_sources)} pending, ${number.format(release.excluded_sources)} excluded sources${drift}`
         : `${day(release.released_at)} · ${number.format(release.available_sources)} available sources · ${number.format(release.total_tasks)} admitted tasks${drift}`;
       hit.append(tooltip);
       svg.append(hit);
       if (mode === 'tasks' ? index === releases.length - 1 : releases.length <= 40) {
         svg.append(svgEl('circle', {
           cx: x, cy: y(mode === 'tasks'
-            ? release.train_tasks + release.eval_tasks + release.undeclared_tasks
+            ? release.train_tasks + release.eval_tasks
             : release.available_sources),
           r: 2.5, class: 'chart-dot',
         }));
@@ -606,7 +572,6 @@ window.AtlasDashboard = (() => {
     const holder = $('chart');
     const asTable = state.asTable.has(state.chart);
     holder.replaceChildren();
-    $('chart-note').textContent = panelNote();
     $('chart-table-toggle').textContent = asTable ? 'Show as chart' : 'Show as table';
     $('chart-table-toggle').setAttribute('aria-pressed', String(asTable));
     renderGroupOptions();
@@ -635,10 +600,7 @@ window.AtlasDashboard = (() => {
     if (legend) body.append(legend);
     for (const group of groups) {
       const section = node('section', undefined, 'bar-group');
-      const heading = node('h3', group.title, 'bar-group-title');
-      heading.append(node('span', ` ${group.unit}`, 'bar-group-unit'));
-      section.append(heading, group.kind === 'changes' ? changeRows(group) : barRows(group));
-      if (group.summary) section.append(node('p', group.summary, 'bars-summary'));
+      section.append(node('h3', group.title, 'bar-group-title'), group.kind === 'changes' ? changeRows(group) : barRows(group));
       body.append(section);
     }
     holder.append(body);
@@ -664,11 +626,12 @@ window.AtlasDashboard = (() => {
     document.dispatchEvent(new CustomEvent('atlas-chart-change'));
   }
 
-  function tile(label, value, note, attrs = {}) {
+  // A tile states its label and its number and nothing else: no subtitle, no
+  // share, no explanatory line. The tooltip carries the definition.
+  function tile(label, value, attrs = {}) {
     const item = node(attrs.status ? 'button' : 'div', undefined, `tile${attrs.status ? ' tile-action' : ''}`);
     if (attrs.status) item.type = 'button';
     item.append(node('span', label, 'tile-label'), node('strong', value, 'tile-value'));
-    if (note) item.append(node('span', note, 'tile-note'));
     if (attrs.title) item.title = attrs.title;
     if (attrs.status) {
       item.dataset.status = attrs.status;
@@ -685,9 +648,6 @@ window.AtlasDashboard = (() => {
   function renderTiles() {
     const {loadMeta} = state.data;
     const tiles = Metrics.tileValues(state.data);
-    const sourceTotal = tiles.topLevelSources;
-    const share = value => (sourceTotal ? `${Math.round((100 * value) / sourceTotal)}% of ${number.format(sourceTotal)} rows` : '');
-    const taskShare = value => (tiles.tasksAvailable ? `${Math.round((100 * value) / tiles.tasksAvailable)}% of ${number.format(tiles.tasksAvailable)} tasks` : '');
     const releases = history().releases || [];
     const released = releases.length ? shortDay(releases[releases.length - 1].released_at) : null;
     const loaded = loadMeta?.error ? '' : `catalog loaded ${shortDay(loadMeta?.created_at)}`;
@@ -698,32 +658,26 @@ window.AtlasDashboard = (() => {
       released ? `latest release ${released}` : '',
       loaded,
     ].filter(Boolean).join(' · ');
-    const childNote = tiles.childSources
-      ? `top-level sources (excluding ${number.format(tiles.childSources)} child/subset members)`
-      : 'top-level sources';
     $('dash-tiles').replaceChildren(
-      tile('SOURCES AVAILABLE', number.format(tiles.sourcesAvailable), childNote, {
+      tile('SOURCES AVAILABLE', number.format(tiles.sourcesAvailable), {
         status: 'Available', title: `Top-level Available sources (parent_source_id null) out of ${number.format(tiles.topLevelSources)} top-level catalog rows; the same set the Status tab and Curriculum use`,
       }),
-      tile('TASKS AVAILABLE', number.format(tiles.tasksAvailable), 'committed task releases (final_task_count)', {
-        title: `Committed task releases across all served Available rows, including the ${number.format(tiles.childSources)} child/subset members counted alongside their ${number.format(tiles.sourcesAvailable)} top-level parents; train, eval and no-use tasks together`,
+      tile('TASKS AVAILABLE', number.format(tiles.tasksAvailable), {
+        title: `Committed task releases across all served Available rows, including the ${number.format(tiles.childSources)} child/subset members counted alongside their ${number.format(tiles.sourcesAvailable)} top-level parents; Train and Eval together`,
       }),
-      tile('TRAIN TASKS', number.format(tiles.trainTasks), taskShare(tiles.trainTasks), {
+      tile('TRAIN TASKS', number.format(tiles.trainTasks), {
         title: 'Committed tasks in top-level Available sources declared for training',
       }),
-      tile('EVAL TASKS', number.format(tiles.evalTasks), taskShare(tiles.evalTasks), {
-        title: 'Committed tasks in top-level Available sources declared for evaluation; never selected for TRAIN',
+      tile('EVAL TASKS', number.format(tiles.evalTasks), {
+        title: 'Committed tasks in top-level Available sources declared for evaluation, including sources that declare no training use; never selected for TRAIN',
       }),
-      tile('NO DECLARED USE', number.format(tiles.undeclaredTasks), taskShare(tiles.undeclaredTasks), {
-        title: 'Committed tasks in top-level Available sources that declare no training or evaluation use',
-      }),
-      tile('SOURCES PENDING', number.format(tiles.sourcesPending), share(tiles.sourcesPending), {
+      tile('SOURCES PENDING', number.format(tiles.sourcesPending), {
         status: 'Pending', title: 'Catalog rows waiting on an admission stage',
       }),
-      tile('SOURCES EXCLUDED', number.format(tiles.sourcesExcluded), share(tiles.sourcesExcluded), {
+      tile('SOURCES EXCLUDED', number.format(tiles.sourcesExcluded), {
         status: 'Excluded', title: 'Catalog rows with a typed exclusion and its evidence',
       }),
-      tile('ATLAS RELEASE', served ? `rev ${served}` : '—', `built ${shortDay(state.data.buildDate)}`, {
+      tile('ATLAS RELEASE', served ? `rev ${served}` : '—', {
         title: revisionTitle,
       }),
     );

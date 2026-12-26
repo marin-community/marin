@@ -63,7 +63,7 @@ from .inventory_state import CachedInventory, inventory_input_key
 from .licensing import license_projection, license_registry_key
 from .lifecycle import LIFECYCLE_SELECT, lifecycle_projection, served_lifecycle_row
 from .methods import variant_projection
-from .quality import intended_use, issue_rate, quality_display, result, review_coverage
+from .quality import intended_use, issue_rate, quality_display, result, review_coverage, served_use
 from .quality_evidence import full_review_records, quality_explanation
 from .restrictions import (
     PRIVATE_TEXT_MARKER,
@@ -223,8 +223,6 @@ SELECT l.load_id, l.created_at,
     l.total_tasks AS total_tasks,
     COALESCE(SUM(s.final_task_count) FILTER (WHERE s.status='Available' AND s.served_use='train'), 0)
         AS train_tasks,
-    COALESCE(SUM(s.final_task_count) FILTER (WHERE s.status='Available' AND s.served_use='eval'), 0)
-        AS eval_tasks,
     drift.reason AS drift_reason,
     drift.detected_at AS drift_detected_at
 FROM released l
@@ -323,8 +321,7 @@ SELECT l.load_id, l.created_at,
     COUNT(t.id) FILTER (WHERE t.status='Excluded') AS excluded_sources,
     COUNT(t.id) FILTER (WHERE t.status='Deprecated') AS deprecated_sources,
     COALESCE(SUM(t.tasks) FILTER (WHERE t.status='Available'), 0) AS total_tasks,
-    COALESCE(SUM(t.tasks) FILTER (WHERE t.status='Available' AND t.intended_use='train'), 0) AS train_tasks,
-    COALESCE(SUM(t.tasks) FILTER (WHERE t.status='Available' AND t.intended_use='eval'), 0) AS eval_tasks
+    COALESCE(SUM(t.tasks) FILTER (WHERE t.status='Available' AND t.intended_use='train'), 0) AS train_tasks
 FROM atlas_loads l
 LEFT JOIN task_counts t ON t.load_id=l.load_id
 GROUP BY l.load_id, l.created_at
@@ -357,13 +354,13 @@ FROM atlas_sources GROUP BY id ORDER BY id
 def release_row(row: dict[str, Any]) -> dict[str, Any]:
     """One released catalog load: its top-level status totals, committed tasks and drift summary.
 
-    Undeclared tasks are the committed tasks whose sources declare no use: the
-    committed total minus the train and eval shares.
+    Eval tasks are the committed tasks a source does not declare for training,
+    so a source that declares no use counts as Eval and every release splits
+    into exactly Train plus Eval.
     """
     released_at = row["created_at"]
     total_tasks = int(row["total_tasks"] or 0)
     train_tasks = int(row["train_tasks"] or 0)
-    eval_tasks = int(row["eval_tasks"] or 0)
     return {
         "load_id": str(row["load_id"]),
         "released_at": released_at.isoformat() if isinstance(released_at, datetime) else str(released_at),
@@ -373,8 +370,7 @@ def release_row(row: dict[str, Any]) -> dict[str, Any]:
         "deprecated_sources": int(row["deprecated_sources"] or 0),
         "drifted_sources": int(row.get("drifted_sources") or 0),
         "train_tasks": train_tasks,
-        "eval_tasks": eval_tasks,
-        "undeclared_tasks": max(0, total_tasks - train_tasks - eval_tasks),
+        "eval_tasks": max(0, total_tasks - train_tasks),
         "total_tasks": total_tasks,
         "drift_reason": row.get("drift_reason"),
         "drift_detected_at": row.get("drift_detected_at"),
@@ -784,6 +780,7 @@ def create_api(services: AppletServices) -> FastAPI:
             records = []
             for row in inventory["sources"]:
                 record = served_lifecycle_row(row)
+                record["intended_use"] = served_use(record.get("intended_use"))
                 if record["content_withheld"] or content_is_withheld(record):
                     projected = withheld_declaration_projection(record)
                     record = {
@@ -915,7 +912,7 @@ def create_api(services: AppletServices) -> FastAPI:
                                 sealed_measurements.get(row["id"]),
                             )
                         ),
-                        "intended_use": intended_use(row["declaration"]),
+                        "intended_use": served_use(intended_use(row["declaration"])),
                         "backend_capabilities": (
                             backend_metadata(row["backend_capabilities"]) if withheld else row["backend_capabilities"]
                         ),
@@ -1427,7 +1424,7 @@ def create_api(services: AppletServices) -> FastAPI:
             "declaration": declaration,
             "coverage": coverage,
             "difficulty": difficulty,
-            "intended_use": intended_use(declaration),
+            "intended_use": served_use(intended_use(declaration)),
             "method_tags": source["method_tags"],
             "method_variants": source["method_variants"],
             "contamination_status": contamination(declaration),

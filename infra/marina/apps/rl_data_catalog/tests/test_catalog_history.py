@@ -200,7 +200,6 @@ def test_v2_releases_extend_the_legacy_history(client: TestClient, seeded: Engin
             "drifted_sources": 1,
             "train_tasks": 500,
             "eval_tasks": 0,
-            "undeclared_tasks": 0,
             "total_tasks": 500,
             "drift_reason": None,
             "drift_detected_at": None,

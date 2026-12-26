@@ -983,16 +983,17 @@ def _declared_tags(v2: dict[str, Any], lc: dict[str, Any]) -> list[str]:
     return sorted({*tags, ATLAS_V2_TAG})
 
 
-def _declared_use(v2: dict[str, Any], lc: dict[str, Any]) -> str | None:
+def _served_use(v2: dict[str, Any], lc: dict[str, Any]) -> str:
     """The frozen load row's declared use, else the catalog row it was promoted from.
 
-    Returns ``None`` when neither row states a training or evaluation use, so an
-    undeclared source serves no use rather than a fabricated one.
+    The catalog has two uses, so a source that declares neither training nor
+    evaluation is served as Eval: the landing page's tiles, charts, history and
+    table then split one task total into Train and Eval with no third category.
     """
     for candidate in (v2.get("intended_use"), lc.get("intended_use")):
         if candidate in _DECLARED_USE_VALUES:
             return str(candidate)
-    return None
+    return SourceUse.EVAL.value
 
 
 def _synthesize_usable_v2_source(
@@ -1032,7 +1033,7 @@ def _synthesize_usable_v2_source(
         or _normalize_grader_type(next(iter(grader_counts.keys()), None))
     )
     method_tags = lc.get("method_tags") or ["RL"]
-    intended_use = _declared_use(v2, lc)
+    intended_use = _served_use(v2, lc)
     tags = _declared_tags(v2, lc)
     updated_at = _iso_timestamp(v2_load.get("flipped_at") or v2_load.get("created_at"))
     snapshot_count = int(build_ref.get("unique_envs") or build_ref.get("snapshot_count") or 0)
@@ -1342,7 +1343,7 @@ def overlay_v2_source_statuses(
                 "exclusion_claims": [{"reason": v2["exclusion_reason"]}] if v2["exclusion_reason"] else [],
                 "pending_claims": pending_claims,
                 "consumer_findings": [],
-                "intended_use": _declared_use(v2, {}),
+                "intended_use": _served_use(v2, {}),
                 "tags": _declared_tags(v2, {}),
                 "data_restriction": "open",
                 "content_withheld": False,
