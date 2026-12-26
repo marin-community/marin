@@ -115,6 +115,7 @@ from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
+    NoGrader,
     ScriptGrader,
     TaskSpec,
     VerifyitGrader,
@@ -296,6 +297,8 @@ class ModelIdentity(RunModel):
     revision: str
     tokenizer: str
     tokenizer_revision: str
+    trust_remote_code: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether the tokenizer's repository ships custom code, which loading it must run (Kimi's does)."""
     context_window: int = Field(gt=0)
     serving: dict[str, str]
     chat_template: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1051,6 +1054,9 @@ async def _score_rollout(
     try:
         result = await engine.run_task(spec, policy_model)
         rollout, grade = result.rollout, result.grade
+        if isinstance(task.grader, NoGrader):
+            # A task that declares no grader has nothing to score: its rollout is complete when the harness ends.
+            grade = dataclasses.replace(grade, status=Outcome.GRADED, reward=None, error=None)
     except UnsupportedTask as error:
         # The harness rejected the task before any machine started.
         rollout = Rollout("", (), "error")
