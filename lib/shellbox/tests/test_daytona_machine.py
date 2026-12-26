@@ -1267,6 +1267,60 @@ def test_daytona_block_all_policy_creates_online_specs_offline() -> None:
 
 
 @pytest.mark.requires_host_setsid
+def test_daytona_command_runs_detached_and_its_exit_code_is_polled(tmp_path: Path) -> None:
+    """No request is held for the episode: the launch returns and the exit code comes from the completion file."""
+
+    async def scenario() -> None:
+        client = LocalDaytona()
+        machine = await DaytonaMachineFactory(lambda: client).create(
+            MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
+        )
+        try:
+            result = await machine.run(Command(("/bin/sh", "-c", "printf detached; exit 3")))
+        finally:
+            await machine.close()
+        assert result.exit_code == 3
+        assert result.stdout == b"detached"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_reattach_names_the_status_and_request_age(tmp_path: Path, caplog) -> None:
+    """The reattach line carries the provider status and the request's age, which the old line hid."""
+
+    class ClosedOnce(LocalProcess):
+        def __init__(self) -> None:
+            super().__init__()
+            self.closed = False
+
+        async def exec(self, command: str, cwd=None, env=None, timeout=None):
+            if not self.closed and "command.sh" in command:
+                self.closed = True
+                raise DaytonaError("Failed to execute command: <html>504</html>", status_code=504)
+            return await super().exec(command, cwd=cwd, env=env, timeout=timeout)
+
+    async def scenario() -> int:
+        client = LocalDaytona()
+        client.sandbox.process = ClosedOnce()
+        machine = await DaytonaMachineFactory(lambda: client).create(
+            MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
+        )
+        try:
+            result = await machine.run(Command(("/bin/sh", "-c", "exit 7")))
+        finally:
+            await machine.close()
+        return result.exit_code
+
+    with caplog.at_level("WARNING"):
+        assert asyncio.run(scenario()) == 7
+    reattach = [record.getMessage() for record in caplog.records if "Reattaching to a Daytona command" in record.getMessage()]
+    assert reattach, "the reattach was not logged"
+    assert "status=504" in reattach[0]
+    assert "age=" in reattach[0]
+
+
+@pytest.mark.requires_host_setsid
 def test_daytona_binary_command_and_files(tmp_path: Path) -> None:
     async def scenario() -> None:
         client = LocalDaytona()

@@ -103,6 +103,11 @@ ROOT_COMMAND_USERS = frozenset({"root", "0", "0:0"})
 UNSUPPORTED_USER_GROUP = "Daytona does not support execution users with an explicit group"
 COUNT_PREFIX = "SHELLBOX_COUNT="
 EXIT_PREFIX = "SHELLBOX_EXIT="
+# A launch request now starts the command in the background and returns, so no single request is held open for
+# the episode; the exit code is read from the completion file with short control calls instead. The provider
+# closes any request at 3600 s of age with a 504, which a long FACET episode always reaches.
+LAUNCHED_MARKER = "SHELLBOX_LAUNCHED"
+COMMAND_POLL_SECONDS = 25.0
 GONE_MARKER = "SHELLBOX_GONE"
 CLAIMED_MARKER = "SHELLBOX_CLAIMED"
 CLIPPED_OUTPUT_SUFFIX = ".limited"
@@ -706,10 +711,16 @@ class DaytonaMachine(ProcessMachine):
         """Repeat a command request that failed in transit and return the command's exit code and diagnostic."""
         response = await retry_transient(request)
         diagnostic = response.result or ""
-        if CLAIMED_MARKER not in diagnostic.splitlines():
-            # No earlier request started the command, so this response is the command's own.
+        lines = diagnostic.splitlines()
+        if CLAIMED_MARKER not in lines and LAUNCHED_MARKER not in lines:
+            # No earlier request started the command and this one did not detach it, so this response is the
+            # command's own.
             return response.exit_code, diagnostic
-        backoff = ExponentialBackoff(initial=0.5, maximum=5, factor=2, jitter=0)
+        return await self._poll_command(pidfile, completed)
+
+    async def _poll_command(self, pidfile: str, completed: str) -> tuple[int, str]:
+        """Read a detached command's exit code with short control calls instead of one long request."""
+        backoff = ExponentialBackoff(initial=COMMAND_POLL_SECONDS, maximum=COMMAND_POLL_SECONDS * 1.2, factor=1, jitter=0)
         pidfile, completed = shlex.quote(pidfile), shlex.quote(completed)
         # The exit trap writes the exit code before it removes the pidfile. A pidfile that names a dead
         # process next to an empty exit code means the command shell was killed, so no exit code will come.
@@ -849,10 +860,14 @@ class DaytonaMachine(ProcessMachine):
                         *argv,
                     )
                     # Only the first request to claim the directory runs the command.
+                    # The command runs detached: this request returns as soon as the shell has started it, so
+                    # no single request is held for the episode and none can be closed by the provider's
+                    # one-hour request limit. The exit code comes from the completion file.
                     script = (
                         f"mkdir {shlex.quote(claim_path)} 2>/dev/null || {{ echo {CLAIMED_MARKER}; exit 0; }}; "
-                        f"{shlex.join(argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
-                        f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
+                        f"{{ {shlex.join(argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
+                        f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)} & }}; "
+                        f"echo {LAUNCHED_MARKER}"
                     )
                     # The name is random, so `-p` only makes a repeated request succeed.
                     prepared = await self._control(f"umask 077; mkdir -p {shlex.quote(prefix)}")
@@ -876,16 +891,27 @@ class DaytonaMachine(ProcessMachine):
                             timeout=math.ceil(command.timeout + 10) if command.timeout is not None else None,
                         )
 
+                    started = time.monotonic()
                     try:
                         response = await request()
-                        exit_code, diagnostic = response.exit_code, response.result or ""
+                        launched = response.result or ""
+                        if LAUNCHED_MARKER in launched.splitlines() or CLAIMED_MARKER in launched.splitlines():
+                            exit_code, diagnostic = await self._poll_command(pidfile, completed_path)
+                        else:
+                            exit_code, diagnostic = response.exit_code, launched
                     except DaytonaError as error:
                         if (
                             daytona_error_identity(error, operation="run").retry_disposition
                             is not RetryDisposition.TRANSIENT
                         ):
                             raise
-                        logger.warning("Reattaching to a Daytona command after %s", type(error).__name__)
+                        logger.warning(
+                            "Reattaching to a Daytona command after %s (status=%s provider_error=%s age=%.1fs)",
+                            type(error).__name__,
+                            getattr(error, "status_code", None),
+                            getattr(error, "error_code", None),
+                            time.monotonic() - started,
+                        )
                         exit_code, diagnostic = await self._exit_after_lost_request(request, pidfile, completed_path)
                 async with asyncio.timeout(self.output_collection_timeout):
                     try:
