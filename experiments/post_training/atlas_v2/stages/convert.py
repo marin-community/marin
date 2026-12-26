@@ -3,7 +3,6 @@
 
 """Stage 3: convert (raw archive -> schema-validated TaskSpecs parquet)."""
 
-import csv
 import io
 import json
 from collections.abc import Iterator, Mapping, Sequence
@@ -15,6 +14,7 @@ from uuid import UUID
 import pyarrow.parquet as pq
 from finestore.rl.status_taxonomy import ExclusionReason
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from taskcompendium.pipeline.sources import csv_rows
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
@@ -107,7 +107,7 @@ def _parse_raw_records(
         return [parsed]
 
     if source_format == SourceFormat.CSV:
-        return [dict(row) for row in csv.DictReader(io.StringIO(data.decode("utf-8-sig")))]
+        return list(csv_rows(io.StringIO(data.decode("utf-8-sig"))))
 
     raise ValueError(f"Unsupported SourceFormat: {source_format}")
 
