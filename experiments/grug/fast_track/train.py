@@ -68,8 +68,8 @@ from experiments.grug.checkpointing import (
 from experiments.grug.dispatch import dispatch_grug_training_run
 from experiments.grug.fast_track.host_stall import HostStallSampler
 from experiments.grug.fast_track.model import (
+    DENSE_MLPS,
     FINAL_NORM_INPUT_RMS_KEY,
-    DenseMLP,
     GradProbeSite,
     GrugModelConfig,
     LayerSkip,
@@ -625,7 +625,7 @@ class GrugTrainState:
 
 def _apply_qb_betas(model: Transformer, qb_betas: jax.Array) -> Transformer:
     """Set router biases from QB betas (computed on previous step)."""
-    if isinstance(model.stacked_blocks.stacked.mlp, DenseMLP):
+    if isinstance(model.stacked_blocks.stacked.mlp, DENSE_MLPS):
         # Dense blocks have no router (QB routing dropped), so there is no router_bias to set.
         return model
     new_bias = -qb_betas

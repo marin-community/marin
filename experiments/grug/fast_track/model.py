@@ -104,6 +104,19 @@ FINAL_NORM_INPUT_RMS_KEY = "_final_norm_input_rms"
 SCONV_SITES = ("k", "attn", "mlp")
 
 
+class DenseMlpKind(StrEnum):
+    """The MLP of each block with ``dense_mlp``."""
+
+    SWIGLU = "swiglu"
+    """``DenseMLP``: SwiGLU, ``intermediate_dim`` wide."""
+    RELU2 = "relu2"
+    """``ReluSquaredMLP``: ungated ReLU^2, ``intermediate_dim`` wide."""
+    QUADRANT_RELU2 = "quadrant_relu2"
+    """``QuadrantMLP``: ReLU^2 with both projections built from shared per-chunk pieces."""
+    LOW_RANK_RELU2 = "low_rank_relu2"
+    """``LowRankMLP``: ReLU^2 with both projections rank ``low_rank_dim``."""
+
+
 class GradProbeSite(StrEnum):
     """Where ``lm_head_grad_probe`` reads per-token gradient norms."""
 
@@ -314,6 +327,14 @@ class GrugModelConfig:
     rope: RotaryConfig = dataclasses.field(default_factory=RotaryConfig)
     # Dense (no-MoE) mode: every block is a single DenseMLP(hidden, intermediate_dim) SwiGLU; the MoE fields are ignored.
     dense_mlp: bool = False
+    dense_mlp_kind: DenseMlpKind = DenseMlpKind.SWIGLU
+    """With ``dense_mlp``: the block MLP (``DenseMlpKind``)."""
+    quadrant_chunks: int = 8
+    """``quadrant_relu2``: Q, the chunks of ``hidden_dim`` (each ``hidden_dim / Q`` wide)."""
+    quadrant_pieces: int = 64
+    """``quadrant_relu2``: K, the learned read (and write) pieces per chunk."""
+    low_rank_dim: int = 16
+    """``low_rank_relu2``: the rank of each projection."""
     # Inkling (Thinking Machines) relative-position bias in place of RoPE on the softmax layers: a
     # per-head, content-dependent term added to the pre-softmax logits (see ``InklingRelPos``). One
     # extent for all layers (the stacked layers share one bias bank).
@@ -459,6 +480,10 @@ class GrugModelConfig:
             raise ValueError(f"sconv_sites must be a subset of {SCONV_SITES}, got {sorted(unknown)}")
         if self.moe_implementation not in MOE_IMPLEMENTATIONS:
             raise ValueError(f"moe_implementation must be one of {MOE_IMPLEMENTATIONS}, got {self.moe_implementation!r}")
+        if self.dense_mlp_kind != DenseMlpKind.SWIGLU and not self.dense_mlp:
+            raise ValueError("dense_mlp_kind needs dense_mlp")
+        if self.hidden_dim % self.quadrant_chunks != 0:
+            raise ValueError(f"hidden_dim={self.hidden_dim} must be divisible by quadrant_chunks={self.quadrant_chunks}")
         if not self.dense_mlp and self.num_experts_per_token >= self.num_experts:
             # QB routing takes top-(k+1) and keeps the last entry as the threshold alpha, so a
             # full-bank top-k asks `jax.lax.top_k` for more entries than the router has experts.
@@ -1106,6 +1131,125 @@ class DenseMLP(eqx.Module):
         return _batch_reshard(rearrange(out_flat, "(b s) d -> b s d", b=b, s=s))
 
 
+def _relu2_mlp(x: Float[Array, "B S D"], w_up: jax.Array, w_down: jax.Array) -> Float[Array, "B S D"]:
+    """``relu(x w_up)^2 w_down``, sharded as ``DenseMLP``."""
+    b, s, _ = x.shape
+    x_flat = rearrange(x, "b s d -> (b s) d")
+    hidden = jnp.square(jax.nn.relu(jnp.einsum("td,dm->tm", x_flat, w_up)))
+    out_flat = jnp.einsum("tm,md->td", hidden, w_down, out_sharding=_batch_spec())
+    return _batch_reshard(rearrange(out_flat, "(b s) d -> b s d", b=b, s=s))
+
+
+class ReluSquaredMLP(eqx.Module):
+    w_up: jax.Array
+    w_down: jax.Array
+
+    @staticmethod
+    def init(hidden_dim: int, intermediate_dim: int, initializer_std: float, *, key: PRNGKeyArray) -> "ReluSquaredMLP":
+        k_up, k_down = random.split(key)
+        return ReluSquaredMLP(
+            w_up=reshard(_init_weight(k_up, (hidden_dim, intermediate_dim), initializer_std), P(_FSDP_AXES, "model")),
+            w_down=reshard(
+                _init_weight(k_down, (intermediate_dim, hidden_dim), initializer_std), P("model", _FSDP_AXES)
+            ),
+        )
+
+    @named_call
+    def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
+        return _relu2_mlp(x, self.w_up, self.w_down)
+
+
+QUADRANT_TABLE_SEED = 0
+"""Seed of the fixed random piece tables of ``QuadrantMLP`` (the same tables in every layer)."""
+
+
+def _quadrant_table(num_neurons: int, chunks: int, pieces: int, salt: int) -> np.ndarray:
+    """``[n, Q]`` fixed piece index of each neuron in each chunk."""
+    rng = np.random.default_rng((QUADRANT_TABLE_SEED, salt))
+    return rng.integers(0, pieces, size=(num_neurons, chunks), dtype=np.int32)
+
+
+def _quadrant_weight(pieces: jax.Array, scales: jax.Array, salt: int) -> jax.Array:
+    """``[n, d]`` weight whose row ``j`` is, chunk by chunk, ``scales[j, q] * pieces[q, table[j, q]]``."""
+    chunks, num_pieces, _ = pieces.shape
+    table = jnp.asarray(_quadrant_table(scales.shape[0], chunks, num_pieces, salt))
+    picked = pieces[jnp.arange(chunks)[None, :], table]  # [n, Q, c]
+    return rearrange(picked * scales[..., None], "n q c -> n (q c)")
+
+
+class QuadrantMLP(eqx.Module):
+    """ReLU^2 MLP whose projections share pieces: ``d`` splits into Q chunks of ``c = d / Q``, each with K learned
+    read pieces of length ``c``. Neuron ``j`` reads chunk ``q`` with piece ``table[j, q]`` (fixed random) times its
+    own scale, and writes its activation back the same way through K write pieces per chunk and its own scales.
+    Each projection has ``K d + n Q`` parameters (``n d`` dense) and rank at most ``Q min(K, c)``. The effective
+    dense weights are built every step, so it costs the dense FLOPs (a quality test, not a fast kernel)."""
+
+    read_pieces: jax.Array  # [Q, K, c]
+    read_scales: jax.Array  # [n, Q]
+    write_pieces: jax.Array  # [Q, K, c]
+    write_scales: jax.Array  # [n, Q]
+
+    @staticmethod
+    def init(cfg: "GrugModelConfig", *, key: PRNGKeyArray) -> "QuadrantMLP":
+        k_read, k_write = random.split(key)
+        q, k, n = cfg.quadrant_chunks, cfg.quadrant_pieces, cfg.intermediate_dim
+        c = cfg.hidden_dim // q
+        replicated = P(None, None, None)
+        return QuadrantMLP(
+            read_pieces=reshard(_init_weight(k_read, (q, k, c), cfg.initializer_std), replicated),
+            read_scales=reshard(jnp.ones((n, q), jnp.float32), P(None, None)),
+            write_pieces=reshard(_init_weight(k_write, (q, k, c), cfg.initializer_std), replicated),
+            write_scales=reshard(jnp.ones((n, q), jnp.float32), P(None, None)),
+        )
+
+    @named_call
+    def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
+        w_up = _quadrant_weight(self.read_pieces, self.read_scales, salt=0).T
+        w_down = _quadrant_weight(self.write_pieces, self.write_scales, salt=1)
+        return _relu2_mlp(x, w_up.astype(x.dtype), w_down.astype(x.dtype))
+
+
+class LowRankMLP(eqx.Module):
+    """ReLU^2 MLP with each projection a product of two rank-``low_rank_dim`` factors."""
+
+    up_in: jax.Array  # [d, r]
+    up_out: jax.Array  # [r, n]
+    down_in: jax.Array  # [n, r]
+    down_out: jax.Array  # [r, d]
+
+    @staticmethod
+    def init(cfg: "GrugModelConfig", *, key: PRNGKeyArray) -> "LowRankMLP":
+        keys = random.split(key, 4)
+        d, n, r = cfg.hidden_dim, cfg.intermediate_dim, cfg.low_rank_dim
+        # Each factor at sqrt(std / sqrt(r)): the product's entries start at the dense init std.
+        std = math.sqrt(cfg.initializer_std / math.sqrt(r))
+        shapes = ((d, r), (r, n), (n, r), (r, d))
+        up_in, up_out, down_in, down_out = (
+            reshard(_init_weight(k, shape, std), P(None, None)) for k, shape in zip(keys, shapes, strict=True)
+        )
+        return LowRankMLP(up_in=up_in, up_out=up_out, down_in=down_in, down_out=down_out)
+
+    @named_call
+    def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
+        w_up = (self.up_in @ self.up_out).astype(x.dtype)
+        w_down = (self.down_in @ self.down_out).astype(x.dtype)
+        return _relu2_mlp(x, w_up, w_down)
+
+
+DENSE_MLPS = (DenseMLP, ReluSquaredMLP, QuadrantMLP, LowRankMLP)
+"""The block MLP types of ``dense_mlp``."""
+
+
+def _dense_block_mlp(cfg: "GrugModelConfig", *, key: PRNGKeyArray):
+    if cfg.dense_mlp_kind == DenseMlpKind.SWIGLU:
+        return DenseMLP.init(cfg.hidden_dim, cfg.intermediate_dim, cfg.initializer_std, key=key)
+    if cfg.dense_mlp_kind == DenseMlpKind.RELU2:
+        return ReluSquaredMLP.init(cfg.hidden_dim, cfg.intermediate_dim, cfg.initializer_std, key=key)
+    if cfg.dense_mlp_kind == DenseMlpKind.QUADRANT_RELU2:
+        return QuadrantMLP.init(cfg, key=key)
+    return LowRankMLP.init(cfg, key=key)
+
+
 class MoEMLP(eqx.Module):
     """QB-routed MoE with sigmoid combine weights, on the LatentMoE latent when ``latent_dim`` is set."""
 
@@ -1297,7 +1441,7 @@ class Block(eqx.Module):
     attn: CausalSelfAttention | KimiDeltaAttention
     rms_mlp: RMSNorm
     mlp_gated_norm: GatedNorm | None
-    mlp: MoEMLP | DenseMLP
+    mlp: MoEMLP | DenseMLP | ReluSquaredMLP | QuadrantMLP | LowRankMLP
     shared: tuple[DenseMLP, ...] | None
     sconv_attn: ShortConv | None
     sconv_mlp: ShortConv | None
@@ -1320,7 +1464,7 @@ class Block(eqx.Module):
         shared = None
         if cfg.dense_mlp:
             # Dense block: one SwiGLU DenseMLP(hidden, intermediate_dim), no MoE and no shared experts.
-            mlp = DenseMLP.init(cfg.hidden_dim, cfg.intermediate_dim, cfg.initializer_std, key=mlp_key)
+            mlp = _dense_block_mlp(cfg, key=mlp_key)
         else:
             mlp = MoEMLP.init(cfg, key=mlp_key)
             if cfg.shared_expert_intermediate_dim > 0:
@@ -1391,7 +1535,7 @@ class Block(eqx.Module):
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         mlp_in = self._mlp_input(h)
         stats: dict[str, jax.Array] = {}
-        if isinstance(self.mlp, DenseMLP):
+        if isinstance(self.mlp, DENSE_MLPS):
             out = self.mlp(mlp_in)
         elif self.shared is not None:
             out, stats = moe_and_shared_fused(self.mlp, self.shared, mlp_in)
