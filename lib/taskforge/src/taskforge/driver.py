@@ -44,8 +44,9 @@ from taskforge.policy import (
     parse_overlay,
 )
 from taskforge.report import report
+from taskforge.resources.web import WebBackend
 from taskforge.stages.classify import replayable_grade
-from taskforge.wiring import endpoint_source, install, runtime
+from taskforge.wiring import KeylessWebConfig, ParallelWebConfig, WebBackendConfig, endpoint_source, install, runtime
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,7 +281,16 @@ async def one(args: argparse.Namespace) -> None:
                 policy.setting("author.model", str),
                 policy.setting("provider.pool", str),
             )
-            async with runtime(policy, args.arm, source, get_secret("PARALLEL_API_KEY") or "") as (config, resources):
+            backend = WebBackend(policy.setting("web.backend", str))
+            web_config: WebBackendConfig
+            if backend == WebBackend.KEYLESS:
+                web_config = KeylessWebConfig(
+                    search_url=os.environ.get("KEYLESS_WEB_SEARCH_URL", ""),
+                    fetch_url=os.environ.get("KEYLESS_WEB_FETCH_URL", ""),
+                )
+            else:
+                web_config = ParallelWebConfig(api_key=get_secret("PARALLEL_API_KEY") or "")
+            async with runtime(policy, args.arm, source, web_config) as (config, resources):
                 wp = await run_workpiece(initial, config, resources, log, install=install)
     except* (Hold, Restart, Transient, LogFailure) as error:
         wp = wp.with_(terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(reasons(error))))
