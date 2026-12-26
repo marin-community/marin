@@ -2588,12 +2588,16 @@ async def test_start_after_the_queue_fails_within_the_startup_budget():
         arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
         machine=machine_runtime(startup_timeout=0.05),
     )
-    with pytest.raises(RolloutInterrupted) as caught:
-        await asyncio.wait_for(
-            engine(ReplayModel([]), {"local": QueuingFactory()}).run_task(spec),
-            timeout=5,
-        )
-    assert caught.value.operation is RolloutOperation.START
+    pending = asyncio.create_task(engine(ReplayModel([]), {"local": QueuingFactory()}).run_task(spec))
+    try:
+        await asyncio.wait_for(admitted.wait(), timeout=5)
+        with pytest.raises(RolloutInterrupted) as caught:
+            await asyncio.wait_for(pending, timeout=5)
+        assert caught.value.operation is RolloutOperation.START
+    finally:
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
 
 
 @pytest.mark.parametrize("cancel", [False, True])

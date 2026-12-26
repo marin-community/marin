@@ -160,15 +160,18 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
                 self._on_cleanup_error(CleanupPending("Shellbox is cleaning up an interrupted startup"))
             raise
 
-    async def _await_startup(self, creation: asyncio.Task[Resource], admitted: asyncio.Event) -> Resource:
+    async def _await_startup(
+        self, creation: asyncio.Task[Resource], admitted: asyncio.Event, deadline: float | None
+    ) -> Resource:
         """Wait out an admission queue untimed, then bound the start's own work by the budget.
 
         A factory reports admission through ``admitted`` when its start leaves any
         node-level queue, so a start that waited behind other machines keeps its whole
         startup budget. A factory without a queue reports admission before it starts.
+        ``deadline`` is the lease's one startup deadline, so a candidate that declines
+        late spends the budget the next candidate would otherwise get in full.
         """
-        timeout = self._startup_timeout()
-        if timeout is None:
+        if deadline is None:
             return await asyncio.shield(creation)
         waiting = asyncio.create_task(admitted.wait())
         try:
@@ -177,17 +180,19 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
             waiting.cancel()
         if creation.done():
             return creation.result()
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout_at(deadline):
             return await asyncio.shield(creation)
 
     async def _start(self) -> Resource:
         last_refusal: Exception | None = None
         last_provider_failure: MachineStartupRefused | None = None
+        timeout = self._startup_timeout()
+        deadline = None if timeout is None else asyncio.get_running_loop().time() + timeout
         for backend, create in self._candidates():
             admitted = asyncio.Event()
             self._creation = asyncio.create_task(create(admitted))
             try:
-                resource = await self._await_startup(self._creation, admitted)
+                resource = await self._await_startup(self._creation, admitted, deadline)
             except (UnsupportedMachineSpec, MachineStartupRefused) as error:
                 if self._closing is not None or self._context._closing:
                     raise

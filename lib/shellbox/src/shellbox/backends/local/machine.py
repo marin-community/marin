@@ -1488,16 +1488,16 @@ class LocalMachineFactory(MachineFactory):
     ``bwrap`` names the executable to use. By default the factory takes the first of the bundled bwrap
     and any bwrap on ``PATH`` that starts the requested sandbox.
 
-    Prepared images unpack once per node into a shared read-only rootfs, and each
-    machine starts from it with a private writable root: a bwrap ``--overlay``
-    upper directory when the installed bwrap supports overlays, otherwise a clone.
+    Prepared images unpack once per image cache directory into a shared read-only
+    rootfs, and each machine starts from it with a private writable root: a bwrap
+    ``--overlay`` upper directory when the installed bwrap supports overlays,
+    otherwise a clone, which reflinks when the cache's filesystem allows it;
+    ``reflink_required`` refuses an image start on a host that can do neither.
     Registry inputs must be digest pinned. Only root image users are supported.
     ``max_concurrent_machines`` caps concurrent machines per image cache directory —
-    factories with different caches on one node do not share slots — and a start takes
-    one slot (a grouped task holds one, for its primary) before it begins and keeps it
-    until its machine is destroyed. A start waiting for a slot is not startup work. ``reflink_required`` refuses an image
-    start on a host that can neither overlay nor reflink, because every such start
-    would pay a full copy of the rootfs. ``ttl`` bounds the lifetime of a task.
+    factories with different caches on one node do not share slots — and a start holds
+    one slot (a grouped task holds one, for its primary) until its machine is
+    destroyed; waiting for a slot is not startup work. ``ttl`` bounds a task's lifetime.
     With delegated cgroups, command interruption preserves the task; without
     delegation it closes every container in the task.
     """

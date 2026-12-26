@@ -123,10 +123,10 @@ def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> tuple[Path, s
 def _root_marker(root: Path) -> str | None:
     """A guest directory that identifies this root's mount, or None when the image has neither.
 
-    ``/etc`` or ``/bin``, whichever is present; only an overlay machine needs it.
+    ``/etc`` or ``/bin``, whichever is a directory; only an overlay machine needs it.
     """
     for candidate in ("etc", "bin"):
-        if (root / candidate).exists():
+        if (root / candidate).is_dir():
             return candidate
     return None
 
@@ -188,8 +188,7 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
 def image_bundle_parent(cache: Path) -> Path:
     """The parent directory image-machine clone roots are created under.
 
-    Beside the cache when a cache-to-target copy can reflink, so a clone stays a
-    metadata-only copy; the OS temp root otherwise.
+    Beside the cache when that filesystem can reflink, the OS temp root otherwise.
     """
     if reflink_supported(cache, cache / BUNDLE_PARENT_SUBDIR):
         return cache / BUNDLE_PARENT_SUBDIR

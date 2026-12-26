@@ -170,17 +170,20 @@ async def _preflight(cache: ImageCache, cache_directory: Path, image: str) -> tu
     return prepared, cached
 
 
-def _pod_disk_limit() -> int | None:
-    """The pod's ephemeral-storage limit from IRIS_TASK_RESOURCES, or None outside Iris."""
-    raw = os.environ.get("IRIS_TASK_RESOURCES")
-    if not raw:
+def _pod_disk_limit(task_resources: str | None) -> int | None:
+    """The pod's ephemeral-storage limit in the task's resource JSON, or None when it sets none."""
+    if not task_resources:
         return None
-    resources = json.loads(raw)
-    limit = int(resources.get("disk_bytes") or 0)
+    limit = int(json.loads(task_resources).get("disk_bytes") or 0)
     return limit or None
 
 
-def _disk_report(factory: LocalMachineFactory, cached: PreparedLocalImage, admission_cap: int) -> dict[str, object]:
+def _disk_report(
+    factory: LocalMachineFactory,
+    cached: PreparedLocalImage,
+    admission_cap: int,
+    disk_limit_bytes: int | None,
+) -> dict[str, object]:
     """Check the layout against the pod's disk budget and report how each start spends disk.
 
     Kubelet sums each file's blocks and dedups only hardlinks, so it charges a
@@ -194,11 +197,10 @@ def _disk_report(factory: LocalMachineFactory, cached: PreparedLocalImage, admis
     )
     per_start = 0 if factory.overlay_supported else cached_bytes
     needed_bytes = cached_bytes + admission_cap * per_start
-    limit_bytes = _pod_disk_limit()
     free_bytes = shutil.disk_usage(temp_root).free
     budget_bytes = (
-        min(limit for limit in (limit_bytes, free_bytes) if limit is not None)
-        if (limit_bytes is not None or free_bytes)
+        min(limit for limit in (disk_limit_bytes, free_bytes) if limit is not None)
+        if (disk_limit_bytes is not None or free_bytes)
         else None
     )
     if budget_bytes is not None and needed_bytes > budget_bytes:
@@ -209,7 +211,7 @@ def _disk_report(factory: LocalMachineFactory, cached: PreparedLocalImage, admis
         )
     return {
         "cached_rootfs_gib": round(cached_bytes / 2**30, 2),
-        "pod_limit_gib": round(limit_bytes / 2**30, 2) if limit_bytes else None,
+        "pod_limit_gib": round(disk_limit_bytes / 2**30, 2) if disk_limit_bytes else None,
         "free_gib": round(free_bytes / 2**30, 2),
         "needed_gib": round(needed_bytes / 2**30, 2),
         "clone_mode": "overlay" if factory.overlay_supported else "reflink-clone",
@@ -243,12 +245,13 @@ class Starts:
 async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concurrency: int) -> Starts:
     """Start ``concurrency`` machines at once and record each one's queue wait and start latency.
 
-    Every start contributes one latency sample; a start that fails before admission
-    has no queue wait to record, and its error is reported separately.
+    Every start contributes at most one latency sample; a start that fails before
+    admission has no queue wait to record, and its error is reported separately.
     """
     latencies: list[float] = []
     queue_waits: list[float] = []
     failures: list[str] = []
+    failed_starts: set[int] = set()
     started_all = time.monotonic()
 
     async def close_quietly(machine: LocalMachine) -> None:
@@ -261,6 +264,7 @@ async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concu
     async def start_one(index: int) -> None:
         started = time.monotonic()
         machine = None
+        recorded = False
         # The same two-phase contract Shellbox applies: the admission-queue wait is
         # untimed, and the startup work after the queue releases runs under the
         # budget. Both phases are recorded so the report shows the split paid.
@@ -279,14 +283,19 @@ async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concu
             # ``elapsed`` spans the queue wait too; the budget covers what follows.
             elapsed = time.monotonic() - started
             latencies.append(elapsed)
+            recorded = True
             queue_waits.append(queue_seconds)
             print(f"start {index}: up in {elapsed:.1f}s (queue {queue_seconds:.1f}s)")
             probe = await machine.run(Command(("true",), timeout=60))
             if probe.exit_code != 0:
+                failed_starts.add(index)
                 detail = probe.stderr.decode(errors="replace")[:FAILURE_DETAIL_CHARS]
                 failures.append(f"start {index}: probe exit {probe.exit_code}: {detail}")
         except Exception as error:  # the report names every failure it keeps
-            latencies.append(time.monotonic() - started)
+            failed_starts.add(index)
+            if not recorded:
+                latencies.append(time.monotonic() - started)
+                recorded = True
             failures.append(f"start {index}: {type(error).__name__}: {str(error)[:FAILURE_DETAIL_CHARS]}")
             if not creation.done():
                 creation.cancel()
@@ -306,7 +315,7 @@ async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concu
     await asyncio.gather(*(start_one(index) for index in range(concurrency)))
     return Starts(
         total_wall=time.monotonic() - started_all,
-        succeeded=concurrency - len(failures),
+        succeeded=concurrency - len(failed_starts),
         errors=len(failures),
         latency=percentiles(latencies),
         queue_wait=percentiles(queue_waits),
@@ -371,7 +380,7 @@ async def main() -> int:
         "node_memory_mb": node_memory_mb,
         "machine_reservation_mb": MACHINE_RESERVATION_MB,
     }
-    report["disk"] = _disk_report(factory, cached, admission_cap)
+    report["disk"] = _disk_report(factory, cached, admission_cap, _pod_disk_limit(os.environ.get("IRIS_TASK_RESOURCES")))
 
     # A PreparedImage skips re-resolution: the preflight's verified layout is the source.
     spec = MachineSpec(prepared, workdir="", network=NetworkPolicy.DENY)

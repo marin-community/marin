@@ -8,6 +8,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from dataclasses import replace
@@ -154,6 +155,7 @@ def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(tmp_path, layered
     assert verified.root == cached.root
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="clone_rootfs shells out to GNU cp --reflink")
 def test_clone_rootfs_makes_a_private_writable_copy(tmp_path, layered_oci_image, umoci_path):
     cached = unpack_cached_rootfs(layered_oci_image, tmp_path / UNPACK_CACHE_SUBDIR, umoci_path)
     clone = clone_rootfs(cached.root, tmp_path / "clone")
