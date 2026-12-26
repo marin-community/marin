@@ -1,0 +1,269 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run one teacher's shared shard queue by claiming shards instead of walking a published stream.
+
+This replaces the static per-stream deal: the queue leases one shard at a time to this root, a killed
+root's lease goes stale and the next claimant takes it over, and a completion receipt records the root
+that ran it. Shard work, ledger rows, archives and the rollout parquet all go through the same runner
+path a static stream uses, so the two kinds of root are interchangeable mid-flight.
+
+    uv run --no-sync python experiments/seed_rollouts/agentic/queue_runner.py \
+      --queue-root s3://marin-rno2a/.../rollouts-20261222-autobalance --teacher deepseek-v4.1-flash-1214 \
+      --region cw-rno2a --endpoint /serve/teacher-deepseek --concurrency 14 \
+      --out-root s3://marin-rno2a/.../rollouts-20261222-agentic-v2
+"""
+
+import argparse
+import asyncio
+import logging
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+from marin.rollouts import shards
+from marin.rollouts.shard_queue import TeacherQueue
+from rigging.filesystem.distributed_lock import default_worker_id
+from rigging.filesystem.storage_path import StoragePath
+
+from experiments.seed_rollouts.agentic.runner import QueueRow, current_root, resolve_endpoint, run_shard_row
+from experiments.seed_rollouts.agentic.teachers import teachers
+from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
+
+logger = logging.getLogger("seed-agentic-queue")
+LEASE_REFRESH_SECONDS = 30.0
+DIAGNOSTIC_SECONDS = 600.0
+# A shard that seals with most of its tasks in infra_error is not finished work: the receipt counts as
+# done forever, so the tasks it never wrote would never be retried. Return such a shard to its queue
+# while it is under half written, at most this many times, so a shard with a permanently bad task
+# cannot cycle.
+# A shard from this source cannot start: its tool schema carries a format the guided-decoding backend
+# cannot compile, so every attempt fails with HTTP 400 before writing a row. Sanitizing schemas fixes it
+# forward; until that ships, skip these claims so claimants do not spend and record attempts on them.
+# Each FACET-Terminal evaluation keeps its Docker-built Daytona sandbox through workspace verification, so a
+# shard's whole concurrency hits the create path at once and the queue records sandbox creation refusals.
+FACET_TERMINAL_SOURCE = "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k"
+FACET_DAYTONA_CONCURRENCY = 2
+
+
+def shard_concurrency_for(row, concurrency: int, backend: str) -> int:
+    """The evaluations one shard may run at once, paced for the sources that hold their sandboxes."""
+    if str(row.get("source") or "") == FACET_TERMINAL_SOURCE and backend == "daytona":
+        return min(concurrency, FACET_DAYTONA_CONCURRENCY)
+    return concurrency
+
+
+BLOCKED_SOURCES = frozenset({"nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Seed-v1"})
+# The TikZ repair changes only the grader, so a repaired row and a broken row differ only in the pool they
+# were built from. Rows from that source are skipped until they carry an accepted pool revision.
+TIKZ_SOURCE = "Praha-Labs/tikz-qwen4-datikz-422k"
+TIKZ_REPAIRED_POOL_REVISIONS: frozenset[str] = frozenset()
+PARTIAL_RELEASE_FRACTION = 0.5
+
+
+def should_skip(row, *, allow_blocked: bool = False) -> bool:
+    """True when a claimed row cannot run on this deployment yet."""
+    source = str(row.get("source") or "")
+    if source in AGGREGATE_ONLY_SOURCES:
+        return True
+    if allow_blocked:
+        return False
+    if source == TIKZ_SOURCE:
+        return str(row.get("pool_revision") or "") not in TIKZ_REPAIRED_POOL_REVISIONS
+    return source in BLOCKED_SOURCES
+
+
+def should_release(entry: dict, tasks: int) -> bool:
+    """True when a shard finished with so few rows that its queue should offer it again."""
+    if entry.get("state") == "complete":
+        return False
+    return tasks > 0 and int(entry.get("rows_written") or 0) < tasks * PARTIAL_RELEASE_FRACTION
+
+
+def log_diagnostics(stop: threading.Event, state: dict) -> None:
+    """Log this root's own health while it runs, so a process that goes quiet explains itself."""
+    while not stop.wait(DIAGNOSTIC_SECONDS):
+        try:
+            loop = asyncio.get_event_loop_policy().get_event_loop()
+            tasks = len(asyncio.all_tasks(loop)) if loop.is_running() else 0
+        except Exception:
+            tasks = -1
+        try:
+            fds = len(os.listdir("/proc/self/fd"))
+        except OSError:
+            fds = -1
+        rss_kb = -1
+        try:
+            with open("/proc/self/status") as handle:
+                for line in handle:
+                    if line.startswith("VmRSS:"):
+                        rss_kb = int(line.split()[1])
+                        break
+        except OSError:
+            pass
+        logger.info(
+            "%s diagnostics: threads=%d loop_tasks=%d fds=%d rss_mb=%.0f claiming=%s",
+            state.get("root", "?"),
+            threading.active_count(),
+            tasks,
+            fds,
+            rss_kb / 1024 if rss_kb > 0 else -1,
+            sorted(state.get("shards", set())),
+        )
+
+
+def keep_claim_alive(claim, stop: threading.Event) -> None:
+    """Renew the claim's lease while its shard runs; the queue treats a stale claim as abandoned."""
+    while not stop.wait(LEASE_REFRESH_SECONDS):
+        try:
+            claim.refresh()
+        except Exception as error:  # a lost lease ends the shard's completion, not the process
+            logger.warning("Lost the lease on %s while refreshing: %s", claim.shard_id, error)
+            return
+
+
+def stop_requested(arguments) -> bool:
+    """True when this root's control marker exists, so it stops claiming after the shard it holds."""
+    return StoragePath(
+        f"{arguments.out_root.rstrip('/')}/control/stop-{current_root().strip('/').replace('/', '-')}"
+    ).exists()
+
+
+def run_worker(
+    arguments, teacher, queue, endpoint, shard_concurrency: int, worker: int, rounds: int, state: dict
+) -> int:
+    """Keep claiming until the queue is empty, a stop marker appears, or this worker has had its rounds."""
+    finished = 0
+    skipped_shards = set()
+    while rounds <= 0 or finished < rounds:
+        if stop_requested(arguments):
+            logger.info("%s: worker %d saw the stop marker and stops claiming", arguments.teacher, worker)
+            break
+        claim = queue.claim_next(owner=current_root())
+        if claim is None:
+            break
+        logger.info("%s: worker %d claimed %s", arguments.teacher, worker, claim.shard_id)
+        if should_skip(claim.row, allow_blocked=arguments.allow_blocked_source):
+            logger.warning("%s: worker %d skipped %s from a blocked source", arguments.teacher, worker, claim.shard_id)
+            claim.release()
+            if claim.shard_id in skipped_shards:
+                break
+            skipped_shards.add(claim.shard_id)
+            continue
+        state["shards"].add(claim.shard_id)
+        stop = threading.Event()
+        refresher = threading.Thread(target=keep_claim_alive, args=(claim, stop), daemon=True)
+        refresher.start()
+
+        try:
+            plan_row = dict(claim.row)
+            if arguments.sandbox_org:
+                plan_row["sandbox_org"] = arguments.sandbox_org
+            row = QueueRow(
+                shard=shards.ShardRow.model_validate(plan_row),
+                pass_number=int(claim.row.get("pass", 0)),
+                queue_position=int(claim.row.get("queue_position", 0)),
+            )
+            # A plan row may pin its own backend: a shard whose image cannot fit a Daytona sandbox runs locally.
+            backend = str(claim.row.get("backend", arguments.backend))
+            entry = run_shard_row(
+                row,
+                teacher=teacher,
+                concurrency=shard_concurrency_for(plan_row, shard_concurrency, backend),
+                endpoint_name=arguments.endpoint,
+                out_root=arguments.out_root,
+                endpoint=endpoint,
+                backend=backend,
+            )
+        finally:
+            stop.set()
+            refresher.join(timeout=5)
+        rollout_parquet = f"{arguments.out_root.rstrip('/')}/rollouts/{claim.shard_id}.parquet"
+        rows_written = int(entry.get("rows_written") or 0)
+        tasks = int(entry.get("tasks") or len(claim.row.get("task_keys") or ()))
+        # A shard that wrote almost nothing is recorded as a partial attempt, which leaves it claimable so
+        # its missing tasks run again; the queue stops offering it after a bounded number of attempts.
+        partial = should_release(entry, tasks)
+        queue.complete(
+            claim,
+            rollout_parquet=rollout_parquet,
+            rows_written=rows_written,
+            region=arguments.region,
+            state="partial" if partial else ("complete" if entry.get("state") == "complete" else "partial"),
+        )
+        finished += 1
+        state["shards"].discard(claim.shard_id)
+    return finished
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--queue-root", required=True, help="Root the shared queue was published to.")
+    parser.add_argument("--teacher", required=True, help="Teacher label, as the plan names it.")
+    parser.add_argument("--region", required=True, help="Cluster this runner works in.")
+    parser.add_argument("--endpoint", required=True, help="Endpoint name serving the teacher in this region.")
+    parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this root.")
+    parser.add_argument(
+        "--shards-in-flight",
+        type=int,
+        default=1,
+        help="Shards this root keeps running at once; each gets an equal share of the concurrency so the "
+        "tail of one shard overlaps the head of the next instead of emptying the replicas at every boundary.",
+    )
+    parser.add_argument("--out-root", required=True, help="Root for corpora, archives, ledger and rollouts.")
+    parser.add_argument("--backend", default="daytona", choices=("daytona", "local"))
+    parser.add_argument(
+        "--sandbox-org",
+        default=None,
+        choices=("data", "rl"),
+        help="Daytona account this root draws on, overriding the plan row, so the fleet can spread across both.",
+    )
+    parser.add_argument(
+        "--allow-blocked-source",
+        action="store_true",
+        help="Run a source this deployment could not serve before its schema fix was confirmed.",
+    )
+    parser.add_argument("--max-shards", type=int, default=None, help="Stop after this many announced shards per worker.")
+    parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
+
+    arguments = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
+    teacher = teachers()[arguments.teacher]
+    queue = TeacherQueue(arguments.queue_root, arguments.teacher)
+    if not queue.has_plan():
+        raise SystemExit(f"No plan is published for {arguments.teacher} under {arguments.queue_root}")
+    plan = queue.plan
+    logger.info(
+        "%s: queue plan release=%s source=%s shards=%d, %d shards in flight",
+        arguments.teacher,
+        plan.release,
+        plan.source,
+        plan.shards,
+        arguments.shards_in_flight,
+    )
+    endpoint = resolve_endpoint(arguments.endpoint, arguments.wait_endpoint)
+    diagnostics = {"root": current_root(), "shards": set()}
+    diagnostics_stop = threading.Event()
+    threading.Thread(target=log_diagnostics, args=(diagnostics_stop, diagnostics), daemon=True).start()
+    shards_in_flight = max(1, arguments.shards_in_flight)
+    shard_concurrency = max(1, arguments.concurrency // shards_in_flight)
+    rounds = 0 if arguments.max_shards is None else max(1, arguments.max_shards // shards_in_flight)
+    # Each worker owns its own queue instance: the queue's lease re-enters for one worker identity, so
+    # workers sharing an identity could both hold the same shard and run it twice.
+    queues = [
+        TeacherQueue(arguments.queue_root, arguments.teacher, worker_id=f"{default_worker_id()}-w{worker}")
+        for worker in range(shards_in_flight)
+    ]
+    with ThreadPoolExecutor(max_workers=shards_in_flight) as pool:
+        outcomes = [
+            pool.submit(
+                run_worker, arguments, teacher, queues[worker], endpoint, shard_concurrency, worker, rounds, diagnostics
+            )
+            for worker in range(shards_in_flight)
+        ]
+        total = sum(outcome.result() for outcome in outcomes)
+    logger.info("%s: finished %d shards across %d workers", arguments.teacher, total, shards_in_flight)
+
+
+if __name__ == "__main__":
+    main()

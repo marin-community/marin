@@ -15,6 +15,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
 from dataclasses import replace
@@ -50,11 +51,13 @@ from daytona._utils.errors import intercept_errors
 from daytona_api_client_async import SnapshotState
 from daytona_toolbox_api_client_async.exceptions import ApiException as ToolboxApiException
 from multidict import CIMultiDict, CIMultiDictProxy
-from rigging.task_errors import RetryDisposition
+from rigging.task_errors import ErrorIdentity, RetryDisposition
 from shellbox.backends.daytona import machine as daytona_machine
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.errors import daytona_error_identity, daytona_operation_failure
 from shellbox.backends.daytona.machine import (
+    MAX_CONCURRENT_CREATES,
+    MAX_START_RETRIES,
     PROVIDER_DIAGNOSTIC_CHAR_LIMIT,
     DaytonaImageBuild,
     DaytonaMachine,
@@ -64,6 +67,8 @@ from shellbox.backends.daytona.machine import (
     DaytonaOutputUnavailable,
     _create_sandbox,
     _delete_named_sandbox,
+    _startup_command,
+    retryable_start_failure,
 )
 from shellbox.backends.daytona.snapshot import (
     SnapshotRequest,
@@ -78,6 +83,7 @@ from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.image import DockerfileSource, InlineFile, RegistryImage, TaskResource
 from shellbox.machine import (
+    DAYTONA_MAX_SANDBOX_DISK_MB,
     LINUX_PROCESS_CAPABILITIES,
     Command,
     CommandOutputLost,
@@ -222,6 +228,113 @@ def test_daytona_creation_recovers_named_sandbox_after_throttling(monkeypatch, f
                     assert sandbox.id == "created-once"
                     assert requests == ["POST", "GET", "POST", "GET"]
                     assert len(delays) == 1 and delays[0] >= 17
+
+    asyncio.run(scenario())
+
+
+def test_daytona_start_retry_covers_a_provider_failure_and_not_a_refusal(monkeypatch):
+    """A provider-side start failure is replaced; a refusal Shellbox raises itself is not."""
+    provider_failure = ErrorIdentity(
+        exception_type="MachineOperationFailed",
+        operation="start",
+        provider_status_code=503,
+    )
+    assert retryable_start_failure(MachineOperationFailed("provider", failure=provider_failure))
+    assert not retryable_start_failure(MachineOperationFailed("Daytona egress probe did not answer"))
+
+    # The provider's refusal to fit a sandbox is marked permanent by its status, but it is a capacity
+    # refusal: the same spec succeeds once the account has room.
+    capacity_refusal = ErrorIdentity(
+        exception_type="MachineOperationFailed",
+        operation="start",
+        cause_type="DaytonaValidationError",
+        provider_status_code=400,
+    )
+    assert retryable_start_failure(MachineOperationFailed("provider", failure=capacity_refusal))
+    malformed = ErrorIdentity(
+        exception_type="MachineOperationFailed",
+        operation="start",
+        cause_type="DaytonaBadRequestError",
+        provider_status_code=400,
+    )
+    assert not retryable_start_failure(MachineOperationFailed("provider", failure=malformed))
+
+    async def scenario():
+        attempts = []
+
+        async def wait(delay):
+            return None
+
+        monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", wait)
+
+        class Backend(DaytonaMachineFactory):
+            async def _create_once(self, spec, timeout, deadline, *, attempt):
+                attempts.append(attempt)
+                if len(attempts) == 1:
+                    raise MachineOperationFailed("provider", failure=provider_failure)
+                return "machine"
+
+        backend = object.__new__(Backend)
+        backend.create_timeout = 120.0
+        assert (
+            await DaytonaMachineFactory.create.__wrapped__(backend, SimpleNamespace(startup_timeout=None)) == "machine"
+        )
+        assert attempts == [0, 1]
+
+    asyncio.run(scenario())
+
+
+def test_daytona_start_retry_stops_at_the_cap(monkeypatch):
+    provider_failure = ErrorIdentity(
+        exception_type="MachineOperationFailed", operation="start", provider_status_code=503
+    )
+
+    async def scenario():
+        attempts = []
+
+        async def wait(delay):
+            return None
+
+        monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", wait)
+
+        class Backend(DaytonaMachineFactory):
+            async def _create_once(self, spec, timeout, deadline, *, attempt):
+                attempts.append(attempt)
+                raise MachineOperationFailed("provider", failure=provider_failure)
+
+        backend = object.__new__(Backend)
+        backend.create_timeout = 600.0
+        with pytest.raises(MachineOperationFailed):
+            await DaytonaMachineFactory.create.__wrapped__(backend, SimpleNamespace(startup_timeout=None))
+        assert len(attempts) == MAX_START_RETRIES + 1
+
+    asyncio.run(scenario())
+
+
+def test_daytona_creation_keeps_a_bounded_number_in_flight(monkeypatch):
+    """Every root draws on one organization's create rate, so a root queues creates instead of bursting."""
+    monkeypatch.setattr("shellbox.backends.daytona.machine._CREATE_SLOTS", threading.BoundedSemaphore(2))
+
+    async def scenario():
+        in_flight = 0
+        peak = 0
+        finished = 0
+
+        class Client:
+            async def create(self, params, timeout=None):
+                nonlocal in_flight, peak, finished
+                in_flight += 1
+                peak = max(peak, in_flight)
+                await asyncio.sleep(0.02)
+                in_flight -= 1
+                finished += 1
+                return SimpleNamespace(id=f"sandbox-{finished}")
+
+        params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+        sandboxes = await asyncio.gather(*(_create_sandbox(Client(), params, 60) for _ in range(6)))
+        assert finished == 6
+        assert sorted(sandbox.id for sandbox in sandboxes) == [f"sandbox-{index}" for index in range(1, 7)]
+        assert peak <= MAX_CONCURRENT_CREATES, f"{peak} creates ran at once"
 
     asyncio.run(scenario())
 
@@ -2615,6 +2728,15 @@ def test_daytona_rejects_add_inputs_before_building(tmp_path, instruction, image
     assert client.params is None
 
 
+def test_daytona_rejects_a_disk_above_the_provider_cap():
+    factory = DaytonaMachineFactory(lambda: LocalDaytona())
+    spec = MachineSpec(source=RegistryImage("ubuntu:24.04"), storage_mb=DAYTONA_MAX_SANDBOX_DISK_MB + 1)
+
+    assert not factory.matches(spec)
+    with pytest.raises(UnsupportedMachineSpec, match="caps a sandbox disk"):
+        asyncio.run(factory.create(spec))
+
+
 @pytest.mark.parametrize("source_kind", ["registry", "dockerfile"])
 @pytest.mark.requires_host_setsid
 def test_declarative_build_starts_sandbox_from_image_without_snapshot(tmp_path, source_kind):
@@ -3266,3 +3388,29 @@ def test_daytona_cut_whose_probe_cannot_run_fails_the_machine(tmp_path):
             await machine.close()
 
     asyncio.run(scenario())
+
+
+def test_startup_command_fails_promptly_instead_of_retrying_until_the_episode_deadline(monkeypatch) -> None:
+    """An unreachable sandbox must hand the attempt back instead of retrying forever."""
+    attempts = {"count": 0}
+
+    class Unreachable:
+        id = "sandbox-unreachable"
+
+        class process:
+            @staticmethod
+            async def exec(*_args, **_kwargs):
+                attempts["count"] += 1
+                raise DaytonaConnectionError("connection reset by peer")
+
+    async def no_wait(_delay):
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", no_wait)
+    monkeypatch.setattr("shellbox.backends.daytona.machine.STARTUP_RETRY_BUDGET_SECONDS", 0.05)
+
+    with pytest.raises(ConnectionError) as caught:
+        asyncio.run(_startup_command(Unreachable(), "true"))
+
+    assert "did not answer its startup command" in str(caught.value)
+    assert attempts["count"] >= 1

@@ -1,0 +1,31 @@
+{
+  "agent_extra_body": {
+    "reasoning_effort": "max",
+    "temperature": 1.0,
+    "top_p": 0.95
+  },
+  "chat_template_kwargs": {},
+  "context_window": 262144,
+  "endpoints": {
+    "cw-rno2a": [
+      "/serve/teacher-kimi"
+    ]
+  },
+  "extra_gen_kwargs": {
+    "reasoning_effort": "max"
+  },
+  "interleaved_thinking": true,
+  "input_modalities": [
+    "text",
+    "image"
+  ],
+  "label": "kimi-k3.1-pro-reap50-h100",
+  "license": "kimi-k3.1-pro-license",
+  "repo": "penfever/Kimi-K3.1-Pro-REAP50",
+  "revision": "c584c8fbee992c928998ada12efc605a34d0927e",
+  "served_model": "teacher-kimi-k3.1-pro-reap50-v2-h100",
+  "thinking_format": "openai",
+  "thinking": "max",
+  "thinking_off_template_kwargs": {},
+  "trust_remote_code": true
+}

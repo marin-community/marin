@@ -1,0 +1,58 @@
+{
+  "log_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/autobalance",
+  "queue_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-autobalance",
+  "teachers": [
+    {
+      "teacher": "muse",
+      "model_name": "teacher-muse-spark-open-816b-a42b-nvfp4-h100",
+      "endpoint": "/serve/teacher-muse",
+      "model_config": "unsloth/Muse-Spark-Open-816B-A42B-NVFP4.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": "muse-spark-open-816b-a42b-nvfp4-h100",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 4
+    },
+    {
+      "teacher": "inkling",
+      "model_name": "teacher-inkling-2-small-h100",
+      "endpoint": "/serve/teacher-inkling",
+      "model_config": "thinkingmachines/Inkling-2-Small-H100.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": "inkling-2-small-h100",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 4
+    },
+    {
+      "teacher": "glm-02a",
+      "model_name": "teacher-glm-5.3-awq-int4",
+      "endpoint": "/serve/teacher-glm-02a",
+      "model_config": "cyankiwi/GLM-5.3-AWQ-INT4.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": null,
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 4
+    },
+    {
+      "teacher": "hy4-02a",
+      "model_name": "teacher-hy4-nvfp4-h100",
+      "endpoint": "/serve/teacher-hy4-02a",
+      "model_config": "RedHatAI/Hy4-NVFP4.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": null,
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 6
+    }
+  ]
+}

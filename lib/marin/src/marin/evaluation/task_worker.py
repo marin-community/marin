@@ -18,17 +18,29 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.secrets import get_secret, require_secret
 from rolloutengine.agents.mini_swe.agent import MiniSweOptions, mini_swe_harness
 from rolloutengine.agents.model_relay import VllmTokenizer
+from rolloutengine.agents.opencode.agent import (
+    OPENCODE_HARNESS,
+    OPENCODE_INSTALL,
+    OpencodeOptions,
+    opencode_harness,
+)
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, pi_harness
 from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
+from rolloutengine.harness.conversational import (
+    CONVERSATIONAL_HARNESS,
+    DEFAULT_SIMULATOR_MAX_TOKENS,
+    ConversationalToolUseHarness,
+)
 from rolloutengine.harness.core import Harness
+from rolloutengine.harness.providers import default_tool_providers
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
-from taskcompendium.evaluation.spec import EpisodeAgent, PiAgent
+from taskcompendium.evaluation.spec import ConversationalToolUseAgent, EpisodeAgent, OpencodeAgent, PiAgent
 from transformers import PreTrainedTokenizerBase
 from verifyit.modes.grade_judge import JudgeConnection
 
@@ -66,20 +78,35 @@ backs off between retries, and the session's model-turn timeout bounds them all.
 # revision when episode scoring changes, so runs get new identities instead of resuming older episodes; chat runs do
 # not carry them.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
-    {"shell": "2026.12.04.4", "terminus-2": "2026.12.17.1", PI_HARNESS: "2026.12.10.1", "mini-swe-agent": "2026.12.04.2"}
+    {
+        "shell": "2026.12.23.1",
+        CONVERSATIONAL_HARNESS: "2026.12.23.1",
+        "terminus-2": "2026.12.17.1",
+        PI_HARNESS: "2026.12.10.1",
+        OPENCODE_HARNESS: "2026.12.22.1",
+        "mini-swe-agent": "2026.12.04.2",
+    }
 )
 
 logger = logging.getLogger(__name__)
 
 
-def _shell(_agent: EpisodeAgent, _budget: EpisodeBudget) -> Harness:
-    return ShellHarness(command_timeout=None)
+def _shell_factory(client: AsyncOpenAI, model: str):
+    def shell(_agent: EpisodeAgent, _budget: EpisodeBudget) -> Harness:
+        return ShellHarness(
+            command_timeout=None,
+            tools=default_tool_providers(client=client, model=model),
+        )
+
+    return shell
 
 
 def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mapping[str, HarnessFactory]:
     """The harness factory of each agent kind; each attempt builds its own instance for its model budgets.
 
-    Pi and mini-swe-agent count their prompt tokens with the policy server's ``/tokenize`` through ``client``.
+    Pi and mini-swe-agent count their prompt tokens with the policy server's ``/tokenize`` through ``client``;
+    OpenCode bounds each request with the per-model limits its configuration sets. OpenCode's episode installs the
+    pinned bundle unless it names a version, which means the task image provides that version.
     """
     tokenizer = VllmTokenizer(client, config.model.name)
 
@@ -99,6 +126,27 @@ def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mappi
         )
         return pi_harness(options, tokenizer)
 
+    def opencode(agent: EpisodeAgent, budget: EpisodeBudget) -> Harness:
+        assert isinstance(agent, OpencodeAgent)
+        options = OpencodeOptions(
+            model=config.model.name,
+            max_input_tokens=budget.max_input_tokens,
+            max_output_tokens=budget.max_output_tokens,
+            version=agent.version,
+            # An episode that names a version runs the image's OpenCode; otherwise the pinned bundle installs.
+            install=None if agent.version is not None else OPENCODE_INSTALL,
+            setup_timeout=agent.setup_timeout,
+        )
+        return opencode_harness(options)
+
+    def conversational(_agent: EpisodeAgent, budget: EpisodeBudget) -> Harness:
+        assert isinstance(_agent, ConversationalToolUseAgent)
+        return ConversationalToolUseHarness(
+            client=client,
+            model=config.model.name,
+            simulator_max_tokens=min(DEFAULT_SIMULATOR_MAX_TOKENS, budget.max_output_tokens),
+        )
+
     def terminus(_agent: EpisodeAgent, budget: EpisodeBudget) -> Harness:
         options = TerminusOptions(
             parser=TerminusParser.JSON,
@@ -117,7 +165,14 @@ def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mappi
         )
         return mini_swe_harness(options, tokenizer)
 
-    factories = {"shell": _shell, "terminus-2": terminus, PI_HARNESS: pi, "mini-swe-agent": mini_swe}
+    factories = {
+        "shell": _shell_factory(client, config.model.name),
+        CONVERSATIONAL_HARNESS: conversational,
+        "terminus-2": terminus,
+        PI_HARNESS: pi,
+        OPENCODE_HARNESS: opencode,
+        "mini-swe-agent": mini_swe,
+    }
     # Planning records a revision for each kind it accepts; the worker must build every one of them.
     assert factories.keys() == EPISODE_HARNESS_REVISIONS.keys(), sorted(
         factories.keys() ^ EPISODE_HARNESS_REVISIONS.keys()
@@ -201,7 +256,11 @@ async def execute(
     """
     configure_coreweave_s3()
     config = execution_config(config)
-    tokenizer = load_tokenizer(config.model.tokenizer, revision=config.model.tokenizer_revision, trust_remote_code=False)
+    tokenizer = load_tokenizer(
+        config.model.tokenizer,
+        revision=config.model.tokenizer_revision,
+        trust_remote_code=config.model.trust_remote_code,
+    )
     prefix = tokenizer.bos_token_id if tokenizer.bos_token_id is not None else tokenizer.eos_token_id
     if prefix is None:
         raise ValueError("Likelihood scoring needs a tokenizer BOS or EOS prefix token")

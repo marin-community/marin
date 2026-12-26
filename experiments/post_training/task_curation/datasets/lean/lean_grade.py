@@ -86,7 +86,7 @@ probability 1 in 40,000, which neither can see."""
 SHARED_DIRECTORIES = ("/tmp", "/var/tmp", "/run/lock", "/dev/shm")
 """The machine's world-writable directories, closed to the candidate's uid before any step runs."""
 ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
-TARGET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_'.!?]*")
+TARGET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_'.!?₀-₉]*")
 """A target name that is safe to write into the reference check as a Lean string."""
 LEAN_ERROR = re.compile(rb"^" + re.escape(MODULE_FILE.encode()) + rb":\d+:\d+: error", re.MULTILINE)
 """A Lean error diagnostic in the compiled file, which tells a failed compile from a crashed one."""

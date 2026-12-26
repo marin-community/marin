@@ -29,6 +29,7 @@ from taskcompendium.models import (
     FinalAction,
     FunctionCall,
     FunctionDefinition,
+    ImageInput,
     ProviderRequirement,
     TaskSpec,
 )
@@ -78,6 +79,7 @@ class ToolCallResult:
 
     content: str
     done: bool = False
+    image: ImageInput | None = None
 
 
 class ToolProviderSession(Protocol):
@@ -292,6 +294,7 @@ async def _call_tools(
 ) -> Transition:
     """Dispatch one turn's calls in order, stopping at a final tool or answer."""
     observations = []
+    images = []
     final_tools = {function.name for function in task.final_tools}
     for call in calls:
         answer_call = isinstance(task.answer_format, AnswerCall) and call.name == ANSWER_CALL_NAME
@@ -318,6 +321,15 @@ async def _call_tools(
         )
         if result.done:
             return Transition(done=True, observations=tuple(observations))
+        if result.image is not None:
+            images.extend(
+                (
+                    {"type": "text", "text": f"Image returned by {call.name} ({call.call_id})."},
+                    {"type": "image_url", "image_url": {"url": result.image.data_url()}},
+                )
+            )
+    if images:
+        observations.append({"role": "user", "content": images})
     return Transition(done=False, observations=tuple(observations))
 
 

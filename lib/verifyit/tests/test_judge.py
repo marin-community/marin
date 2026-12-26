@@ -299,6 +299,18 @@ def test_reference_retries_truncation_with_budget_and_records_attempts(tmp_path,
     assert reward.detail["judge_responses"][-1]["choices"][0]["message"]["content"] == "SCORE: 0.5"
 
 
+def test_a_truncated_reply_is_retried_with_more_room_when_no_retry_budget_is_set(tmp_path, fake_judge):
+    fake_judge.replies = ["SCORE: 0.5", "SCORE: 0.5"]
+    fake_judge.finish_reasons = ["length", "stop"]
+    fake_judge.usage_tokens = [1024, 1600]
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False, max_completion_tokens=1024)
+
+    reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "a paraphrase"))
+
+    assert (reward.reward, reward.status) == (0.5, Status.SCORED)
+    assert [request["max_completion_tokens"] for request in fake_judge.requests] == [1024, 2048]
+
+
 def test_reference_exhausted_truncation_is_unscored_with_attempts(tmp_path, fake_judge):
     fake_judge.replies = ["SCORE: 1"]
     fake_judge.finish_reasons = ["length", "length"]

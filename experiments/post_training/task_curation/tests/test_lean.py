@@ -393,6 +393,16 @@ def test_a_proof_term_stays_inside_the_prefixs_namespace():
     )
 
 
+def test_a_goedel_statement_importing_aesop_keeps_its_frozen_contract():
+    # The Goedel-Lean transcripts import Aesop beside Mathlib, and the pinned grader image provides it.
+    contract = proofs.statement_contract(
+        "import Mathlib\nimport Aesop", "theorem algebra_1 (n : Nat) : n + 0 = n := by sorry", "algebra_1"
+    )
+    assert isinstance(contract, proofs.Contract)
+    assert contract.target == "algebra_1"
+    assert "import Aesop" in contract.prefix
+
+
 def test_a_contract_with_a_module_header_is_a_grader_failure():
     config = {"prefix": "/- c -/\nmodule\n\npublic import Mathlib", "statement": "theorem t : True :=", "target": "t"}
     with pytest.raises(GraderFailure):
@@ -718,7 +728,7 @@ OLD_SUM = "theorem algebra_1 (s : Finset Nat) : \u2211 x in s, 0 = 0 := by"
             "unproved_helper",
         ),
         (
-            {"formal_statement": "import Mathlib\nimport Aesop\ntheorem algebra_1 (n : Nat) : n + 0 = n := by"},
+            {"formal_statement": "import Mathlib\nimport SomethingElse\ntheorem algebra_1 (n : Nat) : n + 0 = n := by"},
             "non_mathlib_import",
         ),
         ({"source": "math_test"}, "held_out_split"),
