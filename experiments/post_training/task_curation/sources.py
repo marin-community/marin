@@ -14,6 +14,7 @@ from experiments.post_training.task_curation.datasets import (
     evalchemy_served,
     facet_terminal,
     fineenvs_harbor,
+    fineenvs_smoldata,
     fweindel,
     harbor_cohorts,
     ifbench,
@@ -31,6 +32,7 @@ from experiments.post_training.task_curation.datasets import (
     pdbthink_rl,
     retroenv_curated,
     rtl_single_rl_pool,
+    seed155_bioreason,
     seed155_c1,
     seed155_diagrams,
     seed155_lean_math,
@@ -66,6 +68,7 @@ from experiments.post_training.task_curation.datasets.litmus import tasks as lit
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
+from experiments.post_training.task_curation.datasets.skyrl import hardmath as skyrl_hardmath
 from experiments.post_training.task_curation.datasets.skyrl import ifeval as skyrl_ifeval
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.datasets.skyrl import mcq as skyrl_mcq
@@ -103,6 +106,7 @@ def all_sources() -> dict[str, RlDataSource]:
         acecode_89k.source(),
         leetcode_dataset.source(),
         *skyrl_math.sources(),
+        *skyrl_hardmath.sources(),
         *big_math.sources(),
         *skyrl_code.sources(),
         *skyrl_ifeval.sources(),
@@ -138,6 +142,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *facet_terminal.sources(),
         *fineenvs_harbor.sources(),
         *fweindel.sources(),
+        *fineenvs_smoldata.sources(),
         *harbor_cohorts.sources(),
         litecoder.source(),
         terminal_lego.source(),
@@ -160,6 +165,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *bixbench_instruction_following_fixes.sources(),
         *pdbthink_rl.sources(),
         *retroenv_curated.sources(),
+        *seed155_bioreason.sources(),
         *seed155_c1.sources(),
         *seed155_diagrams.sources(),
         *seed155_lean_math.sources(),

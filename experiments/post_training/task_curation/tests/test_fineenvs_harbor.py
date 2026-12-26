@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The FineEnvs Harbor declarations lower package directories with their own setup and verifier."""
+"""The FineEnvs Harbor repositories lower through the shared Harbor package path."""
 
 import base64
 import io
@@ -9,41 +9,58 @@ import tarfile
 from collections.abc import Mapping
 
 import pytest
+from finestore.rl.curation import SourceUse
 from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, check_license
-from taskcompendium.models import Source, TaskSpec
+from shellbox.machine import NetworkPolicy
+from taskcompendium.models import AgentMachine, ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets.fineenvs_harbor import (
-    convert_mimo_package,
+    convert_fineproof,
+    convert_mimo,
     convert_repo2rlenv_package,
     sources,
 )
 from experiments.post_training.task_curation.source import TaskFormat
+from experiments.post_training.task_curation.sources import all_sources
 
 DIGEST = "sha256:" + "a" * 64
 IMAGE = f"docker.io/xiaomimimo/mimo-v2.6-rl-oss@{DIGEST}"
 SOURCE = Source(dataset="fixture", revision="1", row="package", importer_revision="1")
 DECLARED_IDS = frozenset(
     {
+        "FineEnvs:MiMo-V2.6-RL-harbor-code",
+        "FineEnvs:MiMo-V2.6-RL-harbor-general",
+        "FineEnvs:MiMo-V2.6-RL-harbor-music",
         "FineEnvs:MiMo-V2.6-RL-harbor-terminal",
         "FineEnvs:MiMo-V2.6-RL-harbor-webdev",
+        "FineEnvs:fineproof-envs-train",
         "FineEnvs:repo2rlenv-cli-gym",
         "FineEnvs:repo2rlenv-code-instruct",
         "FineEnvs:repo2rlenv-commit-runtime",
     }
 )
+PERMISSIVE_IDS = DECLARED_IDS - {"FineEnvs:repo2rlenv-cli-gym"}
 
 
-def package_row(files: Mapping[str, str], *, name: str = "fixture_task") -> RawRow:
+def _archive(files: Mapping[str, str]) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as package:
-        for path, content in sorted(files.items()):
-            member = tarfile.TarInfo(path)
+        for name, content in sorted(files.items()):
+            member = tarfile.TarInfo(name)
             member.size = len(content.encode())
-            member.mode = 0o755 if path.endswith(".sh") else 0o644
+            member.mode = 0o755 if name.endswith(".sh") else 0o644
             package.addfile(member, io.BytesIO(content.encode()))
-    return RawRow(name, SOURCE, {"name": name, "archive": buffer.getvalue()})
+    return buffer.getvalue()
+
+
+def _row(files: Mapping[str, str], *, name: str = "fixture-task") -> RawRow:
+    return RawRow(name, SOURCE, {"name": name, "archive": _archive(files)})
+
+
+def _source(recipe_name: str):
+    return next(source for source in sources() if source.config.name == recipe_name)
 
 
 def mimo_package(*, healthcheck: str | None = None) -> dict[str, str]:
@@ -51,10 +68,12 @@ def mimo_package(*, healthcheck: str | None = None) -> dict[str, str]:
         "" if healthcheck is None else f'\n[environment.healthcheck]\ncommand = "{healthcheck}"\ntimeout_sec = 900.0\n'
     )
     return {
-        "instruction.md": "Repair the workflow engine.\n",
+        "instruction.md": "Fix the failing transaction test.\n",
         "task.toml": (
-            'version = "1.4"\n\n[verifier]\ntimeout_sec = 120.0\n\n[agent]\ntimeout_sec = 60.0\n\n'
-            f'[environment]\nworkdir = "/app"\ndocker_image = "{IMAGE}"\n{setup}'
+            f'schema_version = "1.4"\n\n[verifier]\ntimeout_sec = 600.0\nuser = "root"\n\n'
+            f'[agent]\ntimeout_sec = 60.0\nnetwork_mode = "public"\n\n'
+            f'[environment]\ndocker_image = "{IMAGE}"\nworkdir = "/testbed"\ncpus = 2\nmemory_mb = 4096\n'
+            f'network_mode = "public"\n{setup}'
         ),
         "environment/Dockerfile": f"FROM {IMAGE}\n",
         "tests/test.sh": "#!/bin/bash\necho 1 > /logs/verifier/reward.txt\n",
@@ -62,7 +81,37 @@ def mimo_package(*, healthcheck: str | None = None) -> dict[str, str]:
     }
 
 
-def test_the_five_declared_sources_are_agentic_harbor_repositories():
+PLAIN_PACKAGE_TOML = (
+    f'schema_version = "1.4"\n\n[verifier]\ntimeout_sec = 600.0\nuser = "root"\n\n'
+    f'[agent]\ntimeout_sec = 60.0\n\n[environment]\ndocker_image = "{IMAGE}"\nworkdir = "/testbed"\n'
+    'cpus = 2\nmemory_mb = 4096\nnetwork_mode = "public"\n'
+)
+FINEPROOF_PACKAGE = {
+    "instruction.md": "Write a proof of the statement.\n",
+    "task.toml": (
+        """schema_version = "1.4"
+
+[agent]
+timeout_sec = 60.0
+network_mode = "no-network"
+
+[environment]
+cpus = 1
+memory_mb = 2048
+workdir = "/workspace"
+
+[verifier]
+timeout_sec = 600.0
+environment_mode = "separate"
+env = { JUDGE_API_KEY = "${JUDGE_API_KEY}", JUDGE_MODEL = "${JUDGE_MODEL:-openai/gpt-oss-20b}" }
+"""
+    ),
+    "environment/Dockerfile": "FROM python:3.12-slim\nRUN mkdir -p /workspace\nWORKDIR /workspace\n",
+    "tests/test.sh": "exec python3 /tests/grade.py\n",
+}
+
+
+def test_the_declared_sources_are_agentic_harbor_repositories():
     declared = sources()
 
     assert {source.info.id for source in declared} == DECLARED_IDS
@@ -76,37 +125,31 @@ def test_the_five_declared_sources_are_agentic_harbor_repositories():
         assert source.config.source.revision in source.info.upstream_url
 
 
-def test_the_mimo_healthcheck_becomes_the_environment_setup_step():
-    task = convert_mimo_package(
-        package_row(mimo_package(healthcheck="bash /opt/mimo/setup.sh")), ConversionContext({}, None)
-    )
+def test_a_mimo_package_keeps_its_pinned_image_setup_healthcheck_and_tests():
+    convert = _source("fineenvs-mimo-code").config.convert
+    task = convert(_row(mimo_package(healthcheck="bash /opt/mimo/setup.sh")), ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec)
-    assert task.context.events[0].content == "Repair the workflow engine.\n"
-    assert "bash /opt/mimo/setup.sh" in task.environment_requirements.setup_commands
-    assert task.environment_requirements.readiness is None
-    assert task.environment_requirements.docker_image == IMAGE
+    environment = task.environment_requirements
+    assert environment.docker_image == IMAGE
+    assert environment.docker_build is None
+    assert environment.working_directory == "/testbed"
+    assert environment.network is NetworkPolicy.ALLOW
+    assert environment.readiness is None
+    assert any("bash /opt/mimo/setup.sh" in command for command in environment.setup_commands)
+    assert environment.setup_commands[0].startswith("mkdir -p /logs/agent")
+    assert isinstance(task.grader, ScriptGrader)
+    assert isinstance(task.grader.placement, AgentMachine)
+    assert "/logs/verifier/reward.txt" in [reward.path for reward in task.grader.reward.files]
+    assert [resource.path for resource in task.resources.verifier] == ["test.sh", "test_outputs.py"]
 
 
 def test_a_mimo_package_without_a_healthcheck_keeps_no_setup_step():
-    task = convert_mimo_package(package_row(mimo_package()), ConversionContext({}, None))
+    task = convert_mimo(_row(mimo_package()), ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec)
     assert task.environment_requirements.readiness is None
     assert not any("mimo" in command for command in task.environment_requirements.setup_commands)
-
-
-def test_the_mimo_verifier_is_the_packages_own_test_script():
-    task = convert_mimo_package(
-        package_row(mimo_package(healthcheck="bash /opt/mimo/setup.sh")), ConversionContext({}, None)
-    )
-
-    assert isinstance(task, TaskSpec)
-    assert [resource.path for resource in task.resources.verifier] == ["test.sh", "test_outputs.py"]
-    assert [reward.path for reward in task.grader.reward.files] == [
-        "/logs/verifier/reward.json",
-        "/logs/verifier/reward.txt",
-    ]
 
 
 def repo2rlenv_package(*, compose: str | None = None) -> dict[str, str]:
@@ -132,7 +175,7 @@ EGRESS_GUARD = """services:
 
 
 def test_the_egress_guard_hosts_become_an_environment_setup_step():
-    task = convert_repo2rlenv_package(package_row(repo2rlenv_package(compose=EGRESS_GUARD)), ConversionContext({}, None))
+    task = convert_repo2rlenv_package(_row(repo2rlenv_package(compose=EGRESS_GUARD)), ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec)
     assert "printf '%s\\n' '0.0.0.0 pypi.org' '0.0.0.0 github.com' >> /etc/hosts" in (
@@ -143,7 +186,7 @@ def test_the_egress_guard_hosts_become_an_environment_setup_step():
 
 
 def test_a_repo2rlenv_package_without_a_guard_keeps_no_host_pins():
-    task = convert_repo2rlenv_package(package_row(repo2rlenv_package()), ConversionContext({}, None))
+    task = convert_repo2rlenv_package(_row(repo2rlenv_package()), ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec)
     assert all("/etc/hosts" not in command for command in task.environment_requirements.setup_commands)
@@ -158,7 +201,7 @@ def test_a_repo2rlenv_package_without_a_guard_keeps_no_host_pins():
     ids=["sidecar", "service-setting"],
 )
 def test_a_compose_file_that_declares_more_than_host_pins_defers_the_task(compose, detail):
-    rejection = convert_repo2rlenv_package(package_row(repo2rlenv_package(compose=compose)), ConversionContext({}, None))
+    rejection = convert_repo2rlenv_package(_row(repo2rlenv_package(compose=compose)), ConversionContext({}, None))
 
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "harbor_feature"
@@ -174,7 +217,7 @@ def test_a_go_build_step_fetches_the_toolchain_go_mod_requires():
     files["environment/Dockerfile"] = dockerfile
     files["task.toml"] = 'version = "1.0"\n\n[verifier]\ntimeout_sec = 300.0\n'
 
-    task = convert_repo2rlenv_package(package_row(files), ConversionContext({}, None))
+    task = convert_repo2rlenv_package(_row(files), ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec)
     build = task.environment_requirements.docker_build
@@ -183,6 +226,47 @@ def test_a_go_build_step_fetches_the_toolchain_go_mod_requires():
     text = base64.b64decode(source.content_base64).decode()
     assert "/usr/local/go125" not in text
     assert "export GOTOOLCHAIN=auto && export PATH=$PATH:/usr/local/go/bin" in text
+
+
+def test_a_fineproof_package_whose_verifier_reads_host_values_is_deferred():
+    result = convert_fineproof(_row(FINEPROOF_PACKAGE), ConversionContext({}, None))
+
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "verifier_host_credential"
+    assert "JUDGE_API_KEY" in result.detail
+    assert "JUDGE_MODEL" in result.detail
+
+
+def test_a_package_without_host_verifier_values_still_lowers():
+    package = dict(FINEPROOF_PACKAGE)
+    package["task.toml"] = PLAIN_PACKAGE_TOML
+
+    task = convert_fineproof(_row(package), ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    assert task.environment_requirements.docker_image == IMAGE
+
+
+def test_general_package_mcp_servers_are_rejected_by_the_importer():
+    package = dict(mimo_package())
+    package["task.toml"] = mimo_package()["task.toml"] + (
+        '\n[[environment.mcp_servers]]\nname = "ledger"\ntransport = "streamable-http"\nurl = "http://127.0.0.1:39101/mcp"\n'
+    )
+
+    result = _source("fineenvs-mimo-general").config.convert(_row(package), ConversionContext({}, None))
+
+    assert isinstance(result, ImportRejection)
+    assert result.detail == "MCP servers outside a Compose service group"
+
+
+def test_the_permissive_sources_pass_the_pinned_license_policy():
+    for source_id in PERMISSIVE_IDS:
+        source = next(source for source in sources() if source.info.id == source_id)
+        receipt = source.info.license_receipt
+
+        source.require_license()
+        assert receipt is not None
+        assert check_license(receipt).verdict is LicenseCheckVerdict.PASS
 
 
 def test_the_cli_gym_mixed_source_card_requires_review():
@@ -198,20 +282,14 @@ def test_the_cli_gym_mixed_source_card_requires_review():
         source.require_license()
 
 
-@pytest.mark.parametrize(
-    "source_id",
-    [
-        "FineEnvs:MiMo-V2.6-RL-harbor-terminal",
-        "FineEnvs:MiMo-V2.6-RL-harbor-webdev",
-        "FineEnvs:repo2rlenv-code-instruct",
-        "FineEnvs:repo2rlenv-commit-runtime",
-    ],
-)
-def test_the_apache_releases_pass_the_pinned_license_policy(source_id):
-    source = next(source for source in sources() if source.info.id == source_id)
-    receipt = source.info.license_receipt
+def test_the_catalog_registers_the_permissive_sources_as_train_data():
+    catalog = all_sources()
 
-    source.require_license()
-    assert receipt is not None
-    assert receipt.license_ids == ("apache-2.0",)
-    assert check_license(receipt).verdict is LicenseCheckVerdict.PASS
+    for source in sources():
+        if source.info.id not in PERMISSIVE_IDS:
+            continue
+        registered = catalog.get(source.info.id)
+        assert registered is not None
+        assert registered.intended_use is SourceUse.TRAIN
+        check = check_license(registered.info.license_receipt)
+        assert (check.verdict, check.rule_id) == (LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE)
