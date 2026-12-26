@@ -23,11 +23,11 @@ def _answer(workspace: Path, text: str) -> None:
         (" c ", 1.0, {"extracted": "C", "expected": "C"}),
         ("B", 0.0, {"extracted": "B", "expected": "C"}),
         ("E", 0.0, {"reason": "out_of_range", "extracted": "E", "expected": "C"}),
-        ("", 0.0, {"reason": "no_answer_line", "expected": "C"}),
+        ("", 0.0, {"reason": "no_choice", "expected": "C"}),
     ],
 )
 def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detail):
-    result = grade_mcq.grade_mcq_candidate(McqSpec(expected=" C ", options=4), candidate)
+    result = grade_mcq.grade_mcq_choice(McqSpec(expected=" C ", options=4), candidate)
     assert (result.status, result.reward, result.detail) == (Status.SCORED, expected_reward, detail)
 
 
@@ -64,7 +64,15 @@ def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detai
         ("Answer: 3\n", 0.0),
         # Prose alone is not an answer.
         ("The answer is obviously C\n", 0.0),
-        ("I worked through every option and settled on the third one.\nC\n", 0.0),
+        # The final line states the choice, so it is an answer even after prose.
+        ("I worked through every option and settled on the third one.\nC\n", 1.0),
+        ("The answer is (C).", 1.0),
+        (r"\boxed{\text{C}}", 1.0),
+        ("Answer: C, not B", 1.0),
+        ("Answer: C because the evidence supports it", 1.0),
+        # A second, different choice in the final answer makes the reply ambiguous.
+        (r"\boxed{C} or B", 0.0),
+        ("Answer: C and B", 0.0),
         ("", 0.0),
         ("   \n\n", 0.0),
     ],
@@ -88,7 +96,7 @@ def test_mcq_reward_detail_carries_the_extracted_letter(tmp_path):
 def test_mcq_letter_beyond_the_option_count_is_wrong_not_a_task_defect(tmp_path):
     _answer(tmp_path, "Answer: E\n")
     result = grade_mcq.grade(McqSpec(expected="C", options=4), tmp_path, tmp_path)
-    assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 0.0, "E")
+    assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 0.0, None)
 
 
 @pytest.mark.parametrize("spec", [McqSpec(expected="E", options=4), McqSpec(expected="A", options=0)])
@@ -323,6 +331,19 @@ FINAL_CHOICE_SPEC = McqSpec(
         ("Answer: I think it could be any of them.", 0.0, None),
         ("no idea", 0.0, None),
         ("", 0.0, None),
+        # Prose that opens with an option letter, or boxes a non-choice, states no choice.
+        ("A careful reading does not settle it.", 0.0, None),
+        ("D is incorrect.", 0.0, None),
+        ("A proton has positive charge.", 0.0, None),
+        (r"\boxed{A + 1}", 0.0, None),
+        # A claimed letter may take a rationale, but not a second choice, even one out of range.
+        ("Answer: d because 182 is even.", 1.0, "D"),
+        ("Answer: D. The other options are smaller.", 1.0, "D"),
+        ("Answer: B and E", 0.0, None),
+        # An answer stated first keeps its choice when the rest only explains it.
+        ("Answer: D\n\nExplanation: 182 is even.", 1.0, "D"),
+        # A box the reply never returns to is not a final choice.
+        ("\\boxed{D}\n\nI cannot decide.", 0.0, None),
     ],
 )
 def test_final_choice_extraction_accepts_wrapped_answers_and_fails_closed(response, reward, extracted):
@@ -336,3 +357,15 @@ def test_final_choice_grades_answer_file_through_dispatch(tmp_path):
     _answer(tmp_path, r"The answer is \boxed{\textbf{(D)}~182}")
     result = dispatch(FINAL_CHOICE_SPEC, tmp_path, tmp_path)
     assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 1.0, "D")
+
+
+def test_a_pronoun_or_article_is_not_a_choice_on_a_ten_option_task():
+    spec = McqSpec(expected="I", options=10, extraction=McqExtraction.FINAL_CHOICE)
+    for response, reward in [
+        ("Answer: I think it could be any of them.", 0.0),
+        ("I am not sure.", 0.0),
+        ("A careful reading does not settle it.", 0.0),
+        ("Answer: I", 1.0),
+    ]:
+        result = grade_mcq.grade_mcq_candidate(spec, response)
+        assert (result.status, result.reward) == (Status.SCORED, reward), response

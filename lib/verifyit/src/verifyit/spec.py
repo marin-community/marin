@@ -96,21 +96,23 @@ class EmptyOutputPolicy(StrEnum):
 class McqExtraction(StrEnum):
     """How an MCQ grader finds the chosen option in the output.
 
-    ``ANSWER_LINE`` reads the last ``Answer: X`` line or a bare letter. ``SUPERGPQA_REFERENCE``
-    reproduces the SuperGPQA runner's zero-shot extraction, including its option-text fallback.
-    ``MEDMCQA_COT_REFERENCE`` reproduces lm-eval-harness's ``medmcqa_cot`` filter: the first
-    ``Final Answer: X``, where X must be a standalone letter. ``FINAL_CHOICE`` reads one option
-    letter (including LaTeX, Markdown, parenthesis, and labeled-option-text wrappers) or matching
-    option text from the final answer, failing closed on ambiguity, prose discussion, or
-    out-of-range letters. A labeled-option answer such as ``\boxed{\textbf{(D)}~182}`` needs
-    ``option_texts`` so the label and its text can be checked against each other; without them
-    that form reads as no answer.
+    ``FINAL_CHOICE``, the default, reads one option letter or the exact text of one option from the
+    final answer. Letters may be boxed, bolded, parenthesised, bracketed, labelled (``Answer: B``) or
+    wrapped in LaTeX text commands, and a labelled option may carry its text. It fails closed when
+    the final answer states no choice, states two different choices, or contradicts a boxed choice in
+    prose; an earlier statement the final answer revises does not make the choice ambiguous. A
+    labelled-option answer such as ``\boxed{\textbf{(D)}~182}`` needs ``option_texts`` so the label
+    and its text can be checked against each other; without them that form reads as no answer.
+
+    The two benchmark reproductions are opt-in exceptions for published-runner parity.
+    ``SUPERGPQA_BENCHMARK`` reproduces the SuperGPQA runner's zero-shot extraction, including its
+    option-text fallback. ``MEDMCQA_BENCHMARK`` reproduces lm-eval-harness's ``medmcqa_cot`` filter:
+    the first ``Final Answer: X``, where X must be a standalone letter.
     """
 
-    ANSWER_LINE = "answer_line"
-    SUPERGPQA_REFERENCE = "supergpqa_reference"
-    MEDMCQA_COT_REFERENCE = "medmcqa_cot_reference"
     FINAL_CHOICE = "final_choice"
+    SUPERGPQA_BENCHMARK = "supergpqa_benchmark"
+    MEDMCQA_BENCHMARK = "medmcqa_benchmark"
 
 
 @dataclass(frozen=True)
@@ -159,8 +161,8 @@ class McqSpec:
     options: int = 4
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
-    extraction: McqExtraction = field(default=McqExtraction.ANSWER_LINE, kw_only=True)
-    # The text of each option, in letter order; used by SUPERGPQA_REFERENCE and FINAL_CHOICE.
+    extraction: McqExtraction = field(default=McqExtraction.FINAL_CHOICE, kw_only=True)
+    # The text of each option, in letter order; used by SUPERGPQA_BENCHMARK and FINAL_CHOICE.
     option_texts: tuple[str, ...] = field(default=(), kw_only=True)
 
 
@@ -678,6 +680,22 @@ def _step_from_table(name: str, table: Any) -> CandidateStep:
     return step_type(**table)
 
 
+MCQ_EXTRACTION_UPGRADES = {
+    "answer_line": McqExtraction.FINAL_CHOICE.value,
+    "supergpqa_reference": McqExtraction.SUPERGPQA_BENCHMARK.value,
+    "medmcqa_cot_reference": McqExtraction.MEDMCQA_BENCHMARK.value,
+}
+"""Extraction names an already staged MCQ spec may hold, mapped to the current names."""
+
+
+def upgrade_mcq_table(table: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade the extraction name of an MCQ spec staged before the fail-closed default."""
+    extraction = table.get("extraction")
+    if extraction not in MCQ_EXTRACTION_UPGRADES:
+        return table
+    return {**table, "extraction": MCQ_EXTRACTION_UPGRADES[extraction]}
+
+
 def upgrade_judge_table(table: dict[str, Any]) -> dict[str, Any]:
     """Upgrade candidate preprocessing and sampling in previously serialized judges."""
     if "strip_candidate_reasoning_blocks" not in table and "temperature" not in table:
@@ -715,6 +733,8 @@ def spec_from_table(table: dict[str, Any]) -> Spec:
     mode = Mode(table["mode"])
     if mode is Mode.JUDGE:
         table = upgrade_judge_table(table)
+    elif mode is Mode.MCQ:
+        table = upgrade_mcq_table(table)
     spec_type = MODE_DESCRIPTORS[mode].spec_type
     declared = {f.name: f for f in fields(spec_type)}
     unknown = sorted(set(table) - set(declared) - {"mode"})

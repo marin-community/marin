@@ -44,7 +44,7 @@ def convert_supergpqa(row: RawRow, context: ConversionContext) -> TaskSpec:
             McqSpec(
                 row.data["answer_letter"],
                 options=len(options),
-                extraction=McqExtraction.SUPERGPQA_REFERENCE,
+                extraction=McqExtraction.SUPERGPQA_BENCHMARK,
                 option_texts=tuple(options),
             ),
             placement=GraderMachine(environment=required_grader_environment(context)),

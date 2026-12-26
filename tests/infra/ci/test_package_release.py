@@ -21,6 +21,7 @@ from scripts.ci.package_release import (
     PublishedArtifact,
     artifact_manifest,
     cargo_compatible_version,
+    iris_release_artifacts,
     latest_native_release_versions,
     latest_supported_version,
     lock_changed_outside,
@@ -112,6 +113,18 @@ def test_development_version_is_compatible_with_cargo_build_manifests() -> None:
     assert cargo_compatible_version("0.1.4") == "0.1.4"
     assert cargo_compatible_version("0.1.4+abc12345") == "0.1.4+abc12345"
     assert python_compatible_version("0.1.4+abc12345") == "0.1.4+abc12345"
+    # A revision beginning with a zero builds as the normalized local segment.
+    assert python_compatible_version("0.2.0+03570128") == "0.2.0+3570128"
+    assert python_compatible_version("0.2.0+0357.0128") == "0.2.0+357.128"
+
+
+def test_iris_artifacts_are_found_for_a_revision_starting_with_zero(tmp_path) -> None:
+    wheel = tmp_path / "marin_iris-0.2.0+3570128-py3-none-any.whl"
+    sdist = tmp_path / "marin_iris-0.2.0+3570128.tar.gz"
+    for path in (wheel, sdist):
+        path.write_bytes(b"")
+
+    assert iris_release_artifacts("0.2.0+03570128", tmp_path) == {"wheel": wheel, "sdist": sdist}
 
 
 def test_latest_supported_version_includes_development_and_ignores_unsupported_releases() -> None:

@@ -3,9 +3,9 @@
 
 """Grade a multiple-choice answer according to its ``McqExtraction`` mode.
 
-``ANSWER_LINE`` reads a standalone option letter or the last ``Answer: X`` line; ``FINAL_CHOICE``
-extracts one boxed, labeled, or bare option letter (or matching option text) from the final answer;
-``SUPERGPQA_REFERENCE`` and ``MEDMCQA_COT_REFERENCE`` match their benchmark runners.
+``FINAL_CHOICE``, the default, extracts one boxed, labeled, or bare option letter (or matching
+option text) from the final answer and fails closed on ambiguity. ``SUPERGPQA_BENCHMARK`` and
+``MEDMCQA_BENCHMARK`` are opt-in reproductions of their published benchmark runners.
 """
 
 import math
@@ -24,7 +24,6 @@ from verifyit.modes.extract import (
     EMPHASIS,
     brace_end,
     collapse_whitespace,
-    extract_boxed,
     last_line,
     strip_math_delimiters,
     unwrap_bold_answer,
@@ -32,9 +31,6 @@ from verifyit.modes.extract import (
 from verifyit.spec import McqExtraction, McqSpec
 from verifyit.supergpqa_extraction import SUPERGPQA_LETTERS, supergpqa_reference_answer
 
-ANSWER = re.compile(r"Answer\s*:\s*(?!Answer)\s*([A-Za-z0-9])(?![A-Za-z0-9])\s*", re.IGNORECASE)
-BOXED_LETTER = re.compile(r"\\boxed\{\s*([A-Za-z0-9])\s*\}")
-WRAPPERS = re.compile(r"[*`_()\[\]]")
 # lm-eval-harness `medmcqa_cot` (MIT, d6de81643928d653435c431bae19945d41d32520): the first match is the answer.
 # The trailing boundary is Marin's: lm-eval reads `Final Answer: Bone marrow` as B.
 MEDMCQA_FINAL_ANSWER = re.compile(r"Final Answer:\s*(?:\*\*)?\s*([A-D])(?![A-Za-z0-9])")
@@ -61,6 +57,10 @@ _LABELED_CHOICE_PREFIX = re.compile(
     r"^(?:\(\s*([A-Za-z])\s*\)|\[\s*([A-Za-z])\s*\]|([A-Za-z])[.)])\s*(?:[~:]|\\[\s,;:]|\s)*(.+)$",
     re.DOTALL,
 )
+_CLAIM_LEADING_LETTER = re.compile(r"[\s(\[{*_$\\]*([A-Za-z])(?![A-Za-z0-9])")
+"""The letter an answer claim opens with; lowercase is a choice only after a claim."""
+_CLAIM_RATIONALE = re.compile(r"(?i)^\s*(?:[,;:.!?)\]}]+|(?:because|since|as|due|for|given)\b)")
+"""What may follow a claimed letter: punctuation or the word that introduces its rationale."""
 _LATEX_SPACES = re.compile(r"(?:\\(?:quad|qquad|,|;|:|\s)|~)+")
 _EMPHASIS_MARKS = re.compile("|".join(BOLD_MARKERS))
 
@@ -215,12 +215,48 @@ def _parse_choice_expression(expr: str, letters: tuple[str, ...], option_texts: 
     return None
 
 
+def _claimed_choice(expr: str, letters: tuple[str, ...], option_texts: tuple[str, ...]) -> str | None:
+    """The letter a claim states before its rationale, as in `Answer: B because ...`.
+
+    A claim is the only place where prose may follow the letter: a bare final line or a boxed
+    expression keeps the strict rules above. Prose that reads as an article (`Answer: A proton ...`)
+    or that names any other letter, including one this task does not offer, states no single choice.
+    """
+    cleaned = _strip_choice_wrappers(expr)
+    match = _CLAIM_LEADING_LETTER.match(cleaned)
+    if match is None:
+        return None
+    letter = match.group(1).upper()
+    if letter not in letters:
+        return None
+    remainder = cleaned[match.end() :]
+    if not _CLAIM_RATIONALE.match(remainder) or _unboxed_choices(remainder):
+        return None
+    return letter
+
+
+def _last_claimed_choice(text: str, letters: tuple[str, ...], option_texts: tuple[str, ...]) -> str | None:
+    """The choice the last explicit answer claim in ``text`` states, when it states one.
+
+    The last claim is the reply's answer: an unreadable one fails closed instead of falling back to
+    an earlier statement the reply may have revised.
+    """
+    for line in reversed(text.splitlines()):
+        claim = _CHOICE_CLAIM.search(_EMPHASIS_MARKS.sub("", line))
+        if claim is None:
+            continue
+        answer = claim.group("answer")
+        return _parse_choice_expression(answer, letters, option_texts) or _claimed_choice(answer, letters, option_texts)
+    return None
+
+
 def extract_final_choice(text: str, letters: tuple[str, ...], option_texts: tuple[str, ...]) -> str | None:
     """Extract one option letter from the final answer of ``text``, failing closed on ambiguity.
 
     Checks boxed expression(s) on the final line (requiring agreement when multiple boxes appear),
-    then an explicit answer/option claim on the final line, then the last ``\\boxed{...}`` earlier
-    in the response, and finally a bare choice or exact option text on the final line.
+    then an explicit answer/option claim on the final line, then the last explicit claim earlier in
+    the response, and finally a bare choice or exact option text on the final line. A box the reply
+    does not state again is not a final choice: a reply that ends without one scores nothing.
     """
     stripped = text.strip()
     if not stripped:
@@ -243,10 +279,13 @@ def extract_final_choice(text: str, letters: tuple[str, ...], option_texts: tupl
     # 2. Explicit answer/option claim on the final line (e.g. `The answer is (D).`, `Answer: **D**`).
     #    Markdown emphasis can wrap the whole claim (`**The answer is D.**`), so it is removed first.
     if claim := _CHOICE_CLAIM.search(_EMPHASIS_MARKS.sub("", line)):
-        return _parse_choice_expression(claim.group("answer"), letters, option_texts)
-    # 3. Last boxed expression earlier in the response.
-    if (boxed := extract_boxed(stripped)) is not None:
-        return _parse_choice_expression(boxed, letters, option_texts)
+        return _parse_choice_expression(claim.group("answer"), letters, option_texts) or _claimed_choice(
+            claim.group("answer"), letters, option_texts
+        )
+    # 3. The last explicit answer claim earlier in the response, so an answer-first reply whose
+    #    remaining prose merely explains it keeps its choice. A later revision is a later claim.
+    if choice := _last_claimed_choice(stripped, letters, option_texts):
+        return choice
     # 4. Bare final line (standalone letter, labeled option text, or exact option text).
     return _parse_choice_expression(line, letters, option_texts)
 
@@ -359,11 +398,6 @@ def grade_mcq_likelihoods(
     )
 
 
-def answer_letters(text: str) -> list[str]:
-    """Every letter stated on an ``Answer:`` line, wrappers around the letter removed."""
-    return ANSWER.findall(WRAPPERS.sub("", BOXED_LETTER.sub(r"\1", text)))
-
-
 def validate_mcq(spec: McqSpec) -> None:
     empty_output_policy(spec)
     if type(spec.options) is not int or not 1 <= spec.options <= MAX_OPTIONS:
@@ -374,56 +408,55 @@ def validate_mcq(spec: McqSpec) -> None:
     expected = spec.expected.strip().upper()
     if expected not in letters:
         raise InvalidTask(f"mcq expected {spec.expected!r} is not one of {letters!r}")
-    if spec.extraction is McqExtraction.SUPERGPQA_REFERENCE:
+    if spec.extraction is McqExtraction.SUPERGPQA_BENCHMARK:
         if spec.options > len(SUPERGPQA_LETTERS):
             raise InvalidTask(f"SuperGPQA reference extraction supports at most {len(SUPERGPQA_LETTERS)} options")
         if len(spec.option_texts) != spec.options or not all(isinstance(text, str) for text in spec.option_texts):
             raise InvalidTask("SuperGPQA reference extraction requires one option text per option")
-    if spec.extraction is McqExtraction.MEDMCQA_COT_REFERENCE and spec.options != 4:
+    if spec.extraction is McqExtraction.MEDMCQA_BENCHMARK and spec.options != 4:
         raise InvalidTask(f"MedMCQA reference extraction requires 4 options, got {spec.options}")
     if spec.extraction is McqExtraction.FINAL_CHOICE and spec.option_texts:
         if len(spec.option_texts) != spec.options or not all(isinstance(text, str) for text in spec.option_texts):
             raise InvalidTask("final_choice extraction requires one option text per option when option_texts is set")
 
 
-def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
-    """Score an extracted option letter (``ANSWER_LINE``) or the full response for other modes."""
+def grade_mcq_choice(spec: McqSpec, choice: str) -> Reward:
+    """Score one already-extracted option letter; anything else is out of range.
+
+    Adapters that apply their source's own extractor use this; a reply that still holds prose,
+    labels or reasoning goes through :func:`grade_mcq_candidate`.
+    """
     validate_mcq(spec)
     letters = tuple(string.ascii_uppercase[: spec.options])
     expected = spec.expected.strip().upper()
-    if spec.extraction is McqExtraction.SUPERGPQA_REFERENCE:
+    extracted = choice.strip()
+    if not extracted:
+        return scored(0.0, reason="no_choice", expected=expected)
+    if extracted.upper() not in letters:
+        return scored(0.0, reason="out_of_range", extracted=extracted, expected=expected)
+    return scored(float(extracted.upper() == expected), extracted=extracted.upper(), expected=expected)
+
+
+def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
+    """Score a reply, or text a caller already extracted from it, under the spec's extraction."""
+    validate_mcq(spec)
+    letters = tuple(string.ascii_uppercase[: spec.options])
+    expected = spec.expected.strip().upper()
+    if spec.extraction is McqExtraction.SUPERGPQA_BENCHMARK:
         answer = supergpqa_reference_answer(final_text(candidate), spec.option_texts)
         return scored(float(answer == expected), extracted=answer, expected=expected)
-    if spec.extraction is McqExtraction.MEDMCQA_COT_REFERENCE:
+    if spec.extraction is McqExtraction.MEDMCQA_BENCHMARK:
         match = MEDMCQA_FINAL_ANSWER.search(final_text(candidate))
         answer = match.group(1) if match else None
         return scored(float(answer == expected), extracted=answer, expected=expected)
-    if spec.extraction is McqExtraction.FINAL_CHOICE:
-        answer = extract_final_choice(final_text(candidate), letters, spec.option_texts)
-        return scored(float(answer == expected), extracted=answer, expected=expected)
-    extracted = candidate.strip().upper()
-    if not extracted:
-        return scored(0.0, reason="no_answer_line", expected=expected)
-    if extracted not in letters:
-        return scored(0.0, reason="out_of_range", extracted=extracted, expected=expected)
-    return scored(float(extracted == expected), extracted=extracted, expected=expected)
+    answer = extract_final_choice(final_text(candidate), letters, spec.option_texts)
+    return scored(float(answer == expected), extracted=answer, expected=expected)
 
 
 def grade(spec: McqSpec, tests_dir: Path, workspace: Path) -> Reward:
-    no_answer_line = grade_mcq_candidate(spec, "")
+    # A malformed reference is a task defect even when the answer file is absent.
+    validate_mcq(spec)
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
-    if spec.extraction in (
-        McqExtraction.SUPERGPQA_REFERENCE,
-        McqExtraction.MEDMCQA_COT_REFERENCE,
-        McqExtraction.FINAL_CHOICE,
-    ):
-        return grade_mcq_candidate(spec, text)
-    matches = answer_letters(text)
-    if matches:
-        return grade_mcq_candidate(spec, matches[-1])
-    candidate = text.strip()
-    if len(candidate) == 1 and candidate in string.ascii_letters:
-        return grade_mcq_candidate(spec, candidate)
-    return no_answer_line
+    return grade_mcq_candidate(spec, text)
