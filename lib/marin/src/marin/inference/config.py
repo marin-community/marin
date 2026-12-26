@@ -295,6 +295,11 @@ class SpeculativeMethod(StrEnum):
     """Speculative decoding methods supported by Marin's vLLM launcher."""
 
     EAGLE3 = "eagle3"
+    DSPARK = "dspark"
+
+
+# DSpark drafts propose by sampling; standard rejection then keeps the target's output distribution.
+_DSPARK_SAMPLING = {"draft_sample_method": "probabilistic", "rejection_sample_method": "standard"}
 
 
 class ObjectStoreLoadMode(StrEnum):
@@ -318,14 +323,14 @@ class SpeculativeServingConfig:
 
     def vllm_argument(self) -> str:
         """Return the JSON value accepted by vLLM's ``--speculative-config``."""
-        return json.dumps(
-            {
-                "method": self.method.value,
-                "model": self.model.uri,
-                "num_speculative_tokens": self.num_speculative_tokens,
-            },
-            separators=(",", ":"),
-        )
+        config: dict[str, object] = {
+            "method": self.method.value,
+            "model": self.model.uri,
+            "num_speculative_tokens": self.num_speculative_tokens,
+        }
+        if self.method is SpeculativeMethod.DSPARK:
+            config.update(_DSPARK_SAMPLING)
+        return json.dumps(config, separators=(",", ":"))
 
 
 _TOKENIZER_SPEC_USAGE = "--tokenizer {spec!r} must be 'org/tokenizer' or 'org/tokenizer@revision'."

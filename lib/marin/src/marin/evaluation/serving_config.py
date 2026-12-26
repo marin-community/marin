@@ -37,6 +37,7 @@ from marin.inference.config import (
     VllmSource,
 )
 from marin.inference.vllm_backend import vllm_launcher
+from marin.inference.vllm_gpu_releases import vllm_gpu_release
 from marin.inference.vllm_server import IsolatedCudaVllm, IsolatedTpuVllm, VllmType
 
 logger = logging.getLogger(__name__)
@@ -264,17 +265,30 @@ def _vllm_engine_config(
     serve: ServeConfig,
     platform: Platform,
     extra_args: tuple[str, ...],
+    *,
+    request_timeout_seconds: float | None = None,
 ) -> VllmEngineConfig:
     """Build the evaluation engine settings shared by GPU and TPU workers."""
     launcher = VllmLauncherType.CUDA if platform is Platform.GPU else VllmLauncherType.TPU
-    if platform is Platform.TPU and (serve.vllm_source is not None or serve.vllm_plugin_requirements):
+    if platform is Platform.TPU and (
+        serve.vllm_source is not None or serve.vllm_plugin_requirements or serve.vllm_release is not None
+    ):
         raise ValueError("model-specific vLLM source and plugins require GPU serving")
     source = serve.vllm_source or (VllmSource.MARIN_FORK if platform is Platform.GPU else VllmSource.UPSTREAM)
+    router = (
+        replace(
+            serve.router,
+            request_timeout_seconds=max(serve.router.request_timeout_seconds, math.ceil(request_timeout_seconds)),
+        )
+        if serve.router is not None and request_timeout_seconds is not None
+        else serve.router
+    )
     return VllmEngineConfig(
         launcher=launcher,
         source=source,
         version=serve.vllm_version,
         nightly=serve.vllm_nightly,
+        release=vllm_gpu_release(serve.vllm_release) if serve.vllm_release is not None else None,
         extra_requirements=serve.vllm_plugin_requirements,
         startup_timeout_seconds=ENDPOINT_READY_TIMEOUT_SECONDS,
         max_num_batched_tokens=(
@@ -286,6 +300,7 @@ def _vllm_engine_config(
         extra_args=(*extra_args, *_QUIET_VLLM_ARGS),
         extra_metric_families=_SPECULATIVE_METRIC_FAMILIES if serve.speculative is not None else frozenset(),
         speculative=serve.speculative,
+        router=router,
     )
 
 
@@ -344,7 +359,7 @@ def inference_config_for_model(
     # while a broker worker runs one single-task server. Serve those directly; a failed
     # host stops the whole server, and the evaluator's retries are the recovery.
     multihost_tpu = accelerator.tpu_type is not None and get_tpu_topology(accelerator.tpu_type).vm_count > 1
-    if broker is None and not multihost_tpu and (geometry is None or geometry.task_count == 1):
+    if broker is None and serve.router is None and not multihost_tpu and (geometry is None or geometry.task_count == 1):
         # Keep downstream deadlines beyond the evaluator budget, with time to relay the response.
         broker = BrokerConfig(
             worker=InferenceWorkerConfig(
@@ -401,7 +416,12 @@ def inference_config_for_model(
         extra = "gpu" if accelerator.platform is Platform.GPU else "tpu"
         environment = create_environment(extras=[extra], env_vars=worker_env, secret_refs=list(secret_refs))
     else:
-        engine = _vllm_engine_config(serve, accelerator.platform, extra_args)
+        engine = _vllm_engine_config(
+            serve,
+            accelerator.platform,
+            extra_args,
+            request_timeout_seconds=request_timeout_seconds,
+        )
         if accelerator.platform is Platform.GPU:
             environment = create_environment(
                 setup_scripts=[default_setup_script(packages=["marin-core"])],

@@ -183,6 +183,14 @@ class VllmNightlyRef(BaseModel):
     cuda_toolchain_version: str
 
 
+class VllmRouterRef(BaseModel):
+    """The vLLM router that pins a session to one data-parallel rank."""
+
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+    request_timeout_seconds: int
+
+
 class ModelServeConfig(BaseModel):
     """Normalized model-server configuration preserved in an evaluation record."""
 
@@ -214,6 +222,8 @@ class ModelServeConfig(BaseModel):
     vllm_source: str | None = None
     vllm_version: str | None = None
     vllm_nightly: VllmNightlyRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    vllm_release: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    router: VllmRouterRef | None = Field(default=None, exclude_if=lambda value: value is None)
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: str = "stream"
     vllm_extra_args: tuple[str, ...]
