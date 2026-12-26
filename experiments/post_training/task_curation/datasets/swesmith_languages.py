@@ -57,11 +57,15 @@ JAVA_REPO = "SWE-bench/SWE-smith-java"
 JAVA_REVISION = "1172df9919a8232e066562dfdb6e0193156de0c4"
 JAVA_CARD_SHA256 = "cc9805121a714a3d2323cb32c096313836ae3807594f20ccb8a03489c1d217b1"
 JAVA_COUNT = 7470
+JAVA_IMAGES = 59
+JAVA_WITHOUT_ISSUE = 766
 GO_DATASET = "SWE-smith-go"
 GO_REPO = "SWE-bench/SWE-smith-go"
 GO_REVISION = "d2f6ecc2cf8ae1af00fc790801bbacfa2913e015"
 GO_CARD_SHA256 = "6bb7580e3cb6c72507428b530dd8a9bdce18991a35250ad9a40a1cb9a3fe518c"
 GO_COUNT = 8212
+GO_IMAGES = 87
+GO_WITHOUT_ISSUE = 6583
 SWESMITH_PROJECT = "SWE-bench/SWE-smith"
 SWESMITH_COMMIT = "9b74ac08118a85c39c356802f7961893af73e07f"
 SWESMITH_LICENSE_URL = f"https://raw.githubusercontent.com/{SWESMITH_PROJECT}/{SWESMITH_COMMIT}/LICENSE"
@@ -80,6 +84,7 @@ MACHINE_MEMORY_MB = 8192
 MACHINE_STORAGE_MB = 20480
 VERIFIER_TIMEOUT = 7200.0
 FAMILY = "swe-repo"
+IMAGE_COUNT_BASIS = "distinct released image_name values over the pinned train parquet"
 PREAMBLE = """\
 You are resolving a reported bug in a repository checked out at {workdir}.
 
@@ -369,6 +374,8 @@ def _source(
     language: str,
     receipt: LicenseReceipt,
     convert_row,
+    images: int,
+    without_issue: int,
 ) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         pipeline=process_rows,
@@ -384,12 +391,15 @@ def _source(
             build_path="Per-repository release images with the source's own instance branches and test ids",
             tags=("agentic", "multi-turn", "swe", FAMILY, f"language:{language}", "license:mit"),
             license_receipt=receipt,
+            daytona_snapshot_count=images,
+            daytona_count_basis=IMAGE_COUNT_BASIS,
             notes=(
-                f"The release's {count:,} train rows at the {repo} pin. Each row runs in the "
-                "per-repository image the source validated it in, and the verifier runs the repository's "
-                "own test command over the released fail-to-pass and pass-to-pass ids. Rows whose "
-                "repository the release does not list, or that carry no fail-to-pass id, are rejected as "
-                "source defects."
+                f"The release's {count:,} train rows at the {repo} pin over {images} repositories. Each "
+                "row runs in the per-repository image the source validated it in, and the verifier runs "
+                "the repository's own test command over the released fail-to-pass and pass-to-pass ids. "
+                f"{without_issue:,} rows ship no issue text and name their failing tests instead. Rows "
+                "whose repository the release does not list, or that carry no fail-to-pass id, are "
+                "rejected as source defects."
             ),
         ),
         config=CurationRecipe(
@@ -418,6 +428,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             language="java",
             receipt=java_license_receipt(),
             convert_row=convert_java,
+            images=JAVA_IMAGES,
+            without_issue=JAVA_WITHOUT_ISSUE,
         ),
         _source(
             dataset=GO_DATASET,
@@ -427,5 +439,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             language="go",
             receipt=go_license_receipt(),
             convert_row=convert_go,
+            images=GO_IMAGES,
+            without_issue=GO_WITHOUT_ISSUE,
         ),
     ]
