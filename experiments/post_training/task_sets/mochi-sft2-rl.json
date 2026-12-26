@@ -22,7 +22,6 @@
   "family_limits": {
     "calibforge": null,
     "goedel": null,
-    "math_tir": null,
     "polaris": null,
     "reasoning_gym": null,
     "swe_rebench": null,
@@ -55,17 +54,6 @@
       "source_id": "PrincetonPLI:Goedel-Prover-V3-train/v3-repaired",
       "uri": "hf://datasets/open-athena/seed155-goedel-v3@05977ddb5c486a4c4f62e01be14852a51afe85a9/tasks.parquet",
       "version": "2026.12.26"
-    },
-    {
-      "agentic": true,
-      "family": "math_tir",
-      "format": "task_spec",
-      "license": "cc-by-4.0",
-      "rows": 1401,
-      "sha256": "47dd548582d50907868f3228fcf6177d09185c600fed42f84980eb4412e8e31e",
-      "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir",
-      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-math-tir-qc-20261215-v4@285b929a0b84c38bb227d3b0707fde1798cf7fe6/tasks.parquet",
-      "version": "2026.12.15.4"
     },
     {
       "agentic": false,

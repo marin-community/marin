@@ -427,13 +427,12 @@ _BIG_MOCHI = _mochi_agentic_preset(
 )
 
 _SFT2_GROUPS = {
-    _CALIBFORGE_FAMILY: 9,
-    "goedel": 9,
-    "math_tir": 9,
-    "polaris": 10,
-    "reasoning_gym": 9,
-    _SWE_REBENCH_FAMILY: 9,
-    "systemverilog": 9,
+    _CALIBFORGE_FAMILY: 10,
+    "goedel": 10,
+    "polaris": 14,
+    "reasoning_gym": 10,
+    _SWE_REBENCH_FAMILY: 10,
+    "systemverilog": 10,
 }
 _SFT2_BATCH_SIZE = sum(_SFT2_GROUPS.values())
 _SFT2_LAYOUT = replace(

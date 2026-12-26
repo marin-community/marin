@@ -1,13 +1,13 @@
 {
-  "content_sha256": "7736cc07b6153e84689b4aaf432e682a41144fb6d207e6e38f1e06907753db92",
-  "definition_sha256": "023a8d8896640a98d37db06b4253f15f9c221a762834f83518869f0cb2fd3c60",
+  "content_sha256": "115676cdbdd97d07195ee8e63c1010cb5ce00bcc1dff626db6c80ac07b276c84",
+  "definition_sha256": "32604c1b63eae7b90ea392f01183a0fef6a108a49caab7307229dc2cad46bfa7",
   "held_out": {
     "eval-lite": "2026.11.25.1"
   },
   "kind": "selection",
   "rows": {
     "skipped": 0,
-    "train": 69083
+    "train": 67738
   },
-  "version": "2026.12.26.3652846"
+  "version": "2026.12.26.1206468"
 }
