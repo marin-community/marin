@@ -9,6 +9,7 @@ import math
 import os
 import sys
 import typing
+import urllib.parse
 import warnings
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -1046,6 +1047,7 @@ class TrainerConfig:
 
     wandb: Optional[WandbConfig] = None
     log_dir: Path = Path("logs/")
+    """Local directory for the run's log file, profiles and artifacts."""
     id: Optional[str] = None  # run id. if None, will be set to a random string
 
     tracker: TrackerConfig | Tuple[TrackerConfig, ...] = field(default_factory=WandbConfig)
@@ -1169,6 +1171,9 @@ class TrainerConfig:
 
     def __post_init__(self):
         self.validated_data_axis_size: int | None = None
+        # pathlib turns "s3://bucket" into "s3:/bucket"; urlparse still reads its scheme.
+        if urllib.parse.urlparse(os.fspath(self.log_dir)).scheme:
+            raise ValueError(f"log_dir must be a local directory, got {os.fspath(self.log_dir)!r}")
         if self.wandb is not None:
             warnings.warn(
                 "wandb is deprecated. use tracker with type wandb instead",
