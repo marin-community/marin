@@ -252,7 +252,7 @@ def empty_output_policy(spec: Spec) -> EmptyOutputPolicy:
 
 
 def read_reply(spec: Spec, workspace: Path) -> str | None:
-    """The reply text as decoded, or ``None`` when it is absent or empty under the policy."""
+    """The reply text exactly as written, or ``None`` when it is absent or empty under the policy."""
     policy = empty_output_policy(spec)
     output = local_output_path(spec.output, workspace)  # type: ignore[union-attr]
     if not output.is_file():

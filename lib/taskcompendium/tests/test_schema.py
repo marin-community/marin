@@ -351,6 +351,57 @@ VERIFYIT_ENVIRONMENT = {"kind": "verifyit", "placement": GRADER_MACHINE}
             },
             id="agent-machine-answer-file-under-verifier-logs",
         ),
+        pytest.param(
+            {
+                "grader": (
+                    VERIFYIT_ENVIRONMENT
+                    | {
+                        "mode": "json-schema",
+                        "parameters": {
+                            "schema": "schema.json",
+                            "response": "tool_call",
+                            "conversation": "../conversation.json",
+                        },
+                    }
+                )
+            },
+            id="verifyit-conversation-path-escapes-tests",
+        ),
+        pytest.param(
+            {
+                "grader": (
+                    VERIFYIT_ENVIRONMENT
+                    | {
+                        "mode": "json-schema",
+                        "parameters": {
+                            "schema": "schema.json",
+                            "response": "tool_call",
+                            "conversation": "verifier.toml",
+                        },
+                    }
+                )
+            },
+            id="verifyit-conversation-path-replaces-the-verifier-spec",
+        ),
+        pytest.param(
+            {
+                "grader": (
+                    VERIFYIT_ENVIRONMENT
+                    | {
+                        "mode": "json-schema",
+                        "parameters": {
+                            "schema": "schema.json",
+                            "response": "tool_call",
+                            "conversation": "schema.json",
+                        },
+                    }
+                ),
+                "resources": {
+                    "verifier": [{"path": "schema.json", "source": {"kind": "inline_file", "content_base64": "eA=="}}]
+                },
+            },
+            id="verifyit-conversation-path-replaces-a-verifier-resource",
+        ),
         pytest.param({"grader": {"kind": "script", "argv": ["true"]}}, id="script-without-placement"),
         pytest.param(
             {"grader": {**SCRIPT, "placement": {"kind": "grader_machine", "environment": {}}}},
@@ -473,6 +524,31 @@ def test_schema_0_30_nulls_from_a_sibling_publisher_are_dropped_but_values_fail(
     payload["execution_requirements"] = {"agent_timeout_sec": 60}
     with pytest.raises(ValidationError, match=r"execution_requirements\s+Extra inputs"):
         TaskSpec.model_validate(payload)
+
+
+def test_a_published_null_on_a_non_nullable_grader_field_takes_the_schema_default():
+    """A sibling publisher's explicit null carries no data; a nullable field keeps its null."""
+    script = ScriptGrader(
+        argv=("python", "/tests/grade.py"),
+        placement=GraderMachine(environment=GRADING_ENVIRONMENT),
+        answer_path=None,
+    )
+    published = TaskSpec(
+        id="schema-null-grader",
+        context=ConversationInput(events=(TextMessage(role="user", content="Repair the project."),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=script,
+        source=Source(dataset="org/project", revision="pinned-revision", row="0", importer_revision="1"),
+    )
+    payload = json.loads(published.model_dump_json())
+    payload["grader"]["timeout"] = None
+    payload["grader"]["answer_path"] = None
+
+    restored = TaskSpec.model_validate(payload)
+
+    assert restored.grader == script
 
 
 def test_grading_trace_keeps_an_empty_model_reply_that_a_source_conversation_rejects():

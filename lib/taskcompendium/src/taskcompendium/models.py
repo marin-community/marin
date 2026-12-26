@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath
-from typing import Annotated, Any, ClassVar, Literal, NoReturn
+from typing import Annotated, Any, ClassVar, Literal, NoReturn, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
@@ -33,6 +33,7 @@ from verifyit.spec import (
     DEFAULT_WORKSPACE,
     EmptyOutputPolicy,
     GotestSpec,
+    JsonSchemaSpec,
     JudgeSpec,
     JunitSpec,
     ProgramRunner,
@@ -499,6 +500,27 @@ def _require_finite_json(value: JsonValue) -> None:
         raise ValueError("Grader configuration numbers must be finite") from error
 
 
+VERIFIER_SPEC_NAME = "verifier.toml"
+"""The verifier spec's file name under ``/tests``; a conversation file must not replace it."""
+
+
+def verifyit_conversation_file(spec: Spec) -> str | None:
+    """The tests-relative conversation file ``spec`` reads, or ``None``.
+
+    Staging writes the file under ``/tests``, so the path must stay there and must not replace the
+    verifier spec. Raises ``ValueError`` for any other path.
+    """
+    if not isinstance(spec, JsonSchemaSpec):
+        return None
+    conversation = spec.conversation or None
+    if conversation is None:
+        return None
+    path = PurePosixPath(conversation)
+    if path.is_absolute() or ".." in path.parts or conversation == VERIFIER_SPEC_NAME:
+        raise ValueError(f"Conversation file must be a path under /tests: {conversation!r}")
+    return conversation
+
+
 def verifyit_answer_file(spec: Spec) -> str | None:
     """The file a verifyit mode reads its answer from, or ``None`` for a workspace mode."""
     if isinstance(spec, StdioSpec):
@@ -527,6 +549,7 @@ class VerifyitGrader(BaseModel):
     @model_validator(mode="after")
     def validate_grader(self) -> "VerifyitGrader":
         spec = verifyit_spec(self)
+        verifyit_conversation_file(spec)
         if self.placement is not None:
             answer = verifyit_answer_file(spec)
             if answer is not None and under_grader_root(answer):
@@ -931,8 +954,26 @@ def _upgraded_grader(grader: dict[str, Any]) -> dict[str, Any]:
     return grader
 
 
+_SCRIPT_GRADER_NULLABLE_FIELDS = frozenset(
+    name
+    for name, model_field in ScriptGrader.model_fields.items()
+    if type(None) in get_args(model_field.annotation) or model_field.annotation is Any
+)
+"""Script grader fields whose declared type admits null, so a serialized null is data for them."""
+
+
+_SCRIPT_GRADER_KIND: str = ScriptGrader.model_fields["kind"].default
+
+
+def _without_unrepresentable_grader_nulls(grader: dict[str, Any]) -> dict[str, Any]:
+    """Drop explicit nulls on non-nullable script-grader fields while keeping nullable nulls."""
+    if grader.get("kind", _SCRIPT_GRADER_KIND) != _SCRIPT_GRADER_KIND:
+        return grader
+    return {key: value for key, value in grader.items() if value is not None or key in _SCRIPT_GRADER_NULLABLE_FIELDS}
+
+
 def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema; return others unchanged.
+    """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema.
 
     Schema 0.30 is the only upgradable version. Its graders named a fresh grading machine with
     ``environment``, ``collect`` and ``artifacts``; the upgrade moves them into a ``GraderMachine``
@@ -944,16 +985,23 @@ def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
     Populations published from a sibling schema also serialize fields this schema never defined
     as explicit nulls. A null carries no data, so the upgrade drops it; a non-null unknown value
     is kept and fails validation rather than silently losing its meaning.
+
+    For every schema version, a script grader's explicit null on a field whose declared type
+    cannot hold null is dropped, so a field with a default takes it and a required field fails as
+    missing. Nullable fields keep their null.
     """
-    if payload.get("schema_version") != UPGRADABLE_SCHEMA_VERSION:
-        return payload
-    payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
+    if payload.get("schema_version") == UPGRADABLE_SCHEMA_VERSION:
+        payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
+        grader = payload.get("grader")
+        payload = {
+            **payload,
+            "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
+            "schema_version": SCHEMA_VERSION,
+        }
     grader = payload.get("grader")
-    return {
-        **payload,
-        "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
-        "schema_version": SCHEMA_VERSION,
-    }
+    if isinstance(grader, dict):
+        payload = {**payload, "grader": _without_unrepresentable_grader_nulls(grader)}
+    return payload
 
 
 class TaskSpec(BaseModel):
@@ -1012,6 +1060,11 @@ class TaskSpec(BaseModel):
                 raise ValueError(f"A {self.answer_type} answer has no extracted answer to write")
             installed = {f"/tests/{resource.path}" for resource in self.resources.verifier}
             if self.grader.conversation_path in installed:
+                raise ValueError("The conversation path collides with a verifier resource")
+        if isinstance(self.grader, VerifyitGrader) and self.grader.placement is not None:
+            conversation = verifyit_conversation_file(verifyit_spec(self.grader))
+            installed = {f"/tests/{resource.path}" for resource in self.resources.verifier}
+            if conversation is not None and f"/tests/{conversation}" in installed:
                 raise ValueError("The conversation path collides with a verifier resource")
         return self
 

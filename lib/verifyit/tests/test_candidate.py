@@ -233,3 +233,15 @@ def test_structured_exact_numeric_policy_survives_json_and_toml_roundtrips(polic
         assert isinstance(restored, StructuredExactSpec)
         assert grade_candidate(restored, {"nested": [16.0, True]}, {}).reward == reward
         assert grade_candidate(restored, {"nested": [16, 1]}, {}).reward == 0.0
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "<|start_think|>Add the two terms.<|end_think|>4",
+        "Add<|end_think|>4",
+        "4<|eot_id|>\n",
+    ],
+)
+def test_in_process_text_grading_reads_the_answer_not_the_reasoning_span(reply):
+    assert grade_candidate(ExactSpec(("4",)), reply, {}).reward == 1.0

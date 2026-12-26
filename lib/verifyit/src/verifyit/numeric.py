@@ -18,10 +18,6 @@ NUMERIC_TOKEN = re.compile(rf"(?<![\w.,/]){LITERAL.pattern}(?![\w/]|[.,][\w.,])"
 NUMERIC_START = re.compile(r"(?<!\w)(?:[0-9]|\.[0-9])")
 
 
-DOUBLE_PARENTHESIZED = re.compile(r"\(\((.+)\)\)")
-"""The wrapped answer form some sources ask for, as in ``((42))``."""
-
-
 class NumericCandidateError(ValueError):
     """The submitted final answer does not contain one supported numeric literal."""
 
@@ -59,7 +55,7 @@ def numeric_literal(text: str) -> Fraction:
 
 
 def extract_numeric_candidate(text: str) -> Fraction:
-    """Read the last box, the sole double-parenthesized value, or the sole literal on the last line."""
+    """Read the last box, or the sole literal on the last line."""
     if BOXED in text:
         candidate = extract_boxed(text)
         if not candidate:
@@ -67,17 +63,13 @@ def extract_numeric_candidate(text: str) -> Fraction:
     else:
         # Surrounding prose is ignored, including whether the sentence negates the number.
         line = last_line(text) or ""
-        parenthesized = DOUBLE_PARENTHESIZED.fullmatch(line.strip())
-        if parenthesized is not None:
-            candidate = parenthesized.group(1)
-        else:
-            matches = list(NUMERIC_TOKEN.finditer(line))
-            if len(matches) != 1:
-                raise NumericCandidateError("final numeric line requires exactly one literal")
-            match = matches[0]
-            if any(NUMERIC_START.search(part) for part in (line[: match.start()], line[match.end() :])):
-                raise NumericCandidateError("final numeric line contains another or malformed number")
-            candidate = match.group()
+        matches = list(NUMERIC_TOKEN.finditer(line))
+        if len(matches) != 1:
+            raise NumericCandidateError("final numeric line requires exactly one literal")
+        match = matches[0]
+        if any(NUMERIC_START.search(part) for part in (line[: match.start()], line[match.end() :])):
+            raise NumericCandidateError("final numeric line contains another or malformed number")
+        candidate = match.group()
     candidate = strip_math_delimiters(candidate)
     try:
         return numeric_literal(candidate)

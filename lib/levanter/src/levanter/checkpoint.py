@@ -43,6 +43,7 @@ from levanter._debug_logging import flush_debug_output
 from levanter.tensorstore_serialization import (
     TensorStoreReadConfig,
     TensorStoreWriteConfig,
+    restore_sharding,
     tree_deserialize_leaves_tensorstore,
     tree_serialize_leaves_tensorstore,
 )
@@ -1073,12 +1074,20 @@ def load_checkpoint(
     if subpath:
         checkpoint_path = os.path.join(checkpoint_path, subpath)
 
+    def placement(leaf):
+        if haliax.is_named_array(leaf):
+            if not is_jax_array_like(leaf.array):
+                return leaf
+            sharding = haliax.partitioning.sharding_for_axis(leaf.axes, axis_mapping, mesh)
+            return jax.tree.map(lambda _: sharding, leaf)
+        return restore_sharding(leaf, mesh)
+
     ser, non_ser = equinox.partition(tree, is_jax_array_like)
+    shardings = jax.tree.map(placement, ser, is_leaf=haliax.is_named_array)
     tree = tree_deserialize_leaves_tensorstore(
         checkpoint_path,
         ser,
-        axis_mapping=axis_mapping,
-        mesh=mesh,
+        shardings=shardings,
         allow_missing=allow_partial,
         read_config=read_config,
     )

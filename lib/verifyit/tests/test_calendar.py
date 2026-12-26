@@ -78,3 +78,10 @@ def test_duplicate_event_ids_score_zero(tmp_path):
     tests, workspace = _workspace(tmp_path, CONTRACT, answer)
     verdict = grade_calendar.grade(CalendarSpec(), tests, workspace)
     assert verdict.detail["reason"] == "duplicate_events"
+
+
+def test_an_event_id_the_contract_does_not_hold_scores_zero(tmp_path):
+    answer = json.dumps([{"event_id": 5, "start_time": "10:30", "duration": 30}])
+    tests, workspace = _workspace(tmp_path, CONTRACT, answer)
+    verdict = grade_calendar.grade(CalendarSpec(), tests, workspace)
+    assert (verdict.reward, verdict.status, verdict.detail["reason"]) == (0.0, Status.SCORED, "unexpected_event_ids")
