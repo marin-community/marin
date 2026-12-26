@@ -2531,6 +2531,16 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
     assert len(inputs_after_cancellation) == 1
 
 
+STARTUP_BUDGET_SECONDS = 0.05
+"""A startup budget short enough that a real queue wait outlasts it many times."""
+
+QUEUE_HOLD_SECONDS = 4 * STARTUP_BUDGET_SECONDS
+"""How long the simulated queue holds a start, so the budget would expire inside it."""
+
+WAIT_DEADLINE_SECONDS = 5
+"""How long a test waits for a start to finish before failing."""
+
+
 async def test_queued_start_waits_outside_the_startup_budget():
     """A start queued behind a node's machine cap keeps its whole startup budget.
 
@@ -2544,7 +2554,7 @@ async def test_queued_start_waits_outside_the_startup_budget():
     setup_ran = asyncio.Event()
 
     class QueuedMachine:
-        async def run(self, command):
+        async def run(self, _command):
             # A real machine suspends; the setup must survive a budget check here.
             await asyncio.sleep(0)
             setup_ran.set()
@@ -2558,7 +2568,7 @@ async def test_queued_start_waits_outside_the_startup_budget():
 
         async def create_queued(self, _spec, admitted_event):
             # The queue wait, longer than the whole startup budget.
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(QUEUE_HOLD_SECONDS)
             admitted_event.set()
             admitted.set()
             await release.wait()
@@ -2567,18 +2577,17 @@ async def test_queued_start_waits_outside_the_startup_budget():
     environment = GRADER_ENVIRONMENT.model_copy(update={"setup_commands": ("true",)})
     spec = rollout_spec(
         arithmetic_task(environment_requirements=environment),
-        machine=machine_runtime(startup_timeout=0.05),
+        machine=machine_runtime(startup_timeout=STARTUP_BUDGET_SECONDS),
     )
     model = ReplayModel([{"role": "assistant", "content": "12"}])
     pending = asyncio.create_task(engine(model, {"local": QueuingFactory()}).run_task(spec))
     try:
-        await asyncio.wait_for(admitted.wait(), timeout=5)
+        await asyncio.wait_for(admitted.wait(), timeout=WAIT_DEADLINE_SECONDS)
         assert not pending.done(), "the queue wait must not spend the startup budget"
     finally:
         release.set()
-        await asyncio.wait_for(closed.wait(), timeout=5)
+        await asyncio.wait_for(closed.wait(), timeout=WAIT_DEADLINE_SECONDS)
     await pending
-    # The queue wait is also not the setup's budget: the setup command still runs.
     assert setup_ran.is_set(), "a queued start must still run its setup"
 
 
@@ -2596,13 +2605,13 @@ async def test_start_after_the_queue_fails_within_the_startup_budget():
 
     spec = rollout_spec(
         arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
-        machine=machine_runtime(startup_timeout=0.05),
+        machine=machine_runtime(startup_timeout=STARTUP_BUDGET_SECONDS),
     )
     pending = asyncio.create_task(engine(ReplayModel([]), {"local": QueuingFactory()}).run_task(spec))
     try:
-        await asyncio.wait_for(admitted.wait(), timeout=5)
+        await asyncio.wait_for(admitted.wait(), timeout=WAIT_DEADLINE_SECONDS)
         with pytest.raises(RolloutInterrupted) as caught:
-            await asyncio.wait_for(pending, timeout=5)
+            await asyncio.wait_for(pending, timeout=WAIT_DEADLINE_SECONDS)
         assert caught.value.operation is RolloutOperation.START
     finally:
         if not pending.done():
