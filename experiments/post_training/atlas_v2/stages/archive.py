@@ -41,6 +41,8 @@ from experiments.post_training.task_curation.harbor_packages import (
 ARCHIVE_LEASE_TTL = 300
 _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+LEGACY_LICENSE_VERDICT = "ALLOWED"
+"""A migration-era license receipt records its admission as this verdict, not a disposition."""
 
 
 @dataclass(frozen=True)
@@ -187,6 +189,13 @@ def _copy_harbor_packages(
         return resolved_rev, _copy_entries(remote_files, raw_prefix, store, max_workers)
 
 
+def _license_permits(receipt: StageReceipt) -> bool:
+    """Accept an inherited migration-era license receipt as the permit its ALLOWED verdict recorded."""
+    if str(receipt.output_ref.get("disposition") or "") == "permit":
+        return True
+    return bool(receipt.output_ref.get("legacy_import")) and receipt.output_ref.get("verdict") == LEGACY_LICENSE_VERDICT
+
+
 def run_archive(
     *,
     db: AtlasDb,
@@ -211,7 +220,7 @@ def run_archive(
             return existing
 
         lic = db.get_valid_receipt(source.source_id, StageName.LICENSE_CHECK)
-        if lic is None or lic.output_ref.get("disposition") != "permit":
+        if lic is None or not _license_permits(lic):
             raise PrerequisiteMissingError("valid permit license_check receipt required")
 
         try:
