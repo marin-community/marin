@@ -3,10 +3,12 @@
 
 import re
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import optax
 from levanter.optim.config import OptimizerConfig, _convert_frac_or_steps
 from levanter.optim.util import CoefficientType
@@ -215,6 +217,75 @@ def _scale_by_adam_decoupled_decay(
     return optax.GradientTransformation(init_fn, update_fn)
 
 
+def _fixed_decoupled_decay(weight_decay: float) -> optax.GradientTransformation:
+    """``u + weight_decay * p`` on every leaf, not annealed. Followed by ``scale(-lr)`` this is AdamW's decoupled
+    decay, ``p <- p (1 - lr_t weight_decay) - lr_t u``."""
+
+    def update_fn(updates, state, params=None):
+        if params is None:
+            raise ValueError("_fixed_decoupled_decay requires params")
+        return jax.tree.map(lambda u, p: u + weight_decay * p, updates, params), state
+
+    return optax.GradientTransformation(lambda params: optax.EmptyState(), update_fn)
+
+
+def _matrix_decoupled_decay(weight_decay: float) -> optax.GradientTransformation:
+    """``_fixed_decoupled_decay`` on the leaves of rank 2 or more only."""
+
+    def update_fn(updates, state, params=None):
+        if params is None:
+            raise ValueError("_matrix_decoupled_decay requires params")
+        return jax.tree.map(lambda u, p: u + weight_decay * p if p.ndim >= 2 else u, updates, params), state
+
+    return optax.GradientTransformation(lambda params: optax.EmptyState(), update_fn)
+
+
+def _row_norms(x: jax.Array) -> jax.Array:
+    return jnp.sqrt(jnp.sum(jnp.square(x.astype(jnp.float32)), axis=-1, keepdims=True))
+
+
+def scale_by_row_sphere_adam(b1: float, b2: float, eps: float, learning_rate: jax.Array) -> optax.GradientTransformation:
+    """Row-wise AdamH for an embedding table ``[rows, D]``: the plain Adam step ``p - lr u``, then each row
+    rescaled back to its norm before the step, so every row keeps its init norm. Rows whose gradient is zero this
+    step (tokens absent from the batch) are left untouched, so no row drifts; their moments still decay. Returns
+    the full parameter delta (no ``scale(-lr)`` after it)."""
+    adam = optax.scale_by_adam(b1, b2, eps)
+
+    def update_fn(grads, state, params=None):
+        if params is None:
+            raise ValueError("scale_by_row_sphere_adam requires params")
+        updates, state = adam.update(grads, state, params)
+
+        def leaf(g, u, p):
+            if p.ndim != 2:
+                raise ValueError(f"row-wise AdamH needs a [rows, D] table, got shape {p.shape}")
+            active = jnp.any(g != 0, axis=-1, keepdims=True)
+            p32 = p.astype(jnp.float32)
+            stepped = p32 - learning_rate * u.astype(jnp.float32)
+            renormed = stepped * (_row_norms(p32) / jnp.maximum(_row_norms(stepped), 1e-10))
+            return jnp.where(active, renormed - p32, 0.0).astype(p.dtype)
+
+        return jax.tree.map(leaf, grads, updates, params), state
+
+    return optax.GradientTransformation(adam.init, update_fn)
+
+
+class EmbedOptimizer(StrEnum):
+    """How ``token_embed`` is optimized (``GrugMoeMuonHConfig.embed_optimizer``)."""
+
+    ADAM_GROUP = "adam_group"
+    """In the shared ``adam`` group (AdEMAMix when on; no decay on ``token_embed``)."""
+    ADEMAMIX = "ademamix"
+    """Own ``embed`` group: the ``adam`` group's moments (AdEMAMix when on) plus fixed ``embed_weight_decay``."""
+    ADAM = "adam"
+    """Own ``embed`` group: plain Adam moments (no AdEMAMix) plus fixed ``embed_weight_decay``."""
+    ROW_ADAMH = "row_adamh"
+    """Own ``embed`` group: ``scale_by_row_sphere_adam`` at the Adam LR (no AdEMAMix, no decay)."""
+
+
+_TOKEN_EMBED = re.compile(r"(?:^|\.)token_embed$")
+
+
 def _power_decay_schedule(peak: float, floor: float, warmup_steps: int, total_steps: int, power: float):
     """Linear warmup to ``peak``, then ``floor + (peak - floor) * (1 - p**power)``, ``p`` = post-warmup progress."""
 
@@ -301,6 +372,43 @@ class MuonHState(NamedTuple):
     core: optax.OptState
 
 
+def _control_matched_air_matrix_lr(
+    learning_rate_schedule, num_train_steps: int, warmup_steps: int, late_anneal_start: int
+):
+    """``muonc_anneal_air``'s matrix LR: the AIR path (Yu, Ma, Bin, He, arXiv 2610.40362) matched to the
+    late-annealed control ``c(t) = lr_t`` before ``t0 = late_anneal_start`` and ``lr_t^2 / lr_t0`` from it.
+
+    The warmup keeps ``c(t)``. Over the post-warmup steps ``k = 0..K``, ``K = N - 1 - warmup_steps``, it is
+    ``eta(k) = c(N - 1) + (peak - c(N - 1)) f(k)`` with ``f(k) = (q(k) - q(K)) / (1 - q(K))``,
+    ``q(k) = (1 + k / alpha)^(-1/2)`` and ``alpha = AIR_ALPHA_FRAC K``, so the last step lands on ``c(N - 1)``.
+    ``peak`` is solved so the LR summed over every step (warmup included) is ``AIR_CUMULATIVE_MULT`` x that of
+    ``c(t)``. Returns the schedule and ``peak``."""
+    steps = np.arange(num_train_steps, dtype=np.float64)
+    base = np.asarray(jax.vmap(learning_rate_schedule)(jnp.arange(num_train_steps)), np.float64)
+    control = np.where(steps >= late_anneal_start, base * base / base[late_anneal_start], base)
+    last = max(num_train_steps - 1 - warmup_steps, 1)
+    alpha = AIR_ALPHA_FRAC * last
+    q_end = (1.0 + last / alpha) ** -0.5
+
+    def shape(k):
+        return ((1.0 + k / alpha) ** -0.5 - q_end) / (1.0 - q_end)
+
+    post_warmup = steps >= warmup_steps
+    f = shape(steps[post_warmup] - warmup_steps)
+    floor = float(control[-1])
+    target = AIR_CUMULATIVE_MULT * float(np.sum(control))
+    warmup_sum = float(np.sum(control[~post_warmup]))
+    peak = floor + (target - warmup_sum - floor * f.size) / float(np.sum(f))
+
+    def schedule(step):
+        lr = learning_rate_schedule(step)
+        step = jnp.asarray(step, jnp.float32)
+        air = floor + (peak - floor) * shape(jnp.maximum(step - warmup_steps, 0.0))
+        return jnp.where(step < warmup_steps, lr, air)
+
+    return schedule, peak
+
+
 def scale_with_grug_muonh(
     momentum: float,
     nesterov: bool,
@@ -352,6 +460,48 @@ def scale_with_grug_muonh(
     return optax.GradientTransformation(init_fn, update_fn)
 
 
+def _slice_norm(x: jax.Array) -> jax.Array:
+    """Float32 Frobenius norm of each hyperball sphere: the whole 2-D matrix, or each slice along a stack's leading
+    axis."""
+    axes = tuple(range(x.ndim)) if x.ndim == 2 else tuple(range(1, x.ndim))
+    return jnp.sqrt(jnp.sum(jnp.square(x.astype(jnp.float32)), axis=axes, keepdims=True))
+
+
+class AdamCState(NamedTuple):
+    adam: optax.OptState
+    init_radius: optax.Params
+
+
+def scale_by_adamc(b1: float, b2: float, eps: float, learning_rate, decay_mult: float) -> optax.GradientTransformation:
+    """AdamC for the output head: the AdamH direction as a step of norm ``lr r0`` plus AdamC decay, no sphere projection.
+
+    Per slice (a 2-D matrix, or each slice along a stack's leading axis), ``W <- W - lr r0 U / |U| - decay_mult lr^2 W``,
+    where ``U`` is the Adam direction and ``r0`` the slice's norm at init.
+    """
+    adam = optax.scale_by_adam(b1, b2, eps)
+
+    def init_fn(params):
+        return AdamCState(adam=adam.init(params), init_radius=jax.tree.map(_slice_norm, params))
+
+    def update_fn(updates, state, params=None):
+        if params is None:
+            raise ValueError("scale_by_adamc requires params")
+        directions, adam_state = adam.update(updates, state.adam, params)
+        directions = _match_named_sharding_to_params(directions, params)
+
+        def step(p, u, r0):
+            u = u.astype(jnp.float32)
+            unit = u / jnp.maximum(_slice_norm(u), 1e-10)
+            return (-learning_rate * r0 * unit - decay_mult * jnp.square(learning_rate) * p.astype(jnp.float32)).astype(
+                p.dtype
+            )
+
+        new_updates = jax.tree.map(step, params, directions, state.init_radius)
+        return new_updates, AdamCState(adam_state, state.init_radius)
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
 def _is_matrix_stack(x) -> bool:
     return hasattr(x, "ndim") and x.ndim >= 2
 
@@ -362,6 +512,16 @@ ATTN_RES_QUERY_LR_SCALE = 0.1
 """Adam LR of the AttnRes pseudo-queries as a multiple of ``adam_lr``."""
 KDA_BETA_LR_MULT = 2.0
 """MuonH LR multiple of the ``kda_beta`` group (the KDA write-strength projection)."""
+ADAMC_ADAM_GROUP = "adamc_adam"
+"""``muonc_anneal_adamc``: the group of the MoE router weights and ``token_embed``."""
+LATE_ANNEAL_FRAC = 0.7937
+"""``muonc_anneal_decay``: the late matrix anneal starts at step ``round(LATE_ANNEAL_FRAC * num_train_steps)``."""
+MUONC_ANNEAL_ADAMW_DECAY = 0.05
+"""``muonc_anneal_decay``: AdamW decoupled decay of the rank >= 2 leaves of every Adam group."""
+AIR_ALPHA_FRAC = 0.25
+"""``muonc_anneal_air``: the AIR decay's ``alpha`` as a fraction of the post-warmup steps."""
+AIR_CUMULATIVE_MULT = 1.05
+"""``muonc_anneal_air``: the AIR matrix LR summed over the run, as a multiple of the late-annealed control's."""
 _ADAM_LEAVES = re.compile(
     r"(?:^|\.)(value_embed|ve_lambda|ve_gate|bigram_gate_[wb]|bigram_gate_[ab]_lr|qk_mult|attn_res_partial_scale)$"
 )
@@ -413,6 +573,39 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """Decay of the AdEMAMix slow EMA, warmed up over ``adam_ademamix_warmup`` as in the paper."""
     router_lr_mult: float = 1.0
     """LR multiplier of the router weights alone (of ``adam_lr`` or, with ``router_group=muonh``, the MuonH LR)."""
+    embed_optimizer: EmbedOptimizer = EmbedOptimizer.ADAM_GROUP
+    """How ``token_embed`` (the input table alone) is optimized, at the Adam LR (``EmbedOptimizer``)."""
+    embed_weight_decay: float = 0.0
+    """Fixed (not annealed) decoupled decay of ``token_embed``, ``p <- p (1 - adam_lr_t wd) - adam_lr_t u``; needs
+    ``embed_optimizer`` ``ademamix`` or ``adam``."""
+    muonc_anneal_decay: float = 0.0
+    """MuonC with ``lambda = muonc_anneal_decay`` and two anneals, ``s(t) = lr_t / lr_max`` of the MuonH schedule. The
+    matrix LR is ``lr_m = lr_t`` until ``t0 = round(LATE_ANNEAL_FRAC N)``, then ``lr_t s(t) / s(t0)``. The ``muonh`` and
+    ``kda_beta`` groups take ``W <- W - lr (O + lambda_t W)``, ``O`` the Muon direction (with its fan scale),
+    ``lambda_t = lambda lr_m / lr_max`` and ``lr`` the group's multiple of ``lr_m``, with no sphere projection. The head
+    takes AdamW at ``lr_max s(t)^2`` with decay ``MUONC_ANNEAL_ADAMW_DECAY``. Every Adam group keeps its LR and takes
+    AdamW decay ``MUONC_ANNEAL_ADAMW_DECAY`` on its rank >= 2 leaves in place of the annealed
+    ``gate_router_weight_decay``. 0: off."""
+    muonc_anneal_adamc: float = 0.0
+    """With ``muonc_anneal_decay``: AdamC in place of AdamW on the head and the router and embedding. The head takes
+    ``scale_by_adamc`` at ``lr_h = lr_max s(t)^2`` with decay mult ``muonc_anneal_adamc``, so its decay is
+    ``(lr_h^2 / lr_max) lambda_h`` with ``lambda_h = muonc_anneal_adamc * lr_max``. The MoE router weights and
+    ``token_embed`` move to the ``adamc_adam`` group: Adam at ``adam_lr_t`` with decay
+    ``(adam_lr_t^2 / adam_lr) adamc_adam_decay W``. 0: off."""
+    adamc_adam_decay: float = 0.1
+    """With ``muonc_anneal_adamc``: ``lambda`` of the ``adamc_adam`` group."""
+    muonc_anneal_decay_lr_steps: float = 0.0
+    """With ``muonc_anneal_decay``: the reference total ``lr_max N`` at which ``muonc_anneal_decay`` applies. The
+    matrix ``lambda`` becomes ``muonc_anneal_decay * muonc_anneal_decay_lr_steps / (lr_max N)``, so the total matrix
+    decay ``lambda lr_max N`` is the same at every rung. 0: off."""
+    muonc_anneal_decay_floor_frac: float = 0.0
+    """With ``muonc_anneal_decay``: the fraction ``f`` of the matrix decay held constant, ``lambda_t = lambda ((1 - f)
+    lr_m / lr_max + f)`` in place of ``lambda lr_m / lr_max``. 0: off."""
+    muonc_anneal_air: bool = False
+    """With ``muonc_anneal_decay``: the ``muonh`` and ``kda_beta`` matrix LR takes ``_control_matched_air_matrix_lr``
+    in place of the late-annealed ``c(t)``: the warmup keeps ``c(t)``, then the AIR path ends at ``c(N - 1)`` and sums
+    to ``AIR_CUMULATIVE_MULT`` x ``c(t)``. The matrix decay ``lambda_t`` follows the new ``lr_m``; the head and Adam
+    LRs are unchanged."""
 
     def build(self, num_train_steps):
         learning_rate_schedule = self.lr_scheduler(num_train_steps)
@@ -430,6 +623,23 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         def clipped(*components):
             return optax.chain(*components)
 
+        hyperparams = {"learning_rate": learning_rate_schedule, "adam_lr": adam_lr_schedule}
+        # Only when on, so the optimizer state of runs without it keeps its hyperparameters.
+        if self.muonc_anneal_decay:
+            warmup_steps = _convert_frac_or_steps(self.warmup, num_train_steps)
+            late_anneal_start = round(LATE_ANNEAL_FRAC * num_train_steps)
+            lr_at_late_anneal_start = learning_rate_schedule(late_anneal_start)
+
+            def matrix_lr_schedule(step):
+                lr = learning_rate_schedule(step)
+                return jnp.where(step >= late_anneal_start, lr * lr / lr_at_late_anneal_start, lr)
+
+            hyperparams["matrix_lr"] = matrix_lr_schedule
+            if self.muonc_anneal_air:
+                hyperparams["matrix_lr"], _ = _control_matched_air_matrix_lr(
+                    learning_rate_schedule, num_train_steps, warmup_steps, late_anneal_start
+                )
+
         def muonh_at(lr):
             return clipped(
                 scale_with_grug_muonh(
@@ -442,6 +652,21 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     pre_norm=self.muon_pre_norm,
                     bimaxwell_switch_step=bimaxwell_switch,
                 ),
+                _match_named_update_sharding(),
+            )
+
+        def muonc_annealed_at(lr, decay):
+            return optax.chain(
+                _grug_scale_with_muon(
+                    momentum=self.momentum,
+                    nesterov=self.nesterov,
+                    steps=self.backend_steps,
+                    muon_eps=self.muon_epsilon,
+                    coefficient_type=self.coefficient_type,
+                    pre_norm=self.muon_pre_norm,
+                ),
+                _fixed_decoupled_decay(decay),
+                optax.scale(-lr),
                 _match_named_update_sharding(),
             )
 
@@ -465,11 +690,23 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         def adam_at(lr, *, decay: bool = False):
             """Adam at ``lr``; ``decay`` adds the annealed decoupled ``gate_router_weight_decay``."""
             adam = adam_moments(self.beta1, self.beta2)
+            if self.muonc_anneal_decay:
+                return optax.chain(adam, _matrix_decoupled_decay(MUONC_ANNEAL_ADAMW_DECAY), optax.scale(-lr))
             if decay and self.gate_router_weight_decay > 0.0:
                 adam = _scale_by_adam_decoupled_decay(adam, self.gate_router_weight_decay, 0.0, num_train_steps)
             return clipped(adam, optax.scale(-lr))
 
-        def optimizer(learning_rate, adam_lr):
+        def embed_at(lr):
+            if self.embed_optimizer == EmbedOptimizer.ROW_ADAMH:
+                return clipped(scale_by_row_sphere_adam(self.beta1, self.beta2, self.epsilon, lr))
+            if self.embed_optimizer == EmbedOptimizer.ADAM:
+                moments = optax.scale_by_adam(self.beta1, self.beta2, self.epsilon)
+            else:
+                moments = adam_moments(self.beta1, self.beta2)
+            decay = (_fixed_decoupled_decay(self.embed_weight_decay),) if self.embed_weight_decay else ()
+            return clipped(moments, *decay, optax.scale(-lr))
+
+        def optimizer(learning_rate, adam_lr, matrix_lr=None):
             transforms = {
                 "muonh": muonh_at(learning_rate),
                 "adamh": clipped(scale_by_adamh(self.beta1, self.beta2, self.epsilon, learning_rate)),
@@ -482,7 +719,33 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "null_gain": adam_at(adam_lr),
                 "embed2": adam_at(adam_lr * self.embed2_lr_mult),
                 "router": adam_at(adam_lr * self.router_lr_mult, decay=True),
+                "embed": embed_at(adam_lr),
             }
+            if self.muonc_anneal_decay:
+                matrix_decay = self.muonc_anneal_decay
+                if self.muonc_anneal_decay_lr_steps:
+                    matrix_decay *= self.muonc_anneal_decay_lr_steps / (self.learning_rate * num_train_steps)
+                floor_frac = self.muonc_anneal_decay_floor_frac
+                decay = matrix_decay * ((1 - floor_frac) * matrix_lr / self.learning_rate + floor_frac)
+                head_lr = learning_rate * learning_rate / self.learning_rate
+                transforms["muonh"] = muonc_annealed_at(matrix_lr, decay)
+                transforms["kda_beta"] = muonc_annealed_at(matrix_lr * KDA_BETA_LR_MULT, decay)
+                transforms["adamh"] = optax.chain(
+                    optax.scale_by_adam(self.beta1, self.beta2, self.epsilon),
+                    _fixed_decoupled_decay(MUONC_ANNEAL_ADAMW_DECAY),
+                    optax.scale(-head_lr),
+                )
+                if self.muonc_anneal_adamc:
+                    transforms["adamh"] = optax.chain(
+                        scale_by_adamc(self.beta1, self.beta2, self.epsilon, head_lr, self.muonc_anneal_adamc),
+                        _match_named_update_sharding(),
+                    )
+                    # Before scale(-adam_lr): p <- p - adam_lr u - (adam_lr^2 / self.adam_lr) lambda p.
+                    transforms[ADAMC_ADAM_GROUP] = optax.chain(
+                        adam_moments(self.beta1, self.beta2),
+                        _fixed_decoupled_decay(self.adamc_adam_decay * adam_lr / self.adam_lr),
+                        optax.scale(-adam_lr),
+                    )
             grouped = optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
@@ -491,11 +754,31 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 return optax.chain(optax.clip_by_global_norm(self.max_grad_norm), grouped)
             return grouped
 
-        return optax.inject_hyperparams(optimizer)(learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule)
+        return optax.inject_hyperparams(optimizer)(**hyperparams)
 
     def __post_init__(self):
         if self.kda_beta_group not in ("kda_beta", "adam"):
             raise ValueError(f"kda_beta_group must be kda_beta or adam, got {self.kda_beta_group!r}")
+        if self.embed_weight_decay and self.embed_optimizer not in (EmbedOptimizer.ADEMAMIX, EmbedOptimizer.ADAM):
+            raise ValueError("embed_weight_decay needs embed_optimizer ademamix or adam")
+        if self.muonc_anneal_decay < 0 or (
+            self.muonc_anneal_decay and self.embed_optimizer != EmbedOptimizer.ADAM_GROUP
+        ):
+            raise ValueError("muonc_anneal_decay must be non-negative and needs embed_optimizer adam_group")
+        if self.muonc_anneal_adamc < 0 or (
+            self.muonc_anneal_adamc and (not self.muonc_anneal_decay or self.router_lr_mult != 1.0)
+        ):
+            raise ValueError("muonc_anneal_adamc must be non-negative and needs muonc_anneal_decay and router_lr_mult 1")
+        if self.adamc_adam_decay < 0:
+            raise ValueError("adamc_adam_decay must be non-negative")
+        if self.muonc_anneal_decay_lr_steps < 0 or (self.muonc_anneal_decay_lr_steps and not self.muonc_anneal_decay):
+            raise ValueError("muonc_anneal_decay_lr_steps must be non-negative and needs muonc_anneal_decay")
+        if not 0 <= self.muonc_anneal_decay_floor_frac <= 1 or (
+            self.muonc_anneal_decay_floor_frac and not self.muonc_anneal_decay
+        ):
+            raise ValueError("muonc_anneal_decay_floor_frac must be in [0, 1] and needs muonc_anneal_decay")
+        if self.muonc_anneal_air and not self.muonc_anneal_decay:
+            raise ValueError("muonc_anneal_air needs muonc_anneal_decay")
 
     def create_mask(self, params):
         paths = leaf_key_paths(params)
@@ -521,6 +804,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 return "adam"
             if re.search(r"token_embed(2|3)", path_lower) and self.embed2_lr_mult != 1.0:
                 return "embed2"
+            if self.muonc_anneal_adamc and (_TOKEN_EMBED.search(path_lower) or _is_router_weight(path_lower)):
+                return ADAMC_ADAM_GROUP
+            if _TOKEN_EMBED.search(path_lower) and self.embed_optimizer != EmbedOptimizer.ADAM_GROUP:
+                return "embed"
             if "token_embed" in path_lower:
                 return "adam"
             if _is_router_weight(path_lower):

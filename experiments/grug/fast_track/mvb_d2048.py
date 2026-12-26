@@ -108,8 +108,8 @@ def recipe_args() -> list[str]:
     return args
 
 
-def main(argv: list[str]) -> None:
-    args = recipe_args()
+def launch_recipe(args: list[str], argv: list[str]) -> None:
+    """Run the launcher on the recipe ``args`` followed by the command line ``argv`` (``--smoke N`` included)."""
     if "--smoke" in argv:
         # A short run of the same program: no checkpoints, no eval, stop after N steps of the full schedule.
         i = argv.index("--smoke")
@@ -121,4 +121,4 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    launch_recipe(recipe_args(), sys.argv[1:])
