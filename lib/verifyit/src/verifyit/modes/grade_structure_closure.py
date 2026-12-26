@@ -1,9 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Score a continuation of a pinned prefix using the first completed outer region.
+"""Score a continuation of a pinned prefix: it must close one outer structure and stop.
 
-Trailing output affects diagnostics, not historical reward.
+Output after the first completed outer region scores zero; ``trailing_content`` records it.
 """
 
 from dataclasses import asdict
@@ -34,10 +34,13 @@ def validate_structure_closure(spec: StructureClosureSpec) -> None:
 
 
 def grade_structure_closure_candidate(spec: StructureClosureSpec, candidate: str) -> Reward:
-    """Grade only the generated continuation; the fixed prefix is task-owned."""
+    """Grade only the generated continuation; the fixed prefix is task-owned.
+
+    A correct region followed by more output is a failure: the task asks for the closed structure alone.
+    """
     validate_structure_closure(spec)
     score = score_closure_region(spec.prefix + candidate, spec.expected, spec.format)
-    return scored(float(score.success), **asdict(score))
+    return scored(float(score.whole_response_success), **asdict(score))
 
 
 def grade(spec: StructureClosureSpec, tests_dir: Path, workspace: Path) -> Reward:
