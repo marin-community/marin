@@ -197,12 +197,51 @@ class WordTokenizer:
         return " ".join(f"w{token}" for token in tokens)
 
 
+class SplittingTokenizer:
+    """A tokenizer whose tokens are the words themselves, so a snippet round-trips its text."""
+
+    def encode(self, text: str, add_special_tokens: bool = False) -> list[str]:
+        return text.split()
+
+    def decode(self, tokens: list[str], skip_special_tokens: bool = False) -> str:
+        return " ".join(tokens)
+
+
 @pytest.fixture
 def index(monkeypatch):
     searcher = FakeIndex({"first": "one two three four five", "second": "short"})
     monkeypatch.setattr(retrieval, "open_index", lambda _root: searcher)
     monkeypatch.setattr(retrieval, "open_tokenizer", lambda _root: WordTokenizer())
     return searcher
+
+
+def test_a_snippet_follows_the_query_to_the_passage_that_names_it() -> None:
+    """A long document's opening paragraph is its subject; the answer sits in the paragraph the query names."""
+    text = (
+        "Cardiac allograft vasculopathy is a subject heading.\n\n"
+        "The introduction lists epidemiology and unrelated history.\n\n"
+        "Serial intravascular ultrasound shows accelerated intimal thickening."
+    )
+    assert retrieval.snippet(text, SplittingTokenizer(), 8, "accelerated intimal thickening") == (
+        "Serial intravascular ultrasound shows accelerated intimal thickening."
+    )
+
+
+def test_a_snippet_without_a_query_word_in_the_document_opens_the_document() -> None:
+    text = "First paragraph of two.\n\nSecond paragraph of two."
+    assert retrieval.snippet(text, SplittingTokenizer(), 4, "absent vocabulary") == "First paragraph of two."
+
+
+def test_a_passage_that_exceeds_the_budget_is_truncated_to_it() -> None:
+    text = "Lead.\n\n" + " ".join(f"word{position}" for position in range(40))
+    assert retrieval.snippet(text, SplittingTokenizer(), 6, "word3").split() == [
+        "word0",
+        "word1",
+        "word2",
+        "word3",
+        "word4",
+        "word5",
+    ]
 
 
 def test_search_truncates_each_snippet_to_the_states_budget_and_closes_the_index(index):

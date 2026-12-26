@@ -39,7 +39,12 @@ class OpenResearcherState(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     implementation_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
-    corpus_revision: Literal["8367703babe6e080899a48782f365c284c32b668"]
+    corpus_revision: Literal[
+        "8367703babe6e080899a48782f365c284c32b668",
+        "0573db0c46e42f9272a3d0fd468003bd0292e785e1d00fe2036fa4a8d4649293",
+    ]
+    """The corpus a served index was built from: the OpenResearcher web crawl, or the license-checked
+    Wikipedia and arXiv corpus the web-search MCQA population searches."""
     index_manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     tokenizer_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
     top_k: Literal[5]
