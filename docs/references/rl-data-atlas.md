@@ -65,38 +65,47 @@ assessment page shows the curation associated with its selected grade.
 
 The landing page opens on a dashboard of stat tiles and one switchable chart
 panel, then the source table. The tiles report Available sources, admitted
-tasks, the TRAIN and EVAL task split, Pending and Excluded sources, and the
-Atlas release revision serving the page with its build date and latest release.
-The panels are **Tasks by source** (admitted tasks split by use, grouped by
-source, origin or curriculum domain), **Train / eval** (tasks and sources),
-**Ingest history** (admitted tasks and available sources at every released
-catalog load), **Revisions** (the most-revised sources and the sources-by-pin
-histogram), **Origins** (sources per origin) and **Status** (sources per
-lifecycle status). The chosen panel and grouping are kept in the URL hash as
-`chart` and `group`, each panel offers **Show as table**, and the status tiles
-filter the table.
+tasks with the TRAIN, EVAL and undeclared task split, Pending and Excluded
+sources, and the Atlas release revision serving the page with its build date.
+Every task figure counts committed task releases, so the tiles, the panels and
+the release history add up to one total. The panels are **Tasks by source**
+(admitted tasks split by use, grouped by source, origin or curriculum domain),
+**Train / eval** (tasks and sources by declared use), **Ingest history**
+(admitted tasks and available sources at every released catalog load),
+**Revisions** (releases per day, the latest changes to already-released sources,
+and the sources-by-pin histogram), **Origins** (sources per origin) and **Status**
+(catalog rows per lifecycle status). The chosen panel and grouping are kept in
+the URL hash as `chart` and `group`, each panel offers **Show as table**, and the
+status tiles filter the table.
 
 **Ingest history** reads `/api/catalog-history`. Every released catalog load is
-one Atlas release: the retained legacy loads plus every released Atlas v2 load,
-each with its frozen Available/Pending/Excluded totals and the admitted task
-split for its declared uses. The response also reports the first release that
-served each source as Available, which the source details and cards show, and
-the per-source revision counts. A release whose frozen source rows the retention
-policy pruned is left out rather than reported as zero.
+one Atlas release: the retained legacy loads plus every Atlas v2 load with a
+valid `flip_live` release receipt, each with its status counts, admitted task
+split and drift summary. A load the release pipeline never flipped is not a
+release and stays out, and a release whose frozen source rows the retention
+policy pruned is left out rather than reported as zero. A wave of Drifted
+sources is marked on the chart: a Drifted source keeps the task release it last
+committed but leaves the Available count until it is re-pinned, so the marker
+names the drift event behind a dip. The response also reports the first release
+that served each source as Available, which the source details and cards show,
+the per-source revision counts, and the latest changes to already-released
+sources.
 
-**Revisions** counts the distinct published dataset pins per source: the
+**Revisions** reports catalog activity: releases per day, the last ten changes
+to sources an earlier release already carried (status, declared use or task
+release), and the histogram of distinct published dataset pins per source — the
 archived upstream revision recorded by the archive stage plus the published
-task-release hash recorded by the commit stage. The histogram groups sources by
-that count; the list names the most-revised sources. The catalog stores no
-per-source commit history, so no panel claims one.
+task-release hash recorded by the commit stage. The catalog stores no per-source
+commit history, so no panel claims one.
 
 **By source** lists individual sources with their catalog, converted example
 count, training/evaluation use, current sampled quality, any independent QC the
 pinned release performed, whether the source is Daytona safe, and the curriculum domain
 with the most mapped examples. Search names, datasets or tags; filter by catalog,
 origin, use or quality; select a column heading to sort. Filters, sorting and
-columns are included in the URL. Columns whose displayed rows all carry one value
-hide by default behind the **Columns** menu. CSV export
+columns are included in the URL. A column whose displayed value repeats for four
+rows in five hides by default behind the **Columns** menu, which names the share.
+CSV export
 includes the filtered rows in the displayed order. Rows are one line high with a
 sticky header; below 700 px the table becomes a card list carrying name and
 status on one line and tasks, use, quality and result on the next, with

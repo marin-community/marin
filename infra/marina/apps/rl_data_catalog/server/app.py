@@ -180,28 +180,101 @@ def table_source_record(source: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+RECENT_CHANGE_LIMIT = 10
+"""How many source changes the revision panel lists."""
+
 V2_RELEASES_SQL = """
-SELECT l.load_id, l.created_at, l.available_sources, l.pending_sources, l.excluded_sources,
-    l.deprecated_sources, l.total_tasks,
-    COALESCE(SUM(ls.final_task_count) FILTER (
-        WHERE ls.status='Available' AND COALESCE(ls.intended_use, lifecycle.record->>'intended_use')='train'), 0)
+WITH released AS (
+    SELECT l.load_id, l.created_at FROM atlas_v2_loads l
+    WHERE EXISTS (
+        SELECT 1 FROM atlas_v2_release_receipts r
+        WHERE r.load_id=l.load_id AND r.stage='flip_live' AND r.status='valid'
+    )
+), drift AS (
+    SELECT ls.load_id,
+        string_agg(DISTINCT NULLIF(ls.drift_json->>'reason', ''), chr(59) || ' ') AS reason
+    FROM atlas_v2_load_sources ls WHERE ls.status='Drifted' GROUP BY ls.load_id
+), served AS (
+    SELECT ls.load_id, ls.source_id, ls.status, ls.final_task_count,
+        COALESCE(
+            declared.declaration->>'intended_use',
+            ls.intended_use,
+            lifecycle.record->>'intended_use',
+            ''
+        ) AS served_use
+    FROM atlas_v2_load_sources ls
+    LEFT JOIN atlas_sources declared
+        ON declared.load_id=(SELECT load_id FROM atlas_current WHERE name='latest')
+        AND declared.id=ls.source_id
+    LEFT JOIN atlas_source_lifecycle lifecycle
+        ON lifecycle.load_id=(SELECT load_id FROM atlas_current WHERE name='latest')
+        AND lifecycle.id=ls.source_id
+)
+SELECT l.load_id, l.created_at,
+    COUNT(s.source_id) FILTER (WHERE s.status='Available') AS available_sources,
+    COUNT(s.source_id) FILTER (WHERE s.status='Pending') AS pending_sources,
+    COUNT(s.source_id) FILTER (WHERE s.status='Excluded') AS excluded_sources,
+    COUNT(s.source_id) FILTER (WHERE s.status='Deprecated') AS deprecated_sources,
+    COUNT(s.source_id) FILTER (WHERE s.status='Drifted') AS drifted_sources,
+    COALESCE(SUM(s.final_task_count) FILTER (WHERE s.status='Available'), 0) AS total_tasks,
+    COALESCE(SUM(s.final_task_count) FILTER (WHERE s.status='Available' AND s.served_use='train'), 0)
         AS train_tasks,
-    COALESCE(SUM(ls.final_task_count) FILTER (
-        WHERE ls.status='Available' AND COALESCE(ls.intended_use, lifecycle.record->>'intended_use')='eval'), 0)
-        AS eval_tasks
-FROM atlas_v2_loads l
-LEFT JOIN atlas_v2_load_sources ls ON ls.load_id=l.load_id
-LEFT JOIN atlas_source_lifecycle lifecycle
-    ON lifecycle.load_id=(SELECT load_id FROM atlas_current WHERE name='latest')
-    AND lifecycle.id=ls.source_id
-GROUP BY l.load_id, l.created_at, l.available_sources, l.pending_sources, l.excluded_sources,
-    l.deprecated_sources, l.total_tasks
+    COALESCE(SUM(s.final_task_count) FILTER (WHERE s.status='Available' AND s.served_use='eval'), 0)
+        AS eval_tasks,
+    drift.reason AS drift_reason
+FROM released l
+LEFT JOIN served s ON s.load_id=l.load_id
+LEFT JOIN drift ON drift.load_id=l.load_id
+GROUP BY l.load_id, l.created_at, drift.reason
 ORDER BY l.created_at, l.load_id
 """
-"""Every released Atlas v2 load with its frozen status totals and declared-use task split.
+"""Every released Atlas v2 load with its row counts, admitted tasks and drift summary.
 
-The train/eval split uses the declaration the live page serves for a source, so
-the release curve reports the same split the tiles and table show.
+A load row exists before the release pipeline flips it live, so only loads with
+a valid ``flip_live`` receipt are releases: a run that never flipped stays out of
+the history. The status totals count the load's own frozen source rows, because
+the load row's counters can lag the rows it carries. The train/eval/undeclared
+split uses the declaration the live page serves for a source, so a release
+reports the same split the tiles and table show.
+"""
+
+V2_RECENT_CHANGES_SQL = f"""
+WITH released AS (
+    SELECT l.load_id, l.created_at, row_number() OVER (ORDER BY l.created_at, l.load_id) AS rn
+    FROM atlas_v2_loads l
+    WHERE EXISTS (
+        SELECT 1 FROM atlas_v2_release_receipts r
+        WHERE r.load_id=l.load_id AND r.stage='flip_live' AND r.status='valid'
+    )
+), linked AS (
+    SELECT r.load_id, r.created_at, p.load_id AS previous_load_id
+    FROM released r LEFT JOIN released p ON p.rn = r.rn - 1
+), changes AS (
+    SELECT k.created_at, ls.source_id,
+        previous.status AS previous_status, ls.status AS status,
+        previous.intended_use AS previous_use, ls.intended_use AS intended_use,
+        previous.final_task_count AS previous_tasks, ls.final_task_count AS tasks,
+        NULLIF(ls.drift_json->>'reason', '') AS drift_reason
+    FROM linked k
+    JOIN atlas_v2_load_sources ls ON ls.load_id=k.load_id
+    LEFT JOIN atlas_v2_load_sources previous
+        ON previous.load_id=k.previous_load_id AND previous.source_id=ls.source_id
+    WHERE previous.source_id IS NOT NULL
+        AND (
+            previous.status IS DISTINCT FROM ls.status
+            OR COALESCE(previous.intended_use, '') IS DISTINCT FROM COALESCE(ls.intended_use, '')
+            OR COALESCE(previous.final_task_count, -1) <> COALESCE(ls.final_task_count, -1)
+            OR COALESCE(previous.final_tasks_sha256, '') <> COALESCE(ls.final_tasks_sha256, '')
+        )
+)
+SELECT created_at, source_id, previous_status, status, previous_use, intended_use,
+    previous_tasks, tasks, drift_reason
+FROM changes ORDER BY created_at DESC, source_id LIMIT {RECENT_CHANGE_LIMIT}
+"""
+"""The most recent changes to sources that an earlier release already carried.
+
+First appearances are excluded so the list reports what moved, not what arrived:
+an edited status, declared use or task release is the actionable signal.
 """
 
 V2_FIRST_AVAILABLE_SQL = """
@@ -273,13 +346,17 @@ FROM atlas_sources GROUP BY id ORDER BY id
 """
 """Distinct dataset revisions pinned per source across the retained legacy loads."""
 
-REVISION_TOP_LIMIT = 12
-"""How many sources the revision panel lists beside its histogram."""
-
 
 def release_row(row: dict[str, Any]) -> dict[str, Any]:
-    """One released catalog load: the frozen totals plus the train/eval task split."""
+    """One released catalog load: its status counts, admitted tasks and drift summary.
+
+    Undeclared tasks are the admitted tasks whose sources declare no use: the
+    admitted total minus the train and eval shares.
+    """
     released_at = row["created_at"]
+    total_tasks = int(row["total_tasks"] or 0)
+    train_tasks = int(row["train_tasks"] or 0)
+    eval_tasks = int(row["eval_tasks"] or 0)
     return {
         "load_id": str(row["load_id"]),
         "released_at": released_at.isoformat() if isinstance(released_at, datetime) else str(released_at),
@@ -287,10 +364,44 @@ def release_row(row: dict[str, Any]) -> dict[str, Any]:
         "pending_sources": int(row["pending_sources"] or 0),
         "excluded_sources": int(row["excluded_sources"] or 0),
         "deprecated_sources": int(row["deprecated_sources"] or 0),
-        "train_tasks": int(row["train_tasks"] or 0),
-        "eval_tasks": int(row["eval_tasks"] or 0),
-        "total_tasks": int(row["total_tasks"] or 0),
+        "drifted_sources": int(row.get("drifted_sources") or 0),
+        "train_tasks": train_tasks,
+        "eval_tasks": eval_tasks,
+        "undeclared_tasks": max(0, total_tasks - train_tasks - eval_tasks),
+        "total_tasks": total_tasks,
+        "drift_reason": row.get("drift_reason"),
     }
+
+
+def recent_change_rows(rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """One line per changed source, naming what moved since the previous release."""
+    changes = []
+    for row in rows:
+        released_at = row["created_at"]
+        parts = []
+        previous_status, status = row.get("previous_status"), row.get("status")
+        previous_tasks, tasks = int(row.get("previous_tasks") or 0), int(row.get("tasks") or 0)
+        if previous_status != status:
+            parts.append(f"Status {previous_status or 'none'} → {status}")
+            if tasks:
+                parts.append(f"{tasks:,} tasks")
+        elif previous_tasks != tasks:
+            parts.append(f"Tasks {previous_tasks:,} → {tasks:,}")
+        previous_use, use = row.get("previous_use"), row.get("intended_use")
+        if previous_use and use and previous_use != use:
+            parts.append(f"Use {previous_use} → {use}")
+        if row.get("drift_reason"):
+            parts.append(f"Drifted: {row['drift_reason']}")
+        if not parts:
+            continue
+        changes.append(
+            {
+                "source_id": str(row["source_id"]),
+                "released_at": released_at.isoformat() if isinstance(released_at, datetime) else str(released_at),
+                "change": " · ".join(parts),
+            }
+        )
+    return changes
 
 
 def first_available_rows(rows: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -313,15 +424,13 @@ def merge_first_available(entries: list[dict[str, str]]) -> list[dict[str, str]]
     return [{"source_id": source_id, "first_available": earliest[source_id]} for source_id in sorted(earliest)]
 
 
-def revision_summary(rows: list[dict[str, Any]]) -> tuple[list[dict[str, int]], list[dict[str, Any]]]:
-    """Histogram of pins-per-source and the most-revised sources for one panel."""
-    per_source = [(str(row["source_id"]), int(row["revisions"] or 0)) for row in rows]
+def revision_histogram(rows: list[dict[str, Any]]) -> list[dict[str, int]]:
+    """How many sources carry each number of distinct dataset pins."""
     histogram: dict[int, int] = {}
-    for _, revisions in per_source:
+    for row in rows:
+        revisions = int(row["revisions"] or 0)
         histogram[revisions] = histogram.get(revisions, 0) + 1
-    bars = [{"revisions": count, "sources": histogram[count]} for count in sorted(histogram)]
-    top = sorted(per_source, key=lambda entry: (-entry[1], entry[0]))[:REVISION_TOP_LIMIT]
-    return bars, [{"source_id": source_id, "revisions": revisions} for source_id, revisions in top]
+    return [{"revisions": count, "sources": histogram[count]} for count in sorted(histogram)]
 
 
 def migrate(connection: Connection) -> None:
@@ -851,27 +960,29 @@ def create_api(services: AppletServices) -> FastAPI:
         Atlas v2 load, so the history starts at the earliest load the retention
         policy still holds. Revision counts are the distinct dataset pins
         published for a source, from the archived upstream revision and the
-        published task release hash.
+        published task release hash; the recent changes name what moved in the
+        last releases so the panel reports activity instead of a pin tally.
         """
         with engine.connect() as connection:
             v2_active = active_v2_load(connection) is not None
             releases = [dict(row) for row in connection.execute(text(LEGACY_RELEASES_SQL)).mappings()]
             first = [dict(row) for row in connection.execute(text(LEGACY_FIRST_AVAILABLE_SQL)).mappings()]
+            changes: list[dict[str, Any]] = []
             if v2_active:
                 releases += [dict(row) for row in connection.execute(text(V2_RELEASES_SQL)).mappings()]
                 first += [dict(row) for row in connection.execute(text(V2_FIRST_AVAILABLE_SQL)).mappings()]
+                changes = [dict(row) for row in connection.execute(text(V2_RECENT_CHANGES_SQL)).mappings()]
                 revisions_sql, basis = V2_REVISIONS_SQL, "atlas_v2_loads"
             else:
                 revisions_sql, basis = LEGACY_REVISIONS_SQL, "atlas_loads"
             revisions = [dict(row) for row in connection.execute(text(revisions_sql)).mappings()]
-        histogram, top = revision_summary(revisions)
         rows = sorted((release_row(row) for row in releases), key=lambda row: row["released_at"])
         return {
             "basis": basis,
             "releases": rows,
             "first_available": merge_first_available(first_available_rows(first)),
-            "revision_histogram": histogram,
-            "revision_top": top,
+            "revision_histogram": revision_histogram(revisions),
+            "recent_changes": recent_change_rows(changes),
         }
 
     @api.get("/backends")
