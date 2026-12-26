@@ -15,8 +15,11 @@ from ..untracked_candidates import (  # noqa: TID252
     CANDIDATES_TABLE,
     LOADS_TABLE,
     PRIORITIES_TABLE,
+    AtlasIdentity,
     CandidatePriority,
     ProposedUse,
+    atlas_identities,
+    overlap_ids,
 )
 
 DECLARATION = {
@@ -56,8 +59,56 @@ def current_load(connection: Connection) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
+def _json_mapping(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return parsed
+    return {}
+
+
+def live_atlas_identities(connection: Connection) -> tuple[AtlasIdentity, ...]:
+    """Collect identities for every source currently tracked by Atlas in any status."""
+    records: list[dict[str, object]] = []
+    source_rows = connection.execute(
+        text(
+            "SELECT s.id, s.declaration FROM atlas_sources s "
+            "JOIN atlas_current c USING (load_id) WHERE c.name = 'latest'"
+        )
+    ).mappings()
+    for row in source_rows:
+        decl = _json_mapping(row["declaration"])
+        record: dict[str, object] = {"id": str(row["id"])}
+        for key in ("display_name", "name", "dataset_id", "upstream_name", "upstream_dataset"):
+            value = decl.get(key)
+            if isinstance(value, str) and value:
+                record[key] = value
+        url = decl.get("upstream_url") or decl.get("url")
+        if isinstance(url, str) and url:
+            record["url"] = url
+        records.append(record)
+
+    registry_rows = connection.execute(text("SELECT source_id, upstream_json FROM atlas_v2_source_registry")).mappings()
+    for row in registry_rows:
+        upstream = _json_mapping(row["upstream_json"])
+        record = {"id": str(row["source_id"])}
+        for key in ("dataset_id", "upstream_name", "upstream_dataset"):
+            value = upstream.get(key)
+            if isinstance(value, str) and value:
+                record[key] = value
+        url = upstream.get("url") or upstream.get("repo")
+        if isinstance(url, str) and url:
+            record["url"] = url
+        records.append(record)
+
+    return atlas_identities(records)
+
+
 def load_candidates(connection: Connection, load_id: str) -> list[dict[str, Any]]:
-    """Read one snapshot's candidates in name order, overlaying user priorities."""
+    """Read one snapshot's candidates in name order, excluding any source now in Atlas."""
+    identities = live_atlas_identities(connection)
     rows = connection.execute(
         text(
             f"SELECT c.candidate_id, c.name, c.source_key, c.origin_url, c.proposed_use, c.rationale, "
@@ -70,6 +121,8 @@ def load_candidates(connection: Connection, load_id: str) -> list[dict[str, Any]
     ).mappings()
     candidates = []
     for row in rows:
+        if identities and overlap_ids(row["name"], row["source_key"], row["origin_url"], identities):
+            continue
         proposed_use = ProposedUse(row["proposed_use"]).value
         priority = CandidatePriority(row["priority"]).value if row["priority"] is not None else None
         candidates.append(
@@ -123,14 +176,22 @@ def register_candidate_routes(api: FastAPI, engine: Engine) -> None:
             load = current_load(connection)
             if load is None:
                 raise HTTPException(404, "No untracked-candidate snapshot has been seeded")
-            exists = connection.execute(
-                text(
-                    f"SELECT 1 FROM {CANDIDATES_TABLE} " "WHERE candidate_id = :candidate_id AND seed_load_id = :load_id"
-                ),
-                {"candidate_id": candidate_id, "load_id": load["load_id"]},
-            ).first()
-            if exists is None:
+            row = (
+                connection.execute(
+                    text(
+                        f"SELECT name, source_key, origin_url FROM {CANDIDATES_TABLE} "
+                        "WHERE candidate_id = :candidate_id AND seed_load_id = :load_id"
+                    ),
+                    {"candidate_id": candidate_id, "load_id": load["load_id"]},
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
                 raise HTTPException(404, "Candidate is not in the current snapshot")
+            identities = live_atlas_identities(connection)
+            if identities and overlap_ids(row["name"], row["source_key"], row["origin_url"], identities):
+                raise HTTPException(404, "Candidate is already tracked in Atlas")
             priority = request.priority.value if request.priority is not None else None
             connection.execute(
                 text(

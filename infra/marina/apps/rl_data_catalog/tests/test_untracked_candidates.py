@@ -594,3 +594,75 @@ def test_priority_api_validates_and_persists_across_reseeds(database_url: str) -
         assert client.get("/untracked-candidates").json()["candidates"][0]["priority"] is None
     finally:
         engine.dispose()
+
+
+def test_untracked_candidates_automatically_hides_sources_added_to_atlas(database_url: str) -> None:
+    engine = _schema_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            _insert_load(connection, "load-live")
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_v2_untracked_candidates "
+                    "(candidate_id, name, source_key, origin_url, proposed_use, "
+                    "priority, rationale, provenance, seed_load_id) "
+                    "VALUES "
+                    "('uc-0000000000000010', 'OrgA/BenchOne', 'orga:benchone', "
+                    "'https://huggingface.co/datasets/OrgA/BenchOne', 'RL', 'P0', 'why', :prov, 'load-live'), "
+                    "('uc-0000000000000011', 'OrgB/BenchTwo', 'orgb:benchtwo', "
+                    "'https://huggingface.co/datasets/OrgB/BenchTwo', 'RL', 'P1', 'why', :prov, 'load-live'), "
+                    "('uc-0000000000000012', 'OrgC/StillUntracked', 'orgc:stilluntracked', "
+                    "'https://huggingface.co/datasets/OrgC/StillUntracked', 'RL', 'P2', 'why', :prov, 'load-live')"
+                ),
+                {"prov": json.dumps([{"input": "#155", "detail": "queued"}])},
+            )
+        client = TestClient(create_api(Services(engine)))
+
+        before = [row["candidate_id"] for row in client.get("/untracked-candidates").json()["candidates"]]
+        assert before == ["uc-0000000000000010", "uc-0000000000000011", "uc-0000000000000012"]
+
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_v2_source_registry (source_id, status, upstream_json) "
+                    "VALUES ('OrgA:BenchOne@fuzzed', 'Pending', CAST(:up AS JSONB))"
+                ),
+                {"up": json.dumps({"dataset_id": "OrgA/BenchOne"})},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_loads (load_id, catalog_root, snapshot_id, created_at) "
+                    "VALUES ('atlas-load-1', 's3://bucket/root', 'snap-1', NOW())"
+                ),
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_current (name, load_id) VALUES ('latest', 'atlas-load-1') "
+                    "ON CONFLICT (name) DO UPDATE SET load_id = EXCLUDED.load_id"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_sources (load_id, id, declaration, latest_attempt_status, diagnostics) "
+                    "VALUES ('atlas-load-1', 'OrgB:BenchTwo/train', "
+                    "CAST(:decl AS JSONB), 'succeeded', CAST('{}' AS JSONB))"
+                ),
+                {"decl": json.dumps({})},
+            )
+
+        after = [row["candidate_id"] for row in client.get("/untracked-candidates").json()["candidates"]]
+        assert after == ["uc-0000000000000012"]
+        assert (
+            client.patch("/untracked-candidates/uc-0000000000000010/priority", json={"priority": "P2"}).status_code
+            == 404
+        )
+        assert (
+            client.patch("/untracked-candidates/uc-0000000000000011/priority", json={"priority": "P2"}).status_code
+            == 404
+        )
+        assert (
+            client.patch("/untracked-candidates/uc-0000000000000012/priority", json={"priority": "P0"}).status_code
+            == 200
+        )
+    finally:
+        engine.dispose()
