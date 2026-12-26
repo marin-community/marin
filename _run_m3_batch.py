@@ -302,6 +302,8 @@ def main(
         triage_llm = OpenAICompatibleLlmClient(
             base_url=triage_base_url.rstrip("/"),
             api_key=together_key_early or "not-needed",
+            # One request carries every failure; the 60s default cut the r6 Go triage short.
+            timeout=GLM_REQUEST_TIMEOUT,
         )
     else:
         triage_llm = llm_client

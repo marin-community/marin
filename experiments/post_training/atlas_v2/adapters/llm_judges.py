@@ -4,6 +4,7 @@
 """Runtime failure triage and task quality assessment judges for Atlas."""
 
 import json
+import logging
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import asdict
@@ -44,6 +45,13 @@ TRIAGE_SYSTEM_PROMPT = (
 DEFAULT_MAX_PROMPT_CHARS = 700_000
 MAX_GRADER_CONFIG_CHARS = 64_000
 MAX_REFERENCE_PREVIEW_CHARS = 4_000
+
+# One triage request covers every failure in the stage, so it carries a long payload and a low
+# temperature; a short client timeout turns a slow answer into an all-infra fail-safe that blocks
+# the source. The r6 wave lost its Go triage to a single 60s read timeout.
+TRIAGE_ATTEMPTS = 2
+
+logger = logging.getLogger(__name__)
 
 TRUNCATION_RUBRIC_ADDENDUM = (
     "\n\nEvidence-packet truncation rule: a truncation marker (such as '...[truncated middle]...') "
@@ -223,15 +231,26 @@ class RuntimeFailureTriageJudge:
             {"backend": backend, "failures": [asdict(f) for f in failures]},
             sort_keys=True,
         )
-        try:
-            raw = self._client.complete(
-                system_prompt=TRIAGE_SYSTEM_PROMPT,
-                user_prompt=user_payload,
-                model=self._model_pin,
+        parsed: Any = None
+        last_error: Exception | None = None
+        for attempt in range(1, TRIAGE_ATTEMPTS + 1):
+            try:
+                raw = self._client.complete(
+                    system_prompt=TRIAGE_SYSTEM_PROMPT,
+                    user_prompt=user_payload,
+                    model=self._model_pin,
+                )
+                parsed = json.loads(_strip_code_fences(raw))
+                break
+            except Exception as exc:
+                last_error = exc
+                if attempt < TRIAGE_ATTEMPTS:
+                    logger.warning("triage judge attempt %d failed (%s); retrying", attempt, exc)
+        if parsed is None:
+            return self._fallback_all_infra(
+                failures,
+                f"triage judge error (fail-safe to infra) after {TRIAGE_ATTEMPTS} attempts: {last_error}",
             )
-            parsed = json.loads(_strip_code_fences(raw))
-        except Exception as exc:
-            return self._fallback_all_infra(failures, f"triage judge error (fail-safe to infra): {exc}")
 
         raw_decisions = parsed.get("decisions") if isinstance(parsed, dict) else None
         if not isinstance(raw_decisions, list):
