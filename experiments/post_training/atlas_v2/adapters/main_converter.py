@@ -405,10 +405,12 @@ _TACO_HF_IMAGE = (
     "@sha256:dce167c396b99d6e978d675d79bf0c84d3c170c6e7ab9033cb3a9602c9988bf1"
 )
 
-# One control trial's wall clock. A Daytona guest that stops answering leaves the trial's
-# event loop waiting on the toolbox request itself, which carries no deadline of its own; the
-# bound turns that into a typed infra failure instead of a stage that never finishes.
-CONTROL_TRIAL_TIMEOUT = 5400.0
+# One control trial's wall clock, and how many attempts it gets. A Daytona toolbox request that
+# stops answering (a half-open connection on a guest that never replies) has no deadline of its
+# own, so the trial bound is the only thing that ends it. The 126 trials that completed in the
+# 2026-12-26 Java/Go wave took at most 309s; a fresh attempt opens a new connection.
+CONTROL_TRIAL_TIMEOUT = 900.0
+CONTROL_TRIAL_ATTEMPTS = 2
 
 logger = logging.getLogger(__name__)
 
@@ -671,26 +673,40 @@ class TaskCompendiumControlExecutor:
                 storage_mb=min(settings.storage_mb, 10240) if settings.storage_mb is not None else None,
             )
             kind = "oracle" if settings.golden is not None else "noop"
-            logger.info("control trial start: %s %s (%s)", kind, task.task_id, source_id)
             started = time.monotonic()
-            try:
-                checks = run_controls(
-                    tc_spec,
-                    controls=capped,
-                    machines=self._open_machines() if self._open_machines is not None and needs_machines else None,
-                    judge_connection=self._judge_connection,
-                    timeout=CONTROL_TRIAL_TIMEOUT,
-                ).checks
-            except UnsupportedMachineSpec as error:
-                checks = [CheckResult(check="sandbox", status=CheckStatus.INFRA_ERROR, detail=str(error))]
-            except TimeoutError as error:
-                checks = [
-                    CheckResult(
-                        check="control",
-                        status=CheckStatus.INFRA_ERROR,
-                        detail=f"Control trial exceeded its {CONTROL_TRIAL_TIMEOUT:.0f}s deadline: {error}",
+            for attempt in range(1, CONTROL_TRIAL_ATTEMPTS + 1):
+                logger.info("control trial start: %s %s (%s) attempt=%d", kind, task.task_id, source_id, attempt)
+                try:
+                    checks = run_controls(
+                        tc_spec,
+                        controls=capped,
+                        machines=self._open_machines() if self._open_machines is not None and needs_machines else None,
+                        judge_connection=self._judge_connection,
+                        timeout=CONTROL_TRIAL_TIMEOUT,
+                    ).checks
+                    break
+                except UnsupportedMachineSpec as error:
+                    checks = [CheckResult(check="sandbox", status=CheckStatus.INFRA_ERROR, detail=str(error))]
+                    break
+                except TimeoutError as error:
+                    if attempt == CONTROL_TRIAL_ATTEMPTS:
+                        checks = [
+                            CheckResult(
+                                check="control",
+                                status=CheckStatus.INFRA_ERROR,
+                                detail=(
+                                    f"Control trial exceeded its {CONTROL_TRIAL_TIMEOUT:.0f}s deadline"
+                                    f" on {attempt} attempts: {error}"
+                                ),
+                            )
+                        ]
+                        break
+                    logger.warning(
+                        "control trial %s %s timed out after %.0fs; retrying on a fresh sandbox",
+                        kind,
+                        task.task_id,
+                        CONTROL_TRIAL_TIMEOUT,
                     )
-                ]
             logger.info(
                 "control trial done: %s %s in %.1fs -> %s",
                 kind,
