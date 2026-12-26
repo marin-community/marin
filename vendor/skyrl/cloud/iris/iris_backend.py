@@ -819,6 +819,9 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
         else:
             env_vars[name] = value
     env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
+    from cloud.iris.daytona_preflight import purge_launch_snapshots  # noqa: PLC0415 - dataset imports stay out of plan mode
+
+    purge_launch_snapshots(args.config, task_settings.secrets)
     with submission_client(args.cluster_config, args.target_cluster, args.parent_cluster_config, workspace) as (
         client,
         cluster_pin,

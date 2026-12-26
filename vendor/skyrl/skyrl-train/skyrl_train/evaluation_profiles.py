@@ -80,6 +80,17 @@ def resolve_evaluation_profiles(
     return resolved
 
 
+def needs_validation_data(config: DictConfig, *, profile_count: int) -> bool:
+    """Return whether the driver needs validation prompts."""
+    trainer = config.trainer
+    probe = trainer.get("mismatch_probe") or {}
+    return (
+        trainer.get("eval_interval", 0) > 0
+        or profile_count > 0
+        or bool(probe.get("enabled") and probe.get("reuse_probe") is None)
+    )
+
+
 def record_evaluation_profiles(config: DictConfig, profiles: Mapping[str, EvaluationProfile]) -> None:
     """Record complete additional evaluation profiles in a composed or staged launch configuration."""
     for callback in config.get("trainer", {}).get("callbacks") or []:

@@ -4,7 +4,7 @@
 """Reject a spec that no harness can run, before an attempt acquires resources."""
 
 from shellbox.context import ShellboxContext
-from shellbox.machine import MachineCapability
+from shellbox.machine import MachineCapability, MachineSpec
 from shellbox.requirements import machine_spec, resource_capabilities
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
@@ -57,6 +57,41 @@ def agent_verifier_capabilities(task: TaskSpec) -> MachineCapability:
     return MachineCapability.NONE
 
 
+def _verifier_environment(task: TaskSpec) -> EnvironmentRequirements | None:
+    grader = task.grader
+    if isinstance(grader, NoGrader) or (isinstance(grader, VerifyitGrader) and grades_with_judge(grader)):
+        return None
+    placement = grader.placement
+    return placement.environment if isinstance(placement, GraderMachine) else None
+
+
+def machine_requests(
+    spec: TaskRolloutSpec, *, required_capabilities: MachineCapability = MachineCapability.NONE
+) -> tuple[MachineSpec, ...]:
+    """Build requests for the actor and any separately provisioned verifier."""
+    task = spec.task
+    environment = _verifier_environment(task)
+    if environment is None and spec.verifier_machine is not None:
+        raise ValueError("The task's grader does not use a verifier machine")
+    if environment is not None and spec.verifier_machine is None:
+        raise ValueError("A grader with an environment requires a verifier machine")
+    requests = []
+    if spec.task_machine is not None:
+        requests.append(
+            machine_spec(
+                task.environment_requirements,
+                spec.task_machine,
+                required_capabilities=required_capabilities | agent_verifier_capabilities(task),
+                resources=task.resources.all + task.resources.worker,
+            )
+        )
+    if environment is not None and spec.verifier_machine is not None:
+        requests.append(
+            machine_spec(environment, spec.verifier_machine, required_capabilities=required_verifier_capabilities(task))
+        )
+    return tuple(requests)
+
+
 def validate_spec(
     spec: TaskRolloutSpec,
     machines: ShellboxContext,
@@ -67,9 +102,6 @@ def validate_spec(
     task = spec.task
     grader = task.grader
     judge = grades_with_judge(grader)
-    host_judge = judge and isinstance(grader, VerifyitGrader)
-    placement = None if isinstance(grader, NoGrader) or host_judge else grader.placement
-    grader_environment = placement.environment if isinstance(placement, GraderMachine) else None
     if judge:
         judge_connection(spec)
         if task.answer_type not in CONVERSATION_ANSWERS | {AnswerType.FILE}:
@@ -78,28 +110,9 @@ def validate_spec(
             )
     if task.answer_type == AnswerType.STATE and not isinstance(grader, NoGrader):
         raise NotImplementedError("The engine does not capture a state answer, so it cannot grade one")
-    if grader_environment is not None and spec.verifier_machine is None:
-        raise ValueError("A grader with an environment requires a verifier machine")
-    if grader_environment is None and spec.verifier_machine is not None:
-        raise ValueError("The task's grader does not use a verifier machine")
     if required_capabilities and spec.task_machine is None:
         raise ValueError("The harness requires a task machine")
-    if spec.task_machine is not None:
-        machines.check(
-            machine_spec(
-                task.environment_requirements,
-                spec.task_machine,
-                required_capabilities=required_capabilities | agent_verifier_capabilities(task),
-                resources=task.resources.all + task.resources.worker,
-            )
-        )
-    if grader_environment is not None:
-        machines.check(
-            machine_spec(
-                grader_environment,
-                spec.verifier_machine,
-                required_capabilities=required_verifier_capabilities(task),
-            )
-        )
+    for request in machine_requests(spec, required_capabilities=required_capabilities):
+        machines.check(request)
     if spec.task_machine is None and (reason := task_machine_reason(task)) is not None:
         raise ValueError(reason)

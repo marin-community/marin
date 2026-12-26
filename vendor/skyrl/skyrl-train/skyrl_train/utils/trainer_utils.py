@@ -217,7 +217,8 @@ def calculate_per_dataset_metrics(
     return eval_metrics
 
 
-def _evaluation_dataset(dataset: PromptDataset, num_prompts: int | None, seed: int) -> Dataset:
+def select_evaluation_dataset(dataset: PromptDataset, num_prompts: int | None, seed: int) -> Dataset:
+    """Select the seeded evaluation subset after prompt filtering."""
     if num_prompts is None:
         return dataset
     if num_prompts <= 0:
@@ -233,7 +234,7 @@ def _evaluation_dataset(dataset: PromptDataset, num_prompts: int | None, seed: i
 def build_eval_dataloader(cfg: DictConfig, dataset: PromptDataset) -> StatefulDataLoader:
     """Build the evaluation dataloader over ``trainer.eval_num_prompts`` seeded prompts, or the whole dataset."""
     dataloader = StatefulDataLoader(
-        _evaluation_dataset(dataset, cfg.trainer.eval_num_prompts, cfg.trainer.seed),
+        select_evaluation_dataset(dataset, cfg.trainer.eval_num_prompts, cfg.trainer.seed),
         batch_size=cfg.trainer.eval_batch_size,
         shuffle=False,
         collate_fn=dataset.collate_fn,

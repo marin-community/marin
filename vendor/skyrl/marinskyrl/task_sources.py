@@ -70,6 +70,9 @@ class DirectoryDataSource:
     relative_path: str
     kind: Literal[DataSourceKind.DIRECTORY] = DataSourceKind.DIRECTORY
 
+    def __post_init__(self) -> None:
+        _resolved_path(self.local_path, self.relative_path)
+
     def resolved_path(self) -> str:
         return _resolved_path(self.local_path, self.relative_path)
 

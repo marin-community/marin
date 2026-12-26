@@ -15,6 +15,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from datasets import Dataset
 from loguru import logger
+from omegaconf import DictConfig, OmegaConf
 from marinskyrl.task_sources import PreparedTaskCacheSource
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.harness.shell import task_prompt as marin_task_prompt
@@ -253,7 +254,7 @@ def _source_task_prompt(row: dict, index: int, *, source_name: str, environment_
     return {**session_parameters(lowered.task).extras, **task_prompt(lowered)}
 
 
-def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mapping[str, dict]) -> dict:
+def canonical_row_task(row: Mapping[str, Any], *, environment_configs: Mapping[str, dict]) -> TaskRolloutSpec:
     """Bind runtime settings when a canonical TaskSpec enters the trainer."""
     task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
     config = environment_configs["task_spec"]
@@ -284,13 +285,17 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
         )
         task = task.model_copy(update={"environment_requirements": setup})
         actor = actor.model_copy(update={"network": NetworkPolicy.ALLOW})
-    lowered = rollout_spec(
+    return rollout_spec(
         task,
         session,
         task_machine=actor,
         verifier_machine=_verifier_machine_settings(config, task),
     )
-    return {**_stored_prompt(lowered), FAMILY_COLUMN: family}
+
+
+def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mapping[str, dict]) -> dict:
+    lowered = canonical_row_task(row, environment_configs=environment_configs)
+    return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
 
 
 def _task_machine_settings(
@@ -368,6 +373,34 @@ def cache_tasks(records: Iterable[TaskRolloutSpec], cache_dir: Path) -> Path:
 
 class SourceTaskDataset(TaskDataset):
     """Prepare source rows as prompts and private lowered tasks."""
+
+    @classmethod
+    def from_config(
+        cls,
+        config: DictConfig,
+        data_files: Sequence[str],
+        tokenizer: PreTrainedTokenizerBase,
+        *,
+        num_workers: int = 8,
+    ) -> "SourceTaskDataset":
+        """Create the dataset with the run's task settings and prompt filter."""
+        runtime = config.get("runtime", {})
+        prepared_cache = runtime.get("prepared_task_cache")
+        task_sessions = OmegaConf.to_container(config.environment.task_sessions, resolve=True)
+        assert isinstance(task_sessions, dict)
+        task_sessions.get("task_spec", {}).pop("by_dataset", None)
+        return cls(
+            datasets=data_files,
+            environment_configs=task_sessions,
+            tokenizer=tokenizer,
+            max_prompt_length=config.trainer.max_prompt_length,
+            num_workers=num_workers,
+            chat_template_kwargs=dict(config.generator.chat_template_kwargs),
+            prepared_cache=None if prepared_cache is None else PreparedTaskCacheSource(**prepared_cache),
+            input_artifacts={
+                path: (uri, identity) for path, (uri, identity) in runtime.get("input_artifacts", {}).items()
+            },
+        )
 
     def __init__(
         self,

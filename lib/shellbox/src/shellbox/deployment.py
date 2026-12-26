@@ -13,6 +13,7 @@ from typing import Any, cast
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rigging.secrets import require_secret
 
+from shellbox.backends.daytona import SNAPSHOT_IMAGE_BUILD
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
@@ -34,7 +35,7 @@ class _DaytonaOptions(BaseModel):
 
     api_key_env: str | None = None
     ttl_minutes: int | None = None
-    image_build: str = "snapshot"
+    image_build: str = SNAPSHOT_IMAGE_BUILD
     client_factory: Callable[[], object] | None = None
     create_timeout: float | None = None
     output_collection_timeout: float | None = None
@@ -223,6 +224,15 @@ class ShellboxConfig(BaseModel):
                 name for backend, settings in self._configured_backends() for name in backend.credentials(settings)
             )
         )
+
+    def daytona_snapshot_credential(self) -> str | None:
+        """Return the name of the secret used for snapshot provisioning."""
+        if Backend.DAYTONA not in self.order:
+            return None
+        options = _DaytonaOptions.model_validate(self.options.get(Backend.DAYTONA, {}))
+        if options.image_build == SNAPSHOT_IMAGE_BUILD:
+            return options.credential_name()
+        return None
 
     def extras(self) -> tuple[str, ...]:
         """Return the Shellbox package extras needed by this deployment."""
