@@ -10,7 +10,7 @@ import io
 import json
 import shlex
 import tarfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -28,6 +28,15 @@ NORMALIZED_CPUS = 2
 NORMALIZED_MEMORY_MB = 4096
 NORMALIZED_STORAGE_MB = 10240
 """One machine shape for snapshot-safe cohorts, so one base image is one snapshot."""
+
+
+def write_tar_gz(fill: Callable[[tarfile.TarFile], None]) -> bytes:
+    """Build a deterministic gzipped tar by letting ``fill`` add entries to the archive."""
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+            fill(archive)
+    return buffer.getvalue()
 
 
 def pack_tar(files: Mapping[str, bytes], modes: Mapping[str, int]) -> bytes:
