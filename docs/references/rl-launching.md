@@ -46,6 +46,12 @@ inside Iris, where `--run` executes the artifact graph. This preserves one const
 validation path. Use named files for application credentials, including `DAYTONA_RL_API_KEY` for rollouts,
 `DAYTONA_EVAL_API_KEY` for evaluation, and `TOGETHER_API_KEY` for judges that use Together.
 Iris delivers the bundle as read-only files to ordinary jobs and their children.
+The launcher never copies a value the coordinator fetched from OpenBao into the RL job's submitted
+secrets: the job inherits the coordinator's OpenBao refs and fetches the same keys at startup.
+A credential that exists only as a coordinator-local file or environment value cannot reach a child
+that way, so the launch fails with the `--secret-ref` remedy instead of storing the value in Iris
+job state. A top-level launch from a workstation is the exception: it may submit a
+`RIGGING_SECRETS_DIR` bundle under Iris's insecure-secret gate.
 The Marin hub issues temporary CoreWeave storage credentials.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
 
