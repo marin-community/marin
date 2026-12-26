@@ -24,10 +24,14 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
 
+CHAT_SOURCE = "MBZUAI/medix-rl-data"
+AGENTIC_SOURCE = "math_tir"
 POOL_COLUMNS = [
     "POOL_TASK_KEY",
     "TASK",
     "SOURCE",
+    "MODE",
+    "MODE_BASIS",
     "MODEL",
     "HARNESS",
     "RESPONSE",
@@ -53,12 +57,20 @@ IMAGE_ENVIRONMENT = {
 
 
 def pool_row(
-    task_id: str, *, environment: object = "", files: object = "", harness: str = "", task_key: str | None = None
+    task_id: str,
+    *,
+    environment: object = "",
+    files: object = "",
+    harness: str = "",
+    task_key: str | None = None,
+    mode: str = "chat",
 ) -> dict:
     return {
         "POOL_TASK_KEY": task_key or task_id,
         "TASK": f"Question for {task_id}",
-        "SOURCE": "fixture/source",
+        "SOURCE": AGENTIC_SOURCE if mode == "agentic" else CHAT_SOURCE,
+        "MODE": mode,
+        "MODE_BASIS": "row_environment" if mode == "agentic" else "no_executor",
         "MODEL": "",
         "HARNESS": harness,
         "RESPONSE": "",
@@ -103,7 +115,7 @@ def shard(
         license_lineage='{"verdict": "permitted"}',
         sandbox_org="data" if agentic else None,
         pool=pool,
-        pool_revision="pool-pin",
+        pool_revision="pool-mode-pin",
     )
 
 
@@ -173,7 +185,7 @@ def test_absolute_setup_files_become_machine_resources(tmp_path):
     files = json.dumps({"/workspace/brief.docx": "base64:" + "aGVsbG8=", "context.py": "print(1)\n"})
     pool = write_pool(
         tmp_path / "pool.parquet",
-        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, files=files, harness="pi")],
+        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, files=files, harness="pi", mode="agentic")],
     )
     rows = shards.read_seed_rows(pool, ["fixture:a"])
     task = shards.seed_task_spec(
@@ -219,7 +231,7 @@ def test_environment_accepts_a_raw_dockerfile_and_rejects_a_missing_one():
 def test_seed_task_carries_the_pools_provenance_and_no_grader(tmp_path):
     pool = write_pool(
         tmp_path / "pool.parquet",
-        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, harness="pi")],
+        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, harness="pi", mode="agentic")],
     )
     rows = shards.read_seed_rows(pool, ["fixture:a"])
     task = shards.seed_task_spec(
@@ -232,7 +244,7 @@ def test_seed_task_carries_the_pools_provenance_and_no_grader(tmp_path):
     assert task.labels["license_lineage"] == '{"verdict": "permitted"}'
     assert task.labels["harness"] == "pi"
     assert task.source.dataset == pool
-    assert task.source.revision == "pool-pin"
+    assert task.source.revision == "pool-mode-pin"
     assert task.source.row == "s:0"
     assert isinstance(task.grader, NoGrader)
     assert task.grader.contract == {"grader": "exact-match verifier"}
@@ -242,7 +254,7 @@ def test_seed_task_carries_the_pools_provenance_and_no_grader(tmp_path):
 def test_an_agentic_corpus_binds_its_harness_and_limits(tmp_path):
     pool = write_pool(
         tmp_path / "pool.parquet",
-        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, harness="pi")],
+        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, harness="pi", mode="agentic")],
     )
     fixture = shard(pool, ("fixture:a",), agentic=True, harness="pi")
     rows = shards.read_seed_rows(pool, fixture.task_keys)
