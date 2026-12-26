@@ -42,6 +42,7 @@ from levanter.models.lm_model import ArrayLmLoss, LmConfig, LmExample, LmHeadMod
 from levanter.models.loss import next_token_loss_weight
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
+from levanter.optim.special_token_scale import with_token_lr_multipliers
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
 from levanter.training_control import TrainingDashboard
@@ -94,6 +95,10 @@ class TrainLmConfig:
     optimizes the token-weighted mean over the full batch. By default each microbatch counts equally.
     Use this with next-token objectives. Auxiliary losses such as MoE router loss are also scaled
     by the supervised-token weight."""
+    token_lr_multipliers: dict[int, float] = field(default_factory=dict, metadata={"fingerprint_omit_value": {}})
+    """Multiply the optimizer's final updates for these vocabulary IDs; every other ID keeps 1.0.
+
+    The model's update tree must implement ``SupportsTokenUpdateScale``."""
     initialize_from_checkpoint_path: Optional[str] = None
     """
     If provided, will initialize from this checkpoint, used for llama style ablation. This resets the data loader.
@@ -306,7 +311,9 @@ def main(config: TrainLmConfig):
     )
     if explicit:
         explicit_layout = ExplicitTrainingLayout(config.trainer.device_mesh, P(placement.batch_axes, None))
-    optimizer = config.optimizer.build(config.trainer.num_train_steps)
+    optimizer = with_token_lr_multipliers(
+        config.optimizer.build(config.trainer.num_train_steps), config.token_lr_multipliers
+    )
 
     def loss_function(model: LmHeadModel, example: LmExample | GrugLmExample, *, key=None):
         if isinstance(example, GrugLmExample):

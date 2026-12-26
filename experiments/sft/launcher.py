@@ -240,6 +240,7 @@ def _levanter_train_config(
         hf_generation_eos_token_ids=list(eos_token_ids),
         z_loss_weight=spec.z_loss_weight,
         token_weighted_accumulation=spec.token_weighted_accumulation,
+        token_lr_multipliers=dict(spec.token_lr_multipliers),
     )
 
 
@@ -647,6 +648,10 @@ class SFTSpec:
     Use this for prompt-masked next-token training, where microbatches hold different amounts of
     supervision. Auxiliary losses are weighted the same way. Off by default.
     """
+    token_lr_multipliers: Mapping[int, float] = field(default_factory=dict, metadata={"fingerprint_omit_value": {}})
+    """Learning-rate multipliers for vocabulary IDs, applied to the optimizer's final updates of their
+    embedding rows and LM-head columns. Every other ID keeps 1.0. Works with any optimizer; the model's
+    update tree must implement ``SupportsTokenUpdateScale``."""
 
     def __post_init__(self) -> None:
         if self.per_device_parallelism != -1 and self.per_device_parallelism <= 0:

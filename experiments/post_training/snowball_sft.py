@@ -228,8 +228,9 @@ _PACKED_SNOWBALL_DATA = ArtifactStep.adopt(
     kind=Artifact,
     read_only=True,
 )
-# The chat control tokens of the SFT tokenizer (role, message, think, answer, tool, end, eot).
-_EXP1_SPECIAL_TOKEN_IDS = (128006, 128007, 128002, 128003, 128005, 128011, 128009)
+# Exp1 trained the chat control tokens of the SFT tokenizer (role, message, think, answer, tool, end, eot)
+# at sqrt(32) times the base learning rate.
+_EXP1_TOKEN_LR_MULTIPLIERS = dict.fromkeys((128006, 128007, 128002, 128003, 128005, 128011, 128009), math.sqrt(32))
 _EXP1_MUONH = GrugMoeMuonHConfig(
     learning_rate=5e-5,
     adam_lr=5e-5,
@@ -247,8 +248,6 @@ _EXP1_MUONH = GrugMoeMuonHConfig(
     lr_schedule="constant",
     warmup=0.0,
     min_lr_ratio=1.0,
-    special_token_ids=_EXP1_SPECIAL_TOKEN_IDS,
-    special_token_lr_multiplier=math.sqrt(32),
     parameter_grouping=ParameterGrouping.EXP1_HISTORICAL,
 )
 _PACKED_PROD_XLA_FLAGS = (
@@ -277,6 +276,7 @@ PACKED_SNOWBALL_SPEC = replace(
     per_device_parallelism=2,
     z_loss_weight=1e-4,
     token_weighted_accumulation=True,
+    token_lr_multipliers=_EXP1_TOKEN_LR_MULTIPLIERS,
     env_vars=_PACKED_PROD_ENV_VARS,
     xla_flags=_PACKED_PROD_XLA_FLAGS,
     wandb_project="snowball-sft-scaling",
