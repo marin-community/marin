@@ -316,6 +316,7 @@ def main():
 
     record_path = str(config["base_commit_file"])
     starting_commit = str(config["base_commit"])
+    recorded = ""
     if os.path.exists(record_path):
         with open(record_path) as handle:
             recorded = handle.read().strip()
@@ -324,6 +325,12 @@ def main():
 
     test_patch = str(config["test_patch"])
     report = []
+    if recorded and recorded not in ("", "missing", str(config["base_commit"])):
+        report.append(
+            "the image's checkout is {}, not the released {}; grading the tree the release built".format(
+                recorded, config["base_commit"]
+            )
+        )
     has_git = os.path.isdir(os.path.join(workdir, ".git"))
     if has_git:
         restore_test_files(workdir, starting_commit, test_patch_paths(test_patch), report)
