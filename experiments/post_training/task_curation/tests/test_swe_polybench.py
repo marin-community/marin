@@ -104,9 +104,14 @@ def test_a_row_the_release_cannot_grade_is_a_source_defect():
 
 
 def test_each_repository_keeps_its_own_test_id_convention():
-    assert _convert(_row(repo="mrdoob/three.js", language="JavaScript")).labels["parser"] == "tap"
     assert _convert(_row(repo="prettier/prettier", language="JavaScript")).labels["parser"] == "jest"
     assert _convert(_row(repo="angular/angular", language="TypeScript")).labels["parser"] == "bazel"
+
+
+def test_a_repository_whose_runner_hides_passing_tests_is_a_source_defect():
+    """three.js runs QUnit through failonlyreporter, which prints no passing test at all."""
+    rejected = _convert(_row(repo="mrdoob/three.js", language="JavaScript"))
+    assert isinstance(rejected, ImportRejection) and rejected.reason == "suite_report_hides_passes"
 
 
 def test_the_golden_control_applies_the_released_pull_request_patch():
@@ -190,6 +195,17 @@ JEST_PASS = json.dumps(
     }
 )
 TAP_OUTPUT = "TAP version 13\nok 7 adds a snippet argument\nok 8 keeps parsing\n"
+MOCHA_STATUSLESS_TESTS = json.dumps(
+    {
+        "stats": {"passes": 2, "failures": 0},
+        "passes": [{"fullTitle": "adds a snippet argument"}, {"fullTitle": "keeps parsing"}],
+        "failures": [],
+        "tests": [
+            {"title": "adds a snippet argument", "fullTitle": "adds a snippet argument", "duration": 1},
+            {"title": "keeps parsing", "fullTitle": "keeps parsing", "duration": 1},
+        ],
+    }
+)
 
 FIXTURE_PATCH = (
     "diff --git a/tests/a.test.js b/tests/a.test.js\n"
@@ -264,6 +280,12 @@ def test_the_verifier_reads_the_id_convention_of_each_released_runner(tmp_path):
     assert _grade(tmp_path / "jest", jest, _config(jest, jest_commit, tmp_path / "jest", parser="jest")) == "1"
     tap, tap_commit = _fixture_repository(tmp_path / "tap", TAP_OUTPUT)
     assert _grade(tmp_path / "tap", tap, _config(tap, tap_commit, tmp_path / "tap", parser="tap")) == "1"
+
+
+def test_the_verifier_reads_a_report_whose_tests_array_carries_no_status(tmp_path):
+    """Some repositories' Mocha reporters list every test separately without a status field."""
+    repository, commit = _fixture_repository(tmp_path, MOCHA_STATUSLESS_TESTS)
+    assert _grade(tmp_path, repository, _config(repository, commit, tmp_path)) == "1"
 
 
 def test_the_verifier_restores_an_edited_test_file_before_it_grades(tmp_path):
