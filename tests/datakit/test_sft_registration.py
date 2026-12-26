@@ -26,6 +26,7 @@ from marin.datakit.sft_registration import (
     SftFileManifest,
     SftPreparationInput,
     SftRegistrationPlan,
+    _validate_evals,
     dataset_digest,
     prepare_sft_training,
     qualify_sft_variant,
@@ -41,6 +42,9 @@ from tokenizers.models import WordLevel
 from tokenizers.normalizers import Lowercase
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
+
+from experiments.datakit.decontam import items as decontam_items
+from experiments.datakit.decontam import prepare_eval_corpus
 
 
 def pin(path: Path) -> SftEvidenceReference:
@@ -65,6 +69,28 @@ def artifact(path: Path, value: dict | None, deps=(), config=None) -> SftEvidenc
     )
     StatusFile(str(path), worker_id="test").write_status(STATUS_SUCCESS)
     return json_file(path / ".artifact.json", record.model_dump(mode="json"))
+
+
+def _repin_stage_evidence(
+    plan: SftRegistrationPlan, root: Path, *, marks_path: Path | None = None
+) -> SftRegistrationPlan:
+    stage_files = dict(plan.stage_files)
+    if marks_path is not None:
+        stage_files[SftStage.DECONTAM] = json_file(
+            root / "new-marks-manifest.json",
+            {"files": [pin(marks_path).model_dump()], "rows": 3},
+        )
+    stages = dict(plan.stages)
+    filter_record = json.loads(Path(stages[SftStage.FILTER].uri).read_text())
+    filter_record["result"]["output_manifest"] = plan.output_manifest.model_dump(mode="json")
+    filter_record["result"]["stage_files"] = {
+        stage.value: ref.model_dump(mode="json") for stage, ref in stage_files.items()
+    }
+    stages[SftStage.FILTER] = json_file(Path(stages[SftStage.FILTER].uri), filter_record)
+    training_record = json.loads(Path(stages[SftStage.TRAINING].uri).read_text())
+    training_record["result"] = filter_record["result"]
+    stages[SftStage.TRAINING] = json_file(Path(stages[SftStage.TRAINING].uri), training_record)
+    return plan.model_copy(update={"stage_files": stage_files, "stages": stages})
 
 
 def _tokenizer_fixture(tmp_path: Path) -> tuple[SftEvidenceReference, SftEvidenceReference]:
@@ -422,25 +448,11 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
             root / "output.json", {"files": [pin(root / "training/part-000.parquet").model_dump()], "rows": 1}
         )
         plan = plan.model_copy(update={"output_manifest": output})
-    if defect in {"contaminated_row", "dropped_clean"}:
-        stage_files = dict(plan.stage_files)
-        stage_files[SftStage.DECONTAM] = json_file(
-            root / "new-marks-manifest.json",
-            {"files": [pin(root / "decontam/outputs/main/part-000.parquet").model_dump()], "rows": 3},
-        )
-        plan = plan.model_copy(update={"stage_files": stage_files})
     if defect in {"wrong_mask", "unmeasured_row", "contaminated_row", "dropped_clean"}:
-        stages = dict(plan.stages)
-        record = json.loads(Path(stages[SftStage.FILTER].uri).read_text())
-        record["result"]["output_manifest"] = plan.output_manifest.model_dump(mode="json")
-        record["result"]["stage_files"] = {
-            stage.value: ref.model_dump(mode="json") for stage, ref in plan.stage_files.items()
-        }
-        stages[SftStage.FILTER] = json_file(Path(stages[SftStage.FILTER].uri), record)
-        training = json.loads(Path(stages[SftStage.TRAINING].uri).read_text())
-        training["result"] = record["result"]
-        stages[SftStage.TRAINING] = json_file(Path(stages[SftStage.TRAINING].uri), training)
-        plan = plan.model_copy(update={"stages": stages})
+        marks_path = (
+            root / "decontam/outputs/main/part-000.parquet" if defect in {"contaminated_row", "dropped_clean"} else None
+        )
+        plan = _repin_stage_evidence(plan, root, marks_path=marks_path)
     expected = {
         "wrong_mask": "tokens or assistant masks",
         "unmeasured_row": "unmeasured/contaminated text",
@@ -452,6 +464,79 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
     with pytest.raises(ValueError, match=expected):
         qualify_sft_variant(plan, str(root / "receipt.json"))
     assert not (root / "receipt.json").exists()
+
+
+def test_prepare_item_table_and_validator_share_one_uncheatable_benchmark_name(registration, monkeypatch):
+    """The prepare step, item builder, locators, and SFT validator use one Uncheatable benchmark name."""
+    subset = "bbc_news"
+    monkeypatch.setattr(prepare_eval_corpus, "UNCHEATABLE_RECORDS", {subset: 1})
+    manifest = prepare_eval_corpus._uncheatable_manifest("complete")
+    canonical = manifest["benchmarks"][0]["name"]
+    assert canonical in prepare_eval_corpus.UNCHEATABLE_BENCHMARK_NAMES
+
+    monkeypatch.setattr(decontam_items, "UNCHEATABLE_RECORDS", {subset: 1})
+    monkeypatch.setattr(
+        decontam_items,
+        "_uncheatable_records",
+        lambda subset_name: [{"id": f"{canonical}-0", "text": "First article."}],
+    )
+    built = list(decontam_items.uncheatable_rows())
+    assert [entry.name for entry in built] == [canonical]
+    assert [row["eval"] for row in built[0].rows] == [canonical]
+
+    lmh_manifest = registration.root / "naming-lmh.json"
+    coverage_manifest = registration.root / "naming-coverage.json"
+    lmh_manifest.write_text(json.dumps({"artifacts": [], "required_tasks": {}}))
+    coverage_manifest.write_text(json.dumps({"benchmarks": []}))
+    assert decontam_items.expected_records(str(lmh_manifest), str(coverage_manifest))[canonical] == 1
+
+    plan, root = registration.plan, registration.root
+    uncheatable = plan.evals[SftEvalFamily.UNCHEATABLE]
+    old_manifest = json.loads(Path(uncheatable.manifest.uri).read_text())
+    uncheatable_manifest = json_file(
+        Path(uncheatable.manifest.uri),
+        {
+            **old_manifest,
+            "benchmarks": [
+                {
+                    "name": canonical,
+                    "artifact": "data.parquet",
+                    "expected_records": 1,
+                    "sha256": old_manifest["benchmarks"][0]["sha256"],
+                }
+            ],
+        },
+    )
+    evals = dict(plan.evals)
+    evals[SftEvalFamily.UNCHEATABLE] = uncheatable.model_copy(
+        update={"manifest": uncheatable_manifest, "names": (canonical,)}
+    )
+    parquet(root / f"eval_items/items/{canonical}.parquet", [{"id": f"{canonical}-1", "eval": canonical}])
+    (root / "eval_items/items/uncheatable.parquet").unlink()
+
+    locators_path = root / "decon_keys/locators.parquet"
+    locators = pq.read_table(locators_path).to_pylist()
+    parquet(
+        locators_path,
+        [{"item": f"{canonical}-1", "eval": canonical} if row["item"] == "uncheatable-1" else row for row in locators],
+    )
+    marks_path = root / "decontam/outputs/main/part-000.parquet"
+    marks = pq.read_table(marks_path).to_pylist()
+    marks[1]["matched_items"] = ["aa-1", "core-1", f"{canonical}-1"]
+    parquet(marks_path, marks)
+    plan = _repin_stage_evidence(plan.model_copy(update={"evals": evals}), root, marks_path=marks_path)
+
+    records = {
+        stage: ArtifactRecord.model_validate_json(Path(ref.uri).read_text()) for stage, ref in plan.stages.items()
+    }
+    validated = _validate_evals(plan, records)
+    assert validated.coverage.uncheatable == (canonical,)
+    assert canonical in validated.covered_benchmarks
+
+    receipt = qualify_sft_variant(plan, str(root / "canonical-receipt.json"))
+    assert receipt.decontaminated_against.uncheatable == (canonical,)
+    assert receipt.decontaminated_against.matched_evals == {"aa": 1, "core": 1, canonical: 1}
+    assert receipt.eval_manifests[SftEvalFamily.UNCHEATABLE] == uncheatable_manifest
 
 
 def test_dataset_digest_is_independent_of_the_storage_prefix(registration):

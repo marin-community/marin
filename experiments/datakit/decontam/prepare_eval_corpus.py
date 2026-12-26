@@ -696,11 +696,13 @@ if UNCHEATABLE_RECORDS.keys() != UNCHEATABLE_SUBSETS.keys():
     raise ValueError("UNCHEATABLE_RECORDS must list exactly the evaluated UNCHEATABLE_SUBSETS")
 
 
-def _uncheatable_name(subset: str) -> str:
-    return f"Uncheatable Eval {subset}"
+def uncheatable_benchmark_name(subset: str) -> str:
+    return f"uncheatable-{subset}"
 
 
-UNCHEATABLE_BENCHMARK_NAMES: tuple[str, ...] = tuple(_uncheatable_name(subset) for subset in UNCHEATABLE_RECORDS)
+UNCHEATABLE_BENCHMARK_NAMES: tuple[str, ...] = tuple(
+    uncheatable_benchmark_name(subset) for subset in UNCHEATABLE_RECORDS
+)
 
 
 def _uncheatable_url(subset: str) -> str:
@@ -720,7 +722,7 @@ def _uncheatable_manifest(status: str) -> dict[str, Any]:
         "status": status,
         "benchmarks": [
             {
-                "name": _uncheatable_name(subset),
+                "name": uncheatable_benchmark_name(subset),
                 "artifact": f"{subset}/test.parquet",
                 "source": _uncheatable_url(subset),
                 "source_revision": UNCHEATABLE_COMMIT,
@@ -732,10 +734,11 @@ def _uncheatable_manifest(status: str) -> dict[str, Any]:
 
 
 def _uncheatable_records(subset: str) -> list[dict[str, str]]:
+    name = uncheatable_benchmark_name(subset)
     texts = json.loads(_download(_uncheatable_url(subset)))
     if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
-        raise ValueError(f"{_uncheatable_name(subset)}: expected a JSON list of strings")
-    return [{"id": f"uncheatable-{subset}-{i}", "text": text} for i, text in enumerate(texts)]
+        raise ValueError(f"{name}: expected a JSON list of strings")
+    return [{"id": f"{name}-{i}", "text": text} for i, text in enumerate(texts)]
 
 
 def _prepare_uncheatable() -> dict[str, Any]:
@@ -744,7 +747,7 @@ def _prepare_uncheatable() -> dict[str, Any]:
         UNCHEATABLE_MANIFEST_RELATIVE,
         _uncheatable_manifest,
         {
-            _uncheatable_name(subset): lambda subset=subset: _uncheatable_records(subset)
+            uncheatable_benchmark_name(subset): lambda subset=subset: _uncheatable_records(subset)
             for subset in UNCHEATABLE_RECORDS
         },
     )
