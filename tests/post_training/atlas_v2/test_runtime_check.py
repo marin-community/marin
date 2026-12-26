@@ -10,6 +10,18 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from shellbox.machine import CommandSemantics
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    GraderMachine,
+    PlainText,
+    ScriptGrader,
+    Source,
+    TextMessage,
+)
+from taskcompendium.models import TaskSpec as TaskCompendiumSpec
 
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
@@ -18,6 +30,7 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
 )
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
+    TASKCOMPENDIUM_SPEC_KEY,
     CompatProbeFailedError,
     GraderType,
     PrerequisiteMissingError,
@@ -51,21 +64,62 @@ def test_dedup_computes_real_grading_environment_census_and_mixed_grader() -> No
             prompt="Pass pytest in container",
             grader_type=GraderType.UNIT_TEST,
             dockerfile="FROM python:3.12-slim\nRUN echo ok",
+            has_golden_control=True,
         ),
     ]
     dedup_out = dedup_fingerprint_and_tag(tasks)
     assert dedup_out.metadata.grader_type == "mixed"
     assert dedup_out.metadata.shared_vs_separate_grader == "separate"
+    assert dedup_out.metadata.has_oracle
 
     evidence = compute_grading_environment_evidence(dedup_out.unique_tasks, evidence_url="s3://bucket/tasks.parquet")
     assert evidence.assessed_tasks == 2
     assert evidence.required_counts == {"docker_image": 1, "in_process": 1}
-    assert evidence.status_counts == {"assessed": 2}
+    assert evidence.declared_counts == {"unavailable": 2}
+    assert evidence.status_counts == {"unavailable": 2}
 
     empty_evidence = compute_grading_environment_evidence([], evidence_url="s3://bucket/empty.parquet")
     assert empty_evidence.assessed_tasks == 0
     assert empty_evidence.required_counts == {}
     assert empty_evidence.status_counts == {}
+
+
+def test_grading_census_distinguishes_workspace_mismatch_and_missing_lock(tmp_path: Path) -> None:
+    missing_lock = str(tmp_path / "missing.uv.lock")
+    environments = {
+        "workspace": EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_image="example.invalid/grader@sha256:" + "a" * 64,
+        ),
+        "locked": EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            packages_lock=missing_lock,
+        ),
+    }
+    tasks = []
+    for name, environment in environments.items():
+        native = TaskCompendiumSpec(
+            id=name,
+            source=Source(dataset="fixture", revision="r1", row=name, importer_revision="v1"),
+            context=ConversationInput(events=(TextMessage(role="user", content="Produce the result."),)),
+            environment_requirements=EnvironmentRequirements(),
+            answer_type=AnswerType.WORKSPACE_STATE if name == "workspace" else AnswerType.TEXT,
+            answer_format=PlainText(),
+            grader=ScriptGrader(argv=("true",), placement=GraderMachine(environment=environment), answer_path=None),
+        )
+        tasks.append(
+            TaskSpec(
+                task_id=name,
+                prompt="Produce the result.",
+                grader_type=GraderType.UNIT_TEST,
+                grader_config={TASKCOMPENDIUM_SPEC_KEY: native.model_dump(mode="json")},
+            )
+        )
+    evidence = compute_grading_environment_evidence(tasks, evidence_url="file:///fixture/tasks.parquet")
+    assert evidence.required_counts == {"shared": 1, "separate": 1}
+    assert evidence.declared_counts == {"separate": 2}
+    assert evidence.status_counts == {"mismatch": 1, "unavailable": 1}
+    assert evidence.missing_artifact_counts == {missing_lock: 1}
 
 
 def test_snapshot_freezes_grader_mapping_and_fails_closed_when_missing(
@@ -273,6 +327,7 @@ def test_compat_probe_blocks_blank_grader_filtration_or_nan_task_count(
 
     with pytest.raises(CompatProbeFailedError, match=expected_error_fragment):
         run_compat_probe(
+            storage_root=".",
             db=atlas_db,
             store=object_store,
             asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),

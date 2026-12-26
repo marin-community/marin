@@ -14,7 +14,13 @@ from uuid import uuid4
 
 import pytest
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
-from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseReceipt
+from finestore.rl.licenses import (
+    LICENSE_REGISTRY_ISSUE,
+    LICENSE_RESOLVER_VERSION,
+    LicenseDecision,
+    LicenseDecisionKind,
+    LicenseReceipt,
+)
 from finestore.rl.licenses import LicenseEvidence as PinnedLicenseEvidence
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.models import Source
@@ -286,6 +292,7 @@ def test_runtime_triage_judge_fails_safe_to_infra_and_holds_pending(
     executor = ConcurrentRuntimeControlExecutor(_FakeGraderBackend({"": GradeExecutionResult(reward=1.0, exit_code=0)}))
     run_id = uuid4()
     outcome = run_runtime_check(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         runner=executor,
@@ -565,12 +572,11 @@ def test_main_converter_and_verifyit_grader_roundtrip(
     assert receipt["raw_rows"] == 2
     assert receipt["converted_rows"] == receipt["rejected_rows"] == 1
     assert receipt["rejection_reasons"] == {"missing_final_answer": 1}
-    tasks = [
-        TaskSpec.from_row(row)
-        for row in object_store.read_parquet_verified(
-            receipt["converted_uri"], expected_sha256=receipt["converted_sha256"]
-        )
-    ]
+    rows = object_store.read_parquet_verified(receipt["converted_uri"], expected_sha256=receipt["converted_sha256"])
+    (row,) = rows
+    assert json.loads(row["task_json"])["id"] == row["task_id"]
+    assert TASKCOMPENDIUM_SPEC_KEY not in json.loads(row["grader_config_json"])
+    tasks = [TaskSpec.from_row(row)]
     assert tasks[0].reference_solution is not None
 
     executor = ConcurrentRuntimeControlExecutor(MainTaskGraderBackend())
@@ -803,14 +809,36 @@ def test_internal_mirror_without_license_evidence_requires_review() -> None:
     assert verdict.disposition == LicenseDisposition.UNRESOLVED
 
 
-def test_pinned_restrictive_terms_override_permissive_spdx_in_production(atlas_db: LocalAtlasDb) -> None:
+@pytest.mark.parametrize(("restriction", "rule_id"), [("terms", "F1"), ("scoped_ban", "F3")])
+def test_pinned_restrictions_override_permissive_spdx_in_production(
+    atlas_db: LocalAtlasDb, restriction: str, rule_id: str
+) -> None:
     raw = all_sources()["AI-MO:numina_math"]
     commit = "a" * 40
     initial = convert_rl_data_source(raw, spec_commit_sha=commit)
+    pinned_identity = {
+        "source_id": initial.source_id,
+        "dataset_id": initial.upstream.repo,
+        "revision": initial.upstream.revision,
+    }
+    decision_url = "https://example.invalid/scoped-ban"
+    decisions = []
+    if restriction == "scoped_ban":
+        decisions.append(
+            LicenseDecision(
+                **pinned_identity,
+                kind=LicenseDecisionKind.BAN,
+                approved=False,
+                who="coordinator",
+                when="2026-12-15T00:00:00+00:00",
+                scope=[initial.intended_use],
+                rationale="Scoped training ban at this pin.",
+                evidence_urls=[decision_url],
+                issue_url=LICENSE_REGISTRY_ISSUE,
+            )
+        )
     pinned = LicenseReceipt(
-        source_id=initial.source_id,
-        dataset_id=initial.upstream.repo,
-        revision=initial.upstream.revision,
+        **pinned_identity,
         resolved_at="2026-12-15T00:00:00+00:00",
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
@@ -820,11 +848,12 @@ def test_pinned_restrictive_terms_override_permissive_spdx_in_production(atlas_d
                 sha256="a" * 64,
                 license_ids=["apache-2.0"],
                 quoted_lines=["Use is restricted to research."],
-                restrictive_terms=True,
+                restrictive_terms=restriction == "terms",
             )
         ],
         bundled_third_party=False,
         model_generated_outputs=False,
+        decisions=decisions,
     )
     declared = replace(raw, info=replace(raw.info, license_receipt=pinned))
     spec = convert_rl_data_source(declared, spec_commit_sha=commit)
@@ -840,5 +869,5 @@ def test_pinned_restrictive_terms_override_permissive_spdx_in_production(atlas_d
         stage_commit_sha=commit,
     )
     assert receipt.output_ref["disposition"] == LicenseDisposition.BAN
-    assert receipt.output_ref["rule_id"] == "F1"
-    assert receipt.output_ref["evidence_uri"] == pinned.evidence[0].url
+    assert receipt.output_ref["rule_id"] == rule_id
+    assert receipt.output_ref["evidence_uri"] == (decision_url if decisions else pinned.evidence[0].url)

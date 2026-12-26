@@ -19,6 +19,7 @@ from finestore.rl.status_taxonomy import SourceStatus
 
 _T = TypeVar("_T")
 TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
+ATLAS_TASK_ROW_VERSION = "task-json-v2"
 OVERLAP_GROUP_PREFIX = "overlap:"
 
 
@@ -100,7 +101,6 @@ class TriageClassification(StrEnum):
 DEFAULT_STARTUP_TIMEOUT = 60.0
 DEFAULT_HEARTBEAT_INTERVAL = 60.0
 DEFAULT_LEASE_TTL = 300
-DEFAULT_STORAGE_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas"
 
 BLOCKED_DISPOSITIONS: frozenset[str] = frozenset({"ban", "unresolved", "failed"})
 
@@ -118,54 +118,8 @@ PER_SOURCE_STAGES: tuple[StageName, ...] = (
 
 REQUIRED_COMMIT_STAGES: tuple[StageName, ...] = PER_SOURCE_STAGES[:-1]
 
-# QC and decontamination both consume the retained population from build and runtime checks.
 DOWNSTREAM_CASCADE: Mapping[StageName, tuple[StageName, ...]] = MappingProxyType(
-    {
-        StageName.LICENSE_CHECK: (
-            StageName.ARCHIVE,
-            StageName.CONVERT,
-            StageName.DEDUP,
-            StageName.BUILD_ENV,
-            StageName.RUNTIME_CHECK,
-            StageName.QC_REVIEW,
-            StageName.DECONTAMINATE,
-            StageName.COMMIT_DB,
-        ),
-        StageName.ARCHIVE: (
-            StageName.CONVERT,
-            StageName.DEDUP,
-            StageName.BUILD_ENV,
-            StageName.RUNTIME_CHECK,
-            StageName.QC_REVIEW,
-            StageName.DECONTAMINATE,
-            StageName.COMMIT_DB,
-        ),
-        StageName.CONVERT: (
-            StageName.DEDUP,
-            StageName.BUILD_ENV,
-            StageName.RUNTIME_CHECK,
-            StageName.QC_REVIEW,
-            StageName.DECONTAMINATE,
-            StageName.COMMIT_DB,
-        ),
-        StageName.DEDUP: (
-            StageName.BUILD_ENV,
-            StageName.RUNTIME_CHECK,
-            StageName.QC_REVIEW,
-            StageName.DECONTAMINATE,
-            StageName.COMMIT_DB,
-        ),
-        StageName.BUILD_ENV: (
-            StageName.RUNTIME_CHECK,
-            StageName.QC_REVIEW,
-            StageName.DECONTAMINATE,
-            StageName.COMMIT_DB,
-        ),
-        StageName.RUNTIME_CHECK: (StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB),
-        StageName.QC_REVIEW: (StageName.DECONTAMINATE, StageName.COMMIT_DB),
-        StageName.DECONTAMINATE: (StageName.COMMIT_DB,),
-        StageName.COMMIT_DB: (),
-    }
+    {stage: PER_SOURCE_STAGES[index + 1 :] for index, stage in enumerate(PER_SOURCE_STAGES)}
 )
 
 PLAYWRIGHT_ROUTES: tuple[str, ...] = (
@@ -260,9 +214,9 @@ class RunContext:
     run_id: UUID
     stage_commit_sha: str
     main_commit_sha: str
+    storage_root: str
     iris_job_id: str | None = None
     on_main: bool = True
-    storage_root: str = DEFAULT_STORAGE_ROOT
 
 
 @dataclass(frozen=True)
@@ -420,6 +374,7 @@ class TaskSpec:
     declared_startup_timeout: float | None = None
     intended_use: str = "rl"
     metadata: dict[str, Any] = field(default_factory=dict)
+    has_golden_control: bool = False
 
     @property
     def env_digest(self) -> str | None:
@@ -428,26 +383,33 @@ class TaskSpec:
         return sha256_bytes(self.dockerfile.encode("utf-8"))
 
     def to_row(self) -> dict[str, Any]:
+        grader_config = dict(self.grader_config)
+        task_spec = grader_config.pop(TASKCOMPENDIUM_SPEC_KEY, None)
         return {
             "task_id": self.task_id,
             "prompt": self.prompt,
             "grader_type": self.grader_type.value,
-            "grader_config_json": json.dumps(self.grader_config, sort_keys=True),
+            "task_json": json.dumps(task_spec, sort_keys=True) if task_spec is not None else None,
+            "grader_config_json": json.dumps(grader_config, sort_keys=True),
             "reference_solution": self.reference_solution,
             "dockerfile": self.dockerfile,
             "env_digest": self.env_digest,
             "declared_startup_timeout": self.declared_startup_timeout,
             "intended_use": self.intended_use,
             "metadata_json": json.dumps(self.metadata, sort_keys=True),
+            "has_golden_control": self.has_golden_control,
         }
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "TaskSpec":
+        grader_config = json.loads(row.get("grader_config_json") or "{}")
+        if task_json := row.get("task_json"):
+            grader_config[TASKCOMPENDIUM_SPEC_KEY] = json.loads(task_json)
         return cls(
             task_id=str(row["task_id"]),
             prompt=str(row["prompt"]),
             grader_type=GraderType(row["grader_type"]),
-            grader_config=json.loads(row.get("grader_config_json") or "{}"),
+            grader_config=grader_config,
             reference_solution=row.get("reference_solution"),
             dockerfile=row.get("dockerfile"),
             declared_startup_timeout=(
@@ -455,6 +417,7 @@ class TaskSpec:
             ),
             intended_use=str(row.get("intended_use") or "rl"),
             metadata=json.loads(row.get("metadata_json") or "{}"),
+            has_golden_control=bool(row.get("has_golden_control", False)),
         )
 
 

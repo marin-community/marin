@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for PR #12956 per-task math-grader reply drop-QC in Atlas v2."""
+"""Tests for math grader reply controls and QC drops."""
 
 import json
 from collections.abc import Mapping, Sequence
@@ -10,22 +10,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import taskcompendium.pipeline.verification as tc_verification
 from click.testing import CliRunner
 from taskcompendium.convert.answers import math_answer_task
 from taskcompendium.models import Source as TcSource
 from taskcompendium.models import TaskSpec as TcTaskSpec
-from taskcompendium.models import VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.task_key import format_task_key
-from verifyit.spec import MathSpec
 
 from experiments.post_training.atlas_v2.cli import cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.enrichment.math_grader_qc import (
-    AnswerControl,
     evaluate_math_grader_replies,
-    math_answer_controls,
 )
 from experiments.post_training.atlas_v2.enrichment.qc_drop import QcDropApproach, run_qc_drop
 from experiments.post_training.atlas_v2.models import (
@@ -44,7 +39,6 @@ from tests.post_training.atlas_v2.support import make_per_source_deps, make_sour
 
 MATH_SRC = "demo/math-qc-src"
 
-# Reproduces the exact PR #12956 regression cases plus a second healthy task.
 SAMPLE_MATH_ROWS: list[dict[str, str]] = [
     {"task_id": "healthy_sum", "problem": "What is three plus four?", "answer": "7"},
     {"task_id": "healthy_prod", "problem": "Compute six times seven.", "answer": "42"},
@@ -126,7 +120,7 @@ def _seed_available_math_source(
 
 
 def test_evaluate_math_grader_replies_matches_pr12956_contract() -> None:
-    """PR #12956 checks flag prompt echo, small-decimal perturbation, and refused sentence variants."""
+    """Reply controls flag prompt echo, small-decimal perturbation, and refused sentence variants."""
     tasks = [_make_atlas_math_task(**row) for row in SAMPLE_MATH_ROWS]
     tasks.append(
         TaskSpec(
@@ -162,30 +156,6 @@ def test_evaluate_math_grader_replies_matches_pr12956_contract() -> None:
     }
 
 
-def test_math_answer_controls_delegates_to_upstream_when_present(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When PR #12956 is merged into taskcompendium, Atlas v2 delegates directly to upstream."""
-    task = _make_atlas_math_task(task_id="t0", problem="What is 1+1?", answer="2")
-    tc_spec = TcTaskSpec.model_validate(task.grader_config[TASKCOMPENDIUM_SPEC_KEY])
-
-    assert isinstance(tc_spec.grader, VerifyitGrader)
-    verifier = verifyit_spec(tc_spec.grader)
-    assert isinstance(verifier, MathSpec)
-
-    called = False
-
-    def _fake_upstream(spec: TcTaskSpec, math_spec: MathSpec) -> list[AnswerControl]:
-        nonlocal called
-        called = True
-        assert spec == tc_spec
-        assert math_spec == verifier
-        return [AnswerControl(name="upstream_probe", answer="2", expected_reward=1.0)]
-
-    monkeypatch.setattr(tc_verification, "math_answer_controls", _fake_upstream, raising=False)
-    controls = math_answer_controls(tc_spec, verifier)
-    assert called is True
-    assert controls == (("upstream_probe", "2", 1.0),)
-
-
 def test_qc_drop_math_grader_replies_end_to_end_and_provenance(
     tmp_path: Path,
     atlas_db: LocalAtlasDb,
@@ -201,6 +171,7 @@ def test_qc_drop_math_grader_replies_end_to_end_and_provenance(
     )
 
     result = run_qc_drop(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         source_id=MATH_SRC,

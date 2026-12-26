@@ -13,6 +13,7 @@ from typing import Any
 from taskcompendium.pipeline.fingerprints import callable_identity, callable_module
 
 from experiments.post_training.atlas_v2.models import (
+    ATLAS_TASK_ROW_VERSION,
     ConverterSpec,
     EnvSpec,
     GraderSpec,
@@ -101,6 +102,7 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     converter_name = str(pipeline.get("name") or source.name or source_id)
     converter_version = str(pipeline.get("version") or "unversioned")
     converter_config: dict[str, Any] = {
+        "task_row_version": ATLAS_TASK_ROW_VERSION,
         "files": list(pipeline.get("files") or []),
         "build_path": str(info.build_path),
         "task_format": task_format,
@@ -141,7 +143,6 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
             name=f"{source_id}:env",
             version=str(daytona_safety),
             dockerfile=None,
-            declared_startup_timeout=60.0,
         )
 
     grader = GraderSpec(

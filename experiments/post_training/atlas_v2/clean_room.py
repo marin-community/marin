@@ -9,6 +9,7 @@ into an isolated local SQLite DB (never Postgres).
 """
 
 import json
+import re
 import time
 from collections import Counter
 from collections.abc import Sequence
@@ -22,13 +23,13 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.post_training.atlas_v2.adapters.source_specs import license_ids_from_tags
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     PER_SOURCE_STAGES,
     ConverterSpec,
     GraderSpec,
     GraderType,
     GroupedActionItem,
     InfraActionItem,
+    PrerequisiteMissingError,
     ReleaseStageName,
     RLSource,
     RunVerb,
@@ -52,6 +53,7 @@ from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 
 # The Atlas stage audit records the hosted reference applet and its m0005 registry migration.
 LIVE_ATLAS_APPLET_ID = "c9742a15-fb46-4d56-bc88-aa916351ebd3"
+CLEAN_ROOM_EVIDENCE_ROOT = "atlas-replay"
 CLEAN_ROOM_COMMIT_SHA = "c1ea400000000000000000000000000000000001"
 
 # Authoritative mapping from every live catalog and Atlas v2 exclusion reason
@@ -113,10 +115,13 @@ class LiveSourceSnapshot:
     intended_use: str = "rl"
     task_count: int = 0
     spdx_licenses: tuple[str, ...] = ("Apache-2.0",)
-    grader_type: str = "rule_based"
-    shared_vs_separate_grader: str = "shared"
+    grader_type: str | None = None
+    shared_vs_separate_grader: str | None = None
     grading_environment: dict[str, Any] | None = None
-    qc_verdict: str = "Good"
+    qc_verdict: str | None = None
+    qc_issue_rate: float | None = None
+    qc_panel_uri: str | None = None
+    qc_panel_sha256: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -143,12 +148,15 @@ class LiveSourceSnapshot:
             intended_use=str(raw.get("intended_use") or "rl"),
             task_count=int(raw.get("task_count") or 0),
             spdx_licenses=tuple(raw.get("spdx_licenses") or ("Apache-2.0",)),
-            grader_type=str(raw.get("grader_type") or "rule_based"),
-            shared_vs_separate_grader=str(raw.get("shared_vs_separate_grader") or "shared"),
+            grader_type=raw.get("grader_type"),
+            shared_vs_separate_grader=raw.get("shared_vs_separate_grader"),
             grading_environment=(
                 dict(raw["grading_environment"]) if isinstance(raw.get("grading_environment"), dict) else None
             ),
-            qc_verdict=str(raw.get("qc_verdict") or "Good"),
+            qc_verdict=raw.get("qc_verdict"),
+            qc_issue_rate=raw.get("qc_issue_rate"),
+            qc_panel_uri=raw.get("qc_panel_uri"),
+            qc_panel_sha256=raw.get("qc_panel_sha256"),
         )
 
 
@@ -204,17 +212,15 @@ def _extract_spdx_from_tags(tags: Any) -> tuple[str, ...]:
     return found if found else ("Apache-2.0",)
 
 
-def _map_grader_type(raw: str | None) -> GraderType:
-    if not raw:
-        return GraderType.RULE_BASED
-    lowered = raw.lower()
-    if "judge" in lowered or "llm" in lowered:
-        return GraderType.LLM_JUDGE
-    if "unit" in lowered or "test" in lowered or "code" in lowered or "swe" in lowered:
-        return GraderType.UNIT_TEST
-    if "none" in lowered or "no_grader" in lowered:
-        return GraderType.NO_GRADER
-    return GraderType.RULE_BASED
+def _map_grader_type(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    value = raw.strip().lower()
+    aliases = {"verifyit": "rule_based", "script": "unit_test", "none": "no_grader"}
+    value = aliases.get(value, value)
+    if value in {*(grader.value for grader in GraderType), "mixed"}:
+        return value
+    return None
 
 
 def fetch_live_catalog_reference(
@@ -242,8 +248,12 @@ def fetch_live_catalog_reference(
                metadata->'declaration'->>'task_count' AS task_count,
                metadata->'declaration'->'tags' AS tags,
                metadata->'declaration'->>'grader_type' AS grader_type,
+               metadata->'declaration'->>'shared_vs_separate_grader' AS shared_vs_separate_grader,
                metadata->'declaration'->'grading_environment' AS grading_environment,
-               metadata->'declaration'->'independent_qc'->>'verdict' AS qc_verdict
+               metadata->'declaration'->'independent_qc'->>'verdict' AS qc_verdict,
+               metadata->'declaration'->'independent_qc'->'issue_rate' AS qc_issue_rate,
+               metadata->'declaration'->'independent_qc'->>'panel_uri' AS qc_panel_uri,
+               metadata->'declaration'->'independent_qc'->>'panel_sha256' AS qc_panel_sha256
         FROM atlas_source_registry
         ORDER BY source_id ASC
         """,
@@ -257,7 +267,6 @@ def fetch_live_catalog_reference(
         pend_reasons = [str(c["reason"]) for c in pend_claims if isinstance(c, dict) and c.get("reason")]
         raw_tc = row.get("task_count")
         task_count = int(raw_tc) if raw_tc is not None and str(raw_tc).isdigit() else 0
-        mapped_grader = _map_grader_type(row.get("grader_type")).value
         raw_grading_env = row.get("grading_environment")
         snapshots.append(
             LiveSourceSnapshot(
@@ -274,10 +283,13 @@ def fetch_live_catalog_reference(
                 intended_use=str(row.get("intended_use") or "rl"),
                 task_count=task_count,
                 spdx_licenses=_extract_spdx_from_tags(row.get("tags")),
-                grader_type=mapped_grader,
-                shared_vs_separate_grader="none" if mapped_grader == GraderType.NO_GRADER.value else "shared",
+                grader_type=row.get("grader_type"),
+                shared_vs_separate_grader=row.get("shared_vs_separate_grader"),
                 grading_environment=dict(raw_grading_env) if isinstance(raw_grading_env, dict) else None,
-                qc_verdict=str(row.get("qc_verdict") or "Good"),
+                qc_verdict=row.get("qc_verdict"),
+                qc_issue_rate=row.get("qc_issue_rate"),
+                qc_panel_uri=row.get("qc_panel_uri"),
+                qc_panel_sha256=row.get("qc_panel_sha256"),
             )
         )
     return snapshots
@@ -289,6 +301,7 @@ def load_reference_json(path: Path) -> list[LiveSourceSnapshot]:
 
 
 def _snapshot_to_rlsource(snapshot: LiveSourceSnapshot, commit_sha: str) -> RLSource:
+    grader_type = _map_grader_type(snapshot.grader_type)
     return RLSource(
         source_id=snapshot.source_id,
         upstream=UpstreamPin(
@@ -302,8 +315,10 @@ def _snapshot_to_rlsource(snapshot: LiveSourceSnapshot, commit_sha: str) -> RLSo
             version="v49-parity",
         ),
         grader=GraderSpec(
-            name=snapshot.grader_type or "rule_based",
-            grader_type=_map_grader_type(snapshot.grader_type),
+            name=snapshot.grader_type or "unrecorded",
+            grader_type=(
+                GraderType(grader_type) if grader_type is not None and grader_type != "mixed" else GraderType.NO_GRADER
+            ),
             version="v49-parity",
         ),
         spec_commit_sha=commit_sha,
@@ -376,7 +391,7 @@ def _commit_clean_room_stage_receipt(
                 tx.release_source_lock(lock)
             return
 
-        root = StoragePath.parse(DEFAULT_STORAGE_ROOT)
+        root = StoragePath.parse(CLEAN_ROOM_EVIDENCE_ROOT)
         tasks_uri = str(root / "deduped" / sid_slug / rev[:12] / "tasks.parquet")
         tasks_sha = sha256_json({"source_id": source.source_id, "rev": rev, "tasks": snapshot.task_count})
         output_by_stage: dict[StageName, dict[str, Any]] = {
@@ -397,7 +412,7 @@ def _commit_clean_room_stage_receipt(
                 "tasks_uri": tasks_uri,
                 "tasks_sha256": tasks_sha,
                 "unique_tasks": snapshot.task_count,
-                "grader_type": _map_grader_type(snapshot.grader_type).value,
+                "grader_type": _map_grader_type(snapshot.grader_type),
                 "shared_vs_separate_grader": snapshot.shared_vs_separate_grader,
                 "grading_environment": snapshot.grading_environment,
                 "has_oracle": False,
@@ -416,13 +431,10 @@ def _commit_clean_room_stage_receipt(
             },
             StageName.QC_REVIEW: {
                 "disposition": "pass",
-                "qc_tier": "SAMPLE",
                 "verdict": snapshot.qc_verdict,
-                "qc_result": normalize_qc_result(snapshot.qc_verdict),
-                "issue_rate": 0.0,
-                "panel_size": snapshot.task_count,
-                "panel_uri": f"{DEFAULT_STORAGE_ROOT}/qc/{slug(source.source_id)}/sample/clean-room.parquet",
-                "panel_sha256": sha256_json({"source_id": source.source_id, "qc_verdict": snapshot.qc_verdict}),
+                "issue_rate": snapshot.qc_issue_rate,
+                "panel_uri": snapshot.qc_panel_uri,
+                "panel_sha256": snapshot.qc_panel_sha256,
                 "dropped_task_ids": [],
             },
             StageName.DECONTAMINATE: {
@@ -540,7 +552,7 @@ def _replay_one_source(
             if stage == StageName.RUNTIME_CHECK:
                 sig = snapshot.pending_reasons[0] if snapshot.pending_reasons else "measurements-pending"
                 evidence_uri = str(
-                    StoragePath.parse(DEFAULT_STORAGE_ROOT) / "runtime" / slug(source.source_id) / f"{run_id}.json"
+                    StoragePath.parse(CLEAN_ROOM_EVIDENCE_ROOT) / "runtime" / slug(source.source_id) / f"{run_id}.json"
                 )
                 evidence_sha = sha256_json({"source_id": source.source_id, "sig": sig})
                 with db.transaction() as tx:
@@ -600,7 +612,32 @@ def recreate_catalog_clean_room(
     stage_commit_sha: str = CLEAN_ROOM_COMMIT_SHA,
     run_id: UUID | None = None,
 ) -> CleanRoomSummary:
-    """Recreate an entire Atlas catalog in a fresh DB via the real Atlas v2 state machine."""
+    """Replay recorded sources into a local catalog and freeze the resulting load."""
+    for snapshot in snapshots:
+        if snapshot.status != SourceStatus.AVAILABLE:
+            continue
+        if _map_grader_type(snapshot.grader_type) is None or snapshot.shared_vs_separate_grader not in {
+            "shared",
+            "separate",
+            "none",
+        }:
+            raise PrerequisiteMissingError(f"{snapshot.source_id}: replay requires recorded grader metadata")
+        try:
+            normalize_qc_result(snapshot.qc_verdict)
+        except ValueError as error:
+            raise PrerequisiteMissingError(f"{snapshot.source_id}: replay requires a recorded QC verdict") from error
+        rate = snapshot.qc_issue_rate
+        if (
+            isinstance(rate, bool)
+            or not isinstance(rate, int | float)
+            or not 0 <= rate <= 1
+            or not isinstance(snapshot.qc_panel_uri, str)
+            or not snapshot.qc_panel_uri
+            or not isinstance(snapshot.qc_panel_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", snapshot.qc_panel_sha256)
+        ):
+            raise PrerequisiteMissingError(f"{snapshot.source_id}: replay requires a QC issue rate and pinned panel")
+
     started = time.perf_counter()
     effective_run_id = run_id or uuid4()
 

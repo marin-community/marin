@@ -163,6 +163,7 @@ def test_iris_worker_multi_source_e2e_resume_and_release_pipeline(
 
     runtime_runner = _HybridRuntimeRunner(fail_container_infra=True)
     deps = PerSourceDeps(
+        storage_root=".",
         store=object_store,
         license_fetcher=StaticLicenseFetcher(
             {
@@ -239,6 +240,7 @@ def test_iris_worker_multi_source_e2e_resume_and_release_pipeline(
     rel = run_release_pipeline(
         db=atlas_db,
         deps=ReleaseDeps(
+            storage_root=".",
             store=object_store,
             asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
             server_factory=LocalAtlasServerFactory(atlas_db),

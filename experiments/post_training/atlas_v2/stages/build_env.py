@@ -16,6 +16,7 @@ from uuid import UUID
 from finestore.rl.status_taxonomy import ExclusionReason
 from pydantic import ValidationError
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.backends.daytona.admission import matches_daytona, validate_dockerfile
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
 from shellbox.backends.local.machine import ROOT_IMAGE_USERS, LocalMachineFactory
@@ -37,7 +38,6 @@ from taskcompendium.models import EnvironmentRequirements
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STARTUP_TIMEOUT,
-    DEFAULT_STORAGE_ROOT,
     DOWNSTREAM_CASCADE,
     TASKCOMPENDIUM_SPEC_KEY,
     ExecutionMode,
@@ -53,13 +53,12 @@ from experiments.post_training.task_curation.environment import (
     dockerfile_instructions,
     dockerfile_lines,
 )
-from experiments.post_training.task_curation.environment_fidelity import FROM as DOCKERFILE_FROM_RE
+from experiments.post_training.task_curation.environment_fidelity import DOCKERFILE_FROM as DOCKERFILE_FROM_RE
 
 BUILD_ENV_LEASE_TTL = 3600
 STARTUP_TIMEOUT_SAFETY_FACTOR = 1.5
 
 _PINNED_DIGEST_RE = re.compile(r"[^\s]+@sha256:[0-9a-f]{64}")
-_DOCKERFILE_ADD_RE = re.compile(r"^\s*ADD(?:\s|$)", re.IGNORECASE | re.MULTILINE)
 _AGENT_MACHINE_FORBIDDEN_KEYS = frozenset({"environment", "collect", "artifacts"})
 
 
@@ -332,37 +331,11 @@ def _local_matches_on_platform(spec: MachineSpec, platform: TargetPlatform) -> b
     return LocalMachineFactory().matches(spec)
 
 
-def _daytona_matches(spec: MachineSpec) -> bool:
-    """Static Daytona admission check mirroring DaytonaMachineFactory.matches without importing the optional SDK."""
-    source = spec.source
-    if not isinstance(source, DockerfileSource | DockerBuildContext | RegistryImage):
-        return False
-    user = spec.required_command_user
-    if user is not None and user not in ROOT_IMAGE_USERS and ":" in user:
-        return False
-    if spec.network is NetworkPolicy.DENY and MachineCapability.NETWORK in spec.capabilities:
-        return False
-    if isinstance(source, DockerBuildContext):
-        dockerfile_text = _decode_build_context_dockerfile(source)
-        if dockerfile_text is None or _DOCKERFILE_ADD_RE.search(dockerfile_text) is not None:
-            return False
-    reference = source.reference if isinstance(source, RegistryImage) else None
-    return matches_execution_requirements(
-        spec,
-        capabilities=LINUX_PROCESS_CAPABILITIES
-        | MachineCapability.CUSTOM_USER
-        | MachineCapability.ISOLATED_LOOPBACK
-        | MachineCapability.NETWORK_CUTOFF,
-        image_reference=reference,
-        backend=Backend.DAYTONA,
-    )
-
-
 def _backend_matches(backend: Backend, spec: MachineSpec, platform: TargetPlatform) -> bool:
     if backend is Backend.SHELLSIM:
         return ShellSimMachineFactory().matches(spec)
     if backend is Backend.DAYTONA:
-        return _daytona_matches(spec)
+        return matches_daytona(spec)
     if backend is Backend.LOCAL:
         return _local_matches_on_platform(spec, platform)
     if backend is Backend.DOCKER:
@@ -555,7 +528,11 @@ def _classify_admission_failure(
         return "network_policy_conflict"
     if isinstance(spec.source, DockerBuildContext):
         dockerfile_text = _decode_build_context_dockerfile(spec.source)
-        if dockerfile_text is None or _DOCKERFILE_ADD_RE.search(dockerfile_text) is not None:
+        if dockerfile_text is None:
+            return "image_hygiene"
+        try:
+            validate_dockerfile(dockerfile_text)
+        except UnsupportedMachineSpec:
             return "image_hygiene"
     return "backend_admission"
 
@@ -889,7 +866,7 @@ def run_build_env(
     iris_job_id: str | None,
     stage_commit_sha: str,
     build_mode: ExecutionMode = ExecutionMode.PERMISSIVE,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
     admission_profiles: Sequence[ShellboxAdmissionProfile] = DEFAULT_ADMISSION_PROFILES,
     start_prober: BackendStartProber | None = None,
 ) -> StageReceipt:
@@ -921,6 +898,9 @@ def run_build_env(
 
         # Gate 5A: Multi-platform Shellbox admission + static launch-readiness hygiene across all tasks.
         admission = check_shellbox_admission(tasks, profiles=admission_profiles)
+        env_dropped_ids = {failure.task_id for failure in admission.failures}
+        admitted_tasks = [task for task in tasks if task.task_id not in env_dropped_ids]
+        admission_report: dict[str, Any] = {}
         if not admission.passed:
             report_path = str(
                 StoragePath.parse(storage_root) / "envs" / slug(source_id) / str(run_id) / "admission-report.json"
@@ -929,6 +909,12 @@ def run_build_env(
                 report_path,
                 {"admission": admission.summary()},
             )
+            admission_report = {
+                "admission": admission.summary(),
+                "admission_report_uri": report_uri,
+                "admission_report_sha256": report_sha256,
+            }
+        if not admission.passed and (build_mode == ExecutionMode.STRICT or not admitted_tasks):
             return commit_stage_exclusion(
                 db=db,
                 lock=lock,
@@ -939,22 +925,19 @@ def run_build_env(
                 output_ref={
                     "kind": "admission_failed",
                     "build_mode": build_mode.value,
-                    "admission": admission.summary(),
-                    "admission_report_uri": report_uri,
-                    "admission_report_sha256": report_sha256,
+                    **admission_report,
                     "retained_tasks": 0,
                 },
                 exclusion_reason=ExclusionReason.SHELLBOX_ADMISSION_FAILED,
             )
 
         # Gate 5B: Dockerfile static checks, Daytona builds, and cold-start timing.
-        unique_envs = _extract_unique_envs(tasks)
+        unique_envs = _extract_unique_envs(admitted_tasks)
         all_results: list[EnvBuildResult] = []
         ready_envs: list[EnvBuildResult] = []
         failed_envs: list[EnvBuildResult] = []
         builds_uri: str | None = None
         builds_sha256: str | None = None
-        env_dropped_ids: set[str] = set()
 
         if unique_envs:
             partitioned = _build_and_partition_envs(
@@ -964,9 +947,11 @@ def run_build_env(
             )
             all_results, ready_envs, failed_envs = partitioned.all_results, partitioned.ready, partitioned.failed
             ready_digests = {r.env_digest for r in ready_envs}
-            env_dropped_ids = {
-                t.task_id for t in tasks if t.env_digest is not None and t.env_digest not in ready_digests
-            }
+            env_dropped_ids.update(
+                task.task_id
+                for task in admitted_tasks
+                if task.env_digest is not None and task.env_digest not in ready_digests
+            )
             builds_path = str(
                 StoragePath.parse(storage_root) / "envs" / slug(source_id) / str(run_id) / "env-builds.parquet"
             )
@@ -1074,6 +1059,7 @@ def run_build_env(
         output_ref: dict[str, Any] = {
             "disposition": "pass",
             "kind": kind,
+            **admission_report,
             "build_mode": build_mode.value,
             "admission_platforms": list(admission.platforms_checked),
             "unique_envs": len(unique_envs),

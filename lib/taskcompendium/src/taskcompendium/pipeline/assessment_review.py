@@ -30,7 +30,6 @@ from taskcompendium.pipeline.models import ReviewStatus
 from taskcompendium.pipeline.query_cache import cached_request_output
 from taskcompendium.pipeline.review import DEFAULT_REVIEW_RETRY_MAX_TOKENS
 from taskcompendium.pipeline.review_requests import RequestOutput, TypedBatchRecord, typed_batch_records
-from taskcompendium.task_key import format_task_key
 
 ASSESSMENT_RUBRIC = """Assess the quality of this RL task from the supplied evidence.
 Return one assess_task tool call. Check answerability, missing context, reference consistency,
@@ -58,7 +57,6 @@ TOOL_NAME = "assess_task"
 GRADE_SCHEMA = pa.schema(
     [
         ("task_id", pa.string()),
-        ("task_key", pa.string()),
         ("cohort", pa.string()),
         ("status", pa.string()),
         ("verdict", pa.string()),
@@ -265,10 +263,8 @@ def _grade_shard(
         for record in assessment_records(result.output, pending, coerced=coerced):
             value = record.value
             packet = packets[record.task_id]
-            task_key = packet.get("task_key") or format_task_key(str(curation["source"]), record.task_id)
             grades[record.task_id] = {
                 "task_id": record.task_id,
-                "task_key": task_key,
                 "cohort": packet["cohort"],
                 "status": ReviewStatus.REVIEWED if value is not None else ReviewStatus.UNAVAILABLE,
                 "verdict": value.verdict if value is not None else Verdict.UNKNOWN,

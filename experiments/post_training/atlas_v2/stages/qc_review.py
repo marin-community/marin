@@ -12,7 +12,6 @@ from taskcompendium.task_key import format_task_key
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     ExecutionMode,
     PrerequisiteMissingError,
     QcTier,
@@ -60,7 +59,7 @@ def run_qc_review(
     qc_tier: QcTier = QcTier.SAMPLE,
     qc_mode: ExecutionMode = ExecutionMode.PERMISSIVE,
     sample_size: int = DEFAULT_QC_SAMPLE_SIZE,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
 ) -> StageReceipt:
     """Execute Stage 7 (qc_review) atomically. Hard rule: QC never excludes a source."""
     with db.stage_lease(

@@ -22,6 +22,11 @@ reference keys step directory with `--decon-keys-path`. The keys, pinned
 must exist under `s3://marin-us-east-02a/marin` before ingestion starts. Datakit
 schedules scoring on H100 workers in the same cluster.
 
+The worker requires a registered conversion recipe and an explicit storage
+root. Converted Parquet stores the TaskCompendium task in `task_json`.
+Sandbox grader controls use a fresh Shellbox context for each trial. Judge
+controls use the configured LLM endpoint.
+
 `--decon-text-field` selects the task column and defaults to `prompt`. The
 decontamination receipt records the column, keys, scorer version, and cutoff.
 Permissive mode removes flagged tasks. Strict mode excludes a source with any
@@ -59,6 +64,7 @@ Use the same SQLite database for commands that inspect or change an existing cat
 
 ```bash
 atlas_db=/tmp/atlas_v2.db
+atlas_store=/tmp/atlas-v2-artifacts
 
 # Plan work and inspect one source in an existing catalog.
 uv run python -m experiments.post_training.atlas_v2.cli plan --dsn "$atlas_db" --all
@@ -66,7 +72,7 @@ uv run python -m experiments.post_training.atlas_v2.cli status --dsn "$atlas_db"
 
 # Revoke from one stage or prune tasks flagged by a stored QC panel.
 uv run python -m experiments.post_training.atlas_v2.cli revoke --dsn "$atlas_db" --source AI-MO:numina_math --stage convert --reason "converter update"
-uv run python -m experiments.post_training.atlas_v2.cli qc-drop --dsn "$atlas_db" --source AI-MO:numina_math
+uv run python -m experiments.post_training.atlas_v2.cli qc-drop --dsn "$atlas_db" --storage-root "$atlas_store" --source AI-MO:numina_math
 ```
 
 Use `project-load --load-id` with a frozen load ID to inspect its API projection.
@@ -75,4 +81,6 @@ to check schema mapping. It uses recorded verdicts as inputs to the replay.
 The default reference is the hosted Atlas applet with the legacy
 `atlas_source_registry` installed by the `m0005` migration. Pass
 `--reference-json` to replay a saved reference without Marina access.
+Available rows require a recorded grader type and sharing mode, QC verdict,
+issue rate, panel URI and panel digest.
 [Atlas stage audit and deployed schema](https://github.com/marin-community/marin/blob/024ef236ccf6775627dc42563fd03476d6917bea/docs/references/atlas-stage-audit.md#live-migration-verification).

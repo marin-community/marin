@@ -4,7 +4,6 @@
 """Concrete Stage 5 Daytona EnvBuilder and Stage 6 concurrent RuntimeControlExecutor adapters."""
 
 import asyncio
-import os
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
@@ -87,7 +86,7 @@ def _build_snapshot_sandbox_params(snapshot_name: str) -> Any:
 
 
 class DaytonaSdkBuildBackend:
-    """Concrete DaytonaBuildBackend reusing shellbox.backends.daytona.snapshot.ensure_snapshot."""
+    """Build a Dockerfile as a Daytona snapshot and time a cold start."""
 
     def __init__(
         self,
@@ -157,7 +156,7 @@ class DaytonaSdkBuildBackend:
 
 
 class DaytonaEnvBuilder:
-    """Stage 5 EnvBuilder adapter delegating to a DaytonaBuildBackend."""
+    """Report Daytona build and cold-start timing for an Atlas environment."""
 
     def __init__(self, backend: DaytonaBuildBackend) -> None:
         self._backend = backend
@@ -206,7 +205,7 @@ class DaytonaStartProber:
         machine = None
         try:
             async with asyncio.timeout(target.declared_startup_timeout):
-                spec = await asyncio.to_thread(resolve_host_environment, target.requirements, spec, os.environ)
+                spec = await asyncio.to_thread(resolve_host_environment, target.requirements, spec, {})
                 machine = await self._factory.create(spec)
                 for index, command in enumerate(
                     setup_commands(target.requirements, spec, timeout=spec.startup_timeout, env=spec.env)

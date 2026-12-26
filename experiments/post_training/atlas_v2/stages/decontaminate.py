@@ -14,7 +14,6 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     ExecutionMode,
     PrerequisiteMissingError,
     StageName,
@@ -74,7 +73,7 @@ def run_decontaminate(
     iris_job_id: str | None,
     stage_commit_sha: str,
     decontam_mode: ExecutionMode = ExecutionMode.PERMISSIVE,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
 ) -> StageReceipt:
     """Scan retained tasks and commit the configured exclusion or remediation."""
     with db.stage_lease(

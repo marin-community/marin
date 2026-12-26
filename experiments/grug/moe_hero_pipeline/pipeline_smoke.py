@@ -32,7 +32,7 @@ from levanter.data.text.examples import GrugLmExample
 from levanter.pipeline import reshape_batch_into_microbatches
 from levanter.schedule import BatchSchedule
 from levanter.store.jagged_array import set_jagged_array_read_cache_bytes
-from levanter.utils.jax_utils import barrier_sync_named, multihost_allgather_sync
+from levanter.utils.multihost import barrier_sync_named, multihost_allgather_sync
 from levanter.utils.thread_utils import blocking_wait
 from marin.execution.lazy import StepContext
 

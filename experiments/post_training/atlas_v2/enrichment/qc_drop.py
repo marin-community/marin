@@ -8,7 +8,7 @@ Supports two drop-QC approaches:
   verdicts, joins each evidence row to its task row by canonical ``TaskKey``
   (``<source_id>::<task_id>``), and drops rows matching ``drop_verdicts``
   (default ``bad`` / ``some_issues``).
-- ``math_grader_replies``: runs PR #12956 per-task math-grader reply checks
+- ``math_grader_replies``: runs per-task math-grader reply checks
   over eligible in-process Verifyit math tasks in ``tasks.parquet`` and drops
   rows whose grader fails any control check.
 
@@ -29,7 +29,6 @@ from taskcompendium.task_key import parse_task_key
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.enrichment.math_grader_qc import evaluate_math_grader_replies
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     IntegrityError,
     PrerequisiteMissingError,
     RevocationEvent,
@@ -43,6 +42,7 @@ from experiments.post_training.atlas_v2.stages.dedup import (
     DEFAULT_DEDUP_VERSION,
     dedup_fingerprint_and_tag,
     dedup_output_ref,
+    qc_drop_task_digest,
     write_dedup_outputs,
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
@@ -132,7 +132,7 @@ def run_qc_drop(
     drop_verdicts: tuple[str, ...] = DEFAULT_DROP_VERDICTS,
     run_id: UUID | None = None,
     iris_job_id: str | None = None,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
 ) -> QcDropResult:
     """Prune known-defective task rows from an Available source's tasks.parquet and hand off to atlas-improve.
 
@@ -250,6 +250,9 @@ def run_qc_drop(
     retained_tasks = [t for t in parent_tasks if t.task_id not in dropped_task_ids]
     if not retained_tasks:
         raise IntegrityError("qc_drop would drop 100% of the source's tasks; refusing to prune an empty retained set")
+    dropped_task_digests = {
+        task.task_id: qc_drop_task_digest(task) for task in parent_tasks if task.task_id in dropped_task_ids
+    }
 
     dedup_out = dedup_fingerprint_and_tag(retained_tasks)
     out_prefix = str(StoragePath.parse(storage_root) / "qc_drop" / slug(source_id) / str(effective_run_id))
@@ -258,6 +261,7 @@ def run_qc_drop(
         "source_id": source_id,
         "approach": approach.value,
         "dropped_task_keys": sorted(dropped_keys),
+        "dropped_task_digests": dropped_task_digests,
         "dropped_count": len(dropped_keys),
         "parent_dedup_receipt_id": str(parent_receipt.receipt_id),
         "parent_tasks_sha256": str(parent_receipt.output_ref["tasks_sha256"]),
@@ -277,6 +281,11 @@ def run_qc_drop(
         ttl=QC_DROP_LEASE_TTL,
     ) as lock:
         with db.transaction() as tx:
+            current = tx.get_valid_receipts(source_id, stages=required)
+            if any(current.get(stage) != receipts[stage] for stage in required):
+                raise PrerequisiteMissingError(
+                    f"{source_id!r} receipts changed during QC pruning. Retry with current evidence."
+                )
             revocation_event = tx.revoke_stages(
                 source_id=source_id,
                 stages=[StageName.DEDUP],
@@ -302,6 +311,7 @@ def run_qc_drop(
                     "drop_list_uri": drop_list_uri,
                     "drop_list_sha256": drop_list_sha256,
                     "dropped_task_keys": sorted(dropped_keys),
+                    "dropped_task_digests": dropped_task_digests,
                     "dropped_count": len(dropped_keys),
                     "parent_dedup_receipt_id": str(parent_receipt.receipt_id),
                     "dedup_version": DEFAULT_DEDUP_VERSION,

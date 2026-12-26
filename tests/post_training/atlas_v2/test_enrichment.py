@@ -50,6 +50,7 @@ from tests.post_training.atlas_v2.support import (
     FakeTriageJudge,
     make_per_source_deps,
     make_source,
+    recorded_available_source,
     write_jsonl_fixture,
 )
 
@@ -98,7 +99,7 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
     # Guard: editing a prompt or adding a brand-new task MUST raise IntegrityError.
     tampered_task = TaskSpec(
         task_id="t1",
-        prompt="EDITED prompt alpha",
+        prompt="fix Bug alpha",
         grader_type=GraderType.RULE_BASED,
         grader_config={"answer": "patch_a"},
         dockerfile=shared_dockerfile,
@@ -106,6 +107,7 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
     )
     with pytest.raises(IntegrityError):
         run_env_condense(
+            storage_root=".",
             db=atlas_db,
             store=object_store,
             env_builder=FakeEnvBuilder(),
@@ -119,7 +121,7 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
             git_ancestor_fn=lambda a, b: True,
         )
 
-    # Valid condensation: pure Dockerfile swap + dropping uncondensable row t2.
+    # The second Dockerfile fails to build after static admission.
     valid_child_task = TaskSpec(
         task_id="t1",
         prompt="Fix bug alpha",
@@ -128,15 +130,25 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
         dockerfile=shared_dockerfile,
         declared_startup_timeout=30.0,
     )
+    failed_child_task = TaskSpec(
+        task_id="t2",
+        prompt="Fix bug beta",
+        grader_type=GraderType.RULE_BASED,
+        grader_config={"answer": "patch_b"},
+        dockerfile="FROM python:3.12-slim\nRUN false",
+        declared_startup_timeout=30.0,
+    )
+    assert failed_child_task.env_digest is not None
     result = run_env_condense(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
-        env_builder=FakeEnvBuilder(),
+        env_builder=FakeEnvBuilder(fail_digests={failed_child_task.env_digest}),
         runtime_runner=FakeRuntimeRunner(),
         triage_judge=FakeTriageJudge(),
         parent_source_id=parent.source_id,
         child_source=child,
-        condensed_tasks=[valid_child_task],
+        condensed_tasks=[valid_child_task, failed_child_task],
         main_commit_sha="1" * 40,
         stage_commit_sha="1" * 40,
         git_ancestor_fn=lambda a, b: True,
@@ -164,6 +176,11 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
     rows = {row.source_id: row for row in atlas_db.list_load_sources(snapshot.load_id)}
     assert rows[child.source_id].duplicate_group_id == rows[parent.source_id].duplicate_group_id == result.group_id
     assert rows[child.source_id].relation == "env_condense_fork"
+    child_row = rows[child.source_id]
+    assert child_row.grading_environment is not None
+    assert child_row.grading_environment["assessed_tasks"] == 1
+    output = object_store.read_parquet_verified(child_row.final_tasks_uri, child_row.final_tasks_sha256)
+    assert [task["task_id"] for task in output] == ["t1"]
 
     # Revoking the parent's license cascades automatically to the derived child and demotes it!
     revoke_source(atlas_db, source_id=parent.source_id, stage=StageName.LICENSE_CHECK, reason="parent license banned")
@@ -309,7 +326,7 @@ def test_projection_roundtrips_multi_status_clean_room_snapshot_and_cli(tmp_path
     db_file = tmp_path / "atlas_proj.sqlite"
     db = LocalAtlasDb(db_file)
     snapshots = [
-        LiveSourceSnapshot(source_id="src/avail", status=SourceStatus.AVAILABLE, task_count=100),
+        recorded_available_source(source_id="src/avail", task_count=100),
         LiveSourceSnapshot(source_id="src/excl", status=SourceStatus.EXCLUDED, primary_exclusion_reason="license-ban"),
         LiveSourceSnapshot(
             source_id="src/pend",

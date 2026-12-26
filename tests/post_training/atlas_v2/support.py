@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from experiments.post_training.atlas_v2.clean_room import LiveSourceSnapshot
 from experiments.post_training.atlas_v2.models import (
     ControlMode,
     ConverterSpec,
@@ -19,6 +20,7 @@ from experiments.post_training.atlas_v2.models import (
     GraderType,
     RLSource,
     SourceFormat,
+    SourceStatus,
     StageModes,
     TaskSpec,
     TriageClassification,
@@ -43,6 +45,23 @@ from experiments.post_training.atlas_v2.stages.runtime_check import (
     TriageSummary,
 )
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
+
+
+def recorded_available_source(
+    *, source_id: str, task_count: int, grading_environment: dict[str, Any] | None = None
+) -> LiveSourceSnapshot:
+    return LiveSourceSnapshot(
+        source_id=source_id,
+        status=SourceStatus.AVAILABLE,
+        task_count=task_count,
+        grader_type=GraderType.RULE_BASED.value,
+        shared_vs_separate_grader="shared",
+        grading_environment=grading_environment,
+        qc_verdict="GOOD",
+        qc_issue_rate=0.0,
+        qc_panel_uri=f"file:///fixtures/{source_id}/review.parquet",
+        qc_panel_sha256="a" * 64,
+    )
 
 
 class FakeClock:
@@ -263,6 +282,7 @@ def make_per_source_deps(
         return commit_sha in on_main_commits or commit_sha == main_sha
 
     return PerSourceDeps(
+        storage_root=".",
         store=store,
         license_fetcher=StaticLicenseFetcher(licenses_by_repo),
         upstream_fetcher=LocalDirectoryUpstreamFetcher(fixtures_by_repo),
@@ -283,6 +303,7 @@ def make_release_deps(
     api_prober: FakeApiProber | None = None,
 ) -> ReleaseDeps:
     return ReleaseDeps(
+        storage_root=".",
         store=store,
         asset_validator=asset_validator or FakeStaticAssetValidator(),
         server_factory=FakeEphemeralServerFactory(),

@@ -361,9 +361,11 @@ def test_admission_rejects_unpinned_image_and_bad_docker_build() -> None:
         assert any(f.failure_class == "image_hygiene" for f in res.failures)
 
 
-def test_stage5_build_env_excludes_static_admission_failure_before_probe(
+@pytest.mark.parametrize("build_mode", [ExecutionMode.STRICT, ExecutionMode.PERMISSIVE])
+def test_stage5_build_env_applies_policy_to_mixed_static_admission(
     atlas_db: LocalAtlasDb,
     object_store: LocalObjectStore,
+    build_mode: ExecutionMode,
 ) -> None:
     source_id = "nemotron/math-tir-local"
     _seed_stage5_prereqs(
@@ -379,11 +381,21 @@ def test_stage5_build_env_excludes_static_admission_failure_before_probe(
                     "required_backend": "local",
                     "network": "deny",
                 },
-            )
+            ),
+            _task_with_spec(
+                task_id="math_tir_good",
+                task_env={
+                    "command_semantics": "linux_process",
+                    "docker_image": _MATH_TIR_IMAGE,
+                    "required_backend": "daytona",
+                    "network": "deny",
+                },
+            ),
         ],
     )
     prober = _RecordingStartProber()
     receipt = run_build_env(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         builder=FakeEnvBuilder(),
@@ -391,11 +403,18 @@ def test_stage5_build_env_excludes_static_admission_failure_before_probe(
         run_id=uuid4(),
         iris_job_id=None,
         stage_commit_sha="1" * 40,
+        build_mode=build_mode,
         start_prober=prober,
     )
+    assert receipt.output_ref["admission"]["failure_count"] >= 1
+    if build_mode == ExecutionMode.PERMISSIVE:
+        assert receipt.output_ref["disposition"] == "pass"
+        assert receipt.output_ref["dropped_task_ids"] == ["math_tir_bad"]
+        assert receipt.output_ref["retained_tasks"] == 1
+        assert len(prober.probed_targets) == 1
+        return
     assert prober.probed_targets == []
     assert receipt.output_ref["disposition"] == "failed"
-    assert receipt.output_ref["admission"]["failure_count"] >= 1
     row = atlas_db.get_registry_row(source_id)
     assert row is not None
     assert row.status == SourceStatus.EXCLUDED
@@ -439,6 +458,7 @@ def test_stage5_build_env_excludes_oversized_daytona_snapshot_and_deduplicates_p
         }
     )
     bad_receipt = run_build_env(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         builder=FakeEnvBuilder(),
@@ -479,6 +499,7 @@ def test_stage5_build_env_excludes_oversized_daytona_snapshot_and_deduplicates_p
     )
     healthy_prober = _RecordingStartProber()
     good_receipt = run_build_env(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         builder=FakeEnvBuilder(),
@@ -525,6 +546,7 @@ def test_stage5_build_env_strict_excludes_on_probe_timeout_undersized(
         }
     )
     receipt = run_build_env(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         builder=FakeEnvBuilder(),

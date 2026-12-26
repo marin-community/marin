@@ -660,6 +660,8 @@ class AtlasDb(Protocol):
 
     def get_valid_receipt(self, source_id: str, stage: StageName) -> StageReceipt | None: ...
 
+    def list_stage_receipts(self, source_id: str, stage: StageName) -> list[StageReceipt]: ...
+
     def get_valid_receipts(
         self,
         source_id: str,
@@ -1216,10 +1218,7 @@ class _SqlAtlasTx:
         if qc is None:
             return None, None, None, None
         raw_result = qc.output_ref.get("qc_result") or qc.output_ref.get("verdict")
-        try:
-            qc_result = normalize_qc_result(str(raw_result)) if raw_result is not None else None
-        except ValueError:
-            qc_result = None
+        qc_result = normalize_qc_result(str(raw_result)) if raw_result is not None else None
         raw_rate = qc.output_ref.get("issue_rate")
         qc_issue_rate = float(raw_rate) if isinstance(raw_rate, int | float) and not isinstance(raw_rate, bool) else None
         raw_uri = qc.output_ref.get("panel_uri")
@@ -1653,6 +1652,16 @@ class SqlAtlasDb:
 
     def get_valid_receipt(self, source_id: str, stage: StageName) -> StageReceipt | None:
         return self.get_valid_receipts(source_id, [stage]).get(stage)
+
+    def list_stage_receipts(self, source_id: str, stage: StageName) -> list[StageReceipt]:
+        table = TABLES["stage_receipts"]
+        with self._mutex, self._engine.connect() as connection:
+            rows = connection.execute(
+                select(table)
+                .where(table.c.source_id == source_id, table.c.stage == stage.value)
+                .order_by(table.c.created_at, table.c.receipt_id)
+            ).mappings()
+            return [_decode_stage_receipt(row) for row in rows]
 
     def get_valid_receipts(
         self,

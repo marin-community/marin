@@ -6,7 +6,7 @@
 import json
 import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,10 @@ import click
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection
+from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
+from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.post_training.atlas_v2.adapters.datakit_decontamination import (
     DEFAULT_TEXT_FIELD,
@@ -45,7 +49,6 @@ from experiments.post_training.atlas_v2.adapters.source_specs import (
 )
 from experiments.post_training.atlas_v2.db import POSTGRES_DSN_PREFIXES, AtlasDb, open_atlas_db
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     GroupedActionItem,
     RLSource,
     RunVerb,
@@ -81,6 +84,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
 
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
+DRY_RUN_JUDGE_MODEL = "atlas-v2-noop"
 
 
 @dataclass(frozen=True)
@@ -195,7 +199,7 @@ class NoopBackendStartProber:
 class NoopTriageJudge:
     """Dry-run Stage 6 FailureTriageJudge for clean-room and local worker runs."""
 
-    model_pin = "atlas-v2-noop"
+    model_pin = DRY_RUN_JUDGE_MODEL
 
     def judge(self, *, failures: list[ControlFailure], backend: str) -> TriageSummary:
         return TriageSummary()
@@ -204,7 +208,7 @@ class NoopTriageJudge:
 class NoopQcJudge:
     """Dry-run Stage 7 QcJudgeClient for clean-room and local worker runs."""
 
-    model_id = "atlas-v2-noop"
+    model_id = DRY_RUN_JUDGE_MODEL
 
     def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment:
         return QcPanelJudgment(verdict="Good", rows=[{"task_id": t.task_id, "defective": False} for t in tasks])
@@ -213,7 +217,7 @@ class NoopQcJudge:
 @click.command(name="iris-worker")
 @click.option("--source", "source_ids", multiple=True, required=True, help="origin/main source_id(s) to ingest.")
 @click.option("--dsn", default=":memory:", show_default=True, help="PostgreSQL DSN or local SQLite path.")
-@click.option("--storage-root", default=DEFAULT_STORAGE_ROOT, show_default=True, help="Object storage root URI/path.")
+@click.option("--storage-root", required=True, help="Object storage root URI/path.")
 @click.option("--decon-keys-path", help="Pre-built regional Datakit reference-keys artifact directory.")
 @click.option("--decon-text-field", default=DEFAULT_TEXT_FIELD, show_default=True, help="Task Parquet column to scan.")
 @click.option("--iris-job-id", default=None, help="Explicit Iris job ID (defaults to IRIS_JOB_ID env var at CLI).")
@@ -250,6 +254,16 @@ def main(
     if dry_run and StoragePath(storage_root).is_remote:
         raise click.UsageError("--dry-run requires a local --storage-root")
 
+    raw_map = all_sources()
+    missing = [sid for sid in source_ids if sid not in raw_map]
+    if missing:
+        raise click.ClickException(f"Unknown source IDs: {missing}")
+    selected_raw = {sid: raw_map[sid] for sid in source_ids}
+    if not dry_run:
+        unsupported = [sid for sid, source in selected_raw.items() if not isinstance(source.config, CurationRecipe)]
+        if unsupported:
+            raise click.UsageError(f"Production ingestion requires a task-curation recipe for {unsupported}")
+
     git_sha = current_git_sha()
     main_git_sha = git_sha
     if not dry_run:
@@ -283,6 +297,8 @@ def main(
     start_prober: BackendStartProber
     triage_judge: FailureTriageJudge
     qc_judge: QcJudgeClient
+    open_control_machines: Callable[[], ShellboxContext] | None = None
+    grader_judge: JudgeConnection | None = None
     if dry_run:
         env_builder = NoopEnvBuilder()
         start_prober = NoopBackendStartProber()
@@ -309,17 +325,16 @@ def main(
         env_builder = DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=daytona_client_factory))
         from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
 
-        start_prober = DaytonaStartProber(DaytonaMachineFactory(client_factory=daytona_client_factory))
+        daytona_factory = DaytonaMachineFactory(client_factory=daytona_client_factory)
+        start_prober = DaytonaStartProber(daytona_factory)
         triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=llm_model)
         qc_judge = QcPanelJudge(chat_client, model_id=llm_model)
+        grader_judge = JudgeConnection(llm_base_url, effective_llm_key, default_model=llm_model)
 
-    raw_map = all_sources()
+        def control_context() -> ShellboxContext:
+            return ShellboxContext((ShellSimMachineFactory(), daytona_factory, LocalMachineFactory()))
 
-    missing = [sid for sid in source_ids if sid not in raw_map]
-    if missing:
-        raise click.ClickException(f"Unknown origin/main source_id(s): {missing}")
-
-    selected_raw = {sid: raw_map[sid] for sid in source_ids}
+        open_control_machines = control_context
     specs = [convert_rl_data_source(selected_raw[sid], spec_commit_sha=git_sha) for sid in source_ids]
     licenses_by_repo = {spec.upstream.repo: declaration_license_ids(selected_raw[spec.source_id]) for spec in specs}
 
@@ -340,7 +355,11 @@ def main(
         upstream_fetcher=upstream_fetcher,
         env_builder=env_builder,
         start_prober=start_prober,
-        runtime_runner=TaskCompendiumControlExecutor(controls_by_source=controls_by_source),
+        runtime_runner=TaskCompendiumControlExecutor(
+            controls_by_source=controls_by_source,
+            open_machines=open_control_machines,
+            judge_connection=grader_judge,
+        ),
         triage_judge=triage_judge,
         qc_judge=qc_judge,
         decontaminator=decontaminator,

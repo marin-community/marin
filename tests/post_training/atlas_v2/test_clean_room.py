@@ -20,16 +20,14 @@ from experiments.post_training.atlas_v2.models import (
     SourceStatus,
     StageName,
 )
+from tests.post_training.atlas_v2.support import recorded_available_source
 
 
 def _synthetic_catalog() -> list[LiveSourceSnapshot]:
     return [
-        LiveSourceSnapshot(
+        recorded_available_source(
             source_id="src/avail-math",
-            status=SourceStatus.AVAILABLE,
             task_count=1250,
-            spdx_licenses=("Apache-2.0",),
-            qc_verdict="Good",
         ),
         LiveSourceSnapshot(
             source_id="src/excl-license-ban",
