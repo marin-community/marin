@@ -3,8 +3,10 @@
 
 """Control submissions check a grader through the grading path that rollouts use."""
 
+import asyncio
 import json
 import tarfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -13,7 +15,7 @@ from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.image import RegistryImage
+from shellbox.image import RegistryImage, TaskResource
 from shellbox.machine import (
     Backend,
     Command,
@@ -250,6 +252,51 @@ def test_grader_that_rewards_an_empty_submission_marks_the_task_defective():
 def test_unavailable_grading_machines_are_infrastructure_errors(golden, check):
     controls = Controls(golden=golden)
     assert checks(file_task(), controls, ShellboxContext((UnavailableImages(),))) == {check: CheckStatus.INFRA_ERROR}
+
+
+@dataclass
+class HangingMachine:
+    """A started guest whose commands never answer, as a stalled provider leaves it."""
+
+    async def run(self, command: Command) -> Result:
+        await asyncio.sleep(3600)
+        raise AssertionError("a guest that never answers cannot produce a result")
+
+    async def upload(self, source: Path, target: str) -> None:
+        pass
+
+    async def upload_resource(self, resource: TaskResource) -> None:
+        pass
+
+    async def download(self, source: str, target: Path) -> None:
+        raise AssertionError("a guest that never answers cannot be read")
+
+    async def close(self) -> None:
+        pass
+
+
+@dataclass
+class HangingImages(DockerMachineFactory):
+    backend = Backend.DOCKER
+    created: list[HangingMachine] = field(default_factory=list)
+
+    async def create(self, spec: MachineSpec) -> HangingMachine:
+        machine = HangingMachine()
+        self.created.append(machine)
+        return machine
+
+
+def test_control_trial_deadline_ends_a_trial_whose_guest_never_answers():
+    """A toolbox request that never returns must not park the stage that owns the trial."""
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        run_controls(
+            file_task(),
+            controls=Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh")),
+            machines=ShellboxContext((HangingImages(),)),
+            timeout=0.25,
+        )
+    assert time.monotonic() - started < 10
 
 
 def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_path):

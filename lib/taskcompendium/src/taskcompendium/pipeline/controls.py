@@ -171,8 +171,16 @@ def _control_trial(
     controls: Controls,
     open_machines: Callable[[], ShellboxContext] | None,
     judge_connection: JudgeConnection | None,
+    timeout: float | None = None,
 ) -> VerificationReport:
-    return asyncio.run(_control_checks(task, controls, open_machines, judge_connection))
+    """Run one trial under a deadline, so a guest that never answers cannot park it.
+
+    A provider request that never returns leaves the trial's event loop with no pending work
+    and no scheduled deadline of its own, which stalls every task behind it in the same stage.
+    ``timeout`` bounds the whole trial; expiry raises ``TimeoutError``.
+    """
+    checks = _control_checks(task, controls, open_machines, judge_connection)
+    return asyncio.run(asyncio.wait_for(checks, timeout))
 
 
 def run_controls(
@@ -181,6 +189,7 @@ def run_controls(
     controls: Controls,
     machines: ShellboxContext | None,
     judge_connection: JudgeConnection | None = None,
+    timeout: float | None = None,
 ) -> VerificationReport:
     """Run one control trial and close the context when sandbox grading uses it."""
     return _control_trial(
@@ -188,6 +197,7 @@ def run_controls(
         controls=controls,
         open_machines=None if machines is None else lambda: machines,
         judge_connection=judge_connection,
+        timeout=timeout,
     )
 
 

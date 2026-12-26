@@ -5,8 +5,10 @@
 
 import base64
 import hashlib
+import logging
 import re
 import shutil
+import time
 import urllib.request
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -403,6 +405,13 @@ _TACO_HF_IMAGE = (
     "@sha256:dce167c396b99d6e978d675d79bf0c84d3c170c6e7ab9033cb3a9602c9988bf1"
 )
 
+# One control trial's wall clock. A Daytona guest that stops answering leaves the trial's
+# event loop waiting on the toolbox request itself, which carries no deadline of its own; the
+# bound turns that into a typed infra failure instead of a stage that never finishes.
+CONTROL_TRIAL_TIMEOUT = 5400.0
+
+logger = logging.getLogger(__name__)
+
 
 def _rehost_taco_image_to_hf(tc_spec: TaskCompendiumSpec) -> tuple[TaskCompendiumSpec, bool]:
     """Point taco-built-image at the digest-identical private image on cr.hf.co/open-athena."""
@@ -661,15 +670,35 @@ class TaskCompendiumControlExecutor:
                 memory_mb=min(settings.memory_mb, 4096) if settings.memory_mb is not None else None,
                 storage_mb=min(settings.storage_mb, 10240) if settings.storage_mb is not None else None,
             )
+            kind = "oracle" if settings.golden is not None else "noop"
+            logger.info("control trial start: %s %s (%s)", kind, task.task_id, source_id)
+            started = time.monotonic()
             try:
-                return run_controls(
+                checks = run_controls(
                     tc_spec,
                     controls=capped,
                     machines=self._open_machines() if self._open_machines is not None and needs_machines else None,
                     judge_connection=self._judge_connection,
+                    timeout=CONTROL_TRIAL_TIMEOUT,
                 ).checks
             except UnsupportedMachineSpec as error:
-                return [CheckResult(check="sandbox", status=CheckStatus.INFRA_ERROR, detail=str(error))]
+                checks = [CheckResult(check="sandbox", status=CheckStatus.INFRA_ERROR, detail=str(error))]
+            except TimeoutError as error:
+                checks = [
+                    CheckResult(
+                        check="control",
+                        status=CheckStatus.INFRA_ERROR,
+                        detail=f"Control trial exceeded its {CONTROL_TRIAL_TIMEOUT:.0f}s deadline: {error}",
+                    )
+                ]
+            logger.info(
+                "control trial done: %s %s in %.1fs -> %s",
+                kind,
+                task.task_id,
+                time.monotonic() - started,
+                [(check.check, check.status.value) for check in checks],
+            )
+            return checks
 
         checks = trial(replace(controls, golden=None))
         if control_mode == ControlMode.NOOP_AND_ORACLE and controls.golden is not None:
