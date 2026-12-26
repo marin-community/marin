@@ -7,6 +7,7 @@ import pytest
 from finestore.rl.curation import SourceUse
 from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, check_license
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import NetworkPolicy
 from taskcompendium.models import AgentMachine, AnswerType, FileReward, ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -72,6 +73,8 @@ def test_conversion_stages_the_released_task_and_its_own_grader(tmp_path):
 
     environment = task.environment_requirements
     assert environment.docker_image == IMAGE
+    assert environment.network is NetworkPolicy.ALLOW
+    assert environment.offline_after_setup is True
     assert environment.environment_variables["HF_BUCKET"] == "AdithyaSK/jupyter-agent-kaggle-all"
     assert environment.environment_variables["BUCKET_PREFIX"] == "freecodecamp__2016-new-coder-survey-"
     assert "python3 /setup_files/pull_bucket.py /home/user/input" in environment.setup_commands[0]

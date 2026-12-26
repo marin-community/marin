@@ -7,7 +7,8 @@ Each row is one self-contained question over a real Kaggle table: the row names 
 Hugging Face bucket prefix that holds its files, the full agent instruction and the gold answer with
 the release's reward mode and tolerances. Setup stages that prefix into ``/home/user/input`` exactly
 as the release's Harbor suites do, in the publisher's digest-pinned agent image, and the agent writes
-one value to ``/workdir/answer.txt``. The pinned ``grader.py`` decides the reward through its
+one value to ``/workdir/answer.txt``. Setup is the task's only network access: the agent and the
+locally staged grader run offline. The pinned ``grader.py`` decides the reward through its
 exact/numeric/list/symbolic ladder, so no model sits in the reward path. Only the ``train`` split is
 read; ``test``, ``eval``, ``eval_verified`` and ``test_verified`` are held out.
 """
@@ -127,6 +128,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         setup_commands=(f"mkdir -p {WORKSPACE} {INPUT_DIRECTORY} && python3 {PULL_SCRIPT} {INPUT_DIRECTORY}",),
         environment_variables={"HF_BUCKET": bucket, "BUCKET_PREFIX": prefix},
         network=NetworkPolicy.ALLOW,
+        offline_after_setup=True,
         cpus=1,
         memory_mb=1024,
         storage_mb=5120,
