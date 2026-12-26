@@ -152,6 +152,25 @@ def test_serve_config_vllm_args_explicit_flag_wins_over_typed_knob():
     assert args[args.index("--data-parallel-size") + 1] == "4"
 
 
+def test_routed_serve_with_deferred_tensor_parallel_keeps_its_data_parallel_size():
+    # A routed model whose TP is left to the worker lays no serving geometry, so the geometry cannot
+    # supply the global data-parallel size. Without the explicit flag vLLM and the router both fall
+    # back to DP=1, which silently drops multi-rank session routing and the configured capacity.
+    model = ModelConfig(
+        name="routed-deferred-tp-model",
+        location="s3://bucket/model",
+        resource_hint=ResourceHint(gpu={"GB200": 16}, memory="880g"),
+        serve=ServeConfig(data_parallel_size=16, router=VllmRouterConfig(), auto_overrides=False),
+    )
+    choice = AcceleratorChoice(platform=Platform.GPU, gpu_type="GB200", gpu_count=16)
+    config = inference_config_for_model(model, choice, env_vars={}, priority=0)
+
+    assert config.iris.serving_geometry is None
+    assert config.iris.worker_resources.replicas == 1
+    args = config.engine.extra_args
+    assert args[args.index("--data-parallel-size") + 1] == "16"
+
+
 def test_gpu_lowering_emits_no_swap_space_or_trust_remote_code():
     # Regression for the Qwen3-32B catalog failure: the lowering path rendered --swap-space (which the
     # CUDA vLLM fork rejects) and a second --trust-remote-code (the native server already passes one).
