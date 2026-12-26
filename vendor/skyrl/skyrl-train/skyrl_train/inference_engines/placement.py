@@ -2,6 +2,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 import socket
 
+import ray
 import torch
 from ray.util.placement_group import PlacementGroup, placement_group_table
 
@@ -10,7 +11,7 @@ from marinskyrl.inference_placement import (
     InferenceWorkerPlacement,
     validate_inference_replica_topology,
 )
-from skyrl_train.utils import get_reordered_bundle_indices
+from skyrl_train.utils import get_ray_pg_ready_with_timeout, get_reordered_bundle_indices
 from skyrl_train.config.placement_geometry import colocated_engine_bundle_indices
 
 
@@ -36,6 +37,22 @@ def inference_worker_placement(
         pp_rank=pp_rank,
         pp_world_size=pp_world_size,
     )
+
+
+def wait_for_inference_nodes(
+    placement_groups: Sequence[PlacementGroup], *, timeout: int, verify_workers: bool
+) -> tuple[dict[str, str], dict[str, int]]:
+    """Wait for the engine groups, then return live hostnames and GPU counts by Ray node ID."""
+    for pg in placement_groups:
+        get_ray_pg_ready_with_timeout(pg, timeout=timeout)
+    if not verify_workers:
+        return {}, {}
+
+    # Hosts can join Ray while the last group waits for its bundles.
+    live_nodes = [node for node in ray.nodes() if node["Alive"]]
+    hosts = {node["NodeID"]: node["NodeManagerHostname"] for node in live_nodes}
+    capacities = {node["NodeID"]: int(node["Resources"].get("GPU", 0)) for node in live_nodes}
+    return hosts, capacities
 
 
 def inference_bundle_nodes(
@@ -66,7 +83,10 @@ def inference_bundle_nodes(
         bundle_nodes.append([bundles[index] for index in range(per_replica)])
     for node_id, count in Counter(node for nodes in bundle_nodes for node in nodes).items():
         if not node_id or count > node_gpu_capacities.get(node_id, 0):
-            raise ValueError(f"Inference replicas exceed GPU capacity on placement node {node_id}")
+            raise ValueError(
+                f"Inference replicas exceed GPU capacity on placement node {node_id} "
+                f"(bundles={count}, live GPUs={node_gpu_capacities.get(node_id)})"
+            )
     return bundle_nodes
 
 
