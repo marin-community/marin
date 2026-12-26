@@ -4,7 +4,8 @@
 """The SmolDataEnvs declaration converts released rows into graded data-analysis tasks."""
 
 import pytest
-from finestore.rl.licenses import LicenseCheckVerdict, check_license
+from finestore.rl.curation import SourceUse
+from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, check_license
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.models import AgentMachine, AnswerType, FileReward, ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -21,7 +22,7 @@ from experiments.post_training.task_curation.datasets.fineenvs_smoldata import (
     convert,
     sources,
 )
-from experiments.post_training.task_curation.source import TaskFormat
+from experiments.post_training.task_curation.sources import all_sources
 
 INSTRUCTION = (
     "You are a data-analysis agent working in a sandbox.\n\n"
@@ -111,15 +112,10 @@ def test_a_row_missing_a_required_field_is_rejected(tmp_path, field):
     assert isinstance(convert(_row(**values), _context(tmp_path)), ImportRejection)
 
 
-def test_the_declaration_pins_the_train_split_and_its_mit_card():
+def test_the_catalog_registers_the_source_as_permissive_train_data():
     (source,) = sources()
-
-    assert source.info.id == "FineEnvs:SmolDataEnvs/train"
-    assert source.info.task_format is TaskFormat.TASKCOMPENDIUM
-    assert source.config.files == ("data/train-*.parquet",)
-    assert source.config.inputs[fineenvs_smoldata.GRADER_INPUT].files == (GRADER_FILE,)
-    receipt = source.info.license_receipt
-    assert receipt is not None
-    assert receipt.license_ids == ("mit",)
-    check = check_license(receipt)
-    assert check.verdict is LicenseCheckVerdict.PASS
+    registered = all_sources().get(source.info.id)
+    assert registered is not None
+    assert registered.intended_use is SourceUse.TRAIN
+    check = check_license(registered.info.license_receipt)
+    assert (check.verdict, check.rule_id) == (LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE)

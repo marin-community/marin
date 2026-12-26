@@ -12,8 +12,8 @@ only a Compose service group can serve, so the importer rejects every one of its
 unsupported Harbor feature and the stage records the source as all rows rejected.
 ``fineproof-envs-train`` grades proofs with an external rubric judge whose key lives on the host; its
 verifier reads host-valued ``JUDGE_*`` variables that a stage wave cannot supply, so its packages are
-deferred rather than graded without their own judge. The audit retains every rejection's reason and
-the source's card, license and NOTICE digests.
+deferred rather than graded without their own judge. Every receipt pins the source's card, its
+LICENSE and the vendored MIT license it bundles.
 """
 
 import tomllib

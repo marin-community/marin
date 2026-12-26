@@ -7,7 +7,8 @@ import io
 import tarfile
 from collections.abc import Mapping
 
-from finestore.rl.licenses import LicenseCheckVerdict, check_license
+from finestore.rl.curation import SourceUse
+from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, check_license
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import AgentMachine, ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -15,8 +16,7 @@ from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets import fineenvs_harbor
 from experiments.post_training.task_curation.datasets.fineenvs_harbor import convert_fineproof
-from experiments.post_training.task_curation.pipeline import HarborRepoSource
-from experiments.post_training.task_curation.source import TaskFormat
+from experiments.post_training.task_curation.sources import all_sources
 
 DIGEST = "sha256:" + "a" * 64
 IMAGE = f"example.test/fixture@{DIGEST}"
@@ -107,7 +107,7 @@ env = { JUDGE_API_KEY = "${JUDGE_API_KEY}", JUDGE_MODEL = "${JUDGE_MODEL:-openai
 
 
 def test_a_mimo_package_keeps_its_pinned_image_setup_healthcheck_and_tests():
-    (code, _, _, _) = fineenvs_harbor.sources()
+    code, _, _, _ = fineenvs_harbor.sources()
     task = code.config.convert(_row(MIMO_PACKAGE), ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec)
@@ -144,7 +144,7 @@ def test_a_package_without_host_verifier_values_still_lowers():
 
 
 def test_general_package_mcp_servers_are_rejected_by_the_importer():
-    (_, general, _, _) = fineenvs_harbor.sources()
+    _, general, _, _ = fineenvs_harbor.sources()
     package = dict(MIMO_PACKAGE)
     package["task.toml"] = MIMO_PACKAGE["task.toml"] + (
         '\n[[environment.mcp_servers]]\nname = "ledger"\ntransport = "streamable-http"\nurl = "http://127.0.0.1:39101/mcp"\n'
@@ -156,21 +156,12 @@ def test_general_package_mcp_servers_are_rejected_by_the_importer():
     assert result.detail == "MCP servers outside a Compose service group"
 
 
-def test_the_four_declarations_pin_their_repositories_and_apache_license():
-    sources = fineenvs_harbor.sources()
+def test_the_catalog_registers_the_four_sources_as_permissive_train_data():
+    catalog = all_sources()
 
-    assert [source.info.id for source in sources] == [
-        "FineEnvs:MiMo-V2.6-RL-harbor-code",
-        "FineEnvs:MiMo-V2.6-RL-harbor-general",
-        "FineEnvs:MiMo-V2.6-RL-harbor-music",
-        "FineEnvs:fineproof-envs-train",
-    ]
-    assert {source.info.task_format for source in sources} == {TaskFormat.HARBOR}
-    for source in sources:
-        pin = source.config.source
-        assert isinstance(pin, HarborRepoSource)
-        assert pin.root == "tasks"
-        receipt = source.info.license_receipt
-        assert receipt is not None
-        assert "apache-2.0" in receipt.license_ids
-        assert check_license(receipt).verdict is LicenseCheckVerdict.PASS
+    for source in fineenvs_harbor.sources():
+        registered = catalog.get(source.info.id)
+        assert registered is not None
+        assert registered.intended_use is SourceUse.TRAIN
+        check = check_license(registered.info.license_receipt)
+        assert (check.verdict, check.rule_id) == (LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE)

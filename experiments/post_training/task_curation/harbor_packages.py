@@ -8,6 +8,7 @@ from a Hugging Face repository, a repository archive and a Hub release share one
 """
 
 import hashlib
+import logging
 import os
 import shutil
 import subprocess
@@ -24,13 +25,15 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from experiments.post_training.task_curation.calibforge_fixtures import write_tar_gz
 from experiments.post_training.task_curation.task_tars import open_task_tar
 
+logger = logging.getLogger(__name__)
+
 PACKAGE_ARCHIVES = "tasks/*.tar.gz"
 TASK_CONFIG = "task.toml"
 ARCHIVE_SUFFIX = ".tar.gz"
 PACKAGE_ARCHIVE_REVISION = "1"
 """The format revision of ``package_archive``; bump it when the archive bytes for a package change."""
 READ_BYTES = 1024 * 1024
-GIT_FETCH_TIMEOUT_SEC = 1800.0
+GIT_FETCH_TIMEOUT = 1800.0
 LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
 
 
@@ -61,8 +64,8 @@ def git_checkout_repository(repo: str, revision: str, directory: Path) -> bool:
 
     Hugging Face serves an arbitrary commit to a shallow fetch, so a repository of thousands of small
     files arrives in one pack instead of one resolve request per file, which a resolver rate limit can
-    refuse. Small files are ordinary git blobs; an LFS-tracked file stays a pointer, which
-    ``stage_repository_packages`` checks before it trusts the checkout.
+    refuse. Small files are ordinary git blobs; an LFS-tracked file stays a pointer, so the caller
+    validates the tree before it archives packages from it.
     """
     steps = (
         ("git", "init", "-q", str(directory)),
@@ -75,16 +78,25 @@ def git_checkout_repository(repo: str, revision: str, directory: Path) -> bool:
             completed = subprocess.run(
                 step,
                 capture_output=True,
-                timeout=GIT_FETCH_TIMEOUT_SEC,
+                timeout=GIT_FETCH_TIMEOUT,
                 env={
                     "GIT_TERMINAL_PROMPT": "0",
                     "HOME": os.environ.get("HOME", "/tmp"),
                     "PATH": "/usr/local/bin:/usr/bin:/bin",
                 },
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as error:
+            logger.warning("git %s of %s@%s failed: %s", " ".join(step), repo, revision, error)
             return False
         if completed.returncode != 0:
+            logger.warning(
+                "git %s of %s@%s exited %s: %s",
+                " ".join(step),
+                repo,
+                revision,
+                completed.returncode,
+                completed.stderr.decode("utf-8", errors="replace").strip()[-500:],
+            )
             return False
     return True
 
@@ -109,8 +121,16 @@ def _repository_snapshot(repo: str, revision: str, directory: Path, root: str) -
     checkout = directory / "repository"
     if git_checkout_repository(repo, revision, checkout):
         package_root = (checkout / root).resolve()
-        if package_root.is_relative_to(checkout.resolve()) and not _lfs_pointers(package_root):
+        pointers = _lfs_pointers(package_root) if package_root.is_relative_to(checkout.resolve()) else []
+        if not pointers:
             return checkout
+        logger.warning(
+            "%s@%s leaves %d package file(s) as LFS pointers (e.g. %s); downloading the Hub snapshot",
+            repo,
+            revision,
+            len(pointers),
+            pointers[0],
+        )
     return _stage_snapshot(repo, revision, directory / "snapshot")
 
 
