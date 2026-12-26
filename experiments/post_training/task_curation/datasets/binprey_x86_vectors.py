@@ -19,7 +19,6 @@ must hold the value the row recorded for it. The golden control replies with the
 state, which the same grader scores.
 """
 
-import io
 import json
 from collections.abc import Iterator
 from pathlib import Path

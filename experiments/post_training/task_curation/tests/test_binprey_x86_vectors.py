@@ -115,7 +115,14 @@ def test_the_verifier_rewards_the_measured_state_and_rejects_a_wrong_one(tmp_pat
     assert isinstance(task, TaskSpec)
     assert _grade_reply(task, f"```json\n{AFTER}\n```", tmp_path / "measured") == 1.0
     # The unchanged destination may be repeated, but only with its measured value.
-    assert _grade_reply(task, json.dumps({"rcx": "00cccccccccccccc", "rax": "05cccccccccccccc", "flags": "55000000"}), tmp_path / "repeat") == 1.0
+    assert (
+        _grade_reply(
+            task,
+            json.dumps({"rcx": "00cccccccccccccc", "rax": "05cccccccccccccc", "flags": "55000000"}),
+            tmp_path / "repeat",
+        )
+        == 1.0
+    )
     other = json.loads(AFTER)
     other["flags"] = "54000000"
     assert _grade_reply(task, f"```json\n{json.dumps(other)}\n```", tmp_path / "wrong-flags") == 0.0
