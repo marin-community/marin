@@ -497,9 +497,7 @@ def test_a_published_null_on_a_non_nullable_grader_field_takes_the_schema_defaul
 
     restored = TaskSpec.model_validate(payload)
 
-    assert isinstance(restored.grader, ScriptGrader)
-    assert restored.grader.timeout == 600.0
-    assert restored.grader.answer_path is None
+    assert restored.grader == script
 
 
 def test_grading_trace_keeps_an_empty_model_reply_that_a_source_conversation_rejects():

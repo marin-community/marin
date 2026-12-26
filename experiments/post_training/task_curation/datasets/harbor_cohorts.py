@@ -23,9 +23,9 @@ A conversion job therefore needs egress to ``REGISTRY_HOSTS``, which the declara
 import base64
 import io
 import json
-import re
 import shutil
 import tarfile
+import tomllib
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from enum import StrEnum
@@ -65,10 +65,13 @@ from experiments.post_training.task_curation.environment_fidelity import (
     PackageOverlay,
     compile_package_environment,
 )
-from experiments.post_training.task_curation.harbor_packages import package_rows, staged_tar_package_rows
+from experiments.post_training.task_curation.harbor_packages import (
+    extract_package,
+    package_rows,
+    staged_tar_package_rows,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
-from experiments.post_training.task_curation.task_tars import open_task_tar
 
 VERSION = "2026.12.22.1"
 REGISTRY_HOSTS = ("auth.docker.io", "registry-1.docker.io", "ghcr.io")
@@ -110,18 +113,18 @@ SETUP_RESOURCE_PREFIX = SETUP_ROOT.lstrip("/")
 """The per-task setup archive and script staged under the Harbor setup root."""
 
 
-class RuntimeShape(StrEnum):
-    """Whether a package keeps its Harbor services or matches the single-container runtime."""
-
-    STANDARD = "standard"
-    SINGLE_CONTAINER = "single-container"
-
-
-class ExternalImageCopy(StrEnum):
-    """Whether an external-image COPY keeps the pinned build context or defers the row."""
+class OverlayFallback(StrEnum):
+    """Whether an overlay lowering failure keeps the pinned build context or defers the row."""
 
     DEFER = "defer"
     KEEP_PINNED_BUILD = "keep-pinned-build"
+
+
+class SetupCommandPlacement(StrEnum):
+    """Whether the package's setup commands stay separate or run inside the overlay script."""
+
+    SEPARATE = "separate"
+    IN_OVERLAY = "in-overlay"
 
 
 SCALE_SWE_SETUP_TIMEOUT = 1800.0
@@ -254,7 +257,44 @@ def lower_directory(directory: Path, row: RawRow, job: JobSettings = JobSettings
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
 
 
+def healthcheck_as_setup(environment: dict[str, Any]) -> float | None:
+    """Move a package's one-time start healthcheck into ``[environment].setup``.
+
+    Some releases write their whole one-time setup into ``[environment.healthcheck]`` and set
+    ``retries = 0``, which Harbor reads as a single start check. The importer models a healthcheck as
+    a bounded start-readiness poll, which cannot express zero retries, and such a check is idempotent
+    setup rather than a readiness probe. An existing setup command stays first and keeps the larger
+    timeout. Returns the resulting setup timeout, or ``None`` when the package declares no setup.
+    """
+    healthcheck = environment.pop("healthcheck", None)
+    setup = environment.get("setup")
+    command = str(setup["command"]) if isinstance(setup, dict) else None
+    timeout = float(setup["timeout_sec"]) if isinstance(setup, dict) else None
+    if healthcheck is not None:
+        check = str(healthcheck["command"])
+        command = check if command is None else f"{command}\n{check}"
+        timeout = max(timeout or 0.0, float(healthcheck.get("timeout_sec") or 600.0))
+    if command is not None:
+        environment["setup"] = {"command": command, "timeout_sec": timeout}
+    return timeout
+
+
+def migrate_healthcheck_setup(directory: Path) -> float | None:
+    """Replay a package's start healthcheck as its setup command and return its declared setup timeout."""
+    path = directory / "task.toml"
+    config = tomllib.loads(path.read_text(encoding="utf-8"))
+    timeout = healthcheck_as_setup(config.setdefault("environment", {}))
+    path.write_text(tomlkit.dumps(config), encoding="utf-8")
+    return timeout
+
+
 def _normalized_requirements(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
+    """Place the task on the cohort's one shape so each base image is one snapshot identity.
+
+    Shellbox names a snapshot after its image and its rounded resources, so the cohort
+    pins every task to ``NORMALIZED_CPUS``, ``NORMALIZED_MEMORY_MB`` and
+    ``NORMALIZED_STORAGE_MB`` and admits a package's larger declaration at that shape.
+    """
     return requirements.model_copy(
         update={
             "cpus": NORMALIZED_CPUS,
@@ -287,8 +327,7 @@ def _overlay_task(
     task: TaskSpec,
     overlay: PackageOverlay,
     *,
-    normalize_resources: bool = True,
-    fold_setup_commands: bool = False,
+    setup_command_placement: SetupCommandPlacement = SetupCommandPlacement.SEPARATE,
 ) -> TaskSpec:
     requirements = task.environment_requirements
     reference = overlay.base_reference
@@ -296,9 +335,12 @@ def _overlay_task(
     setup_command = f"sh {SETUP_ROOT}/{OVERLAY_SCRIPT}"
     setup_commands = tuple(requirements.setup_commands)
     setup_script = overlay.setup_script
-    if fold_setup_commands and setup_commands:
-        setup_script = setup_script.rstrip("\n") + "\n" + "\n".join(setup_commands) + "\n"
-        setup_commands = ()
+    if setup_command_placement is SetupCommandPlacement.IN_OVERLAY:
+        if setup_commands:
+            setup_script = setup_script.rstrip("\n") + "\n" + "\n".join(setup_commands) + "\n"
+        setup_commands = (setup_command,)
+    else:
+        setup_commands = (setup_command, *setup_commands)
     needs_network = overlay.needs_network or any(
         SETUP_NETWORK_RE.search(command) for command in requirements.setup_commands
     )
@@ -318,13 +360,12 @@ def _overlay_task(
     reserved = {archive_resource.path, script_resource.path}
     if any(resource.path in reserved for resource in task.resources.worker):
         raise EnvironmentLoweringError("requires_reserved_setup_path_support")
-    base_environment = requirements if not normalize_resources else _normalized_requirements(requirements)
-    environment = base_environment.model_copy(
+    environment = _normalized_requirements(requirements).model_copy(
         update={
             "docker_image": pinned,
             "docker_build": None,
             "working_directory": requirements.working_directory or overlay.workdir,
-            "setup_commands": (*setup_commands, setup_command),
+            "setup_commands": setup_commands,
             "environment_variables": {
                 **overlay.environment_variables,
                 **requirements.environment_variables,
@@ -337,37 +378,6 @@ def _overlay_task(
     )
     resources = task.resources.model_copy(update={"worker": (*task.resources.worker, archive_resource, script_resource)})
     return task.model_copy(update={"environment_requirements": environment, "resources": resources})
-
-
-def _single_container_environment(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
-    service_names = [service.name for service in requirements.services]
-    environment_variables = dict(requirements.environment_variables)
-    for name in service_names:
-        pattern = re.compile(rf"(?<=//){re.escape(name)}(?=[:/]|$)|^{re.escape(name)}(?=:)")
-        for key, value in environment_variables.items():
-            environment_variables[key] = pattern.sub("127.0.0.1", value)
-    environment_variables.setdefault("MAKEFLAGS", "-j8")
-    environment_variables.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", "8")
-    environment_variables.setdefault("AWS_MAX_ATTEMPTS", "1")
-    environment_variables.setdefault("AWS_METADATA_SERVICE_TIMEOUT", "1")
-    environment_variables.setdefault("AWS_METADATA_SERVICE_NUM_ATTEMPTS", "1")
-    return requirements.model_copy(
-        update={
-            "services": (),
-            "readiness": None,
-            "execution_user": "root",
-            "working_directory": None,
-            "environment_variables": environment_variables,
-        }
-    )
-
-
-def _finalize_task(task: TaskSpec, runtime_shape: RuntimeShape) -> TaskSpec:
-    if runtime_shape is RuntimeShape.STANDARD:
-        return task
-    return task.model_copy(
-        update={"environment_requirements": _single_container_environment(task.environment_requirements)}
-    )
 
 
 @contextmanager
@@ -405,32 +415,26 @@ def _stash_environment_context(environment_dir: Path):
             shutil.move(str(source), str(destination))
 
 
-def _prepare_resources(requirements: EnvironmentRequirements, *, normalize_resources: bool) -> EnvironmentRequirements:
-    return _normalized_requirements(requirements) if normalize_resources else requirements
-
-
 def _lower_directory_package(
     directory: Path,
     row: RawRow,
     *,
     prepare: Callable[[Path], None] | None,
-    external_image_copy: ExternalImageCopy,
-    runtime_shape: RuntimeShape,
-    normalize_resources: bool,
-    fold_setup_commands: bool = False,
+    overlay_fallback: OverlayFallback,
+    setup_command_placement: SetupCommandPlacement,
 ) -> TaskSpec | ImportRejection:
-    if prepare is not None:
-        try:
+    try:
+        if prepare is not None:
             prepare(directory)
-        except UnsupportedHarborFeature as error:
-            return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
-    with _stash_environment_context(directory / "environment"):
-        task = lower_directory(directory, row)
+        with _stash_environment_context(directory / "environment"):
+            task = lower_directory(directory, row)
+    except UnsupportedHarborFeature as error:
+        return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
     if isinstance(task, ImportRejection):
         return task
     if task.environment_requirements.docker_build is None:
-        environment = _prepare_resources(task.environment_requirements, normalize_resources=normalize_resources)
-        return _finalize_task(task.model_copy(update={"environment_requirements": environment}), runtime_shape)
+        environment = _normalized_requirements(task.environment_requirements)
+        return task.model_copy(update={"environment_requirements": environment})
     try:
         overlay = compile_package_environment(
             directory / "environment",
@@ -440,18 +444,17 @@ def _lower_directory_package(
         result = _overlay_task(
             task,
             overlay,
-            normalize_resources=normalize_resources,
-            fold_setup_commands=fold_setup_commands,
+            setup_command_placement=setup_command_placement,
         )
     except EnvironmentLoweringError as error:
-        if external_image_copy is ExternalImageCopy.KEEP_PINNED_BUILD and str(error) in {
+        if overlay_fallback is OverlayFallback.KEEP_PINNED_BUILD and str(error) in {
             EXTERNAL_IMAGE_COPY_SUPPORT,
             RAW_BUILD_REQUIRED,
         }:
             raw = lower_directory(directory, row)
             if isinstance(raw, ImportRejection):
                 return raw
-            environment = _prepare_resources(raw.environment_requirements, normalize_resources=normalize_resources)
+            environment = _normalized_requirements(raw.environment_requirements)
             result = raw.model_copy(update={"environment_requirements": environment})
         else:
             return ImportRejection(
@@ -459,7 +462,7 @@ def _lower_directory_package(
                 reason="harbor_feature",
                 detail=f"environment_overlay:{error}",
             )
-    return _finalize_task(result, runtime_shape)
+    return result
 
 
 def convert_package_with_shared_bases(
@@ -467,44 +470,27 @@ def convert_package_with_shared_bases(
     _context: ConversionContext,
     *,
     prepare: Callable[[Path], None] | None = None,
-    external_image_copy: ExternalImageCopy = ExternalImageCopy.DEFER,
-    runtime_shape: RuntimeShape = RuntimeShape.STANDARD,
-    normalize_resources: bool = True,
-    fold_setup_commands: bool = False,
+    overlay_fallback: OverlayFallback = OverlayFallback.DEFER,
+    setup_command_placement: SetupCommandPlacement = SetupCommandPlacement.SEPARATE,
 ) -> TaskSpec | ImportRejection:
     """Lower one package onto its shared pinned base and per-task setup overlay.
 
     A package that already names a prebuilt image keeps it and only normalizes the task shape.
-    ``prepare`` rewrites the extracted package before lowering. ``external_image_copy`` chooses
-    whether an external-image COPY keeps its pinned build context or defers the row, and
-    ``runtime_shape`` chooses whether services, readiness and non-root execution are kept.
-    ``normalize_resources`` keeps the release's declared machine resources instead of the cohort's
-    normalized shape. ``fold_setup_commands`` runs the declared environment setup commands at the
-    end of the task's setup script so start probes only validate the base image.
+    ``prepare`` rewrites the extracted package before lowering. ``overlay_fallback`` chooses
+    whether a Dockerfile that needs an external image stage or a raw build keeps its pinned build
+    context; other lowering failures defer the row.
+    ``setup_command_placement`` either keeps the declared environment setup commands separate
+    or runs them at the end of the overlay script so start probes only validate the base image.
     """
-    source_directory = row.data.get("directory")
-    if source_directory is not None:
-        return _lower_directory_package(
-            Path(source_directory),
-            row,
-            prepare=prepare,
-            external_image_copy=external_image_copy,
-            runtime_shape=runtime_shape,
-            normalize_resources=normalize_resources,
-            fold_setup_commands=fold_setup_commands,
-        )
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
         directory = Path(root) / row.data["name"]
-        with open_task_tar(row.data["archive"]) as package:
-            package.extractall(directory, filter="data")
+        extract_package(row.data["archive"], directory)
         return _lower_directory_package(
             directory,
             row,
             prepare=prepare,
-            external_image_copy=external_image_copy,
-            runtime_shape=runtime_shape,
-            normalize_resources=normalize_resources,
-            fold_setup_commands=fold_setup_commands,
+            overlay_fallback=overlay_fallback,
+            setup_command_placement=setup_command_placement,
         )
 
 
@@ -512,8 +498,7 @@ def convert_package(row: RawRow, _context: ConversionContext) -> TaskSpec | Impo
     """Lower one row's Harbor package as its release serves it."""
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
         directory = Path(root) / row.data["name"]
-        with open_task_tar(row.data["archive"]) as package:
-            package.extractall(directory, filter="data")
+        extract_package(row.data["archive"], directory)
         return lower_directory(directory, row)
 
 
