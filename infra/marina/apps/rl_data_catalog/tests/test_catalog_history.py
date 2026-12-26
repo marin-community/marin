@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The landing page's ingest history reports every retained load's totals."""
+"""The landing page's release history, first-available dates and revision counts."""
 
 import json
 from collections.abc import Iterator
@@ -20,6 +20,7 @@ from infra.marina.apps.rl_data_catalog.server.atlas_v2_bridge import apply_atlas
 APP = "catalog_history"
 FIRST_LOAD = "load-history-1"
 SECOND_LOAD = "load-history-2"
+EMPTY_LOAD = "load-history-empty"
 V2_LOAD = "load-history-v2"
 V2_SECOND_LOAD = "load-history-v2-2"
 
@@ -32,8 +33,8 @@ class _Services:
         return self.engine_
 
 
-def insert_legacy_load(connection, load_id: str, created_at: str, sources: list[tuple[str, str, int]]) -> None:
-    """Freeze one legacy load with per-source status and admitted count."""
+def insert_legacy_load(connection, load_id: str, created_at: str, sources: list[dict]) -> None:
+    """Freeze one legacy load with per-source declarations and lifecycle rows."""
     connection.execute(
         text(
             "INSERT INTO atlas_loads (load_id, catalog_root, snapshot_id, created_at, loaded_at) "
@@ -41,30 +42,32 @@ def insert_legacy_load(connection, load_id: str, created_at: str, sources: list[
         ),
         {"load_id": load_id, "snapshot_id": f"snapshot-{load_id}", "created_at": created_at},
     )
-    for source_id, status, unique_count in sources:
+    for source in sources:
+        declaration = {
+            "id": source["id"],
+            "status": source["status"],
+            "intended_use": source["use"],
+            "dataset_revision": source["revision"],
+            "within_source_dedup": {"unique_count": source["tasks"]},
+        }
         connection.execute(
             text(
                 "INSERT INTO atlas_sources (load_id, id, declaration, latest_attempt_status, diagnostics) "
                 "VALUES (:load_id, :id, CAST(:declaration AS JSONB), 'skipped', '[]'::jsonb)"
             ),
-            {
-                "load_id": load_id,
-                "id": source_id,
-                "declaration": json.dumps(
-                    {"id": source_id, "status": status, "within_source_dedup": {"unique_count": unique_count}}
-                ),
-            },
+            {"load_id": load_id, "id": source["id"], "declaration": json.dumps(declaration)},
         )
         connection.execute(
             text(
                 "INSERT INTO atlas_source_lifecycle (load_id, id, status, stage, record) "
-                "VALUES (:load_id, :id, :status, :stage, '{}'::jsonb)"
+                "VALUES (:load_id, :id, :status, :stage, CAST(:record AS JSONB))"
             ),
             {
                 "load_id": load_id,
-                "id": source_id,
-                "status": status,
-                "stage": "Intake queued" if status == "Pending" else None,
+                "id": source["id"],
+                "status": source["status"],
+                "stage": "Intake queued" if source["status"] == "Pending" else None,
+                "record": json.dumps({"intended_use": source["use"]}),
             },
         )
 
@@ -79,14 +82,22 @@ def seeded(database_url: str) -> Iterator[Engine]:
             connection,
             FIRST_LOAD,
             "2026-11-01T00:00:00+00:00",
-            [("Marin:first", "Available", 120), ("Marin:pending", "Pending", 40)],
+            [
+                {"id": "Marin:first", "status": "Available", "use": "train", "revision": "aaa", "tasks": 120},
+                {"id": "Marin:pending", "status": "Pending", "use": "eval", "revision": "", "tasks": 40},
+            ],
         )
         insert_legacy_load(
             connection,
             SECOND_LOAD,
             "2026-11-15T00:00:00+00:00",
-            [("Marin:first", "Available", 120), ("Marin:gone", "Excluded", 7)],
+            [
+                {"id": "Marin:first", "status": "Available", "use": "train", "revision": "bbb", "tasks": 120},
+                {"id": "Marin:eval", "status": "Available", "use": "eval", "revision": "ccc", "tasks": 30},
+                {"id": "Marin:gone", "status": "Excluded", "use": "train", "revision": "", "tasks": 7},
+            ],
         )
+        insert_legacy_load(connection, EMPTY_LOAD, "2026-11-20T00:00:00+00:00", [])
         connection.execute(
             text("UPDATE atlas_current SET load_id = :load_id WHERE name = 'latest'"), {"load_id": SECOND_LOAD}
         )
@@ -100,20 +111,33 @@ def client(seeded: Engine) -> Iterator[TestClient]:
         yield test_client
 
 
-def test_legacy_history_lists_every_retained_load(client: TestClient) -> None:
+def test_legacy_releases_report_totals_and_split(client: TestClient) -> None:
     payload = client.get("/catalog-history").json()
     assert payload["basis"] == "atlas_loads"
-    assert [load["load_id"] for load in payload["loads"]] == [FIRST_LOAD, SECOND_LOAD]
-    first, second = payload["loads"]
-    assert first["created_at"] == "2026-11-01T00:00:00+00:00"
-    assert (first["available_sources"], first["pending_sources"], first["total_tasks"]) == (1, 1, 120)
+    # A load whose frozen source rows were pruned reports no release at all.
+    assert [release["load_id"] for release in payload["releases"]] == [FIRST_LOAD, SECOND_LOAD]
+    first, second = payload["releases"]
+    assert first["released_at"] == "2026-11-01T00:00:00+00:00"
+    assert (first["available_sources"], first["pending_sources"], first["train_tasks"]) == (1, 1, 120)
     # An Excluded source admits nothing even though its row carries a population.
-    assert (second["available_sources"], second["excluded_sources"], second["total_tasks"]) == (1, 1, 120)
-    # One source was carried by both retained loads; the other two by one each.
-    assert payload["revision_counts"] == [{"revisions": 1, "sources": 2}, {"revisions": 2, "sources": 1}]
+    assert (second["available_sources"], second["excluded_sources"]) == (2, 1)
+    assert (second["train_tasks"], second["eval_tasks"], second["total_tasks"]) == (120, 30, 150)
 
 
-def test_v2_loads_replace_the_legacy_history(client: TestClient, seeded: Engine) -> None:
+def test_legacy_first_available_and_revisions(client: TestClient) -> None:
+    payload = client.get("/catalog-history").json()
+    assert payload["first_available"] == [
+        {"source_id": "Marin:eval", "first_available": "2026-11-15"},
+        {"source_id": "Marin:first", "first_available": "2026-11-01"},
+    ]
+    assert payload["revision_histogram"] == [
+        {"revisions": 1, "sources": 3},
+        {"revisions": 2, "sources": 1},
+    ]
+    assert payload["revision_top"][0] == {"source_id": "Marin:first", "revisions": 2}
+
+
+def test_v2_releases_extend_the_legacy_history(client: TestClient, seeded: Engine) -> None:
     with seeded.begin() as connection:
         connection.execute(
             text(
@@ -126,6 +150,13 @@ def test_v2_loads_replace_the_legacy_history(client: TestClient, seeded: Engine)
         )
         connection.execute(
             text(
+                "INSERT INTO atlas_v2_load_sources (load_id, source_id, status, final_task_count, intended_use, "
+                "receipts_json) VALUES (:load_id, 'Marin:first', 'Available', 500, NULL, '{}'::jsonb)"
+            ),
+            {"load_id": V2_LOAD},
+        )
+        connection.execute(
+            text(
                 "INSERT INTO atlas_v2_current (singleton_id, load_id, previous_load_id, flipped_by_run_id) "
                 "VALUES (1, :load_id, :previous_load_id, :run_id)"
             ),
@@ -134,21 +165,31 @@ def test_v2_loads_replace_the_legacy_history(client: TestClient, seeded: Engine)
 
     payload = client.get("/catalog-history").json()
     assert payload["basis"] == "atlas_v2_loads"
-    assert payload["loads"] == [
+    # The curve keeps the retained legacy releases and appends every released v2 load.
+    assert [release["load_id"] for release in payload["releases"]] == [FIRST_LOAD, SECOND_LOAD, V2_LOAD]
+    assert payload["releases"][-1] == (
         {
             "load_id": V2_LOAD,
-            "created_at": "2026-12-01T00:00:00+00:00",
+            "released_at": "2026-12-01T00:00:00+00:00",
             "available_sources": 3,
             "pending_sources": 2,
             "excluded_sources": 4,
             "deprecated_sources": 0,
+            "train_tasks": 500,
+            "eval_tasks": 0,
             "total_tasks": 900,
         }
+    )
+    # The load row states no use, so the served declaration supplies it; the
+    # merged first-available list keeps the earliest release per source.
+    assert payload["first_available"] == [
+        {"source_id": "Marin:eval", "first_available": "2026-11-15"},
+        {"source_id": "Marin:first", "first_available": "2026-11-01"},
     ]
-    assert payload["revision_counts"] == []
+    assert payload["revision_histogram"] == []
 
 
-def test_v2_revision_counts_follow_retained_loads(client: TestClient, seeded: Engine) -> None:
+def test_v2_revision_counts_follow_published_pins(client: TestClient, seeded: Engine) -> None:
     with seeded.begin() as connection:
         connection.execute(
             text(
@@ -159,18 +200,45 @@ def test_v2_revision_counts_follow_retained_loads(client: TestClient, seeded: En
             ),
             {"load_id": V2_SECOND_LOAD, "sha": "e" * 40, "run_id": str(uuid4())},
         )
-        for load_id, source_id in [
-            (V2_LOAD, "Marin:carried"),
-            (V2_SECOND_LOAD, "Marin:carried"),
-            (V2_SECOND_LOAD, "Marin:new"),
-        ]:
+        receipts = [
+            ("Marin:first", "archive", "valid", {"resolved_revision": "rev-a"}),
+            ("Marin:first", "archive", "revoked", {"resolved_revision": "rev-b"}),
+            ("Marin:first", "commit_db", "valid", {"final_tasks_sha256": "hash-1"}),
+            ("Marin:first", "commit_db", "revoked", {"final_tasks_sha256": "hash-2"}),
+            ("Marin:second", "archive", "valid", {"resolved_revision": "rev-a"}),
+        ]
+        for source_id, stage, status, output in receipts:
             connection.execute(
                 text(
-                    "INSERT INTO atlas_v2_load_sources (load_id, source_id, status, receipts_json) "
-                    "VALUES (:load_id, :source_id, 'Available', '{}'::jsonb)"
+                    "INSERT INTO atlas_v2_stage_receipts (receipt_id, source_id, stage, status, stage_commit_sha, "
+                    "input_pin, output_ref) VALUES (:receipt_id, :source_id, :stage, :status, :sha, '{}'::jsonb, "
+                    "CAST(:output AS JSONB))"
                 ),
-                {"load_id": load_id, "source_id": source_id},
+                {
+                    "receipt_id": str(uuid4()),
+                    "source_id": source_id,
+                    "stage": stage,
+                    "status": status,
+                    "sha": "a" * 40,
+                    "output": json.dumps(output),
+                },
             )
+        connection.execute(
+            text(
+                "INSERT INTO atlas_v2_load_sources (load_id, source_id, status, final_task_count, intended_use, "
+                "receipts_json) VALUES (:load_id, 'Marin:second', 'Available', 250, 'eval', '{}'::jsonb)"
+            ),
+            {"load_id": V2_SECOND_LOAD},
+        )
 
     payload = client.get("/catalog-history").json()
-    assert payload["revision_counts"] == [{"revisions": 1, "sources": 1}, {"revisions": 2, "sources": 1}]
+    assert payload["revision_histogram"] == [
+        {"revisions": 1, "sources": 1},
+        {"revisions": 4, "sources": 1},
+    ]
+    assert payload["revision_top"] == [
+        {"source_id": "Marin:first", "revisions": 4},
+        {"source_id": "Marin:second", "revisions": 1},
+    ]
+    # Every released load keeps its own split; the v2 loads carry the eval task.
+    assert [release["eval_tasks"] for release in payload["releases"]] == [0, 30, 0, 250]

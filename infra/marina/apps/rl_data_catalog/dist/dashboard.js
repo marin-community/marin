@@ -1,11 +1,14 @@
 /* Copyright The Marin Authors. SPDX-License-Identifier: Apache-2.0 */
 // The landing dashboard derives every figure from the catalog payload the page
-// already loads plus the retained-load history; it holds no maintained numbers.
+// already loads plus the released-catalog history; it holds no maintained numbers.
 window.AtlasDashboard = (() => {
   const number = new Intl.NumberFormat('en-US');
   const compact = new Intl.NumberFormat('en-US', {notation: 'compact', maximumFractionDigits: 1});
   const day = value => value
     ? new Date(value).toLocaleDateString('en-US', {month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC'})
+    : '—';
+  const shortDay = value => value
+    ? new Date(value).toLocaleDateString('en-US', {month: 'short', day: '2-digit', timeZone: 'UTC'})
     : '—';
   const PANELS = [
     ['population', 'Tasks by source'],
@@ -21,16 +24,29 @@ window.AtlasDashboard = (() => {
     ['eval', 'Eval', 'seg-eval'],
     ['unknown', 'No declared use', 'seg-muted'],
   ];
-  const state = {chart: PANELS[0][0], asTable: new Set(), data: null};
+  const GROUPS = [
+    ['source', 'Source'],
+    ['origin', 'Origin'],
+    ['domain', 'Domain'],
+  ];
+  const state = {chart: PANELS[0][0], groupBy: 'source', asTable: new Set(), data: null, names: new Map()};
+  const firstAvailableCache = {history: null, dates: new Map()};
 
   const statusClass = status => `seg-status-${String(status).toLowerCase().replaceAll(' ', '-')}`;
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const admitted = row => row.filtration?.admitted_count ?? 0;
   const useKey = row => (USE_SEGMENTS.some(([key]) => key === row.intended_use) ? row.intended_use : 'unknown');
   const total = segments => segments.reduce((sum, segment) => sum + segment.value, 0);
+  const history = () => state.data?.history || {};
 
   function useSegments(counts) {
     return USE_SEGMENTS.map(([key, name, className]) => ({name, className, value: counts[key] || 0}));
+  }
+
+  // The full source name for a chart label: the served display name when the
+  // source is in the catalog, else its catalogue "@org:dataset" identifier.
+  function sourceName(sourceId) {
+    return state.names.get(sourceId) || sourceId.replace(':', ' · ');
   }
 
   // Every bar group carries one unit and its own scale, so a panel with tasks
@@ -40,26 +56,48 @@ window.AtlasDashboard = (() => {
     return {title, unit, max, rows};
   }
 
+  const groupKey = row => {
+    if (state.groupBy === 'origin') return row.origin || 'Unknown';
+    if (state.groupBy === 'domain') return row.coverage?.top_area?.name || 'No curriculum area';
+    return row.display_name || row.id;
+  };
+
   function populationGroups(sources) {
-    const bySource = new Map();
+    const byGroup = new Map();
     for (const row of sources) {
-      const value = admitted(row);
-      if (!value) continue;
-      const key = row.display_name || row.id;
-      const entry = bySource.get(key) || {label: key, source: row.id, train: 0, eval: 0, unknown: 0};
-      entry[useKey(row)] += value;
-      bySource.set(key, entry);
+      const key = groupKey(row);
+      const entry = byGroup.get(key) || {label: key, train: 0, eval: 0, unknown: 0, sources: 0};
+      entry[useKey(row)] += admitted(row);
+      entry.sources += 1;
+      byGroup.set(key, entry);
     }
-    const sorted = [...bySource.values()].sort((a, b) => total(useSegments(b)) - total(useSegments(a)));
-    const top = sorted.slice(0, 15), rest = sorted.slice(15);
-    const rows = top.map(row => {
-      const segments = useSegments(row);
-      return {label: row.label, segments, total: total(segments)};
+    const sorted = [...byGroup.values()]
+      .filter(entry => total(useSegments(entry)) > 0)
+      .sort((a, b) => total(useSegments(b)) - total(useSegments(a)));
+    const limit = state.groupBy === 'source' ? 15 : 12;
+    const rows = sorted.slice(0, limit).map(entry => {
+      const segments = useSegments(entry);
+      return {
+        label: entry.label,
+        detail: state.groupBy === 'source' ? '' : `${number.format(entry.sources)} sources`,
+        segments,
+        total: total(segments),
+      };
     });
-    const remainder = rest.length
-      ? `The other ${number.format(rest.length)} sources with admitted tasks hold ${number.format(rest.reduce((sum, row) => sum + total(useSegments(row)), 0))} tasks.`
-      : '';
-    return {groups: [barGroup('Admitted tasks', 'tasks', rows)], remainder};
+    const rest = sorted.slice(limit);
+    if (rest.length) {
+      const merged = {train: 0, eval: 0, unknown: 0};
+      for (const entry of rest) for (const key of Object.keys(merged)) merged[key] += entry[key];
+      const segments = useSegments(merged);
+      rows.push({
+        label: `Other (${number.format(rest.length)} ${state.groupBy === 'source' ? 'sources' : 'groups'})`,
+        detail: `${number.format(rest.reduce((sum, entry) => sum + entry.sources, 0))} sources`,
+        segments,
+        total: total(segments),
+      });
+    }
+    const title = {source: 'Admitted tasks per source', origin: 'Admitted tasks per origin', domain: 'Admitted tasks per domain'};
+    return {groups: [barGroup(title[state.groupBy], 'tasks', rows)]};
   }
 
   function useGroups(sources) {
@@ -69,7 +107,7 @@ window.AtlasDashboard = (() => {
       tasks[key] += admitted(row);
       count[key] += 1;
     }
-    const taskTotal = tasks.train + tasks.eval, sourceTotal = sources.length;
+    const taskTotal = tasks.train + tasks.eval + tasks.unknown, sourceTotal = sources.length;
     const share = (value, whole) => (whole ? `${Math.round((100 * value) / whole)}%` : '0%');
     const rowsFor = (values, whole) => USE_SEGMENTS
       .filter(([key]) => values[key] > 0)
@@ -79,10 +117,9 @@ window.AtlasDashboard = (() => {
         segments: [{name, className, value: values[key]}],
         total: values[key],
       }));
-    const taskRows = rowsFor(tasks, taskTotal), sourceRows = rowsFor(count, sourceTotal);
     return {groups: [
-      barGroup('Admitted tasks', 'tasks', taskRows),
-      barGroup('Sources', 'sources', sourceRows),
+      barGroup('Admitted tasks', 'tasks', rowsFor(tasks, taskTotal)),
+      barGroup('Sources', 'sources', rowsFor(count, sourceTotal)),
     ]};
   }
 
@@ -132,64 +169,59 @@ window.AtlasDashboard = (() => {
     return {groups: [barGroup('Sources', 'sources', rows)]};
   }
 
-  function historyGroups(history) {
-    if (!history || history.error || !history.loads?.length) return {groups: []};
-    const loads = history.loads;
-    return {groups: [
-      barGroup('Admitted tasks at each frozen load', 'tasks', loads.map(load => ({
-        label: day(load.created_at),
-        detail: `${number.format(load.total_tasks)} tasks · ${number.format(load.available_sources)} available sources`,
-        segments: [{name: 'Admitted tasks', className: 'seg-source', value: load.total_tasks}],
-        total: load.total_tasks,
-      }))),
-    ]};
-  }
-
-  // Each retained catalog load is one revision of the source list on main. The
-  // catalog stores no per-dataset revision history, so this histogram counts
-  // how many retained revisions carried each source instead.
-  function revisionGroups(history) {
-    if (!history || history.error || !history.revision_counts?.length) return {groups: []};
-    const rows = history.revision_counts.map(entry => ({
-      label: `${number.format(entry.revisions)} ${entry.revisions === 1 ? 'revision' : 'revisions'}`,
-      detail: `${number.format(entry.sources)} sources`,
-      segments: [{name: 'Sources', className: 'seg-source', value: entry.sources}],
-      total: entry.sources,
-    }));
-    return {groups: [barGroup('Sources', 'sources', rows)]};
+  // Revisions are the distinct dataset pins published for a source: the
+  // archived upstream revision plus the published task-release hash.
+  function revisionGroups() {
+    const data = history();
+    const groups = [];
+    const top = data.revision_top || [];
+    if (top.length) {
+      groups.push(barGroup('Most revised sources', 'pins', top.map(entry => ({
+        label: sourceName(entry.source_id),
+        source: entry.source_id,
+        segments: [{name: 'Dataset pins', className: 'seg-source', value: entry.revisions}],
+        total: entry.revisions,
+      }))));
+    }
+    const histogram = data.revision_histogram || [];
+    if (histogram.length) {
+      groups.push(barGroup('Sources by pin count', 'sources', histogram.map(entry => ({
+        label: `${number.format(entry.revisions)} ${entry.revisions === 1 ? 'pin' : 'pins'}`,
+        detail: `${number.format(entry.revisions * entry.sources)} pins in total`,
+        segments: [{name: 'Sources', className: 'seg-source', value: entry.sources}],
+        total: entry.sources,
+      }))));
+    }
+    return {groups};
   }
 
   function panelData() {
-    const {sources, counts, labels, history} = state.data;
+    const {sources, counts, labels} = state.data;
     if (state.chart === 'use') return useGroups(sources);
-    if (state.chart === 'revisions') return revisionGroups(history);
+    if (state.chart === 'revisions') return revisionGroups();
     if (state.chart === 'origins') return originGroups(sources);
     if (state.chart === 'status') return statusGroups(sources, counts, labels);
-    if (state.chart === 'history') return historyGroups(history);
     return populationGroups(sources);
   }
 
-  function panelNote(remainder) {
-    const aside = remainder ? ` ${remainder}` : '';
+  function panelNote() {
+    const releases = history().releases || [];
     if (state.chart === 'population') {
-      return `Admitted tasks per source, largest fifteen. The catalog does not store per-source ingest dates, so this panel shows the current admitted population instead of a fabricated time series.${aside}`;
+      const by = {source: 'source', origin: 'origin', domain: 'curriculum domain'}[state.groupBy];
+      const limit = state.groupBy === 'source' ? 15 : 12;
+      return `Admitted tasks by ${by}, largest ${limit} with the remainder grouped.`;
     }
-    if (state.chart === 'use') return 'Train tasks train on these sources; eval tasks stay out of TRAIN selection. Each group carries its own axis.';
+    if (state.chart === 'use') return 'Admitted tasks and declared sources by use; each group carries its own axis.';
     if (state.chart === 'revisions') {
-      const history = state.data.history;
-      if (history?.error) return `Catalog history is unavailable: ${history.error}.`;
-      if (!history?.revision_counts?.length) return 'The served catalog has no retained load history, so no revisions are counted.';
-      return 'Each retained catalog load is one revision of the Atlas source list on main. Bars count how many retained revisions carried a source; the catalog stores no per-dataset revision history.';
+      const pins = (history().revision_histogram || []).reduce((sum, entry) => sum + entry.sources, 0);
+      return pins
+        ? 'Distinct dataset pins per source: archived upstream revisions plus published task releases.'
+        : 'No published dataset pins are recorded for the served catalog.';
     }
-    if (state.chart === 'origins') return `Sources grouped by declared origin, top ten with the remainder grouped.${aside}`;
-    if (state.chart === 'status') return 'Every catalog row carries one lifecycle status; hover for the admitted tasks it holds.';
-    const history = state.data.history;
-    if (history?.error) return `Catalog history is unavailable: ${history.error}.`;
-    if (!history || !history.loads?.length) return 'The served catalog has no retained load history.';
-    if (history.loads.length === 1) {
-      return `One catalog load is retained (${day(history.loads[0].created_at)}); the curve appears once a second load freezes.`;
-    }
-    return `Totals the catalog froze at each retained load (${history.basis === 'atlas_v2_loads' ? 'Atlas v2 loads' : 'legacy loads'}).`;
+    if (state.chart === 'origins') return 'Sources by declared origin, largest ten with the remainder grouped.';
+    if (state.chart === 'status') return 'Catalog rows by lifecycle status.';
+    if (!releases.length) return 'No released catalog history is retained.';
+    return `Released catalog totals: ${number.format(releases.length)} releases since ${shortDay(releases[0].released_at)}.`;
   }
 
   const LEGEND_ORDER = ['seg-train', 'seg-eval', 'seg-muted', 'seg-status-available', 'seg-status-pending',
@@ -245,7 +277,7 @@ window.AtlasDashboard = (() => {
     return body;
   }
 
-  function chartTable(groups) {
+  function chartTable(groups, unitLabel = group => group.unit) {
     const holder = node('div', undefined, 'chart-tables');
     for (const group of groups) {
       const wrap = node('div', undefined, 'table-wrap');
@@ -256,8 +288,8 @@ window.AtlasDashboard = (() => {
       }
       const head = node('thead'), headings = node('tr');
       headings.append(node('th', 'Item'));
-      for (const name of names) headings.append(node('th', `${name} (${group.unit})`, 'num'));
-      headings.append(node('th', `Total (${group.unit})`, 'num'));
+      for (const name of names) headings.append(node('th', `${name} (${unitLabel(group)})`, 'num'));
+      headings.append(node('th', `Total (${unitLabel(group)})`, 'num'));
       head.append(headings);
       const body = node('tbody');
       for (const row of group.rows) {
@@ -277,96 +309,198 @@ window.AtlasDashboard = (() => {
     return holder;
   }
 
-  // The history panel reads as a Grafana-style step area: one axis in tasks,
-  // retained loads along the time axis, and the source totals in the tooltip.
-  function historyChart() {
-    const loads = state.data.history.loads;
-    const width = Math.max(320, Math.round($('chart').clientWidth || 720));
-    const height = 220, left = 56, right = 16, top = 16, bottom = 34;
+  function releaseTable(releases) {
+    const holder = node('div', undefined, 'chart-tables');
+    const wrap = node('div', undefined, 'table-wrap');
+    const table = node('table', undefined, 'chart-table release-table');
+    const head = node('thead'), headings = node('tr');
+    for (const [title, className] of [['Released', ''], ['Available sources', 'num'], ['Train tasks', 'num'],
+      ['Eval tasks', 'num'], ['Total tasks', 'num']]) {
+      headings.append(node('th', title, className));
+    }
+    head.append(headings);
+    const body = node('tbody');
+    for (const release of [...releases].reverse()) {
+      const tr = node('tr');
+      tr.append(node('td', day(release.released_at)));
+      tr.append(node('td', number.format(release.available_sources), 'num'));
+      tr.append(node('td', number.format(release.train_tasks), 'num'));
+      tr.append(node('td', number.format(release.eval_tasks), 'num'));
+      tr.append(node('td', number.format(release.total_tasks), 'num'));
+      body.append(tr);
+    }
+    table.append(head, body);
+    wrap.append(table);
+    holder.append(wrap);
+    return holder;
+  }
+
+  // The release history reads as a Grafana-style pair of time series: stacked
+  // train/eval tasks and available sources, both plotted against release time.
+  function historyCharts() {
+    const releases = history().releases || [];
+    const host = node('div', undefined, 'history-charts');
+    const legend = node('div', undefined, 'chart-legend');
+    for (const [className, name] of [['seg-train', 'Train tasks'], ['seg-eval', 'Eval tasks'], ['seg-source', 'Available sources']]) {
+      const item = node('span', undefined, 'legend-item');
+      item.append(node('span', undefined, `legend-swatch ${className}`), node('span', name));
+      legend.append(item);
+    }
+    host.append(legend, historySvg(releases, 'tasks'), historySvg(releases, 'sources'));
+    return host;
+  }
+
+  function timeScale(releases, width, left, right) {
+    const stamps = releases.map(release => Date.parse(release.released_at));
+    const first = stamps[0], last = stamps[stamps.length - 1];
+    const span = last - first;
+    return {
+      stamps,
+      x: stamp => (span ? left + ((width - left - right) * (stamp - first)) / span : left + (width - left - right) / 2),
+    };
+  }
+
+  function svgEl(tag, attrs = {}) {
+    const element = document.createElementNS(SVG_NS, tag);
+    for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
+    return element;
+  }
+
+  function historySvg(releases, mode) {
+    const width = Math.max(300, Math.round($('chart').clientWidth || 720));
+    const height = mode === 'tasks' ? 190 : 112;
+    const left = 54, right = 14, top = 12, bottom = 26;
     const plotWidth = width - left - right, plotHeight = height - top - bottom;
-    const max = Math.max(1, ...loads.map(load => load.total_tasks));
-    const x = index => loads.length === 1 ? left + plotWidth / 2 : left + (plotWidth * index) / (loads.length - 1);
+    const values = mode === 'tasks'
+      ? releases.map(release => release.train_tasks + release.eval_tasks)
+      : releases.map(release => release.available_sources);
+    const max = Math.max(1, ...values);
+    const scale = timeScale(releases, width, left, right);
     const y = value => top + plotHeight * (1 - value / max);
-    const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    svg.setAttribute('width', '100%');
-    svg.setAttribute('height', String(height));
-    svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', `Admitted tasks at each of ${loads.length} retained catalog loads`);
-    const line = document.createElementNS(SVG_NS, 'line');
-    const text = document.createElementNS(SVG_NS, 'text');
-    for (const [fraction, value] of [[0, max], [0.5, max / 2], [1, 0]]) {
-      const rule = line.cloneNode();
-      const label = y(value);
-      rule.setAttribute('x1', left - 6); rule.setAttribute('x2', left + plotWidth);
-      rule.setAttribute('y1', label); rule.setAttribute('y2', label);
-      rule.setAttribute('class', 'chart-grid');
-      svg.append(rule);
-      const tick = text.cloneNode();
-      tick.setAttribute('x', left - 10); tick.setAttribute('y', label + 4);
-      tick.setAttribute('text-anchor', 'end'); tick.setAttribute('class', 'chart-tick');
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${width} ${height}`, width: '100%', height: String(height), role: 'img',
+      'aria-label': mode === 'tasks'
+        ? `Admitted tasks at each of ${releases.length} released catalog loads`
+        : `Available sources at each of ${releases.length} released catalog loads`,
+    });
+    for (const value of [max, max / 2, 0]) {
+      svg.append(svgEl('line', {
+        x1: left - 6, x2: left + plotWidth, y1: y(value), y2: y(value), class: 'chart-grid',
+      }));
+      const tick = svgEl('text', {x: left - 10, y: y(value) + 4, 'text-anchor': 'end', class: 'chart-tick'});
       tick.textContent = compact.format(value);
       svg.append(tick);
     }
-    const points = loads.map((load, index) => `${x(index)},${y(load.total_tasks)}`).join(' ');
-    const area = document.createElementNS(SVG_NS, 'polygon');
-    area.setAttribute('points', `${left},${top + plotHeight} ${points} ${loads.length > 1 ? x(loads.length - 1) : x(0)},${top + plotHeight}`);
-    area.setAttribute('class', 'chart-area');
-    svg.append(area);
-    const path = document.createElementNS(SVG_NS, 'polyline');
-    path.setAttribute('points', points);
-    path.setAttribute('class', 'chart-line');
-    svg.append(path);
-    for (const [index, load] of loads.entries()) {
-      const dot = document.createElementNS(SVG_NS, 'circle');
-      dot.setAttribute('cx', x(index)); dot.setAttribute('cy', y(load.total_tasks)); dot.setAttribute('r', 4);
-      dot.setAttribute('class', 'chart-dot');
-      const tooltip = document.createElementNS(SVG_NS, 'title');
-      tooltip.textContent = `${day(load.created_at)} · ${number.format(load.total_tasks)} tasks · ${number.format(load.available_sources)} available, ${number.format(load.pending_sources)} pending, ${number.format(load.excluded_sources)} excluded`;
-      dot.append(tooltip);
-      svg.append(dot);
+    const points = releases.map((release, index) => [scale.x(scale.stamps[index]), release]);
+    if (mode === 'tasks') {
+      const baseline = top + plotHeight;
+      const train = points.map(([x, release]) => `${x},${y(release.train_tasks)}`);
+      const evalTop = points.map(([x, release]) => `${x},${y(release.train_tasks + release.eval_tasks)}`);
+      const evalArea = svgEl('polygon', {
+        points: `${evalTop.join(' ')} ${points[points.length - 1][0]},${baseline} ${points[0][0]},${baseline}`,
+        class: 'chart-area seg-eval-area',
+      });
+      const evalLine = svgEl('polyline', {points: evalTop.join(' '), class: 'chart-line chart-line-eval'});
+      const trainArea = svgEl('polygon', {
+        points: `${train.join(' ')} ${points[points.length - 1][0]},${baseline} ${points[0][0]},${baseline}`,
+        class: 'chart-area chart-area-train',
+      });
+      svg.append(evalArea, evalLine, trainArea);
+    } else {
+      const line = points.map(([x, release]) => `${x},${y(release.available_sources)}`);
+      svg.append(svgEl('polygon', {
+        points: `${line.join(' ')} ${points[points.length - 1][0]},${top + plotHeight} ${points[0][0]},${top + plotHeight}`,
+        class: 'chart-area',
+      }), svgEl('polyline', {points: line.join(' '), class: 'chart-line'}));
     }
-    const first = text.cloneNode();
-    first.setAttribute('x', left); first.setAttribute('y', height - 10);
-    first.setAttribute('class', 'chart-tick');
-    first.textContent = day(loads[0].created_at);
-    svg.append(first);
-    if (loads.length > 1) {
-      const last = text.cloneNode();
-      last.setAttribute('x', left + plotWidth); last.setAttribute('y', height - 10);
-      last.setAttribute('text-anchor', 'end'); last.setAttribute('class', 'chart-tick');
-      last.textContent = day(loads[loads.length - 1].created_at);
-      svg.append(last);
+    // One hover target per release keeps the tooltip attached to the point,
+    // however tightly the recent releases cluster.
+    const xs = points.map(([x]) => x);
+    for (const [index, [x, release]] of points.entries()) {
+      const start = index === 0 ? x - 6 : (xs[index - 1] + x) / 2;
+      const end = index === xs.length - 1 ? x + 6 : (x + xs[index + 1]) / 2;
+      const hit = svgEl('rect', {
+        x: Math.max(left, start), y: top, width: Math.max(1.5, end - start), height: plotHeight,
+        class: 'chart-hit',
+      });
+      const tooltip = svgEl('title');
+      tooltip.textContent = mode === 'tasks'
+        ? `${day(release.released_at)} · ${number.format(release.train_tasks)} train, ${number.format(release.eval_tasks)} eval tasks · ${number.format(release.available_sources)} available, ${number.format(release.pending_sources)} pending, ${number.format(release.excluded_sources)} excluded sources`
+        : `${day(release.released_at)} · ${number.format(release.available_sources)} available sources · ${number.format(release.total_tasks)} admitted tasks`;
+      hit.append(tooltip);
+      svg.append(hit);
+      if (mode === 'tasks' ? index === releases.length - 1 : releases.length <= 40) {
+        svg.append(svgEl('circle', {
+          cx: x, cy: y(mode === 'tasks' ? release.train_tasks + release.eval_tasks : release.available_sources),
+          r: 2.5, class: 'chart-dot',
+        }));
+      }
+    }
+    // Ticks sit on equal time steps, so a fortnight of dense releases cannot
+    // stack their labels on top of each other.
+    const tickCount = Math.min(width < 520 ? 4 : 8, Math.max(1, releases.length));
+    const firstStamp = scale.stamps[0], lastStamp = scale.stamps[scale.stamps.length - 1];
+    for (let index = 0; index < tickCount; index += 1) {
+      const stamp = firstStamp + ((lastStamp - firstStamp) * index) / Math.max(1, tickCount - 1);
+      const label = svgEl('text', {
+        x: scale.x(stamp), y: height - 8, class: 'chart-tick',
+        'text-anchor': index === 0 ? 'start' : index === tickCount - 1 ? 'end' : 'middle',
+      });
+      label.textContent = shortDay(new Date(stamp).toISOString());
+      svg.append(label);
     }
     return svg;
   }
 
+  function renderGroupOptions() {
+    const holder = $('chart-options');
+    holder.replaceChildren();
+    if (state.chart !== 'population') return;
+    const label = node('span', 'Group by', 'panel-option-label');
+    const control = node('div', undefined, 'segmented segmented-small');
+    control.setAttribute('role', 'group');
+    control.setAttribute('aria-label', 'Group tasks by');
+    for (const [id, name] of GROUPS) {
+      const button = node('button', name, 'segment');
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(state.groupBy === id));
+      if (state.groupBy === id) button.classList.add('selected');
+      button.addEventListener('click', () => {
+        if (state.groupBy === id) return;
+        state.groupBy = id;
+        renderChart();
+      });
+      control.append(button);
+    }
+    holder.append(label, control);
+  }
+
   function renderChart() {
     const holder = $('chart');
-    const data = panelData();
-    const groups = data.groups;
     const asTable = state.asTable.has(state.chart);
     holder.replaceChildren();
-    $('chart-note').textContent = panelNote(data.remainder);
+    $('chart-note').textContent = panelNote();
     $('chart-table-toggle').textContent = asTable ? 'Show as chart' : 'Show as table';
     $('chart-table-toggle').setAttribute('aria-pressed', String(asTable));
-    if (asTable && groups.length) {
-      holder.append(chartTable(groups));
-      return;
-    }
+    renderGroupOptions();
     if (state.chart === 'history') {
-      if (state.data.history?.loads?.length) {
-        holder.append(historyChart());
-      } else {
-        holder.append(node('p', 'No retained catalog loads are available.', 'chart-empty'));
+      const releases = history().releases || [];
+      if (!releases.length) {
+        holder.append(node('p', 'No released catalog history is retained.', 'chart-empty'));
+        return;
       }
+      holder.append(asTable ? releaseTable(releases) : historyCharts());
       return;
     }
+    const groups = panelData().groups;
     if (!groups.length) {
-      const message = state.chart === 'revisions'
-        ? 'The catalog reports no retained revisions.'
-        : 'No catalog data is loaded.';
-      holder.append(node('p', message, 'chart-empty'));
+      holder.append(node('p', state.chart === 'revisions'
+        ? 'The catalog records no published dataset pins.'
+        : 'No catalog data is loaded.', 'chart-empty'));
+      return;
+    }
+    if (asTable) {
+      holder.append(chartTable(groups));
       return;
     }
     const body = node('div', undefined, 'chart-body');
@@ -426,11 +560,11 @@ window.AtlasDashboard = (() => {
     const share = value => (sourceTotal ? `${Math.round((100 * value) / sourceTotal)}% of ${number.format(sourceTotal)} sources` : '');
     const tasks = totals.train + totals.eval;
     const taskShare = value => (tasks ? `${Math.round((100 * value) / tasks)}% of ${number.format(tasks)} tasks` : '');
-    const load = loadMeta?.error ? {} : loadMeta || {};
-    const revision = (location.pathname.match(/\/v\/(\d+)(?:\/|$)/) || [])[1];
-    const catalogNote = loadMeta?.error
-      ? 'catalog metadata unavailable'
-      : `build ${state.data.buildDate}${loadMeta?.created_at ? ` · catalog loaded ${day(loadMeta.created_at)}` : ''}`;
+    const revisions = [state.data.buildDate];
+    const releases = history().releases || [];
+    if (releases.length) revisions.push(`release ${shortDay(releases[releases.length - 1].released_at)}`);
+    const loaded = loadMeta?.error ? '' : `catalog loaded ${shortDay(loadMeta?.created_at)}`;
+    const served = (location.pathname.match(/\/v\/(\d+)(?:\/|$)/) || [])[1];
     $('dash-tiles').replaceChildren(
       tile('SOURCES AVAILABLE', number.format(counts.Available || 0), share(counts.Available || 0), {
         status: 'Available', title: 'Catalog rows whose current admission evidence is Available',
@@ -450,26 +584,42 @@ window.AtlasDashboard = (() => {
       tile('SOURCES EXCLUDED', number.format(counts.Excluded || 0), share(counts.Excluded || 0), {
         status: 'Excluded', title: 'Catalog rows with a typed exclusion and its evidence',
       }),
-      tile('ATLAS REVISION', revision ? `rev ${revision}` : '—', catalogNote, {
-        title: 'The Atlas app revision serving this page, and the build date',
+      tile('ATLAS RELEASE', served ? `rev ${served}` : '—', revisions.join(' · '), {
+        title: `The Atlas release revision serving this page, its build date and the latest release${loaded ? ` · ${loaded}` : ''}`,
       }),
     );
   }
 
   function render(data) {
     state.data = data;
+    state.names = new Map((data.sources || []).map(row => [row.id, row.display_name || row.id]));
     renderTiles();
     renderSwitcher();
     renderChart();
   }
 
+  // Cards and the drawer ask per source, so the lookup is built once per payload.
+  function firstAvailable() {
+    const source = history();
+    if (firstAvailableCache.history !== source) {
+      firstAvailableCache.history = source;
+      firstAvailableCache.dates = new Map((source.first_available || []).map(entry => [entry.source_id, entry.first_available]));
+    }
+    return firstAvailableCache.dates;
+  }
+
   function chartParam() {
-    return state.chart === PANELS[0][0] ? null : state.chart;
+    const params = new URLSearchParams();
+    if (state.chart !== PANELS[0][0]) params.set('chart', state.chart);
+    if (state.groupBy !== GROUPS[0][0]) params.set('group', state.groupBy);
+    return params.size ? params.toString() : null;
   }
 
   function readChart(params) {
     const value = params.get('chart');
     state.chart = PANELS.some(([panel]) => panel === value) ? value : PANELS[0][0];
+    const group = params.get('group');
+    state.groupBy = GROUPS.some(([id]) => id === group) ? group : GROUPS[0][0];
   }
 
   function init() {
@@ -494,5 +644,5 @@ window.AtlasDashboard = (() => {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 
-  return {render, chartParam, readChart, selectChart};
+  return {render, chartParam, readChart, selectChart, firstAvailable};
 })();

@@ -66,31 +66,41 @@ assessment page shows the curation associated with its selected grade.
 The landing page opens on a dashboard of stat tiles and one switchable chart
 panel, then the source table. The tiles report Available sources, admitted
 tasks, the TRAIN and EVAL task split, Pending and Excluded sources, and the
-serving Atlas revision with its build date. Every figure is derived from the
-catalog payload the page already loads. The panels are **Tasks by source**
-(admitted tasks, split by use), **Train / eval** (tasks and sources), **Ingest
-history** (admitted tasks at each retained catalog load), **Revisions** (sources
-by the number of retained loads that carried them), **Origins** (sources per
-origin) and **Status** (sources per lifecycle status). The chosen panel is kept
-in the URL hash as `chart`, each panel offers **Show as table**, and the status
-tiles filter the table.
+Atlas release revision serving the page with its build date and latest release.
+The panels are **Tasks by source** (admitted tasks split by use, grouped by
+source, origin or curriculum domain), **Train / eval** (tasks and sources),
+**Ingest history** (admitted tasks and available sources at every released
+catalog load), **Revisions** (the most-revised sources and the sources-by-pin
+histogram), **Origins** (sources per origin) and **Status** (sources per
+lifecycle status). The chosen panel and grouping are kept in the URL hash as
+`chart` and `group`, each panel offers **Show as table**, and the status tiles
+filter the table.
 
-**Ingest history** reads `/api/catalog-history`. An Atlas v2 deployment reports
-the source and task totals each frozen catalog load recorded; an older catalog
-reports the loads it retains together with the status counts and admitted tasks
-those loads froze. **Revisions** comes from the same response: each retained
-catalog load is one revision of the Atlas source list on main, so the histogram
-counts how many retained revisions carried each source. Per-source ingest dates
-and per-dataset revision history are not stored, so no panel claims either.
+**Ingest history** reads `/api/catalog-history`. Every released catalog load is
+one Atlas release: the retained legacy loads plus every released Atlas v2 load,
+each with its frozen Available/Pending/Excluded totals and the admitted task
+split for its declared uses. The response also reports the first release that
+served each source as Available, which the source details and cards show, and
+the per-source revision counts. A release whose frozen source rows the retention
+policy pruned is left out rather than reported as zero.
+
+**Revisions** counts the distinct published dataset pins per source: the
+archived upstream revision recorded by the archive stage plus the published
+task-release hash recorded by the commit stage. The histogram groups sources by
+that count; the list names the most-revised sources. The catalog stores no
+per-source commit history, so no panel claims one.
 
 **By source** lists individual sources with their catalog, converted example
 count, training/evaluation use, current sampled quality, any independent QC the
 pinned release performed, whether the source is Daytona safe, and the curriculum domain
 with the most mapped examples. Search names, datasets or tags; filter by catalog,
-use or quality; select a column heading to sort. Filters and sorting are included in the URL. CSV export
+origin, use or quality; select a column heading to sort. Filters, sorting and
+columns are included in the URL. Columns whose displayed rows all carry one value
+hide by default behind the **Columns** menu. CSV export
 includes the filtered rows in the displayed order. Rows are one line high with a
-sticky header; below 700 px the table becomes a card list carrying name, status,
-tasks and use, with tap-to-expand detail.
+sticky header; below 700 px the table becomes a card list carrying name and
+status on one line and tasks, use, quality and result on the next, with
+tap-to-expand detail.
 
 **Daytona safe** marks sources whose execution needs at most ten unique Daytona
 snapshots. Every non-agentic source is safe because it never provisions a
@@ -111,8 +121,8 @@ where the release claims one, and a link to its pinned manifest — beside, and
 distinct from, the sampled quality. Open a source for
 pipeline details and links to its original dataset, assessment and curriculum
 coverage. The leading curriculum domain links directly to that source's coverage
-within the domain. On small screens the card list carries name, status, tasks
-and use, and opening a card shows the remaining fields.
+within the domain. On small screens the card list carries name, status, tasks,
+use, quality and result, and opening a card shows the remaining fields.
 
 ## Untracked candidates
 
