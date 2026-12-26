@@ -1321,3 +1321,47 @@ def test_malformed_keyword_members_cannot_silently_disappear(name, key, valid):
     for words in ([], [valid]):
         spec = IfevalSpec((Constraint(name, {key: words}),))
         assert grade_ifeval.grade_ifeval_candidate(spec, "candidate").reward == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "params", "passed"),
+    [
+        ("- apple\n- pear\n- plum", {"patterns": [r"^- "], "min_matches": 3}, True),
+        ("apple, pear and plum", {"patterns": [r"^- "], "min_matches": 1}, False),
+        ("Answer: A\nAnswer: B", {"patterns": [r"^Answer:"], "min_matches": 2}, True),
+    ],
+)
+def test_line_patterns_counts_matching_lines(text, params, passed):
+    assert CONSTRAINTS["format:line_patterns"](text, params)[0] is passed
+
+
+@pytest.mark.parametrize(
+    ("text", "params", "passed"),
+    [
+        ("[cite:1] and [cite:2]", {"expected": ["[cite:1]", "[cite:2]"], "patterns": [r"\[cite:\d+\]"]}, True),
+        ("[cite:1] and [cite:3]", {"expected": ["[cite:1]", "[cite:2]"], "patterns": [r"\[cite:\d+\]"]}, False),
+        # Every expected marker is present, and the only failure is the unlisted one.
+        (
+            "[cite:1] and [cite:2] and [cite:3]",
+            {"expected": ["[cite:1]", "[cite:2]"], "patterns": [r"\[cite:\d+\]"]},
+            False,
+        ),
+        # A missing marker without any unlisted marker.
+        ("[cite:1]", {"expected": ["[cite:1]", "[cite:2]"], "patterns": [r"\[cite:\d+\]"]}, False),
+        ("[cite:1]", {"expected": ["[cite:1]"], "patterns": [r"\[cite:\d+\]"]}, True),
+    ],
+)
+def test_required_markers_rejects_missing_and_unlisted_markers(text, params, passed):
+    assert CONSTRAINTS["format:required_markers"](text, params)[0] is passed
+
+
+def test_format_checks_reject_malformed_parameters():
+    assert not CONSTRAINTS["format:line_patterns"]("x", {"patterns": "^- "})[0]
+    assert not CONSTRAINTS["format:required_markers"]("x", {"expected": "a"})[0]
+    assert not CONSTRAINTS["format:line_patterns"]("x", {"patterns": ["("]})[0]
+    # A check that cannot fail must not pass every reply.
+    assert not CONSTRAINTS["format:line_patterns"]("anything", {"min_matches": 0})[0]
+    assert not CONSTRAINTS["format:line_patterns"]("anything", {"patterns": ["^- "], "min_matches": 0})[0]
+    assert not CONSTRAINTS["format:line_patterns"]("anything", {"patterns": []})[0]
+    assert not CONSTRAINTS["format:required_markers"]("x", {"expected": ["[cite:1]"]})[0]
+    assert not CONSTRAINTS["format:required_markers"]("x", {"expected": [], "patterns": []})[0]
