@@ -1,6 +1,6 @@
 # CoreWeave Control-Plane Operations
 
-Operator runbook for deploying and maintaining the CoreWeave control plane on `cw-us-east-02a` (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`, `loom.oa.dev`) and the CoreWeave Iris/Finelog spokes (`cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a`, `cw-us-west-04a`).
+Operator runbook for deploying and maintaining the CoreWeave control plane on `cw-us-east-02a` (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`, `loom.oa.dev`) and the CoreWeave Iris/Finelog spokes (`cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a`, `cw-us-west-01a`, `cw-us-west-04a`).
 
 For end-user CLI login and job submission, see [CoreWeave User Migration](coreweave-user-migration.md). For cluster-level node, Kueue, and networking details, see `lib/iris/docs/coreweave.md` and `infra/pulumi.md`.
 
@@ -12,6 +12,7 @@ Operators need:
    - `marin-gpu_US-EAST-02A` (`cw-us-east-02a` — hosts control plane + spoke)
    - `marin-rn02a_RNO2A` (`cw-rno2a` spoke)
    - `marin-us-east-08a_US-EAST-08A` (`cw-us-east-08a` spoke)
+   - `marin-us-west-01a_US-WEST-01A` (`cw-us-west-01a` spoke)
    - `marin_US-WEST-04A` (`cw-us-west-04a` CI spoke, namespace `iris-ci`)
 2. **Cloudflare Access CLI** (`brew install cloudflared`) for `iris.oa.dev`, and an `@openathena.ai` account listed in `operatorEmails` in `infra/openbao-config/Pulumi.cw-us-east-02a.yaml` for OpenBao operator administration.
 3. **OpenBao CLI** (`brew install openbao`) and **Pulumi CLI** (`brew install pulumi`).
@@ -138,7 +139,7 @@ uv run iris --cluster=marin job run --cpu 1 --memory 2GB -- \
 ## 4. Finelog Hub and Grafana Operations
 
 - **Finelog hub** runs on `marin-gpu_US-EAST-02A` in namespace `finelog-hub` (`deploy/finelog-marin-hub`, config `lib/finelog/config/marin-cw.yaml`).
-- **Finelog spokes** run in namespace `iris` on each spoke (`finelog-cw-use02a`, `finelog-cw-rno2a`, `finelog-cw-use08a`) and forward to `https://finelog.oa.dev` using Ed25519 JWTs.
+- **Finelog spokes** run in namespace `iris` on each spoke (`finelog-cw-use02a`, `finelog-cw-rno2a`, `finelog-cw-use08a`, `finelog-cw-usw01a`) and forward to `https://finelog.oa.dev` using Ed25519 JWTs.
 - **Grafana** runs on `marin-gpu_US-EAST-02A` in namespace `grafana` from `infra/grafana/k8s/cw-us-east-02a.yaml`, behind Cloudflare Access at `https://grafana.oa.dev`. See `infra/grafana/README.md`.
 
 Check Finelog hub health:

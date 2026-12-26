@@ -1,0 +1,1 @@
+{"answer_schema": "residue_set", "definition_version": "v1.1.0", "gold_answer": {"value": ["A:C155", "A:H156", "A:K154", "A:N153", "A:T157"]}, "parameters": {"ligand": "A:L2501"}, "reward": "exact_correct", "scoring_version": "1.1.0", "version": "1.1.0"}
