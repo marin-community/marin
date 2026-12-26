@@ -39,6 +39,8 @@ WRAPPERS = re.compile(r"[*`_()\[\]]")
 # The trailing boundary is Marin's: lm-eval reads `Final Answer: Bone marrow` as B.
 MEDMCQA_FINAL_ANSWER = re.compile(r"Final Answer:\s*(?:\*\*)?\s*([A-D])(?![A-Za-z0-9])")
 MAX_OPTIONS = len(string.ascii_uppercase)
+OPTION_LETTERS: tuple[str, ...] = tuple(string.ascii_uppercase)
+"""The option letters an MCQ grader can name, in order."""
 
 _LATEX_TEXT_WRAPPERS = (r"\textbf", r"\text", r"\mathbf", r"\mathrm", r"\mathit", r"\mbox")
 _ENCLOSING_COMMANDS = (*_LATEX_TEXT_WRAPPERS, r"\boxed")
