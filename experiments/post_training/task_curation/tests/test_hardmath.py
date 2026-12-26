@@ -220,6 +220,21 @@ def test_hardmath_orders_polynomial_roots_small_regime_first():
     assert grade(task, rf"\boxed{{[{large}, {small}]}}").reward == 0.0
 
 
+def test_hardmath_rejects_polynomial_roots_whose_coefficients_are_not_unit():
+    unit_row = hardmath_row(ROOTS_QUESTION, r"$\boxed{[[-1, 1], [-1, 1]]}$", question_type="polynomial_roots")
+    assert converted_task(RECIPE, unit_row) is not None
+    # The roots of 2 x^7 ... have magnitude 2^(1/7), which the printed coefficient alone cannot state.
+    scaled_row = hardmath_row(
+        ROOTS_QUESTION.replace(" - x^{7}", " - 2 x^{7}"),
+        r"$\boxed{[[-1, 1], [-1, 1]]}$",
+        question_type="polynomial_roots",
+    )
+    rejected = rejection(convert_row(RECIPE, scaled_row))
+
+    assert rejected.kind is ImportFailureKind.SOURCE_DEFECT
+    assert rejected.reason == "polynomial_roots_coefficients_not_unit"
+
+
 def test_hardmath_rejects_a_reference_that_repeats_a_list_member():
     assert hardmath.duplicates_reference(r"[\frac{0.87}{\epsilon^{0.9}}, \frac{0.87}{\epsilon^{0.9}}]")
     assert hardmath.duplicates_reference(r"[[1, 2], [1, 2]]")

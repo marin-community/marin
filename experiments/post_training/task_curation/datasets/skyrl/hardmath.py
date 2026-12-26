@@ -129,6 +129,7 @@ class Rejection(StrEnum):
     NONDIMENSIONALIZATION_NOT_DERIVABLE = "nondimensionalization_reference_not_derivable"
     NONDIMENSIONALIZATION_DISAGREES = "nondimensionalization_reference_disagrees"
     ROOTS_NOT_DERIVABLE = "polynomial_roots_reference_not_derivable"
+    ROOTS_COEFFICIENTS_NOT_UNIT = "polynomial_roots_coefficients_not_unit"
     DUPLICATE_MEMBERS = "duplicate_reference_members"
     UNSUPPORTED_QUESTION = "unsupported_question_type"
 
@@ -157,6 +158,10 @@ REJECTION_DETAILS: Mapping[Rejection, str] = {
         "The derived epsilon does not reproduce the shipped value at the source's own precision"
     ),
     Rejection.ROOTS_NOT_DERIVABLE: "The polynomial is outside the eps*x^p + s_2*x^q + s_3 family",
+    Rejection.ROOTS_COEFFICIENTS_NOT_UNIT: (
+        "A non-epsilon coefficient is not of unit magnitude, so each root's magnitude is a fractional power "
+        "of the printed coefficient, which the leading-order terms cannot state"
+    ),
     Rejection.DUPLICATE_MEMBERS: "The reference repeats a list member, which the list grader cannot satisfy",
     Rejection.UNSUPPORTED_QUESTION: "The row's question_type is outside the repaired HARDMath families",
 }
@@ -339,8 +344,13 @@ def _agrees_with_source(shipped: str, repaired: float) -> bool:
     return reported is not None and abs(float(reported.group()) - repaired) <= DECIMAL_TOLERANCE
 
 
-def _root_terms(modulus: Fraction, exponent: int, negative: bool, root_scale: int, rank: int) -> list[RootTerm]:
-    """Roots of ``x^exponent = +/- modulus / epsilon^root_scale`` at the given tie-breaking ``rank``."""
+def _root_terms(exponent: int, negative: bool, root_scale: int, rank: int) -> list[RootTerm]:
+    """Unit-modulus terms of ``x^exponent = +/- 1 / epsilon``, at the given tie-breaking ``rank``.
+
+    Every term has magnitude 1, which holds only while the printed coefficients have unit magnitude;
+    ``derive_polynomial_roots`` rejects the rows where they do not. A ``root_scale`` of 0 emits the finite
+    ``+/- 1`` roots instead of an epsilon-scaled one.
+    """
     offset = 1 if negative else 0
     roots = []
     for index in range(exponent):
@@ -353,12 +363,11 @@ def _root_terms(modulus: Fraction, exponent: int, negative: bool, root_scale: in
             phase = f"e^{{\\frac{{i\\pi}}{{{reduced_denominator}}}}}"
         else:
             phase = f"e^{{\\frac{{{reduced_numerator}i\\pi}}{{{reduced_denominator}}}}}"
-        coefficient = "" if modulus == 1 else f"{_latex_base(modulus)} "
         if root_scale:
-            term = f"\\frac{{{coefficient}{phase}}}{{\\epsilon^{{\\frac{{1}}{{{root_scale}}}}}}}"
+            term = f"\\frac{{{phase}}}{{\\epsilon^{{\\frac{{1}}{{{root_scale}}}}}}}"
             latex = term.replace("\\frac{-", "-\\frac{")
         else:
-            latex = f"{coefficient}{phase}"
+            latex = phase
         roots.append(RootTerm(Fraction(numerator, exponent), rank, latex))
     return roots
 
@@ -411,11 +420,15 @@ def derive_polynomial_roots(question: str) -> Derivation | Rejection:
     if middle >= leading:
         return Rejection.ROOTS_NOT_DERIVABLE
     middle_coefficient, constant = polynomial.term(middle), polynomial.term(0)
+    if abs(middle_coefficient) != 1 or abs(constant) != 1:
+        # Each root's magnitude is the printed coefficient raised to 1/exponent, so the terms below only
+        # read the coefficients off the question when those coefficients have unit magnitude.
+        return Rejection.ROOTS_COEFFICIENTS_NOT_UNIT
     # Small epsilon: epsilon x^p balances s_2 x^q, giving p-q roots, and s_2 x^q + s_3 = 0 gives the rest.
-    outer = _root_terms(abs(middle_coefficient), leading - middle, middle_coefficient > 0, leading - middle, SCALE_RANK)
-    inner = _root_terms(abs(constant / middle_coefficient), middle, constant / middle_coefficient > 0, 0, CONSTANT_RANK)
+    outer = _root_terms(leading - middle, middle_coefficient > 0, leading - middle, SCALE_RANK)
+    inner = _root_terms(middle, constant / middle_coefficient > 0, 0, CONSTANT_RANK)
     # Large epsilon: every root approaches epsilon x^p + s_3 = 0.
-    dominant = _root_terms(abs(constant), leading, constant > 0, leading, SCALE_RANK)
+    dominant = _root_terms(leading, constant > 0, leading, SCALE_RANK)
     return Derivation(
         reference=f"[{_root_list([*outer, *inner])}, {_root_list(dominant)}]",
         detail=(
