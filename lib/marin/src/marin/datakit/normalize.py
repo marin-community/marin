@@ -56,6 +56,8 @@ COMPACTED_WHITESPACE_COUNTER = "datakit_normalize_compacted_whitespace"
 
 # Default Zephyr worker cap. Sized well above Zephyr's own default (128) because
 # a single normalize spans thousands of shards over very large staged dumps.
+# Bytes of input per output Parquet partition, before per-partition headroom.
+DEFAULT_PARTITION_BYTES = 256 * 1024 * 1024
 DEFAULT_MAX_WORKERS = 1024
 NORMALIZED_DATA_VERSION = "v2"
 
@@ -402,7 +404,7 @@ def normalize_to_parquet(
     output_path: str,
     text_field: str = "text",
     id_field: str = "id",
-    target_partition_bytes: int = 256 * 1024 * 1024,
+    target_partition_bytes: int = DEFAULT_PARTITION_BYTES,
     max_whitespace_run_chars: int = DEFAULT_MAX_WHITESPACE_RUN_CHARS,
     worker_resources: ResourceConfig | None = None,
     max_workers: int = DEFAULT_MAX_WORKERS,
@@ -516,7 +518,7 @@ def normalize_step(
     download: StepSpec,
     text_field: str = "text",
     id_field: str = "id",
-    target_partition_bytes: int = 256 * 1024 * 1024,
+    target_partition_bytes: int = DEFAULT_PARTITION_BYTES,
     max_whitespace_run_chars: int = DEFAULT_MAX_WHITESPACE_RUN_CHARS,
     worker_resources: ResourceConfig | None = None,
     max_workers: int = DEFAULT_MAX_WORKERS,
