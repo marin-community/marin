@@ -6,7 +6,8 @@
 The embedding is AttnRes source 0 and is a fixed vector per vocabulary token, ``s0(v) = gated(rmsnorm(E[v]))``, so
 each gate's logit on it, ``q_g . rms_norm(s0(v))``, is a static per-token score that needs only the parameters. This
 reads the embedding, its norms and every AttnRes query from one checkpoint (no optimizer state, no other weights),
-scores all tokens against all gates, and uploads the scores plus a summary as a W&B artifact.
+scores all tokens against all gates, and uploads the scores, a token-frequency proxy and the frequent tokens' sources
+as a W&B artifact for local analysis.
 
     python -m experiments.grug.fast_track.attn_res_embed_probe --checkpoint <ckpt dir> --artifact <name>
 """
@@ -28,6 +29,7 @@ import wandb
 from jax.sharding import AxisType, Mesh
 from levanter.tensorstore_serialization import _create_ocdbt_spec, _list_ocdbt_keys
 from rigging.filesystem.factory import url_to_fs
+from rigging.secrets import require_secret
 from transformers import AutoTokenizer
 
 from experiments.grug.fast_track import launch, mvb_d2048
@@ -38,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 QUERY_LEAVES = ("attn_res_query_attn", "attn_res_query_mlp")
 MESH_AXES = ("replica_dcn", "data", "expert", "model")
-TOP_TOKENS = 25
+FREQUENT_TOKENS = 32768
 
 
 def model_config():
@@ -102,57 +104,6 @@ def gate_queries(checkpoint: str, cfg, keys: list[str]) -> tuple[np.ndarray, lis
     return np.stack(rows).astype(np.float32), labels
 
 
-def token_class(text: str) -> str:
-    stripped = text.strip()
-    if not text:
-        return "empty"
-    if not stripped:
-        return "whitespace"
-    if stripped.isdigit():
-        return "digits"
-    if all(not c.isalnum() for c in stripped):
-        return "punct/symbol"
-    if not stripped.isascii():
-        return "non-ascii"
-    lead = text[0] == " "
-    if stripped[0].isupper():
-        return "word-start Cap" if lead else "subword Cap"
-    return "word-start lower" if lead else "subword lower"
-
-
-def summarize(logits: np.ndarray, labels: list[str], texts: list[str], queries: np.ndarray, src: np.ndarray) -> dict:
-    """Per-gate spread over tokens, extreme tokens, token-class means and gate-gate correlations."""
-    classes = [token_class(t) for t in texts]
-    class_names = sorted(set(classes))
-    class_idx = np.array([class_names.index(c) for c in classes])
-    mean_src = src.mean(axis=0)
-    out = {"gates": [], "class_names": class_names, "class_counts": np.bincount(class_idx).tolist()}
-    for g, label in enumerate(labels):
-        col = logits[:, g]
-        order = np.argsort(col)
-        common = float(queries[g] @ mean_src)
-        out["gates"].append(
-            {
-                "gate": label,
-                "query_norm": float(np.linalg.norm(queries[g])),
-                "mean": float(col.mean()),
-                "std": float(col.std()),
-                "p01": float(np.percentile(col, 1)),
-                "p99": float(np.percentile(col, 99)),
-                "common_part": common,
-                "top": [(texts[i], float(col[i])) for i in order[::-1][:TOP_TOKENS]],
-                "bottom": [(texts[i], float(col[i])) for i in order[:TOP_TOKENS]],
-                "class_mean": [float(col[class_idx == c].mean()) for c in range(len(class_names))],
-            }
-        )
-    centered = logits - logits.mean(axis=0)
-    std = centered.std(axis=0) + 1e-12
-    out["gate_corr"] = (centered.T @ centered / len(logits) / np.outer(std, std)).tolist()
-    qn = queries / (np.linalg.norm(queries, axis=1, keepdims=True) + 1e-12)
-    out["query_cos"] = (qn @ qn.T).tolist()
-    return out
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", required=True)
@@ -201,24 +152,35 @@ def probe(args) -> None:
     src = np.concatenate(sources)
     logits = np.concatenate(logits)
 
+    # Adam's second moment of an embedding row tracks how often the token occurs: a frequency proxy.
+    nu_keys = [k for k in keys if k.endswith("/nu/token_embed")]
+    assert len(nu_keys) == 1, nu_keys
+    frequency = np.mean(read_array(args.checkpoint, nu_keys[0]).astype(np.float32), axis=-1)
+    frequent = np.argsort(frequency)[::-1][:FREQUENT_TOKENS]
+
     tokenizer = AutoTokenizer.from_pretrained(marin_tokenizer)
     texts = [tokenizer.decode([i]) for i in range(table.shape[0])]
-    summary = summarize(logits, labels, texts, queries, src)
-    for gate in summary["gates"]:
+    for g, label in enumerate(labels):
+        col = logits[frequent, g]
+        order = frequent[np.argsort(col)]
         print(
-            f"GATE {gate['gate']:16s} |q|={gate['query_norm']:.3f} mean={gate['mean']:+.3f} std={gate['std']:.3f} "
-            f"p01={gate['p01']:+.3f} p99={gate['p99']:+.3f} top={[t for t, _ in gate['top'][:8]]}"
+            f"GATE {label:16s} |q|={np.linalg.norm(queries[g]):.3f} mean={col.mean():+.3f} std={col.std():.3f} "
+            f"top={[texts[i] for i in order[::-1][:6]]} bottom={[texts[i] for i in order[:6]]}"
         )
 
     with tempfile.TemporaryDirectory() as tmp:
         np.savez_compressed(
-            os.path.join(tmp, "embed_logits.npz"),
+            os.path.join(tmp, "embed_probe.npz"),
             logits=logits.astype(np.float16),
+            frequency=frequency,
             queries=queries,
             labels=np.array(labels),
+            frequent=frequent,
+            frequent_source=src[frequent].astype(np.float16),
         )
-        with open(os.path.join(tmp, "summary.json"), "w") as f:
-            json.dump({**summary, "labels": labels, "texts": texts}, f)
+        with open(os.path.join(tmp, "texts.json"), "w") as f:
+            json.dump(texts, f)
+        wandb.login(key=require_secret("WANDB_API_KEY"))
         run = wandb.init(project=os.environ.get("WANDB_PROJECT", "marin_moe"), job_type="analysis", name=args.artifact)
         artifact = wandb.Artifact(args.artifact, type="analysis")
         artifact.add_dir(tmp)
