@@ -102,6 +102,8 @@ _HEAD_GATE_OFF = 0.1
 FINAL_NORM_INPUT_RMS_KEY = "_final_norm_input_rms"
 # Branch output SConv sites (``sconv_sites``).
 SCONV_SITES = ("k", "attn", "mlp")
+# Canon-style sublayer input SConv sites (opt-in only): on the normed input of the attention / MLP sublayer.
+SCONV_INPUT_SITES = ("attn_in", "mlp_in")
 
 
 class DenseMlpKind(StrEnum):
@@ -492,8 +494,8 @@ class GrugModelConfig:
             raise ValueError("lm_head_grad_clip needs lm_head_grad_probe and a positive threshold")
         if self.lm_head_grad_clip is not None and self.lm_head_grad_probe_site == GradProbeSite.PRE_NORM:
             raise ValueError("lm_head_grad_clip clips at the post-norm probe site")
-        if unknown := set(self.sconv_sites) - set(SCONV_SITES):
-            raise ValueError(f"sconv_sites must be a subset of {SCONV_SITES}, got {sorted(unknown)}")
+        if unknown := set(self.sconv_sites) - set(SCONV_SITES + SCONV_INPUT_SITES):
+            raise ValueError(f"sconv_sites must be a subset of {SCONV_SITES + SCONV_INPUT_SITES}, got {sorted(unknown)}")
         if self.moe_implementation not in MOE_IMPLEMENTATIONS:
             raise ValueError(f"moe_implementation must be one of {MOE_IMPLEMENTATIONS}, got {self.moe_implementation!r}")
         if self.dense_mlp_kind != DenseMlpKind.SWIGLU and not self.dense_mlp:
@@ -1509,6 +1511,8 @@ class Block(eqx.Module):
     shared: tuple[DenseMLP, ...] | None
     sconv_attn: ShortConv | None
     sconv_mlp: ShortConv | None
+    sconv_attn_in: ShortConv | None  # "attn_in" in cfg.sconv_sites
+    sconv_mlp_in: ShortConv | None  # "mlp_in" in cfg.sconv_sites
     # Block AttnRes pseudo-queries of the attention and MLP sublayers (None without cfg.attn_res).
     attn_res_query_attn: Float[Array, " D"] | None
     attn_res_query_mlp: Float[Array, " D"] | None
@@ -1561,6 +1565,16 @@ class Block(eqx.Module):
                 if cfg.sconv and "mlp" in cfg.sconv_sites
                 else None
             ),
+            sconv_attn_in=(
+                ShortConv.init(cfg.hidden_dim, cfg.sconv_kernel, cfg.sconv_impl)
+                if cfg.sconv and "attn_in" in cfg.sconv_sites
+                else None
+            ),
+            sconv_mlp_in=(
+                ShortConv.init(cfg.hidden_dim, cfg.sconv_kernel, cfg.sconv_impl)
+                if cfg.sconv and "mlp_in" in cfg.sconv_sites
+                else None
+            ),
             attn_res_query_attn=attn_res_query,
             attn_res_query_mlp=attn_res_query,
             attn_res_query_kv=attn_res_query if cfg.attn_res_kv_layers else None,
@@ -1603,6 +1617,8 @@ class Block(eqx.Module):
         """The attention sublayer on its input ``h``; ``kv_input`` (``attn_res_kv_layers``) is the normed stream
         the K/V projections read. Returns the branch output and the mixer's logging stats."""
         attn_in = self.attn_input(h)
+        if self.sconv_attn_in is not None:
+            attn_in = self.sconv_attn_in(attn_in, _sconv_segment_ids(mask))
         if isinstance(self.attn, KimiDeltaAttention):
             # KDA has no positional encoding or window; it only needs the document boundaries.
             out, stats = self.attn(attn_in, _sconv_segment_ids(mask), kv_input=kv_input)
@@ -1618,6 +1634,8 @@ class Block(eqx.Module):
         self, h: Float[Array, "B S D"], mask: AttentionMask | jax.Array
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         mlp_in = self._mlp_input(h)
+        if self.sconv_mlp_in is not None:
+            mlp_in = self.sconv_mlp_in(mlp_in, _sconv_segment_ids(mask))
         stats: dict[str, jax.Array] = {}
         if isinstance(self.mlp, DENSE_MLPS):
             out = self.mlp(mlp_in)
