@@ -68,7 +68,7 @@ LICENSE = "mit"
 RELEASE_IMAGE = "ghcr.io/timesler/swe-polybench.eval.x86_64.{instance}"
 IMAGE_TAGS = ("v1.1", "v1.0", "latest")
 """The tags the release published, newest first; the first that resolves is pinned."""
-VERSION = "2026.12.26.3"
+VERSION = "2026.12.26.4"
 GRADE_SCRIPT = "swe_polybench_grade.py"
 WORKDIR = "/testbed"
 BASE_COMMIT_FILE = "/tmp/swe-polybench-base-commit"
@@ -76,13 +76,12 @@ MACHINE_CPUS = 4
 MACHINE_MEMORY_MB = 8192
 MACHINE_STORAGE_MB = 10240
 """Daytona caps one sandbox at 10 GiB of disk, which is also the release's normalized shape."""
-TEST_TIMEOUT = 1200.0
-"""The release's own suite timeout for the JavaScript and TypeScript languages."""
+TEST_TIMEOUT = 2400.0
+"""Twice the release's own 1,200 s cap: its repositories build before they test in a smaller sandbox."""
 VERIFIER_TIMEOUT = 7200.0
 FAMILY = "swe-repo"
 LANGUAGE_TAG = {"JavaScript": "javascript", "TypeScript": "typescript"}
 PARSER_BY_REPOSITORY = {
-    "mrdoob/three.js": "tap",
     "sveltejs/svelte": "mocha",
     "prettier/prettier": "jest",
     "serverless/serverless": "mocha",
@@ -93,6 +92,11 @@ PARSER_BY_REPOSITORY = {
     "coder/code-server": "jest",
 }
 """Each repository's own test runner, which fixes how its released ids spell a test name."""
+UNREPORTED_REPOSITORIES = frozenset({"mrdoob/three.js"})
+"""Repositories whose released test command reports only failures, so no passing id can be observed.
+
+``mrdoob/three.js`` runs QUnit through ``failonlyreporter``, which prints the plan and the failures but
+no ``ok`` line per passing test, so the release's fail-to-pass ids can never be seen as passing."""
 PREAMBLE = """\
 You are resolving a reported issue in the repository checked out at {workdir}.
 
@@ -182,7 +186,10 @@ def _find_rejection(data: dict) -> str | None:
         return "patch_pair_over_resource_budget"
     if not str(data.get("base_commit") or "").strip():
         return "missing_base_commit"
-    if str(data.get("repo") or "") not in PARSER_BY_REPOSITORY:
+    repository = str(data.get("repo") or "")
+    if repository in UNREPORTED_REPOSITORIES:
+        return "suite_report_hides_passes"
+    if repository not in PARSER_BY_REPOSITORY:
         return "unlisted_repository"
     fail_to_pass, defect = _ids(data.get("F2P"), "F2P")
     if defect is not None:

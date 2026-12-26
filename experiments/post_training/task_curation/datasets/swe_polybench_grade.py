@@ -130,26 +130,27 @@ def jest_records(text):
 
 
 def mocha_records(text):
-    """Mocha's JSON report: ``passes``/``failures``, or ``tests``, with a ``fullTitle`` and usually a ``file``."""
+    """Mocha's JSON report: ``passes`` and ``failures`` with a ``fullTitle`` and usually a ``file``."""
     payload = json_object_after(text, '{"stats"')
     if payload is None:
         return {}, False
-    reported = []
-    if isinstance(payload.get("passes"), list) and isinstance(payload.get("failures"), list):
-        reported.extend([(test, "passed") for test in payload["passes"]])
-        reported.extend([(test, "failed") for test in payload["failures"]])
-    if isinstance(payload.get("tests"), list) and payload["tests"]:
-        reported = [
-            (test, str(test.get("status") or ""))
-            for test in payload["tests"]
-            if isinstance(test, dict) and test.get("status") in ("passed", "failed")
-        ]
+    passes = payload.get("passes") if isinstance(payload.get("passes"), list) else []
+    failures = payload.get("failures") if isinstance(payload.get("failures"), list) else []
+    # The reporters disagree about where the status lives: Mocha's own JSON lists passing and failing
+    # tests in separate arrays, while some repositories' reporters emit a ``tests`` array that carries
+    # no status at all. Read the status from the arrays and take each test's ``file`` from ``tests``.
+    files = {}
+    if isinstance(payload.get("tests"), list):
+        for test in payload["tests"]:
+            if isinstance(test, dict) and test.get("fullTitle"):
+                files[str(test["fullTitle"])] = str(test.get("file") or "")
+    reported = [(test, "passed") for test in passes] + [(test, "failed") for test in failures]
     records = {}
     for test, status in reported:
         if not isinstance(test, dict):
             continue
         title = str(test.get("fullTitle") or "")
-        file_name = str(test.get("file") or "")
+        file_name = str(test.get("file") or files.get(title, ""))
         record_title(records, file_name, title, status, "->")
         if file_name and title:
             for alias in path_aliases(file_name):
