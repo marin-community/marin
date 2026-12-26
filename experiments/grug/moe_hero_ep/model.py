@@ -32,7 +32,6 @@ except ModuleNotFoundError:
 from jaxtyping import Array, Bool, Float, Int, Integer, PRNGKeyArray
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.grug._moe.common import (
-    _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS,
     _zero_dropped_assignments,
     padding_skipped_assignments,
 )
@@ -58,6 +57,7 @@ from levanter.grug.grug_moe import (
     MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC,
     MOE_VALID_ASSIGNMENTS_METRIC,
     MoeActivation,
+    MoeDispatchConfig,
     MoEExpertMlp,
     MoEExpertMlpPspecs,
     MoeImplementation,
@@ -67,8 +67,6 @@ from levanter.grug.grug_moe import (
     qb_beta_topk_shard,
     qb_topk_physical_count,
     reduce_moe_routing_stats,
-    validate_moe_implementation,
-    validate_ragged_transport_options,
 )
 from levanter.grug.loss import BlockSizes, fused_linear_softmax_cross_entropy_loss
 from levanter.grug.sharding import unshard
@@ -423,21 +421,26 @@ class GrugModelConfig:
             raise ValueError("capacity_factor must be positive")
         if self.expert_chunks <= 0:
             raise ValueError("expert_chunks must be positive")
-        validate_ragged_transport_options(
-            self.moe_implementation, shadow_experts=self.shadow_experts, overflow_rounds=self.overflow_rounds
-        )
         if self.pooled_transport_capacity_factor is not None and self.pooled_transport_capacity_factor <= 0:
             raise ValueError("pooled_transport_capacity_factor must be positive")
-        if (
-            self.moe_implementation in _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS
-            and self.pooled_transport_capacity_factor is None
-        ):
-            raise ValueError(f"{self.moe_implementation} requires pooled_transport_capacity_factor")
         if self.num_expert_waves <= 0:
             raise ValueError("num_expert_waves must be positive")
         if self.num_shared_experts <= 0:
             raise ValueError("num_shared_experts must be positive")
-        validate_moe_implementation(self.moe_implementation)
+        self.moe_dispatch.validate_transport_capacity()
+
+    @property
+    def moe_dispatch(self) -> MoeDispatchConfig:
+        """Build the dispatch settings from the flat fields used in recipe fingerprints and pinned exports."""
+        return MoeDispatchConfig(
+            implementation=self.moe_implementation,
+            capacity_factor=self.capacity_factor,
+            pooled_transport_capacity_factor=self.pooled_transport_capacity_factor,
+            expert_chunks=self.expert_chunks,
+            num_expert_waves=self.num_expert_waves,
+            shadow_experts=self.shadow_experts,
+            overflow_rounds=self.overflow_rounds,
+        )
 
     @property
     def Embed(self) -> Axis:
@@ -1142,14 +1145,7 @@ class MoEMLP(eqx.Module):
                 intermediate_dim=cfg.intermediate_dim,
                 initializer_std=cfg.initializer_std,
                 key=k_expert,
-                implementation=cfg.moe_implementation,
-                activation=ActivationFunctionEnum.silu,
-                capacity_factor=cfg.capacity_factor,
-                pooled_transport_capacity_factor=cfg.pooled_transport_capacity_factor,
-                expert_chunks=cfg.expert_chunks,
-                num_expert_waves=cfg.num_expert_waves,
-                shadow_experts=cfg.shadow_experts,
-                overflow_rounds=cfg.overflow_rounds,
+                dispatch=cfg.moe_dispatch,
                 pspecs=MoEExpertMlpPspecs(expert=_EXPERT_WEIGHT_AXES),
             ),
             cfg=cfg,

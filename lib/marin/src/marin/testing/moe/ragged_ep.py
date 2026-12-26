@@ -38,7 +38,7 @@ from levanter.grug._moe.ep_ragged_all_to_all import (
     _quack_grouped_gemm_available,
     _select_expert_mlp,
 )
-from levanter.grug.grug_moe import moe_mlp
+from levanter.grug.grug_moe import MoeDispatchConfig, moe_mlp
 from pydantic import BaseModel
 from rigging.filesystem.storage_path import StoragePath
 
@@ -318,10 +318,9 @@ def _run() -> list[SeedRow]:
                 cw,
                 w13,
                 w2,
-                implementation=impl,
+                dispatch=MoeDispatchConfig(implementation=impl, capacity_factor=capacity_factor),
                 mesh=None,
                 report_capacity_overflow=True,
-                capacity_factor=capacity_factor,
             )
             return (out * out).sum(), (out, dispatch_counts)
 

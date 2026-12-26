@@ -80,14 +80,10 @@ def test_dropless_bos_routes_ignore_companions_and_padding():
             sliding_window=4,
             attention_implementation="reference",
             moe_implementation="ring_gather_combine",
+            moe_capacity_factor=4.0,
         )
         with jax.set_mesh(mesh):
             model = SnowballLMHeadModel.init(hax.Axis("vocab", 32), config, key=jax.random.PRNGKey(310))
-            blocks = tuple(
-                replace(block, mlp=replace(block.mlp, expert_mlp=replace(block.mlp.expert_mlp, capacity_factor=4.0)))
-                for block in model.transformer.blocks
-            )
-            model = replace(model, transformer=replace(model.transformer, blocks=blocks))
             forward = eqx.filter_jit(model.activations_with_stats)
             baseline = None
             for sequence, offset in [(8, 0), (16, 7)]:
@@ -103,6 +99,9 @@ def test_dropless_bos_routes_ignore_companions_and_padding():
                 if baseline is not None:
                     np.testing.assert_array_equal(bos, baseline)
                 baseline = bos
+            capped = SnowballLMHeadModel.init(
+                hax.Axis("vocab", 32), replace(config, moe_capacity_factor=1.0), key=jax.random.PRNGKey(310)
+            )
             capped_blocks = tuple(
                 replace(
                     block,
@@ -110,12 +109,11 @@ def test_dropless_bos_routes_ignore_companions_and_padding():
                         block.mlp,
                         router=jnp.zeros_like(block.mlp.router),
                         router_bias=jnp.arange(8, 0, -1, dtype=jnp.float32),
-                        expert_mlp=replace(block.mlp.expert_mlp, capacity_factor=1.0),
                     ),
                 )
-                for block in model.transformer.blocks
+                for block in capped.transformer.blocks
             )
-            capped = replace(model, transformer=replace(model.transformer, blocks=capped_blocks))
+            capped = replace(capped, transformer=replace(capped.transformer, blocks=capped_blocks))
             axes = (hax.Axis("batch", 8), hax.Axis("position", 8))
             tokens = hax.named(jnp.ones((8, 8), jnp.int32), axes)
             valid = hax.named(jnp.broadcast_to(jnp.arange(8) < 4, (8, 8)), axes)

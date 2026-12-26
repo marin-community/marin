@@ -14,6 +14,7 @@ from levanter.grug.grug_moe import (
     MOE_DROPPED_ASSIGNMENTS_METRIC,
     MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC,
     MOE_VALID_ASSIGNMENTS_METRIC,
+    MoeDispatchConfig,
     MoEExpertMlp,
     QBRoutedMoE,
 )
@@ -121,8 +122,7 @@ def test_offload_moe_remat_backward_keeps_the_forward_expert_choice(implementati
                 intermediate_dim=8,
                 initializer_std=0.5,
                 key=expert_key,
-                implementation=implementation,
-                capacity_factor=capacity_factor,
+                dispatch=MoeDispatchConfig(implementation=implementation, capacity_factor=capacity_factor),
             )
             routed_moe = QBRoutedMoE(num_experts_per_token=topk, batch_axes=axes)
             no_shift = np.zeros((hidden, experts), np.float32)

@@ -50,7 +50,7 @@ from levanter.grug.attention import (
     attention,
     token_validity_from_attention_mask,
 )
-from levanter.grug.grug_moe import MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp
+from levanter.grug.grug_moe import MoeDispatchConfig, MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp
 from levanter.grug.sharding import (
     Pembed_vocab,
     Plm_head,
@@ -227,7 +227,7 @@ class SnowballConfig(HFCompatConfig):
     qk_mult: float = _DEFAULT_QK_MULT
     rope: RotaryConfig = dataclasses.field(default_factory=RotaryConfig)
     attention_implementation: Optional[GrugAttentionImplementation] = None
-    # Runtime knob, not an architectural switch: selects the MoE dispatch backend (None -> "ring").
+    # None selects the default MoE dispatch backend for the device.
     # The June H100 golden was produced with "sonic"; match it for exact-tolerance parity there.
     moe_implementation: Optional[MoeImplementation] = None
     router_dot_fp32: bool = False
@@ -685,10 +685,12 @@ class SnowballMoEMLP(eqx.Module):
                 intermediate_dim=cfg.intermediate_dim,
                 initializer_std=cfg.initializer_std,
                 key=k_expert,
-                implementation=cfg.moe_implementation,
+                dispatch=MoeDispatchConfig(
+                    implementation=cfg.moe_implementation,
+                    capacity_factor=cfg.moe_capacity_factor,
+                    combine_in_fp32=cfg.router_combine_fp32,
+                ),
                 activation=silu_fp32 if cfg.fp32_activations else ActivationFunctionEnum.silu,
-                capacity_factor=cfg.moe_capacity_factor,
-                combine_in_fp32=cfg.router_combine_fp32,
                 pspecs=MoEExpertMlpPspecs(hidden=_FSDP_AXES),
             ),
             cfg=cfg,
@@ -1210,9 +1212,9 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             return stacked
         # A receiver can get every sender's assignments. Reserve that worst-case
         # capacity so expert dispatch cannot drop tokens at serving time.
-        experts = dataclasses.replace(
-            stacked.mlp.expert_mlp, implementation="ring", capacity_factor=float(expert_size)
-        )
+        experts = stacked.mlp.expert_mlp
+        dispatch = dataclasses.replace(experts.dispatch, implementation="ring", capacity_factor=float(expert_size))
+        experts = dataclasses.replace(experts, dispatch=dispatch)
         return eqx.tree_at(lambda block: block.mlp.expert_mlp, stacked, experts)
 
     # --- state dict (bidirectional HF serialization) ---

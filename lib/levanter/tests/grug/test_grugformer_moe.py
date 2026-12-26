@@ -17,6 +17,7 @@ from jax.extend.backend import get_backend
 from jax.sharding import AbstractMesh, AxisType, Mesh, NamedSharding, PartitionSpec as P, use_abstract_mesh
 
 import levanter.grug.grug_moe as grug_moe
+from levanter.checkpoint import load_checkpoint, save_checkpoint
 from levanter.grug._moe import ep_ragged_all_to_all
 from levanter.grug._moe.common import (
     CapacityDrops,
@@ -52,6 +53,7 @@ from levanter.grug._moe.sonic import sonic_gather_sum, sonic_scatter_rows
 from levanter.grug._moe.topk import top_k_indices
 from levanter.grug.grug_moe import (
     MOE_REMAT_SAVE_NAMES,
+    MoeDispatchConfig,
     MoEExpertMlp,
     MoEExpertMlpPspecs,
     MoeImplementation,
@@ -86,7 +88,7 @@ def test_stacked_expert_initialization_preserves_weights_with_sharded_temporarie
                     intermediate_dim=128,
                     initializer_std=0.02,
                     key=layer_key,
-                    implementation="ring",
+                    dispatch=MoeDispatchConfig(implementation="ring"),
                     pspecs=pspecs,
                 )
             )(jax.random.split(key, 4))
@@ -395,7 +397,15 @@ def test_moe_mlp_default_matches_explicit_ring_without_ep_axis():
     )
 
     y_default = moe_mlp(x, selected_experts, combine_weights, w_up_gate, w_down, mesh=None)
-    y_ring = moe_mlp(x, selected_experts, combine_weights, w_up_gate, w_down, implementation="ring", mesh=None)
+    y_ring = moe_mlp(
+        x,
+        selected_experts,
+        combine_weights,
+        w_up_gate,
+        w_down,
+        dispatch=MoeDispatchConfig(implementation="ring"),
+        mesh=None,
+    )
     np.testing.assert_allclose(np.asarray(y_default), np.asarray(y_ring), rtol=1e-5, atol=1e-5)
 
 
@@ -421,7 +431,7 @@ def test_moe_mlp_padding_matches_compact_value_and_gradients():
             w_up_gate,
             w_down,
             token_valid=token_valid,
-            implementation="scatter",
+            dispatch=MoeDispatchConfig(implementation="scatter"),
             report_capacity_overflow=True,
         )
 
@@ -436,7 +446,7 @@ def test_moe_mlp_padding_matches_compact_value_and_gradients():
             compact_combine_weights,
             w_up_gate,
             w_down,
-            implementation="scatter",
+            dispatch=MoeDispatchConfig(implementation="scatter"),
         )
 
     actual, overflow = padded_output(x, w_up_gate, w_down)
@@ -480,7 +490,7 @@ def test_moe_mlp_all_padding_has_no_expert_output_or_gradients():
             w_up_gate,
             w_down,
             token_valid=token_valid,
-            implementation="scatter",
+            dispatch=MoeDispatchConfig(implementation="scatter"),
             report_capacity_overflow=True,
         )
         return jnp.sum(out), out
@@ -493,7 +503,7 @@ def test_moe_mlp_all_padding_has_no_expert_output_or_gradients():
         w_up_gate,
         w_down,
         token_valid=token_valid,
-        implementation="scatter",
+        dispatch=MoeDispatchConfig(implementation="scatter"),
         report_capacity_overflow=True,
     )
 
@@ -882,6 +892,31 @@ def test_swiglu_backward_matches_autodiff_of_the_forward(dtype, max_abs_error, m
     assert np.mean(error) <= mean_abs_error
 
 
+def test_expert_mlp_restores_split_weight_checkpoint(tmp_path):
+    """A checkpoint containing only the three expert arrays can run with the target's dispatch."""
+    k_gate, k_up, k_down, k_init = jax.random.split(jax.random.key(0), 4)
+    weights = {
+        "w_gate": jax.random.normal(k_gate, (2, 4, 8)),
+        "w_up": jax.random.normal(k_up, (2, 4, 8)),
+        "w_down": jax.random.normal(k_down, (2, 8, 4)),
+    }
+    save_checkpoint({"expert_mlp": weights}, step=1, checkpoint_path=tmp_path)
+    target = MoEExpertMlp.init(
+        num_experts=2,
+        hidden_dim=4,
+        intermediate_dim=8,
+        initializer_std=0.02,
+        key=k_init,
+        dispatch=MoeDispatchConfig(implementation="scatter"),
+    )
+    restored = load_checkpoint(target, tmp_path, subpath="expert_mlp")
+    x = jnp.ones((2, 4))
+    output = restored(x, jnp.array([[0], [1]]), jnp.ones((2, 1)))
+    hidden = jax.nn.silu(weights["w_gate"].sum(axis=1)) * weights["w_up"].sum(axis=1)
+    expected = jnp.einsum("ei,eih->eh", hidden, weights["w_down"])
+    np.testing.assert_allclose(output, expected, rtol=1e-5, atol=1e-5)
+
+
 def test_moe_expert_mlp_init_matches_across_backends():
     k_mlp = jax.random.key(26)
     hidden_dim = 16
@@ -894,7 +929,7 @@ def test_moe_expert_mlp_init_matches_across_backends():
         intermediate_dim=intermediate_dim,
         initializer_std=0.02,
         key=k_mlp,
-        implementation="scatter",
+        dispatch=MoeDispatchConfig(implementation="scatter"),
     )
     sonic_mlp = MoEExpertMlp.init(
         num_experts=num_experts,
@@ -902,7 +937,7 @@ def test_moe_expert_mlp_init_matches_across_backends():
         intermediate_dim=intermediate_dim,
         initializer_std=0.02,
         key=k_mlp,
-        implementation="sonic",
+        dispatch=MoeDispatchConfig(implementation="sonic"),
     )
 
     np.testing.assert_allclose(
@@ -942,7 +977,7 @@ def test_moe_mlp_sonic_backend_reports_missing_optional_dependencies():
             w_up_gate,
             w_down,
             mesh=None,
-            implementation="sonic",
+            dispatch=MoeDispatchConfig(implementation="sonic"),
         )
 
 
@@ -1115,7 +1150,7 @@ def test_moe_mlp_sonic_matches_jax_gather_reference_on_gpu():
             w_up_gate,
             w_down,
             activation=ActivationFunctionEnum.silu,
-            implementation="sonic",
+            dispatch=MoeDispatchConfig(implementation="sonic"),
             mesh=None,
         )
         return sonic_out, reference_out
@@ -1138,7 +1173,7 @@ def test_moe_expert_mlp_init_uses_logical_weight_pspecs():
             intermediate_dim=24,
             initializer_std=0.02,
             key=jax.random.key(27),
-            implementation="sonic",
+            dispatch=MoeDispatchConfig(implementation="sonic"),
             pspecs=pspecs,
         )
 
@@ -1208,12 +1243,13 @@ def test_moe_ep_path_lowers_on_abstract_mesh(implementation: MoeImplementation):
                 down,
                 token_valid=valid,
                 activation=ActivationFunctionEnum.silu,
-                implementation=implementation,
-                mesh=mesh,
-                pooled_transport_capacity_factor=(
-                    1.05 if implementation in _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS else None
+                dispatch=MoeDispatchConfig(
+                    implementation=implementation,
+                    pooled_transport_capacity_factor=(
+                        1.05 if implementation in _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS else None
+                    ),
                 ),
-                num_expert_waves=1,
+                mesh=mesh,
             )
 
         platform = jax.devices()[0].platform if jax.devices() else jax.default_backend()
@@ -1996,10 +2032,9 @@ def test_moe_mlp_ep_backends_match_dense_value_and_gradients_when_available(
             w_up_gate,
             w_down,
             token_valid=token_valid,
-            implementation=implementation,
+            dispatch=MoeDispatchConfig(implementation=implementation, capacity_factor=capacity_factor),
             mesh=mesh,
             report_capacity_overflow=True,
-            capacity_factor=capacity_factor,
         )
 
     with jax.set_mesh(mesh):
@@ -2070,8 +2105,7 @@ def test_ragged_backward_takes_the_routing_weight_gradient_of_its_expert_mlp(
             combine_weights,
             w_up_gate,
             w_down,
-            implementation="ragged_all_to_all",
-            capacity_factor=capacity_factor,
+            dispatch=MoeDispatchConfig(implementation="ragged_all_to_all", capacity_factor=capacity_factor),
             mesh=mesh,
         )
         return jnp.sum(out)
@@ -2209,10 +2243,9 @@ def test_ragged_moe_reads_no_unwritten_transport_rows_on_gpu(
             w_up_gate,
             w_down,
             token_valid=token_valid,
-            implementation="ragged_all_to_all",
+            dispatch=MoeDispatchConfig(implementation="ragged_all_to_all", capacity_factor=0.5),
             mesh=mesh,
             report_capacity_overflow=True,
-            capacity_factor=0.5,
         )
 
     def loss(x, w_up_gate, w_down, combine_weights, routing):
@@ -2296,7 +2329,7 @@ def test_moe_mlp_runs_with_ep_axis_when_available():
             functools.partial(
                 moe_mlp,
                 activation=ActivationFunctionEnum.silu,
-                implementation="ragged_all_to_all",
+                dispatch=MoeDispatchConfig(implementation="ragged_all_to_all"),
                 mesh=None,
             )
         )(
@@ -2378,7 +2411,9 @@ def test_moe_mlp_reports_positive_drop_count_in_ring_ep_when_over_capacity():
         w_down = jax.sharding.reshard(w_down, expert_sharding)
 
         out, dispatch_counts = jax.jit(
-            functools.partial(moe_mlp, implementation="ring", mesh=None, report_capacity_overflow=True)
+            functools.partial(
+                moe_mlp, dispatch=MoeDispatchConfig(implementation="ring"), mesh=None, report_capacity_overflow=True
+            )
         )(
             x,
             selected_experts,
@@ -2423,7 +2458,12 @@ def test_moe_mlp_reports_positive_drop_count_in_ragged_a2a_when_over_capacity():
         w_down = jax.sharding.reshard(w_down, expert_sharding)
 
         out, dispatch_counts = jax.jit(
-            functools.partial(moe_mlp, implementation="ragged_all_to_all", mesh=None, report_capacity_overflow=True)
+            functools.partial(
+                moe_mlp,
+                dispatch=MoeDispatchConfig(implementation="ragged_all_to_all"),
+                mesh=None,
+                report_capacity_overflow=True,
+            )
         )(
             x,
             selected_experts,
@@ -2580,7 +2620,7 @@ def test_combine_in_fp32_matches_an_fp32_combine_reference_on_eight_devices():
             "w_down": jax.device_put(jnp.asarray(w_down, jnp.bfloat16), expert),
         }
 
-        def run(implementation, mesh, **options):
+        def run(implementation, mesh, *, combine_in_fp32=False):
             def forward(x, selected, weights, w_up_gate, w_down):
                 return grug_moe.moe_mlp(
                     x,
@@ -2589,10 +2629,10 @@ def test_combine_in_fp32_matches_an_fp32_combine_reference_on_eight_devices():
                     w_up_gate,
                     w_down,
                     activation=linear,
-                    implementation=implementation,
+                    dispatch=MoeDispatchConfig(
+                        implementation=implementation, capacity_factor=4.0, combine_in_fp32=combine_in_fp32
+                    ),
                     mesh=mesh,
-                    capacity_factor=4.0,
-                    **options,
                 )
 
             if mesh is None:
@@ -2625,9 +2665,8 @@ def test_combine_in_fp32_matches_an_fp32_combine_reference_on_eight_devices():
                 args["w_up_gate"],
                 args["w_down"],
                 activation=linear,
-                implementation="ragged_all_to_all",
+                dispatch=MoeDispatchConfig(implementation="ragged_all_to_all", combine_in_fp32=True),
                 mesh=mesh,
-                combine_in_fp32=True,
             )
 
 
@@ -2667,9 +2706,11 @@ def test_save_moe_remat_backward_keeps_the_forward_expert_choice(implementation,
                 intermediate_dim=8,
                 initializer_std=0.5,
                 key=expert_key,
-                implementation=implementation,
-                capacity_factor=capacity_factor,
-                pooled_transport_capacity_factor=capacity_factor if implementation == "ring_filtered" else None,
+                dispatch=MoeDispatchConfig(
+                    implementation=implementation,
+                    capacity_factor=capacity_factor,
+                    pooled_transport_capacity_factor=capacity_factor if implementation == "ring_filtered" else None,
+                ),
             )
             routed_moe = QBRoutedMoE(num_experts_per_token=topk, batch_axes=axes)
             no_shift = np.zeros((hidden, experts), np.float32)
@@ -2734,16 +2775,15 @@ def test_small_ep_decode_routes_valid_tokens_and_zeros_padding(packed):
         combine = jax.sharding.reshard(jnp.array([[0.25, 0.75], [0.5, 0.5]], dtype=jnp.bfloat16), token_spec)
         valid = jax.sharding.reshard(jnp.array([True, False]), P("expert"))
         gate_up = jnp.concatenate((w_gate, w_up), axis=-1) if packed else (w_gate, w_up)
+        dispatch = MoeDispatchConfig(implementation="selected_ep_decode", capacity_factor=2.0)
         run = jax.jit(
             functools.partial(
                 grug_moe.moe_mlp,
                 activation=ActivationFunctionEnum.relu,
                 mesh=mesh,
-                capacity_factor=2.0,
-                implementation="selected_ep_decode",
+                dispatch=dispatch,
                 report_capacity_overflow=True,
-            ),
-            static_argnames=("shadow_experts",),
+            )
         )
         args = (tokens, indices, combine, gate_up, w_down)
         lowered = run.lower(*args, token_valid=valid)
@@ -2754,7 +2794,7 @@ def test_small_ep_decode_routes_valid_tokens_and_zeros_padding(packed):
         )
         decoded, counts = run(*args, token_valid=valid)
         with pytest.raises(ValueError, match="shadow_experts"):
-            run(*args, token_valid=valid, shadow_experts=grug_moe.ShadowExperts(count=1, rows_per_token=1.0))
+            dataclasses.replace(dispatch, shadow_experts=grug_moe.ShadowExperts(count=1, rows_per_token=1.0))
         assert int(counts.dropped) == 0
         assert int(counts.padding_skipped) == 2
 

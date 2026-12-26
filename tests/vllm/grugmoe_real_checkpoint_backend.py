@@ -259,67 +259,12 @@ def _real_checkpoint_model_config():
     )
 
 
-# This adapter exists only because the pinned real checkpoint predates the
-# current fused GrugMoE expert layout. Keep it backend-local unless another
-# production export path needs to support legacy split-expert checkpoints.
-def _legacy_split_expert_inference_state_dict(model: Any, cfg: Any, prefix: str | None = None) -> dict[str, Any]:
-    from experiments.grug.moe.model import (  # noqa: PLC0415
-        _linear_inference_tensor,
-        _with_state_dict_prefix,
-    )
-
-    tensors: dict[str, Any] = {
-        "model.embed_tokens.weight": model.token_embed,
-        "model.embed_norm.weight": model.embed_norm.weight,
-        "model.embed_gated_norm.down_proj.weight": _linear_inference_tensor(model.embed_gated_norm.w_down),
-        "model.embed_gated_norm.up_proj.weight": _linear_inference_tensor(model.embed_gated_norm.w_up),
-        "model.norm.weight": model.final_norm.weight,
-        "model.final_gated_norm.down_proj.weight": _linear_inference_tensor(model.final_gated_norm.w_down),
-        "model.final_gated_norm.up_proj.weight": _linear_inference_tensor(model.final_gated_norm.w_up),
-        "lm_head.weight": _linear_inference_tensor(model.output_proj),
-    }
-    for layer_index, block in enumerate(model.blocks):
-        layer_prefix = f"model.layers.{layer_index}"
-        tensors.update(
-            {
-                f"{layer_prefix}.input_layernorm.weight": block.rms_attn.weight,
-                f"{layer_prefix}.attn_gated_norm.down_proj.weight": _linear_inference_tensor(
-                    block.attn_gated_norm.w_down
-                ),
-                f"{layer_prefix}.attn_gated_norm.up_proj.weight": _linear_inference_tensor(block.attn_gated_norm.w_up),
-                f"{layer_prefix}.self_attn.q_proj.weight": _linear_inference_tensor(block.attn.w_q),
-                f"{layer_prefix}.self_attn.k_proj.weight": _linear_inference_tensor(block.attn.w_k),
-                f"{layer_prefix}.self_attn.v_proj.weight": _linear_inference_tensor(block.attn.w_v),
-                f"{layer_prefix}.self_attn.o_proj.weight": _linear_inference_tensor(block.attn.w_o),
-                f"{layer_prefix}.self_attn.attn_gate.weight": _linear_inference_tensor(block.attn.attn_gate),
-                f"{layer_prefix}.post_attention_layernorm.weight": block.rms_mlp.weight,
-                f"{layer_prefix}.mlp_gated_norm.down_proj.weight": _linear_inference_tensor(block.mlp_gated_norm.w_down),
-                f"{layer_prefix}.mlp_gated_norm.up_proj.weight": _linear_inference_tensor(block.mlp_gated_norm.w_up),
-                f"{layer_prefix}.mlp.router.weight": _linear_inference_tensor(block.mlp.router),
-                f"{layer_prefix}.mlp.router.bias": block.mlp.router_bias,
-                f"{layer_prefix}.mlp.experts.gate_proj.weight": _linear_inference_tensor(block.mlp.w_gate),
-                f"{layer_prefix}.mlp.experts.up_proj.weight": _linear_inference_tensor(block.mlp.w_up),
-                f"{layer_prefix}.mlp.experts.down_proj.weight": _linear_inference_tensor(block.mlp.w_down),
-            }
-        )
-        if block.shared is not None:
-            tensors.update(
-                {
-                    f"{layer_prefix}.shared_expert.gate_proj.weight": _linear_inference_tensor(block.shared.w_gate),
-                    f"{layer_prefix}.shared_expert.up_proj.weight": _linear_inference_tensor(block.shared.w_up),
-                    f"{layer_prefix}.shared_expert.down_proj.weight": _linear_inference_tensor(block.shared.w_down),
-                }
-            )
-    return {_with_state_dict_prefix(prefix, name): value for name, value in tensors.items()}
-
-
 def _load_legacy_split_expert_checkpoint(checkpoint_path: str, model_cfg: Any):
+    """The pinned checkpoint stores the three expert weights directly under each MLP."""
     import equinox as eqx  # noqa: PLC0415
     import jax  # noqa: PLC0415
-    import jax.numpy as jnp  # noqa: PLC0415
     from haliax import Axis  # noqa: PLC0415
     from levanter.checkpoint import latest_checkpoint_path, load_checkpoint  # noqa: PLC0415
-    from levanter.gradients import is_inexact_arrayish  # noqa: PLC0415
 
     class LegacySplitMoEMLP(eqx.Module):
         router: jax.Array
@@ -327,35 +272,32 @@ def _load_legacy_split_expert_checkpoint(checkpoint_path: str, model_cfg: Any):
         w_gate: jax.Array
         w_up: jax.Array
         w_down: jax.Array
-        cfg: Any = eqx.field(static=True)
-
-    def legacy_split_expert_template(cfg: Any, vocab: Axis, *, key: jax.Array):
-        model = cfg.build(vocab, key=key)
-        for layer_index in range(cfg.num_layers):
-            expert = model.blocks[layer_index].mlp.expert_mlp
-            gate, up = jnp.split(expert.w_gate_up, [cfg.intermediate_dim], axis=-1)
-            original_mlp = model.blocks[layer_index].mlp
-            split_mlp = LegacySplitMoEMLP(
-                router=original_mlp.router,
-                router_bias=original_mlp.router_bias,
-                w_gate=gate,
-                w_up=up,
-                w_down=expert.w_down,
-                cfg=original_mlp.cfg,
-            )
-            model = eqx.tree_at(lambda m, i=layer_index: m.blocks[i].mlp, model, split_mlp)
-        return model
 
     vocab = Axis("vocab", model_cfg.vocab_size)
-    key = jax.random.PRNGKey(0)
-    model = eqx.filter_eval_shape(legacy_split_expert_template, model_cfg, vocab, key=key)
-    trainable, non_trainable = eqx.partition(model, is_inexact_arrayish)
+    template = eqx.filter_eval_shape(model_cfg.build, vocab, key=jax.random.PRNGKey(0))
+    legacy_blocks = []
+    for block in template.blocks:
+        mlp = block.mlp
+        experts = mlp.expert_mlp
+        legacy = LegacySplitMoEMLP(mlp.router, mlp.router_bias, experts.w_gate, experts.w_up, experts.w_down)
+        legacy_blocks.append(dataclasses.replace(block, mlp=legacy))
+
     latest_checkpoint = latest_checkpoint_path(checkpoint_path)
     print("loading_grugmoe_real_checkpoint=" + str(latest_checkpoint), flush=True)
-    trainable = load_checkpoint(trainable, latest_checkpoint, subpath="params")
-    if trainable is None:
-        raise RuntimeError(f"Failed to load trainable params from {latest_checkpoint}")
-    return eqx.combine(trainable, non_trainable)
+    loaded = load_checkpoint(
+        dataclasses.replace(template, blocks=tuple(legacy_blocks)), latest_checkpoint, subpath="params"
+    )
+
+    # Retain the current model's router and dispatch settings when nesting the restored weights.
+    blocks = []
+    for block, target in zip(loaded.blocks, template.blocks, strict=True):
+        weights = block.mlp
+        experts = dataclasses.replace(
+            target.mlp.expert_mlp, w_gate=weights.w_gate, w_up=weights.w_up, w_down=weights.w_down
+        )
+        mlp = dataclasses.replace(target.mlp, router=weights.router, router_bias=weights.router_bias, expert_mlp=experts)
+        blocks.append(dataclasses.replace(block, mlp=mlp))
+    return dataclasses.replace(loaded, blocks=tuple(blocks))
 
 
 def _export_backend(args: argparse.Namespace) -> None:
@@ -375,24 +317,10 @@ def _export_backend(args: argparse.Namespace) -> None:
     if _exists(args.artifact_dir):
         _remove_tree(args.artifact_dir)
 
-    import equinox as eqx  # noqa: PLC0415
     import haliax  # noqa: PLC0415
-    import jax  # noqa: PLC0415
-    from haliax import Axis  # noqa: PLC0415
     from haliax.partitioning import set_mesh  # noqa: PLC0415
     from levanter.compat.hf_checkpoints import load_tokenizer  # noqa: PLC0415
     from levanter.grug.sharding import compact_grug_mesh  # noqa: PLC0415
-
-    class LegacySplitExpertExportModel(eqx.Module):
-        model: Any
-        config: Any = eqx.field(static=True)
-
-        @property
-        def Vocab(self) -> Axis:
-            return Axis("vocab", self.config.vocab_size)
-
-        def to_state_dict(self, prefix: str | None = None) -> dict[str, jax.Array]:
-            return _legacy_split_expert_inference_state_dict(self.model, self.config, prefix=prefix)
 
     os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", args.cache_dir)
     model_cfg = _real_checkpoint_model_config()
@@ -405,7 +333,7 @@ def _export_backend(args: argparse.Namespace) -> None:
         tokenizer = load_tokenizer(args.tokenizer_path)
         converter = model_cfg.hf_checkpoint_converter().replaced(tokenizer=tokenizer)
         converter.save_pretrained(
-            LegacySplitExpertExportModel(loaded_model, model_cfg),
+            loaded_model,
             args.artifact_dir,
             save_tokenizer=True,
             max_shard_size=MAX_SHARD_SIZE,
@@ -648,38 +576,6 @@ def _selected_logprob(logits: Any, token_id: int) -> float:
     return float(logits_f64[token_id] - log_z)
 
 
-def _executable_model_from_legacy_split(model: Any) -> Any:
-    import equinox as eqx  # noqa: PLC0415
-    import jax.numpy as jnp  # noqa: PLC0415
-    from levanter.grug.grug_moe import MoEExpertMlp  # noqa: PLC0415
-    from levanter.utils.activation import ActivationFunctionEnum  # noqa: PLC0415
-
-    from experiments.grug.moe.model import MoEMLP  # noqa: PLC0415
-
-    def executable_mlp_from_legacy_split(split_mlp: Any) -> MoEMLP:
-        w_gate_up = jnp.concatenate([split_mlp.w_gate, split_mlp.w_up], axis=-1)
-        expert_mlp = MoEExpertMlp(
-            w_gate_up=w_gate_up,
-            w_down=split_mlp.w_down,
-            implementation=split_mlp.cfg.moe_implementation,
-            activation=ActivationFunctionEnum.silu,
-            capacity_factor=1.0,
-        )
-        return MoEMLP(
-            router=split_mlp.router,
-            router_bias=split_mlp.router_bias,
-            expert_mlp=expert_mlp,
-            cfg=split_mlp.cfg,
-        )
-
-    for layer_index, block in enumerate(model.blocks):
-        if hasattr(block.mlp, "expert_mlp"):
-            continue
-        executable_mlp = executable_mlp_from_legacy_split(block.mlp)
-        model = eqx.tree_at(lambda m, i=layer_index: m.blocks[i].mlp, model, executable_mlp)
-    return model
-
-
 def _greedy_decode(
     model: Any,
     tokenizer: Any,
@@ -778,8 +674,7 @@ def _levanter_backend(args: argparse.Namespace) -> None:
     with ExitStack() as stack:
         stack.enter_context(set_mesh(mesh))
         stack.enter_context(haliax.axis_mapping({}))
-        loaded_model = _load_legacy_split_expert_checkpoint(args.checkpoint_path, model_cfg)
-        model = _executable_model_from_legacy_split(loaded_model)
+        model = _load_legacy_split_expert_checkpoint(args.checkpoint_path, model_cfg)
         decode_result = _greedy_decode(
             model,
             tokenizer,
