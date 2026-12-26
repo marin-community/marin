@@ -2,9 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-import subprocess
-import sys
-from pathlib import Path
 
 from finestore.rl.curation import SourceUse
 from finestore.rl.licenses import LicenseClass
@@ -12,11 +9,11 @@ from taskcompendium.models import ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import resource_bytes
-from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets import binprey_x86_vectors
 from experiments.post_training.task_curation.datasets.binprey_x86_vectors import convert, golden_source, sources
 from experiments.post_training.task_curation.tests.conversion import fixture_context
+from experiments.post_training.task_curation.tests.script_grader import run_grade_script
 
 ASM = "adc cl, al"
 ENCODING = "10C1"
@@ -92,31 +89,17 @@ def test_the_source_declares_one_cpu_config_and_the_card_licence():
     receipt = source.info.license_receipt
     assert receipt is not None and receipt.classification is LicenseClass.PERMISSIVE
     assert (receipt.dataset_id, receipt.revision) == (binprey_x86_vectors.REPO, binprey_x86_vectors.REVISION)
-    assert source.config.source.files == (binprey_x86_vectors.ARROW_FILE,)
+    assert source.config.source.files == (binprey_x86_vectors.PARQUET_FILE,)
     source.require_license()
-
-
-def _grade_reply(task: TaskSpec, reply: str, root: Path) -> float:
-    for resource in task.resources.verifier:
-        path = root / "tests" / resource.path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(resource_bytes(resource))
-    answer = root / DEFAULT_OUTPUT.lstrip("/")
-    answer.parent.mkdir(parents=True, exist_ok=True)
-    answer.write_text(reply)
-    script = (root / "tests/grade.py").read_text().replace('"/tests', f'"{root}/tests').replace('"/app', f'"{root}/app')
-    result = subprocess.run((sys.executable, "-I", "-c", script), capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    return float(result.stdout.splitlines()[-1])
 
 
 def test_the_verifier_rewards_the_measured_state_and_rejects_a_wrong_one(tmp_path):
     task = _convert(_row())
     assert isinstance(task, TaskSpec)
-    assert _grade_reply(task, f"```json\n{AFTER}\n```", tmp_path / "measured") == 1.0
+    assert run_grade_script(task, f"```json\n{AFTER}\n```", tmp_path / "measured") == 1.0
     # The unchanged destination may be repeated, but only with its measured value.
     assert (
-        _grade_reply(
+        run_grade_script(
             task,
             json.dumps({"rcx": "00cccccccccccccc", "rax": "05cccccccccccccc", "flags": "55000000"}),
             tmp_path / "repeat",
@@ -125,7 +108,7 @@ def test_the_verifier_rewards_the_measured_state_and_rejects_a_wrong_one(tmp_pat
     )
     other = json.loads(AFTER)
     other["flags"] = "54000000"
-    assert _grade_reply(task, f"```json\n{json.dumps(other)}\n```", tmp_path / "wrong-flags") == 0.0
+    assert run_grade_script(task, f"```json\n{json.dumps(other)}\n```", tmp_path / "wrong-flags") == 0.0
     incomplete = json.loads(AFTER)
     del incomplete["flags"]
-    assert _grade_reply(task, f"```json\n{json.dumps(incomplete)}\n```", tmp_path / "missing-flags") == 0.0
+    assert run_grade_script(task, f"```json\n{json.dumps(incomplete)}\n```", tmp_path / "missing-flags") == 0.0

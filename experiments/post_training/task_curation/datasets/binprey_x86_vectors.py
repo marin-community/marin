@@ -20,17 +20,12 @@ state, which the same grader scores.
 """
 
 import json
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import pyarrow as pa
-import pyarrow.ipc
-import pyarrow.parquet as pq
 from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
-from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
@@ -51,7 +46,7 @@ REPO = "BinPrey/x86-instruction-test-vectors"
 REVISION = "3f4d4284c0bf6d4a567e287522722366f44349eb"
 CONFIG = "Intel_R_Core_TM_i7_CPU_920_2_67GHz_f6m26s5"
 """The release's smallest config: 753,638 measured transitions on one Nehalem part."""
-ARROW_FILE = f"data/{CONFIG}.parquet"
+PARQUET_FILE = f"data/{CONFIG}.parquet"
 README_SHA256 = "1fa869fc3dd8e498efc8ac560d866959e9c69b1bb544ae1d5b65312d48bed632"
 VERSION = "2026.12.26.1"
 CPU_MODEL = "Intel Core i7 920 (Nehalem, 2.67 GHz)"
@@ -80,13 +75,6 @@ Reply with the state after the instruction executes, as one JSON object that map
 `flags` to their hexadecimal values. Include every register whose value changes and `flags`. You may \
 also repeat registers that keep their value. Report no other keys, and no prose.
 """
-
-
-def read_parquet(path: StoragePath, context: ConversionContext) -> Iterator[dict[str, Any]]:
-    """Yield every row of the config's single Parquet shard."""
-    del context
-    with path.open("rb") as handle:
-        yield from pq.read_table(pa.BufferReader(handle.read())).to_pylist()
 
 
 def _defect(data: dict[str, Any]) -> str | None:
@@ -212,7 +200,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             config=CurationRecipe(
                 name="binprey-x86-instruction-vectors",
                 version=VERSION,
-                source=HfSource(REPO, REVISION, (ARROW_FILE,), SourceFormat.PARQUET, read=read_parquet),
+                source=HfSource(REPO, REVISION, (PARQUET_FILE,), SourceFormat.PARQUET),
                 convert=convert,
                 intended_use=IntendedUse.TRAIN,
                 controls=Controls(golden=golden_source),

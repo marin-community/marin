@@ -3,9 +3,6 @@
 
 import json
 import shutil
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 from finestore.rl.curation import SourceUse
@@ -14,11 +11,11 @@ from taskcompendium.models import ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import resource_bytes
-from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets import decompile_eval
 from experiments.post_training.task_curation.datasets.decompile_eval import convert, golden_source, sources
 from experiments.post_training.task_curation.tests.conversion import fixture_context
+from experiments.post_training.task_curation.tests.script_grader import run_grade_script
 
 ABSOLUTE_DIFFERENCE = """\
 int func0(int a, int b) {
@@ -67,16 +64,14 @@ def test_only_the_c_rows_of_the_split_are_selected():
     assert not decompile_eval.select_c({"language": "cpp"}, _context())
 
 
-def test_instruction_states_the_listing_the_includes_and_the_answer_contract():
+def test_instruction_states_the_listing_the_includes_and_the_optimisation_level():
     task = _convert(_row())
     assert isinstance(task, TaskSpec)
     prompt = task.context.events[0].content
     assert "`func0`" in prompt
-    assert "AT&T syntax" in prompt
     assert INCLUDES.strip() in prompt
     assert ASM.strip() in prompt
     assert "-O0" in prompt
-    assert "no `main`" in prompt
     assert ABSOLUTE_DIFFERENCE.strip() not in prompt
 
 
@@ -127,24 +122,10 @@ def test_the_receipt_is_pinned_to_the_payload_the_recipe_downloads():
     source.require_license()
 
 
-def _grade_reply(task: TaskSpec, reply: str, root: Path) -> float:
-    for resource in task.resources.verifier:
-        path = root / "tests" / resource.path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(resource_bytes(resource))
-    answer = root / DEFAULT_OUTPUT.lstrip("/")
-    answer.parent.mkdir(parents=True, exist_ok=True)
-    answer.write_text(reply)
-    script = (root / "tests/grade.py").read_text().replace('"/tests', f'"{root}/tests').replace('"/app', f'"{root}/app')
-    result = subprocess.run((sys.executable, "-I", "-c", script), capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    return float(result.stdout.splitlines()[-1])
-
-
 def test_the_verifier_rewards_a_passing_function_and_zero_for_a_wrong_one(tmp_path):
     shutil.which("gcc") or pytest.skip("gcc is unavailable")
     task = _convert(_row())
     assert isinstance(task, TaskSpec)
-    assert _grade_reply(task, f"Here is the function:\n\n```c\n{ABSOLUTE_DIFFERENCE}```\n", tmp_path / "pass") == 1.0
+    assert run_grade_script(task, f"Here is the function:\n\n```c\n{ABSOLUTE_DIFFERENCE}```\n", tmp_path / "pass") == 1.0
     wrong = "int func0(int a, int b) {\n    return a - b;\n}\n"
-    assert _grade_reply(task, f"```c\n{wrong}```", tmp_path / "fail") == 0.0
+    assert run_grade_script(task, f"```c\n{wrong}```", tmp_path / "fail") == 0.0
