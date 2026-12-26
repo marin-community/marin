@@ -25,7 +25,6 @@ from verifyit.spec import MathProfile, MathSpec, MathType
 
 import math
 import re
-from fractions import Fraction
 from typing import Optional, Dict, Any
 
 
@@ -193,29 +192,6 @@ def normalize_final_answer(final_answer: str) -> str:
         final_answer = final_answer.replace(",", "")
 
     return final_answer.strip()
-
-
-_TEX_FRACTION = re.compile(r"(-?)\\frac\{(-?\d+(?:\.\d+)?)\}\{(-?\d+(?:\.\d+)?)\}")
-_SLASH_FRACTION = re.compile(r"(-?)(\d+(?:\.\d+)?)/(-?\d+(?:\.\d+)?)")
-_RATIO = re.compile(r"(-?)(\d+):(-?\d+)")
-_PLAIN_DECIMAL = re.compile(r"-?\d+(?:\.\d+)?")
-
-
-def rational_value(answer: str) -> Optional[Fraction]:
-    """Parse a normalized answer as an exact rational, accepting TeX fraction and ratio forms."""
-    candidate = answer.replace(r"\left", "").replace(r"\right", "").strip()
-    for pattern in (_TEX_FRACTION, _SLASH_FRACTION, _RATIO):
-        match = pattern.fullmatch(candidate)
-        if match is None:
-            continue
-        try:
-            sign = -1 if match.group(1) else 1
-            return sign * Fraction(match.group(2)) / Fraction(match.group(3))
-        except ZeroDivisionError:
-            return None
-    if _PLAIN_DECIMAL.fullmatch(candidate):
-        return Fraction(candidate)
-    return None
 
 
 def is_correct_minerva(
@@ -395,79 +371,3 @@ def compute_length_penalty(
     reward = 1.0 - length_penalty_weight * cosine_decay
     info["regime"] = "correct_complete"
     return reward, info
-
-
-def compute_score(
-    solution_str: str,
-    ground_truth: str,
-    strict_box_verify: bool = False,
-    pause_tokens_index: Optional[list[int]] = None,
-    response_length: Optional[int] = None,
-    stop_reason: Optional[str] = None,
-    length_penalty_weight: float = 0.0,
-    target_length: int = 0,
-    max_gen_length: int = 0,
-    truncated_penalty: float = -2.0,
-    min_response_length: int = 16,
-    end_think_token: str = "<|end_think|>",
-) -> Dict[str, Any]:
-    """Compute the reward score for a solution.
-
-    Args:
-        solution_str: The solution string (full response text)
-        ground_truth: The ground truth answer
-        strict_box_verify: Whether to use strict box verification
-        pause_tokens_index: Indices of pause tokens
-        response_length: Response length in TOKENS (plumbed from the generator).
-            None when unavailable -> length shaping is skipped.
-        stop_reason: The generation stop reason ("stop"/"length"/...). "length"
-            (or a missing terminal box/end-think marker) marks truncation.
-        length_penalty_weight: Tunable weight w (the grid axis). 0.0 == legacy
-            +1/-1 reward (backward compatible default).
-        target_length: Target concise length in tokens (full reward at/under).
-        max_gen_length: Generation cap in tokens (the reference for f).
-        truncated_penalty: Reward assigned to truncated/no-box rollouts at w=1.
-        min_response_length: Reward-hacking guard floor (tokens).
-        end_think_token: String marker whose ABSENCE in a length-stopped
-            response is a truncation proxy.
-
-    Returns:
-        Reward score and other information. With length_penalty_weight=0.0 this
-        is identical to the legacy reward (1.0 correct / -1.0 incorrect).
-    """
-    # Verify on the tail of the FULL response (legacy behavior).
-    verify_str = solution_str[-300:]  # The longest answer in MATH-500 has 159 characters
-    correct, pred = verify(verify_str, ground_truth, strict_box_verify, pause_tokens_index)
-    acc = correct
-
-    # Truncation detection: the generation hit the length cap (stop_reason ==
-    # "length"). We additionally treat a length-stop without an end-think marker
-    # as the "rambled into truncation, never reached Answer:" case. If stop_reason
-    # is unavailable, the end-think marker absence is used as a proxy only when a
-    # length signal is present (otherwise we cannot tell truncation from a short
-    # non-thinking answer, so we do NOT flag it).
-    truncated = False
-    if length_penalty_weight != 0.0:
-        if stop_reason is not None:
-            truncated = stop_reason == "length"
-        elif response_length is not None and max_gen_length > 0:
-            # Proxy: at/over the cap and missing the end-think marker.
-            truncated = response_length >= max_gen_length and (end_think_token not in solution_str)
-
-    reward, length_info = compute_length_penalty(
-        correct=correct,
-        response_length=response_length,
-        truncated=truncated,
-        length_penalty_weight=length_penalty_weight,
-        target_length=target_length,
-        max_gen_length=max_gen_length,
-        truncated_penalty=truncated_penalty,
-        min_response_length=min_response_length,
-    )
-
-    return {
-        "score": reward,
-        "acc": acc,
-        "pred": pred,
-        **length_info,
-    }

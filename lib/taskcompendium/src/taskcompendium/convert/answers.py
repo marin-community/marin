@@ -9,6 +9,7 @@ defect. ``evidence`` is source material kept with the grader for review, never s
 """
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -33,8 +34,10 @@ from verifyit.spec import (
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
+    Boxed,
     ConversationInput,
     EnvironmentRequirements,
+    NormalAnswerFormat,
     PlainText,
     ResourceGroups,
     TaskSpec,
@@ -42,8 +45,17 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from taskcompendium.submission import submission_instruction
 
 EVIDENCE_PATH = "reference/source-evidence.json"
+
+BOXED_ANSWER_FORMAT = PlainText(instruction=submission_instruction(Boxed()))
+r"""The boxed instruction with the whole reply preserved.
+
+The verifyit math comparator extracts the last ``\boxed{...}`` itself, and it must see the whole
+reply: unwrapping first leaves only the box's last line, which grades the wrong expression. The
+instruction is the one ``Boxed`` appends, so the appended turn is the boxed one the sources expect.
+"""
 
 
 def source_defect(reason: str, detail: str) -> ImportRejection:
@@ -74,6 +86,7 @@ def answer_task(
     prompt: str,
     spec: Spec,
     answer_type: AnswerType = AnswerType.TEXT,
+    answer_format: NormalAnswerFormat | None = None,
     evidence: Mapping[str, Any] | None = None,
     resources: tuple[TaskResource, ...] = (),
 ) -> TaskSpec:
@@ -87,9 +100,18 @@ def answer_task(
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=package.resources),
         answer_type=answer_type,
-        answer_format=PlainText(),
+        answer_format=answer_format if answer_format is not None else PlainText(),
         grader=package.grader,
     )
+
+
+PROOF_DEMAND = re.compile(r"\b(?:prove|show)\s+that\b", re.IGNORECASE)
+QED_MARKER = re.compile(r"\\(?:square|blacksquare)|\bqed\b", re.IGNORECASE)
+
+
+def demands_proof(problem: str, answer: str) -> bool:
+    """Whether the public problem asks for a proof, or the reference closes one."""
+    return bool(PROOF_DEMAND.search(problem) or QED_MARKER.search(answer))
 
 
 def math_type(expected: str) -> MathType:
@@ -115,10 +137,13 @@ def math_answer_task(
     answer: Any,
     evidence: Mapping[str, Any] | None = None,
     positive_symbols: tuple[str, ...] = (),
+    answer_format: NormalAnswerFormat | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade a symbolic math answer; a boxed reference is unwrapped.
 
-    Positive symbols must also be stated in the public prompt.
+    Positive symbols must also be stated in the public prompt. ``Boxed()`` declares the boxed
+    answer format, matching the comparator's last-boxed-else-last-line contract when the task's
+    own text demands ``\\boxed{}``.
     """
     problem, reference = nonempty_text(prompt), nonempty_text(answer)
     if problem is None:
@@ -126,13 +151,17 @@ def math_answer_task(
     if reference is None:
         return source_defect("invalid_reference", "The reference answer must be a nonempty string")
     expected = extract_boxed(reference) or reference
-    spec = MathSpec(expected=expected, math_type=math_type(expected), positive_symbols=positive_symbols)
+    spec = MathSpec(
+        expected=expected,
+        math_type=math_type(expected),
+        positive_symbols=positive_symbols,
+    )
     try:
         # Anchored grading validates the reference value before it inspects the reply.
         grade_math_candidate(spec, "")
     except InvalidTask as error:
         return source_defect("invalid_reference", str(error))
-    return answer_task(row, prompt=problem, spec=spec, evidence=evidence)
+    return answer_task(row, prompt=problem, spec=spec, answer_format=answer_format, evidence=evidence)
 
 
 def numeric_answer_task(

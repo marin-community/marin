@@ -52,6 +52,7 @@ class _BlockSparseMetadata:
     partial_block_idx: jax.Array
     full_block_cnt: jax.Array
     full_block_idx: jax.Array
+    dq_write_order: tuple[jax.Array, ...] = ()
 
 
 @functools.lru_cache(maxsize=1)
@@ -143,7 +144,7 @@ def segmented_flash_attention_forward(
             use_static_tensors=True,
             softmax_scale=softmax_scale,
         )
-        return call(
+        output, lse = call(
             q,
             k,
             v,
@@ -155,6 +156,11 @@ def segmented_flash_attention_forward(
             sparse.full_block_cnt,
             sparse.full_block_idx,
         )
+        if kernel_config.sm100_backward is not None and kernel_config.sm100_backward.deterministic:
+            # An empty sparse tile can produce either sign of zero on padded
+            # queries. Canonicalize those rows for bitwise replay.
+            output = jnp.where(valid[..., None, None], output, jnp.zeros((), output.dtype))
+        return output, lse
 
     forward_tile = kernel_config.forward_tile
     num_threads = kernel_config.num_threads
@@ -314,14 +320,23 @@ def _segmented_flash_attention_backward_sm100(
         q_offset=q_offset,
         tile_m=tile[0],
         tile_n=tile[1],
+        deterministic=config.deterministic,
     )
     dpsum, lse_log2 = _native_backward_preprocess(modules, q, out, dout, lse, tile=tile, softmax_scale=softmax_scale)
     accum_inputs, accum_outputs = _native_backward_accum_specs(modules, vector_elems=8)
+    output_shapes = _native_backward_accum_output_shapes(q, k, v, tile)
+    if config.deterministic:
+        # The two order tensors are read-only. The three semaphore buffers are
+        # writable scratch outputs, cleared inside the launch before each use.
+        static4 = modules.cjax.TensorSpec(mode=(0, 1, 2, 3), static=True)
+        accum_inputs += (static4, static4)
+        accum_outputs += (static4, static4, static4)
+        output_shapes += _sm100_semaphore_shapes(q, k, tile)
     backward = cutlass_call(
         segmented_flash_attention_backward_sm100_launcher(
             modules, head_dim=q.shape[-1], head_dim_v=v.shape[-1], qhead_per_kvhead=ratio, config=config
         ),
-        output_shape_dtype=_native_backward_accum_output_shapes(q, k, v, tile),
+        output_shape_dtype=output_shapes,
         input_spec=accum_inputs,
         output_spec=accum_outputs,
         use_static_tensors=True,
@@ -341,11 +356,12 @@ def _segmented_flash_attention_backward_sm100(
         sparse.partial_block_idx,
         sparse.full_block_cnt,
         sparse.full_block_idx,
+        *sparse.dq_write_order,
     )
     return _native_backward_gradients(
         modules,
         (q, k, v),
-        accumulators,
+        accumulators[:3],
         tile_rows=(tile[0], tile[1], tile[1]),
         arch=100,
         num_threads=config.postprocess_threads,
@@ -627,11 +643,12 @@ def _packed_segment_backward_block_sparse_indices_with_full(
     q_offset: jax.Array,
     tile_m: int,
     tile_n: int,
+    deterministic: bool = False,
 ) -> _BlockSparseMetadata:
     partial, full = _packed_segment_block_masks(
         lower_bounds, valid, key_sequence_length=key_sequence_length, q_offset=q_offset, tile_m=tile_m, tile_n=tile_n
     )
-    return _block_sparse_indices(partial, full)
+    return _block_sparse_indices(partial, full, deterministic=deterministic)
 
 
 def _packed_segment_forward_block_sparse_indices_with_full(
@@ -710,7 +727,9 @@ def _packed_segment_block_masks(
     return is_partial, is_full
 
 
-def _block_sparse_indices(is_partial: jax.Array, is_full: jax.Array) -> _BlockSparseMetadata:
+def _block_sparse_indices(
+    is_partial: jax.Array, is_full: jax.Array, *, deterministic: bool = False
+) -> _BlockSparseMetadata:
     """Compact the last block axis into upstream FA4 sparse lists."""
     num_blocks = is_partial.shape[-1]
     block_indices = jnp.arange(num_blocks, dtype=jnp.int32)
@@ -722,11 +741,23 @@ def _block_sparse_indices(is_partial: jax.Array, is_full: jax.Array) -> _BlockSp
     full_block_cnt = jnp.sum(is_full.astype(jnp.int32), axis=-1)[:, None, :]
     mask_block_idx = jnp.where(sorted_partial_indices < num_blocks, sorted_partial_indices, 0)[:, None, :, :]
     full_block_idx = jnp.where(sorted_full_indices < num_blocks, sorted_full_indices, 0)[:, None, :, :]
+    dq_write_order = ()
+    if deterministic:
+        # The SM100 scheduler visits key blocks in ascending order (spt=False).
+        # Each query tile has one lock shared by partial and full contributors.
+        # Counting skipped key tiles would leave a permanent gap in the lock sequence.
+        contributors = (is_partial | is_full).astype(jnp.int32)
+        ranks = (jnp.cumsum(contributors, axis=1) - contributors)[:, None, :, :]
+        dq_write_order = (
+            jnp.take_along_axis(ranks, mask_block_idx, axis=-1),
+            jnp.take_along_axis(ranks, full_block_idx, axis=-1),
+        )
     return _BlockSparseMetadata(
         partial_block_cnt=mask_block_cnt,
         partial_block_idx=mask_block_idx,
         full_block_cnt=full_block_cnt,
         full_block_idx=full_block_idx,
+        dq_write_order=dq_write_order,
     )
 
 
@@ -794,6 +825,15 @@ def _native_backward_accum_output_shapes(
     dk_accum = jax.ShapeDtypeStruct((batch, kv_heads, seq_k_rounded * head_dim_rounded), jnp.float32)
     dv_accum = jax.ShapeDtypeStruct((batch, kv_heads, seq_k_rounded * head_dim_v_rounded), jnp.float32)
     return dq_accum, dk_accum, dv_accum
+
+
+def _sm100_semaphore_shapes(q: jax.Array, k: jax.Array, tile: tuple[int, int]) -> tuple[jax.ShapeDtypeStruct, ...]:
+    """SM100 uses one dQ semaphore per query tile and two each for dK and dV per KV tile."""
+    batch, seq_len, q_heads, _ = q.shape
+    tile_m, tile_n = tile
+    dq = jax.ShapeDtypeStruct((batch, q_heads, (seq_len + tile_m - 1) // tile_m, 1), jnp.int32)
+    dkv = jax.ShapeDtypeStruct((batch, k.shape[2], (k.shape[1] + tile_n - 1) // tile_n, 2), jnp.int32)
+    return dq, dkv, dkv
 
 
 def fa4_cute_attention_forward(
