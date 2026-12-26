@@ -173,8 +173,8 @@ def test_hardmath_refuses_a_nondimensionalization_whose_third_term_is_not_consta
     assert rejection(result).reason == "nondimensionalization_target_exponent_mismatch"
 
 
-def test_hardmath_grades_a_numeric_nondimensionalization_at_the_sources_precision():
-    """40/49 is the reference's own value; the printed 0.82 is a rounding of it."""
+def test_hardmath_grades_a_numeric_nondimensionalization_by_its_exact_value():
+    """40/49 is the exact value; the printed 0.82 is only the fit that admits the row."""
     row = hardmath_row(
         r"Nondimensionalize the polynomial \[P(x) = 40 x^{10} + 49 x^{5} + 49\] into a polynomial of the form "
         r"$\epsilon y^{10} \pm y^{5} \pm 1$. Solve for $\epsilon$.",
@@ -184,8 +184,11 @@ def test_hardmath_grades_a_numeric_nondimensionalization_at_the_sources_precisio
     task = converted_task(RECIPE, row)
 
     assert grade(task, r"\boxed{40/49}").reward == 1.0
-    assert grade(task, r"\boxed{0.8163}").reward == 1.0
-    assert grade(task, r"\boxed{0.82}").reward == 1.0
+    assert grade(task, r"\boxed{\frac{40}{49}}").reward == 1.0
+    assert grade(task, r"\boxed{0.8163265306}").reward == 1.0
+    # Rounding the exact value to the source's two decimals is no longer enough to score.
+    assert grade(task, r"\boxed{0.82}").reward == 0.0
+    assert grade(task, r"\boxed{0.8163}").reward == 0.0
     assert grade(task, r"\boxed{0.90}").reward == 0.0
 
 
@@ -195,9 +198,53 @@ def test_hardmath_grades_a_numeric_nondimensionalization_from_the_printed_polyno
     )
     task = converted_task(RECIPE, row)
 
-    assert grade(task, r"\boxed{0.99}").reward == 1.0
-    # The exact value is |c_p/c_0| (|c_0/c_q|)^(p/q) = 0.988...; a neighbouring row's value fails.
+    assert task.answer_format.instruction == hardmath.NONDIMENSIONALIZATION_ANSWER_INSTRUCTION
+    assert grade(task, r"\boxed{\frac{1}{16}}").reward == 0.0
+    assert grade(task, r"\boxed{\frac{80}{81}}").reward == 1.0
+    # The exact value is |c_p/c_0| (|c_0/c_q|)^(p/q) = 0.9876...; the source's 0.99 and a neighbouring 0.80 fail.
+    assert grade(task, r"\boxed{0.99}").reward == 0.0
     assert grade(task, r"\boxed{0.80}").reward == 0.0
+
+
+def test_hardmath_grades_a_small_numeric_nondimensionalization_exactly():
+    """Row 28's exact epsilon is 1/3906250, so a stored 0.00 accepted a wrong answer before."""
+    row = hardmath_row(
+        r"Nondimensionalize the polynomial \[P(x) = 5 x^{10} + 10 x + 2\] into a polynomial of the form "
+        r"$\epsilon y^{10} \pm y^{1} \pm 1$. Solve for $\epsilon$.",
+        r"$\boxed{\epsilon \approx 0.00}$",
+        question_type="nondimensionalization_numeric",
+    )
+    task = converted_task(RECIPE, row)
+
+    assert grade(task, r"\boxed{2.56 \times 10^{-7}}").reward == 1.0
+    assert grade(task, r"\boxed{\frac{1}{3906250}}").reward == 1.0
+    assert grade(task, r"\boxed{0}").reward == 0.0
+    assert grade(task, r"\boxed{0.004}").reward == 0.0
+
+
+def test_hardmath_grades_a_sixteenth_numeric_nondimensionalization_in_any_exact_form():
+    """An exact 1/16 reference accepts every exact form and refuses the source's two-decimal rounding."""
+    sixteenth = converted_task(
+        RECIPE,
+        hardmath_row(
+            r"Nondimensionalize the polynomial \[P(x) = 16 x^{10} + 16 x^{5} + 1\] into a polynomial of the form "
+            r"$\epsilon y^{10} \pm y^{5} \pm 1$. Solve for $\epsilon$.",
+            r"$\boxed{\epsilon \approx 0.06}$",
+            question_type="nondimensionalization_numeric",
+        ),
+    )
+
+    assert sixteenth.grader.parameters["expected"] == r"\frac{1}{16}"
+    assert sixteenth.answer_format.instruction == hardmath.NONDIMENSIONALIZATION_ANSWER_INSTRUCTION
+    for reply in (
+        r"\boxed{\frac{1}{16}}",
+        r"\boxed{0.0625}",
+        r"\boxed{\epsilon = 0.0625}",
+        r"\boxed{6.25\times10^{-2}}",
+    ):
+        assert grade(sixteenth, reply).reward == 1.0, reply
+    for reply in (r"\boxed{0.056}", r"\boxed{0.06}", r"\boxed{0}"):
+        assert grade(sixteenth, reply).reward == 0.0, reply
 
 
 def test_hardmath_orders_polynomial_roots_small_regime_first():
@@ -233,6 +280,41 @@ def test_hardmath_rejects_polynomial_roots_whose_coefficients_are_not_unit():
 
     assert rejected.kind is ImportFailureKind.SOURCE_DEFECT
     assert rejected.reason == "polynomial_roots_coefficients_not_unit"
+
+
+def test_hardmath_refuses_polynomials_that_do_not_parse_contiguously():
+    # A skipped or doubled sign would silently change the polynomial, so each one is refused.
+    assert hardmath.parse_polynomial("9 x^{2} - - 1") is None
+    assert hardmath.parse_polynomial("9 x^{2} - 1 -") is None
+    assert hardmath.parse_polynomial("+ 9 x^{2} + + 1") is None
+    assert hardmath.parse_polynomial("- 7 x^{10} + 10 x^{4} - 3 x") is not None
+
+
+def test_hardmath_refuses_an_integral_denominator_whose_epsilon_is_not_a_standalone_positive_term():
+    for denominator in (
+        r"-\epsilon + 7 x^{8}",
+        r"7 x^{8} - \epsilon",
+        r"\epsilon x^{2} + 7 x^{8}",
+        r"2 \epsilon + 7 x^{8}",
+    ):
+        question = rf"Consider the integral $I(\epsilon) = \int_0^{{96.00}} \frac{{1}}{{{denominator}}} dx$. Regimes?"
+        result = convert_row(
+            RECIPE,
+            hardmath_row(
+                question,
+                r"$\boxed{[\frac{\pi}{8\sin\left(\frac{\pi}{8}\right)},\frac{96}{\epsilon}]}$",
+                question_type="integral",
+            ),
+        )
+        assert rejection(result).reason == "integral_reference_not_derivable", denominator
+
+
+def test_hardmath_refuses_polynomial_roots_with_a_second_epsilon_symbol():
+    question = ROOTS_QUESTION.replace(r"\epsilon x^{9} - x^{7}", r"\epsilon x^{9} + \epsilon x^{7}")
+    result = convert_row(
+        RECIPE, hardmath_row(question, r"$\boxed{[[1, -1], [1, -1]]}$", question_type="polynomial_roots")
+    )
+    assert rejection(result).reason == "polynomial_roots_reference_not_derivable"
 
 
 @pytest.mark.parametrize(

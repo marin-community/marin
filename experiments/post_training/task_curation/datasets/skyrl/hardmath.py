@@ -19,7 +19,7 @@ from fractions import Fraction
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.answers import math_answer_task, numeric_answer_task, source_defect, unsupported
+from taskcompendium.convert.answers import math_answer_task, source_defect, unsupported
 from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
@@ -78,6 +78,10 @@ ROOT_ANSWER_INSTRUCTION = (
     "$0 \\le \\theta < 2\\pi$, and where two roots share a $\\theta$, list the one that grows as "
     "$\\epsilon \\to 0$ first."
 )
+NONDIMENSIONALIZATION_ANSWER_INSTRUCTION = (
+    "Put your final answer within \\boxed{}. Give the exact value of $\\epsilon$, as a fraction, an exact "
+    "decimal, or a power of ten; a value that only agrees to one or two decimal places is graded wrong."
+)
 
 INTEGRAL_POWER = re.compile(r"\\int_0\^\{([0-9.]+)\}\s*\\frac\{1\}\{(.*?)\}\s*dx")
 POLYNOMIAL_ROOTS = re.compile(r"P\(x\) =(?P<body>.*?)\\\]\s*\n\s*Find first order approximations", re.S)
@@ -104,8 +108,11 @@ MINIMUM_INTEGRAL_EXPONENT = 2
 """The small-epsilon term of ``int_0^L dx/(epsilon + a x^q)`` is a power of epsilon for ``q > 1``; at ``q = 1`` it is
 ``ln(1/epsilon)/a``."""
 
+INTEGRAL_EPSILON_TERM = "+\\epsilon"
+"""The one signed term the integral denominator may spend on epsilon; any other form puts the row outside the family."""
+
 DECIMAL_PLACES = 2
-"""The source reports its fitted epsilon to two decimals; a repaired reference keeps that precision."""
+"""The source reports its fitted epsilon to two decimals, which is only the admission check for a row."""
 
 DECIMAL_TOLERANCE = 0.5 * 10**-DECIMAL_PLACES + 1e-9
 """Half of the last reported decimal place, the tolerance the source's own rounding implies."""
@@ -208,6 +215,14 @@ def _latex_base(value: Fraction) -> str:
     return str(value.numerator) if value.denominator == 1 else f"\\left({_latex_number(value)}\\right)"
 
 
+def _latex_scalar(value: Fraction | float) -> str:
+    """A scalar as LaTeX: an exact fraction when it is rational, otherwise a ten-digit scientific value."""
+    if isinstance(value, Fraction):
+        return _latex_number(value)
+    mantissa, _, exponent = f"{value:.10e}".partition("e")
+    return f"{mantissa.rstrip('0').rstrip('.')}\\times10^{{{int(exponent)}}}"
+
+
 def _fraction(text: str) -> Fraction | None:
     try:
         return Fraction(text)
@@ -224,15 +239,29 @@ def _integer(text: str | None) -> int | None:
     return value.numerator
 
 
-def parse_polynomial(body: str) -> Polynomial | None:
-    """Read a printed polynomial such as ``- 7 x^{10} + 10 x^{4} - 3 x`` into coefficients."""
+def _signed_terms(body: str) -> list[str] | None:
+    """Split a printed expression into contiguous signed terms, or ``None`` if any character is unaccounted for."""
     text = _SPACE.sub("", body).strip().rstrip(".")
     if not text:
         return None
     if text[0] not in "+-":
         text = "+" + text
+    terms, position = [], 0
+    for match in _SIGNED_TERM.finditer(text):
+        if match.start() != position:
+            return None
+        terms.append(match.group())
+        position = match.end()
+    return terms if position == len(text) else None
+
+
+def parse_polynomial(body: str) -> Polynomial | None:
+    """Read a printed polynomial such as ``- 7 x^{10} + 10 x^{4} - 3 x`` into coefficients."""
+    terms = _signed_terms(body)
+    if terms is None:
+        return None
     coefficients: dict[int, Fraction] = {}
-    for term in _SIGNED_TERM.findall(text):
+    for term in terms:
         sign = Fraction(-1) if term.startswith("-") else Fraction(1)
         body_term = term[1:] if term[0] in "+-" else term
         if not body_term:
@@ -284,10 +313,12 @@ def derive_integral(question: str) -> Derivation | Rejection:
         # The remaining integral prompts are Laplace-type integrals over a transcendental exponent.
         return Rejection.LAPLACE_NOT_DERIVABLE
     limit = _fraction(match.group(1))
-    denominator = _SPACE.sub("", match.group(2))
-    if limit is None or limit <= 0 or "\\epsilon" not in denominator:
+    terms = _signed_terms(match.group(2))
+    if limit is None or limit <= 0 or terms is None or terms.count(INTEGRAL_EPSILON_TERM) != 1:
         return Rejection.INTEGRAL_NOT_DERIVABLE
-    polynomial = parse_polynomial(denominator.replace("\\epsilon", "", 1).lstrip("+"))
+    # The denominator is the printed eps + P(x); any other epsilon term (a sign, a coefficient, or an
+    # attached power of x) puts the row outside the family this derivation covers.
+    polynomial = parse_polynomial("".join(term for term in terms if term != INTEGRAL_EPSILON_TERM))
     if polynomial is None or not polynomial.exponents:
         return Rejection.INTEGRAL_NOT_DERIVABLE
     exponents = polynomial.exponents
@@ -321,17 +352,23 @@ def derive_nondimensionalization(question: str, shipped: str) -> Derivation | Re
         polynomial.term(middle),
         polynomial.term(leading),
     )
+    if middle_coefficient == 0 or constant == 0:
+        return Rejection.NONDIMENSIONALIZATION_NOT_DERIVABLE
     # x = c y with c^q = |c_0/c_q| makes the middle term +-y^q; dividing by |c_0| leaves
     # epsilon = |c_p/c_0| |c_0/c_q|^(p/q), and the printed target form absorbs the signs into its +-.
     scale = abs(constant / middle_coefficient)
-    epsilon = abs(float(leading_coefficient) / float(constant)) * float(scale) ** (leading / middle)
-    repaired = f"{epsilon:.{DECIMAL_PLACES}f}"
-    if not _agrees_with_source(shipped, float(repaired)):
+    exact = None if leading % middle else abs(leading_coefficient / constant) * scale ** (leading // middle)
+    epsilon = (
+        exact if exact is not None else abs(float(leading_coefficient / constant)) * float(scale) ** (leading / middle)
+    )
+    # The shipped value is a two-decimal fit, so it only decides whether the row is admitted; the reference
+    # keeps the derived value.
+    if not _agrees_with_source(shipped, float(epsilon)):
         return Rejection.NONDIMENSIONALIZATION_DISAGREES
     return Derivation(
-        reference=repaired,
+        reference=_latex_scalar(epsilon),
         detail=f"epsilon = |c_p/c_0| (c_0/c_q)^(p/q) = {leading_coefficient}/{constant} "
-        f"* ({_latex_number(scale)})^({leading}/{middle}) = {epsilon:.10g}",
+        f"* ({_latex_number(scale)})^({leading}/{middle}) = {float(epsilon):.10g}",
     )
 
 
@@ -400,6 +437,9 @@ def derive_polynomial_roots(question: str) -> Derivation | Rejection:
     if match is None:
         return Rejection.ROOTS_NOT_DERIVABLE
     body = match.group("body")
+    if body.count("\\epsilon") != 1:
+        # Two epsilon symbols means the printed polynomial is not the single-epsilon family.
+        return Rejection.ROOTS_NOT_DERIVABLE
     epsilon_term = EPSILON_MONOMIAL.search(body)
     if epsilon_term is None:
         return Rejection.ROOTS_NOT_DERIVABLE
@@ -498,17 +538,11 @@ def _derived_task(
     evidence: Mapping[str, Any],
 ) -> TaskSpec | ImportRejection:
     if question_type is QuestionType.NONDIMENSIONALIZATION_NUMERIC:
-        return numeric_answer_task(
-            row,
-            prompt=question,
-            answer=derivation.reference,
-            tolerance_abs=DECIMAL_TOLERANCE,
-            tolerance_rel=0.0,
-            evidence=evidence,
-        )
-    instruction = (
-        ROOT_ANSWER_INSTRUCTION if question_type is QuestionType.POLYNOMIAL_ROOTS else REGIME_ANSWER_INSTRUCTION
-    )
+        instruction = NONDIMENSIONALIZATION_ANSWER_INSTRUCTION
+    elif question_type is QuestionType.POLYNOMIAL_ROOTS:
+        instruction = ROOT_ANSWER_INSTRUCTION
+    else:
+        instruction = REGIME_ANSWER_INSTRUCTION
     return math_answer_task(
         row,
         prompt=question,
