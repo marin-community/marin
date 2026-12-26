@@ -66,7 +66,7 @@
 .chart-area { fill: var(--chart-bar); fill-opacity: .12; stroke: none; }
 .chart-dot { fill: var(--chart-bar); stroke: var(--surface); stroke-width: 1.5; }
 
-.chart-tables { display: grid; gap: 14px; }
+.chart-tables { display: grid; gap: 14px; max-width: 860px; }
 .chart-table th, .chart-table td { padding: 6px 10px; }
 .chart-table thead th { position: static; }
 .chart-table .num { text-align: right; }
