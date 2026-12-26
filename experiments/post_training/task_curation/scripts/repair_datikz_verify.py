@@ -27,6 +27,13 @@ from experiments.post_training.task_curation.scripts.repair_datikz_toolchain imp
 )
 
 CASE_TIMEOUT = 400
+CHILD_ENV_NAMES = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR")
+"""The parent variables a row's shipped grader inherits.
+
+The grader source comes from the row, so it runs with an allowlisted environment instead of this
+process's own: the Hugging Face token this verifier downloads with must never reach row-provided code.
+"""
+
 MINIMAL_VALID = "\\begin{tikzpicture}\n\\draw[black, thin] (0,0) rectangle (2,1);\n\\end{tikzpicture}"
 BARE_FIGURES = {
     "bare_tikzcd": "\\begin{tikzcd}\n0 \\arrow[r] & J \\arrow[r] & A\n\\end{tikzcd}",
@@ -67,6 +74,15 @@ def reference_of(spec: dict[str, Any]) -> str:
     return json.loads(spec["grader"]["env"]["VERIFY_TASK_CONFIG"]).get("reference") or ""
 
 
+def child_environment(grader_env: dict[str, str], config: dict[str, Any]) -> dict[str, str]:
+    """The grader's declared environment over an allowlist of parent variables."""
+    return {
+        **{name: os.environ[name] for name in CHILD_ENV_NAMES if name in os.environ},
+        **grader_env,
+        "VERIFY_TASK_CONFIG": json.dumps(config),
+    }
+
+
 def run_grader(spec: dict[str, Any], answer: str) -> dict[str, Any]:
     """Run the row's shipped grader over one answer, exactly as the runtime invokes it."""
     grader = spec["grader"]
@@ -76,7 +92,7 @@ def run_grader(spec: dict[str, Any], answer: str) -> dict[str, Any]:
         answer_path.write_text(answer)
         config = json.loads(grader["env"]["VERIFY_TASK_CONFIG"])
         config["answer_path"] = str(answer_path)
-        env = {**os.environ, **grader["env"], "VERIFY_TASK_CONFIG": json.dumps(config)}
+        env = child_environment(grader["env"], config)
         try:
             completed = subprocess.run(
                 list(grader["argv"]),

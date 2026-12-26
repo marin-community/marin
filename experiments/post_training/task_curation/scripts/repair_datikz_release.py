@@ -121,8 +121,14 @@ def build(audit: str, limit: int | None, token: str) -> dict[str, Any]:
         for columns in batches(base):
             if serialize is None:
                 serialize = serializer(columns["task_spec"][0])
-            keep = [index for index, identifier in enumerate(columns["task_id"]) if identifier not in withheld]
-            dropped += len(columns["task_id"]) - len(keep)
+            keep = []
+            for index, identifier in enumerate(columns["task_id"]):
+                if identifier in withheld:
+                    dropped += 1
+                    continue
+                if limit is not None and rows + len(keep) >= limit:
+                    break
+                keep.append(index)
             specs = [repaired_spec(columns["task_spec"][index], serialize) for index in keep]
             fields = {
                 "task_id": [columns["task_id"][index] for index in keep],
