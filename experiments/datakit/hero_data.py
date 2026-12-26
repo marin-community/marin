@@ -47,13 +47,14 @@ from functools import cache
 from typing import NoReturn
 
 from levanter.tokenizers import TokenizerBackend
+from marin.datakit.download.penfever_rollouts import penfever_rollouts_normalize_steps
 from marin.datakit.sources import all_sources
 from marin.execution.step_spec import StepSpec
 from marin.processing.tokenize.attributes import tokenize_attributes_step
 
 from experiments.datakit.cluster.domain.v0.assign import assign_hash_attrs
 from experiments.datakit.cluster.quality.fast_transformer.bucket import quality_step
-from experiments.datakit.cluster.quality.fast_transformer.quality_model import QualityPin
+from experiments.datakit.cluster.quality.fast_transformer.quality_model import ContentTypePin, QualityPin
 from experiments.datakit.reference_pipeline import select_sources, zephyr_datakit_steps
 
 _MARIN_PREFIX_ENV = "MARIN_PREFIX"
@@ -116,9 +117,17 @@ NEMOTRON_TOKENIZER = TokenizerPin(
 )
 
 # The Focus Crawl was normalized (#8111) and tokenized after both fleet runs, by
-# which point #8100 had bumped TOKENIZED_ATTR_DATA_VERSION to 4. It is the only
-# source whose outputs sit at the current version, under either tokenizer.
-_ARTIFACT_VERSION_OVERRIDES = {"common-crawl-focus-2026-22": 4}
+# which point #8100 had bumped TOKENIZED_ATTR_DATA_VERSION to 4. Its outputs sit at
+# the current version, under either tokenizer.
+#
+# The penfever-traces license repin moved the normalize hash of every penfever
+# source, so each one was normalized, tokenized under both tokenizers, minhashed
+# and bucketed again after both fleet runs, at version 4.
+_RETOKENIZED_ARTIFACT_VERSION = 4
+_ARTIFACT_VERSION_OVERRIDES = {
+    "common-crawl-focus-2026-22": _RETOKENIZED_ARTIFACT_VERSION,
+    **{name: _RETOKENIZED_ARTIFACT_VERSION for name in penfever_rollouts_normalize_steps()},
+}
 
 DOMAIN_CLUSTER_ASSIGNMENT_PATH = "datakit/cluster/domain/v1/harrier-all-sources-10m/train_fe81b456"
 
@@ -156,6 +165,14 @@ NEMOTRON_88K = QualityPin(
     model_sha256="453745d4e06854eb8b9545f3014a8c5b59ad3a3072a18d1e26e0b916ca393196",
     calibration_sha256="b89b7b782e606394fd341e7705d438521e96fcb553f769c6c1dd520331da5758",
     tokenizer=NEMOTRON_TOKENIZER.pinned_name,
+)
+
+
+DOMAIN_MLP_V1 = ContentTypePin(
+    name="domain_mlp_v1",
+    model_path="datakit/models/content_type/domain_mlp_v1/domain_mlp.npz",
+    model_sha256="e9221ce6156928fbc967a3368be6ad9b58e6804fb99860dcfe2038ccf833c0df",
+    labels=("prose", "code", "math", "multilingual", "structured", "agentic", "other"),
 )
 
 
@@ -352,7 +369,6 @@ def all_paths() -> dict[str, str]:
     path fails there instead of silently repointing whoever reads it.
     """
     sources = select_sources(None)
-    minhash_steps = zephyr_datakit_steps(sources).minhash
     paths = {
         "domain_cluster_assignment": domain_cluster_assignment().output_path,
         "exact_dups": exact_dups().output_path,
@@ -360,8 +376,8 @@ def all_paths() -> dict[str, str]:
         "verified_fuzzy_dups": verified_fuzzy_dups().output_path,
     }
     for source in sorted(sources):
-        paths[f"normalized/{source}"] = _read_only(sources[source]).output_path
-        paths[f"minhash/{source}"] = _read_only(minhash_steps[source]).output_path
+        paths[f"normalized/{source}"] = normalized(source).output_path
+        paths[f"minhash/{source}"] = minhash(source).output_path
         paths[f"decontam/{source}"] = decontaminated(source).output_path
         paths[f"tokenize.marin/{source}"] = tokenized(source, MARIN_TOKENIZER).output_path
         paths[f"tokenize.nemotron/{source}"] = tokenized(source, NEMOTRON_TOKENIZER).output_path
