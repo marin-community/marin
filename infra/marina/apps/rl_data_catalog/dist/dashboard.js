@@ -10,9 +10,10 @@ window.AtlasDashboard = (() => {
   const PANELS = [
     ['population', 'Tasks by source'],
     ['use', 'Train / eval'],
+    ['history', 'Ingest history'],
+    ['revisions', 'Revisions'],
     ['origins', 'Origins'],
     ['status', 'Status'],
-    ['history', 'Ingest history'],
   ];
   const STATUS_ORDER = ['Available', 'Pending', 'Excluded', 'Deprecated', 'Drifted', 'Removed'];
   const USE_SEGMENTS = [
@@ -144,9 +145,24 @@ window.AtlasDashboard = (() => {
     ]};
   }
 
+  // Each retained catalog load is one revision of the source list on main. The
+  // catalog stores no per-dataset revision history, so this histogram counts
+  // how many retained revisions carried each source instead.
+  function revisionGroups(history) {
+    if (!history || history.error || !history.revision_counts?.length) return {groups: []};
+    const rows = history.revision_counts.map(entry => ({
+      label: `${number.format(entry.revisions)} ${entry.revisions === 1 ? 'revision' : 'revisions'}`,
+      detail: `${number.format(entry.sources)} sources`,
+      segments: [{name: 'Sources', className: 'seg-source', value: entry.sources}],
+      total: entry.sources,
+    }));
+    return {groups: [barGroup('Sources', 'sources', rows)]};
+  }
+
   function panelData() {
     const {sources, counts, labels, history} = state.data;
     if (state.chart === 'use') return useGroups(sources);
+    if (state.chart === 'revisions') return revisionGroups(history);
     if (state.chart === 'origins') return originGroups(sources);
     if (state.chart === 'status') return statusGroups(sources, counts, labels);
     if (state.chart === 'history') return historyGroups(history);
@@ -159,6 +175,12 @@ window.AtlasDashboard = (() => {
       return `Admitted tasks per source, largest fifteen. The catalog does not store per-source ingest dates, so this panel shows the current admitted population instead of a fabricated time series.${aside}`;
     }
     if (state.chart === 'use') return 'Train tasks train on these sources; eval tasks stay out of TRAIN selection. Each group carries its own axis.';
+    if (state.chart === 'revisions') {
+      const history = state.data.history;
+      if (history?.error) return `Catalog history is unavailable: ${history.error}.`;
+      if (!history?.revision_counts?.length) return 'The served catalog has no retained load history, so no revisions are counted.';
+      return 'Each retained catalog load is one revision of the Atlas source list on main. Bars count how many retained revisions carried a source; the catalog stores no per-dataset revision history.';
+    }
     if (state.chart === 'origins') return `Sources grouped by declared origin, top ten with the remainder grouped.${aside}`;
     if (state.chart === 'status') return 'Every catalog row carries one lifecycle status; hover for the admitted tasks it holds.';
     const history = state.data.history;
@@ -341,7 +363,10 @@ window.AtlasDashboard = (() => {
       return;
     }
     if (!groups.length) {
-      holder.append(node('p', 'No catalog data is loaded.', 'chart-empty'));
+      const message = state.chart === 'revisions'
+        ? 'The catalog reports no retained revisions.'
+        : 'No catalog data is loaded.';
+      holder.append(node('p', message, 'chart-empty'));
       return;
     }
     const body = node('div', undefined, 'chart-body');
@@ -402,10 +427,10 @@ window.AtlasDashboard = (() => {
     const tasks = totals.train + totals.eval;
     const taskShare = value => (tasks ? `${Math.round((100 * value) / tasks)}% of ${number.format(tasks)} tasks` : '');
     const load = loadMeta?.error ? {} : loadMeta || {};
-    const revision = load.load_id ? String(load.load_id).slice(0, 8) : '—';
+    const revision = (location.pathname.match(/\/v\/(\d+)(?:\/|$)/) || [])[1];
     const catalogNote = loadMeta?.error
       ? 'catalog metadata unavailable'
-      : `${loadMeta?.created_at ? `loaded ${day(loadMeta.created_at)}` : 'live snapshot'} · build ${state.data.buildDate}`;
+      : `build ${state.data.buildDate}${loadMeta?.created_at ? ` · catalog loaded ${day(loadMeta.created_at)}` : ''}`;
     $('dash-tiles').replaceChildren(
       tile('SOURCES AVAILABLE', number.format(counts.Available || 0), share(counts.Available || 0), {
         status: 'Available', title: 'Catalog rows whose current admission evidence is Available',
@@ -425,8 +450,8 @@ window.AtlasDashboard = (() => {
       tile('SOURCES EXCLUDED', number.format(counts.Excluded || 0), share(counts.Excluded || 0), {
         status: 'Excluded', title: 'Catalog rows with a typed exclusion and its evidence',
       }),
-      tile('CATALOG', revision, catalogNote, {
-        title: 'The served catalog load and the Atlas build that serves it',
+      tile('ATLAS REVISION', revision ? `rev ${revision}` : '—', catalogNote, {
+        title: 'The Atlas app revision serving this page, and the build date',
       }),
     );
   }

@@ -203,6 +203,26 @@ FROM atlas_v2_loads ORDER BY created_at, load_id
 """
 """Atlas v2 freezes every load's totals, so the history is a plain read."""
 
+LEGACY_REVISIONS_SQL = """
+SELECT revisions, COUNT(*) AS sources FROM (
+    SELECT id, COUNT(DISTINCT load_id) AS revisions FROM atlas_sources GROUP BY id
+) per_source GROUP BY revisions ORDER BY revisions
+"""
+"""How many retained legacy loads carried each source, as a source histogram."""
+
+V2_REVISIONS_SQL = """
+SELECT revisions, COUNT(*) AS sources FROM (
+    SELECT source_id, COUNT(DISTINCT load_id) AS revisions
+    FROM atlas_v2_load_sources GROUP BY source_id
+) per_source GROUP BY revisions ORDER BY revisions
+"""
+"""How many retained Atlas v2 loads carried each source, as a source histogram."""
+
+
+def catalog_revision_row(row: dict[str, Any]) -> dict[str, int]:
+    """One histogram bar: retained loads that carried a source, and how many do."""
+    return {"revisions": int(row["revisions"] or 0), "sources": int(row["sources"] or 0)}
+
 
 def catalog_history_row(row: dict[str, Any]) -> dict[str, Any]:
     """One load's totals in the served shape; legacy loads store a real timestamp."""
@@ -737,19 +757,26 @@ def create_api(services: AppletServices) -> FastAPI:
 
     @api.get("/catalog-history")
     def catalog_history() -> dict[str, Any]:
-        """Per-load catalog totals behind the landing page's ingest history.
+        """Per-load catalog totals and per-source revision counts behind the dashboard.
 
         An Atlas v2 load records its own totals when it freezes; a legacy
         catalog reports the same shape from its retained loads and the
-        lifecycle rows each load froze.
+        lifecycle rows each load froze. Each retained load is one revision of
+        the source list on main, so the revision histogram counts how many
+        retained loads carried each source.
         """
         with engine.connect() as connection:
             if active_v2_load(connection) is not None:
-                sql, basis = V2_HISTORY_SQL, "atlas_v2_loads"
+                history_sql, revisions_sql, basis = V2_HISTORY_SQL, V2_REVISIONS_SQL, "atlas_v2_loads"
             else:
-                sql, basis = LEGACY_HISTORY_SQL, "atlas_loads"
-            rows = [dict(row) for row in connection.execute(text(sql)).mappings()]
-        return {"basis": basis, "loads": [catalog_history_row(row) for row in rows]}
+                history_sql, revisions_sql, basis = LEGACY_HISTORY_SQL, LEGACY_REVISIONS_SQL, "atlas_loads"
+            loads = [dict(row) for row in connection.execute(text(history_sql)).mappings()]
+            revisions = [dict(row) for row in connection.execute(text(revisions_sql)).mappings()]
+        return {
+            "basis": basis,
+            "loads": [catalog_history_row(row) for row in loads],
+            "revision_counts": [catalog_revision_row(row) for row in revisions],
+        }
 
     @api.get("/backends")
     def backends() -> dict[str, Any]:
