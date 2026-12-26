@@ -796,6 +796,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
         # Iris attaches, in order, a domain-only policy, an external-collaborator policy
         # (secret emails), and a policy with only Iris service tokens (never Marina tokens).
         assert apps["iris.oa.dev"]["sessionDuration"] == "24h"
+        assert apps["iris.oa.dev"]["enableBindingCookie"] is False
         reusable_policies = {
             r.name: r.inputs
             for r in mocks.resources
@@ -830,7 +831,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
         assert marina_app["sessionDuration"] == "8h"
         assert marina_app["httpOnlyCookieAttribute"] is True
         assert marina_app["sameSiteCookieAttribute"] == "lax"
-        assert marina_app["enableBindingCookie"] is True
+        assert marina_app["enableBindingCookie"] is False
         marina_destinations = marina_app["destinations"]
         assert len(marina_destinations) == len(expected_marina_auth_hosts)
         assert {(d["type"], d["uri"]) for d in marina_destinations} == {
@@ -861,6 +862,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
 
         # Grafana keeps domain-only SSO.
         assert apps["grafana.oa.dev"]["sessionDuration"] == "8h"
+        assert apps["grafana.oa.dev"]["enableBindingCookie"] is False
         grafana_policies = apps["grafana.oa.dev"]["policies"]
         assert len(grafana_policies) == 1
         assert grafana_policies[0]["decision"] == "allow"

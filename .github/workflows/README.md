@@ -38,31 +38,33 @@ write access or from `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Fork PRs
 qualify if the owner has write access or a GitHub user ID listed in the rule.
 If the author differs from the fork owner, the author also needs write access.
 Draft PRs are eligible. Each distinct head gets a run in the PR's Loom channel.
-The session reads the `review-pr` skill from the trusted default branch,
-runs independent caller-side design and premise/simplification passes, and
-maintains one overview with a colored
-[risk rating](../../.agents/skills/review-pr/references/holistic.md#risk-rating)
-and a one-sentence rationale near the top. When a PR's scope, premise,
-abstraction, or compounded low-signal code requires rethinking before human
-review, the overview adds a
-[needs-rework verdict](../../.agents/skills/review-pr/references/holistic.md#needs-rework-verdict)
-and submits a GitHub `REQUEST_CHANGES` review (skipping self-authored bot PRs
-and dismissing its own `CHANGES_REQUESTED` review on re-review once resolved,
-never approving). The overview ends in
-`<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
-overview by comment ID, preserving finding numbers and updating their status.
-A separate new top-level comment may announce only new or materially changed
-actionable findings; it links to the overview and uses
-`<!-- marin-holistic-followup:<sha> -->` so it cannot become the overview.
-On push, the session checks the delta and open findings against the current
-head before updating the overview. A rebase gets a full review. Sessions for
-superseded or already-reviewed heads exit early. The review is advisory and
-runs individual tests only to resolve a suspected finding.
+The session loads [review-pr](../../.agents/skills/review-pr/SKILL.md) from
+the trusted default branch. Independent security and correctness passes
+cover the full change on every review. Only the holistic pass can reuse
+Loom's prior analysis. Small updates get a focused design review. Rebases,
+uncertain changes, and changes to trust boundaries get a full review.
+Review sessions inspect every PR statically from a trusted checkout.
+
+The bot maintains one numbered overview with an operational risk rating,
+a [security verdict](../../.agents/skills/review-pr/references/holistic.md#security-verdict),
+and a separate [design verdict](../../.agents/skills/review-pr/references/holistic.md#needs-rework-verdict).
+It preserves finding numbers across pushes. The overview ends with
+`<!-- marin-holistic-review:<sha> -->`. Only new or changed findings may
+get one separate follow-up with `<!-- marin-holistic-followup:<sha> -->`.
+
+A confirmed security blocker or required architectural rework independently
+triggers a [change request](../../.agents/skills/review-pr/references/reporting.md#loom-change-requests).
+The bot keeps its request until both reasons are resolved and the review is
+complete. It never approves. GitHub disallows a change request on the
+bot's own PR.
 
 The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
-session when a holistic packet not flagged for rework is posted on a pull
-request carrying `agent-generated`, or when a maintainer review contains
-`deslop`. The session applies only the packet's mechanical items and runs
+session when Loom creates or edits a complete, security-cleared overview
+without rework on an `agent-generated` PR. A maintainer review containing
+`deslop` can override the design verdict. Both paths require a complete
+[review result](../../.agents/skills/review-pr/references/holistic.md#overall-result)
+and explicit security clearance at the current head before checkout.
+The session applies only the packet's mechanical items and runs
 `simplify-code`.
 It validates the cleanup under
 [Deslop follow-through](../../.agents/skills/review-pr/references/holistic.md#deslop-follow-through).
