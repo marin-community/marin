@@ -756,7 +756,12 @@ class PlainText(BaseAnswerFormat):
 
 
 class Boxed(BaseAnswerFormat):
-    r"""The content of the last ``\boxed{...}`` in the final assistant message, else the whole message."""
+    r"""The content of the last ``\boxed{...}`` in the final assistant message, else the whole message.
+
+    Box content is LaTeX, where a line break is a space, so it is returned on one line. Graders read
+    the last line of multi-line text as the final answer; a multi-line box such as a ``cases`` or
+    ``array`` environment would otherwise be graded on its closing ``\end{...}`` line alone.
+    """
 
     kind: Literal["boxed"] = "boxed"
     submission_types = (TextSubmission,)
@@ -764,7 +769,9 @@ class Boxed(BaseAnswerFormat):
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
         text = _text_answer(attempt.conversation.events[-1])
         boxed = extract_boxed(text)
-        return TextSubmission(text if boxed is None else boxed)
+        if boxed is None:
+            return TextSubmission(text)
+        return TextSubmission(" ".join(line.strip() for line in boxed.splitlines() if line.strip()))
 
 
 class StatedFormat(BaseAnswerFormat):
