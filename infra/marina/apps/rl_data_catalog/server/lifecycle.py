@@ -82,6 +82,7 @@ SELECT COALESCE(jsonb_agg(l.record || jsonb_build_object('id',l.id,'status',l.st
     ) ORDER BY l.id),'[]'::jsonb) AS sources,
 jsonb_build_object(
     'Available',COUNT(*) FILTER (WHERE l.status='Available'),
+    'Drifted',COUNT(*) FILTER (WHERE l.status='Drifted'),
     'Pending',COUNT(*) FILTER (WHERE l.status='Pending'),
     'Excluded',COUNT(*) FILTER (WHERE l.status='Excluded'),
     'Deprecated',COUNT(*) FILTER (WHERE l.status='Deprecated')

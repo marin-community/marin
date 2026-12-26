@@ -7,13 +7,16 @@ import json
 from typing import Any
 
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 
 ATLAS_V2_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS atlas_v2_source_registry (
     source_id TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('Pending', 'Available', 'Excluded', 'Deprecated', 'Removed')),
+    status TEXT NOT NULL CHECK (
+        status IN ('Pending', 'Available', 'Drifted', 'Excluded', 'Deprecated', 'Removed')
+    ),
     exclusion_reason TEXT,
     replacement_source_id TEXT,
     parent_source_id TEXT,
@@ -31,6 +34,7 @@ CREATE TABLE IF NOT EXISTS atlas_v2_source_registry (
     final_tasks_sha256 TEXT,
     final_task_count INTEGER,
     commit_receipt_id UUID,
+    drift_json JSONB,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS atlas_v2_repackager_origins (
@@ -98,6 +102,7 @@ CREATE TABLE IF NOT EXISTS atlas_v2_loads (
     pending_sources INTEGER NOT NULL,
     excluded_sources INTEGER NOT NULL,
     deprecated_sources INTEGER NOT NULL DEFAULT 0,
+    drifted_sources INTEGER NOT NULL DEFAULT 0,
     total_tasks INTEGER NOT NULL,
     open_action_items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -117,6 +122,7 @@ CREATE TABLE IF NOT EXISTS atlas_v2_load_sources (
     final_task_count INTEGER,
     commit_receipt_id UUID,
     receipts_json JSONB NOT NULL,
+    drift_json JSONB,
     PRIMARY KEY (load_id, source_id)
 );
 CREATE TABLE IF NOT EXISTS atlas_v2_release_receipts (
@@ -187,7 +193,7 @@ def active_v2_load(connection: Connection) -> dict[str, Any] | None:
                 """
         SELECT c.load_id, c.previous_load_id, c.updated_at AS flipped_at,
                l.main_commit_sha, l.run_id, l.available_sources, l.pending_sources,
-               l.excluded_sources, l.deprecated_sources, l.total_tasks,
+               l.excluded_sources, l.deprecated_sources, l.drifted_sources, l.total_tasks,
                l.open_action_items_json, l.created_at
         FROM atlas_v2_current c
         JOIN atlas_v2_loads l USING (load_id)
@@ -207,7 +213,7 @@ def _v2_load_sources_by_id(connection: Connection, load_id: str) -> dict[str, di
             """
         SELECT source_id, status, exclusion_reason, replacement_source_id,
                duplicate_group_id, parent_source_id, overlap_fraction, relation,
-               final_tasks_uri, final_tasks_sha256, final_task_count, receipts_json
+               final_tasks_uri, final_tasks_sha256, final_task_count, receipts_json, drift_json
         FROM atlas_v2_load_sources
         WHERE load_id = :load_id
         ORDER BY source_id ASC
@@ -216,6 +222,24 @@ def _v2_load_sources_by_id(connection: Connection, load_id: str) -> dict[str, di
         {"load_id": load_id},
     ).mappings()
     return {str(r["source_id"]): dict(r) for r in rows}
+
+
+_USABLE_STATUS_VALUES: frozenset[str] = frozenset(status.value for status in USABLE_SOURCE_STATUSES)
+
+
+def _drift_metadata(v2: dict[str, Any]) -> dict[str, Any] | None:
+    """Typed drift metadata for /api/source-statuses: enums, digests, and commit only."""
+    drift = _parse_json_obj(v2.get("drift_json"))
+    if not drift:
+        return None
+    return {
+        "entry_stage": str(drift.get("entry_stage") or ""),
+        "changed_components": [str(component) for component in drift.get("changed_components") or []],
+        "old_digests": drift.get("old_digests"),
+        "new_digests": drift.get("new_digests"),
+        "spec_commit_sha": str(drift.get("spec_commit_sha") or ""),
+        "detected_at": str(drift.get("detected_at") or ""),
+    }
 
 
 def _parse_json_obj(raw: Any) -> dict[str, Any]:
@@ -303,6 +327,7 @@ def _normalize_grader_type(raw: Any) -> str | None:
 def _filtration_from_receipts(
     receipts: dict[str, Any],
     task_count: int,
+    source_status: str,
 ) -> dict[str, Any]:
     runtime_ref = _parse_json_obj(receipts.get("runtime_check"))
     oracle_status = str(runtime_ref.get("oracle_status") or "")
@@ -326,7 +351,7 @@ def _filtration_from_receipts(
         "admitted_count": task_count,
         "population_count": task_count + dropped,
         "excluded_count": dropped,
-        "source_status": "Available",
+        "source_status": source_status,
         "reason": reason,
     }
 
@@ -412,36 +437,74 @@ def _v2_duplicate_groups(connection: Connection) -> dict[str, dict[str, Any]]:
 def _canonical_qc_verdict_and_rate(
     qc_ref: dict[str, Any],
 ) -> tuple[str | None, float | None, dict[str, int]]:
-    """Compute canonical SourceQualityResult verdict & issue_rate over conclusive reviewed sample_rows.
+    """Compute canonical SourceQualityResult verdict & issue_rate from sample_rows or receipt scalars.
 
     Matches finestore.rl.curation.SourceQualityResult:
       - BAD: 2 * issues >= reviewed (>= 50%)
       - GOOD: 10 * issues <= reviewed (<= 10%)
       - SOME_ISSUES: 10% < issue_rate < 50%
     """
-    sample_rows = qc_ref.get("sample_rows")
-    if not isinstance(sample_rows, list) or not sample_rows:
-        return None, None, {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0}
     counts = {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0}
-    for row in sample_rows:
-        if not isinstance(row, dict):
-            continue
-        v = str(row.get("verdict") or "unknown").lower()
-        if v in counts:
-            counts[v] += 1
+    sample_rows = qc_ref.get("sample_rows")
+    if isinstance(sample_rows, list) and sample_rows:
+        for row in sample_rows:
+            if not isinstance(row, dict):
+                continue
+            v = str(row.get("verdict") or "unknown").lower()
+            if v in counts:
+                counts[v] += 1
+            else:
+                counts["unknown"] += 1
+        conclusive = counts["good"] + counts["some_issues"] + counts["bad"]
+        if conclusive <= 0:
+            return "UNKNOWN", None, counts
+        issues = counts["some_issues"] + counts["bad"]
+        issue_rate = issues / conclusive
+        if 2 * issues >= conclusive:
+            verdict = "BAD"
+        elif 10 * issues <= conclusive:
+            verdict = "GOOD"
         else:
-            counts["unknown"] += 1
-    conclusive = counts["good"] + counts["some_issues"] + counts["bad"]
-    if conclusive <= 0:
-        return "UNKNOWN", None, counts
-    issues = counts["some_issues"] + counts["bad"]
-    issue_rate = issues / conclusive
-    if 2 * issues >= conclusive:
-        verdict = "BAD"
-    elif 10 * issues <= conclusive:
-        verdict = "GOOD"
-    else:
-        verdict = "SOME_ISSUES"
+            verdict = "SOME_ISSUES"
+        return verdict, issue_rate, counts
+
+    raw_verdict = qc_ref.get("qc_result") or qc_ref.get("verdict")
+    raw_rate = qc_ref.get("issue_rate")
+    verdict: str | None = None
+    if isinstance(raw_verdict, str) and raw_verdict.strip():
+        cand = raw_verdict.strip().upper()
+        if cand in {"GOOD", "SOME_ISSUES", "BAD", "UNKNOWN"}:
+            verdict = cand
+    issue_rate: float | None = None
+    if isinstance(raw_rate, (int, float)) and not isinstance(raw_rate, bool):
+        issue_rate = float(raw_rate)
+    elif isinstance(raw_rate, str):
+        try:
+            issue_rate = float(raw_rate)
+        except ValueError:
+            issue_rate = None
+    raw_counts = qc_ref.get("verdict_counts")
+    if isinstance(raw_counts, dict):
+        for k in counts:
+            val = raw_counts.get(k)
+            if isinstance(val, int) and not isinstance(val, bool):
+                counts[k] = val
+    elif isinstance(qc_ref.get("defect_counts"), dict):
+        dc = qc_ref["defect_counts"]
+        for k in ("some_issues", "bad"):
+            val = dc.get(k)
+            if isinstance(val, int) and not isinstance(val, bool):
+                counts[k] = val
+        reviewed_n = qc_ref.get("reviewed")
+        if isinstance(reviewed_n, int) and reviewed_n >= counts["some_issues"] + counts["bad"]:
+            counts["good"] = reviewed_n - counts["some_issues"] - counts["bad"]
+    if verdict is None and issue_rate is not None:
+        if issue_rate >= 0.5:
+            verdict = "BAD"
+        elif issue_rate <= 0.1:
+            verdict = "GOOD"
+        else:
+            verdict = "SOME_ISSUES"
     return verdict, issue_rate, counts
 
 
@@ -462,16 +525,24 @@ def v2_assessment_response(
         return None
     receipts_by_src = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
     qc_ref = receipts_by_src.get(source_id, {}).get("qc_review") or {}
-    sample_rows = qc_ref.get("sample_rows")
-    if not isinstance(sample_rows, list) or not sample_rows:
+    raw_sample_rows = qc_ref.get("sample_rows")
+    sample_rows = raw_sample_rows if isinstance(raw_sample_rows, list) else []
+    result_val, issue_rate, verdict_counts = _canonical_qc_verdict_and_rate(qc_ref)
+    if not sample_rows and (result_val is None or not qc_ref.get("panel_uri")):
         return None
     task_count = int(v2.get("final_task_count") or 0)
     origin, _, upstream = source_id.partition(":")
     display_name = f"{origin} · {upstream}" if ":" in source_id else source_id
     qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
-    result_val, issue_rate, verdict_counts = _canonical_qc_verdict_and_rate(qc_ref)
-    panel_size = int(qc_ref.get("panel_size") or len(sample_rows))
-    reviewed = sum(1 for row in sample_rows if isinstance(row, dict) and row.get("status") == "reviewed")
+    panel_size = int(qc_ref.get("panel_size") or qc_ref.get("sample_size") or len(sample_rows) or 0)
+    if sample_rows:
+        reviewed = sum(1 for row in sample_rows if isinstance(row, dict) and row.get("status") == "reviewed")
+    elif isinstance(qc_ref.get("reviewed"), int):
+        reviewed = int(qc_ref["reviewed"])
+    elif isinstance(qc_ref.get("status_counts"), dict) and isinstance(qc_ref["status_counts"].get("reviewed"), int):
+        reviewed = int(qc_ref["status_counts"]["reviewed"])
+    else:
+        reviewed = panel_size
     confidence_counts = {"high": 0, "medium": 0, "low": 0, "unrecorded": 0}
     for row in sample_rows:
         if isinstance(row, dict):
@@ -608,7 +679,7 @@ def v2_source_response(
         return None
     receipts_by_src = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
     dup_groups = _v2_duplicate_groups(connection)
-    synth = _synthesize_available_v2_source(
+    synth = _synthesize_usable_v2_source(
         source_id,
         v2,
         v2_load,
@@ -659,14 +730,18 @@ def v2_source_response(
     }
 
 
-def _synthesize_available_v2_source(
+def _synthesize_usable_v2_source(
     source_id: str,
     v2: dict[str, Any],
     v2_load: dict[str, Any],
     lifecycle_row: dict[str, Any] | None,
     stage_receipts: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Synthesize a main-view /sources row for a source newly promoted to Available by Atlas v2."""
+    """Synthesize a main-view /sources row for a usable Atlas v2 source the legacy catalog lacks.
+
+    ``Available`` rows are served in full; a ``Drifted`` row keeps the task
+    release it last committed and reports its own status and caveat.
+    """
     lc = lifecycle_row or {}
     origin, _, upstream = source_id.partition(":")
     upstream = upstream or source_id
@@ -704,11 +779,11 @@ def _synthesize_available_v2_source(
     qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
     if qc_tier not in {"QUICK", "SAMPLE", "FULL"}:
         qc_tier = "SAMPLE"
-    # Advertise a real QC verdict + "complete" assessment link ONLY when the frozen qc_review receipt
-    # carries real per-task sample_rows served by /api/assessment?source_id=<id>.
-    has_real_assessment = isinstance(qc_ref.get("sample_rows"), list) and len(qc_ref["sample_rows"]) > 0
     qc_result, qc_issue_rate, _ = _canonical_qc_verdict_and_rate(qc_ref)
-    assessment_status = "complete" if has_real_assessment and qc_result is not None else "pending"
+    has_real_assessment = qc_result is not None and (
+        (isinstance(qc_ref.get("sample_rows"), list) and len(qc_ref["sample_rows"]) > 0) or bool(qc_ref.get("panel_uri"))
+    )
+    assessment_status = "complete" if has_real_assessment else "pending"
     contam_status = str(decontam_ref.get("contamination_status") or "REMEDIATED")
     lexical_contamination = None
     if decontam_ref and contam_status != "NOT MEASURED":
@@ -722,6 +797,7 @@ def _synthesize_available_v2_source(
             "ngram_length": int(decontam_ref.get("ngram_size") or 8),
             "matched_evals": matched_evals,
         }
+    source_status = str(v2.get("status") or "Available")
     return {
         "id": source_id,
         "display_name": display_name,
@@ -734,7 +810,7 @@ def _synthesize_available_v2_source(
         "type": "RLVR",
         "turns": "Multi-turn",
         "family": str(convert_ref.get("family") or "agentic"),
-        "status": "Available",
+        "status": source_status,
         "stage": None,
         "intended_use": intended_use,
         "is_benchmark": intended_use == "eval",
@@ -744,7 +820,7 @@ def _synthesize_available_v2_source(
         "tags": ["atlas-v2"],
         "notes": str(lc.get("notes") or "Promoted to Available via Atlas v2 pipeline."),
         "task_count": task_count,
-        "filtration": _filtration_from_receipts(receipts, task_count),
+        "filtration": _filtration_from_receipts(receipts, task_count, source_status),
         "quality": qc_tier,
         "quality_review_status": None,
         "review_scope": qc_tier,
@@ -785,6 +861,25 @@ def overlay_v2_taxonomy(connection: Connection, tables: dict[str, Any]) -> dict[
             "clears": "Fix the underlying runner/sandbox/grader infra block and re-run Stage 6.",
         },
     )
+    for stage_key, stage_label in (
+        ("license_check", "License check"),
+        ("archive", "Archive"),
+        ("convert", "Convert"),
+        ("dedup", "Dedup"),
+        ("build_env", "Build env"),
+        ("runtime_check", "Runtime check"),
+        ("qc_review", "QC review"),
+        ("decontaminate", "Decontaminate"),
+        ("commit_db", "Commit DB"),
+    ):
+        stages.setdefault(
+            stage_key,
+            {
+                "label": stage_label,
+                "meaning": f"Atlas v2 pipeline stage ({stage_key}).",
+                "clears": f"Complete {stage_label} and downstream stages through commit.",
+            },
+        )
     reasons = dict(tables.get("reason") or {})
     pending_reasons = dict(tables.get("pending-reason") or {})
     v2_defaults = {
@@ -854,6 +949,7 @@ def overlay_v2_taxonomy(connection: Connection, tables: dict[str, Any]) -> dict[
 def v2_status_counts(v2_load: dict[str, Any]) -> dict[str, int]:
     return {
         "Available": int(v2_load["available_sources"]),
+        "Drifted": int(v2_load["drifted_sources"]),
         "Pending": int(v2_load["pending_sources"]),
         "Excluded": int(v2_load["excluded_sources"]),
         "Deprecated": int(v2_load["deprecated_sources"]),
@@ -928,10 +1024,12 @@ def overlay_v2_source_statuses(
             continue
         new_status = str(v2["status"])
         patched = {**rec, "status": new_status}
-        if new_status == "Available":
+        if new_status in _USABLE_STATUS_VALUES:
             patched["exclusion_claims"] = []
             patched["pending_claims"] = []
             patched["stage"] = None
+            if new_status == "Drifted":
+                patched["drift"] = _drift_metadata(v2)
         elif new_status == "Pending":
             items = action_items_by_source.get(sid) or []
             if items:
@@ -969,6 +1067,7 @@ def overlay_v2_source_statuses(
                 "method_tags": ["RL"],
                 "replacement_source_id": v2["replacement_source_id"],
                 "notes": "Ingested via Atlas v2 pipeline.",
+                "drift": _drift_metadata(v2) if new_status == "Drifted" else None,
             }
         )
     return updated
@@ -1006,7 +1105,7 @@ def overlay_v2_sources_payload(
         lifecycle = patched.get("lifecycle")
         if isinstance(lifecycle, dict):
             lc = {**lifecycle, "status": new_status}
-            if new_status == "Available":
+            if new_status in _USABLE_STATUS_VALUES:
                 lc["exclusion_claims"] = []
                 lc["pending_claims"] = []
                 lc["stage"] = None
@@ -1016,9 +1115,9 @@ def overlay_v2_sources_payload(
     stage_receipts_by_source = _v2_frozen_stage_receipts_by_source(connection, by_id)
     dup_groups = _v2_duplicate_groups(connection)
     for sid, v2 in by_id.items():
-        if sid in seen_ids or str(v2["status"]) != "Available":
+        if sid in seen_ids or str(v2["status"]) not in _USABLE_STATUS_VALUES:
             continue
-        row = _synthesize_available_v2_source(sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid))
+        row = _synthesize_usable_v2_source(sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid))
         if sid in dup_groups:
             row["duplicate_group"] = dup_groups[sid]
         patched_sources.append(row)
@@ -1042,13 +1141,14 @@ def overlay_v2_sources_payload(
                     "matched_evals": matched_evals,
                 }
         qref = _parse_json_obj(sr.get("qc_review"))
-        if isinstance(qref.get("sample_rows"), list) and qref["sample_rows"]:
+        if qref:
             qverdict, qrate, _ = _canonical_qc_verdict_and_rate(qref)
             if qverdict is not None:
                 qtier = str(qref.get("qc_tier") or "SAMPLE").upper()
                 row["quality"] = qtier if qtier in {"QUICK", "SAMPLE", "FULL"} else "SAMPLE"
                 row["review_scope"] = row["quality"]
                 row["result"] = qverdict
+                row["quality_result"] = qverdict
                 if qrate is not None:
                     row["issue_rate"] = qrate
                 row["assessment"] = {"status": "complete"}
