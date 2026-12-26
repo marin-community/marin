@@ -189,7 +189,7 @@ def test_group_slot_is_held_until_every_member_teardown_returns():
             order.append("slot released")
 
     async def scenario():
-        with pytest.raises(BaseExceptionGroup):
+        with pytest.raises(RuntimeError, match="teardown failed"):
             await close_group_members([RaisingMember(), SlowMember()], (), RecordingAdmission(), object())
 
     asyncio.run(scenario())
