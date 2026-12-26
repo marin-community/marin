@@ -195,6 +195,8 @@ class SourceOrigin(StrEnum):
     SHUNZOU05 = "shunzou05"
     SWE_REBENCH = "SWE-rebench"
     SYNTHLABS = "SynthLabs"
+    SYSUSELAB = "SYSUSELab"
+    TANKOHA = "Tankoha"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
     TIMODONNELL = "timodonnell"
