@@ -35,7 +35,8 @@ def main() -> None:
     with TemporaryDirectory(prefix="hublot155-", dir=REPO) as directory:
         stage = Path(directory).relative_to(REPO)
         shutil.copy2(args.shard_sources, REPO / stage / "shard_sources.json")
-        shutil.copytree(args.dist_dir, REPO / stage / "dist")
+        # Stage under hublot_dist/ rather than dist/ so repo .gitignore rules for dist/ do not exclude the bundle.
+        shutil.copytree(args.dist_dir, REPO / stage / "hublot_dist")
         cmd = [
             "uv",
             "run",
@@ -82,7 +83,7 @@ def main() -> None:
             "--shard-sources",
             str(stage / "shard_sources.json"),
             "--dist-dir",
-            str(stage / "dist"),
+            str(stage / "hublot_dist"),
             "--endpoint-name",
             args.endpoint_name,
             "--refresh-interval",
