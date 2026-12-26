@@ -1778,16 +1778,18 @@ async def close_group_members(
     finally:
         if admission is not None and admission_handle is not None:
             admission.release(admission_handle)
+    if len(failures) == 1:
+        raise failures[0]
     if failures:
         raise BaseExceptionGroup("Local task cleanup failed", failures)
 
 
 def _teardown_failures(results: Sequence[object]) -> list[BaseException]:
-    """The teardown results worth reporting, ignoring values, cancellation and already-closed machines."""
+    """The teardown results that failed: a returned value and a cancelled teardown are not failures."""
     return [
         result
         for result in results
-        if isinstance(result, BaseException) and not isinstance(result, (asyncio.CancelledError, MachineTerminated))
+        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError)
     ]
 
 
