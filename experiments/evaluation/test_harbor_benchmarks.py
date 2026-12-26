@@ -162,6 +162,7 @@ def test_nested_huggingface_repository_stages_packages_under_root(tmp_path, monk
         directory = repository / name
         directory.mkdir(parents=True)
         (directory / "task.toml").write_text(name)
+    monkeypatch.setattr(packages_module, "git_checkout_repository", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(packages_module, "snapshot_download", lambda *_args, **_kwargs: str(repository))
     output = tmp_path / "staged"
     stage_repository_packages(
@@ -187,6 +188,7 @@ def test_a_harbor_repository_publishes_one_agent_item_per_package(tmp_path, loca
         shutil.copytree(repository, local_dir, dirs_exist_ok=True)
         return local_dir
 
+    monkeypatch.setattr(packages_module, "git_checkout_repository", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(packages_module, "snapshot_download", snapshot)
     root, options = local_graph
     stage_repository_packages("org/fixture", REVISION, StoragePath(str(root)))
@@ -234,6 +236,7 @@ def test_swebench_multilingual_agents_work_offline_and_their_patch_grades_on_a_n
         shutil.copytree(repository, local_dir, dirs_exist_ok=True)
         return local_dir
 
+    monkeypatch.setattr(packages_module, "git_checkout_repository", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(packages_module, "snapshot_download", snapshot)
     root, options = local_graph
     stage_repository_packages("org/fixture", REVISION, StoragePath(str(root)))
@@ -400,6 +403,7 @@ def test_job_settings_publish_three_trials_with_replaced_timeouts_and_pi_in_the_
         shutil.copytree(repository, local_dir, dirs_exist_ok=True)
         return local_dir
 
+    monkeypatch.setattr(packages_module, "git_checkout_repository", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(packages_module, "snapshot_download", snapshot)
     root, options = local_graph
     stage_repository_packages("org/fixture", REVISION, StoragePath(str(root)))
