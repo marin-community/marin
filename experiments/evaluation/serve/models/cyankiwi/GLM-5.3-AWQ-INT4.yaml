@@ -1,0 +1,50 @@
+# GLM-5.3 (AWQ INT4): 743B-A39B MoE, glm-5.3 license, 1M native context, quantized by cyankiwi to
+# compressed-tensors W4A16 AWQ INT4 (454.6 GiB vs 703.7 GiB native FP8). Fits on a single 8x H100
+# node at TP8 (640 GiB HBM) with FP8 KV cache. Pins upstream vLLM nightly (cu132) because vLLM 0.34.0
+# (cu129) hits an NVRTC JIT failure in humming repack_weight on Hopper, whereas cu132 ships
+# precompiled humming-kernels[cu13] along with glm5_next tokenizer mode and glm47 parsers.
+# Reasoning effort (source: cyankiwi/GLM-5.3-AWQ-INT4@d56665c74c8d6bf64e96197eb46318b62a38d184
+# chat_template.jinja L2-3 and README.md L103): thinking is always on with reasoning_effort in
+# {low, high, max} (default max). Configured to maximum (max) via --default-chat-template-kwargs and
+# generation.chat_template_kwargs; thinking-off uses low.
+name: glm-5.3-awq-int4
+location: cyankiwi/GLM-5.3-AWQ-INT4
+revision: d56665c74c8d6bf64e96197eb46318b62a38d184
+apply_chat_template: true
+generation:
+  chat_template_kwargs:
+    reasoning_effort: max
+  thinking_off_template_kwargs:
+    reasoning_effort: low
+resource_hint:
+  gpu:
+    H100: 8
+  memory: 1024g
+  disk: 700g
+# Long reasoning at 262,144 tokens outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 8
+  max_model_len: 131072
+  object_store_load_mode: stage_local
+  reasoning_parser: glm47
+  tool_call_parser: glm47
+  vllm_source: upstream
+  vllm_version: 0.36.0rc1.dev373+g4bbd03628
+  vllm_nightly:
+    commit: 4bbd036282fb1cb127e85f9fcb28bc37030e14c2
+    torch_backend: cu132
+    cuda_toolchain_version: 13.2.78
+  vllm_extra_args:
+  - --enable-prefix-caching
+  - --tokenizer-mode
+  - glm5_next
+  - --kv-cache-dtype
+  - fp8_e4m3
+  - --default-chat-template-kwargs
+  - '{"reasoning_effort":"max"}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true

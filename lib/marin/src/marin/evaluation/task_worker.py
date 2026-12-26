@@ -201,7 +201,9 @@ async def execute(
     """
     configure_coreweave_s3()
     config = execution_config(config)
-    tokenizer = load_tokenizer(config.model.tokenizer, revision=config.model.tokenizer_revision, trust_remote_code=False)
+    # vLLM serving always runs with --trust-remote-code against pinned revisions; custom tokenizers
+    # (e.g. Kimi K3.1 TikTokenTokenizer via auto_map) require matching trust_remote_code here.
+    tokenizer = load_tokenizer(config.model.tokenizer, revision=config.model.tokenizer_revision, trust_remote_code=True)
     prefix = tokenizer.bos_token_id if tokenizer.bos_token_id is not None else tokenizer.eos_token_id
     if prefix is None:
         raise ValueError("Likelihood scoring needs a tokenizer BOS or EOS prefix token")

@@ -1,0 +1,33 @@
+{
+  "release": {
+    "status": "released",
+    "repository": "marin-community/vllm",
+    "tag": "marin-vllm-gpu-glm54-2f98c38c50"
+  },
+  "validation": {
+    "status": "passed"
+  },
+  "source": {
+    "fork_commit": "2f98c38c50381499e16c0cde6c2a3528cc8362a1"
+  },
+  "distribution": {
+    "version": "0.36.0rc1.dev723+marin.2f98c38c50"
+  },
+  "abi": {
+    "cuda_variant": "cu132",
+    "torch_version": "2.14.0+cu132",
+    "cuda_toolchain_version": "13.2.78"
+  },
+  "platforms": [
+    {
+      "architecture": "aarch64",
+      "sm_targets": [
+        "10.0"
+      ],
+      "wheel": {
+        "filename": "vllm-0.36.0rc1.dev723+marin.2f98c38c50-cp38-abi3-manylinux_2_28_aarch64.whl",
+        "sha256": "436d1c972189e6890603e0619f3733ede85f6b17ebfc6eca581728d74265e3d3"
+      }
+    }
+  ]
+}
