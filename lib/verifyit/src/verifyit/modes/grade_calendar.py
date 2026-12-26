@@ -21,7 +21,6 @@ from verifyit.spec import CalendarSpec
 
 CLOCK = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$")
 HOUR_MINUTES = 60
-HALF_DAY_MINUTES = 12 * HOUR_MINUTES
 AFTERNOON_START = 12
 CONSTRAINT_PREFIXES = ("before ", "after ", "between ", "at ")
 
@@ -220,6 +219,9 @@ def grade_schedule(answer: str, expected: dict[str, ExpectedEvent]) -> Reward:
         return scored(0.0, reason="duplicate_events")
     if len(by_id) != len(expected):
         return scored(0.0, reason="different_number_of_events", events=len(by_id), expected=len(expected))
+    if by_id.keys() != expected.keys():
+        # An event id the contract does not hold is a wrong schedule, not a task defect.
+        return scored(0.0, reason="unexpected_event_ids", event_ids=sorted(by_id))
     if conflicts(events):
         return scored(0.0, reason="conflicting_events")
     if any(not satisfies(by_id[event_id], expected[event_id]) for event_id in expected):
