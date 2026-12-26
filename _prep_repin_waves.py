@@ -107,10 +107,10 @@ def main(base_db_uri: str, out_prefix: str, reopen: bool) -> None:
             if row.status is not SourceStatus.AVAILABLE:
                 problems.append(f"{sid}: base status {row.status.value}, expected Available")
 
-    declared = sum(len(ids) for ids in WAVES.values())
+    declared = sum(len(ids) for ids in WAVES.values()) + len(METADATA_ONLY)
     if declared != 19:
         problems.append(f"wave plan covers {declared} sources, expected 19")
-    overlap = [sid for wave in WAVES.values() for sid in wave]
+    overlap = [sid for wave in WAVES.values() for sid in wave] + METADATA_ONLY
     if len(set(overlap)) != len(overlap):
         problems.append("a source is assigned to two waves")
     if problems:
