@@ -11,7 +11,7 @@ from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.sources import all_sources
 
 
-def test_lean_math_sources_bind_pinned_canonical_releases_and_license_receipts():
+def test_lean_math_sources_bind_pinned_full_releases_and_license_receipts():
     declared = all_sources()
     sources = seed155_lean_math.sources()
     assert len(sources) == 7
@@ -21,7 +21,9 @@ def test_lean_math_sources_bind_pinned_canonical_releases_and_license_receipts()
         assert declared[source.info.id].config == source.config
         assert declared[source.info.id].info.license_receipt == source.info.license_receipt
         cohort = source.config
+        dataset = source.dataset
         assert isinstance(cohort, PrebuiltCohort)
+        assert dataset is not None
         assert cohort.repo.startswith("open-athena/seed155-")
         assert re.fullmatch(r"[0-9a-f]{40}", cohort.revision)
         assert cohort.expected_rows > 0
@@ -30,4 +32,4 @@ def test_lean_math_sources_bind_pinned_canonical_releases_and_license_receipts()
         assert (receipt.dataset_id, receipt.revision) == (cohort.repo, cohort.revision)
         assert receipt.evidence[0].url.endswith(f"/{cohort.revision}/README.md")
         rules[check_license(receipt).rule_id] += 1
-    assert rules == Counter({LicenseCheckRule.PERMISSIVE: 6, LicenseCheckRule.MISSING: 1})
+    assert rules == Counter({LicenseCheckRule.PERMISSIVE: 7})
