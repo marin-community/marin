@@ -13,10 +13,16 @@ vocabulary to a multiple of the tensor-parallel size and preserve tokenizer
 IDs. The default attention path uses Grug reference attention. Set
 `model.attn_backend: splash` to use TPU Splash.
 
-The initial route supports unquantized training, HF weight initialization,
-full-state Levanter checkpoints and tagged held-out evaluation. Quantization,
-adapters, HF export and optional entropy/harness callbacks are rejected by
-the training entrypoint. Native checkpoints include model architecture and
-vocabulary metadata; restore validates those fields before constructing the
-explicitly sharded template. Metadata-free weight loading relies on the
+Native Llama supports unquantized training, HF weight initialization, full-state
+Levanter checkpoints, and tagged held-out evaluation. Set `hf_save_path` to a
+local directory and `hf_save_steps` to export full-model HF snapshots. Export
+requires an HF-compatible tokenizer, standard weighted RMSNorm, and bias-free
+projections. Scratch runs use the data tokenizer and model configuration.
+HF-initialized runs keep the source checkpoint's metadata. The training entry
+point rejects quantization, adapters, Hub uploads, and optional entropy and
+harness callbacks.
+
+Native checkpoints include model architecture and vocabulary metadata.
+Restore validates those fields before constructing the explicitly sharded
+template. Metadata-free weight loading relies on the
 caller's complete vocabulary and architecture configuration.
