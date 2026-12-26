@@ -4,10 +4,18 @@
 """Nemotron Ultra source rows shared by converter and executable-grader tests."""
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
-from taskcompendium.models import AssistantToolCalls, ConversationToolCall, TaskSpec, TextMessage
+from taskcompendium.models import (
+    AssistantToolCalls,
+    ConversationToolCall,
+    GraderMachine,
+    TaskSpec,
+    TextMessage,
+    VerifyitGrader,
+)
 from taskcompendium.pipeline.models import Reply
 
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import pipeline_name, sources
@@ -19,9 +27,7 @@ FIXTURES = Path(__file__).parent / "fixtures/nemotron_ultra"
 RECIPES = {source.name: cast(CurationRecipe, source.config) for source in sources()}
 
 STRUCTURED_TOOL = "ultra_v3_agentic_rl_step73_structured_outputs_v2"
-STDIN_BUFFER_SUM = "```python\nimport sys\na, b = map(int, sys.stdin.buffer.read().split())\nprint(a + b)\n```"
-SCHEDULE = '[{"event_id": 0, "start_time": "10:30", "duration": 30}]'
-EARLY_SCHEDULE = '[{"event_id": 0, "start_time": "09:00", "duration": 30}]'
+LEAN_COMPONENT = "ultra_sft_step3200_lean"
 
 SWE_GYM_INSTANCE = "gym-1"
 
@@ -257,17 +263,26 @@ COMPONENT_ROWS: dict[str, dict] = {
 }
 
 
-def reply(content: str) -> Reply:
-    return Reply(TextMessage(role="assistant", content=content))
+def recorded_reply(entry: Mapping[str, Any]) -> Reply:
+    """The reply a recorded grading entry scored, as text or as its tool calls."""
+    if entry.get("tool_call"):
+        calls = tuple(
+            ConversationToolCall(call_id=call["call_id"], name=call["name"], arguments=call["arguments"])
+            for call in entry["tool_call"]
+        )
+        return Reply(AssistantToolCalls(calls=calls))
+    return Reply(TextMessage(role="assistant", content=entry["reply"]))
 
 
-def report_call(count: object) -> Reply:
-    return Reply(
-        AssistantToolCalls(calls=(ConversationToolCall(call_id="1", name="report", arguments={"count": count}),))
-    )
-
-
-def component_task(path: str) -> TaskSpec:
-    """Convert the component's fixture row; the structured tool component lives in the mopd blend."""
+def component_task(path: str, *, lock: Path | None = None) -> TaskSpec:
+    """Convert the component's fixture row, pinning the grader machine's lock when one is given."""
     blend = "mopd" if path == STRUCTURED_TOOL else "rlvr2"
-    return converted_task(RECIPES[pipeline_name(blend, path)], COMPONENT_ROWS[path])
+    task = converted_task(RECIPES[pipeline_name(blend, path)], COMPONENT_ROWS[path])
+    if lock is None or not isinstance(task.grader, VerifyitGrader):
+        return task
+    placement = task.grader.placement
+    if not isinstance(placement, GraderMachine):
+        return task
+    environment = placement.environment.model_copy(update={"packages_lock": str(lock)})
+    grader = task.grader.model_copy(update={"placement": placement.model_copy(update={"environment": environment})})
+    return task.model_copy(update={"grader": grader})
