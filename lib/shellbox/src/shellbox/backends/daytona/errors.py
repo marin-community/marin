@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Any, NotRequired, TypedDict
 
 from daytona import AsyncSandbox, DaytonaConflictError, DaytonaConnectionError, DaytonaError, SandboxState
+from rigging.redaction import REDACTED_VALUE, is_sensitive_key_name, redact_string
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 
 from shellbox.machine import MachineOperationFailed
@@ -101,11 +102,21 @@ which sets ``x-amz-cf-id``; the toolbox proxy sets neither."""
 
 _ERROR_CODE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:=-]{1,128}")
+PROVIDER_ERROR_MESSAGE_CHAR_LIMIT = 2048
+_URL_USERINFO_RE = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^\s/@]+@")
+_AUTH_HEADER_RE = re.compile(
+    r"(?i)\b(authorization|proxy-authorization|x-api-key|api-key)\b(['\"]?)(\s*[:=]\s*)([^\r\n,;]+)"
+)
+_BEARER_TOKEN_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+_QUERY_PARAM_RE = re.compile(r"(?P<prefix>[?&])(?P<name>[^=&\s#]+)=(?P<value>[^&\s#]*)")
+_QUERY_SECRET_NAMES = frozenset({"sig", "signature", "x-amz-signature"})
 
 
 class DaytonaErrorDiagnostics(TypedDict):
     provider_sdk_call: str
     provider_error_code: NotRequired[str]
+    provider_error_message: NotRequired[str]
+    provider_response_body: NotRequired[str]
     provider_rate_limits: NotRequired[dict[str, int]]
     provider_request_id: NotRequired[str]
 
@@ -119,15 +130,94 @@ def _request_id(headers: Mapping[str, Any]) -> str | None:
     return None
 
 
-def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
-    """Return the SDK call, error code, request ID and rate-limit metadata without response text.
+def _provider_error_chain(error: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    nested_error: BaseException | None = error
+    while nested_error is not None and id(nested_error) not in seen:
+        seen.add(id(nested_error))
+        chain.append(nested_error)
+        # The SDK translates HTTP errors with `raise ... from None`.
+        nested_error = nested_error.__cause__ or (
+            nested_error.__context__ if nested_error.__suppress_context__ else None
+        )
+    return chain
 
-    The message is left out because it can contain credential-bearing URLs; the error code and request ID are
-    kept only when they look like machine-readable identifiers. The request ID comes from the outermost error or
-    wrapped cause whose response carried one."""
+
+def _response_body_text(error: BaseException) -> str | None:
+    body = getattr(error, "body", None)
+    if isinstance(body, bytes):
+        body = body.decode("utf-8", "replace")
+    return body if isinstance(body, str) and body.strip() else None
+
+
+def _redact_query_parameter(match: re.Match[str]) -> str:
+    name = match.group("name")
+    value = match.group("value")
+    if is_sensitive_key_name(name) or name.lower() in _QUERY_SECRET_NAMES:
+        value = REDACTED_VALUE
+    else:
+        value = redact_string(value)
+    return f"{match.group('prefix')}{name}={value}"
+
+
+def _scrub_provider_text(text: str) -> str:
+    """Keep provider error text while removing URL credentials, auth headers and token-like values."""
+    text = _URL_USERINFO_RE.sub(lambda match: f"{match.group('scheme')}{REDACTED_VALUE}@", text)
+    text = _AUTH_HEADER_RE.sub(
+        lambda match: f"{match.group(1)}{match.group(2)}{match.group(3)}{REDACTED_VALUE}",
+        text,
+    )
+    text = _BEARER_TOKEN_RE.sub(lambda _: f"Bearer {REDACTED_VALUE}", text)
+    text = _QUERY_PARAM_RE.sub(_redact_query_parameter, text)
+    cleaned = redact_string(text).strip()
+    return cleaned[:PROVIDER_ERROR_MESSAGE_CHAR_LIMIT]
+
+
+def _provider_error_message(error: BaseException) -> str | None:
+    fragments: list[str] = []
+    for nested in _provider_error_chain(error):
+        message = getattr(nested, "message", None)
+        if isinstance(message, str) and message.strip():
+            text = message
+        elif _response_body_text(nested) is None:
+            text = str(nested)
+        else:
+            text = ""
+        cleaned = _scrub_provider_text(text)
+        if cleaned and not any(cleaned in existing for existing in fragments):
+            fragments.append(cleaned)
+    return " | ".join(fragments) if fragments else None
+
+
+def _provider_response_body(error: BaseException) -> str | None:
+    bodies: list[str] = []
+    for nested in _provider_error_chain(error):
+        body = _response_body_text(nested)
+        if body is None:
+            continue
+        cleaned = _scrub_provider_text(body)
+        if cleaned and cleaned not in bodies:
+            bodies.append(cleaned)
+    return " | ".join(bodies) if bodies else None
+
+
+def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
+    """Return the SDK call, error metadata and scrubbed provider message/body diagnostics.
+
+    Error text is preserved so provider rejections are diagnosable, with URL userinfo, auth headers, token-like
+    values and query secrets scrubbed and the result bounded in length. The error code and request ID are kept only
+    when they look like machine-readable identifiers. The request ID comes from the outermost error or wrapped cause
+    whose response carried one, while scrubbed bodies from every wrapped error are retained."""
     diagnostics: DaytonaErrorDiagnostics = {"provider_sdk_call": "unknown"}
     if isinstance(error.error_code, str) and _ERROR_CODE_PATTERN.fullmatch(error.error_code):
         diagnostics["provider_error_code"] = error.error_code
+    provider_message = _provider_error_message(error)
+    if provider_message is not None:
+        diagnostics["provider_error_message"] = provider_message
+    response_body = _provider_response_body(error)
+    if response_body is not None:
+        diagnostics["provider_response_body"] = response_body
     rate_limits = {
         name.lower(): int(value)
         for name, value in (error.headers or {}).items()
@@ -140,10 +230,7 @@ def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
     if rate_limits:
         diagnostics["provider_rate_limits"] = rate_limits
     # This identifies an SDK call, not the HTTP phase of a compound operation.
-    nested_error: BaseException | None = error
-    seen = set()
-    while nested_error is not None and id(nested_error) not in seen:
-        seen.add(id(nested_error))
+    for nested_error in _provider_error_chain(error):
         nested_headers = getattr(nested_error, "headers", None)
         if "provider_request_id" not in diagnostics and isinstance(nested_headers, Mapping):
             request_id = _request_id(nested_headers)
@@ -156,8 +243,4 @@ def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
             if call in DAYTONA_DIAGNOSTIC_CALLS:
                 diagnostics["provider_sdk_call"] = ".".join(call)
             traceback = traceback.tb_next
-        # The SDK translates HTTP errors with `raise ... from None`.
-        nested_error = nested_error.__cause__ or (
-            nested_error.__context__ if nested_error.__suppress_context__ else None
-        )
     return diagnostics
