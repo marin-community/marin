@@ -7,6 +7,7 @@ import pytest
 from verifyit.grade import Status
 from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_compile
+from verifyit.modes.local_lean_sandbox import SandboxResponse
 from verifyit.spec import CompileSpec, parse_spec, render_spec
 
 SCAFFOLD = CompileSpec(language="lean4", prologue="import Mathlib\ntheorem t : True := ", epilogue="")
@@ -53,10 +54,10 @@ def test_a_nonpositive_timeout_is_an_invalid_task(timeout, tmp_path):
 @pytest.mark.parametrize(
     "compiler",
     [
-        {"process_status": "timeout"},
-        {"process_status": "completed", "output_truncated": True},
-        {"process_status": "failed", "stdout": "oops", "stderr": ""},
-        {"process_status": "weird"},
+        SandboxResponse(process_status="timeout", stdout="", stderr="", output_truncated=False),
+        SandboxResponse(process_status="completed", stdout="", stderr="", output_truncated=True),
+        SandboxResponse(process_status="failed", stdout="oops", stderr="", output_truncated=False),
+        SandboxResponse(process_status="weird", stdout="", stderr="", output_truncated=False),
     ],
 )
 def test_an_unusable_compiler_result_is_an_infrastructure_failure(compiler):
@@ -65,7 +66,12 @@ def test_an_unusable_compiler_result_is_an_infrastructure_failure(compiler):
 
 
 def test_a_compiler_diagnostic_is_a_zero_not_an_infrastructure_failure():
-    compiler = {"process_status": "failed", "stdout": "/lean4/my_project/scratch/a.lean:1:2: error: bad\n"}
+    compiler = SandboxResponse(
+        process_status="failed",
+        stdout="/lean4/my_project/scratch/a.lean:1:2: error: bad\n",
+        stderr="",
+        output_truncated=False,
+    )
     assert grade_compile.compiler_status(compiler) == "failed"
 
 

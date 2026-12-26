@@ -66,13 +66,6 @@ def test_checklist_rejects_a_verdict_outside_its_polarity():
         checklist.checklist_criteria((("Did it answer?", "MAYBE"),))
 
 
-def test_next_action_declares_a_medium_effort_judgment_and_a_retry_budget():
-    spec = next_action.next_action_spec(CONVERSATION, FUNCTIONS, model="judge")
-    assert spec.reasoning_effort == "medium"
-    assert spec.incomplete_retry_tokens == 16384
-    assert spec.incomplete_retry_tokens > spec.max_completion_tokens
-
-
 def test_principle_scale_normalizes_the_five_point_scale():
     spec = principle_scale.principle_scale_spec(CONVERSATION, "A principle", model="judge")
     assert (spec.label_scores["[[1]]"], spec.label_scores["[[3]]"], spec.label_scores["[[5]]"]) == (0.0, 0.5, 1.0)

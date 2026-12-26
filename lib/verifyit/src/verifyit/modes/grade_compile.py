@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
-from verifyit.modes.local_lean_sandbox import LocalLeanSandbox
+from verifyit.modes.local_lean_sandbox import LocalLeanSandbox, SandboxResponse
 from verifyit.spec import DEFAULT_WORKSPACE, CompileSpec
 
 SUPPORTED_LANGUAGES = frozenset({"lean4"})
@@ -48,18 +48,16 @@ def scaffolded_program(spec: CompileSpec, completion: str) -> str:
     return "\n".join(pieces) + "\n"
 
 
-def compiler_status(compiler: dict) -> str:
+def compiler_status(compiler: SandboxResponse) -> str:
     """The toolchain's status, refusing a result the grader cannot interpret."""
-    status = compiler.get("process_status")
+    status = compiler["process_status"]
     if status == "timeout":
         raise RuntimeError(f"compiler timed out: {compiler}")
     if status not in {"completed", "failed"}:
         raise RuntimeError(f"compiler returned an unknown status: {compiler}")
-    if compiler.get("output_truncated"):
+    if compiler["output_truncated"]:
         raise RuntimeError(f"compiler output was truncated: {compiler}")
-    if status == "failed" and not COMPILER_DIAGNOSTIC.search(
-        str(compiler.get("stdout", "")) + "\n" + str(compiler.get("stderr", ""))
-    ):
+    if status == "failed" and not COMPILER_DIAGNOSTIC.search(compiler["stdout"] + "\n" + compiler["stderr"]):
         raise RuntimeError(f"compiler failed without a diagnostic: {compiler}")
     return status
 
@@ -84,7 +82,7 @@ def grade(spec: CompileSpec, _tests_dir: Path, workspace: Path) -> Reward:
         return scored(0.0, reason="no_output")
     sandbox = LocalLeanSandbox(user=65534)
     health = sandbox.execute(LEAN_HEALTH_PROBE, language=spec.language, timeout_seconds=spec.timeout)
-    if health.get("process_status") != "completed" or health.get("output_truncated"):
+    if health["process_status"] != "completed" or health["output_truncated"]:
         raise RuntimeError(f"the toolchain could not compile its trusted probe: {health}")
     program = scaffolded_program(spec, text)
     compiler = sandbox.execute(program, language=spec.language, timeout_seconds=spec.timeout)
