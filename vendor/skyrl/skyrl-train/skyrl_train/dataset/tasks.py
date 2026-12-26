@@ -23,8 +23,8 @@ from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from shellbox.requirements import MachineRuntimeSpec
 from rolloutengine.validation import task_machine_reason
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
-from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
-from skyrl_gym.source_task import session_parameters, source_task
+from rolloutengine.harness.shell import is_shell_harness, shell_harness
+from rolloutengine.session import rollout_spec, session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.models import (
@@ -55,6 +55,8 @@ from finestore.rl.rollouts import TaskInputRow
 from finestore.rl.strata import SelectionManifest, TaskEvaluationIdentity, TaskStrata, read_selection_manifest
 
 TASKCOMPENDIUM_ENVIRONMENT = "taskcompendium"
+PER_TURN_GRADING_REASON = "SkyRL grades each task turn"
+"""The published reason a source-row task carries no grader of its own; it is part of the task identity."""
 TASK_SPEC_COLUMN = "task_spec"
 TASK_EVALUATION_IDENTITY = "task_evaluation_identity"
 TASK_INPUT_ROW = "_skyrl_task_input_row"
@@ -243,7 +245,9 @@ def source_row_task(
         else EnvironmentRequirements.model_validate(machine["requirements"])
     )
     runtime = None if machine is None else MachineRuntimeSpec.model_validate(machine["runtime"])
-    task = source_task(prompt, row, config, source, environment=requirements)
+    task = source_task(
+        prompt, row, config, source, grading_reason=PER_TURN_GRADING_REASON, environment=requirements
+    )
     return rollout_spec(task, session, task_machine=runtime)
 
 

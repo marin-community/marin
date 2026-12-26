@@ -15,6 +15,7 @@ from typing import Any
 
 from shellbox.image import TaskResource
 from verifyit.grade import InvalidTask
+from verifyit.modes import grade_reasoning_gym
 from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_math import grade_math_candidate, math_reference_choice
 from verifyit.numeric import numeric_literal
@@ -27,6 +28,7 @@ from verifyit.spec import (
     MathType,
     McqSpec,
     NumericSpec,
+    ReasoningGymSpec,
     SchemaFormat,
     Spec,
 )
@@ -40,6 +42,7 @@ from taskcompendium.models import (
     NormalAnswerFormat,
     PlainText,
     ResourceGroups,
+    Source,
     TaskSpec,
     TextMessage,
 )
@@ -70,6 +73,15 @@ def nonempty_text(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def source_row(dataset: str, revision: str, index: int, importer_revision: str) -> RawRow:
+    """A source row's provenance, keyed by dataset and row index."""
+    return RawRow(
+        id=f"{dataset}:{index}",
+        source=Source(dataset=dataset, revision=revision, row=str(index), importer_revision=importer_revision),
+        data={},
+    )
+
+
 def evidence_resource(evidence: Mapping[str, Any]) -> TaskResource:
     """Source fields retained beside the grader for review and audit."""
     return inline_resource(EVIDENCE_PATH, json.dumps(dict(evidence), ensure_ascii=False, sort_keys=True).encode())
@@ -89,14 +101,18 @@ def answer_task(
     answer_format: NormalAnswerFormat | None = None,
     evidence: Mapping[str, Any] | None = None,
     resources: tuple[TaskResource, ...] = (),
+    system: str | None = None,
 ) -> TaskSpec:
-    """A one-message conversation task graded in process by ``spec``."""
+    """A conversation task graded in process by ``spec``, with an optional system instruction."""
     verifier = (*resources, *((evidence_resource(evidence),) if evidence else ()))
     package = verifyit_package(spec, verifier)
+    events = (TextMessage(role="user", content=prompt),)
+    if system is not None:
+        events = (TextMessage(role="system", content=system), *events)
     return TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=prompt),)),
+        context=ConversationInput(events=events),
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=package.resources),
         answer_type=answer_type,
@@ -130,9 +146,39 @@ def math_type(expected: str) -> MathType:
     return MathType.SCALAR
 
 
+def reasoning_gym_task(
+    row: RawRow,
+    *,
+    system: str | None = None,
+    prompt: Any,
+    dataset: Any,
+    entry: Mapping[str, Any],
+    evidence: Mapping[str, Any] | None = None,
+) -> TaskSpec | ImportRejection:
+    """Grade a reply with the reasoning-gym dataset's own scorer and the generated entry.
+
+    The entry is private: it carries the reference answer the solver must not see.
+    """
+    question = nonempty_text(prompt)
+    if question is None:
+        return source_defect("missing_prompt", "The problem must be a nonempty string")
+    if not isinstance(dataset, str) or not dataset:
+        return source_defect("invalid_reference", "The reference must name its reasoning-gym dataset")
+    if not isinstance(entry, Mapping) or "metadata" not in entry:
+        return source_defect("invalid_reference", "The reasoning-gym entry must be an object with a metadata field")
+    spec = ReasoningGymSpec(dataset=dataset)
+    entry_resource = inline_resource(spec.entry, json.dumps(dict(entry), allow_nan=False, sort_keys=True).encode())
+    try:
+        grade_reasoning_gym.validate_reasoning_gym(spec)
+    except InvalidTask as error:
+        return source_defect("invalid_reference", str(error))
+    return answer_task(row, prompt=question, spec=spec, resources=(entry_resource,), evidence=evidence, system=system)
+
+
 def math_answer_task(
     row: RawRow,
     *,
+    system: str | None = None,
     prompt: Any,
     answer: Any,
     evidence: Mapping[str, Any] | None = None,
@@ -161,7 +207,14 @@ def math_answer_task(
         grade_math_candidate(spec, "")
     except InvalidTask as error:
         return source_defect("invalid_reference", str(error))
-    return answer_task(row, prompt=problem, spec=spec, answer_format=answer_format, evidence=evidence)
+    return answer_task(
+        row,
+        prompt=problem,
+        spec=spec,
+        answer_format=answer_format,
+        evidence=evidence,
+        system=system,
+    )
 
 
 def numeric_answer_task(
@@ -208,6 +261,7 @@ def mcq_task(
 def exact_answer_task(
     row: RawRow,
     *,
+    system: str | None = None,
     prompt: Any,
     answers: tuple[str, ...],
     ignore_case: bool,
@@ -219,7 +273,13 @@ def exact_answer_task(
         return source_defect("missing_prompt", "The question must be a nonempty string")
     if not answers or not all(nonempty_text(item) for item in answers):
         return source_defect("invalid_reference", "Accepted answers must be nonempty strings")
-    return answer_task(row, prompt=question, spec=ExactSpec(tuple(answers), ignore_case=ignore_case), evidence=evidence)
+    return answer_task(
+        row,
+        prompt=question,
+        spec=ExactSpec(tuple(answers), ignore_case=ignore_case),
+        evidence=evidence,
+        system=system,
+    )
 
 
 def ifeval_task(

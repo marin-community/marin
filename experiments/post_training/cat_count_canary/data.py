@@ -1,7 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Deterministic procedural parquet for the CatCountCanary environment."""
+"""Deterministic procedural parquet for the CatCountCanary environment.
+
+Each row is a task graded in process by verifyit's exact matcher: the reply must be
+the requested word repeated exactly ``n`` times.
+"""
 
 from __future__ import annotations
 
@@ -14,13 +18,18 @@ from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep
 from marin.execution.remote import remote
 from rigging.filesystem.storage_path import prefix_join
+from taskcompendium.convert.answers import exact_answer_task, source_row
+from taskcompendium.pipeline.models import ImportRejection
 from zephyr.writers import write_parquet_file
 
 logger = logging.getLogger(__name__)
 
 TRAIN_FILENAME = "train.parquet"
 VALIDATION_FILENAME = "validation.parquet"
-ENV_CLASS = "cat_count"
+CAT_COUNT_SOURCE = "cat_count_canary"
+CAT_COUNT_REVISION = "cat-count-canary-v1"
+CAT_COUNT_IMPORTER_REVISION = "skyrl-answer-task-v1"
+TARGET_WORD = "cat"
 HELDOUT_NS = (3, 5, 13, 16)
 EXTRAPOLATION_NS = (24, 28)
 DEFAULT_TRAIN_NS = tuple(n for n in range(1, 21) if n not in HELDOUT_NS)
@@ -51,18 +60,17 @@ def cat_count_eval_ns(train_ns: tuple[int, ...]) -> tuple[int, ...]:
 
 
 def cat_count_record(n: int, split: str, index: int) -> dict[str, object]:
-    return {
-        "data_source": cat_count_data_source(n),
-        "prompt": [
-            {
-                "role": "user",
-                "content": f"Reply with the word cat exactly {n} times, separated by single spaces. Nothing else.",
-            }
-        ],
-        "env_class": ENV_CLASS,
-        "reward_spec": {"method": "rule", "ground_truth": n},
-        "extra_info": {"n": n, "split": split, "index": index},
-    }
+    """One task whose exact-match grader expects ``n`` repetitions of the target word."""
+    prompt = f"Reply with the word cat exactly {n} times, separated by single spaces. Nothing else."
+    task = exact_answer_task(
+        source_row(CAT_COUNT_SOURCE, CAT_COUNT_REVISION, index, CAT_COUNT_IMPORTER_REVISION),
+        prompt=prompt,
+        answers=(" ".join([TARGET_WORD] * n),),
+        ignore_case=True,
+    )
+    if isinstance(task, ImportRejection):
+        raise ValueError(f"cat-count row {index} is unusable: {task.reason}")
+    return {"task_spec": task.model_dump_json(), "data_source": cat_count_data_source(n)}
 
 
 def cat_count_rows(config: CatCountDataConfig) -> tuple[list[dict[str, object]], list[dict[str, object]]]:

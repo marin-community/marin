@@ -10,7 +10,8 @@ from finestore.rl.strata import MembershipState, SelectionDefinition, SelectionT
 from finestore.schema import arrow_schema
 from shellbox.requirements import MachineRuntimeSpec
 from rolloutengine.models import TaskRolloutSpec
-from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec
+from rolloutengine.harness.shell import is_shell_harness
+from rolloutengine.session import rollout_spec
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import (
     AnswerType,

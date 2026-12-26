@@ -5,21 +5,26 @@ from pathlib import Path
 
 import pyarrow.parquet as parquet
 import pytest
+from taskcompendium.models import TaskSpec
 
 from experiments.post_training.cat_count_canary.data import TRAIN_FILENAME, VALIDATION_FILENAME
 from experiments.post_training.task_sessions.validation import ValidationDataConfig, build_run, write_validation_data
 
 
-def test_validation_parquet_preserves_task_classes_answers_and_splits(tmp_path: Path) -> None:
+def test_validation_parquet_alternates_counting_and_two_turn_math_tasks(tmp_path: Path) -> None:
     write_validation_data(ValidationDataConfig(str(tmp_path), rows=6))
 
-    answers = ["1", "12", "3", "30", "5", "56", "7", "20"]
-    for filename, count, split in ((TRAIN_FILENAME, 6, "train"), (VALIDATION_FILENAME, 8, "validation")):
+    counted = [" ".join(["cat"] * n) for n in (1, 3, 5, 7)]
+    computed = ["12", "30", "56", "20"]
+    for filename, count in ((TRAIN_FILENAME, 6), (VALIDATION_FILENAME, 8)):
         rows = parquet.read_table(tmp_path / filename).to_pylist()
         assert len(rows) == count
-        assert {row["env_class"] for row in rows} == {"cat_count", "gsm8k_multi_turn"}
-        assert [row["reward_spec"]["ground_truth"] for row in rows] == answers[:count]
-        assert {row["extra_info"]["split"] for row in rows} == {split}
+        tasks = [TaskSpec.model_validate_json(row["task_spec"]) for row in rows]
+        assert [task.grader.mode for task in tasks] == ["exact", "math"] * (count // 2)
+        exact = [task.grader.parameters["expected"] for task in tasks if task.grader.mode == "exact"]
+        math = [task.grader.parameters["expected"] for task in tasks if task.grader.mode == "math"]
+        assert exact == [[answer] for answer in counted[: count // 2]]
+        assert math == computed[: count // 2]
 
 
 @pytest.mark.parametrize("mode", ["whole", "step"])

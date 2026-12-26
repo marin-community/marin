@@ -51,7 +51,6 @@ from skyrlrecipe.sampling import EvalSamplingParams
 from experiments.models import qwen2_5_0_5b, qwen2_5_0_5b_instruct, qwen3_0_6b
 from experiments.post_training.cat_count_canary.data import (
     DEFAULT_TRAIN_NS,
-    ENV_CLASS,
     EXTRAPOLATION_NS,
     HELDOUT_NS,
     TRAIN_FILENAME,
@@ -202,7 +201,7 @@ def training_config(
     }
     config = SkyRLRecipe(
         context_budget=ContextBudget(request_window_tokens=128, max_new_tokens_per_turn=64, max_turns=1),
-        environment=sections.Environment(env_class=ENV_CLASS),
+        environment=sections.Environment(task_sessions={}),
         trainer=sections.Trainer(
             strategy="megatron",
             flash_attn=False,

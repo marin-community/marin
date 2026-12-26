@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 
 import datasets
-from skyrl_gym.envs.data_contracts import get_data_contract
 
 from infra.rl_data.nemotron_ultra_sample import (
     HUGGING_FACE_RESOLVE_URL,
@@ -36,7 +35,7 @@ from infra.rl_data.nemotron_ultra_swe import (
     load_tasktrove_swe_proxy_index,
     prepare_swe_task_artifact,
 )
-from infra.rl_data.sources import (
+from infra.rl_data.nemotron_ultra_sources import (
     NEMOTRON_ULTRA_REVISION,
     NEMOTRON_ULTRA_RL_DATASET,
     NEMOTRON_ULTRA_SWE_AGENT,
@@ -194,10 +193,9 @@ def sample_proportional_rows(
 def prepare_subset_rows(rows: list[dict[str, Any]]) -> list[PreparedRow]:
     """Turn raw rows into SkyRL rows carrying the hardcoded ``teacher_route`` column."""
     source = nemotron_ultra_mopd_source()
-    contract = get_data_contract(source.env_id)
     prepared: list[PreparedRow] = []
     for row in rows:
-        item = source.prepare_row(row, len(prepared), contract)
+        item = source.prepare_row(row, len(prepared))
         item[ROUTE_COLUMN] = TEACHER_ROUTES[row["agent_ref"]["name"]]
         prepared.append(item)
     return prepared

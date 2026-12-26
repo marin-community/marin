@@ -5,13 +5,14 @@
 
 Callers own extraction: a text mode receives the answer text, ``structured_exact`` a decoded JSON
 value, ``predicted_action`` the final function calls and ``reasoning_markup`` a ``ReasoningReply``.
-Files a specification names, such as a JSON Schema, come from ``resources`` keyed by their path
-relative to the tests directory. Modes that execute code, call a model, or need a dataset package
-run only through the file grader.
+Files a specification names, such as a JSON Schema or a generated reasoning-gym entry, come from
+``resources`` keyed by their path relative to the tests directory. Modes that execute a program or
+call a model run only through the file grader. An in-process grader that parses candidate text, as
+reasoning-gym does, states in its module that the caller owns isolation.
 """
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 from verifyit.grade import (
     GradingInfraError,
@@ -29,7 +30,6 @@ from verifyit.spec import (
     MODE_DESCRIPTORS,
     EmptyOutputPolicy,
     FunctionCall,
-    JsonSchemaSpec,
     Mode,
     PredictedActionSpec,
     ReasoningMarkupSpec,
@@ -93,13 +93,16 @@ def _grade(spec: Spec, candidate: Candidate, resources: Mapping[str, bytes]) -> 
     if not isinstance(candidate, str):
         raise TypeError(f"Mode {mode_of(spec)} grades text, got {type(candidate).__name__}")
     text = candidate
-    # The schema is part of the task, so a missing one is a task defect whatever the answer.
-    if isinstance(spec, JsonSchemaSpec) and spec.schema not in resources:
-        raise InvalidTask(f"schema file not found: {spec.schema}")
+    resource = entrypoints.resource
+    if resource is not None:
+        # The file a task names is task data, so a missing one is a task defect whatever the answer.
+        path = cast(str, getattr(spec, resource))
+        if path not in resources:
+            raise InvalidTask(f"{path} is not staged")
     if not text.strip() and empty_output_policy(spec) is EmptyOutputPolicy.ZERO:
         return scored(0.0, reason="empty_output")
-    if isinstance(spec, JsonSchemaSpec):
-        return grader(spec, text, resources[spec.schema])
+    if resource is not None:
+        return grader(spec, text, resources[path])
     return grader(spec, text)
 
 

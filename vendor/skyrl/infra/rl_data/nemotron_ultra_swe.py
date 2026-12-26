@@ -27,7 +27,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 
-from infra.rl_data.sources import (
+from infra.rl_data.nemotron_ultra_sources import (
     NEMOTRON_ULTRA_REVISION,
     NEMOTRON_ULTRA_RL_DATASET,
     NEMOTRON_ULTRA_SWE_AGENT,
