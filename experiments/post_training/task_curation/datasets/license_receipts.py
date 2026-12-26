@@ -6,8 +6,7 @@
 Each receipt carries primary evidence only: the documents a resolution at the declared
 ``dataset_id@revision`` fetched, their SHA-256 and the quoted lines the classifier read. The TaskTrove
 entries hold the TaskTrove card evidence fetched at ``open-thoughts/TaskTrove``'s declared revision,
-plus the coordinator decisions already recorded for that exact pin; the workplace entry is the
-receipt resolved for exactly the prepared-image pin its declaration names; the rest are the cards,
+plus the coordinator decisions already recorded for that exact pin; the rest are the cards,
 README licence sections and licence files served at each declaration's own pin, the licence a payload
 URL's repository serves at the commit that URL names, or — where a wrapper's card states the exact
 origin revision it repackaged — that origin's licence under ``resolved_source``/``wrapper_chain``.

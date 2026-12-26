@@ -116,6 +116,18 @@ SWE_BENCH = _repository_pin(
         "Karthik R Narasimhan",
     ),
 )
+# hardmath's repackager card names no license; every training question it ships is the
+# original repository's, whose LICENSE is MIT at this pin.
+HARDMATH = _repository_pin(
+    "sarahmart/HARDMath",
+    "9ade062a80b7d475666b11ae13a2fb0d7b7f0341",
+    license_ids=("mit",),
+    license_sha256="f3421821278074a4cd7e50c5bcf523648ce908f5a729e12e1a0bfde940569377",
+    quoted_lines=(
+        "MIT License",
+        "Copyright (c) 2024 Jingxuan Fan, Sarah Martinson, Erik Y. Wang, Kaylie Hausknecht, Michael P. Brenner",
+    ),
+)
 MEDAGENTBENCH = _repository_pin(
     "stanfordmlgroup/MedAgentBench",
     "99260117137b09f04837a8c18d18a1107efa55ae",
@@ -193,6 +205,7 @@ PAYLOAD_UPSTREAMS: tuple[tuple[str, str, LicenseSourcePin], ...] = (
     ("HuggingFaceH4/MATH-500", "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be", HENDRYCKS_MATH),
     ("olympiadbench.jsonl.jsonl", "bcafaabc0128adfeef69c830d1682254428887d4e1b96b5b1b03fb5d3818f958", OLYMPIADBENCH),
     ("yuchenlin/zero-eval", "a100ff81ecec0ed983dd3f0038d6d6bb2ab3dc1c", MMLU_REDUX),
+    ("pafitis/HARDMath_processed_training", "937e9f10356e31e854f6efb9a2507f1e200c8b25", HARDMATH),
     ("DCAgent/swebench-verified", "0e4345c345395a3371f0b79d891a59fdbf74e9a8", SWE_BENCH),
     ("DCAgent2/swebench-verified-random-100-folders", "0c553bd6d05d451907afb8db31dba84759ccc993", SWE_BENCH),
     (
