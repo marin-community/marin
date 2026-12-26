@@ -127,7 +127,7 @@ RELEASES = (
         bundled_third_party=False,
     ),
 )
-"""Every Repo2RLEnv release in this intake batch, pinned at its full upstream commit."""
+"""Every Repo2RLEnv release this module declares, pinned at its full upstream commit."""
 
 
 def license_receipt(release: Repo2RlEnvRelease) -> LicenseReceipt:
@@ -177,7 +177,7 @@ def _release(release: Repo2RlEnvRelease) -> RlDataSource[CurationRecipe]:
             ),
         ),
         config=CurationRecipe(
-            name=release.dataset.removeprefix("FineEnvs/"),
+            name=release.source_dataset,
             version=VERSION,
             source=HarborRepoSource(release.dataset, release.revision, read=package_rows, root=TASKS_ROOT),
             convert=convert_package_with_shared_bases,

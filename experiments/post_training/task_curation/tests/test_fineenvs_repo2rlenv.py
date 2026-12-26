@@ -3,11 +3,10 @@
 
 """FineEnvs Repo2RLEnv declarations lower their task directories through the Harbor importer."""
 
-import io
-import tarfile
 from collections.abc import Mapping
 
 import pytest
+from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LicenseCheckVerdict, LicenseClass, check_license
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -18,9 +17,9 @@ from experiments.post_training.task_curation.datasets.fineenvs_repo2rlenv import
 from experiments.post_training.task_curation.datasets.harbor_cohorts import OVERLAY_SCRIPT
 from experiments.post_training.task_curation.environment_fidelity import SETUP_ROOT
 from experiments.post_training.task_curation.harbor_packages import package_archive
-from experiments.post_training.task_curation.pipeline import HarborRepoSource
-from experiments.post_training.task_curation.source import TaskFormat
+from experiments.post_training.task_curation.source import SourceOrigin, TaskFormat
 from experiments.post_training.task_curation.tests.conversion import converted_task
+from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar
 
 DIGEST = "sha256:" + "a" * 64
 PACKAGE = {
@@ -39,41 +38,32 @@ APACHE_IDS = frozenset(
 MIXED_IDS = frozenset({"FineEnvs:repo2rlenv-dataarc", "FineEnvs:repo2rlenv-endless-terminals"})
 
 
-def archive(files: Mapping[str, str]) -> bytes:
-    """One package archive with its files at the root, as ``package_rows`` yields it."""
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
-        for name, content in sorted(files.items()):
-            payload = content.encode()
-            member = tarfile.TarInfo(name)
-            member.size = len(payload)
-            member.mode = 0o755 if name.endswith(".sh") else 0o644
-            bundle.addfile(member, io.BytesIO(payload))
-    return buffer.getvalue()
-
-
 def package_row(files: Mapping[str, str] = PACKAGE) -> dict:
     """One reader-shaped raw row, as ``package_rows`` yields it."""
-    return {"name": "task_000010", "archive": archive(files)}
-
-
-def test_each_declaration_pins_its_release_task_directories():
-    sources = fineenvs_repo2rlenv.sources()
-
-    assert {source.info.id for source in sources} == APACHE_IDS | MIXED_IDS
-    for source, release in zip(sources, RELEASES, strict=True):
-        assert source.info.task_format is TaskFormat.HARBOR
-        assert source.config.intended_use is IntendedUse.TRAIN
-        assert isinstance(source.config.source, HarborRepoSource)
-        assert (source.config.source.name, source.config.source.revision) == (release.dataset, release.revision)
-        assert source.config.source.root == "tasks"
+    return {
+        "name": "task_000010",
+        "archive": pack_tar(
+            {name: (content.encode(), 0o755 if name.endswith(".sh") else 0o644) for name, content in files.items()}
+        ),
+    }
 
 
 @pytest.mark.parametrize("release", RELEASES, ids=lambda release: release.dataset)
-def test_a_task_directory_lowers_onto_the_shared_base_with_a_setup_overlay(monkeypatch, release):
+def test_a_release_task_directory_lowers_onto_a_shared_base_with_a_setup_overlay(monkeypatch, release):
     monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
-    task = converted_task(fineenvs_repo2rlenv._release(release).config, package_row())
+    source = fineenvs_repo2rlenv._release(release)
 
+    assert source.info.id == source_identifier(SourceOrigin.FINEENVS, release.source_dataset, None, None)
+    assert source.info.task_format is TaskFormat.HARBOR
+    assert source.config.intended_use is IntendedUse.TRAIN
+    source_reader = source.config.source
+    assert (source_reader.name, source_reader.revision, source_reader.root) == (
+        release.dataset,
+        release.revision,
+        "tasks",
+    )
+
+    task = converted_task(source.config, package_row())
     assert task.context.events[0].content == PACKAGE["instruction.md"]
     requirements = task.environment_requirements
     assert requirements.docker_build is None
@@ -98,8 +88,7 @@ def test_the_staged_package_archive_reads_back_as_one_task(release, tmp_path):
     rows = list(source.config.source.read(StoragePath(str(staged)), ConversionContext({}, None)))
 
     assert [row["name"] for row in rows] == ["task_000010"]
-    task = converted_task(source.config, rows[0])
-    assert task.context.events[0].content == PACKAGE["instruction.md"]
+    assert converted_task(source.config, rows[0]).context.events[0].content == PACKAGE["instruction.md"]
 
 
 def test_apache_releases_pass_the_license_policy():
