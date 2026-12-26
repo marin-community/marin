@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import replace
 from enum import StrEnum
 from functools import cached_property
@@ -1648,20 +1648,20 @@ class LocalMachineFactory(MachineFactory):
         monitors: list[asyncio.Task[Result]] = []
         expiry: asyncio.Task[None] | None = None
         closing_tasks: set[asyncio.Task[None]] = set()
+        admission: MachineAdmission | None = None
+        admission_handle = None
 
         async def close() -> None:
             if expiry is not None:
                 expiry.cancel()
-            await asyncio.gather(*(member._close_local() for member in members))
-            for monitor in monitors:
-                if not monitor.done():
-                    monitor.cancel()
-            await asyncio.gather(*monitors, return_exceptions=True)
+            await close_group_members(members, monitors, admission, admission_handle)
 
         try:
             aliases = "127.0.0.1 localhost " + " ".join(container.name for container in spec.containers) + "\n"
             primary_machine = await self._create_admitted(primary.machine, admitted, aliases)
             members.append(primary_machine)
+            admission, admission_handle = primary_machine._admission, primary_machine._admission_handle
+            primary_machine._admission = primary_machine._admission_handle = None
             containers = {primary.name: primary_machine}
             for container in spec.containers:
                 if container.name == primary.name:
@@ -1926,6 +1926,39 @@ class LocalMachineFactory(MachineFactory):
 async def _expire(close: Callable[[], Awaitable[None]], ttl: float) -> None:
     await asyncio.sleep(ttl)
     await close()
+
+
+async def close_group_members(
+    members: Sequence[LocalMachine],
+    monitors: Sequence[asyncio.Task[Result]],
+    admission: "MachineAdmission | None",
+    admission_handle,
+) -> None:
+    """Tear down every group member, then free the group's one admission slot.
+
+    ``asyncio.gather`` stops waiting as soon as one teardown raises, so the members are
+    gathered with ``return_exceptions=True``: the slot must stay held until every member's
+    teardown has returned, or a queued task starts while a peer still holds its memory.
+    Teardown failures surface together once the slot is free.
+    """
+    failures: list[BaseException] = []
+    try:
+        results = await asyncio.gather(*(member._close_local() for member in members), return_exceptions=True)
+        failures.extend(result for result in results if isinstance(result, BaseException))
+        for monitor in monitors:
+            if not monitor.done():
+                monitor.cancel()
+        failures.extend(
+            failure
+            for failure in await asyncio.gather(*monitors, return_exceptions=True)
+            if not isinstance(failure, asyncio.CancelledError)
+        )
+    finally:
+        if admission is not None and admission_handle is not None:
+            admission.release(admission_handle)
+    raised = [failure for failure in failures if not isinstance(failure, asyncio.CancelledError)]
+    if raised:
+        raise BaseExceptionGroup("Local task cleanup failed", raised)
 
 
 def _log_task_failure(task: asyncio.Task) -> None:
