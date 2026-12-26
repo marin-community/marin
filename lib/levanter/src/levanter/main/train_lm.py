@@ -136,6 +136,7 @@ def preserve_hf_runtime_settings(reloaded: LmConfig, requested: LmConfig) -> LmC
         raise ValueError("HF reload changed the Snowball model type")
     return replace(
         reloaded,
+        hf_arch_override=requested.hf_arch_override,
         router_dot_fp32=requested.router_dot_fp32,
         router_combine_fp32=requested.router_combine_fp32,
         attention_implementation=requested.attention_implementation,
@@ -299,6 +300,9 @@ def main(config: TrainLmConfig):
             converter = converter.with_tokenizer_padded_to_match_model()
     else:
         converter = None
+
+    if isinstance(config.model, SnowballConfig) and config.model.hf_arch_override is not None:
+        config.model = config.model.hf_arch_override.apply(config.model)
 
     levanter.trainer.initialize(config)
     placement = ModelPlacement(

@@ -1,17 +1,20 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Snowball chat SFT presets for four-node OpenThoughts, the 32-node mixtures, and the packed 16-node run."""
+"""Snowball chat SFT presets: four-node OpenThoughts, the 32-node mixtures, the packed 16-node run,
+and the #8977 long-context extension."""
 
 import hashlib
 import json
 import math
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import yaml
 from fray.types import ResourceConfig
-from levanter.models.snowball import SnowballConfig
+from levanter.checkpoint import CheckpointerConfig
+from levanter.models.snowball import SnowballArchOverride, SnowballConfig
 from levanter.optim.config import AdamConfig
 from levanter.utils.mesh import MeshConfig
 from marin.execution.artifact import Artifact
@@ -20,11 +23,13 @@ from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
 from experiments.grug.moe.optimizer import GrugMoeMuonHConfig, ParameterGrouping
+from experiments.marin_tokenizer import marin_tokenizer
 from experiments.post_training.sft_mixes import SERIALIZED_CHAT_FORMAT, SFT_MIX_TOKENIZER, V10_1, V10_1_SEQUENCES
 from experiments.sft.launcher import (
     LLAMA3_CHAT_EOS_TOKEN_IDS,
     DatasetSpec,
     HFModel,
+    ModelSource,
     PreparedData,
     SFTPreset,
     SFTSpec,
@@ -282,12 +287,138 @@ PACKED_SNOWBALL_SPEC = replace(
     wandb_project="snowball-sft-scaling",
 )
 PACKED_SNOWBALL_262K_16NODE = SFTPreset("packed-snowball-262k-16node", PACKED_SNOWBALL_SPEC, PACKED_SNOWBALL_RESOURCES)
+
+# Long-context extension: the #8977 protocol on the Packed Snowball 128-H100 geometry.
+#
+# issue #8977's best arm extends the step-156,000 65K cooldown to 262,144 tokens for 1,000
+# updates at batch 256 (67.1B tokens) with qk_mult 1.75 (#8813 samples long documents 8x, which
+# belongs to that arm's mixture, not to this preset). Those runs were v4-2048 TPU with a
+# (replica=1, data=256, context=4) mesh. This preset keeps the protocol's schedule, attention
+# scale, optimizer and update count and ports only the placement: the local-expert mesh shards
+# context inside each node and data across the 16 nodes, so seq_per_device is 262,144 / 8 =
+# 32,768 as in the Packed Snowball run.
+# Pinned to the rno2a region; the coordinator runs there and dispatches the training child to the
+# same controller, the way the Packed Snowball preset does.
+LCE_RESOURCES = replace(PACKED_SNOWBALL_RESOURCES, regions=("RNO2A",))
+# The 262K length the geometry and the mixture share.
+LCE_SEQ_LEN = MIXTURE_SEQ_LEN
+LCE_BATCH_SIZE = 256
+LCE_STEPS = 1_000
+# The run continues the existing 262K extension: step 157,000 to 158,000. Issue #8977's own arm
+# extended the 65K cooldown from step 156,000; those weights are GCS-only (#13741).
+LCE_START_STEP = 157_000
+
+# The extension joins the 65K cooldown's schedule at its last learning rate, 5% of the source
+# peak (0.005281 * 0.05 = 0.000264), and decays linearly to 1% of that peak (0.0000528) over the
+# 1,000 updates -- no ramp, so `learning_rate` is the start value and `min_lr_ratio` pins the floor.
+LCE_LR = 0.000264
+LCE_MIN_LR_RATIO = 0.2
+# The May Recipe ties the MuonH and AdamH rates at 13/3.
+LCE_ADAMH_RATIO = 13.0 / 3.0
+# epsilon = epsilon_coeff * sqrt(tokens / tokens_per_batch), with the #8977 schedule's token count
+# (its extension ran through step 157,000, where this run starts) and 256 x 262,144 tokens per
+# batch. The schedule stays pinned to that anchor so this run keeps the recipe's value.
+_LCE_EPSILON_COEFF = 9.676e-18
+_LCE_OPTIMIZER = GrugMoeMuonHConfig(
+    learning_rate=LCE_LR,
+    adam_lr=LCE_LR / LCE_ADAMH_RATIO,
+    min_lr_ratio=LCE_MIN_LR_RATIO,
+    warmup=0.0,
+    lr_schedule="linear",
+    beta1=0.9062,
+    epsilon=_LCE_EPSILON_COEFF * math.sqrt(LCE_START_STEP),
+    max_grad_norm=None,
+)
+# 4 permanent checkpoints over the run, matching the #8977 cadence.
+LCE_CHECKPOINTER = CheckpointerConfig(
+    save_interval=timedelta(minutes=60),
+    keep=[{"every": 250}],
+    keep_last_temporary_checkpoints=1,
+)
+# The extension trains at 262,144 tokens with qk_mult 1.75. An HF init takes its architecture from
+# the checkpoint, so the run states both fields: they are already the starting export's values, and
+# they let the preset resume a 65K checkpoint unchanged.
+LCE_ARCH = SnowballArchOverride(qk_mult=1.75, max_seq_len=LCE_SEQ_LEN)
+LCE_START_MODEL = HFModel(
+    model_ref=f"{HF_MODEL}@{HF_REVISION}",
+    model=SnowballConfig(moe_implementation="sonic", moe_capacity_factor=None, hf_arch_override=LCE_ARCH),
+    tokenizer_path=SFT_MIX_TOKENIZER,
+    eos_token_ids=LLAMA3_CHAT_EOS_TOKEN_IDS,
+)
+# The long-context mixture at a fixed 262,144 tokens: its four-stage band curriculum collapsed into
+# one weight vector, so a band's share is set by document sampling instead of sequence length.
+LCE_MIX_PREFIX = "s3://marin-us-east-02a/marin/lcemix/mix/2026.12.22"
+LCE_MIX = PreparedData(
+    ArtifactStep.adopt("documents/lce-mix-natural/262k", "2026.12.22", LCE_MIX_PREFIX, read_only=True),
+    "data-262k.json",
+    marin_tokenizer,
+)
+
+
+def snowball_lce_spec(
+    start_model: ModelSource, prepared_data: PreparedData, *, name: str, version: str, steps: int = LCE_STEPS
+) -> SFTSpec:
+    """The #8977 long-context extension over ``prepared_data``; only the mixture varies by arm.
+
+    ``prepared_data`` supplies the training mixture and its tokenizer, so calling this once per mix
+    yields arms that differ only in data.
+    """
+    return SFTSpec(
+        name=name,
+        version=version,
+        model=replace(start_model, tokenizer_path=prepared_data.tokenizer),
+        chat_template=MARIN_CHAT_TEMPLATE,
+        datasets=(),
+        prepared_data=prepared_data,
+        optimizer=_LCE_OPTIMIZER,
+        mesh=snowball_local_expert_mesh(PACKED_SNOWBALL_NODES),
+        seq_len=LCE_SEQ_LEN,
+        batch_size=LCE_BATCH_SIZE,
+        num_train_steps=steps,
+        per_device_parallelism=2,
+        # Packed Snowball's 262K precision: f32 master weights do not fit the same microbatches.
+        mp="p=bfloat16,c=bfloat16,o=bfloat16",
+        hf_save_dtype="bfloat16",
+        z_loss_weight=1e-4,
+        checkpointer=LCE_CHECKPOINTER,
+        env_vars=_PACKED_PROD_ENV_VARS,
+        xla_flags=_PACKED_PROD_XLA_FLAGS,
+        wandb_project="snowball-lce",
+    )
+
+
+LCE_MIX_262K_16NODE = SFTPreset(
+    "snowball-lce-mix-262k-16node",
+    snowball_lce_spec(
+        LCE_START_MODEL,
+        LCE_MIX,
+        name="checkpoints/snowball/snowball-lce-mix-262k-16node",
+        version="2026.12.22.1",
+    ),
+    LCE_RESOURCES,
+)
+# Full-shape protocol smoke over Packed Snowball's 262K mixture: three updates at 262,144 tokens,
+# which exercises the geometry, precision, optimizer and schedule rather than the mixture.
+LCE_SMOKE_STEPS = 3
+SNOWBALL_LCE_SMOKE = SFTPreset(
+    "snowball-lce-smoke-262k-16node",
+    snowball_lce_spec(
+        LCE_START_MODEL,
+        PACKED_SNOWBALL_SPEC.prepared_data,
+        name="checkpoints/snowball/snowball-lce-smoke-262k-16node",
+        version="2026.12.22.1",
+        steps=LCE_SMOKE_STEPS,
+    ),
+    LCE_RESOURCES,
+)
 SNOWBALL_SFT = (
     OPENTHOUGHTS_32K_4NODE,
     MIXTURE_262K_32NODE,
     V10_1_262K_32NODE,
     VLLM_PARITY_32K_4NODE,
     PACKED_SNOWBALL_262K_16NODE,
+    LCE_MIX_262K_16NODE,
+    SNOWBALL_LCE_SMOKE,
 )
 
 
