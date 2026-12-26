@@ -562,7 +562,7 @@ CoreWeave manifest with a verified digest-pinned image (never `:latest`):
 
 ```bash
 uv run marina migrate --require-apps
-sed "s|ghcr.io/marin-community/marina:latest|ghcr.io/marin-community/marina@sha256:<digest>|g" \
+sed -E "s|ghcr\.io/marin-community/marina[^[:space:]]*|ghcr.io/marin-community/marina@sha256:<digest>|g" \
   infra/marina/k8s/cw-us-east-02a.yaml | kubectl apply -f -
 ```
 
