@@ -35,7 +35,7 @@ from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
 from taskcompendium.submission import submission_instruction
 
-from experiments.post_training.task_curation.datasets.skyrl import code, ifeval, math, mcq, preference
+from experiments.post_training.task_curation.datasets.skyrl import code, hardmath, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files
 from experiments.post_training.task_curation.tests.conversion import (
     convert_row,
@@ -45,7 +45,7 @@ from experiments.post_training.task_curation.tests.conversion import (
 
 RECIPES = {
     source.name: cast(CurationRecipe, source.config)
-    for module in (math, code, ifeval, mcq, preference)
+    for module in (math, hardmath, code, ifeval, mcq, preference)
     for source in module.sources()
 }
 
@@ -106,9 +106,13 @@ ROWS: dict[str, dict] = {
         "answer": "In May she sold 48/2 = 24 clips.\nAltogether she sold 48+24 = 72 clips.\n#### 72",
     },
     "hardmath": {
-        "question": "Find the limit of $x/(2x+1)$ as $x \\to \\infty$.",
-        "solution": "Divide numerator and denominator by $x$.",
-        "ground_truths": "\\frac{1}{2}",
+        "question": (
+            r"Consider the integral $I(\epsilon) = \int_0^{96.00} \frac{1}{\epsilon + 7.0 x^{8.0}} dx$. "
+            r"Develop analytical formulas that approximate $I(\epsilon)$ for different regimes of $\epsilon$."
+        ),
+        "solution": "Small epsilon comes from x = epsilon^(1/8) u; large epsilon from the bounded integrand.",
+        "ground_truths": r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$",
+        "question_type": "integral",
     },
     "hendrycks_math": {
         "problem": "What is $2+3$?",
@@ -225,7 +229,11 @@ ANSWERS = {
     "dapo_math": ("\\boxed{7}", "\\boxed{6}"),
     "deepscaler": ("\\boxed{4}", "\\boxed{5}"),
     "gsm8k": ("\\boxed{72}", "\\boxed{24}"),
-    "hardmath": ("\\boxed{\\frac{1}{2}}", "\\boxed{2}"),
+    "hardmath": (
+        r"\boxed{[\frac{\pi}{8\sin\left(\frac{\pi}{8}\right)}7^{-\frac{1}{8}}\epsilon^{-\frac{7}{8}}"
+        r", \frac{96}{\epsilon}]}",
+        r"\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}",
+    ),
     "hendrycks_math": ("\\boxed{5}", "\\boxed{6}"),
     "math500": ("\\boxed{7}", "\\boxed{13}"),
     "numina_math": ("\\boxed{5}", "\\boxed{10}"),
