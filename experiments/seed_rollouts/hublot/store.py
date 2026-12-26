@@ -33,6 +33,7 @@ from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.seed_rollouts.agentic.teachers import RETIRED_TEACHERS
 from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
 
 logger = logging.getLogger("hublot155.store")
@@ -57,12 +58,14 @@ TEACHER_ORDER: tuple[str, ...] = (
     "mistral-5-flash-preview",
     "muse-spark-open-816b-a42b-nvfp4-h100",
 )
+ACTIVE_TEACHERS = tuple(teacher for teacher in TEACHER_ORDER if teacher not in RETIRED_TEACHERS)
+ACTIVE_TEACHER_SQL = "teacher NOT IN (" + ", ".join(f"'{teacher}'" for teacher in sorted(RETIRED_TEACHERS)) + ")"
 
 TEACHER_DISPLAY: dict[str, str] = {
     "amazon-ergo-1.0": "Amazon Ergo 1.0",
     "deepseek-v4.1-flash-1214": "DeepSeek V4.1 Flash",
     "glm-5.3-awq-int4": "GLM-5.3 AWQ",
-    "hy4-nvfp4-h100": "Tencent Hy4",
+    "hy4-nvfp4-h100": "Tencent Hy4 (retired)",
     "inkling-2-small-h100": "Inkling 2 Small",
     "kimi-k3.1-pro-reap50-h100": "Kimi K3.1 Pro",
     "mistral-5-flash-preview": "Mistral 5 Flash",
@@ -2214,12 +2217,13 @@ class SeedRolloutStore:
             active_sources = [
                 (r["source"], int(r["graded_cnt"]), int(r["total_cnt"]), int(r["ag_graded_cnt"]))
                 for r in conn.execute(
-                    """
+                    f"""
                     SELECT source,
                            SUM(CASE WHEN grade IS NOT NULL THEN 1 ELSE 0 END) AS graded_cnt,
                            COUNT(*) AS total_cnt,
                            SUM(CASE WHEN mode = 'agentic' AND grade IS NOT NULL THEN 1 ELSE 0 END) AS ag_graded_cnt
                     FROM rollouts
+                    WHERE {ACTIVE_TEACHER_SQL}
                     GROUP BY source
                     ORDER BY source ASC
                     """
@@ -2232,11 +2236,12 @@ class SeedRolloutStore:
                     tool_using_sources.add(src)
                     # Pick best candidate graded agentic row with turns >= 2 to verify an executed tool call + result.
                     tc_row = conn.execute(
-                        """
+                        f"""
                         SELECT pool_task_key, teacher, mode, harness, shard_id, row_index,
                                parquet_path, stop_reason, outcome, grade, error_class
                         FROM rollouts
-                        WHERE source = ? AND mode = 'agentic' AND grade IS NOT NULL AND COALESCE(turns, 1) >= 2
+                        WHERE source = ? AND {ACTIVE_TEACHER_SQL}
+                          AND mode = 'agentic' AND grade IS NOT NULL AND COALESCE(turns, 1) >= 2
                         ORDER BY CASE WHEN grade > 0 THEN 1 ELSE 0 END DESC, turns DESC, pool_task_key ASC, teacher ASC
                         LIMIT 1
                         """,
@@ -2249,19 +2254,19 @@ class SeedRolloutStore:
                 if graded_cnt == 0 and not is_sft:
                     continue
                 if graded_cnt > 0 and src not in SFT_ONLY_SOURCES:
-                    sql = """
+                    sql = f"""
                         SELECT pool_task_key, teacher, mode, harness, shard_id, row_index,
                                parquet_path, stop_reason, outcome, grade, error_class
                         FROM rollouts
-                        WHERE source = ? AND grade IS NOT NULL
+                        WHERE source = ? AND {ACTIVE_TEACHER_SQL} AND grade IS NOT NULL
                         ORDER BY pool_task_key ASC, teacher ASC
                     """
                 else:
-                    sql = """
+                    sql = f"""
                         SELECT pool_task_key, teacher, mode, harness, shard_id, row_index,
                                parquet_path, stop_reason, outcome, grade, error_class
                         FROM rollouts
-                        WHERE source = ? AND (error_class IS NULL OR error_class = '')
+                        WHERE source = ? AND {ACTIVE_TEACHER_SQL} AND (error_class IS NULL OR error_class = '')
                           AND (stop_reason IS NULL OR stop_reason NOT IN ('length','context_length','max_tokens'))
                         ORDER BY pool_task_key ASC, teacher ASC
                     """
@@ -2472,7 +2477,7 @@ class SeedRolloutStore:
                        MIN(pass_num) AS min_pass,
                        MIN(queue_position) AS min_queue_pos
                 FROM shards
-                WHERE in_manifest = 1 {"AND mode = ?" if mode != "all" else ""}
+                WHERE in_manifest = 1 AND {ACTIVE_TEACHER_SQL} {"AND mode = ?" if mode != "all" else ""}
                 GROUP BY source
                 """,
                 params,
@@ -2497,11 +2502,23 @@ class SeedRolloutStore:
                                 THEN 1 ELSE 0 END) AS agentic_tool_rows,
                        COALESCE(SUM(completion_tokens), 0) AS completion_tokens
                 FROM rollouts
-                {mode_clause}
+                WHERE {ACTIVE_TEACHER_SQL} {"AND mode = ?" if mode != "all" else ""}
                 GROUP BY source
                 """,
                 params,
             ).fetchall()
+            retired_sources = {
+                row["source"]: dict(row)
+                for row in conn.execute(
+                    f"""
+                    SELECT source, GROUP_CONCAT(DISTINCT mode) AS modes, COUNT(*) AS retired_rows
+                    FROM rollouts
+                    WHERE NOT ({ACTIVE_TEACHER_SQL}) {"AND mode = ?" if mode != "all" else ""}
+                    GROUP BY source
+                    """,
+                    params,
+                )
+            }
             facet_versions = {}
             if mode != "chat":
                 for row in conn.execute(
@@ -2580,6 +2597,7 @@ class SeedRolloutStore:
             rec = {
                 "teacher": t,
                 "display_name": TEACHER_DISPLAY.get(t, t),
+                "retired": t in RETIRED_TEACHERS,
                 "shards_complete": int(s.get("shards_complete") or 0),
                 "shards_running": int(s.get("shards_running") or 0),
                 "shards_failed": int(s.get("shards_failed") or 0),
@@ -2636,7 +2654,7 @@ class SeedRolloutStore:
 
         plan_by_src = {r["source"]: dict(r) for r in source_plan_rows}
         roll_by_src = {r["source"]: dict(r) for r in source_rows}
-        all_sources = sorted(set(plan_by_src) | set(roll_by_src))
+        all_sources = sorted(set(plan_by_src) | set(roll_by_src) | set(retired_sources))
 
         with self._cache_lock:
             sample_checks_snap = dict(self._source_sample_checks)
@@ -2662,7 +2680,8 @@ class SeedRolloutStore:
             failed = max(0, graded - passed)
             ungraded = max(0, rw - graded)
             modes_set: set[str] = set()
-            for raw_m in (sp.get("modes"), sr.get("modes")):
+            retired = retired_sources.get(src, {})
+            for raw_m in (sp.get("modes"), sr.get("modes"), retired.get("modes")):
                 if raw_m:
                     modes_set.update(m for m in str(raw_m).split(",") if m)
             shards_planned = int(sp.get("shards_planned") or 0)
@@ -2673,11 +2692,11 @@ class SeedRolloutStore:
             shards_not_started = int(sp.get("shards_not_started") or 0)
             shards_started = shards_complete + shards_running + shards_partial + shards_failed
 
-            required_teachers = 6 if src in IMAGE_SOURCES else 8
+            required_teachers = 5 if src in IMAGE_SOURCES else len(ACTIVE_TEACHERS)
             planned_t_set = {t for t in str(sp.get("planned_teacher_list") or "").split(",") if t}
             reporting_t_set = {t for t in str(sr.get("reporting_teacher_list") or "").split(",") if t}
             graded_t_set = {t for t in str(sr.get("graded_teacher_list") or "").split(",") if t}
-            missing_planned = [t for t in TEACHER_ORDER if t not in planned_t_set] if required_teachers == 8 else []
+            missing_planned = [t for t in ACTIVE_TEACHERS if t not in planned_t_set] if src not in IMAGE_SOURCES else []
             ungraded_reporting = sorted(reporting_t_set - graded_t_set)
 
             sc = sample_checks_snap.get(src) or {
@@ -2771,6 +2790,7 @@ class SeedRolloutStore:
                     "required_teachers": required_teachers,
                     "teachers": len(reporting_t_set),
                     "graded_teachers": len(graded_t_set),
+                    "retired_teacher_rows": int(retired.get("retired_rows") or 0),
                     "fixed_status": fixed_status,
                     "fixed_reason": fixed_reason,
                     "sample_check": sc,

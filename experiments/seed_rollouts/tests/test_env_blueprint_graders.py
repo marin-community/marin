@@ -441,6 +441,5 @@ def test_image_release_uses_verified_teachers_and_preserves_text_placements():
     )
     assert {shard["teacher"]: shard["region"] for shard in shards if shard["source"] == chart} == {
         "deepseek-v4.1-flash-1214": "cw-rno2a",
-        "hy4-nvfp4-h100": "cw-us-west-01a",
     }
     assert {shard["teacher"] for shard in shards if shard["source"] == "example/text"} == release.placements().keys()

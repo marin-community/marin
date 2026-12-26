@@ -68,7 +68,6 @@ ALIASES = {
     "deepseek": "deepseek-v4.1-flash-1214",
     "mistral": "mistral-5-flash-preview",
     "glm": "glm-5.3-awq-int4",
-    "hy4": "hy4-nvfp4-h100",
     "inkling": "inkling-2-small-h100",
     "muse": "muse-spark-open-816b-a42b-nvfp4-h100",
     "ergo": "amazon-ergo-1.0",

@@ -40,19 +40,6 @@
       ],
       "min_replicas": 1,
       "max_replicas": 4
-    },
-    {
-      "teacher": "hy4-02a",
-      "model_name": "teacher-hy4-nvfp4-h100",
-      "endpoint": "/serve/teacher-hy4-02a",
-      "model_config": "RedHatAI/Hy4-NVFP4.yaml",
-      "cluster": "cw-us-east-02a",
-      "queue": null,
-      "worker_env": [
-        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
-      ],
-      "min_replicas": 1,
-      "max_replicas": 6
     }
   ]
 }

@@ -47,6 +47,7 @@ from marin.rollouts.shard_sizing import (
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.seed_rollouts.agentic.teachers import is_retired_teacher
 from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
 
 PLAN_COLUMNS = (
@@ -123,6 +124,8 @@ def retained_ledger_ids(ledger_dir: StoragePath, candidate_ids: set[str], live_r
 
 
 def read_pool(pool_manifest: str, teacher: str) -> list[dict]:
+    if is_retired_teacher(teacher) or teacher == "hy4":
+        raise ValueError(f"Teacher {teacher} is retired")
     with StoragePath(pool_manifest).open("rb") as stream:
         table = pq.read_table(stream, columns=list(PLAN_COLUMNS), filters=[("teacher", "=", teacher)])
     return table.to_pylist()

@@ -20,9 +20,10 @@ from pathlib import Path
 
 from experiments.seed_rollouts.agentic.dispatch import submit_arguments
 from experiments.seed_rollouts.agentic.placement import Slot
+from experiments.seed_rollouts.agentic.teachers import is_retired_teacher
 
 IRIS = ("uv", "run", "--no-sync", "iris", "--cluster=marin")
-INTERACTIVE_REGIONS = ("cw-rno2a", "cw-us-east-02a")
+INTERACTIVE_REGIONS = ("cw-rno2a", "cw-us-east-02a", "cw-us-east-08a")
 BATCH_REGIONS = ("cw-us-west-01a",)
 VISION_RECEIPT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/vision-receipt.v64.json"
 
@@ -37,6 +38,8 @@ def priority(region: str) -> str:
 
 
 def agentic_command(entry: dict) -> list[str]:
+    if is_retired_teacher(entry["teacher"]):
+        raise ValueError(f"Teacher {entry['teacher']} is retired")
     region = entry["region"]
     slot = Slot(
         stream=int(entry["stream"]),
@@ -62,6 +65,8 @@ def agentic_command(entry: dict) -> list[str]:
 
 def queue_command(entry: dict) -> list[str]:
     """Submit a queue-claiming runner: it leases its own shards instead of walking a published stream."""
+    if is_retired_teacher(entry["teacher"]):
+        raise ValueError(f"Teacher {entry['teacher']} is retired")
     region = entry["region"]
     return [
         *IRIS,
@@ -127,6 +132,8 @@ def queue_command(entry: dict) -> list[str]:
 
 
 def chat_command(entry: dict) -> list[str]:
+    if is_retired_teacher(entry["slot"]):
+        raise ValueError(f"Teacher slot {entry['slot']} is retired")
     region = entry["region"]
     payload = json.dumps(
         {
@@ -205,9 +212,18 @@ def main(receipt: str, mode: str = "submit") -> None:
     plans = [
         (agentic_command(entry), f"agentic:{entry['teacher']}:s{entry['stream']}")
         for entry in release.get("agentic", [])
+        if not is_retired_teacher(entry["teacher"])
     ]
-    plans.extend((chat_command(entry), f"chat:{entry['slot']}") for entry in release.get("chat", []))
-    plans.extend((queue_command(entry), f"queue:{entry['teacher']}") for entry in release.get("queue", []))
+    plans.extend(
+        (chat_command(entry), f"chat:{entry['slot']}")
+        for entry in release.get("chat", [])
+        if not is_retired_teacher(entry["slot"])
+    )
+    plans.extend(
+        (queue_command(entry), f"queue:{entry['teacher']}")
+        for entry in release.get("queue", [])
+        if not is_retired_teacher(entry["teacher"])
+    )
     if mode == "dry-run":
         for command, label in plans:
             print(json.dumps({"kind": label, "command": command}), flush=True)

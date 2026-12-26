@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+from experiments.seed_rollouts.agentic.teachers import is_retired_teacher
+
 PLACEMENT_PATH = Path(__file__).parent / "placement.json"
 VISION_REPLICAS = {
     "deepseek-v4.1-flash-1214": ("/serve/teacher-deepseek-west",),
@@ -31,7 +33,6 @@ VISION_REPLICAS = {
     ),
     "inkling-2-small-h100": ("/serve/teacher-inkling-west",),
     "kimi-k3.1-pro-reap50-h100": (),
-    "hy4-nvfp4-h100": (),
 }
 
 
@@ -101,6 +102,8 @@ def verified_vision_slots(receipt: dict) -> dict[str, tuple[str, Slot]]:
     routes = vision_slots()
     verified = {}
     for endpoint, evidence in receipt["routes"].items():
+        if is_retired_teacher(evidence["teacher"]):
+            continue
         teacher, slot = routes[endpoint]
         if (evidence["teacher"], evidence["region"]) != (teacher, slot.region):
             raise ValueError(f"Vision receipt names the wrong placement for {endpoint}")

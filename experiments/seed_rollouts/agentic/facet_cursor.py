@@ -14,6 +14,8 @@ from datetime import UTC, datetime
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.seed_rollouts.agentic.teachers import is_retired_teacher
+
 QUEUE = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-autobalance"
 PREFIX = "v95-facet-atlas-v2"
 
@@ -25,6 +27,8 @@ def main() -> None:
         if not entry.isdir():
             continue
         teacher = entry.name
+        if is_retired_teacher(teacher):
+            continue
         plan_path = StoragePath(f"{QUEUE}/queue/{teacher}/plan.jsonl")
         if not plan_path.exists():
             continue

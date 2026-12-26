@@ -42,6 +42,8 @@ from marin.inference.iris import IrisServiceConfig, run_iris_service
 from rigging.connect import proxy_path
 from rigging.secrets import SecretBehavior
 
+from experiments.seed_rollouts.agentic.teachers import is_retired_teacher
+
 logger = logging.getLogger(__name__)
 
 API_MODEL_PREFIX = "teacher-"
@@ -127,6 +129,10 @@ def _service_for(
 ) -> tuple[IrisServiceConfig, ResourceConfig]:
     """Lower one catalog entry into a persistent service plus its top-level submission resources."""
     model = load_model_config(model_config_path)
+    if is_retired_teacher(model.name) or model.name.lower().startswith("hy4-"):
+        raise ValueError(f"Teacher {model.name} is retired")
+    if cluster == "cw-rno2a":
+        raise ValueError("The #162 hold blocks new rno2a GPU serving")
     if model_location is not None:
         # Same pinned snapshot, read from a region-local copy: a storage choice, not a serving one.
         model = replace(model, location=model_location)

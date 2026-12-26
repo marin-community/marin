@@ -32,6 +32,8 @@ from marin.rollouts.shard_queue import TeacherQueue
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.seed_rollouts.agentic.teachers import is_retired_teacher
+
 DEFAULT_COLUMNS = ("shard_id", "teacher", "runner_stream", "region", "pool", "pass", "queue_position")
 
 
@@ -42,6 +44,8 @@ def read_rows(manifest: str, teacher: str, columns: tuple[str, ...]) -> list[dic
 
 
 def publish(args: argparse.Namespace) -> None:
+    if is_retired_teacher(args.teacher) or is_retired_teacher(args.queue_teacher or args.teacher):
+        raise ValueError(f"Teacher {args.teacher} is retired")
     columns = tuple(part.strip() for part in args.columns.split(",") if part.strip())
     rows = read_rows(args.manifest, args.teacher, columns)
     if args.streams:

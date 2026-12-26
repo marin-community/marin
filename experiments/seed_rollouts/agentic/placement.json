@@ -67,17 +67,6 @@
         "concurrency": 32
       }
     ],
-    "hy4-nvfp4-h100": [
-      {
-        "region": "cw-us-west-01a",
-        "org": "rl",
-        "streams": 1,
-        "endpoints": [
-          "/serve/teacher-hy4"
-        ],
-        "concurrency": 24
-      }
-    ],
     "kimi-k3.1-pro-reap50-h100": [
       {
         "region": "cw-rno2a",

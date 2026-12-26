@@ -36,6 +36,8 @@ from marin.rollouts.shard_sizing import (
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.seed_rollouts.agentic.teachers import is_retired_teacher
+
 BASE = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222"
 ROOT = f"{BASE}-agentic-v2"
 EXCLUSIONS = (
@@ -96,7 +98,6 @@ REPLICAS = {
     "inkling-2-small-h100": 3,
     "muse-spark-open-816b-a42b-nvfp4-h100": 3,
     "glm-5.3-awq-int4": 3,
-    "hy4-nvfp4-h100": 3,
     "kimi-k3.1-pro-reap50-h100": 5,
 }
 
@@ -170,7 +171,7 @@ def main(slots: str, version: str, *moves: str) -> None:
         for slot, shards in zip(live_slots, workers.map(assigned, live_slots), strict=True):
             teacher = slot[1]
             owned[teacher].update(shards)
-    teachers = sorted({entry[1] for entry in live_slots})
+    teachers = sorted({entry[1] for entry in live_slots if not is_retired_teacher(entry[1])})
     for teacher, shards in ambiguous(teachers).items():
         owned[teacher].update(shards)
     with StoragePath(manifest).open("rb") as source:
