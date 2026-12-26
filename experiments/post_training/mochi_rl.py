@@ -330,6 +330,7 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
 
 _CALIBFORGE_FAMILY = "calibforge"
 _SWE_REBENCH_FAMILY = "swe_rebench"
+_SYSTEMVERILOG_FAMILY = "systemverilog"
 # Families whose rows may download dependencies during setup before the actor goes offline.
 _ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY, _SWE_REBENCH_FAMILY)
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
@@ -426,13 +427,14 @@ _BIG_MOCHI = _mochi_agentic_preset(
     calibforge_session=_CalibforgeSession(total_turn_timeout=45 * 60, attempt_timeout=60 * 60),
 )
 
+_SFT2_PRESET_NAME = "mochi-sft2-rl"
 _SFT2_GROUPS = {
     _CALIBFORGE_FAMILY: 10,
     "goedel": 10,
     "polaris": 14,
     "reasoning_gym": 10,
     _SWE_REBENCH_FAMILY: 10,
-    "systemverilog": 10,
+    _SYSTEMVERILOG_FAMILY: 10,
 }
 _SFT2_BATCH_SIZE = sum(_SFT2_GROUPS.values())
 _SFT2_LAYOUT = replace(
@@ -448,14 +450,14 @@ _SFT2_RECIPE = replace(
     config=_BIG_MOCHI.recipe.config.merge(
         RecipePatch(
             environment=sections.Environment(
-                task_sessions={"task_spec": {"online_setup_families": [*_ONLINE_SETUP_FAMILIES, "systemverilog"]}}
+                task_sessions={"task_spec": {"online_setup_families": [*_ONLINE_SETUP_FAMILIES, _SYSTEMVERILOG_FAMILY]}}
             )
         )
     ),
 )
 _SFT2 = replace(
     _BIG_MOCHI.with_updates(50),
-    name="mochi-sft2-rl",
+    name=_SFT2_PRESET_NAME,
     model=replace(
         _MODEL,
         step=ArtifactStep.adopt(
@@ -466,7 +468,7 @@ _SFT2 = replace(
         ),
     ),
     default_export_marker="model.safetensors.index.json",
-    tasks=task_set_ref("mochi-sft2-rl"),
+    tasks=task_set_ref(_SFT2_PRESET_NAME),
     recipe=_SFT2_RECIPE,
     rack_recipes={3: _SFT2_RECIPE},
     batch_mix=BatchMix({family: Fraction(groups, _SFT2_BATCH_SIZE) for family, groups in _SFT2_GROUPS.items()}),

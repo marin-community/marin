@@ -153,7 +153,10 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
         config = checkpoint_export_launch_config(config, request, spec)
         OmegaConf.save(config, path)
     previous = get_job_info()
-    info = JobInfo(task_id=JobName.from_wire("/alice/coordinator/0"))
+    info = JobInfo(
+        task_id=JobName.from_wire("/alice/coordinator/0"),
+        controller_address="http://parent-controller:8080",
+    )
     set_job_info(info)
     try:
         with iris_ctx_scope(IrisContext.from_job_info(info)):

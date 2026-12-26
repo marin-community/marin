@@ -29,7 +29,7 @@ import yaml
 from finestore.rl.run_records import run_records_root
 from iris.cli.connect import rpc_client
 from iris.client.client import Job
-from iris.cluster.client.job_info import get_job_info
+from iris.cluster.client.job_info import JobInfo, get_job_info
 from iris.cluster.constraints import Constraint, infer_preemptible_constraint
 from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_level
 from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
@@ -665,6 +665,19 @@ def build_config_task_command(args: SimpleNamespace) -> list[str]:
     ]
 
 
+def _parent_openbao_refs(parent: JobInfo) -> tuple[str, ...]:
+    if IRIS_ENABLE_INSECURE_SECRET_ENV in parent.env:
+        raise ValueError("The parent of an OpenBao-backed launch must omit the insecure-secret opt-in")
+    if parent.controller_address is None:
+        raise ValueError("An OpenBao-backed launch requires the parent controller address")
+    with rpc_client(parent.controller_address, parent.credentials) as controller:
+        status = controller.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=parent.job_id.to_wire()))
+    refs = tuple(status.request.environment.secret_refs)
+    if not refs:
+        raise ValueError("The parent of an OpenBao-backed launch must declare secret references")
+    return refs
+
+
 def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ...] = ()) -> LaunchOutcome:
     """Submit a resolved launch config and, unless detached, wait for its terminal state."""
     parent = get_job_info()
@@ -820,13 +833,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     secret_refs: tuple[str, ...] = ()
     secret_behavior = SecretBehavior.INHERIT
     if parent is not None and openbao_names:
-        if IRIS_ENABLE_INSECURE_SECRET_ENV in parent.env:
-            raise ValueError("The parent of an OpenBao-backed launch must omit the insecure-secret opt-in")
-        with rpc_client(os.environ["IRIS_CONTROLLER_URL"], parent.credentials) as controller:
-            status = controller.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=parent.job_id.to_wire()))
-        secret_refs = tuple(status.request.environment.secret_refs)
-        if not secret_refs:
-            raise ValueError("The parent of an OpenBao-backed launch must declare secret references")
+        secret_refs = _parent_openbao_refs(parent)
         secret_behavior = SecretBehavior.ISOLATE
     else:
         for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "TOGETHER_API_KEY"):

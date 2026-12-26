@@ -14,6 +14,12 @@
     },
     {
       "format": "task_spec",
+      "rows": 910,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/snowball-100k/2026.11.25.1/full_validation.parquet",
+      "version": "2026.11.25.1"
+    },
+    {
+      "format": "task_spec",
       "rows": 2695,
       "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3/2026.12.15.2/drops.parquet",
       "version": "2026.12.15.2"
