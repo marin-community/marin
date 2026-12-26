@@ -11,6 +11,19 @@ load it from tokenizer artifacts without importing Marin. Generation blocks
 identify assistant output without changing the rendered text.
 """
 
+from collections.abc import Mapping
+from typing import Any
+
+CHAT_TEMPLATE_KWARGS = "chat_template_kwargs"
+"""The chat-completion parameter that carries chat template arguments."""
+
+
+def merged_chat_template_arguments(runner: Mapping[str, Any], options: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the arguments a request renders its template with: task-level options override the runner's."""
+    task = options.get(CHAT_TEMPLATE_KWARGS) or {}
+    return {**runner, **task}
+
+
 MARIN_CHAT_TEMPLATE = """
 {{ bos_token }}
 {%- if enable_thinking is defined -%}
