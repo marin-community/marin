@@ -12,7 +12,9 @@ const columns = [
   ['issue_rate', 'Issue rate'], ['contamination', 'Contamination'], ['overlap', 'Overlap'], ['backends', 'Backends'], ['grading', 'Grading'], ['grader_type', 'Grader'], ['area', 'Top curriculum area'], ['updated', 'Last updated'], ['evidence', 'Evidence'], ['difficulty', 'Difficulty'],
 ];
 const qualityOrder = {QUICK: 0, SAMPLE: 1, FULL: 2};
-const state = {sources: [], sort: 'display_name', direction: 1, origin: 'all', syncedAt: null, daytonaLimit: null};
+const state = {sources: [], sort: 'display_name', direction: 1, origin: 'all', syncedAt: null, daytonaLimit: null, history: null};
+let catalogCounts = {};
+let loadMeta = null;
 const day = value => value ? new Date(value).toLocaleDateString('en-US', {month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC'}) : '—';
 
 function resultKey(row) { return row.result || 'none'; }
@@ -149,20 +151,38 @@ function render() {
   const rows = filtered();
   const entries = collapsed(rows);
   const displayed = entries.flatMap(({row, others}) => [row, ...(expandedGroups.has(row.duplicate_group?.group_id) ? others : [])]);
-  metrics(displayed, rows);
   $('rows').replaceChildren(...entries.flatMap(({row, others}) => {
     const groupId = row.duplicate_group?.group_id;
     const open = groupId && expandedGroups.has(groupId);
     return [sourceRow(row, others), ...(open ? others.map(other => sourceRow(other, [], row)) : [])];
   }));
   $('empty').hidden = displayed.length > 0;
+  $('cards-empty').hidden = entries.length > 0;
+  $('cards').replaceChildren(...entries.map(({row, others}) => sourceCard(row, others)));
+  for (const [element, control] of secondaryFilters) element.classList.toggle('active', control.value !== 'all');
   AtlasColumns.attach(document.querySelector('.source-table'), columns);
   const hidden = state.sources.filter(row => !eligible(row));
   const hiddenQuality = hidden.filter(row => row.status !== 'Excluded' && row.status !== 'Pending');
   const folded = rows.length - displayed.length;
+  const reconciliation = [
+    [hidden.filter(row => row.status === 'Excluded'), 'excluded hidden'],
+    [hidden.filter(row => row.status === 'Pending'), 'pending hidden'],
+    [hiddenQuality, 'QUICK or BAD hidden'],
+    [state.sources.filter(row => eligible(row) && !matchesFilters(row)), 'filtered out'],
+  ].filter(([items]) => items.length).map(([items, reason]) => `${number.format(taskCounts(items).population)} tasks ${reason}`);
   $('visible-count').textContent = `${number.format(displayed.length)} displayed sources` +
     (folded ? ` · ${number.format(folded)} duplicate/subset members folded` : '') +
-    (hiddenQuality.length ? ` · ${number.format(hiddenQuality.length)} QUICK or BAD hidden` : '');
+    (hiddenQuality.length ? ` · ${number.format(hiddenQuality.length)} QUICK or BAD hidden` : '') +
+    (reconciliation.length ? ` · ${reconciliation.join(' · ')}` : '');
+  AtlasDashboard.render({
+    sources: state.sources,
+    counts: catalogCounts,
+    labels: statusLabels,
+    totals: taskCounts(state.sources),
+    history: state.history,
+    loadMeta,
+    buildDate: ATLAS_BUILD_DATE,
+  });
 }
 function sourceRow(row, others, canonical) {
     const tr = node('tr', undefined, canonical ? 'duplicate-member' : ''); tr.dataset.sourceId = row.id;
@@ -216,11 +236,53 @@ function sourceRow(row, others, canonical) {
       link.setAttribute('aria-label', 'Evidence: consumer advisory');
     }
     const contamination = contaminationCell(row);
-    const difficulty = node('td', undefined, 'difficulty-cell'); difficulty.append(AtlasDifficulty.comparison(row.difficulty, row.id));
+    const difficulty = node('td', undefined, 'difficulty-cell'); difficulty.append(AtlasDifficulty.inline(row.difficulty, row.id));
     const backends = node('td', undefined, 'backends-cell'); backends.append(backendLink(row, state.daytonaLimit));
     const grading = node('td'); grading.append(gradingChips(row));
     const grader = node('td', undefined, 'grader-cell'); grader.append(graderChip(row));
     tr.append(name, examples, filtration, use, method, quality, result, issueRate, contamination, overlap, backends, grading, grader, area, updated, evidence, difficulty); return tr;
+}
+function statusSlug(status) { return String(status || '').toLowerCase().replaceAll(' ', '-'); }
+// Mobile carries the essentials on the card face; everything else opens in place.
+function sourceCard(row, others) {
+  const card = node('details', undefined, 'source-card');
+  const summary = node('summary');
+  const name = node('span', row.display_name, 'card-name');
+  name.title = row.display_name;
+  const chip = node('span', statusText(row), `chip status-${statusSlug(row.status)}`);
+  chip.title = statusLabels[row.status]?.meaning || '';
+  const meta = node('div', undefined, 'card-meta');
+  const tasks = row.filtration.example_count;
+  const count = node('span', tasks == null ? 'Pending tasks' : `${number.format(tasks)} tasks`, 'card-count');
+  count.title = row.filtration.reason;
+  const use = node('span', useLabels[value(row, 'use')] ?? 'No declared use');
+  const key = resultKey(row), provisional = row.result && row.result_provisional;
+  const result = node('span', resultLabels[key] + (provisional ? ' · provisional' : ''), `chip quality-${resultClasses[key]}${provisional ? ' result-provisional' : ''}`);
+  const quality = node('span', row.quality, `chip level level-${row.quality.toLowerCase()}`);
+  quality.title = qualityExplanationText(row.quality_explanation);
+  meta.append(count, use, quality, result);
+  const body = node('div', undefined, 'card-body');
+  const field = (title, content) => {
+    const dl = node('dl', undefined, 'card-field'), dd = node('dd');
+    if (content instanceof Node) dd.append(content); else dd.textContent = content ?? '—';
+    dl.append(node('dt', title), dd);
+    body.append(dl);
+  };
+  field('Origin', originOf(row));
+  field('Filtration', filtrationChip(row.filtration));
+  field('Method', value(row, 'method'));
+  field('Top area', row.coverage?.top_area?.name ?? 'Unknown');
+  field('Last updated', day(row.updated_at));
+  if (others.length) field('Duplicate group', `${others.length} folded duplicate/subset member${others.length === 1 ? '' : 's'}`);
+  const actions = node('div', undefined, 'card-actions');
+  const full = node('button', 'Full details', 'text-button');
+  full.type = 'button'; full.addEventListener('click', () => details(row));
+  const evidence = node('a', 'Evidence →', 'evidence-link'); evidence.href = evidenceLink(row);
+  actions.append(full, evidence);
+  body.append(actions);
+  summary.append(name, chip, meta);
+  card.append(summary, body);
+  return card;
 }
 function details(row) {
   $('detail-name').textContent = row.display_name; $('detail-notes').textContent = row.notes;
@@ -283,40 +345,13 @@ function taskCounts(rows) {
   }
   return total;
 }
-function metrics(displayed, rows) {
-  const useCounts = items => {
-    const count = taskCounts(items);
-    return `${number.format(count.train)} / ${number.format(count.eval)}`;
-  };
-  const qualityCounts = items => ['QUICK', 'SAMPLE', 'FULL'].map(level => number.format(taskCounts(items.filter(row => row.quality === level)).population)).join(' / ');
-  $('metric-sources').textContent = `${number.format(taskCounts(state.sources).population)} / ${number.format(taskCounts(displayed).population)}`;
-  $('metric-examples').textContent = useCounts(state.sources);
-  $('metric-examples-shown').textContent = `Shown ${useCounts(displayed)}`;
-  $('metric-quality').textContent = qualityCounts(state.sources);
-  $('metric-quality-shown').textContent = `Shown ${qualityCounts(displayed)}`;
-  const hidden = state.sources.filter(row => !eligible(row));
-  const hiddenExcluded = hidden.filter(row => row.status === 'Excluded');
-  const hiddenPending = hidden.filter(row => row.status === 'Pending');
-  const hiddenQuality = hidden.filter(row => row.status !== 'Excluded' && row.status !== 'Pending');
-  const filtered = state.sources.filter(row => !hidden.includes(row) && !matchesFilters(row));
-  const folded = rows.filter(row => !displayed.includes(row));
-  const reasons = [
-    [hiddenExcluded, 'hidden (excluded status)'],
-    [hiddenPending, 'hidden (pending status)'],
-    [hiddenQuality, 'hidden (QUICK/BAD)'],
-    [filtered, 'filtered'],
-    [folded, 'folded (duplicates/subsets)'],
-  ];
-  $('task-reconciliation').textContent = reasons.filter(([items]) => items.length).map(([items, reason]) => {
-    const count = taskCounts(items);
-    return `${number.format(count.population)} tasks ${reason}`;
-  }).join(' · ') || 'All tasks shown.';
-}
 async function load() {
-  const [data, inventory, taxonomy] = await Promise.all([
+  const [data, inventory, taxonomy, catalogHistory, meta] = await Promise.all([
     json('api/sources?projection=table'),
     json('measurements/oracle-inventory.json'),
     loadTaxonomy(),
+    json('api/catalog-history').catch(() => null),
+    json('api/load-meta').catch(() => null),
   ]);
   useLabels = Object.fromEntries(Object.entries(taxonomy.use).map(([value, entry]) => [value, entry.label]));
   statusLabels = Object.fromEntries(Object.entries(taxonomy.status).map(([value, entry]) => [value, entry]));
@@ -326,8 +361,9 @@ async function load() {
   for (const [value, entry] of Object.entries(taxonomy.status)) statusFilter.append(new Option(entry.label, value));
   if (![...statusFilter.options].some(option => option.value === selected)) statusFilter.value = 'all';
   state.sources = data.sources.map(source => ({...source, oracle_inventory: boundOracleInventory(source, inventory)}));
-  const lifecycleCounts = Object.entries(data.counts).map(([status, count]) => `${statusLabels[status].label} ${number.format(count)}`);
-  $('lifecycle-counts').textContent = lifecycleCounts.join(' · ');
+  catalogCounts = data.counts;
+  state.history = catalogHistory;
+  loadMeta = meta;
   state.syncedAt = data.synced_at;
   state.daytonaLimit = data.daytona_snapshot_limit;
   $('message').hidden = true;
@@ -347,6 +383,8 @@ function viewUrl() {
   if (expandedGroups.size) params.set('expanded', [...expandedGroups].sort().join(','));
   if (state.sort !== 'display_name') params.set('sort', state.sort);
   if (state.direction !== 1) params.set('direction', state.direction);
+  const chart = AtlasDashboard.chartParam();
+  if (chart) params.set('chart', chart);
   return location.pathname + (params.size ? `#${params}` : '');
 }
 function readLocation() {
@@ -361,6 +399,7 @@ function readLocation() {
   const sortable = columns.filter(([key]) => !['examples', 'evidence'].includes(key)).map(([key]) => key);
   state.sort = sortable.includes(params.get('sort')) ? params.get('sort') : 'display_name';
   state.direction = params.get('direction') === '-1' ? -1 : 1;
+  AtlasDashboard.readChart(params);
 }
 function update(replace = false) {
   history[replace ? 'replaceState' : 'pushState'](null, '', viewUrl());
@@ -373,8 +412,21 @@ $('difficulty-model').addEventListener('change', () => {
   update();
 });
 $('show-all').addEventListener('change', () => update());
+document.addEventListener('atlas-chart-change', () => update());
 $('reset-column-widths').addEventListener('click', () => AtlasColumns.reset(document.querySelector('.source-table'), columns));
 $('filters').addEventListener('submit', event => event.preventDefault());
+// Secondary filters collapse on narrow screens; one control reveals them and
+// any active filter stays visible.
+const secondaryFilters = [...document.querySelectorAll('#filters [data-secondary]')]
+  .map(element => [element, element.matches('button') ? null : element.querySelector('select, input')])
+  .filter(([, control]) => control);
+$('toggle-filters').addEventListener('click', () => {
+  const form = $('filters');
+  const expanded = form.dataset.expanded !== 'true';
+  form.dataset.expanded = String(expanded);
+  $('toggle-filters').setAttribute('aria-expanded', String(expanded));
+  $('toggle-filters').textContent = expanded ? 'Fewer filters' : 'More filters';
+});
 // A control focused past a horizontal scroller's edge stays mostly offscreen: the browser's
 // focus scroll reveals only its leading edge, so a keyboard user cannot see what they
 // reached. Scroll the scroller until the focused control is fully inside it.

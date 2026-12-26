@@ -63,12 +63,31 @@ assessment page shows the curation associated with its selected grade.
 
 ## Browsing sources
 
+The landing page opens on a dashboard of stat tiles and one switchable chart
+panel, then the source table. The tiles report Available sources, admitted
+tasks, the TRAIN and EVAL task split, Pending and Excluded sources, and the
+served catalog load with the Atlas build date. Every figure is derived from the
+catalog payload the page already loads. The panels are **Tasks by source**
+(admitted tasks, split by use), **Train / eval** (tasks and sources), **Origins**
+(sources per origin), **Status** (sources per lifecycle status) and **Ingest
+history** (admitted tasks at each retained catalog load). The chosen panel is
+kept in the URL hash as `chart`, each panel offers **Show as table**, and the
+status tiles filter the table.
+
+**Ingest history** reads `/api/catalog-history`. An Atlas v2 deployment reports
+`atlas_v2_loads`, where each frozen load records its own source and task totals;
+a legacy catalog reports the retained `atlas_loads` rows with the status counts
+and admitted tasks those loads froze. Per-source ingest dates are not stored, so
+no panel claims a per-source time series.
+
 **By source** lists individual sources with their catalog, converted example
 count, training/evaluation use, current sampled quality, any independent QC the
 pinned release performed, whether the source is Daytona safe, and the curriculum domain
 with the most mapped examples. Search names, datasets or tags; filter by catalog,
 use or quality; select a column heading to sort. Filters and sorting are included in the URL. CSV export
-includes the filtered rows in the displayed order.
+includes the filtered rows in the displayed order. Rows are one line high with a
+sticky header; below 700 px the table becomes a card list carrying name, status,
+tasks and use, with tap-to-expand detail.
 
 **Daytona safe** marks sources whose execution needs at most ten unique Daytona
 snapshots. Every non-agentic source is safe because it never provisions a
@@ -89,8 +108,8 @@ where the release claims one, and a link to its pinned manifest — beside, and
 distinct from, the sampled quality. Open a source for
 pipeline details and links to its original dataset, assessment and curriculum
 coverage. The leading curriculum domain links directly to that source's coverage
-within the domain. On small screens, the table keeps name, count and quality
-visible; source details contain the remaining fields.
+within the domain. On small screens the card list carries name, status, tasks
+and use, and opening a card shows the remaining fields.
 
 ## Untracked candidates
 

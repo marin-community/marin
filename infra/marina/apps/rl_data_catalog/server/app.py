@@ -179,6 +179,44 @@ def table_source_record(source: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+LEGACY_HISTORY_SQL = """
+SELECT l.load_id, l.created_at,
+    COUNT(lifecycle.id) FILTER (WHERE lifecycle.status='Available') AS available_sources,
+    COUNT(lifecycle.id) FILTER (WHERE lifecycle.status='Pending') AS pending_sources,
+    COUNT(lifecycle.id) FILTER (WHERE lifecycle.status='Excluded') AS excluded_sources,
+    COUNT(lifecycle.id) FILTER (WHERE lifecycle.status='Deprecated') AS deprecated_sources,
+    COALESCE(SUM(CAST(s.declaration->'within_source_dedup'->>'unique_count' AS BIGINT))
+        FILTER (WHERE lifecycle.status='Available'), 0) AS total_tasks
+FROM atlas_loads l
+LEFT JOIN atlas_source_lifecycle lifecycle ON lifecycle.load_id=l.load_id
+LEFT JOIN atlas_sources s ON s.load_id=l.load_id AND s.id=lifecycle.id
+GROUP BY l.load_id,l.created_at
+ORDER BY l.created_at,l.load_id
+"""
+"""Retained legacy loads with their frozen status counts and admitted tasks."""
+
+V2_HISTORY_SQL = """
+SELECT load_id, created_at, available_sources, pending_sources, excluded_sources,
+    deprecated_sources, total_tasks
+FROM atlas_v2_loads ORDER BY created_at, load_id
+"""
+"""Atlas v2 freezes every load's totals, so the history is a plain read."""
+
+
+def catalog_history_row(row: dict[str, Any]) -> dict[str, Any]:
+    """One load's totals in the served shape; legacy loads store a real timestamp."""
+    created_at = row["created_at"]
+    return {
+        "load_id": str(row["load_id"]),
+        "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        "available_sources": int(row["available_sources"] or 0),
+        "pending_sources": int(row["pending_sources"] or 0),
+        "excluded_sources": int(row["excluded_sources"] or 0),
+        "deprecated_sources": int(row["deprecated_sources"] or 0),
+        "total_tasks": int(row["total_tasks"] or 0),
+    }
+
+
 def migrate(connection: Connection) -> None:
     apply_migrations(connection)
     apply_atlas_v2_schema(connection)
@@ -695,6 +733,22 @@ def create_api(services: AppletServices) -> FastAPI:
         if final_key == input_key:
             inventory_responses[projection] = CachedInventory(input_key, payload)
         return payload
+
+    @api.get("/catalog-history")
+    def catalog_history() -> dict[str, Any]:
+        """Per-load catalog totals behind the landing page's ingest history.
+
+        An Atlas v2 load records its own totals when it freezes; a legacy
+        catalog reports the same shape from its retained loads and the
+        lifecycle rows each load froze.
+        """
+        with engine.connect() as connection:
+            if active_v2_load(connection) is not None:
+                sql, basis = V2_HISTORY_SQL, "atlas_v2_loads"
+            else:
+                sql, basis = LEGACY_HISTORY_SQL, "atlas_loads"
+            rows = [dict(row) for row in connection.execute(text(sql)).mappings()]
+        return {"basis": basis, "loads": [catalog_history_row(row) for row in rows]}
 
     @api.get("/backends")
     def backends() -> dict[str, Any]:
