@@ -174,6 +174,14 @@ def test_numeric_sech_scale_negative_candidate_scores_zero(tmp_path, expected):
     assert grade_math.grade(spec, tmp_path, tmp_path).reward == 0
 
 
+@pytest.mark.parametrize("scale", [1e-308, 5e-324, 1e308])
+def test_numeric_sech_scale_negative_candidate_survives_extreme_scales(scale):
+    spec = NumericSpec("42", tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=scale)
+    candidate = negative_candidate(spec)
+
+    assert candidate is not None
+
+
 @pytest.mark.parametrize("bad_scale", [0.0, -3.0, float("inf"), float("nan")])
 def test_numeric_sech_scale_rejects_nonpositive_or_nonfinite(tmp_path, bad_scale):
     spec = NumericSpec("1.0", tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=bad_scale)

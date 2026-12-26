@@ -295,7 +295,9 @@ def _negative_candidates(spec: NumericSpec, expected: Fraction, tolerance: Fract
     past ``SECH_ZERO_ERROR`` scaled by the reward's scale; every other spec perturbs past the tolerance.
     """
     if spec.sech_scale is not None and math.isfinite(spec.sech_scale) and spec.sech_scale > 0:
-        distance = Fraction(math.ceil(SECH_ZERO_ERROR / spec.sech_scale) + 1)
+        # Exact rational division: a tiny but valid scale overflows float division.
+        needed = Fraction(SECH_ZERO_ERROR) / Fraction(spec.sech_scale)
+        distance = Fraction(math.ceil(needed) + 1)
         if expected == 0:
             return [distance, -distance]
         offset = distance * abs(expected)
