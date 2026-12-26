@@ -33,6 +33,7 @@ process exit after a verdict has been written.
 | `xml-elements` | required XML elements and attributes |
 | `csv-columns` | required CSV header columns |
 | `ifeval` | deterministic instruction-following constraints |
+| `calendar` | JSON event schedule against a tests-directory contract of durations, windows and constraints |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
 | `stdio` | program stdout over hidden cases |
 | `pytest` | pytest JSON report with required and protected tests |
@@ -118,6 +119,11 @@ because rounding may already have changed their meaning. `grade_numeric_candidat
 compares already parsed floats directly with an explicit absolute tolerance; MMMU uses
 `0.0` and JEEBench uses `0.01` to retain their source scoring rules.
 Literal components and expanded decimal powers are limited to 4096 digits before parsing.
+`rounding` is an optional integer from 0 to 15: the candidate is rounded to that many decimal
+places before comparison, with midpoints going to the nearest even digit as Python's `round()` does.
+The reference must already be at that precision; a contract whose `expected` the rounding would
+change is an invalid task, so declare the rounded target. The verdict keeps the value the reply
+stated as `extracted` and reports the compared value as `rounded`.
 
 [`spec.py`](src/verifyit/spec.py) owns the frozen mode dataclasses plus `parse_spec` and
 `render_spec`. Spec paths are relative to the directory containing `verifier.toml`. `grade.py`

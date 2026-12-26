@@ -3,7 +3,8 @@
 
 """Grade an already extracted answer in process, without a sandbox or answer file.
 
-Callers own extraction: a text mode receives the answer text, ``structured_exact`` a decoded JSON
+Callers own extraction: a text mode receives the reply text and grades its answer, with reasoning
+spans removed exactly as the file grader removes them; ``structured_exact`` receives a decoded JSON
 value, ``predicted_action`` the final function calls and ``reasoning_markup`` a ``ReasoningReply``.
 Files a specification names, such as a JSON Schema, come from ``resources`` keyed by their path
 relative to the tests directory. Modes that execute code, call a model, or need a dataset package
@@ -30,7 +31,6 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     FunctionCall,
     JsonSchemaSpec,
-    JudgeSpec,
     Mode,
     PredictedActionSpec,
     ReasoningMarkupSpec,
@@ -73,6 +73,8 @@ def candidate_spec(mode: str, parameters: dict[str, Any]) -> Spec:
         raise ValueError("Verifier parameters must not override the mode")
     spec = spec_from_table({"mode": mode, **parameters})
     _validate(spec)
+    if isinstance(spec, JsonSchemaSpec) and spec.response is SchemaResponse.TOOL_CALL:
+        raise ValueError("json-schema tool-call grading reads a staged conversation, not an in-process candidate")
     return spec
 
 
@@ -95,10 +97,8 @@ def _grade(spec: Spec, candidate: Candidate, resources: Mapping[str, bytes]) -> 
         return grader(spec, candidate)
     if not isinstance(candidate, str):
         raise TypeError(f"Mode {mode_of(spec)} grades text, got {type(candidate).__name__}")
-    raw = isinstance(spec, JudgeSpec | StructureClosureSpec) or (
-        isinstance(spec, JsonSchemaSpec) and spec.response is SchemaResponse.TOOL_CALL
-    )
-    text = candidate if raw else answer_text(candidate, strip=False)
+    # A continuation is the structure under test, so its reasoning delimiters are content.
+    text = candidate if isinstance(spec, StructureClosureSpec) else answer_text(candidate, strip=False)
     # The schema is part of the task, so a missing one is a task defect whatever the answer.
     if isinstance(spec, JsonSchemaSpec) and spec.schema not in resources:
         raise InvalidTask(f"schema file not found: {spec.schema}")
