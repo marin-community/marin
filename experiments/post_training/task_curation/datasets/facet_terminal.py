@@ -5,7 +5,8 @@
 
 The pinned cohort is read as canonical TaskSpec rows. The converter ingests each
 published task unchanged under its staged row identity, so pinning a repaired
-FACET-Terminal release requires only the source pin below.
+FACET-Terminal release requires only the source pin below. The v2 release keeps
+the v1 rows and applies the 24-row prompt-fixed delta on top of them.
 """
 
 import hashlib
@@ -22,14 +23,14 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 UPSTREAM = "FACET-Terminal/FACET-Terminal-Tasks-6k"
 UPSTREAM_REVISION = "b2d02645932e3989c8332a41e57d0f0855de7002"
-PREPARED_REPO = "open-athena/facet-terminal-tasks-6k-model-repair-20261225-v1"
-PREPARED_REVISION = "099e14529dc9b2205528e1f693e6f6cece7cc271"
-CONVERTER_VERSION = "2026.12.25.2"
+PREPARED_REPO = "open-athena/facet-terminal-tasks-6k-model-repair-20261225-v2"
+PREPARED_REVISION = "fc3998aeb993ea39ef7ecb498127b753654793f4"
+CONVERTER_VERSION = "2026.12.25.3"
 REPAIR_PROTOCOL = "facet-terminal-model-repair-v1"
 SOURCE_ID = "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k"
 UPSTREAM_LICENSE_SHA256 = "92b4cfc6e736d9f1567eb2d7a2fa67095fba0fbd5f532bc9c01b03abfc3ebdde"
 UPSTREAM_LICENSE_QUOTE = 'Licensed under the Apache License, Version 2.0 (the "License");'
-README_SHA256 = "f5d4798a3800a54dc21e1cd3d15305e6dfd8f429faef68f8a02209e868be986f"
+README_SHA256 = "47ce2e76e399bad230ac09e4008abc4fd9f8d1ff5aca86475912df420601a71e"
 
 
 def license_receipt() -> LicenseReceipt:
@@ -38,7 +39,7 @@ def license_receipt() -> LicenseReceipt:
         source_id=SOURCE_ID,
         dataset_id=PREPARED_REPO,
         revision=PREPARED_REVISION,
-        resolved_at="2026-12-26T01:34:00+00:00",
+        resolved_at="2026-12-26T02:25:00+00:00",
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
             LicenseEvidence(
@@ -95,8 +96,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_url=f"https://huggingface.co/datasets/{UPSTREAM}/tree/{UPSTREAM_REVISION}",
                 build_path=(
                     "Repaired FACET-Terminal canonical TaskSpec release "
-                    f"({REPAIR_PROTOCOL}) on the native canonical TaskSpec schema with inline docker_build "
-                    "environments, with existing Atlas QC-excluded and QC-BAD rows withheld"
+                    f"({REPAIR_PROTOCOL}) with the v2 prompt-fixed delta applied by POOL_TASK_KEY, on the native "
+                    "canonical TaskSpec schema with inline docker_build environments, with existing Atlas "
+                    "QC-excluded and QC-BAD rows withheld"
                 ),
                 family="terminal",
                 tags=("license:apache-2.0", "facet-terminal", "terminal", "pristine-image", "root-delivery"),
@@ -108,9 +110,11 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "changed tasks with 100% oracle pass, 290/290 empty-submission rejections, 201 reverted "
                     "to exact upstream TaskSpec, 31 unbuildable-image tasks unchanged upstream. 42 rows "
                     "marked by existing Atlas QC exclusions or exact QC BAD verdicts are withheld "
-                    "(bad_reintroduced == 0), leaving 5,968 published rows (5,689 repaired/changed, 200 "
-                    "reverted, 75 unchanged, 4 invalid_json). The converter ingests each published TaskSpec "
-                    "unchanged under its staged row identity and verifies its recorded SHA-256 and environment."
+                    "(bad_reintroduced == 0), leaving 5,968 published rows. The v2 release replaces 24 rows "
+                    "with prompt-fixed TaskSpecs applied by POOL_TASK_KEY (oracle 24/24 pass, empty 24/24 "
+                    "fail, environments byte-identical), so 5,944 rows stay byte-identical to v1 and no "
+                    "withheld row returns. The converter ingests each published TaskSpec unchanged under its "
+                    "staged row identity and verifies its recorded SHA-256 and environment."
                 ),
             ),
         )
