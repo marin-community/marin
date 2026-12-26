@@ -1,8 +1,8 @@
 # Baseline Models
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 Each model page documents a pinned comparison baseline served under Marin evaluation policies: its auto-generated hardware, vLLM runtime, parser, and reasoning configuration directly from `experiments/evaluation/serve/models/`, paired with serving rationale and substantiated caveats anchored to the YAML file's SHA-256.

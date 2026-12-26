@@ -1,13 +1,13 @@
 ---
 code_anchors:
 - target: experiments/evaluation/serve/models/open-athena/Marin-Snowball-67B-A2B-v0.1.yaml
-  sha256: 81d9f0bf3b05e164e17a6996aa4e3223ece83cd85b57320d9e7d4a5c44aaac41
+  sha256: ee961b940adbd995caebb10817a981a7ad733b3fd694492946226d698a821a71
 ---
 # Marin Snowball v0.1
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -35,7 +35,7 @@ code_anchors:
 | Max batched tokens | 7,168 |
 | Max sequences | 32 |
 | Extra vLLM args | `--enable-expert-parallel` `--model-loader-extra-config` `{"distributed":true}` |
-| Agent kwargs | `thinking_format=chat-template` |
+| Agent kwargs | `thinking_format=chat-template`, `interleaved_thinking=True` |
 <!-- END GENERATED: model:marin-snowball-67b-a2b-v0.1 -->
 
 ## Serving Rationale

@@ -1,13 +1,13 @@
 ---
 code_anchors:
 - target: experiments/evaluation/serve/models/deepseek-ai/DeepSeek-V4.1-Flash-1017.yaml
-  sha256: c830211a7ed2627fdff9dafb38506b4277e3ddf4b8bbb35793f5e0ae5a267d3d
+  sha256: a27fca1d8056ef5777958e3146d111a79f8d30ac23e86dfa96edba092006d94b
 ---
 # DeepSeek V4.1 Flash (1017)
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -35,7 +35,7 @@ code_anchors:
 | Max batched tokens | 4,096 |
 | Multimodal limits | `{"image":0,"video":0}` |
 | Extra vLLM args | `--enable-prefix-caching` `--tokenizer-mode` `deepseek_v41` `--engram-config` `{"cpu_offload":true}` `--default-chat-template-kwargs` `{"reasoning_effort":"max"}` |
-| Agent kwargs | `thinking_format=chat-template`, `extra_body={"chat_template_kwargs":{"enable_thinking":true}}` |
+| Agent kwargs | `thinking_format=chat-template`, `extra_body={"chat_template_kwargs":{"enable_thinking":true,"drop_thinking":false}}`, `interleaved_thinking=True` |
 <!-- END GENERATED: model:deepseek-v4.1-flash-1017 -->
 
 ## Serving Rationale

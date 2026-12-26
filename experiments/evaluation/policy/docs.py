@@ -1036,17 +1036,17 @@ def render_policy_banner(policy: Policy | None, path: Path, docs_dir: Path, ref:
             "At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`."
         )
     tag = release_tag(policy.version)
-    tag_url = f"{DEFAULT_REPO_URL}/tree/{tag}"
+    frozen = ref == tag
+    title = "Policy snapshot" if frozen else "Pending release"
+    code_ref = f"[`{tag}`]({DEFAULT_REPO_URL}/tree/{tag})" if frozen else f"`{ref}`"
     policy_doc = docs_dir / POLICIES_SUBDIR / f"{policy.version}.md"
     if path.resolve() == policy_doc.resolve() or not policy_doc.is_file():
         policy_ref = f"`{policy.version}`"
     else:
         policy_ref = f"[`{policy.version}`]({prefix}{POLICIES_SUBDIR}/{policy.version}.md)"
     return (
-        f'!!! info "Policy snapshot: `{policy.version}`"\n'
-        f"    This documentation describes evaluation policy {policy_ref} "
-        f"(git tag [`{tag}`]({tag_url})). Code links point to `{ref}`; "
-        "development on `main` may differ until the next policy release."
+        f'!!! info "{title}: `{policy.version}`"\n'
+        f"    This documentation describes evaluation policy {policy_ref}. Code links point to {code_ref}."
     )
 
 

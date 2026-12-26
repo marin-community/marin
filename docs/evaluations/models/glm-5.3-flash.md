@@ -1,13 +1,13 @@
 ---
 code_anchors:
 - target: experiments/evaluation/serve/models/zai-org/GLM-5.3-Flash.yaml
-  sha256: 8a802a18015ef40be50666d389aae2986cf6170d23994726d6b3e06d2b07c813
+  sha256: 72210006ad99aa5642d609f5a9f5b45bd455d9fc513e2f824f8711bdea0076a9
 ---
 # GLM-5.3-Flash
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -35,7 +35,7 @@ code_anchors:
 | Multimodal limits | `{"image":0,"video":0}` |
 | Extra vLLM args | `--tokenizer-mode` `glm5_next` `--kv-cache-dtype` `fp8` |
 | Thinking-off override | `reasoning_effort=low` |
-| Agent kwargs | `thinking_format=chat-template` |
+| Agent kwargs | `thinking_format=chat-template`, `interleaved_thinking=True` |
 <!-- END GENERATED: model:glm-5.3-flash -->
 
 ## Serving Rationale
