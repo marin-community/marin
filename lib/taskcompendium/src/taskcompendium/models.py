@@ -786,6 +786,59 @@ ANSWER_CALL_NAME = "submit_answer"
 ANSWER_FIELD = "answer"
 
 
+class ToolCallArgument(BaseAnswerFormat):
+    """A string argument of the last terminal function call with a named tool."""
+
+    kind: Literal["tool_call_argument"] = "tool_call_argument"
+    tool_name: str = Field(min_length=1)
+    argument_name: str = Field(min_length=1)
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        response = attempt.conversation.events[-1]
+        if not isinstance(response, AssistantToolCalls):
+            raise SubmissionFailure(f"Tool-call answer requires a terminal {self.tool_name} call")
+        matching = [call for call in response.calls if call.name == self.tool_name]
+        if not matching:
+            raise SubmissionFailure(f"Terminal turn has no {self.tool_name} call")
+        arguments = matching[-1].object_arguments()
+        value = arguments.get(self.argument_name)
+        if not isinstance(value, str) or not value.strip():
+            raise SubmissionFailure(f"{self.tool_name} requires a nonempty string {self.argument_name} argument")
+        return TextSubmission(value)
+
+
+class ConversationTranscript(BaseAnswerFormat):
+    """The complete conversation as JSON chat messages, for transcript-level LLM judges."""
+
+    kind: Literal["conversation_transcript"] = "conversation_transcript"
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        messages: list[dict[str, Any]] = []
+        for event in attempt.conversation.events:
+            if isinstance(event, TextMessage):
+                messages.append({"role": event.role, "content": event.content})
+            elif isinstance(event, AssistantToolCalls):
+                message: dict[str, Any] = {"role": "assistant", "content": event.content}
+                if event.calls:
+                    message["tool_calls"] = [
+                        {
+                            "id": call.call_id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
+                            },
+                        }
+                        for call in event.calls
+                    ]
+                messages.append(message)
+            else:
+                messages.append({"role": "tool", "tool_call_id": event.call_id, "content": event.content})
+        return TextSubmission(json.dumps(messages, ensure_ascii=False))
+
+
 class JsonAnswer(BaseAnswerFormat):
     """The string ``answer`` field of a JSON object, or a number for number tasks."""
 
@@ -903,7 +956,15 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction,
+    PlainText
+    | Boxed
+    | StatedFormat
+    | JsonAnswer
+    | JsonValueAnswer
+    | AnswerCall
+    | ToolCallArgument
+    | ConversationTranscript
+    | FinalAction,
     Field(discriminator="kind"),
 ]
 

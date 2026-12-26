@@ -1,0 +1,121 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The held sources' graders read their reference from the row and grade the answer the task asks for."""
+
+import base64
+import json
+
+import pytest
+from pydantic import TypeAdapter
+from taskcompendium.models import Grader
+
+from experiments.seed_rollouts.env_blueprints.graders import latex_figure, sources, svg_figure
+from experiments.seed_rollouts.env_blueprints.graders.lean_workspace import lean_workspace_row
+
+
+def test_extract_takes_the_last_code_block():
+    answer = "Here is one:\n\n```latex\n\\frac{1}{2}\n```\n\nAnd another:\n\n```latex\nx^{2}+y^{2}\n```\n"
+    assert latex_figure.extract(answer, "expression") == "x^{2}+y^{2}"
+
+
+def test_extract_strips_math_delimiters_from_a_bare_expression():
+    assert latex_figure.extract("  $\\alpha+\\beta$  ", "expression") == "\\alpha+\\beta"
+
+
+def test_document_rewraps_a_standalone_reference_under_the_environment_preamble():
+    reference = (
+        "\\documentclass[border=5pt]{standalone}\n\\usepackage{tikz}\n\\begin{document}\n"
+        "\\begin{tikzpicture}\\draw (0,0)--(1,1);\\end{tikzpicture}\n\\end{document}"
+    )
+    document = latex_figure.document(reference, "figure")
+    assert document.startswith("\\documentclass{article}\n\\pagestyle{empty}\n")
+    assert "\\usepackage{tkz-euclide}" in document
+    assert "\\begin{tikzpicture}\\draw (0,0)--(1,1);\\end{tikzpicture}" in document
+    assert "standalone" not in document
+
+
+def test_document_wraps_a_bare_expression_as_math():
+    document = latex_figure.document("x^{2}", "expression")
+    assert "\\begin{document}\n\\[x^{2}\\]\n\\end{document}" in document
+
+
+def test_svg_canvas_reads_viewbox_then_width_and_height():
+    assert svg_figure.canvas('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 240"/>') == (480.0, 240.0)
+    assert svg_figure.canvas('<svg width="480" height="480"/>') == (480.0, 480.0)
+    assert svg_figure.canvas("<svg/>") is None
+
+
+def test_svg_extract_prefers_an_svg_element_over_prose():
+    answer = 'Here it is:\n```svg\n<svg width="10" height="10"><rect/></svg>\n```\nDone.'
+    assert svg_figure.extract(answer) == '<svg width="10" height="10"><rect/></svg>'
+
+
+def test_a_svg_without_a_canvas_scores_zero():
+    reward, detail = svg_figure.score("no drawing at all", {}, workdir=None)
+    assert reward == 0.0
+    assert detail["reason"] == "no_svg"
+
+
+def test_composition_states_heavy_atoms_in_hill_order():
+    pytest.importorskip("rdkit")
+    counts = sources.heavy_atoms("CCO")
+    assert sources.composition(counts) == "C2O"
+
+
+def test_the_smiles_grader_states_the_composition_it_graded_against():
+    pytest.importorskip("rdkit")
+    built = sources.smiles_grader({"smiles": "CCO"})
+    assert built is not None
+    grader, prompt = built
+    assert grader["mode"] == "smiles"
+    assert grader["parameters"] == {"heavy_atom_formula": "C2O", "require_canonical": True}
+    assert prompt.endswith("heavy-atom composition: C2O")
+
+
+def test_the_tikz_grader_drops_the_reference_code_from_the_task_text():
+    built = sources.tikz_grader({"prompt": "Draw a square.", "code": "\\begin{tikzpicture}\\end{tikzpicture}"})
+    assert built is not None
+    grader, repaired = built
+    assert repaired == "Create the TikZ diagram this specification describes.\n\nDraw a square."
+    assert "\\begin{tikzpicture}" not in repaired
+    assert json.loads(grader["env"]["VERIFY_TASK_CONFIG"])["reference"].startswith("\\begin{tikzpicture}")
+
+
+def test_the_svg_grader_holds_the_drawing_to_the_reference_canvas():
+    built = sources.svg_grader({"svg": '<svg width="480" height="480"><rect/></svg>'})
+    assert built is not None
+    grader, _ = built
+    config = json.loads(grader["env"]["VERIFY_TASK_CONFIG"])
+    assert config["canvas"] == [480.0, 480.0]
+    assert config["forbid_text"] is True
+    assert config["answer_path"] == grader["answer_path"]
+
+
+def test_the_alea_grader_only_grades_the_task_types_whose_gold_is_one_number():
+    area = sources.alea_grader({"task": "area", "meta": json.dumps({"gold": {"area": 1256.64}})})
+    assert area is not None
+    grader, _ = area
+    assert grader["parameters"]["expected"] == "1256.64"
+    assert sources.alea_grader({"task": "hit", "meta": json.dumps({"gold": {"hits": []}})}) is None
+
+
+def test_a_lean_row_serializes_a_grader_the_runtime_accepts():
+    task = "## Lean 4 Statement\n```lean4\nimport Mathlib\n\ntheorem demo (n : Nat) : n + 0 = n := by sorry\n```"
+    row = lean_workspace_row("project-numina/Kimina-Prover-Promptset", task)
+    assert row is not None
+    grader = TypeAdapter(Grader).validate_json(json.dumps(row["grader"]))
+    assert grader.kind == "script"
+    assert grader.answer_path is None
+    assert grader.placement.kind == "grader_machine"
+    assert grader.placement.environment.docker_image.startswith("ghcr.io/marin-community/rollout-images@sha256:")
+    assert [resource["path"] for resource in row["verifier_resources"]] == [
+        "lean_grade.py",
+        "lean_workspace_grade.py",
+        "config.json",
+    ]
+    assert row["output_paths"] == ["/work/Main.lean"]
+    assert row["answer_type"] == "file"
+    seeded = base64.b64encode(b"import Mathlib\n\ntheorem demo (n : Nat) : n + 0 = n := by\n  sorry\n").decode()
+    assert seeded in row["environment"]["setup_commands"][1]
+    assert "/work/Main.lean" in row["environment"]["setup_commands"][1]

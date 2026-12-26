@@ -106,6 +106,7 @@ from taskcompendium.evaluation.spec import (
     LikelihoodRequest,
     MetricKind,
     MiniSweAgent,
+    OpencodeAgent,
     OperationKind,
     PiAgent,
     TextGeneration,
@@ -115,6 +116,7 @@ from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
+    NoGrader,
     ScriptGrader,
     TaskSpec,
     VerifyitGrader,
@@ -296,6 +298,8 @@ class ModelIdentity(RunModel):
     revision: str
     tokenizer: str
     tokenizer_revision: str
+    trust_remote_code: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether the tokenizer's repository ships custom code, which loading it must run (Kimi's does)."""
     context_window: int = Field(gt=0)
     serving: dict[str, str]
     chat_template: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -630,6 +634,24 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     if (requested := request.options.get("max_tokens")) is not None:
         merged["max_tokens"] = min(requested, options["max_tokens"])
     return await model(dataclasses.replace(request, options=merged))
+
+
+async def agent_extra_body_turn(request: ModelRequest, *, model: Model, extra_body: Mapping[str, Any]) -> ModelTurn:
+    """Merge default sampling and ``extra_body`` keys into an agent request without overriding explicit settings."""
+    options = dict(request.options)
+    remaining_extra: dict[str, Any] = {}
+    for key, value in extra_body.items():
+        if key in ("temperature", "top_p"):
+            if options.get(key) is None or (key == "temperature" and options.get(key) == 0):
+                options[key] = value
+        else:
+            remaining_extra[key] = value
+    if remaining_extra:
+        merged_extra = {**remaining_extra, **options.get("extra_body", {})}
+        merged_extra = {key: value for key, value in merged_extra.items() if key not in options}
+        if merged_extra:
+            options["extra_body"] = merged_extra
+    return await model(dataclasses.replace(request, options=options))
 
 
 def episode_runtime(
@@ -995,14 +1017,20 @@ async def _score_rollout(
         runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
         limits = episode_limits(config, operation, case.item.episode)
-        # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
-        # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
+        # Pi, OpenCode and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as
+        # they do under Harbor. OpenCode has no thinking-effort switch of its own, so model-required agent_extra_body
+        # defaults (such as reasoning_effort) still apply. Other agents also send the protocol's sampling and body.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
-        policy_model = (
-            model
-            if isinstance(operation.harness, PiAgent | MiniSweAgent)
-            else partial(episode_turn, model=model, options=agent_options)
-        )
+        if isinstance(operation.harness, OpencodeAgent | PiAgent):
+            policy_model = (
+                partial(agent_extra_body_turn, model=model, extra_body=config.agent_extra_body)
+                if config.agent_extra_body
+                else model
+            )
+        elif isinstance(operation.harness, MiniSweAgent):
+            policy_model = model
+        else:
+            policy_model = partial(episode_turn, model=model, options=agent_options)
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
         harness = EXACT_CHAT_HARNESS
@@ -1051,6 +1079,9 @@ async def _score_rollout(
     try:
         result = await engine.run_task(spec, policy_model)
         rollout, grade = result.rollout, result.grade
+        if isinstance(task.grader, NoGrader):
+            # A task that declares no grader has nothing to score: its rollout is complete when the harness ends.
+            grade = dataclasses.replace(grade, status=Outcome.GRADED, reward=None, error=None)
     except UnsupportedTask as error:
         # The harness rejected the task before any machine started.
         rollout = Rollout("", (), "error")

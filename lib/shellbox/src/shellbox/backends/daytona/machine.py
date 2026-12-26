@@ -65,6 +65,7 @@ from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transie
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DOCKERFILE, DockerBuildContext, DockerfileSource, RegistryImage, TaskResource, stage_image
 from shellbox.machine import (
+    DAYTONA_MAX_SANDBOX_DISK_MB,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
@@ -666,11 +667,15 @@ class DaytonaMachine(ProcessMachine):
         pidfile, completed = shlex.quote(pidfile), shlex.quote(completed)
         # The exit trap writes the exit code before it removes the pidfile. A pidfile that names a dead
         # process next to an empty exit code means the command shell was killed, so no exit code will come.
+        # If neither completed nor pidfile exists after several probes, the wrapper never wrote a pidfile
+        # or the sandbox lost its /tmp state, so fail instead of polling until the episode deadline.
         probe = (
             f"if [ -s {completed} ]; then printf '{EXIT_PREFIX}%s\\n' \"$(cat {completed})\"; "
-            f'elif {{ read -r pid < {pidfile}; }} 2>/dev/null && ! kill -0 "$pid" 2>/dev/null '
-            f"&& [ ! -s {completed} ]; then echo {GONE_MARKER}; fi"
+            f"elif {{ read -r pid < {pidfile}; }} 2>/dev/null; then "
+            f'if ! kill -0 "$pid" 2>/dev/null && [ ! -s {completed} ]; then echo {GONE_MARKER}; fi; '
+            f"else echo MISSING_PIDFILE; fi"
         )
+        missing_pid_probes = 0
         while True:
             status = (await self._control(probe)).result or ""
             match = re.search(rf"(?m)^{EXIT_PREFIX}([0-9]+)$", status)
@@ -678,6 +683,12 @@ class DaytonaMachine(ProcessMachine):
                 return int(match.group(1)), ""
             if re.search(rf"(?m)^{GONE_MARKER}$", status):
                 raise RuntimeError("Daytona command ended without an exit code after its request was lost")
+            if re.search(r"(?m)^MISSING_PIDFILE$", status):
+                missing_pid_probes += 1
+                if missing_pid_probes >= 10:
+                    raise RuntimeError("Daytona command lost its pidfile and exit status after its request was lost")
+            else:
+                missing_pid_probes = 0
             await sleep(backoff.next_interval())
 
     async def _stop_command(self, pidfile: str, completed_path: str) -> None:
@@ -1128,6 +1139,10 @@ class DaytonaMachineFactory(MachineFactory):
         source = spec.source
         if not isinstance(source, DockerfileSource | DockerBuildContext | RegistryImage):
             raise UnsupportedMachineSpec("Daytona requires a registry image or Docker build context")
+        if spec.storage_mb is not None and spec.storage_mb > DAYTONA_MAX_SANDBOX_DISK_MB:
+            raise UnsupportedMachineSpec(
+                f"Daytona caps a sandbox disk at {DAYTONA_MAX_SANDBOX_DISK_MB} MB, not {spec.storage_mb} MB"
+            )
         user = spec.required_command_user
         if user is not None and user not in ROOT_COMMAND_USERS and ":" in user:
             raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)

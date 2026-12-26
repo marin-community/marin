@@ -361,7 +361,16 @@ evaluator records messages. SkyRL runs the same harness through its exact-token 
 
 `pi_harness(options, tokenize)` from `rolloutengine.agents.pi.agent` runs Harbor's installed Pi agent in the task
 machine. The task image provides Pi, Node.js and `python3`; with `PiOptions.version` set, setup fails unless the
-image's `pi --version` matches. The task context must be one user instruction, which can start with a dash.
+image's `pi --version` matches. A task image that ships no Pi can name a `PiOptions.install`, a pinned Node
+distribution and npm package that the runner builds into one tarball and uploads into the machine, where setup
+extracts it at `/opt/harbor-pi` and puts its `bin` first on the agent's `PATH`. The task context must be one user
+instruction, which can start with a dash.
+`PiOptions.thinking_format` selects how Pi sends the thinking level: `CHAT_TEMPLATE` and `QWEN_CHAT_TEMPLATE` write
+`enable_thinking` into `chat_template_kwargs`, and `REASONING_EFFORT`, Pi's own `openai` format, sends the level as
+the top-level `reasoning_effort` field with no chat-template arguments at all, for a teacher whose tokenizer mode
+rejects them, such as vLLM's mistral mode. Pi's level comes from `PiOptions.thinking`, and a reasoning-effort
+provider maps Pi's `xhigh` and `max` levels to the teacher's own maximum effort, because Pi offers those levels
+only to a model that maps them; `PiThinking.MAX` is therefore how a run asks for maximum reasoning effort.
 The agent uses Harbor's provider and compaction configuration, context-budget extension, and endpoint staging.
 The harness sets Pi's `httpIdleTimeoutMs` to zero so that the rollout's model-turn deadline governs slow requests.
 Pi's output goes to `/logs/agent/pi.txt` in the task machine.
@@ -409,6 +418,45 @@ attempt as an infrastructure failure, which an evaluation does not score and ret
 
 The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
 importer lowers from `task.toml`, and configures Pi's MCP extension for them.
+
+### OpenCode
+
+`opencode_harness(options)` from `rolloutengine.agents.opencode.agent` runs Harbor's installed OpenCode agent in
+the task machine. The task image provides OpenCode, or `OpencodeOptions.install` names the pinned Node
+distribution and npm package that `rolloutengine.agents.bundle` builds into one tarball on the runner and uploads
+into the machine, where setup extracts it at `/opt/harbor-opencode` and puts its `bin` first on the agent's
+`PATH`; with `OpencodeOptions.version` set, setup fails unless `opencode --version` matches. The task context must
+be one user instruction, which can start with a dash.
+
+```python
+from rolloutengine.agents.opencode.agent import OPENCODE_INSTALL, OpencodeOptions, opencode_harness
+
+options = OpencodeOptions(
+    model="served-model",
+    max_input_tokens=131072,
+    max_output_tokens=16384,
+    install=OPENCODE_INSTALL,
+)
+engine = RolloutEngine(machines, {"opencode": opencode_harness(options)})
+```
+
+OpenCode calls the model through the same relay as Pi, at `http://127.0.0.1:8788/v1` inside the task machine, so
+its requests are recorded as rollout turns and the policy model's credentials stay on the host. Its configuration
+registers the relay as the `hosted_vllm` provider through the `@ai-sdk/openai-compatible` package, with a
+per-model `limit`: `output` is each request's output limit and `context` is the window OpenCode compacts its
+history to, so a request cannot exceed the served window. OpenCode installs that provider package and its own
+plugin package into `~/.config/opencode` on first run, so the task machine needs egress for them; a pinned bundle
+removes the need for Node, but not that download. The harness sets `OPENCODE_FAKE_VCS` and
+`OPENCODE_DISABLE_FFF`, as Harbor does, and runs `opencode run --format=json --thinking --auto`. Its configuration
+disables OpenCode's session-title agent: that agent asks the model for a name beside the episode's first request,
+which the relay refuses as an overlapping request, and a run keeps no session to name.
+
+A run's JSON stream can report an error event and still exit zero, so a small Node filter passes the stream to
+`/logs/agent/opencode.txt` and fails the command on the last error event. The harness then classifies the exit as
+Pi's does: a context-window error or an ordinary error after a completed turn is graded, a signal kill, an
+authentication error or a transport failure before the first completed turn is infrastructure, and an error after
+a completed turn that the host did not cause is graded. The harness accepts the task's `mcp:v1` tool providers
+and configures them as remote MCP servers.
 
 ### mini-swe-agent
 
@@ -474,7 +522,9 @@ provider contracts require a registered tool provider or another harness.
 A tool provider serves host tools for one action interface. Register providers with the shell harness,
 `ShellHarness(command_timeout=30, tools={"checker:v1": provider})`; the key matches
 `ProviderRequirement.action_interface` in `environment_requirements.tool_providers`.
-No provider is registered by default.
+The evaluation worker's shell harness registers the pinned offline retrieval provider
+(`openresearcher-bm25:v1`) because a research task's corpus travels inside its actor image; every
+other action interface still needs an explicit registration.
 
 ```python
 from rolloutengine.harness.shell import ToolCallResult, ToolContext
