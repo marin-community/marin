@@ -8,7 +8,7 @@ import io
 import json
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -64,6 +64,7 @@ from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 from verifyit.json_objects import unique_object
 from zephyr.writers import write_parquet_file
 
+from experiments.post_training.task_curation.cross_source_dedup import DuplicateMapIndex
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
 
@@ -243,6 +244,8 @@ class SelectionConfig:
     heldout: tuple[HeldoutSource, ...]
     output_path: str
     exclusions: tuple[HeldoutSource, ...]
+    duplicate_map_path: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    """Standalone cross-source duplicate map consumed instead of in-batch deduplication."""
 
 
 @dataclass(frozen=True)
@@ -648,6 +651,12 @@ def write_training(
     inputs: tuple[TaskSource, ...] = (*config.sources, *config.recipe.released)
     counts = {source.source_id: SourceCounts() for source in inputs}
     families = {source.source_id: source.family for source in inputs}
+    dropped_duplicates: frozenset[tuple[str, str]] = frozenset()
+    if config.duplicate_map_path is not None:
+        selected_source_ids = frozenset(source.source_id for source in inputs)
+        dropped_duplicates = DuplicateMapIndex.from_parquet(config.duplicate_map_path).dropped_members_for_sources(
+            selected_source_ids
+        )
 
     def candidates(sources: tuple[TaskSource, ...]) -> Iterator[Candidate]:
         seen_ids: set[str] = set()
@@ -671,7 +680,8 @@ def write_training(
                     continue
                 contract = deduplication_key(task)
                 if (
-                    task.id in selected_ids
+                    (source.source_id, task.id) in dropped_duplicates
+                    or task.id in selected_ids
                     or contract in selected_contracts
                     or task.id in seen_ids
                     or contract in seen_contracts
@@ -983,8 +993,16 @@ def canonical_recipe(recipe: SelectionRecipe | EvalLiteRecipe) -> SelectionRecip
     )
 
 
-def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
-    """Bind admitted sources and fixed evaluation exclusions to a versioned training selection."""
+def task_selection_step(
+    curated: dict[str, ArtifactStep],
+    recipe: SelectionRecipe,
+    duplicate_map: ArtifactStep | None = None,
+) -> ArtifactStep[Artifact]:
+    """Bind admitted sources and fixed evaluation exclusions to a versioned training selection.
+
+    ``duplicate_map`` is the standalone cross-source duplicate map to consume; without one the
+    selection deduplicates in batch by task contract.
+    """
     recipe = canonical_recipe(recipe)
     missing = recipe.sources.keys() - curated.keys()
     if missing:
@@ -1018,13 +1036,14 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
             _resolved(ctx, recipe.heldout, heldout),
             ctx.output_path,
             _resolved(ctx, recipe.exclusions, exclusions),
+            ctx.artifact_path(duplicate_map) if duplicate_map is not None else None,
         )
 
     return ArtifactStep(
         name=f"{SELECTION_PREFIX}/{recipe.name}",
         version=recipe.version,
         artifact_type=Artifact,
-        deps=(*inputs.values(), *heldout, *exclusions),
+        deps=(*inputs.values(), *heldout, *exclusions, *((duplicate_map,) if duplicate_map is not None else ())),
         run=prepare,
         build_config=build_config,
     )

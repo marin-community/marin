@@ -55,6 +55,12 @@ from experiments.evaluation.benchmarks.reasoning import sources as reasoning_sou
 from experiments.post_training.rl_compose import sampled_tasks_step
 from experiments.post_training.task_curation import selection as selection_module
 from experiments.post_training.task_curation.campaign import error_chain
+from experiments.post_training.task_curation.cross_source_dedup import (
+    SourceInput,
+    build_duplicate_map,
+    fingerprint_task_spec,
+    write_duplicate_map_artifacts,
+)
 from experiments.post_training.task_curation.datasets.nemo_tool_calls import sources as tool_call_sources
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
@@ -1112,6 +1118,55 @@ def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_fa
     assert summary["training_family_counts"] == {"calibforge": 2, "terminal_pivot": 1}
     assert summary["source_counts"]["fixture:first"]["excluded"] == 2
     assert summary["source_counts"]["fixture:second"]["duplicate"] == 1
+
+
+def test_selection_consumes_cross_source_duplicate_map(tmp_path):
+    """A repackaged subset the in-batch contract check cannot see is dropped by the durable map."""
+    canonical = source_task("mapped")
+    repackaged = canonical.model_copy(
+        update={
+            "id": "mapped-repackaged",
+            "context": chat(("user", "  SOLVE mapped. \n")),
+            "resources": ResourceGroups(verifier=(inline_resource("tests/private.txt", b"mapped"),)),
+        }
+    )
+    settings = recipe(tmp_path).model_copy(update={"family_limits": {"calendar": None}, "heldout": ()})
+    curated = {
+        "fixture:first": admitted_source(tmp_path / "first", [canonical]),
+        "fixture:second": admitted_source(tmp_path / "second", [repackaged]),
+    }
+
+    standalone = Path(run(task_selection_step(curated, settings))[0].path)
+    assert {task.id for task in read_tasks(standalone / TRAIN_FILENAME)} == {"mapped", "mapped-repackaged"}
+
+    sources = [
+        SourceInput("fixture:first", "Available", 1, True),
+        SourceInput("fixture:second", "Available", 1, True),
+    ]
+    records = [
+        fingerprint_task_spec(source_id="fixture:first", task_id="mapped", tc_spec=canonical),
+        fingerprint_task_spec(source_id="fixture:second", task_id="mapped-repackaged", tc_spec=repackaged),
+    ]
+    duplicate_map = write_duplicate_map_artifacts(
+        build_duplicate_map(load_id="fixture-load", sources=sources, records=records), tmp_path / "dedup"
+    )
+    mapped_settings = settings.model_copy(update={"version": "2026.12.22.1"})
+    mapped_step = task_selection_step(
+        curated,
+        mapped_settings,
+        ArtifactStep.adopt("cross-source-dedup/fixture", "2026.12.22.1", duplicate_map.duplicate_map_uri),
+    )
+    map_output = Path(run(mapped_step)[0].path)
+    assert {task.id for task in read_tasks(map_output / TRAIN_FILENAME)} == {"mapped"}
+    assert json.loads((map_output / SUMMARY_FILENAME).read_text())["source_counts"]["fixture:second"]["duplicate"] == 1
+    assert (
+        task_selection_step(curated, settings).fingerprint()
+        != task_selection_step(
+            curated,
+            mapped_settings,
+            ArtifactStep.adopt("cross-source-dedup/fixture", "2026.12.22.1", duplicate_map.duplicate_map_uri),
+        ).fingerprint()
+    )
 
 
 def test_grader_admission_preserves_published_selection_fingerprints():
