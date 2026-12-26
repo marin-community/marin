@@ -430,6 +430,7 @@ class Preset:
     data_settings: frozenset[str] = frozenset()
     tasks: str
     model: ArtifactHfModel
+    default_export_marker: str | None = None
     default_draft: Draft | None = None
     optional_drafts: tuple[Draft, ...] = ()
     evaluations: tuple[Evaluation, ...]

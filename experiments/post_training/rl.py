@@ -1363,11 +1363,12 @@ def command(
                 gate=rl_gate.gate_step(preset, run.runs, inputs=run.inputs, cohort=cohort, group_name=run.group_name),
             )
         model = preset.model
+        export_marker = preset.default_export_marker or table.default_export_marker
         if (
-            table.default_export_marker is not None
+            export_marker is not None
             and run.inputs.init is None
             and (run.inputs.resume is None or run.inputs.resume.model is None)
-            and not (StoragePath(model.step.path()) / table.default_export_marker).exists()
+            and not (StoragePath(model.step.path()) / export_marker).exists()
         ):
             sft_hint = "Build it with --sft PRESET or use" if sft_presets is not None else "Use"
             raise click.BadParameter(

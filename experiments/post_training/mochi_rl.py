@@ -426,6 +426,53 @@ _BIG_MOCHI = _mochi_agentic_preset(
     calibforge_session=_CalibforgeSession(total_turn_timeout=45 * 60, attempt_timeout=60 * 60),
 )
 
+_SFT2_GROUPS = {
+    _CALIBFORGE_FAMILY: 9,
+    "goedel": 9,
+    "math_tir": 9,
+    "polaris": 10,
+    "reasoning_gym": 9,
+    _SWE_REBENCH_FAMILY: 9,
+    "systemverilog": 9,
+}
+_SFT2_BATCH_SIZE = sum(_SFT2_GROUPS.values())
+_SFT2_LAYOUT = replace(
+    _BIG_MOCHI.recipe.layout,
+    priority="batch",
+    workload=_BIG_MOCHI.recipe.layout.workload.with_batches(
+        {"train_batch_size": _SFT2_BATCH_SIZE, "policy_mini_batch_size": _SFT2_BATCH_SIZE}
+    ),
+)
+_SFT2_RECIPE = replace(
+    _BIG_MOCHI.recipe,
+    layout=_SFT2_LAYOUT,
+    config=_BIG_MOCHI.recipe.config.merge(
+        RecipePatch(
+            environment=sections.Environment(
+                task_sessions={"task_spec": {"online_setup_families": [*_ONLINE_SETUP_FAMILIES, "systemverilog"]}}
+            )
+        )
+    ),
+)
+_SFT2 = replace(
+    _BIG_MOCHI.with_updates(50),
+    name="mochi-sft2-rl",
+    model=replace(
+        _MODEL,
+        step=ArtifactStep.adopt(
+            "models/mochi-sft2/ricardo-lean-repair-books/step-404731",
+            "2026.12.21",
+            "s3://marin-us-east-08a/marin/models/mochi-sft2/ricardo-lean-repair-books/step-404731/hf",
+            read_only=True,
+        ),
+    ),
+    default_export_marker="model.safetensors.index.json",
+    tasks=task_set_ref("mochi-sft2-rl"),
+    recipe=_SFT2_RECIPE,
+    rack_recipes={3: _SFT2_RECIPE},
+    batch_mix=BatchMix({family: Fraction(groups, _SFT2_BATCH_SIZE) for family, groups in _SFT2_GROUPS.items()}),
+)
+
 _RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"
 _RL_ABLATIONS_MOCHI_DEFAULT = _mochi_agentic_preset(
     _BIG_MOCHI_CORE,
@@ -443,6 +490,7 @@ MOCHI = ModelPresets(
     model="mochi",
     presets=(
         _BIG_MOCHI,
+        _SFT2,
         _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,
