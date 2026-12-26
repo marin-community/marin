@@ -10,7 +10,7 @@ import pytest
 
 from levanter.layers.stacked import ArrayStacked
 from levanter.layers.scan_checkpoint import ScanCheckpointPolicy
-from levanter.utils.tree_utils import scan_aware_tree_map
+from levanter.optim.util import scan_aware_tree_map
 
 
 def test_array_stacked_fold_scan_and_layer_access_parity():

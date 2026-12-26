@@ -576,6 +576,8 @@ class Trainer(Section):
     eval_batch_size: PositiveInt = field(1024)
     eval_num_prompts: PositiveInt | None = field(None)
     "Deterministically sample this many validation prompts. Null evaluates the\ncomplete validation dataset."
+    overlap_eval_with_rollouts: bool = field(False)
+    "Let active training requests finish alongside evaluation while new dispatch stays paused."
     eval_before_train: bool = field(True)
     eval_interval: int = field(5)
     preflight_gate: PreflightGate = Field(default_factory=PreflightGate)
@@ -675,6 +677,9 @@ class LoopJudge(Section):
     reward_floor: float = field(-2.0)
     "Terminal-reward floor for judged failed rows; 0 disables the floor."
     max_concurrent: PositiveInt = field(4)
+    judge_masked_timeouts: bool = field(False)
+    """Judge a masked wall-clock timeout and un-mask it when the verdict flags a loop; requires whole-trajectory
+    projection."""
 
 
 class Family(Section):
@@ -731,6 +736,16 @@ class ReasoningSpan(Section):
     each span goes wrong, or charges the reward when a violation has no such token."""
 
 
+class ClosureCompiler(Section):
+    enabled: bool = field(False)
+    "Failed-only token penalties; max_penalty=0 collects diagnostics without charging them."
+    markup_weight: int | float = field(0.25)
+    json_weight: int | float = field(0.25)
+    schema_weight: int | float = field(0.15)
+    stray_weight: int | float = field(0.1)
+    max_penalty: int | float = field(1.0)
+
+
 class TrajectoryRewardShaping(Section):
     schema_version: int = field(3)
     enabled: bool = field(False)
@@ -740,6 +755,7 @@ class TrajectoryRewardShaping(Section):
     overlong: Overlong = Field(default_factory=Overlong)
     successful_length: SuccessfulLength = Field(default_factory=SuccessfulLength)
     reasoning_span: ReasoningSpan = Field(default_factory=ReasoningSpan)
+    closure_compiler: ClosureCompiler = Field(default_factory=ClosureCompiler)
 
 
 class Generator(Section):
@@ -826,6 +842,8 @@ class Environment(Section):
 
 
 class RolloutWorkers(Section):
+    placement: Literal["driver", "spread"] = field("driver")
+    "Pin workers to the driver or spread them across Ray nodes with a shared trainer.export_path."
     num_workers: int = field(4)
     cpus_per_worker: int = field(8)
     executor_threads: int = field(256)
@@ -845,7 +863,7 @@ class TrajectoryRunner(Section):
     max_concurrent_training_machine_tasks: PositiveInt | None = field(None)
     "Training machine trajectories across the rollout worker pool, with at least one slot per worker."
     rollout_workers: RolloutWorkers = Field(default_factory=RolloutWorkers)
-    "One worker pool executes all task families on the trainer's node."
+    "One worker pool executes all task families."
 
 
 class RecipeSections(Section):

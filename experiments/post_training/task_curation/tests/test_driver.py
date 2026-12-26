@@ -21,6 +21,7 @@ from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import HostImage, Mount, NetworkPolicy
 from taskcompendium.pipeline.controls import control_machine_spec
 from taskcompendium.pipeline.inputs import SourceFormat
+from taskcompendium.pipeline.models import Controls
 from taskcompendium.runtime.environment import resolve_host_environment
 from taskcompendium.runtime.local import LocalRuntime, local_runtime
 from zephyr.readers import load_parquet
@@ -139,7 +140,7 @@ def test_local_environments_grade_in_the_worker_with_the_runtime_built_from_thei
     monkeypatch.setattr(LocalRuntime, "ensure_built", lambda self: self.root.mkdir(parents=True))
     requirements = environment_requirements(environment, artifact)
 
-    spec = resolve_host_environment(requirements, control_machine_spec(requirements, 2048), {})
+    spec = resolve_host_environment(requirements, control_machine_spec(requirements, Controls(memory_mb=2048)), {})
     runtime = local_runtime(artifact.lock_url)
     request.addfinalizer(lambda: shutil.rmtree(runtime.root, ignore_errors=True))
     assert runtime.root.is_dir()

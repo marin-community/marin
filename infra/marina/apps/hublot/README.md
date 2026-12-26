@@ -9,16 +9,42 @@ by cluster. If automatic lookup fails, try the run's UTC start date. Links
 opened with a date keep it in the URL. If a name matches multiple executions,
 choose one by cluster and job. The time bar controls the chart range.
 
-For active runs, **Overview** checks Finelog every 15 seconds. The dot beside
-**Live** turns into a spinner during each check. Select a time range or pause
-to inspect it. Choose **Follow latest** to resume. **Stale** means a read
-failed, a check is overdue or telemetry has gone quiet.
+Switching panes keeps the current run in tab memory for up to an hour.
+You can return to your charts, buffer position and last rollout page.
+Hidden panes stop polling. **Open run** starts a fresh read. Reloading
+or closing the tab clears the data.
+
+For active runs, **Overview** checks Finelog every 15 seconds after the
+previous check finishes. **Checked** shows the last successful check.
+**Latest activity** shows when the run last reported work. A worker
+snapshot alone leaves that time unchanged. **Partial** means some chart
+data or timings are outstanding. Older curves stay visible while Hublot
+updates them. A failed check, 45 seconds without a successful check or
+two minutes of quiet telemetry marks the display **Stale**. Select a point
+or range to pause. Choose **Follow latest** to resume.
+
+When workers report unfinished responses, open the active count to see
+each task family's count and oldest age at the last snapshot. Each response
+counts once through retries and individual grading. A complete empty
+snapshot means idle. Missing workers or runs without this signal show
+unknown. Snapshots over a minute old are stale and drop out after five
+minutes. These ages cover the whole response. Completion events alone
+cannot tell which tool or model call is still running.
+
+In Rollouts on the graph, **Batch failures** shows submission failures and
+their share of training trials. **Submission failure %** plots that share.
+Hublot matches the count to one trial total from the same producer, step
+and payload kind. A missing, zero or ambiguous total leaves a gap. The
+evaluation summary uses attempts from the corresponding evaluations.
 
 Select a stage or stream to open its inspector. Select a batch wait in the
 Trainer card to focus the shared time range. Inference shows request counts,
 KV cache usage, and mean prefill and decode time per finished request when
 those samples are available. Model input and Model output show fleet token
-rates. Select **Per GPU** when the configured inference GPU count is available.
+rates. Prefill input counts prompt tokens, including cached tokens. Decode
+counts generated tokens. **Per GPU** divides the fleet rates or the number
+of running requests by the configured inference GPU count. A missing or
+inconsistent count hides this option.
 The graph samples fleet request counts and token rates automatically for the
 selected time range. The Inference chart reuses those counts and samples timing
 or KV cache usage when you select that tab. Each sampled point covers up to
@@ -30,10 +56,25 @@ Select ten minutes or less for 10-second points and per-engine charts.
 Checkpoint and evaluation bands use the trainer's logged timer names and durations.
 White chart backgrounds mark gaps between recorded phases.
 
+## Buffer
+
+Open **Buffer** or choose **Replay rollout buffer** in Trainer. Scrub the
+timeline or pick a step. **Wait starts** shows which groups are missing.
+**Just before** and **Just after** show the batch leaving at admission.
+Each bar division represents one batch quota. Policy age is the next batch step
+minus the dispatch policy step. Groups held for later batches cannot fill
+the next one. Outstanding leases span all batches.
+
+Replay uses recorded SkyRL buffer snapshots for rolling and full-batch
+runs. It shows up to seven days and leaves gaps where readings are missing.
+Without snapshots, buffer counts are unknown. Scrubbing pauses refresh.
+**Return to live** and **Check latest** reread the window for late snapshots.
+
 ## Rollouts
 
 **Rollouts** checks the archive every 10 seconds while you follow an active
-run. An attempt may finish long before it appears here. The worker can wait
+run. An unchanged archive commit keeps the current table in place. A new
+commit refreshes the selected page. An attempt may finish long before it appears here. The worker can wait
 for the other samples in its group and for grading before saving the group.
 
 Moving over the rows or using the table pauses updates. A shared link opens
@@ -70,8 +111,10 @@ Select a match to open the exact field in the stored JSON.
 
 Marina authorizes access to the named app and proxies its read API. Hublot
 looks up the controller start and end first. It reads settings and recorded
-phases for the resolved window of 10 seconds to 7 days. Rollout metrics load
-after the timeline. Wide windows show counts, rates, and mean durations in
+phases for the resolved window of 10 seconds to 7 days.
+Live checks pick up delayed records even when the latest timestamp
+stays fixed. Rollout metrics load after the timeline. Wide windows
+show counts, rates, and mean durations in
 time buckets. A finished attempt can add activity to earlier buckets. Hublot
 shows idle buckets between recorded attempts once the rollout pages finish.
 Zooming keeps cached rollout points visible while Hublot reads the selected
@@ -84,9 +127,9 @@ The graph reads up to
 twelve short slices, starting near recent activity. Open charts can read
 more samples while waiting for detail, up to 72 slices per overview.
 The first request reads up to four slices. Later requests read up to twelve
-and skip the intervening data. Background detail reads requests and token
-rates before inference timing and KV cache. Opening a tab brings its metrics
-forward in the queue. Selections over two hours start with a 20-minute page.
+and skip the intervening data. Request counts and token rates load
+automatically. Opening the timing or KV cache tab requests those counters.
+Selections over two hours start with a 20-minute page.
 Later pages cover up to two hours. Charts fill in as each page arrives.
 Each Marina worker runs one Hublot read at a time and waits at least two seconds
 after a background read before accepting another. Detail uses time buckets

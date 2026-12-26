@@ -5,12 +5,11 @@
 
 import logging
 import math
-import os
 import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 from concurrent.futures import wait
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
@@ -21,22 +20,22 @@ from typing import Annotated, Any, Literal, Protocol, TypedDict, cast
 from botocore.exceptions import BotoCoreError, ClientError
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Body, Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from finelog.client import LogClient, StatsError
 from finelog.client.log_client import LOG_NAMESPACE
 from finelog.errors import NamespaceNotFoundError, SchemaValidationError
 from finestore.reader import ReadView
 from marina.apps import Services
-from marina.discovery import resolve_internal_ip
+from marina.finelog_auth import finelog_auth_cache_key, finelog_jwt_interceptors, finelog_url_from_env
 from marina.process_cache import process_cache
-from rigging.connect import IapAuth, parse_transport
-from rigging.credentials import iap_provider_for
+from pydantic import StrictInt
+from rigging.connect import parse_transport
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
-from . import archive, queries, rollouts
-from .project import driver_facts, run_facts, telemetry_rows
+from . import archive, output, queries, rollouts
+from .project import driver_facts, response_activity, run_facts, telemetry_rows
 from .queries import Execution, Window
 from .query_contract import (
     BACKGROUND_READ_PAUSE_MS,
@@ -48,6 +47,7 @@ from .query_contract import (
     FLEET_CARD,
     INFERENCE_TAB_GROUPS,
     MAX_OVERVIEW_MS,
+    MAX_WINDOW_ROWS,
     METRIC_POINTS,
     MIN_SUMMARY_BUCKET_MS,
     MIN_WINDOW_MS,
@@ -74,19 +74,22 @@ ARCHIVE_STARTUP_WINDOW_MS = 20 * MINUTE_MS
 INDEX_WAIT = 20
 MAX_ROLLOUT_ID_LENGTH = 1024
 MAX_ROLLOUT_PAGE_SIZE = 100
+BUFFER_PAGE_SIZE = 2048
 MAX_SAFE_INTEGER = 2**53 - 1
+# Finelog reserves negative sequence numbers for migrated telemetry.
+MIN_SEQ = -(2**63)
+MAX_SEQ = 2**63 - 1
 SUMMARY_SCAN_MS = 4 * 60 * MINUTE_MS
 BACKGROUND_SUMMARY_SCAN_MS = 60 * MINUTE_MS
 INFERENCE_TAB_FIRST_PAGE_MS = 20 * MINUTE_MS
 INFERENCE_TAB_SCAN_MS = 120 * MINUTE_MS
-MAX_WINDOW_ROWS = 108_000
 MAX_PAGE_QUERIES = 24
 MAX_RESPONSE_BYTES = 24 * 1024 * 1024
 # Leave time for Marina to encode the response before Cloud Run's 60-second deadline.
 READ_BUDGET = 50
 RPC_TIMEOUT = 22
-DISCOVERY_TIMEOUT = 5
 NO_STORE = {"Cache-Control": "private, no-store"}
+MISSING_FINELOG_URL_ERROR = "Finelog URL is not configured; set HUBLOT_FINELOG_URL or MARINA_FINELOG_URL"
 
 type RunChoice = dict[str, str | int | None]
 
@@ -155,6 +158,10 @@ class RunMatch:
     last_ms: int
     start_ms: int | None
     end_ms: int | None
+    observations: int | None = None
+    cursor_seq: int | None = None
+    appended: int | None = None
+    changed_ms: int | None = None
 
     @property
     def execution(self) -> Execution:
@@ -181,22 +188,18 @@ class RunError(Exception):
         self.retry_after = retry_after
 
 
-def _connect(url: str | None, timeout_ms: int = RPC_TIMEOUT * 1000) -> LogClient:
-    if url:
-        if url.startswith("cf-access+https://"):
-            parsed = parse_transport(url)
-            return LogClient.connect(
-                url.removeprefix("cf-access+"), timeout_ms=timeout_ms, interceptors=parsed.auth.interceptors()
-            )
-        interceptors = IapAuth(iap_provider_for("marin")).interceptors() if url.startswith("iap+") else ()
-        return LogClient.connect(url.removeprefix("iap+"), timeout_ms=timeout_ms, interceptors=interceptors)
-
-    def resolve(_endpoint: str) -> str:
-        # Same hub and internal discovery as Zephyr.
-        ip = resolve_internal_ip("hai-gcp-models", "us-central1-a", "name = finelog-marin", timeout=DISCOVERY_TIMEOUT)
-        return f"http://{ip}:10001"
-
-    return LogClient.connect("finelog-marin", resolver=resolve, timeout_ms=timeout_ms)
+def _connect(
+    url: str,
+    timeout_ms: int = RPC_TIMEOUT * 1000,
+    *,
+    jwt_interceptors: tuple = (),
+) -> LogClient:
+    if url.startswith("cf-access+https://"):
+        parsed = parse_transport(url)
+        return LogClient.connect(
+            url.removeprefix("cf-access+"), timeout_ms=timeout_ms, interceptors=parsed.auth.interceptors()
+        )
+    return LogClient.connect(url, timeout_ms=timeout_ms, interceptors=jwt_interceptors)
 
 
 def _requested_window(start: str | None, end: str | None) -> Window | None:
@@ -261,8 +264,8 @@ def _lifecycle_matches(read: ReadRows, run: str, search: Window) -> list[RunMatc
 
 def _older_attempt_windows(read: ReadRows, run: str, recent: Window) -> tuple[Window, ...]:
     history = Window(ATTEMPT_HISTORY_START_MS, recent.end)
-    # Allow the recent activity read and a fresh endpoint lookup if the archive fails.
-    [bounds] = read(queries.attempt_bounds_sql(run, history), 1, reserve_seconds=RPC_TIMEOUT + DISCOVERY_TIMEOUT + 1)
+    # Allow the recent activity read if the archive fails.
+    [bounds] = read(queries.attempt_bounds_sql(run, history), 1, reserve_seconds=RPC_TIMEOUT + 1)
     started, finished = bounds["start_ms"], bounds["end_ms"]
     if started is None or started - ATTEMPT_MARGIN_MS >= recent.start:
         return ()
@@ -286,7 +289,7 @@ def _merge_runs(earlier: list[RunMatch], later: list[RunMatch]) -> list[RunMatch
             starts = [stamp for stamp in (previous.start_ms, match.start_ms) if stamp is not None]
             ends = [stamp for stamp in (previous.end_ms, match.end_ms) if stamp is not None]
             match = replace(
-                previous,
+                match,
                 run_id=match.run_id or previous.run_id,
                 first_ms=min(previous.first_ms, match.first_ms),
                 last_ms=max(previous.last_ms, match.last_ms),
@@ -297,7 +300,9 @@ def _merge_runs(earlier: list[RunMatch], later: list[RunMatch]) -> list[RunMatch
     return sorted(matches.values(), key=lambda match: match.last_ms, reverse=True)
 
 
-def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
+def _matches_with_activity(
+    read: ReadRows, run: str, search: Window, lifecycle: list[RunMatch], after_seq: int = 0
+) -> list[RunMatch]:
     if len(lifecycle) > 1:
         return lifecycle
     if lifecycle:
@@ -307,15 +312,17 @@ def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: 
         run = match.execution.link_id
         if match.start_ms is not None:
             search = Window(max(search.start, match.start_ms), search.end)
-    activity = [RunMatch(**row) for row in read(queries.activity_sql(run, search), queries.CHOICE_LIMIT + 1)]
+    activity = [RunMatch(**row) for row in read(queries.activity_sql(run, search, after_seq), queries.CHOICE_LIMIT + 1)]
     return _merge_runs(lifecycle, activity) if lifecycle else activity
 
 
-def _matches_with_archive(read: ReadRows, run: str, recent: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
+def _matches_with_archive(
+    read: ReadRows, run: str, recent: Window, lifecycle: list[RunMatch], after_seq: int
+) -> list[RunMatch]:
     try:
         windows = _older_attempt_windows(read, run, recent)
     except (StatsError, ConnectError, OSError, RuntimeError, RunError) as error:
-        matches = _matches_with_activity(read, run, recent, lifecycle)
+        matches = _matches_with_activity(read, run, recent, lifecycle, after_seq)
         if not matches:
             raise
         logger.warning("Hublot archive lookup failed (%s). Using recent SkyRL records.", type(error).__name__)
@@ -325,13 +332,13 @@ def _matches_with_archive(read: ReadRows, run: str, recent: Window, lifecycle: l
     historical: list[RunMatch] = []
     for window in windows:
         historical = _merge_runs(historical, _lifecycle_matches(read, run, window))
-    matches = _matches_with_activity(read, run, windows[-1], _merge_runs(historical, lifecycle))
+    matches = _matches_with_activity(read, run, windows[-1], _merge_runs(historical, lifecycle), after_seq)
     if len(matches) == 1 and matches[0].end_ms is None and windows[-1].end < recent.end:
-        matches = _matches_with_activity(read, run, recent, matches)
+        matches = _matches_with_activity(read, run, recent, matches, after_seq)
     return matches
 
 
-def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
+def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None, after_seq: int = 0) -> RunMatch:
     exact = queries.is_execution_id(run)
     if exact and date_hint and search.end - search.start > DAY_MS:
         # A run that ended on its start date needs only one day of records.
@@ -345,9 +352,9 @@ def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str 
     lifecycle = _lifecycle_matches(read, run, search) if exact else []
     matches: list[RunMatch] = []
     if exact and date_hint is None and (not lifecycle or (len(lifecycle) == 1 and lifecycle[0].start_ms is None)):
-        matches = _matches_with_archive(read, run, search, lifecycle)
+        matches = _matches_with_archive(read, run, search, lifecycle, after_seq)
     if not matches:
-        matches = _matches_with_activity(read, run, search, lifecycle)
+        matches = _matches_with_activity(read, run, search, lifecycle, after_seq)
 
     if not matches:
         if date_hint:
@@ -370,12 +377,23 @@ def _read_timeout() -> RunError:
 
 
 def _phase_cursor(value: str, visible: Window) -> tuple[int, int]:
-    match = re.fullmatch(r"([0-9]{13}):([0-9]{1,19})", value)
+    match = re.fullmatch(r"([0-9]{13}):(-?[0-9]{1,19})", value)
     if match:
         timestamp, seq = map(int, match.groups())
-        if visible.start - COUNTER_MARGIN_MS <= timestamp < visible.end + SPAN_LOOKAHEAD_MS:
+        if (
+            MIN_SEQ <= seq <= MAX_SEQ
+            and visible.start - COUNTER_MARGIN_MS <= timestamp < visible.end + SPAN_LOOKAHEAD_MS
+        ):
             return timestamp, seq
     raise RunError(400, "Use Hublot's next phase cursor to continue reading the timeline.")
+
+
+def _trim_page(rows: list[dict[str, Any]], size: int) -> tuple[int, int] | None:
+    """Drop the extra row and return the last included row's cursor when more follow."""
+    if len(rows) <= size:
+        return None
+    rows.pop()
+    return rows[-1]["timestamp_ms"], rows[-1]["seq"]
 
 
 def _read_telemetry(
@@ -403,13 +421,10 @@ def _read_telemetry(
             continue
         if len(samples) > remaining:
             raise _window_too_large()
-        if len(samples) < limit:
-            rows.extend(samples)
-            return TelemetryRead(rows)
-        samples.pop()
+        after = _trim_page(samples, limit - 1)
         rows.extend(samples)
-        last = samples[-1]
-        after = (last["timestamp_ms"], last["seq"])
+        if after is None:
+            return TelemetryRead(rows)
         if card == queries.PHASES_VIEW:
             return TelemetryRead(rows, f"{after[0]}:{after[1]}")
     raise _window_too_large()
@@ -441,7 +456,7 @@ def _read_driver(
     return driver_facts(rows)
 
 
-def _run_metadata(resolved: RunMatch) -> dict[str, Any]:
+def _run_metadata(resolved: RunMatch, read: ReadRows | None = None) -> dict[str, Any]:
     execution = resolved.execution
     start, end = resolved.start_ms, resolved.end_ms
     first = start if start is not None else resolved.first_ms
@@ -450,7 +465,22 @@ def _run_metadata(resolved: RunMatch) -> dict[str, Any]:
     newest = (end if end is not None else resolved.last_ms) + 1
     earliest = max(first, newest - MAX_OVERVIEW_MS)
     visible = Window(earliest, max(newest, earliest + MIN_WINDOW_MS))
+    activity = None
+    if read is not None and end is None:
+        now = int(time.time() * 1000)
+        recent = Window(now - 5 * MINUTE_MS, now)
+        try:
+            activity = response_activity(read(queries.response_activity_sql(execution, recent), 1))
+        except (StatsError, ConnectError, OSError, RunError) as error:
+            logger.warning("Could not read worker activity (%s)", type(error).__name__)
+            activity = {"unavailable": True}
     return {
+        "latest_ms": newest - 1,
+        "activity": activity,
+        "cursor": str(resolved.cursor_seq) if resolved.cursor_seq is not None else None,
+        "observations": resolved.observations,
+        "appended": resolved.appended,
+        "changed_ms": resolved.changed_ms,
         "deployment": "marin",
         "namespace": queries.NAMESPACE,
         "window": visible.as_dict(),
@@ -583,13 +613,20 @@ def _summary_rows(read: ReadRows, sql: str, max_rows: int) -> list[SummaryRow]:
 
 
 def _read_metrics(
-    read: ReadRows, execution: Execution, visible: Window, card: str, after: int | None, *, background: bool
+    read: ReadRows,
+    execution: Execution,
+    visible: Window,
+    card: str,
+    after: int | None,
+    *,
+    background: bool,
+    since: int | None,
 ) -> JSONResponse:
     duration = visible.end - visible.start
     summary_only = card == FLEET_CARD or card in INFERENCE_TAB_GROUPS
     if card == DISPATCH_DETAIL_CARD or (not summary_only and duration <= RAW_METRIC_WINDOW_MS and after is None):
         try:
-            result = _read_telemetry(read, execution, visible, card)
+            result = _read_telemetry(read, execution, Window(since, visible.end) if since is not None else visible, card)
             return _window_response({"rows": telemetry_rows(result.rows)})
         except RunError as error:
             if card != ROLLOUT_CARD or error.status != 422:
@@ -621,12 +658,18 @@ def _read_metrics(
 
 
 def create_api(_services: Services) -> FastAPI:
-    url = os.environ.get("HUBLOT_FINELOG_URL")
-    return hublot_api(partial(_connect, url), finelog_key=url)
+    url = finelog_url_from_env("HUBLOT_FINELOG_URL")
+    jwt_interceptors = finelog_jwt_interceptors()
+    auth_key = finelog_auth_cache_key()
+    connect = partial(_connect, url, jwt_interceptors=jwt_interceptors) if url else None
+    return hublot_api(connect, finelog_key=(url, auth_key) if url else None)
 
 
 def hublot_api(
-    connect: Callable[[int], LogClient], *, finelog_key: str | None, run_archive: RunArchive | None = None
+    connect: Callable[[int], LogClient] | None,
+    *,
+    finelog_key: Hashable = None,
+    run_archive: RunArchive | None = None,
 ) -> FastAPI:
     """Build the Hublot API.
 
@@ -639,8 +682,10 @@ def hublot_api(
     """
     configure_coreweave_s3()
     api = FastAPI(openapi_url=None)
-    client = process_cache.get_or_create(
-        "hublot.finelog.v1", (finelog_key, RPC_TIMEOUT), lambda: connect(RPC_TIMEOUT * 1000)
+    client = (
+        process_cache.get_or_create("hublot.finelog.v1", (finelog_key, RPC_TIMEOUT), lambda: connect(RPC_TIMEOUT * 1000))
+        if connect is not None
+        else None
     )
     slot = process_cache.get_or_create("hublot.read_slot", (), lambda: threading.BoundedSemaphore(1))
     # Keep a plain, typed record that all loaded app revisions can share.
@@ -662,6 +707,8 @@ def hublot_api(
             if timeout <= 0 or timeout > remaining:
                 raise _read_timeout()
             try:
+                if connect is None or client is None:
+                    raise RuntimeError(MISSING_FINELOG_URL_ERROR)
                 connection = closing(connect(timeout * 1000)) if timeout < RPC_TIMEOUT else nullcontext(client)
                 with connection as query_client:
                     return query_client.query(sql, max_rows=max_rows).to_pylist()
@@ -698,14 +745,26 @@ def hublot_api(
         return JSONResponse(payload, error.status, headers=headers)
 
     @api.get("/run")
-    def get_run(run: str = "", date: str | None = None) -> JSONResponse:
+    def get_run(
+        run: str = "", date: str | None = None, after_seq: int = Query(0, ge=MIN_SEQ, le=MAX_SEQ), overview: bool = False
+    ) -> JSONResponse:
         run = _validated_run_lookup(run)
         if run_archive is not None:
-            return JSONResponse(_run_metadata(run_archive.match(run)), headers=NO_STORE)
+            match = run_archive.match(run)
+            if not overview:
+                return JSONResponse(_run_metadata(match), headers=NO_STORE)
+            try:
+                with finelog_reader() as read:
+                    window = Window(match.first_ms, match.last_ms + 1)
+                    [match] = _matches_with_activity(read, run, window, [match], after_seq)
+                    return JSONResponse(_run_metadata(match, read), headers=NO_STORE)
+            except RunError:
+                # The sidecar can still open its own archive while Finelog is unavailable.
+                return JSONResponse({**_run_metadata(match), "activity": {"unavailable": True}}, headers=NO_STORE)
         search = _search_window(date)
         with finelog_reader() as read:
-            match = _resolve_execution(read, run, search, date)
-        return JSONResponse(_run_metadata(match), headers=NO_STORE)
+            match = _resolve_execution(read, run, search, date, after_seq)
+            return JSONResponse(_run_metadata(match, read if overview else None), headers=NO_STORE)
 
     def resolve_archive_view(lookup: rollouts.RunLookup) -> ReadView | None:
         run, date, commit_id = lookup
@@ -718,7 +777,7 @@ def hublot_api(
             root = _rollout_archive_path(read, match, int(time.time() * 1000))
         return archive.open_archive(root, commit_id=commit_id) if root is not None else None
 
-    def prepare_rollouts(lookup: rollouts.RunLookup) -> rollouts.RolloutSummary | JSONResponse:
+    def prepare_rollouts(lookup: rollouts.RunLookup, known_commit: str | None) -> rollouts.RolloutSummary | JSONResponse:
         def build(previous: rollouts.RolloutSummary | None) -> rollouts.RolloutSummary | None:
             with _archive_errors():
                 if previous is None:
@@ -742,6 +801,8 @@ def hublot_api(
         index = pending.result()
         if index is None:
             return JSONResponse({"state": "absent"}, headers=NO_STORE)
+        if known_commit == index.commit_id:
+            return JSONResponse({"state": "unchanged"}, headers=NO_STORE)
         return index
 
     def rollout_response(index: rollouts.RolloutSummary, page: rollouts.RolloutPage | rollouts.TaskPage) -> JSONResponse:
@@ -758,13 +819,14 @@ def hublot_api(
     @api.get("/rollout-tasks")
     def get_rollout_tasks(
         lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
+        known_commit: str | None = Query(None, min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
         q: str = Query("", max_length=ROLLOUT_SEARCH_MAX_LENGTH),
         sort: RolloutTaskSort = RolloutTaskSort.FAILURES,
         order: Literal["asc", "desc"] = "desc",
         offset: int = Query(0, ge=0, le=MAX_SAFE_INTEGER),
         limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=MAX_ROLLOUT_PAGE_SIZE),
     ) -> JSONResponse:
-        index = prepare_rollouts(lookup)
+        index = prepare_rollouts(lookup, known_commit)
         if isinstance(index, JSONResponse):
             return index
         with _archive_errors():
@@ -777,13 +839,14 @@ def hublot_api(
         task: str | None = None,
         phase: Literal["train", "eval"] = "train",
         evaluation: str | None = None,
+        known_commit: str | None = Query(None, min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
         q: str = Query("", max_length=ROLLOUT_SEARCH_MAX_LENGTH),
         sort: RolloutSort = RolloutSort.FINISHED_AT_MS,
         order: Literal["asc", "desc"] = "desc",
         offset: int = Query(0, ge=0, le=MAX_SAFE_INTEGER),
         limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=MAX_ROLLOUT_PAGE_SIZE),
     ) -> JSONResponse:
-        index = prepare_rollouts(lookup)
+        index = prepare_rollouts(lookup, known_commit)
         if isinstance(index, JSONResponse):
             return index
         with _archive_errors():
@@ -802,20 +865,39 @@ def hublot_api(
             )
             return rollout_response(index, page)
 
+    def rollout_view(lookup: rollouts.RunLookup, attempt: str) -> ReadView:
+        if run_archive is not None and run_archive.attempt_id not in (None, attempt):
+            raise RunError(404, "This rollout was not found in the selected archive.")
+        view = indexes.prepared_view(lookup) or resolve_archive_view(lookup)
+        if view is None:
+            raise RunError(404, "No FineStore rollout archive was found for this run.")
+        return view
+
+    @api.post("/decode")
+    def decode_output(
+        lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
+        ids: Annotated[list[StrictInt], Body(min_length=1, max_length=262_144)],
+        attempt: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
+    ) -> JSONResponse:
+        if lookup.commit_id is None:
+            raise RunError(400, "Decode output from a saved snapshot.")
+        # Reuse the IDs already in the browser instead of rereading a whole conversation.
+        with _archive_errors():
+            view = rollout_view(lookup, attempt)
+            try:
+                text = output.decode(view, attempt, ids)
+            except output.DecodeError as error:
+                raise RunError(422, str(error)) from error
+            return JSONResponse({"text": text}, headers=NO_STORE)
+
     @api.get("/rollout")
     def get_rollout(
         lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
         attempt: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
         rollout: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
     ) -> JSONResponse:
-        if run_archive is not None and run_archive.attempt_id not in (None, attempt):
-            raise RunError(404, "This rollout was not found in the selected archive.")
         with _archive_errors():
-            view = indexes.prepared_view(lookup)
-            if view is None:
-                view = resolve_archive_view(lookup)
-                if view is None:
-                    raise RunError(404, "No FineStore rollout archive was found for this run.")
+            view = rollout_view(lookup, attempt)
             record = archive.read_rollout(view, attempt_id=attempt, rollout_id=rollout)
             if record is None:
                 raise RunError(404, "This rollout was not found in the selected archive.")
@@ -833,6 +915,27 @@ def hublot_api(
                 headers=NO_STORE,
             )
 
+    @api.get("/buffer")
+    def get_buffer(
+        run: str = "",
+        start: str | None = Query(None, alias="from"),
+        end: str | None = Query(None, alias="to"),
+        cursor: str | None = None,
+    ) -> JSONResponse:
+        execution, visible = _metrics_scope(run, start, end, None, run_archive)
+        after = _phase_cursor(cursor, visible) if cursor is not None else None
+        with finelog_reader() as read:
+            page = read(queries.buffer_sql(execution, visible, BUFFER_PAGE_SIZE + 1, after), BUFFER_PAGE_SIZE + 1)
+        following = _trim_page(page, BUFFER_PAGE_SIZE)
+        return _window_response(
+            {
+                "rows": [row["body_json"] for row in page if not row["ended"]],
+                "through": page[-1]["timestamp_ms"] if page else None,
+                "next": f"{following[0]}:{following[1]}" if following else None,
+                "ended": any(row["ended"] for row in page),
+            }
+        )
+
     @api.get("/window")
     def get_window(
         run: str = "",
@@ -840,6 +943,7 @@ def hublot_api(
         end: str | None = Query(None, alias="to"),
         card: str | None = None,
         after: int | None = None,
+        since: int | None = None,
         run_start: int | None = None,
         run_end: int | None = None,
         background: bool = False,
@@ -847,12 +951,15 @@ def hublot_api(
         phase_cursor: str | None = None,
     ) -> JSONResponse:
         execution, visible = _metrics_scope(run, start, end, card, run_archive)
+        if since is not None and not visible.start <= since < visible.end:
+            raise RunError(400, "Refresh from inside the selected window.")
         with finelog_reader(background=background) as read:
             if card is not None:
-                return _read_metrics(read, execution, visible, card, after, background=background)
+                return _read_metrics(read, execution, visible, card, after, background=background, since=since)
             phases = view == queries.PHASES_VIEW
             cursor = _phase_cursor(phase_cursor, visible) if phases and phase_cursor is not None else None
-            result = _read_telemetry(read, execution, visible, view if phases else None, cursor)
+            tail = Window(since, visible.end) if since is not None else visible
+            result = _read_telemetry(read, execution, tail, view if phases else None, cursor)
             payload: dict[str, Any] = {"rows": telemetry_rows(result.rows)}
             if phases:
                 payload["nextPhase"] = result.next_phase
