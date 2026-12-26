@@ -175,6 +175,7 @@ class SourceOrigin(StrEnum):
     IMOBENCH = "IMOBench"
     LEGO_X = "Lego-X"
     LITE_CODER = "Lite-Coder"
+    LLM4BINARY = "LLM4Binary"
     LM_EVAL = "lm-eval"
     LIVECODEBENCH = "LiveCodeBench"
     LIVECODEBENCH_PRO = "LiveCodeBench-Pro"
