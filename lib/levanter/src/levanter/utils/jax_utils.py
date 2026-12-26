@@ -25,26 +25,12 @@ T = TypeVar("T", bound=PyTree)
 L = TypeVar("L")
 
 
-def jnp_to_python(a: jnp.ndarray):
-    if isinstance(a, (float, int)):
-        return float(a)
-    elif a.shape == () or a.shape == (1,):
-        return a.item()
-    else:
-        return a.tolist()
-
-
 @contextlib.contextmanager
 def use_cpu_device():
     """Temporarily sets the default device to CPU"""
     cpu = jax.local_devices(backend="cpu")[0]
     with jax.default_device(cpu):
         yield cpu
-
-
-def is_inside_jit():
-    """Returns True if we're currently inside a jit"""
-    return isinstance(jnp.zeros(()), jax.core.Tracer)
 
 
 def _flatten_axis_resource(axis_resource: Any) -> tuple[str, ...]:
