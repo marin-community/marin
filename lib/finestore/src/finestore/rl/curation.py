@@ -236,6 +236,8 @@ class SourceOrigin(StrEnum):
     DATTASID = "dattasid"
     VINOD_ANBALAGAN = "vinod-anbalagan"
     BYTEDANCE_SEED = "ByteDance-Seed"
+    WANGLAB = "wanglab"
+    ABACHAA = "abachaa"
     ALIBABA_NLP = "Alibaba-NLP"
     ARTILLERYWU = "artillerywu"
     CYBERAGENT = "cyberagent"
