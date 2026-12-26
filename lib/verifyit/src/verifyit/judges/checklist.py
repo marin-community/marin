@@ -3,14 +3,13 @@
 
 """Judge a reply against a rubric of independent yes or no criteria."""
 
-import json
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Sequence
 
 from verifyit.judges import JUDGE_REQUEST_TIMEOUT
 from verifyit.spec import RUBRIC_CHECKLIST, EmptyOutputPolicy, JudgeSpec, StripReasoningBlocks
 
 CHECKLIST_CONTEXT = "checklist_context.json"
+"""The default path of the context a caller stages: the conversation and the criteria as source data."""
 
 
 def checklist_criteria(criteria: Sequence[tuple[str, str]]) -> tuple[str, ...]:
@@ -34,34 +33,21 @@ def checklist_criteria(criteria: Sequence[tuple[str, str]]) -> tuple[str, ...]:
     return tuple(rendered)
 
 
-def checklist_context(
-    criteria: Sequence[tuple[str, str]],
-    source_context: str,
-    conversation: Sequence[Mapping[str, Any]],
-) -> bytes:
-    """The JSON the judge reads at :data:`CHECKLIST_CONTEXT`."""
-    return json.dumps(
-        {
-            "source_context": source_context,
-            "public_conversation": list(conversation),
-            "criteria": [{"question": question, "expected": expected} for question, expected in criteria],
-        },
-        ensure_ascii=False,
-        sort_keys=True,
-    ).encode()
-
-
 def checklist_spec(
-    rubric: Sequence[tuple[str, str]],
+    criteria: Sequence[tuple[str, str]],
     *,
     model: str,
+    context: str = CHECKLIST_CONTEXT,
     request_timeout: float = JUDGE_REQUEST_TIMEOUT,
 ) -> JudgeSpec:
-    """Score every ``(question, expected verdict)`` rubric entry against the complete conversation."""
+    """Score one yes/no criterion per ``(question, expected verdict)`` entry against the staged context.
+
+    ``context`` names the file the caller stages for the judge; the source keeps its own name.
+    """
     return JudgeSpec(
-        criteria=checklist_criteria(rubric),
+        criteria=checklist_criteria(criteria),
         question="Evaluate the assistant's final response against the complete conversation.",
-        context=CHECKLIST_CONTEXT,
+        context=context,
         rubric=RUBRIC_CHECKLIST,
         model=model,
         candidate_steps=(StripReasoningBlocks(),),
