@@ -525,7 +525,7 @@ def _scan_brackets(value: str) -> tuple[list[tuple[int, int]], int | None]:
     return spans, first_close
 
 
-def split_math_members(text: str) -> list[str]:
+def _split_members(text: str) -> list[str]:
     """The comma-separated members of a sequence, ignoring commas nested inside brackets.
 
     One optional layer of enclosing brackets is dropped, so ``[1, 2]`` and ``1, 2`` read alike,
@@ -571,7 +571,7 @@ def canonical_math_members(text: str, *, policy: MathMemberPolicy = MathMemberPo
     if not isinstance(text, str) or not text.strip():
         raise ValueError("math members require nonempty text")
     tokens = []
-    for member in split_math_members(text):
+    for member in _split_members(text):
         if re.fullmatch(
             r"[+-]?(?:nan|inf|infinity|\\(?:mathrm|text|operatorname)\{(?:nan|inf|infinity)\})",
             member,
@@ -872,7 +872,7 @@ def _grade_math_candidate(spec: MathSpec, candidate: str, parse_candidate: Calla
 def _parse_anchored_reference(spec: MathSpec, reference: str) -> list[tuple[list, bool]]:
     if spec.math_type is MathType.LIST:
         # A connector after a list comma normalizes to another leading comma.
-        members = [LEADING_LIST_CONNECTOR.sub("", member) for member in split_math_members(reference)]
+        members = [LEADING_LIST_CONNECTOR.sub("", member) for member in _split_members(reference)]
     else:
         members = [reference]
     with _deadline_phase(MATH_DEADLINE_REFERENCE_PARSE):
@@ -919,7 +919,7 @@ def _grade_parsed_math(
 ) -> Reward:
     expected = [parsed for parsed, _ in references]
     is_list = spec.math_type is MathType.LIST
-    candidate_members = split_math_members(answer) if is_list else [answer]
+    candidate_members = _split_members(answer) if is_list else [answer]
     if len(candidate_members) != len(expected):
         return scored(0.0, extracted=extracted, expected=spec.expected)
     with _deadline_phase(MATH_DEADLINE_CANDIDATE_PARSE):

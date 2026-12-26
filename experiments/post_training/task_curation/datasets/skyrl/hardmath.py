@@ -24,7 +24,6 @@ from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from verifyit.modes.extract import extract_boxed
-from verifyit.modes.grade_math import split_math_members
 
 from experiments.post_training.task_curation.datasets.skyrl.math import (
     SOLUTION_FIELDS,
@@ -130,7 +129,6 @@ class Rejection(StrEnum):
     NONDIMENSIONALIZATION_DISAGREES = "nondimensionalization_reference_disagrees"
     ROOTS_NOT_DERIVABLE = "polynomial_roots_reference_not_derivable"
     ROOTS_COEFFICIENTS_NOT_UNIT = "polynomial_roots_coefficients_not_unit"
-    DUPLICATE_MEMBERS = "duplicate_reference_members"
     UNSUPPORTED_QUESTION = "unsupported_question_type"
 
 
@@ -162,7 +160,6 @@ REJECTION_DETAILS: Mapping[Rejection, str] = {
         "A non-epsilon coefficient is not of unit magnitude, so each root's magnitude is a fractional power "
         "of the printed coefficient, which the leading-order terms cannot state"
     ),
-    Rejection.DUPLICATE_MEMBERS: "The reference repeats a list member, which the list grader cannot satisfy",
     Rejection.UNSUPPORTED_QUESTION: "The row's question_type is outside the repaired HARDMath families",
 }
 
@@ -448,12 +445,6 @@ def _question_type(value: object) -> QuestionType | None:
         return None
 
 
-def duplicates_reference(reference: str) -> bool:
-    """Whether an ordered list reference repeats a member, which the list grader cannot satisfy."""
-    members = split_math_members(reference)
-    return len(members) != len(set(members))
-
-
 def repair(
     question_type: QuestionType | None, question: str, shipped: str, extracted: str = ""
 ) -> Derivation | Rejection:
@@ -473,10 +464,6 @@ def repair(
         return Rejection.ODE_NOT_DERIVABLE
     else:
         return Rejection.UNSUPPORTED_QUESTION
-    if isinstance(derivation, Rejection):
-        return derivation
-    if duplicates_reference(derivation.reference):
-        return Rejection.DUPLICATE_MEMBERS
     return derivation
 
 

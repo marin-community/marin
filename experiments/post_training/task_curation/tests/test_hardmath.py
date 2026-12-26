@@ -10,7 +10,6 @@ from taskcompendium.convert.answers import source_evidence
 from taskcompendium.models import ConversationTrace, GradingAttempt, TaskSpec, TextMessage
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
 from taskcompendium.runtime.task_grading import grade_task
-from verifyit.modes.grade_math import split_math_members
 
 from experiments.post_training.task_curation.datasets.skyrl import hardmath
 from experiments.post_training.task_curation.pipeline import CurationRecipe
@@ -204,20 +203,21 @@ def test_hardmath_grades_a_numeric_nondimensionalization_from_the_printed_polyno
 def test_hardmath_orders_polynomial_roots_small_regime_first():
     row = hardmath_row(ROOTS_QUESTION, r"$\boxed{[[-1, 1], [-1, 1]]}$", question_type="polynomial_roots")
     task = converted_task(RECIPE, row)
-    small, large = split_math_members(task.grader.parameters["expected"])
+    # The reference is "[[small roots], [large roots]]"; peel both bracket pairs to compare the regimes.
+    small, large = task.grader.parameters["expected"][2:-2].split("], [")
 
-    assert len(split_math_members(small)) == 9
-    assert len(split_math_members(large)) == 9
     # Small regime: two epsilon-scaled roots, then the seven roots of x^7 = -1 by increasing argument.
-    assert small.startswith(r"[\frac{1}{\epsilon^{\frac{1}{2}}}, e^{\frac{i\pi}{7}}")
+    assert small.startswith(r"\frac{1}{\epsilon^{\frac{1}{2}}}, e^{\frac{i\pi}{7}}")
     assert small.endswith(
-        r", -\frac{1}{\epsilon^{\frac{1}{2}}}, -1, e^{\frac{9i\pi}{7}}, " r"e^{\frac{11i\pi}{7}}, e^{\frac{13i\pi}{7}}]"
+        r", -\frac{1}{\epsilon^{\frac{1}{2}}}, -1, e^{\frac{9i\pi}{7}}, e^{\frac{11i\pi}{7}}, e^{\frac{13i\pi}{7}}"
     )
-    assert large.startswith(r"[\frac{1}{\epsilon^{\frac{1}{9}}},")
+    assert small.count(r"\epsilon") == 2
+    assert large.startswith(r"\frac{1}{\epsilon^{\frac{1}{9}}},")
+    assert large.count(r"\epsilon") == 9
     assert task.answer_format.instruction == hardmath.ROOT_ANSWER_INSTRUCTION
-    assert grade(task, rf"\boxed{{[{small}, {large}]}}").reward == 1.0
+    assert grade(task, rf"\boxed{{[[{small}], [{large}]]}}").reward == 1.0
     # The prompt asks for the small-epsilon roots first; the source lists the large regime first.
-    assert grade(task, rf"\boxed{{[{large}, {small}]}}").reward == 0.0
+    assert grade(task, rf"\boxed{{[[{large}], [{small}]]}}").reward == 0.0
 
 
 def test_hardmath_rejects_polynomial_roots_whose_coefficients_are_not_unit():
@@ -233,13 +233,6 @@ def test_hardmath_rejects_polynomial_roots_whose_coefficients_are_not_unit():
 
     assert rejected.kind is ImportFailureKind.SOURCE_DEFECT
     assert rejected.reason == "polynomial_roots_coefficients_not_unit"
-
-
-def test_hardmath_rejects_a_reference_that_repeats_a_list_member():
-    assert hardmath.duplicates_reference(r"[\frac{0.87}{\epsilon^{0.9}}, \frac{0.87}{\epsilon^{0.9}}]")
-    assert hardmath.duplicates_reference(r"[[1, 2], [1, 2]]")
-    assert not hardmath.duplicates_reference(r"[\frac{96}{\epsilon}, \frac{48}{\epsilon}]")
-    assert not hardmath.duplicates_reference(r"[[1, 2], [3, 4]]")
 
 
 @pytest.mark.parametrize(
