@@ -41,9 +41,7 @@ def verify_index(index: Path, manifest: Path, state: OpenResearcherState) -> Non
     data = manifest.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     if digest != state.index_manifest_sha256:
-        raise ValueError(
-            f"Index manifest has SHA-256 {digest}, not the pinned {state.index_manifest_sha256}"
-        )
+        raise ValueError(f"Index manifest has SHA-256 {digest}, not the pinned {state.index_manifest_sha256}")
     listed = set()
     for entry in json.loads(data):
         relative = PurePosixPath(entry["path"])
@@ -129,9 +127,7 @@ def prepare_context(
 ) -> ActorImageContext:
     """Prepare the build context and its reproducible archive under ``workdir``."""
     context = workdir / "context"
-    layers = write_context(
-        index, manifest, context, base_image=base_image, state=state, max_layer_bytes=max_layer_bytes
-    )
+    layers = write_context(index, manifest, context, base_image=base_image, state=state, max_layer_bytes=max_layer_bytes)
     archive = workdir / "context.tar.gz"
     write_archive(context, archive)
     return ActorImageContext(directory=context, archive=archive, layer_bytes=layers)
