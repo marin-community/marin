@@ -52,12 +52,19 @@ Marin input directory ends in its fixed version.
   "data": "s3://<regional-bucket>/<chat-mix>/<version>",
   "max_steps": 100,
   "teacher_replicas": 2,
-  "trainer_ranks": 2
+  "trainer_ranks": 2,
+  "draft_layers": 3,
+  "draft_intermediate_size": null
 }
 ```
 
-The recipe accepts `max_sequence_length` (default 32,768 tokens),
-`max_anchors` (default 12,288) and `seed` (default 42). Set `MARIN_PREFIX` to a
+`draft_layers` and `draft_intermediate_size` set the draft's shape and are required;
+a `null` width uses 1.5 times the teacher's hidden size. The recipe also accepts
+`markov_rank` (default 256), `max_sequence_length` (default 32,768 tokens),
+`max_anchors` (default 12,288) and `seed` (default 42). `feature_taps` lists the teacher layers whose
+hidden states feed the draft, in increasing order and before the final layer; it defaults to the family's
+taps, `[2, 12, 22]` for Snowball and `[2, 24, 45]` for Mochi. Each tap widens the draft's input projection
+and the hidden states extracted per token. Set `MARIN_PREFIX` to a
 durable regional output prefix and `RECIPE_URI` to the stored recipe.
 
 ```bash
@@ -124,7 +131,7 @@ uv run iris --cluster=marin job run --no-wait \
 ## Fit a Mochi draft from cached activations
 
 After prefill completes, submit the fitting ArtifactStep on one GPU. Use
-matching preset, data, and sample selection for both stages. Speculators reads
+the same preset or recipe for both stages. Speculators reads
 the activations as it batches examples. The RunAI loader caps each process's
 CPU buffer at 8 GiB. The trainer stages only the teacher's embedding and final
 gated head shards.
@@ -138,19 +145,26 @@ uv run iris --cluster=marin job run --no-wait \
   -- python -m experiments.post_training.drafting.dspark_sft --preset mochi-agentic --stage train
 ```
 
-The default smoke trains three updates on 12 training and up to four validation
-conversations. Add `--steps 4000` to both stages to train for one packed epoch, capped at
-4,000 optimizer steps, over the complete frozen mix. The epoch uses an
-8,192-token sequence and up to 1,024 anchors. Use `--data` to provide a
-different completed regional mix. Teacher activations take 48 KiB per input
+Each preset is a complete recipe:
+
+| Preset | Mix | Sample | Optimizer steps | Draft |
+| --- | --- | --- | ---: | --- |
+| `mochi-agentic` | smoke | 12 training and up to 4 validation conversations | 3 | one layer, 4,096 FFN |
+| `mochi-agentic-epoch` | smoke | complete mix | 4,000 | one layer, 4,096 FFN |
+| `mochi-agentic-50m` | 50M tokens | complete mix | 15,000 | one layer, 4,096 FFN |
+| `mochi-agentic-50m-two-layer` | 50M tokens | complete mix | 15,000 | two layers, 6,144 FFN |
+
+All presets use an 8,192-token sequence and up to 1,024 anchors. The step counts
+cap one packed epoch. For another mix, step budget, or draft, write a JSON recipe
+and pass it with `--config`. Teacher activations take 48 KiB per input
 token in temporary object storage. Local scratch holds the files in flight,
 the trainer environment, frozen weights, and the draft checkpoint.
 
-Use `--draft-size two-layer` to reproduce the 766M Mochi variant with two
+`mochi-agentic-50m-two-layer` reproduces the 766M Mochi variant with two
 Qwen3 layers and a 6,144-wide FFN. It uses the same teacher, data, vocabulary,
-and training budget as the default and publishes a separate checkpoint.
-Both sizes share one prepared Arrow artifact and the same teacher activation
-cache. The trainer builds its decoder config from the chosen size.
+and training budget as `mochi-agentic-50m` and publishes a separate checkpoint.
+Both drafts share one prepared Arrow artifact and the same teacher activation
+cache, because the cache does not depend on the draft shape.
 Mochi's one-rack RL presets use the qualified two-layer export from the interleaved
 50M mix. [Mochi RL launch defaults](../references/rl-launching.md)
 
@@ -173,7 +187,8 @@ uv run iris --cluster=marin job run --no-wait \
 ```
 
 After preparation succeeds, use the prefill and fitting commands with
-`--preset mochi-agentic-50m`, fresh job names, and `--timeout 14400`. The
+`--preset mochi-agentic-50m` or `--preset mochi-agentic-50m-two-layer`, fresh
+job names, and `--timeout 14400`. The
 50M mix and its holdout use about 2.4 TiB of temporary object storage for
 teacher activations.
 

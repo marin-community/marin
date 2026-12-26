@@ -32,7 +32,7 @@ def test_mochi_publishes_both_draft_sizes_from_one_activation_cache(tmp_path, mo
     expected_split = PreparedSplits.from_counts(1, 1)
     (data_path / SPLITS_FILE).write_text(json.dumps(asdict(expected_split)))
 
-    config, _ = dspark_sft._resolve_recipe(None, "mochi-agentic-50m", None, str(tmp_path))
+    config, _ = dspark_sft._resolve_recipe(None, "mochi-agentic-50m", str(tmp_path))
     recipe = config.training_recipe()
     key = mochi.activation_cache_key(artifact_identity(teacher), prepared, recipe, mochi.Sample.ALL)
     monkeypatch.setattr(mochi, "_activation_cache_root", lambda key, _prefix: StoragePath(str(tmp_path / key)))
@@ -59,8 +59,8 @@ def test_mochi_publishes_both_draft_sizes_from_one_activation_cache(tmp_path, mo
         reusable_for=mochi._ACTIVATION_REUSE_WINDOW,
         populate=lambda path: activation_path(path, 0).write_bytes(b"row 0"),
     )
-    for version, size in (("2026.11.24", mochi.DraftSize.ONE_LAYER), ("2026.11.25", mochi.DraftSize.TWO_LAYERS)):
-        recipe = replace(config, mochi_draft_size=size).training_recipe()
+    for version, preset in (("2026.11.24", "mochi-agentic-50m"), ("2026.11.25", "mochi-agentic-50m-two-layer")):
+        recipe = dspark_sft._resolve_recipe(None, preset, str(tmp_path))[0].training_recipe()
         draft = mochi.checkpoint_step(teacher, "", prepared, recipe, version, mochi.Sample.ALL)
         result = resolve(replace(draft, output_path_prefix=f"memory://{tmp_path.name}"))
         export = StoragePath(result.path) / result.hf_subdirectory
