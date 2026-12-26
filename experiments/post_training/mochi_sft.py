@@ -9,7 +9,8 @@ from pathlib import Path
 
 import click
 from fray.types import ANY_REGION, ResourceConfig
-from marin.execution.lazy import lower
+from marin.execution.artifact import Artifact
+from marin.execution.lazy import ArtifactStep, lower
 from marin.execution.step_runner import StepRunner
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
@@ -19,9 +20,15 @@ from experiments.grug.moe_hero_ep.hero_recipe import hero_rack_batch_size
 from experiments.grug.moe_hero_ep.heuristic import MoeHeuristic
 from experiments.grug.moe_hero_ep.sft_recipe import MochiSFT
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
-from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
-from experiments.post_training.sft_mixes import V10_1, V10_1_SEQUENCES
-from experiments.sft.launcher import SFTPreset
+from experiments.post_training.mochi_assets import (
+    MOCHI_STEP_400407_NATIVE_CHECKPOINT,
+    MOCHI_TOKENIZER_REVISION,
+    MOCHI_TOKENIZER_URI,
+)
+from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER, V10_1, V10_1_SEQUENCES
+from experiments.sft.launcher import PreparedData, SFTPreset
+from experiments.sft_new_mix.mochi_sft2_manifest import DEFAULT_OUTPUT_ROOT as MOCHI_SFT2_MANIFEST_ROOT
+from experiments.sft_new_mix.mochi_sft2_manifest import ReplayVariant
 
 # The v2 run's transport: the most capacity that fit in HBM, without shadowing.
 V2_CAPACITY_FACTOR = 1.625
@@ -109,7 +116,88 @@ V10_1_262K_176NODE = replace(
     ),
     name="v10-1-262k-176node",
 )
-MOCHI_SFT_PRESETS = (MIXTURE_262K_176NODE, MIXTURE_262K_16NODE, MIXTURE_262K_48NODE, V10_1_262K_176NODE)
+# Continued SFT of Mochi step-400407 on the SFT2 mix (80% Phase3+Phase1+Lean+Repair, 10% 10/05,
+# 10% swappable replay) at 2 GB200 racks (128 GB200s, batch 32, 8.39M tok/step).
+# 5,240 updates = 44.0B positions (~6.4 passes on the 5.5B new-SFT pool), with a permanent
+# checkpoint at update 2,455 (3 passes). Peak LR scales by 1/sqrt(5.5) for the 5.5x smaller batch
+# (32 vs 176) with a 2% linear warmup from step-400407's 0.1x final LR before the 10% linear decay.
+MOCHI_SFT2_VERSION = "2026.12.19"
+MOCHI_SFT2_DEFAULT_UPDATES = 5240
+MOCHI_SFT2_MIDPOINT_CHECKPOINT_UPDATE = 2455
+MOCHI_SFT2_RICARDO_VERSION = "2026.12.21"
+MOCHI_SFT2_RICARDO_UPDATES = 3240
+MOCHI_SFT2_RICARDO_MIDPOINT_UPDATE = 1620
+MOCHI_SFT2_FINAL_UPDATES = 4324
+MOCHI_SFT2_FINAL_MIDPOINT_UPDATE = 2162
+MOCHI_SFT2_MUON_LR = MOCHI_SFT_MUON_LR / math.sqrt(11 / 2)
+MOCHI_SFT2_WARMUP_FRACTION = 0.02
+
+
+def mochi_sft2_data(replay: ReplayVariant, *, version: str = MOCHI_SFT2_VERSION) -> PreparedData:
+    """Published Mochi SFT2 manifest for the selected mix/replay variant."""
+    step = ArtifactStep.adopt(
+        f"documents/mochi-sft2/manifest-{replay.value}",
+        version,
+        f"{MOCHI_SFT2_MANIFEST_ROOT}/{replay.value}",
+        kind=Artifact,
+        read_only=True,
+    )
+    return PreparedData(step, "data.json", SFT_MIX_TOKENIZER)
+
+
+def mochi_sft2_preset(
+    replay: ReplayVariant,
+    *,
+    updates: int = MOCHI_SFT2_DEFAULT_UPDATES,
+    midpoint_checkpoint_update: int = MOCHI_SFT2_MIDPOINT_CHECKPOINT_UPDATE,
+    version: str = MOCHI_SFT2_VERSION,
+) -> SFTPreset[MochiSFT]:
+    """Build the 128-GB200 (2-rack) Mochi SFT2 preset for the selected mix/replay variant."""
+    recipe = replace(
+        MOCHI_SFT,
+        run_id=f"mochi-sft2-{replay.value}",
+        initialize_from=MOCHI_STEP_400407_NATIVE_CHECKPOINT,
+        muon_lr=MOCHI_SFT2_MUON_LR,
+        adam_lr=MOCHI_SFT2_MUON_LR / MoeHeuristic().muonh_ratio,
+        dp_racks=2,
+        prepared_data=mochi_sft2_data(replay, version=version),
+        updates=updates,
+        replay_fraction=0.0,
+        reseed_special_tokens=False,
+        warmup_fraction=MOCHI_SFT2_WARMUP_FRACTION,
+        warmup_start_lr_ratio=launch_hero_sft.SFT_MIN_LR_RATIO,
+        permanent_checkpoint_updates=(midpoint_checkpoint_update,),
+        source_revision=None,
+        version=version,
+    )
+    return replace(_preset(recipe), name=f"mochi-sft2-{replay.value}-262k-32node")
+
+
+MOCHI_SFT2_V10_2_262K_32NODE = mochi_sft2_preset(ReplayVariant.V10_2)
+MOCHI_SFT2_CLEAN_BOOKS_262K_32NODE = mochi_sft2_preset(ReplayVariant.CLEAN_BOOKS)
+MOCHI_SFT2_RICARDO_CLEAN_BOOKS_262K_32NODE = mochi_sft2_preset(
+    ReplayVariant.RICARDO_CLEAN_BOOKS,
+    updates=MOCHI_SFT2_RICARDO_UPDATES,
+    midpoint_checkpoint_update=MOCHI_SFT2_RICARDO_MIDPOINT_UPDATE,
+    version=MOCHI_SFT2_RICARDO_VERSION,
+)
+MOCHI_SFT2_RICARDO_LEAN_REPAIR_BOOKS_262K_32NODE = mochi_sft2_preset(
+    ReplayVariant.RICARDO_LEAN_REPAIR_BOOKS,
+    updates=MOCHI_SFT2_FINAL_UPDATES,
+    midpoint_checkpoint_update=MOCHI_SFT2_FINAL_MIDPOINT_UPDATE,
+    version=MOCHI_SFT2_RICARDO_VERSION,
+)
+
+MOCHI_SFT_PRESETS = (
+    MIXTURE_262K_176NODE,
+    MIXTURE_262K_16NODE,
+    MIXTURE_262K_48NODE,
+    V10_1_262K_176NODE,
+    MOCHI_SFT2_V10_2_262K_32NODE,
+    MOCHI_SFT2_CLEAN_BOOKS_262K_32NODE,
+    MOCHI_SFT2_RICARDO_CLEAN_BOOKS_262K_32NODE,
+    MOCHI_SFT2_RICARDO_LEAN_REPAIR_BOOKS_262K_32NODE,
+)
 _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}
 
 

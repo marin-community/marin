@@ -241,6 +241,23 @@ class ScheduleExtension:
             raise ValueError(f"final_lr_ratio must not be negative, got {self.final_lr_ratio}")
 
 
+@dataclass(frozen=True)
+class ResumeWarmup:
+    """Linearly ramp the learning rate from ``start_lr_ratio`` to 1.0 over ``steps`` starting at ``start_step``."""
+
+    start_step: int
+    steps: int
+    start_lr_ratio: float = 0.1
+
+    def __post_init__(self):
+        if self.start_step < 0:
+            raise ValueError(f"start_step must be non-negative, got {self.start_step}")
+        if self.steps <= 0:
+            raise ValueError(f"steps must be positive, got {self.steps}")
+        if not 0.0 <= self.start_lr_ratio <= 1.0:
+            raise ValueError(f"start_lr_ratio must be in [0, 1], got {self.start_lr_ratio}")
+
+
 @OptimizerConfig.register_subclass("grug_moe_hero_ep_muonh_v1")
 @dataclass(frozen=True)
 class GrugMoeMuonHConfig(OptimizerConfig):
@@ -275,6 +292,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     gate_router_weight_decay: float = 0.0
     expert_normalization: ExpertNormalization = ExpertNormalization.ALL_EXPERTS
     schedule_extension: ScheduleExtension | None = None
+    resume_warmup: ResumeWarmup | None = field(default=None, metadata={"fingerprint_omit_value": None})
     bank_optimizer: BankOptimizer = field(
         default=BankOptimizer.MUONH, metadata={"fingerprint_omit_value": BankOptimizer.MUONH}
     )
@@ -299,10 +317,23 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
     def lr_scheduler(self, num_train_steps, override_lr=None):
         schedule = super().lr_scheduler(num_train_steps, override_lr)
+        peak = self.learning_rate if override_lr is None else override_lr
+        if self.resume_warmup is not None:
+            warmup = self.resume_warmup
+            ramp = optax.linear_schedule(peak * warmup.start_lr_ratio, peak, warmup.steps)
+            base_schedule = schedule
+
+            def with_warmup(count, _base=base_schedule, _ramp=ramp, _warmup=warmup):
+                return jnp.where(
+                    (count >= _warmup.start_step) & (count < _warmup.start_step + _warmup.steps),
+                    _ramp(count - _warmup.start_step),
+                    _base(count),
+                )
+
+            schedule = with_warmup
         extension = self.schedule_extension
         if extension is None:
             return schedule
-        peak = self.learning_rate if override_lr is None else override_lr
         tail = optax.linear_schedule(peak * self.min_lr_ratio, peak * extension.final_lr_ratio, extension.steps)
         # The schedule itself still serves `num_train_steps`, so every step through it keeps its exact value.
         return lambda count: jnp.where(count <= num_train_steps, schedule(count), tail(count - num_train_steps))
