@@ -13,6 +13,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
+from rigging.fsutil.listing import Entry
 from rigging.server_auth import VerifiedIdentity, identity_scope
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
@@ -80,7 +81,7 @@ def test_parquet_large_group_allows_schema_then_narrow_projection(storage_client
 def test_structured_text_preview_preserves_records(storage_client, filename, content, expected):
     client, root = storage_client
     (root / filename).write_bytes(content)
-    result = client.get("/inspect", params={"url": f"gs://bucket/{filename}"}).json()
+    result = client.get("/inspect", params={"url": f"s3://bucket/{filename}"}).json()
     assert result["rows"] == expected
 
 
@@ -106,11 +107,29 @@ def test_json_array_projection_pages_without_returning_whole_document(storage_cl
     client, root = storage_client
     (root / "rows.json").write_text(json.dumps([{"id": i, "text": "prompt"} for i in range(100)]))
     result = client.get(
-        "/inspect", params={"url": "gs://bucket/rows.json", "offset": 50, "limit": 2, "columns": '["id"]'}
+        "/inspect", params={"url": "s3://bucket/rows.json", "offset": 50, "limit": 2, "columns": '["id"]'}
     ).json()
     assert result["rows"] == [{"id": 50}, {"id": 51}]
     assert result["columns"] == ["id"]
     assert "value" not in result
+
+
+def test_filer_rejects_gs_urls_and_filters_gs_buckets_from_root_listing(storage_client, monkeypatch):
+    client, _root = storage_client
+    assert client.get("/inspect", params={"url": "gs://legacy-bucket/file.json"}).status_code == 400
+    assert client.get("/browse", params={"url": "gs://legacy-bucket"}).status_code == 400
+
+    monkeypatch.setattr(
+        filer,
+        "list_entries",
+        lambda _url: [
+            Entry(url="gs://marin-us-central1", name="marin-us-central1", size=None, mtime=None, is_dir=True),
+            Entry(url="s3://marin-us-east-02a", name="marin-us-east-02a", size=None, mtime=None, is_dir=True),
+            Entry(url="s3://marin-na", name="marin-na", size=None, mtime=None, is_dir=True),
+        ],
+    )
+    root_listing = client.get("/browse").json()
+    assert [entry["url"] for entry in root_listing["entries"]] == ["s3://marin-us-east-02a", "s3://marin-na"]
 
 
 def test_media_preview_returns_bytes_and_enforces_size_limit(storage_client, monkeypatch):

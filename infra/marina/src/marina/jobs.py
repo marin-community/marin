@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from uuid import UUID
 
+from rigging.secrets import SECRETS_DIR_ENV, list_secret_names, secret_path
 from sqlalchemy.engine import Engine
 
 from marina.applets import AppletStore, applet_role, applet_schema, materialize_package
@@ -22,7 +23,7 @@ JOB_SCHEMA_ENV = "MARINA_JOB_SCHEMA"
 
 def job_engine() -> Engine:
     """Connect as the role of the immutable package selected by the job runner."""
-    database = database_from_env(os.environ)
+    database = database_from_env()
     if database is None:
         raise RuntimeError("No database configured for the application job")
     applet_id = UUID(os.environ[JOB_APPLET_ENV])
@@ -55,8 +56,16 @@ def execute_jobs(store: AppletStore, runtime: RuntimeConfig, runner_name: str) -
             root = Path(directory) / f"applet_{snapshot.applet_id.hex}_v{snapshot.version}"
             materialize_package(root, snapshot.package)
             environment = dict(os.environ)
-            for secret in set(runner.secrets) - set(job.secrets):
+            denied_secrets = set(runner.secrets) - set(job.secrets)
+            for secret in denied_secrets:
                 environment.pop(secret, None)
+            mounted_secrets = set(list_secret_names())
+            if mounted_secrets & denied_secrets:
+                job_secrets_dir = Path(directory) / f"secrets_{snapshot.applet_id.hex}_v{snapshot.version}_{job.name}"
+                job_secrets_dir.mkdir(mode=0o700)
+                for secret in mounted_secrets - denied_secrets:
+                    (job_secrets_dir / secret).symlink_to(secret_path(secret))
+                environment[SECRETS_DIR_ENV] = str(job_secrets_dir)
             manifest = snapshot.package.manifest
             environment[JOB_APPLET_ENV] = str(snapshot.applet_id)
             environment[JOB_SCHEMA_ENV] = applet_schema(snapshot.applet_id, manifest.name)
