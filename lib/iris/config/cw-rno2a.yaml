@@ -93,6 +93,8 @@ auth:
   # explicitly; github-iris runs CI workloads through the marin hub.
   allowed_submitters:
     - principal:human-080
+    - principal:human-088
+    - principal:human-089
     - "*@openathena.ai"
     - morrisy@stanford.edu
     - wg0420@princeton.edu

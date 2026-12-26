@@ -20,6 +20,13 @@ class BatchPolicy(StrEnum):
     ROLLING = "rolling"
 
 
+class RolloutWorkerPlacement(StrEnum):
+    """Where Ray schedules the rollout worker pool."""
+
+    DRIVER = "driver"
+    SPREAD = "spread"
+
+
 class Refill(StrEnum):
     """When generation capacity becomes available for another prompt."""
 
@@ -95,6 +102,8 @@ def validate_rollout_launch(
     operation: EntrypointOperation = EntrypointOperation.TRAIN,
 ) -> None:
     """Validate exact-token transport and training-only distillation requirements."""
+    if cfg.trainer.overlap_eval_with_rollouts and cfg.trainer.placement.colocate_all:
+        raise ValueError("Overlapping evaluation with rollouts requires disaggregated inference")
     if cfg.generator.backend != "vllm":
         raise ValueError("Task rollouts require generator.backend=vllm for exact structured-chat transport")
     if (

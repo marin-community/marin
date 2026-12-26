@@ -156,7 +156,6 @@ class CatalogRecord(BaseModel):
 
 class SourceOrigin(StrEnum):
     """Upstream provider; internal campaigns belong in build_path."""
-
     AI_MO = "AI-MO"
     ASDIV = "ASDiv"
     ALLENAI = "AllenAI"
@@ -224,6 +223,50 @@ class SourceOrigin(StrEnum):
     YATIN = "Yatin"
     DLAB_SPP = "dlab-spp"
     GOED_LM = "GoedelLM"
+
+    BAIDU_FRONTIER_RESEARCH = "baidu-frontier-research"
+    BIRDSQL = "birdsql"
+    HUGGINGFACEBIO = "HuggingFaceBio"
+    HARNESS_HUB = "harness-hub"
+    SILICON_EVOL = "silicon-evol"
+    YIL384 = "yil384"
+    LIBERCODERS = "LiberCoders"
+    LITEFOLD = "LiteFold"
+    PROGRAMGYM = "ProgramGym"
+    PRINCETON_NLP = "princeton-nlp"
+    SHUNZOU05 = "shunzou05"
+    SPREADSHEET_RL = "Spreadsheet-RL"
+    TIMODONNELL = "timodonnell"
+    AI_AND = "ai-and"
+    ZHONGZHI1228 = "Zhongzhi1228"
+    MBZUAI = "MBZUAI"
+    DATAJUICER = "datajuicer"
+    EXTREME1228 = "extreme1228"
+    FINEENVS = "FineEnvs"
+    AI_INSTITUTE_BSC = "AI-Institute-BSC"
+    SAGAWA = "sagawa"
+    PRAHA_LABS = "Praha-Labs"
+    KYHE = "kyhe"
+    ALEA_INSTITUTE = "alea-institute"
+    CRAWLSHARK = "crawlshark"
+    CCORE = "ccore"
+    PIYUSHGUPTA53 = "piyushgupta53"
+    DATTASID = "dattasid"
+    VINOD_ANBALAGAN = "vinod-anbalagan"
+    BYTEDANCE_SEED = "ByteDance-Seed"
+    WANGLAB = "wanglab"
+    ABACHAA = "abachaa"
+    ALIBABA_NLP = "Alibaba-NLP"
+    ARTILLERYWU = "artillerywu"
+    CYBERAGENT = "cyberagent"
+    FACEBOOK = "facebook"
+    OPENSTELLARTEAM = "OpenStellarTeam"
+    RICDOMOLM = "ricdomolm"
+
+
+def huggingface_dataset_url(repo: str, revision: str) -> str:
+    """The canonical tree URL of one pinned Hugging Face dataset revision."""
+    return f"https://huggingface.co/datasets/{repo}/tree/{revision}"
 
 
 class DatasetRelease(CatalogRecord):
