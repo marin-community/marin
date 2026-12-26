@@ -14,8 +14,6 @@ from enum import StrEnum
 from functools import partial
 from typing import NoReturn, Protocol
 
-from connectrpc.code import Code
-from connectrpc.errors import ConnectError
 from evalrecords.eval_stats import DEFAULT_MIN_COVERAGE
 from evalrecords.model_identity import model_config_digest
 from evalrecords.records import (
@@ -65,6 +63,7 @@ from marin.inference.iris import (
     prepare_inference,
     serve_inference,
 )
+from marin.inference.routing import EndpointRouter, EndpointUnavailable
 from marin.rollouts.catalog import RolloutRunKind, record_rollout_run, rollout_run_record
 
 logger = logging.getLogger(__name__)
@@ -812,14 +811,14 @@ def _inference_session(stack: ExitStack, prepared: PreparedInference) -> RemoteI
 
 
 def _local_endpoint_session(session: RemoteInferenceSession) -> RemoteInferenceSession:
-    """Return an eval session that reaches the serving endpoint directly."""
+    """Return an eval session that reaches the least-outstanding live replica of its endpoint."""
+    client = iris_ctx().client
     try:
-        address = iris_ctx().client.resolve_endpoint(session.endpoint_name).rstrip("/")
-    except ConnectError as exc:
-        if exc.code != Code.NOT_FOUND:
-            raise
+        base_url = EndpointRouter(session.endpoint_name, instances=client.list_endpoint_instances).base_url()
+    except EndpointUnavailable as exc:
         raise InferenceUnavailable("inference endpoint registration is unavailable") from exc
-    endpoint = replace(session.model.endpoint, base_url=f"{address}{OPENAI_API_SUFFIX}")
+    address = base_url.removesuffix(OPENAI_API_SUFFIX)
+    endpoint = replace(session.model.endpoint, base_url=base_url)
     return replace(
         session,
         model=replace(session.model, endpoint=endpoint),
