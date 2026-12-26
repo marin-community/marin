@@ -21,7 +21,7 @@ from typing import Annotated, Any, ClassVar, Literal, NoReturn, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
-from shellbox.image import TaskResource
+from shellbox.image import InlineFile, TaskResource
 from shellbox.requirements import MachineRequirements, validate_workspace_path
 from verifyit.candidate import candidate_spec
 from verifyit.grade import InvalidTask
@@ -123,6 +123,28 @@ class ShellToolBinding(BaseModel):
     command_parameter: str = Field(min_length=1)
 
 
+class ImageEvidence(BaseModel):
+    """Identify an image block in the archived provider transcript."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    block_index: int = Field(ge=0)
+    url_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ImageInput(BaseModel):
+    """An immutable image attached to a model-visible user turn."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    media_type: Literal["image/jpeg", "image/png", "image/webp"]
+    file: InlineFile
+
+    def data_url(self) -> str:
+        """Render the bytes for an OpenAI-compatible image content block."""
+        return f"data:{self.media_type};base64,{self.file.content_base64}"
+
+
 class TextMessage(BaseModel):
     """One source conversation turn sent to the model."""
 
@@ -131,11 +153,15 @@ class TextMessage(BaseModel):
     type: Literal["message"] = "message"
     role: str
     content: str
+    images: tuple[ImageEvidence, ...] = Field(default=(), exclude_if=lambda images: not images)
+    image_inputs: tuple[ImageInput, ...] = Field(default=(), exclude_if=lambda inputs: not inputs)
 
     @model_validator(mode="after")
     def validate_message(self) -> "TextMessage":
         if self.role not in {"system", "developer", "user", "assistant"}:
             raise ValueError("Conversation messages require a supported role")
+        if self.image_inputs and self.role != "user":
+            raise ValueError("Image inputs require the user role")
         return self
 
 
@@ -173,6 +199,7 @@ class ToolResult(BaseModel):
     type: Literal["tool_result"] = "tool_result"
     call_id: str
     content: str
+    images: tuple[ImageEvidence, ...] = Field(default=(), exclude_if=lambda images: not images)
 
 
 type AssistantMessage = TextMessage | AssistantToolCalls
@@ -208,7 +235,11 @@ class ConversationInput(BaseModel):
         if not self.events:
             raise ValueError("Conversation input requires events")
         validate_history(self.events)
-        if any(isinstance(event, TextMessage) and not event.content.strip() for event in self.events):
+        if any(isinstance(event, (TextMessage, ToolResult)) and event.images for event in self.events):
+            raise ValueError("Archived image evidence cannot serve as conversation input")
+        if any(
+            isinstance(event, TextMessage) and not (event.content.strip() or event.image_inputs) for event in self.events
+        ):
             raise ValueError("Source conversation messages require nonempty content")
         return self
 
@@ -786,6 +817,33 @@ ANSWER_CALL_NAME = "submit_answer"
 ANSWER_FIELD = "answer"
 
 
+class ToolCallArgument(BaseAnswerFormat):
+    """A string argument of the last terminal function call to a named tool.
+
+    A source that makes its own submission tool the answer contract, such as a finance agent
+    instructed to call ``submit_final_result`` with its answer, keeps that tool's name and
+    argument instead of the reserved answer call.
+    """
+
+    kind: Literal["tool_call_argument"] = "tool_call_argument"
+    tool_name: str = Field(min_length=1)
+    argument_name: str = Field(min_length=1)
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        response = attempt.conversation.events[-1]
+        if not isinstance(response, AssistantToolCalls):
+            raise SubmissionFailure(f"Tool-call answer requires a terminal {self.tool_name} call")
+        matching = [call for call in response.calls if call.name == self.tool_name]
+        if not matching:
+            raise SubmissionFailure(f"Terminal turn has no {self.tool_name} call")
+        arguments = matching[-1].object_arguments()
+        value = arguments.get(self.argument_name)
+        if not isinstance(value, str) or not value.strip():
+            raise SubmissionFailure(f"{self.tool_name} requires a nonempty string {self.argument_name} argument")
+        return TextSubmission(value)
+
+
 class JsonAnswer(BaseAnswerFormat):
     """The string ``answer`` field of a JSON object, or a number for number tasks."""
 
@@ -854,7 +912,8 @@ class AnswerCall(BaseAnswerFormat):
 
 
 NormalAnswerFormat = Annotated[
-    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | ToolCallArgument,
+    Field(discriminator="kind"),
 ]
 
 
@@ -903,7 +962,14 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction,
+    PlainText
+    | Boxed
+    | StatedFormat
+    | JsonAnswer
+    | JsonValueAnswer
+    | AnswerCall
+    | ToolCallArgument
+    | FinalAction,
     Field(discriminator="kind"),
 ]
 
