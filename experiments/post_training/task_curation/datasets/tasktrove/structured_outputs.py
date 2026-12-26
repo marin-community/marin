@@ -4,10 +4,11 @@
 """TaskTrove structured extraction, graded for format and grounding in its source document."""
 
 import json
+from dataclasses import replace
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
-from taskcompendium.convert.delivery import replace_phrases, rewritten_task
+from taskcompendium.convert.delivery import replace_phrases
 from taskcompendium.convert.json_schema import required_object_conflicts
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
@@ -21,13 +22,16 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
-from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
+from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizationChange, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import JudgeSpec, parse_spec, render_spec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.result import archive_conversion
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.schema_text import repr_schemas
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.structured_outputs import (
+    CONTENT_DIR,
     MISSING_INSTRUCTION,
     convert_nemotron_structured_outputs,
 )
@@ -41,6 +45,8 @@ FILE_DELIVERY = (
 )
 SUBMISSION_FOOTER = "\n## Submitting your answer (IMPORTANT)\n"
 REWRITE_REASON = "Adapt terminal file delivery to direct assistant response"
+SCHEMA_TEXT_REASON = "Rewrite the source's Python dict repr of the JSON Schema as JSON"
+JUDGE_REFERENCE_REASON = "The grounding judge reads the task through the repaired instruction"
 
 STRUCTURED_OUTPUTS_RUBRIC = """
 A request to read a supplied document and produce structured output from it implies grounding in that
@@ -81,6 +87,22 @@ def reply_instruction(instruction: str) -> str:
     return instruction
 
 
+def _instruction_repairs(original: str, instruction: str, reasons: tuple[str, ...]) -> tuple[NormalizationChange, ...]:
+    """One recorded repair per reason the released instruction carries.
+
+    A row can carry both the schema-text rewrite and the delivery rewrite; recording only
+    the first would leave the release's rewrite census short by every schema-repaired row.
+    An instruction that differs only by the appended missing-data convention keeps the
+    delivery reason, as before.
+    """
+    if instruction.strip() == original.strip():
+        return ()
+    return tuple(
+        NormalizationChange(field="instruction", reason=reason, original=original, replacement=instruction)
+        for reason in reasons or (REWRITE_REASON,)
+    )
+
+
 def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     converted = archive_conversion(row.data, convert_nemotron_structured_outputs)
     if isinstance(converted, ImportRejection):
@@ -91,10 +113,18 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
         if conflicts:
             return source_defect("unsatisfiable_schema", "; ".join(conflicts))
     original = converted.instruction
-    instruction = reply_instruction(original.removesuffix(MISSING_INSTRUCTION)) + MISSING_INSTRUCTION
+    source_body = original.removesuffix(MISSING_INSTRUCTION)
+    body = repr_schemas(source_body)
+    delivery = reply_instruction(body)
+    instruction = delivery + MISSING_INSTRUCTION
+    reasons = ((SCHEMA_TEXT_REASON,) if body != source_body else ()) + ((REWRITE_REASON,) if delivery != body else ())
+    content = parse_spec(converted.data_files[f"tests/{CONTENT_DIR}/verifier.toml"].decode())
+    assert isinstance(content, JudgeSpec)
+    data_files = dict(converted.data_files)
+    data_files[f"tests/{CONTENT_DIR}/verifier.toml"] = render_spec(replace(content, references=(instruction,))).encode()
     package = verifyit_package(
         converted.spec,
-        tuple(inline_resource(path.removeprefix("tests/"), data) for path, data in converted.data_files.items()),
+        tuple(inline_resource(path.removeprefix("tests/"), data) for path, data in data_files.items()),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
     task = TaskSpec(
@@ -108,7 +138,17 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
         resources=ResourceGroups(verifier=package.resources),
         tags=converted.tags,
     )
-    return rewritten_task(task, original=original, reason=REWRITE_REASON)
+    changes = _instruction_repairs(original, instruction, reasons)
+    if content.references != (instruction,):
+        judge_change = NormalizationChange(
+            field="grader.resources.content",
+            reason=JUDGE_REFERENCE_REASON,
+            original=content.references[0],
+            replacement=instruction,
+        )
+        # The judge reads the task through the repaired instruction, so its record follows them.
+        return NormalizedTask(task, (*changes, judge_change))
+    return NormalizedTask(task, changes) if changes else task
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:

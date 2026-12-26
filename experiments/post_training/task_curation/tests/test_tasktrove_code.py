@@ -11,6 +11,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from taskcompendium.models import StatedFormat, TaskSpec, VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.answer_contract import answer_contract_check
@@ -26,6 +28,7 @@ from experiments.post_training.task_curation.datasets.tasktrove import (
     python_tests,
     structured_outputs,
 )
+from experiments.post_training.task_curation.datasets.tasktrove.code import CHAT_PROTOCOL_BLOCK
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     SOLVE_SH,
     TEST_SH,
@@ -34,6 +37,9 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.executable import solve_script
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2bash import OUTPUT_PATH
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.schema_text import repr_schemas
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_cases import multi_answer_rejection
+from experiments.post_training.task_curation.datasets.tasktrove.structured_outputs_release import release_cohort
 from experiments.post_training.task_curation.images.build import BASE_IMAGE
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.tasktrove.harbor_export import (
@@ -215,6 +221,18 @@ def test_ungradable_archives_are_rejected_with_typed_cause(name, row, kind, reas
     assert (rejection.kind, rejection.reason) == (kind, reason)
 
 
+COMPETITIVE_CHAT_INSTRUCTION = (
+    "You are solving a competitive programming problem. Read the problem below and write a Python 3 "
+    "solution at `/app/solution.py`.\n\n"
+    "The verifier will run `python3 /app/solution.py` once per test case, feeding each test's input on "
+    "stdin and comparing your stdout against the expected output (trailing whitespace ignored). All test "
+    "cases must match.\n\n"
+    "---\n\n"
+    f"{CHAT_PROTOCOL_BLOCK}\n"
+    "Read two integers from stdin and print their sum."
+)
+
+
 def test_python_source_preserves_prompt():
     instruction = "Implement the requested helper.\n"
     result = cast(
@@ -229,6 +247,76 @@ def test_python_source_preserves_prompt():
     )
     assert result.task.context.events[0].content == instruction
     assert not result.changes
+
+
+def test_competitive_coding_drops_the_chat_answer_protocol_and_keeps_the_file_contract():
+    result = cast(
+        NormalizedTask,
+        convert_row(
+            RECIPES["tasktrove-competitive_coding"],
+            archive(
+                COMPETITIVE_CHAT_INSTRUCTION,
+                {"tests/verifier_data.json": json.dumps(SUM_CASES).encode()},
+            ),
+        ),
+    )
+    prompt = result.task.context.events[0].content
+    assert prompt.startswith("You are solving a competitive programming problem")
+    assert "/app/solution.py" in prompt
+    assert "You must use ```python" not in prompt
+    assert "helpful and harmless assistant" not in prompt
+    assert "Read two integers from stdin and print their sum." in prompt
+    # The rewrite is recorded, so the audit retains the source's original wording.
+    assert [change.reason for change in result.changes] == ["The source converter corrected delivery boilerplate"]
+
+
+def test_competitive_coding_keeps_a_clean_instruction_unchanged():
+    result = cast(
+        NormalizedTask,
+        convert_row(
+            RECIPES["tasktrove-competitive_coding"],
+            archive(SUM_PROMPT, {"tests/verifier_data.json": json.dumps(SUM_CASES).encode()}),
+        ),
+    )
+    assert result.task.context.events[0].content == SUM_PROMPT
+    assert not result.changes
+
+
+def test_competitive_coding_rejects_print_any_problems():
+    instruction = COMPETITIVE_CHAT_INSTRUCTION.replace(
+        "Read two integers from stdin and print their sum.",
+        "Restore a valid expression. If there are multiple answers, print any of them.",
+    )
+    rejection = convert_row(
+        RECIPES["tasktrove-competitive_coding"],
+        archive(instruction, {"tests/verifier_data.json": json.dumps(SUM_CASES).encode()}),
+    )
+    assert isinstance(rejection, ImportRejection)
+    assert (rejection.kind, rejection.reason) == (ImportFailureKind.SOURCE_DEFECT, "multiple_valid_outputs")
+
+
+def test_multi_answer_rejection_distinguishes_output_promises_from_operation_phrasing():
+    multi = [
+        "If there are multiple answers, print any of them.",
+        "You may output the numbers in any order.",
+        "In case several schedules exist, print any.",
+        "If the answer is not unique, output any.",
+        "If there are multiple ways to pass the level, you can output any of them.",
+    ]
+    for instruction in multi:
+        assert multi_answer_rejection(f"{instruction}\n") is not None
+    single = [
+        "You can choose any pair of consecutive digits and swap them.",
+        "You may output any number of digits after the decimal point.",
+        "Print the answers for each test case.",
+        "Output the lexicographically smallest valid string.",
+        "If you cannot find any valid arrangement, print -1.",
+        "Do not print any spaces.",
+        "You should not print any leading zeros.",
+        "Do not output any other extra characters.",
+    ]
+    for instruction in single:
+        assert multi_answer_rejection(f"{instruction}\n") is None
 
 
 def test_python_directory_source_requires_building_setup_before_harbor_export():
@@ -345,7 +433,10 @@ def test_structured_outputs_ask_for_the_answer_in_the_reply():
     assert "Return your final JSON in the assistant response." in prompt
     assert "Missing data convention" in prompt
     assert "/app/answer.txt" not in prompt
-    assert [change.field for change in result.changes] == ["instruction"]
+    assert [change.reason for change in result.changes] == [
+        structured_outputs.REWRITE_REASON,
+        structured_outputs.JUDGE_REFERENCE_REASON,
+    ]
 
 
 def test_structured_outputs_reject_a_required_field_the_schema_forbids():
@@ -358,6 +449,116 @@ def test_structured_outputs_reject_a_required_field_the_schema_forbids():
     rejection = convert_row(RECIPES["tasktrove-structured_outputs"], structured_row(schema, "json"))
     assert isinstance(rejection, ImportRejection)
     assert (rejection.kind, rejection.reason) == (ImportFailureKind.SOURCE_DEFECT, "unsatisfiable_schema")
+
+
+def test_structured_outputs_rewrite_python_repr_schemas_as_json():
+    instruction = (
+        "Extract the person's name from the note below as JSON.\n\n"
+        "Note: Ada wrote this.\n\n"
+        "Response Format (JSON): {'type': 'object', 'required': ['name'], "
+        "'properties': {'name': {'type': 'string'}}, 'additionalProperties': False}\n\n"
+        "Write your final JSON to `/app/answer.txt`."
+    )
+    result = convert_row(RECIPES["tasktrove-structured_outputs"], structured_row(NAME_SCHEMA, "json", instruction))
+    assert isinstance(result, NormalizedTask)
+    prompt = cast(str, result.task.context.events[-1].content)
+    rendered = prompt.split("Response Format (JSON): ", 1)[1].split("\n", 1)[0]
+    assert json.loads(rendered) == {
+        "type": "object",
+        "required": ["name"],
+        "properties": {"name": {"type": "string"}},
+        "additionalProperties": False,
+    }
+    assert "{'type'" not in prompt
+    assert [change.reason for change in result.changes] == [
+        structured_outputs.SCHEMA_TEXT_REASON,
+        structured_outputs.REWRITE_REASON,
+        structured_outputs.JUDGE_REFERENCE_REASON,
+    ]
+    assert [change.field for change in result.changes] == [
+        "instruction",
+        "instruction",
+        "grader.resources.content",
+    ]
+
+
+def test_the_release_census_counts_a_schema_repaired_row_as_a_reply_rewrite(tmp_path):
+    """A row repaired for both its schema text and its delivery appears in both censuses."""
+    instruction = (
+        "Extract the person's name from the note below as JSON.\n\n"
+        "Note: Ada wrote this.\n\n"
+        "Response Format (JSON): {'type': 'object', 'required': ['name'], "
+        "'properties': {'name': {'type': 'string'}}, 'additionalProperties': False}\n\n"
+        "Write your final JSON to `/app/answer.txt`."
+    )
+    result = convert_row(RECIPES["tasktrove-structured_outputs"], structured_row(NAME_SCHEMA, "json", instruction))
+    assert isinstance(result, NormalizedTask)
+    normalize = tmp_path / "normalize" / "0.parquet"
+    normalize.parent.mkdir()
+    row = {
+        "task_id": "structured-repaired",
+        "normalization_reason": None,
+        "normalization_changes": [change.model_dump(mode="json") for change in result.changes],
+        "task_json": result.task.model_dump_json(),
+    }
+    pq.write_table(pa.Table.from_pylist([row]), normalize)
+    _, manifest = release_cohort(normalize)
+    assert (manifest.schema_repr_repairs, manifest.reply_rewrites, manifest.judge_reference_repairs) == (1, 1, 1)
+
+
+def test_repr_schemas_rewrite_only_schema_literals():
+    prose = (
+        "Use the schema: {'type': 'object'} and return /app/answer.txt. "
+        'Response format: {"type": "array"}. The word {brace} is not a schema.'
+    )
+    rewritten = repr_schemas(prose)
+    # A minimal single-quoted schema literal also becomes valid JSON; the already-valid
+    # rendering and prose braces stay byte-identical, and the rewrite is idempotent.
+    assert 'Use the schema: {"type": "object"} and return /app/answer.txt.' in rewritten
+    assert 'Response format: {"type": "array"}' in rewritten
+    assert "{brace}" in rewritten
+    assert repr_schemas(rewritten) == rewritten
+
+
+@pytest.mark.parametrize(
+    "instruction,prefix,schema",
+    [
+        pytest.param(
+            "Response schema: {'type': 'object', 'required': ['name']}",
+            "Response schema: ",
+            {"type": "object", "required": ["name"]},
+            id="colon-anchor",
+        ),
+        pytest.param(
+            "Response schema\n{'name': {'type': 'string'}}",
+            "Response schema\n",
+            {"name": {"type": "string"}},
+            id="newline-anchor-bare-field-map",
+        ),
+        pytest.param(
+            "Response schema: {'name': {'type': 'string', 'enum': ['Ada', 'Grace']}}",
+            "Response schema: ",
+            {"name": {"type": "string", "enum": ["Ada", "Grace"]}},
+            id="bare-field-map-with-enum",
+        ),
+        pytest.param(
+            "Response schema: {'type': 'object', 'additionalProperties': false, 'required': ['a']}",
+            "Response schema: ",
+            {"type": "object", "additionalProperties": False, "required": ["a"]},
+            id="bare-json-tokens",
+        ),
+    ],
+)
+def test_repr_schemas_rewrite_each_schema_shape_the_source_renders(instruction, prefix, schema):
+    rewritten = repr_schemas(instruction)
+    assert rewritten.startswith(prefix)
+    assert json.loads(rewritten[len(prefix) :]) == schema
+
+
+def test_repr_schemas_leave_the_source_document_alone():
+    """A document line that lists values is data to extract, not the schema to follow."""
+    document = "Document:\n{'tags': ['red', 'blue']}\nResponse schema: {'type': 'object'}"
+    assert repr_schemas(document) == "Document:\n{'tags': ['red', 'blue']}\nResponse schema: {\"type\": \"object\"}"
 
 
 @pytest.mark.parametrize(
