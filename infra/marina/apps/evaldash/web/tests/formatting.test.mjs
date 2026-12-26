@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { formatDelta, formatInterval, formatScore, formatValue } from '../src/utils/formatting.ts'
+import { formatDelta, formatInterval, formatScore, formatValue, objectStoreUrl } from '../src/utils/formatting.ts'
 
 test('scores and intervals use metric kind even when measurements have the same values', () => {
   const aggregate = { value: 0.85, low: 0.75, high: 0.95 }
@@ -70,4 +70,17 @@ test('the Value display keeps sign, integers, and ordinary magnitudes readable',
   assert.equal(formatValue(Number.NaN), '—')
   assert.equal(formatValue(Infinity), 'Infinity')
   assert.equal(formatValue(-Infinity), '-Infinity')
+})
+
+test('objectStoreUrl links s3:// paths through Filer and leaves other paths unlinked', () => {
+  assert.equal(
+    objectStoreUrl('s3://marin-us-east-02a/marin/evals/run-1'),
+    'https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-02a%2Fmarin%2Fevals%2Frun-1',
+  )
+  assert.equal(objectStoreUrl('s3://'), null)
+  assert.equal(objectStoreUrl('gs://marin-eval-metadata/evals/run-1'), null)
+  assert.equal(objectStoreUrl('meta-llama/Llama-3.1-8B'), null)
+  assert.equal(objectStoreUrl(''), null)
+  assert.equal(objectStoreUrl(null), null)
+  assert.equal(objectStoreUrl(undefined), null)
 })

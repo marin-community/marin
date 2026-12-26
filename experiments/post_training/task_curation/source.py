@@ -99,7 +99,6 @@ GRANDFATHERED_MARINSKYRL_SOURCES: frozenset[str] = frozenset(
         "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym",
         "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_lean",
-        "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_tau_pivot",
@@ -127,6 +126,9 @@ class SourceReference:
 
 EXCLUDED_TAG = "excluded"
 """The source tag that keeps a declared source out of admission."""
+
+DEPRECATED_TAG = "deprecated"
+"""The source tag that marks a declared source superseded by a replacement release."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -336,7 +338,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             is_benchmark="benchmark" in tags,
             kind="Generator" if "generator" in tags else "Dataset",
             status=next(
-                (label for tag, label in (("deprecated", "Deprecated"), (EXCLUDED_TAG, "Excluded")) if tag in tags),
+                (label for tag, label in ((DEPRECATED_TAG, "Deprecated"), (EXCLUDED_TAG, "Excluded")) if tag in tags),
                 "Inventory" if pipeline is None else "Available",
             ),
             pipeline=invocation,

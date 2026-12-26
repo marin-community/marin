@@ -53,9 +53,10 @@ from experiments.post_training.task_curation.environment import (
     dockerfile_instructions,
     dockerfile_lines,
 )
-from experiments.post_training.task_curation.environment_fidelity import FROM as DOCKERFILE_FROM_RE
+from experiments.post_training.task_curation.environment_fidelity import DOCKERFILE_FROM as DOCKERFILE_FROM_RE
 
 BUILD_ENV_LEASE_TTL = 3600
+ENV_ARTIFACT_NAMESPACE = "envs"
 STARTUP_TIMEOUT_SAFETY_FACTOR = 1.5
 
 _PINNED_DIGEST_RE = re.compile(r"[^\s]+@sha256:[0-9a-f]{64}")
@@ -903,7 +904,11 @@ def run_build_env(
         admission_report: dict[str, Any] = {}
         if not admission.passed:
             report_path = str(
-                StoragePath.parse(storage_root) / "envs" / slug(source_id) / str(run_id) / "admission-report.json"
+                StoragePath.parse(storage_root)
+                / ENV_ARTIFACT_NAMESPACE
+                / slug(source_id)
+                / str(run_id)
+                / "admission-report.json"
             )
             report_uri, report_sha256 = store.write_json_immutable(
                 report_path,
@@ -953,7 +958,11 @@ def run_build_env(
                 if task.env_digest is not None and task.env_digest not in ready_digests
             )
             builds_path = str(
-                StoragePath.parse(storage_root) / "envs" / slug(source_id) / str(run_id) / "env-builds.parquet"
+                StoragePath.parse(storage_root)
+                / ENV_ARTIFACT_NAMESPACE
+                / slug(source_id)
+                / str(run_id)
+                / "env-builds.parquet"
             )
             builds_uri, builds_sha256 = store.write_parquet_immutable(builds_path, [r.to_row() for r in all_results])
 
@@ -1011,7 +1020,11 @@ def run_build_env(
                     and any(sig in failed_sigs for sig in admission.target_digests_by_task.get(task.task_id, ()))
                 }
                 probes_path = str(
-                    StoragePath.parse(storage_root) / "envs" / slug(source_id) / str(run_id) / "start-probes.parquet"
+                    StoragePath.parse(storage_root)
+                    / ENV_ARTIFACT_NAMESPACE
+                    / slug(source_id)
+                    / str(run_id)
+                    / "start-probes.parquet"
                 )
                 probes_uri, probes_sha256 = store.write_parquet_immutable(
                     probes_path, [r.to_row() for r in probe_results]

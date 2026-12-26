@@ -202,10 +202,10 @@ def test_qc_drop_prunes_bad_and_some_issues_rows_without_mutation(
 
     # Immutable audit record.
     events = atlas_db.list_source_audit_events(SRC)
-    qc_events = [e for e in events if e["event_type"] == "qc_drop"]
+    qc_events = [e for e in events if e.event_type == "qc_drop"]
     assert len(qc_events) == 1
-    assert qc_events[0]["previous_status"] == "Available"
-    assert qc_events[0]["new_status"] == "Pending"
+    assert qc_events[0].previous_status == "Available"
+    assert qc_events[0].new_status == "Pending"
 
     # Re-running qc_drop without re-queued stages fails: the source is no longer Available.
     with pytest.raises(PrerequisiteMissingError, match="Available"):

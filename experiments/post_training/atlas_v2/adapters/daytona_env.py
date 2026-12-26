@@ -272,6 +272,45 @@ class _SingleTaskControlOutcome:
     failures: list[ControlFailure]
 
 
+def _infra_control_failure(task_id: str, res: GradeExecutionResult) -> ControlFailure | None:
+    """Record a control trial whose grading never produced a reward."""
+    if res.exit_code == 0 and res.reward is not None:
+        return None
+    return ControlFailure(
+        task_id=task_id,
+        control_kind="infra",
+        reward=res.reward,
+        exit_code=res.exit_code,
+        stderr=res.stderr,
+        traceback=res.traceback,
+        backend_log=res.backend_log,
+    )
+
+
+def _scored_control_failure(task_id: str, control_kind: str, res: GradeExecutionResult, message: str) -> ControlFailure:
+    """Record a control trial whose submission earned the wrong reward."""
+    return ControlFailure(
+        task_id=task_id,
+        control_kind=control_kind,
+        reward=res.reward,
+        exit_code=res.exit_code,
+        stderr=res.stderr or message,
+        backend_log=res.backend_log,
+    )
+
+
+def _exception_control_failure(task_id: str, exc: Exception) -> ControlFailure:
+    """Record a control trial that raised while grading."""
+    return ControlFailure(
+        task_id=task_id,
+        control_kind="infra",
+        reward=None,
+        exit_code=-1,
+        stderr=str(exc),
+        traceback=repr(exc),
+    )
+
+
 class ConcurrentRuntimeControlExecutor:
     """Stage 6 RuntimeControlRunner executing no-op + oracle controls concurrently up to max_concurrency."""
 
@@ -291,81 +330,31 @@ class ConcurrentRuntimeControlExecutor:
 
         try:
             res = self._grader.grade(task=task, submission="", backend=backend)
-            if res.exit_code != 0 or res.reward is None:
-                failures.append(
-                    ControlFailure(
-                        task_id=task.task_id,
-                        control_kind="infra",
-                        reward=res.reward,
-                        exit_code=res.exit_code,
-                        stderr=res.stderr,
-                        traceback=res.traceback,
-                        backend_log=res.backend_log,
-                    )
-                )
+            if (failure := _infra_control_failure(task.task_id, res)) is not None:
+                failures.append(failure)
             elif res.reward != 0.0:
                 noop_fp = True
                 failures.append(
-                    ControlFailure(
-                        task_id=task.task_id,
-                        control_kind="noop",
-                        reward=res.reward,
-                        exit_code=res.exit_code,
-                        stderr=res.stderr or f"no-op submission scored {res.reward} != 0.0",
-                        backend_log=res.backend_log,
-                    )
+                    _scored_control_failure(task.task_id, "noop", res, f"no-op submission scored {res.reward} != 0.0")
                 )
         except Exception as exc:
-            failures.append(
-                ControlFailure(
-                    task_id=task.task_id,
-                    control_kind="infra",
-                    reward=None,
-                    exit_code=-1,
-                    stderr=str(exc),
-                    traceback=repr(exc),
-                )
-            )
+            failures.append(_exception_control_failure(task.task_id, exc))
 
         if control_mode == ControlMode.NOOP_AND_ORACLE and task.reference_solution is not None:
             try:
                 res = self._grader.grade(task=task, submission=task.reference_solution, backend=backend)
-                if res.exit_code != 0 or res.reward is None:
-                    failures.append(
-                        ControlFailure(
-                            task_id=task.task_id,
-                            control_kind="infra",
-                            reward=res.reward,
-                            exit_code=res.exit_code,
-                            stderr=res.stderr,
-                            traceback=res.traceback,
-                            backend_log=res.backend_log,
-                        )
-                    )
+                if (failure := _infra_control_failure(task.task_id, res)) is not None:
+                    failures.append(failure)
                 elif res.reward < 1.0:
                     failures.append(
-                        ControlFailure(
-                            task_id=task.task_id,
-                            control_kind="oracle",
-                            reward=res.reward,
-                            exit_code=res.exit_code,
-                            stderr=res.stderr or f"oracle submission scored {res.reward} < 1.0",
-                            backend_log=res.backend_log,
+                        _scored_control_failure(
+                            task.task_id, "oracle", res, f"oracle submission scored {res.reward} < 1.0"
                         )
                     )
                 else:
                     oracle_passed = True
             except Exception as exc:
-                failures.append(
-                    ControlFailure(
-                        task_id=task.task_id,
-                        control_kind="infra",
-                        reward=None,
-                        exit_code=-1,
-                        stderr=str(exc),
-                        traceback=repr(exc),
-                    )
-                )
+                failures.append(_exception_control_failure(task.task_id, exc))
 
         return _SingleTaskControlOutcome(
             noop_false_positive=noop_fp,

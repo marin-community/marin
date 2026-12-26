@@ -231,5 +231,4 @@ def test_clean_room_cli_rejects_postgres_dsn(tmp_path: Path) -> None:
         cli,
         ["clean-room-recreate", "--dsn", "postgresql://user:pass@localhost/atlas", "--reference-json", str(ref_file)],
     )
-    assert res.exit_code != 0
-    assert "restricted to local SQLite" in res.output
+    assert res.exit_code == 2

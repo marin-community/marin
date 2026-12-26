@@ -24,8 +24,9 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
-from haliax.jax_utils import is_amd_instinct, tree_checkpoint_name
-from haliax.nn.ragged_dot import ragged_dot
+from levanter.kernels.device import is_amd_instinct
+from levanter.layers.stacked import tree_checkpoint_name
+from levanter.kernels.ragged_dot import ragged_dot
 from jaxtyping import Array, Bool, Float, Int
 
 from levanter.grug._moe.common import (
