@@ -194,6 +194,7 @@ class SourceOrigin(StrEnum):
     SCALE_AI = "ScaleAI"
     SHUNZOU05 = "shunzou05"
     SWE_REBENCH = "SWE-rebench"
+    SWE_BENCH = "SWE-bench"
     SYNTHLABS = "SynthLabs"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"

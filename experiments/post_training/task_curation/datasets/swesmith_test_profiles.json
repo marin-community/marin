@@ -1,0 +1,778 @@
+{
+ "go": {
+  "akrylysov/pogreb@76e9512d": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "allegro/bigcache@5aa251c4": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "antchfx/xpath@8d50c252": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "antonmedv/fx@1ab8a99b": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "ariga/atlas@1afaaba2": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "arp242/goatcounter@854b1dd2": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "bits-and-blooms/bitset@167865a2": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "blevesearch/bleve@f2876b5e": {
+   "command": "go test -v ./...",
+   "timeout": 120
+  },
+  "bluele/gcache@d8b7e051": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "bojanz/address@ec203a4f": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "bytedance/sonic@de4f017f": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "c-bata/go-prompt@82a91227": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "caarlos0/env@56a09d29": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "caddyserver/caddy@77dd12cc": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "charmbracelet/bubbletea@ca9473b2": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "contentsquare/chproxy@a9364c8b": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "couchbase/moss@bf10bab2": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "cweill/gotests@16a93f6e": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "deckarep/golang-set@9480c3eb": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "denisenkom/go-mssqldb@103f0369": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "derekparker/trie@4095f8e3": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "dimfeld/httptreemux@53a6a099": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "doug-martin/goqu@21b6e6d1": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "emirpasic/gods@1d83d5ae": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "fatedier/frp@61330d4d": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "gin-gonic/gin@3c12d2a8": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "go-chi/chi@23c395f8": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "go-critic/go-critic@db2ec6f4": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "go-gorm/gorm@1e8baf54": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "go-gota/gota@f7054095": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "go-ini/ini@b2f570e5": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "go-sql-driver/mysql@76c00e35": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "go-zoo/bone@31c3a0bb": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "godror/godror@cc3b65ef": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "golang/groupcache@2c02b820": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "gookit/color@5a495618": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "gosuri/uiprogress@484b9f69": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "hamba/avro@ec06b38c": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "hdt3213/godis@8a81b911": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "hdt3213/rdb@087190b9": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "hjson/hjson-go@f3219653": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "hypermodeinc/ristretto@da570116": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "incu6us/goimports-reviser@fb560c58": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "jellydator/ttlcache@7145e12e": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "jessevdk/go-flags@8eae68f0": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "jf-tech/omniparser@d4371ab7": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "joho/godotenv@3a7a1902": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "julienschmidt/httprouter@48401801": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "junegunn/fzf@976001e4": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "kisielk/errcheck@dacab891": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "krotik/eliasdb@88a1da66": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "kyoh86/richgo@98af5f3a": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "labstack/echo@98ca08e7": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "ledisdb/ledisdb@d35789ec": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "leekchan/accounting@2e091173": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "lqs/sqlingo@ed36ef03": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "masterminds/squirrel@1ded5784": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "mattn/go-sqlite3@f76bae4b": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "maypok86/otter@20ae57f9": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "mgechev/revive@03e81029": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "mibk/dupl@1bf052b6": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "muesli/cache2go@518229cd": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "nalgeon/redka@7c532df9": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "nats-io/nats-server@2ee2e24c": {
+   "command": "go test -v ./...",
+   "timeout": 120
+  },
+  "nikepan/clickhouse-bulk@cdc261cb": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "peterbourgon/diskv@25663860": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "peterh/liner@58a15878": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "plar/go-adaptive-radix-tree@63c2eff3": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "presmihaylov/todocheck@f0fae9b5": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "prest/prest@c54ddd30": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "psampaz/go-mod-outdated@bb79367d": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "qustavo/dotsql@5d06b890": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "raviqqe/muffet@430e6937": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "roaringbitmap/roaring@09c46a0a": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "rosedblabs/rosedb@4af513fe": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "skeema/skeema@defb0097": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "spf13/afero@f5375068": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "spf13/cobra@6dec1ae2": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "spf13/pflag@1c62fb28": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "tidwall/buntdb@3daff4e1": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "tomarrell/wrapcheck@486d5bbe": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "tylertreat/boomfilters@db654574": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "vbauerster/mpb@d30b5606": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "viccon/sturdyc@97fc006b": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "victoriametrics/fastcache@b7ccf30b": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "vingarcia/ksql@dadb4199": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  },
+  "workiva/go-datastructures@18d77378": {
+   "command": "go test -v ./...",
+   "timeout": 90
+  }
+ },
+ "java": {
+  "abel533/mapper@3aa82765": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "alibaba/canal@c0619c42": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -Dgpg.skip",
+   "timeout": 400
+  },
+  "alibaba/druid@933dee04": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "alibaba/fastjson@c942c834": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "alibaba/jvm-sandbox@c01c28ab": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "alibaba/nacos@f39ce37f": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "alibaba/otter@7544d051": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -Denv=release -Dmaven.test.skip=false",
+   "timeout": 400
+  },
+  "alibaba/qlexpress@a632409f": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "alibaba/sentinel@222670e6": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "anuken/mindustry@2ad41a90": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "apache/calcite@84e35baf": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "apache/cassandra@7fe688b0": {
+   "command": "ant test -Dtest.name=StorageServiceTest -Dtest.methods=testBinaryArchive || true",
+   "timeout": 300
+  },
+  "apache/dubbo@a92d5d08": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -pl dubbo-common,dubbo-remoting,dubbo-rpc,dubbo-cluster,dubbo-registry,dubbo-config",
+   "timeout": 400
+  },
+  "apache/flink-cdc@7d9e1c62": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -pl flink-cdc-common,flink-cdc-pipeline-model,flink-cdc-runtime",
+   "timeout": 400
+  },
+  "apache/hadoop@7f2f7149": {
+   "command": "mvn test -B -pl hadoop-common-project/hadoop-common -Dtest=TestConfiguration,TestCommonConfigurationKeys -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "apache/hbase@30c42a87": {
+   "command": "mvn test -B -pl hbase-common -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "apache/iceberg@15485f55": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "apache/incubator-kie-drools@fe6decc7": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -Denforcer.skip=true -pl drools-core,drools-compiler",
+   "timeout": 400
+  },
+  "apache/iotdb@36dadf5d": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -pl iotdb-core/node-commons",
+   "timeout": 400
+  },
+  "apache/jmeter@b1843c2a": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "apache/nifi@ab050e0c": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -pl nifi-commons/nifi-utils",
+   "timeout": 400
+  },
+  "apache/pulsar@c51346fa": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -pl pulsar-common",
+   "timeout": 400
+  },
+  "apache/rocketmq@9ad4a1b9": {
+   "command": "mvn test -B -pl common,namesrv,srvutil -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "apache/seatunnel@ed021460": {
+   "command": "mvn test -B -pl seatunnel-common,seatunnel-api -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "apache/shardingsphere@ecf76ffc": {
+   "command": "mvn test -B -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -pl infra/common",
+   "timeout": 400
+  },
+  "apache/shenyu@74954fa2": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "apache/storm@4bc158f0": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -pl storm-client -Dlicense.skip=true -Dcheckstyle.skip -Drat.skip=true",
+   "timeout": 400
+  },
+  "asynchttpclient/async-http-client@ae59f51f": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "baomidou/dynamic-datasource@1d7f40ec": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "baomidou/mybatis-plus@9c06ccaf": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "bazelbuild/bazel@08e077e7": {
+   "command": "bazel test //src/test/java/com/google/devtools/build/lib/util:UtilTests --test_output=all --noshow_progress --show_result=10 --test_summary=detailed || true",
+   "timeout": 300
+  },
+  "bisq-network/bisq@f2fe13d0": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain -Dorg.gradle.dependency.verification=off || true",
+   "timeout": 300
+  },
+  "brettwooldridge/hikaricp@bba167f0": {
+   "command": "mvn test -Ddocker.skip=true -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "brianfrankcooper/ycsb@6d0fbba2": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -pl core",
+   "timeout": 400
+  },
+  "btraceio/btrace@3ba0198d": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "changmingxie/tcc-transaction@874cb910": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "chinabugotech/hutool@44836454": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "col-e/recaf@2a93d630": {
+   "command": "./gradlew :recaf-core:test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "coobird/thumbnailator@068d36e3": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "dianping/cat@e815e74d": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "diffplug/spotless@8e776ec8": {
+   "command": "./gradlew :lib:test :testlib:test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "dropwizard/dropwizard@e01f4694": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "dropwizard/metrics@968f367a": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "flowable/flowable-engine@1d9f04bc": {
+   "command": "mvn test -B -pl modules/flowable-bpmn-model -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "gephi/gephi@8f9b9faa": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -PenableTests",
+   "timeout": 400
+  },
+  "google/google-java-format@737b0032": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "google/gson@dd2fe59c": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 90
+  },
+  "google/guava@0bf87046": {
+   "command": "./mvnw test -B -pl guava-tests -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "google/guice@6682b69d": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "google/tsunami-security-scanner@cf018549": {
+   "command": "gradle test --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "hibernate/hibernate-orm@8cc56928": {
+   "command": "./gradlew :hibernate-core:test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "hmcl-dev/hmcl@79a1c3af": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "hs-web/hsweb-framework@8c23cc95": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "huanghaibin-dev/calendarview@f5479ea3": {
+   "command": "gradle test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "ibotpeaches/apktool@1981d35b": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "infinilabs/analysis-ik@9b820257": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "jankotek/mapdb@8721c0e8": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "jetlinks/jetlinks-community@858dab55": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "joelittlejohn/jsonschema2pojo@8c90ed48": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "journeyapps/zxing-android-embedded@d09b7c76": {
+   "command": "./gradlew :zxing-android-embedded:test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "json-path/jsonpath@b6c60b3d": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "justauth/justauth@694bbf1b": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "keycloak/keycloak@051fcab5": {
+   "command": "./mvnw test -B -pl core -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "killbill/killbill@f7d48b59": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "killme2008/aviatorscript@231198d3": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "langchain4j/langchain4j@82b882d8": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -pl langchain4j-core,langchain4j-open-ai,langchain4j",
+   "timeout": 400
+  },
+  "lfdt-web3j/web3j@37d9bc9b": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "lmax-exchange/disruptor@c871ca49": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "mik3y/usb-serial-for-android@a8b9ecc7": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "mybatis/generator@c8cd0c8e": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "mybatis/mybatis-3@59a0bcab": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "mycatapache/mycat-server@243539fb": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "netflix/eureka@459fcf59": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "osmandapp/osmand@14a13bbc": {
+   "command": "./gradlew :OsmAnd-java:test --rerun-tasks --continue --no-daemon --console=plain --tests 'net.osmand.ReShaperTest' --tests 'net.osmand.util.GeoPointParserUtilTest' --tests 'net.osmand.util.GeoPolylineParserUtilTest' --tests 'net.osmand.util.ParseLengthTest' || true",
+   "timeout": 300
+  },
+  "pagehelper-org/mybatis-pagehelper@b4212c4d": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "papermc/paper@81b91224": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "philjay/mpandroidchart@9c7275a0": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "plantuml/plantuml@783ae241": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "qiurunze123/miaosha@e5801765": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -Dspring-boot.repackage.skip=true -pl miaosha-order/miaosha-order-provider,miaosha-rpc/dubbo-api -am",
+   "timeout": 400
+  },
+  "quarkusio/quarkus@99a220ef": {
+   "command": "mvn test -B -pl independent-projects/arc/runtime -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "questdb/questdb@773dd8bf": {
+   "command": "mvn test -B -pl core -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -Dtest=io.questdb.test.std.FilesTest,io.questdb.test.std.IntHashSetTest",
+   "timeout": 400
+  },
+  "raphw/byte-buddy@9689261b": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "reactivex/rxandroid@d7bd9b74": {
+   "command": "./gradlew :rxandroid:test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "reactor/reactor-core@2198701c": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "redis/jedis@52483b82": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "redis/lettuce@fa5433c2": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "remkop/picocli@121646e4": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "rest-assured/rest-assured@a67ed7ac": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "rubenlagus/telegrambots@082d9846": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -Dgpg.skip",
+   "timeout": 400
+  },
+  "runelite/runelite@6e2d0b20": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "scwang90/smartrefreshlayout@224db48f": {
+   "command": "./gradlew :refresh-layout-kernel:test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "signalapp/signal-server@065e7302": {
+   "command": "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "skylot/jadx@331c4aaa": {
+   "command": "./gradlew :jadx-core:test --tests jadx.core.utils.TypeUtilsTest --rerun-tasks --continue -Dorg.gradle.jvmargs=\"-Xmx1024m\" --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "socketio/socket.io-client-java@eb438de0": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -Dgpg.skip",
+   "timeout": 400
+  },
+  "spring-projects/spring-authorization-server@7d72f556": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "spring-projects/spring-boot@f73a809c": {
+   "command": "./gradlew :core:spring-boot:test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "square/javapoet@b9017a95": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "stanfordnlp/corenlp@1b7edd19": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "strimzi/strimzi-kafka-operator@2d31a2b6": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "traccar/traccar@dc1dfe15": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "weibocom/motan@4c18b71e": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  },
+  "yokeyword/fragmentation@0394930a": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "youlookwhat/cloudreader@f5b9e67e": {
+   "command": "./gradlew test --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "zcshou/gogogo@de0d5961": {
+   "command": "./gradlew testDebugUnitTest --rerun-tasks --continue --no-daemon --console=plain || true",
+   "timeout": 300
+  },
+  "zhongfucheng3y/austin@4c921ea0": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain -pl '!austin-data-house'",
+   "timeout": 400
+  },
+  "zxing/zxing@50799640": {
+   "command": "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true -Dsurefire.reportFormat=plain",
+   "timeout": 400
+  }
+ }
+}
