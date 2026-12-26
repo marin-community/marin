@@ -32,7 +32,7 @@ function value(row, key) {
   if (key === 'tasks') return taskTotalsBySource.get(row.id) ?? row.task_count;
   if (key === 'examples') return row.filtration.example_count;
   if (key === 'filtration') return row.filtration.state;
-  if (key === 'use') return row.intended_use;
+  if (key === 'use') return AtlasDashboardMetrics.useOf(row);
   if (key === 'method') return (row.method_tags || ['RL']).join(' / ');
   if (key === 'quality') return qualityOrder[row.quality];
   if (key === 'result') return resultKey(row);
@@ -358,9 +358,9 @@ function sourceCard(row, others) {
   const tasks = taskTotalsBySource.get(row.id) ?? row.task_count ?? row.filtration.example_count;
   const count = node('span', tasks == null ? 'Pending tasks' : `${number.format(tasks)} tasks`, 'card-chip card-count');
   count.title = row.filtration.reason;
-  const useName = {train: 'Train', eval: 'Eval'}[value(row, 'use')] ?? 'No use';
+  const useName = {train: 'Train', eval: 'Eval'}[value(row, 'use')] ?? 'Eval';
   const use = node('span', useName, 'card-chip');
-  use.title = useLabels[value(row, 'use')] ?? 'No declared use';
+  use.title = useLabels[value(row, 'use')] ?? 'Eval';
   const quality = node('span', row.quality, `chip card-chip level level-${row.quality.toLowerCase()}`);
   quality.title = qualityExplanationText(row.quality_explanation);
   const result = resultChip(row);

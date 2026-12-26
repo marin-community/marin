@@ -229,3 +229,13 @@ def intended_use(declaration: dict[str, Any]) -> SourceUse | None:
             raise ValueError(f"Declaration carries no intended_use: {declaration.get('id')}")
         return None
     return SourceUse(value)
+
+
+def served_use(value: str | None) -> str:
+    """The use a served source states: anything but a training declaration is Eval.
+
+    The catalog has two uses. A source that declares neither training nor
+    evaluation is served as Eval, so tiles, charts, history and table split one
+    task total into Train and Eval with no third category.
+    """
+    return SourceUse.TRAIN.value if value == SourceUse.TRAIN.value else SourceUse.EVAL.value
