@@ -43,8 +43,8 @@ from experiments.post_training.task_curation.datasets.seed155_pin_release import
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-RELEASE_VERSION = "2026.12.25.2"
-RESOLVED_AT = "2026-12-25T18:00:00+00:00"
+RELEASE_VERSION = "2026.12.26.1"
+RESOLVED_AT = "2026-12-26T16:00:00+00:00"
 BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 
 _release = partial(
@@ -163,21 +163,23 @@ def sources() -> list[RlDataSource]:
             ("agentic", "tikz", "latex"),
             (
                 "Full upstream training split of Praha-Labs/tikz-qwen4-datikz-422k converted to canonical"
-                " TaskSpecs with the #155 repair: 401,992 upstream rows, 401,959 published tasks, 33 dropped"
-                " (14 by the content/leak screen and 19 Atlas QC BAD rows). Upstream pin"
+                " TaskSpecs with the #155 repair: 401,992 upstream rows, 401,543 published tasks, 449"
+                " dropped (33 Atlas QC BAD rows and screen hits, 416 references the source's LaTeX"
+                " toolchain cannot compile). Upstream pin"
                 " ['Praha-Labs/tikz-qwen4-datikz-422k@e28d09cbdd717dfc0cb3e7b219135132fd446bf3']. Private"
                 " canonical release"
-                " open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repair-2fb25f65@"
-                "141ec3c60d1897a6e76da0218a5eb924821da6fb."
+                "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repaired-20261226-v1@b0a263348d5f18019e4479995c121ce0005064e5."
+                " The LaTeX/TikZ grader compiles an authored preamble as written and scores 0.0 with a"
+                " reason instead of exiting nonzero."
             ),
-            "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repair-2fb25f65",
-            "141ec3c60d1897a6e76da0218a5eb924821da6fb",
-            401959,
-            "3b0853cca31d2f2f115d0ef79c86e5366f28cf3f52068038458cadfe564464bf",
+            "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repaired-20261226-v1",
+            "b0a263348d5f18019e4479995c121ce0005064e5",
+            401543,
+            "d058b7fbcd51334b696dfbe5fd93a5ff110603ac35ee29c774c3b97cf21d3eb6",
             ["apache-2.0"],
-            "license: apache-2.0",
+            "Upstream source license: apache-2.0",
             upstream_rows=401992,
-            filter_reason=ReductionReason.CONTENT_FILTER,
+            filter_reason=ReductionReason.FAILED_REPAIR,
             manifest_subset_rows=20000,
         ),
         _release(
