@@ -1,0 +1,169 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Regression tests for approved-manifest duplicate resolution in Hublot #155 store."""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from experiments.seed_rollouts.hublot import store
+
+KEYS = [
+    "programgym_programgym_1648:gocarina--gocsv.0735908",
+    "programgym_programgym_1648:jehiah--json2csv.0bd0bb4",
+    "programgym_programgym_1648:mazznoer--colorgrad.146c700",
+]
+SOURCE = "ProgramGym/programgym-1648"
+TEACHER = "inkling-2-small-h100"
+
+
+def _write_rollout_parquet(
+    path: Path,
+    *,
+    shard_id: str,
+    grade: float | None,
+    outcome: str,
+    error_class: str | None = None,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    n = len(KEYS)
+    tbl = pa.table(
+        {
+            "pool_task_key": pa.array(KEYS, type=pa.string()),
+            "task_id": pa.array(KEYS, type=pa.string()),
+            "source": pa.array([SOURCE] * n, type=pa.string()),
+            "harness": pa.array(["pi"] * n, type=pa.string()),
+            "shard_id": pa.array([shard_id] * n, type=pa.string()),
+            "teacher_repo": pa.array([TEACHER] * n, type=pa.string()),
+            "stop_reason": pa.array(["stop"] * n, type=pa.string()),
+            "outcome": pa.array([outcome] * n, type=pa.string()),
+            "grade": pa.array([grade] * n, type=pa.float64()),
+            "error_class": pa.array([error_class] * n, type=pa.string()),
+            "prompt_tokens": pa.array([100] * n, type=pa.int64()),
+            "completion_tokens": pa.array([200] * n, type=pa.int64()),
+            "turns": pa.array([2] * n, type=pa.int64()),
+            "wall_seconds": pa.array([10.0] * n, type=pa.float64()),
+            "transcript": pa.array(
+                ['[{"role":"user","content":"q"},{"role":"assistant","content":"a"}]'] * n, type=pa.string()
+            ),
+        }
+    )
+    pq.write_table(tbl, path)
+
+
+def _write_agentic_manifest(path: Path, shard_ids: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    n = len(shard_ids)
+    tbl = pa.table(
+        {
+            "shard_id": pa.array(shard_ids, type=pa.string()),
+            "teacher": pa.array([TEACHER] * n, type=pa.string()),
+            "source": pa.array([SOURCE] * n, type=pa.string()),
+            "n_tasks": pa.array([len(KEYS)] * n, type=pa.int64()),
+            "pass": pa.array([1] * n, type=pa.int64()),
+            "queue_position": pa.array(list(range(n)), type=pa.int64()),
+        }
+    )
+    pq.write_table(tbl, path)
+
+
+def test_approved_manifest_beats_superseded_shard_and_survives_rewrite(tmp_path: Path) -> None:
+    chat_root = tmp_path / "chat"
+    ag_root = tmp_path / "agentic"
+    db_path = tmp_path / "hublot.sqlite"
+
+    old_sid = "v40-front-v40-programgym_programgym_1648__inkling-2-small-h100__001"
+    approved_sid = "v47-repair-v40-front-v40-programgym_programgym_1648__inkling-2-small-h100__001"
+    future_sid = "v63-native-programgym_programgym_1648__inkling-2-small-h100__001"
+
+    approved_pq = ag_root / "rollouts" / f"{approved_sid}.parquet"
+    old_pq = ag_root / "rollouts" / f"{old_sid}.parquet"
+    future_pq = ag_root / "rollouts" / f"{future_sid}.parquet"
+
+    _write_rollout_parquet(approved_pq, shard_id=approved_sid, grade=0.0, outcome="graded")
+    _write_rollout_parquet(
+        old_pq, shard_id=old_sid, grade=None, outcome="infra_error", error_class="MachineOperationFailed"
+    )
+    _write_rollout_parquet(future_pq, shard_id=future_sid, grade=1.0, outcome="graded")
+
+    # Give the superseded v40 parquet a strictly NEWER mtime than the approved v47-repair parquet
+    # to prove last-file-seen / mtime cannot override approved-manifest membership.
+    now = time.time()
+    os.utime(approved_pq, (now - 120, now - 120))
+    os.utime(future_pq, (now - 60, now - 60))
+    os.utime(old_pq, (now, now))
+
+    _write_agentic_manifest(ag_root / "manifest.v62.parquet", [approved_sid])
+
+    st = store.SeedRolloutStore(
+        db_path=db_path,
+        nonagentic_root=str(chat_root),
+        agentic_root=str(ag_root),
+        configure_s3=False,
+    )
+    st.refresh()
+
+    # 1. Approved v47-repair wins over superseded v40 (even though v40 has newer mtime)
+    #    and over unapproved v63 (even though v63 has a higher shard_id version prefix).
+    with st._connect() as conn:
+        rows = conn.execute(
+            "SELECT pool_task_key, shard_id, grade, outcome FROM rollouts ORDER BY pool_task_key"
+        ).fetchall()
+        raw_count = conn.execute("SELECT COUNT(*) FROM rollout_rows").fetchone()[0]
+    assert raw_count == 9, "All 3 shards' rows must be preserved in rollout_rows history"
+    assert len(rows) == 3
+    for r in rows:
+        assert r["shard_id"] == approved_sid
+        assert r["grade"] == 0.0
+        assert r["outcome"] == "graded"
+
+    # 2. Rewriting the superseded v40 parquet with an even newer mtime must NOT clobber approved v47-repair.
+    _write_rollout_parquet(old_pq, shard_id=old_sid, grade=None, outcome="infra_error", error_class="RetryError")
+    os.utime(old_pq, (now + 300, now + 300))
+    st.refresh()
+    with st._connect() as conn:
+        rows = conn.execute("SELECT shard_id, grade FROM rollouts").fetchall()
+    assert all(r["shard_id"] == approved_sid and r["grade"] == 0.0 for r in rows)
+
+    # 3. Promoting v63 in manifest.v63.parquet switches the served rows without touching any parquet.
+    _write_agentic_manifest(ag_root / "manifest.v63.parquet", [future_sid])
+    st.refresh()
+    with st._connect() as conn:
+        rows = conn.execute("SELECT shard_id, grade, outcome FROM rollouts").fetchall()
+    assert all(r["shard_id"] == future_sid and r["grade"] == 1.0 and r["outcome"] == "graded" for r in rows)
+
+
+def test_same_manifest_prefers_higher_shard_revision(tmp_path: Path) -> None:
+    chat_root = tmp_path / "chat"
+    ag_root = tmp_path / "agentic"
+    db_path = tmp_path / "hublot.sqlite"
+
+    old_sid = "v40-front-v40-programgym_programgym_1648__inkling-2-small-h100__001"
+    newer_sid = "v47-repair-v40-front-v40-programgym_programgym_1648__inkling-2-small-h100__001"
+
+    _write_rollout_parquet(
+        ag_root / "rollouts" / f"{old_sid}.parquet", shard_id=old_sid, grade=None, outcome="infra_error"
+    )
+    _write_rollout_parquet(
+        ag_root / "rollouts" / f"{newer_sid}.parquet", shard_id=newer_sid, grade=0.0, outcome="graded"
+    )
+    _write_agentic_manifest(ag_root / "manifest.v62.parquet", [old_sid, newer_sid])
+
+    st = store.SeedRolloutStore(
+        db_path=db_path,
+        nonagentic_root=str(chat_root),
+        agentic_root=str(ag_root),
+        configure_s3=False,
+    )
+    st.refresh()
+
+    with st._connect() as conn:
+        rows = conn.execute("SELECT shard_id, grade FROM rollouts").fetchall()
+    assert len(rows) == 3
+    assert all(r["shard_id"] == newer_sid and r["grade"] == 0.0 for r in rows)

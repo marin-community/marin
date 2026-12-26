@@ -1,0 +1,88 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Regression coverage for the per-attempt grade overlay."""
+
+import hashlib
+import json
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from experiments.seed_rollouts.hublot.store import SeedRolloutStore, parse_grader_evidence
+
+
+def test_overlay_fails_closed_and_does_not_regrade_a_different_response(tmp_path: Path) -> None:
+    chat = tmp_path / "chat"
+    path = chat / "rollouts" / "shard.parquet"
+    path.parent.mkdir(parents=True)
+    teacher = "glm-5.3-awq-int4"
+    source = "example"
+    pq.write_table(
+        pa.table(
+            {
+                "task_id": ["a", "b"],
+                "pool_task_key": ["a", "b"],
+                "source": [source] * 2,
+                "teacher_repo": [teacher] * 2,
+                "outcome": ["graded"] * 2,
+                "grade": [1.0, 1.0],
+                "stop_reason": ["stop", "stop"],
+                "completion_tokens": [10, 12],
+            }
+        ),
+        path,
+    )
+    original = path.read_bytes()
+    release = "atlas-v1"
+    directory = chat / "grade_overlays" / release
+    directory.mkdir(parents=True)
+    overlay_path = directory / "grades.parquet"
+    common = {
+        "source": source,
+        "teacher": teacher,
+        "shard_id": "shard",
+        "canonical_grade": None,
+        "canonical_outcome": "infra_error",
+        "canonical_error_class": "GradingInfraError",
+        "superseded_grade": 1.0,
+        "superseded_outcome": "graded",
+        "current_base_grade": 1.0,
+        "current_base_outcome": "graded",
+        "current_stop_reason": "stop",
+    }
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                common
+                | {"pool_task_key": "a", "task_id": "a", "current_completion_tokens": 10, "match_status": "exact"},
+                common
+                | {
+                    "pool_task_key": "b",
+                    "task_id": "b",
+                    "current_completion_tokens": 12,
+                    "match_status": "different_response",
+                },
+            ]
+        ),
+        overlay_path,
+    )
+    (directory.parent / "current.json").write_text(
+        json.dumps({"release": release, "rows": 2, "sha256": hashlib.sha256(overlay_path.read_bytes()).hexdigest()})
+    )
+    store = SeedRolloutStore(
+        db_path=tmp_path / "index.sqlite3",
+        nonagentic_root=str(chat),
+        agentic_root=str(tmp_path / "agentic"),
+        configure_s3=False,
+    )
+    store.refresh()
+    with store._connect() as conn:
+        first, second = [dict(row) for row in conn.execute("SELECT * FROM rollouts ORDER BY pool_task_key")]
+    assert (first["grade"], first["outcome"]) == (None, "infra_error")
+    assert first["superseded_grade"] == 1.0
+    assert parse_grader_evidence(None, first)["original_grade"]["reward"] == 1.0
+    assert (second["grade"], second["outcome"]) == (1.0, "graded")
+    assert path.read_bytes() == original
+    assert store.get_health()["grade_overlays"]["visible_regrades_by_source"] == {source: 1}
