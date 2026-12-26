@@ -57,6 +57,7 @@ def test_round_trip_every_field_kind():
             response=SchemaResponse.TOOL_CALL,
             tool="report",
             payload_key="payload",
+            conversation="conversation.json",
         ),
         ExactSpec(expected=("a", "b"), ordered=False, strip_outer_whitespace=False),
         IfevalSpec(constraints=(Constraint("last_word:last_word_answer", {"last_word": "contest"}),)),
@@ -177,3 +178,16 @@ def test_judge_label_tables_reject_non_numbers():
         parse_spec('mode = "judge"\nlabel_scores = { yes = "1" }\n')
     with pytest.raises(ValueError, match="expects a table of number tables"):
         parse_spec('mode = "judge"\nlabel_metrics = { yes = 2 }\n')
+
+
+@pytest.mark.parametrize(
+    "stored,current",
+    [
+        ("answer_line", "final_choice"),
+        ("supergpqa_reference", "supergpqa_benchmark"),
+        ("medmcqa_cot_reference", "medmcqa_benchmark"),
+    ],
+)
+def test_stored_mcq_extraction_names_upgrade_to_the_current_names(stored, current):
+    spec = spec_from_table({"mode": "mcq", "expected": "A", "options": 4, "extraction": stored})
+    assert spec.extraction.value == current

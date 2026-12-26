@@ -510,12 +510,6 @@ def required_verifier_capabilities(task: TaskSpec) -> MachineCapability:
     return capabilities
 
 
-def _conversation_file(path: str, attempt: GradingAttempt) -> StagedFile:
-    """The trial's chat messages as one staged file."""
-    messages = conversation_messages(attempt.conversation.events)
-    return StagedFile(path, json.dumps(messages, allow_nan=False).encode())
-
-
 def _grading_files(
     task: TaskSpec, attempt: GradingAttempt, grading: _SandboxGrading, submissions: list[StagedFile]
 ) -> list[StagedFile]:
@@ -532,9 +526,11 @@ def _grading_files(
         files.append(StagedFile(SPEC_PATH, render_spec(grading.spec).encode()))
         conversation = verifyit_conversation_file(grading.spec)
         if conversation is not None:
-            files.append(_conversation_file(f"/tests/{conversation}", attempt))
+            messages = conversation_messages(attempt.conversation.events)
+            files.append(StagedFile(f"/tests/{conversation}", json.dumps(messages, allow_nan=False).encode()))
     if isinstance(grading.grader, ScriptGrader):
-        files.append(_conversation_file(grading.grader.conversation_path, attempt))
+        messages = conversation_messages(attempt.conversation.events)
+        files.append(StagedFile(grading.grader.conversation_path, json.dumps(messages, allow_nan=False).encode()))
         if grading.grader.judge is not None:
             files.append(StagedFile(JUDGE_SPEC_PATH, render_spec(grading.grader.judge).encode()))
     if task.answer_type in CONVERSATION_ANSWERS:
