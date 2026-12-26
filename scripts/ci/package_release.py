@@ -331,7 +331,7 @@ def normalized_local_segment(local: str) -> str:
 
 
 def python_compatible_version(version: str) -> str:
-    """Return the canonical Python version, preserving validated local metadata."""
+    """Return the canonical Python version, with its validated local metadata normalized."""
     if "+" in version:
         cargo_compatible_version(version)
         release, local = version.split("+", maxsplit=1)
