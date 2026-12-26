@@ -69,7 +69,7 @@ RELEASE_IMAGE = "ghcr.io/timesler/swe-polybench.eval.x86_64.{instance}"
 PUBLISHED_IMAGES = json.loads((HERE / "swe_polybench_images.json").read_text(encoding="utf-8"))
 """Each published instance's release tag and manifest digest, resolved in-region by
 [swe_polybench_images](swe_polybench_images.py). Instances the release did not publish are absent."""
-VERSION = "2026.12.26.1"
+VERSION = "2026.12.26.2"
 GRADE_SCRIPT = "swe_polybench_grade.py"
 WORKDIR = "/testbed"
 BASE_COMMIT_FILE = "/tmp/swe-polybench-base-commit"
@@ -205,9 +205,9 @@ def _golden_command(gold_patch: str, workdir: str) -> str:
             gold_patch.rstrip("\n"),
             delimiter,
             "(\n"
-            "  git apply --verbose /tmp/polybench-fix.patch\n"
-            "  || git apply --verbose --ignore-space-change --ignore-whitespace /tmp/polybench-fix.patch\n"
-            "  || patch -p1 --batch --fuzz=5 -i /tmp/polybench-fix.patch\n"
+            "  git apply --verbose /tmp/polybench-fix.patch ||\n"
+            "  git apply --verbose --ignore-space-change --ignore-whitespace /tmp/polybench-fix.patch ||\n"
+            "  patch -p1 --batch --fuzz=5 -i /tmp/polybench-fix.patch\n"
             ") > /tmp/polybench-fix.log 2>&1 || { cat /tmp/polybench-fix.log >&2; exit 1; }",
         ]
     )
