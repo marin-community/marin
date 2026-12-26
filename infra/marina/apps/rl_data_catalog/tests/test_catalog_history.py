@@ -23,6 +23,7 @@ SECOND_LOAD = "load-history-2"
 EMPTY_LOAD = "load-history-empty"
 V2_LOAD = "load-history-v2"
 V2_SECOND_LOAD = "load-history-v2-2"
+UNRELEASED_LOAD = "load-history-v2-unreleased"
 
 
 @dataclass(frozen=True)
@@ -134,7 +135,20 @@ def test_legacy_first_available_and_revisions(client: TestClient) -> None:
         {"revisions": 1, "sources": 3},
         {"revisions": 2, "sources": 1},
     ]
-    assert payload["revision_top"][0] == {"source_id": "Marin:first", "revisions": 2}
+    assert "revision_top" not in payload
+    assert payload["recent_changes"] == []
+
+
+def release_load(connection, load_id: str) -> None:
+    """Record the receipt the release pipeline writes when it flips a load live."""
+    connection.execute(
+        text(
+            "INSERT INTO atlas_v2_release_receipts (receipt_id, load_id, stage, status, stage_commit_sha, "
+            "input_pin, output_ref) VALUES (:receipt_id, :load_id, 'flip_live', 'valid', :sha, '{}'::jsonb, "
+            "'{}'::jsonb)"
+        ),
+        {"receipt_id": str(uuid4()), "load_id": load_id, "sha": "c" * 40},
+    )
 
 
 def test_v2_releases_extend_the_legacy_history(client: TestClient, seeded: Engine) -> None:
@@ -157,6 +171,14 @@ def test_v2_releases_extend_the_legacy_history(client: TestClient, seeded: Engin
         )
         connection.execute(
             text(
+                "INSERT INTO atlas_v2_load_sources (load_id, source_id, status, final_task_count, intended_use, "
+                "receipts_json) VALUES (:load_id, 'Marin:drifted', 'Drifted', 70, 'train', '{}'::jsonb)"
+            ),
+            {"load_id": V2_LOAD},
+        )
+        release_load(connection, V2_LOAD)
+        connection.execute(
+            text(
                 "INSERT INTO atlas_v2_current (singleton_id, load_id, previous_load_id, flipped_by_run_id) "
                 "VALUES (1, :load_id, :previous_load_id, :run_id)"
             ),
@@ -171,13 +193,16 @@ def test_v2_releases_extend_the_legacy_history(client: TestClient, seeded: Engin
         {
             "load_id": V2_LOAD,
             "released_at": "2026-12-01T00:00:00+00:00",
-            "available_sources": 3,
-            "pending_sources": 2,
-            "excluded_sources": 4,
+            "available_sources": 1,
+            "pending_sources": 0,
+            "excluded_sources": 0,
             "deprecated_sources": 0,
+            "drifted_sources": 1,
             "train_tasks": 500,
             "eval_tasks": 0,
-            "total_tasks": 900,
+            "undeclared_tasks": 0,
+            "total_tasks": 500,
+            "drift_reason": None,
         }
     )
     # The load row states no use, so the served declaration supplies it; the
@@ -187,6 +212,30 @@ def test_v2_releases_extend_the_legacy_history(client: TestClient, seeded: Engin
         {"source_id": "Marin:first", "first_available": "2026-11-01"},
     ]
     assert payload["revision_histogram"] == []
+
+
+def test_unreleased_v2_loads_stay_out_of_the_history(client: TestClient, seeded: Engine) -> None:
+    """A load row exists before the release flip; only the flip makes it a release."""
+    with seeded.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO atlas_v2_loads (load_id, main_commit_sha, run_id, available_sources, drifted_sources, "
+                "pending_sources, excluded_sources, deprecated_sources, total_tasks, open_action_items_json, "
+                "created_at) VALUES (:load_id, :sha, :run_id, 40, 80, 2, 4, 0, 100, '[]'::jsonb, "
+                "'2026-12-01T12:00:00+00:00')"
+            ),
+            {"load_id": UNRELEASED_LOAD, "sha": "f" * 40, "run_id": str(uuid4())},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO atlas_v2_load_sources (load_id, source_id, status, final_task_count, intended_use, "
+                "receipts_json) VALUES (:load_id, 'Marin:first', 'Pending', NULL, NULL, '{}'::jsonb)"
+            ),
+            {"load_id": UNRELEASED_LOAD},
+        )
+
+    payload = client.get("/catalog-history").json()
+    assert UNRELEASED_LOAD not in [release["load_id"] for release in payload["releases"]]
 
 
 def test_v2_revision_counts_follow_published_pins(client: TestClient, seeded: Engine) -> None:
@@ -226,19 +275,33 @@ def test_v2_revision_counts_follow_published_pins(client: TestClient, seeded: En
         connection.execute(
             text(
                 "INSERT INTO atlas_v2_load_sources (load_id, source_id, status, final_task_count, intended_use, "
-                "receipts_json) VALUES (:load_id, 'Marin:second', 'Available', 250, 'eval', '{}'::jsonb)"
+                "receipts_json, drift_json) VALUES (:load_id, 'Marin:second', 'Available', 250, 'eval', '{}'::jsonb, "
+                "NULL)"
             ),
             {"load_id": V2_SECOND_LOAD},
         )
+        connection.execute(
+            text(
+                "INSERT INTO atlas_v2_load_sources (load_id, source_id, status, final_task_count, intended_use, "
+                "receipts_json, drift_json) VALUES (:load_id, 'Marin:first', 'Available', 480, 'train', '{}'::jsonb, "
+                "NULL)"
+            ),
+            {"load_id": V2_SECOND_LOAD},
+        )
+        release_load(connection, V2_SECOND_LOAD)
 
     payload = client.get("/catalog-history").json()
     assert payload["revision_histogram"] == [
         {"revisions": 1, "sources": 1},
         {"revisions": 4, "sources": 1},
     ]
-    assert payload["revision_top"] == [
-        {"source_id": "Marin:first", "revisions": 4},
-        {"source_id": "Marin:second", "revisions": 1},
+    # Only sources an earlier release already carried report a change.
+    assert payload["recent_changes"] == [
+        {
+            "source_id": "Marin:first",
+            "released_at": "2026-12-02T00:00:00+00:00",
+            "change": "Tasks 500 → 480",
+        }
     ]
     # Every released load keeps its own split; the v2 loads carry the eval task.
     assert [release["eval_tasks"] for release in payload["releases"]] == [0, 30, 0, 250]

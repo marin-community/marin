@@ -211,46 +211,52 @@ function cellsFor(row, context) {
   return new Map(columns.map(([key]) => [key, cellBuilders[key](row, context)]));
 }
 
-// A column hides when every displayed row states the same value, so a table of
-// all "NOT MEASURED" cells drops that column until the reader asks for it. A
-// handful of rows proves nothing about a column, so small result sets keep
-// every column visible.
+// A column hides by default when its displayed value repeats for four rows in
+// five: beyond that the column carries little signal, and hiding it keeps the
+// table inside a 1440 px window. Identity and Evidence stay visible, and every
+// hidden column is one click away in the Columns menu.
+const AUTO_HIDE_SHARE = 0.8;
 const AUTO_HIDE_MINIMUM_ROWS = 10;
-function constantColumns(prepared) {
-  const constant = new Set();
-  if (prepared.length < AUTO_HIDE_MINIMUM_ROWS) return constant;
+
+function columnShares(prepared) {
+  const shares = new Map();
+  if (prepared.length < AUTO_HIDE_MINIMUM_ROWS) return shares;
   for (const [key] of columns) {
     if (alwaysVisible.has(key)) continue;
-    const first = prepared[0].cells.get(key);
-    const signature = element => `${element.className}|${element.textContent}|${element.title}`;
-    const target = signature(first);
-    if (prepared.every(entry => signature(entry.cells.get(key)) === target)) constant.add(key);
+    const counts = new Map();
+    for (const entry of prepared) {
+      const value = entry.cells.get(key).textContent.trim();
+      counts.set(value, (counts.get(value) || 0) + 1);
+    }
+    shares.set(key, Math.max(...counts.values()) / prepared.length);
   }
-  return constant;
+  return shares;
 }
 
 function visibleColumns(prepared) {
-  const constant = constantColumns(prepared);
+  const shares = columnShares(prepared);
   return columns.filter(([key]) => {
     const choice = state.columnChoice.get(key);
     if (choice !== undefined) return choice;
-    return !constant.has(key);
+    return (shares.get(key) ?? 0) < AUTO_HIDE_SHARE;
   });
 }
 
 function renderColumnsMenu(prepared) {
-  const constant = constantColumns(prepared);
+  const shares = columnShares(prepared);
   $('columns-list').replaceChildren(...columns.map(([key, title]) => {
     const label = node('label', undefined, 'menu-item');
     const input = node('input');
     input.type = 'checkbox';
-    input.checked = state.columnChoice.get(key) ?? !constant.has(key);
+    const share = shares.get(key);
+    const uniform = share !== undefined && share >= AUTO_HIDE_SHARE;
+    input.checked = state.columnChoice.get(key) ?? !uniform;
     input.disabled = alwaysVisible.has(key);
     input.addEventListener('change', () => {
       state.columnChoice.set(key, input.checked);
       update();
     });
-    label.append(input, node('span', title + (constant.has(key) && !alwaysVisible.has(key) ? ' · same for every row' : '')));
+    label.append(input, node('span', title + (uniform ? ` · ${Math.round(100 * share)}% of rows` : '')));
     return label;
   }));
   const reset = node('button', 'Reset column widths', 'text-button menu-reset');
@@ -260,6 +266,16 @@ function renderColumnsMenu(prepared) {
 }
 
 function render() {
+  // The cards below read their first-available dates from the dashboard payload,
+  // so the dashboard receives the render before the table and cards are built.
+  AtlasDashboard.render({
+    sources: state.sources,
+    counts: catalogCounts,
+    labels: statusLabels,
+    history: state.history,
+    loadMeta,
+    buildDate: ATLAS_BUILD_DATE,
+  });
   const rows = filtered();
   const entries = collapsed(rows);
   const displayed = entries.flatMap(({row, others}) => [row, ...(expandedGroups.has(row.duplicate_group?.group_id) ? others : [])]);
@@ -303,22 +319,12 @@ function render() {
   const reconciliation = [
     [hidden.filter(row => row.status === 'Excluded'), 'excluded hidden'],
     [hidden.filter(row => row.status === 'Pending'), 'pending hidden'],
-    [hiddenQuality, 'QUICK or BAD hidden'],
     [state.sources.filter(row => eligible(row) && !matchesFilters(row)), 'filtered out'],
-  ].filter(([items]) => items.length).map(([items, reason]) => `${number.format(taskCounts(items).population)} tasks ${reason}`);
+  ].filter(([items]) => items.length).map(([items, reason]) => `${number.format(items.length)} ${reason}`);
   $('visible-count').textContent = `${number.format(displayed.length)} displayed sources` +
     (folded ? ` · ${number.format(folded)} duplicate/subset members folded` : '') +
     (hiddenQuality.length ? ` · ${number.format(hiddenQuality.length)} QUICK or BAD hidden` : '') +
     (reconciliation.length ? ` · ${reconciliation.join(' · ')}` : '');
-  AtlasDashboard.render({
-    sources: state.sources,
-    counts: catalogCounts,
-    labels: statusLabels,
-    totals: taskCounts(state.sources),
-    history: state.history,
-    loadMeta,
-    buildDate: ATLAS_BUILD_DATE,
-  });
 }
 function statusSlug(status) { return String(status || '').toLowerCase().replaceAll(' ', '-'); }
 // Mobile carries two lines on the card face: the name with its status, then the
@@ -331,7 +337,8 @@ function sourceCard(row, others) {
   const chip = node('span', statusText(row), `chip card-chip status-${statusSlug(row.status)}`);
   chip.title = statusLabels[row.status]?.meaning || '';
   const meta = node('div', undefined, 'card-meta');
-  const tasks = row.filtration.example_count;
+  // The card reports the same committed task release the tiles and charts count.
+  const tasks = row.task_count ?? row.filtration.example_count;
   const count = node('span', tasks == null ? 'Pending tasks' : `${number.format(tasks)} tasks`, 'card-chip card-count');
   count.title = row.filtration.reason;
   const useName = {train: 'Train', eval: 'Eval'}[value(row, 'use')] ?? 'No use';
@@ -416,20 +423,6 @@ function details(row) {
     links.push(anchor);
   }
   $('detail-links').replaceChildren(...links); $('details').showModal();
-}
-function taskCounts(rows) {
-  const total = {population: 0, admitted: 0, train: 0, eval: 0, pending: 0, excluded: 0, unmeasured: 0};
-  for (const row of rows) {
-    const count = row.filtration;
-    total.population += count.population_count;
-    total.admitted += count.admitted_count ?? 0;
-    if (row.intended_use === 'train') total.train += count.admitted_count ?? 0;
-    if (row.intended_use === 'eval') total.eval += count.admitted_count ?? 0;
-    total.excluded += count.excluded_count ?? 0;
-    if (count.state === 'pending_oracle') total.pending += count.population_count;
-    else if (count.admitted_count == null) total.unmeasured += count.population_count;
-  }
-  return total;
 }
 function renderOrigins() {
   const selected = state.origin;
@@ -542,6 +535,16 @@ document.querySelector('.source-table').addEventListener('focusin', event => {
   if (scroller) revealInScroller(scroller, control);
 });
 $('search').addEventListener('input', () => update(true));
+// The catalog clips its children, so the Columns panel is fixed-positioned; it
+// still has to open under its own button wherever the page is scrolled.
+const columnsMenu = $('columns-menu');
+columnsMenu.addEventListener('toggle', () => {
+  if (!columnsMenu.open) return;
+  const body = $('columns-list'), anchor = columnsMenu.querySelector('summary').getBoundingClientRect();
+  body.style.top = `${Math.round(anchor.bottom + 6)}px`;
+  body.style.right = `${Math.round(innerWidth - anchor.right)}px`;
+  body.style.maxHeight = `${Math.max(160, Math.round(innerHeight - anchor.bottom - 24))}px`;
+});
 $('close-details').addEventListener('click', () => $('details').close());
 function resetFilters() {
   $('filters').reset(); $('search').value = ''; state.origin = 'all'; $('origin').value = 'all';
