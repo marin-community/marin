@@ -5,8 +5,7 @@
 
 The pinned cohort is read as canonical TaskSpec rows. The converter ingests each
 published task unchanged under its staged row identity, so pinning a repaired
-FACET-Terminal release requires only the source pin below. The v2 release keeps
-the v1 rows and applies the 24-row prompt-fixed delta on top of them.
+FACET-Terminal release requires only the source pin below.
 """
 
 import hashlib
