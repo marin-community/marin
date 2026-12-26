@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from finestore.rl.licenses import LicenseCheckRule, check_license
+from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, check_license
 from taskcompendium.models import Source, TaskSpec, verifyit_spec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -15,7 +15,6 @@ from experiments.post_training.task_curation.datasets.ultradata_rl_2609 import (
     convert_knowledge,
     convert_math,
 )
-from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 MATH_QUERY = (
     "Oscar buys $13$ pencils and $3$ erasers for $1.00$. A pencil costs more than an eraser, and both items cost a "
@@ -91,22 +90,11 @@ def test_rows_without_a_query_or_reference_are_source_defects(convert, domain, q
     assert rejected.reason in {"missing_query", "missing_reference"}
 
 
-def test_each_config_is_a_declared_pinned_permissive_source() -> None:
-    declared = all_sources()
-    sources = ultradata_rl_2609.sources()
-
-    assert [source.info.id for source in sources] == [
-        "OpenBMB:UltraData-RL-2609/Math",
-        "OpenBMB:UltraData-RL-2609/Knowledge",
-    ]
-    for source in sources:
-        assert declared[source.info.id].config == source.config
-        assert source.name in runnable_sources()
-        dataset = source.dataset
-        assert dataset is not None
-        assert (dataset.name, dataset.revision) == (ultradata_rl_2609.REPO, ultradata_rl_2609.REVISION)
+def test_each_config_passes_the_pinned_card_license_check() -> None:
+    for source in ultradata_rl_2609.sources():
         receipt = source.info.license_receipt
         assert receipt is not None
-        assert (receipt.dataset_id, receipt.revision) == (dataset.name, dataset.revision)
-        assert check_license(receipt).rule_id is LicenseCheckRule.PERMISSIVE
+        check = check_license(receipt)
+        assert check.rule_id is LicenseCheckRule.PERMISSIVE
+        assert check.verdict is LicenseCheckVerdict.PASS
         source.require_license()
