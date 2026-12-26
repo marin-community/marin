@@ -256,7 +256,7 @@ def run_qc_drop(
 
     dedup_out = dedup_fingerprint_and_tag(retained_tasks)
     out_prefix = str(StoragePath.parse(storage_root) / "qc_drop" / slug(source_id) / str(effective_run_id))
-    tasks_uri, tasks_sha256, fp_uri, fp_sha256 = write_dedup_outputs(store, out_prefix=out_prefix, dedup_out=dedup_out)
+    artifacts = write_dedup_outputs(store, out_prefix=out_prefix, dedup_out=dedup_out)
     drop_list_payload = {
         "source_id": source_id,
         "approach": approach.value,
@@ -295,10 +295,10 @@ def run_qc_drop(
             base_ref = dedup_output_ref(
                 dedup_out,
                 source_id=source_id,
-                tasks_uri=tasks_uri,
-                tasks_sha256=tasks_sha256,
-                fp_uri=fp_uri,
-                fp_sha256=fp_sha256,
+                tasks_uri=artifacts.tasks_uri,
+                tasks_sha256=artifacts.tasks_sha256,
+                fp_uri=artifacts.fingerprints_uri,
+                fp_sha256=artifacts.fingerprints_sha256,
                 input_tasks=len(retained_tasks),
             )
             new_receipt = tx.insert_stage_receipt(
