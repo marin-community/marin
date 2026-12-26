@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""FACET-Terminal-Tasks-6k at its consolidated shared-base prepared-image pin.
+"""FACET-Terminal-Tasks-6k at its model-repaired canonical TaskSpec pin.
 
 The pinned cohort is read as canonical TaskSpec rows. The converter ingests each
 published task unchanged under its staged row identity, so pinning a repaired
@@ -19,23 +19,24 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 UPSTREAM = "FACET-Terminal/FACET-Terminal-Tasks-6k"
 UPSTREAM_REVISION = "b2d02645932e3989c8332a41e57d0f0855de7002"
-PREPARED_REPO = "open-athena/facet-terminal-tasks-6k-prepared-images-20261224-shared-base-v1"
-PREPARED_REVISION = "9819ae58eaf128a048c761818e1d6a1c03e387ab"
-CONVERTER_VERSION = "2026.12.25.1"
-COUNT = 6010
+PREPARED_REPO = "open-athena/facet-terminal-tasks-6k-model-repair-20261225-v1"
+PREPARED_REVISION = "099e14529dc9b2205528e1f693e6f6cece7cc271"
+CONVERTER_VERSION = "2026.12.25.2"
+COUNT = 5968
 REPAIR_PROTOCOL = "facet-terminal-model-repair-v1"
 SOURCE_ID = "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k"
 UPSTREAM_LICENSE_SHA256 = "92b4cfc6e736d9f1567eb2d7a2fa67095fba0fbd5f532bc9c01b03abfc3ebdde"
 UPSTREAM_LICENSE_QUOTE = 'Licensed under the Apache License, Version 2.0 (the "License");'
+README_SHA256 = "f5d4798a3800a54dc21e1cd3d15305e6dfd8f429faef68f8a02209e868be986f"
 
 
 def license_receipt() -> LicenseReceipt:
-    """The upstream Apache-2.0 licence document carried at the FACET-Terminal pin."""
+    """The upstream Apache-2.0 licence document and the repaired release card at the pin."""
     return LicenseReceipt(
         source_id=SOURCE_ID,
         dataset_id=PREPARED_REPO,
         revision=PREPARED_REVISION,
-        resolved_at="2026-12-24T14:37:00+00:00",
+        resolved_at="2026-12-26T01:34:00+00:00",
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
             LicenseEvidence(
@@ -44,7 +45,14 @@ def license_receipt() -> LicenseReceipt:
                 sha256=UPSTREAM_LICENSE_SHA256,
                 license_ids=["apache-2.0"],
                 quoted_lines=[UPSTREAM_LICENSE_QUOTE],
-            )
+            ),
+            LicenseEvidence(
+                url=f"https://huggingface.co/datasets/{PREPARED_REPO}/blob/{PREPARED_REVISION}/README.md",
+                kind="readme_license",
+                sha256=README_SHA256,
+                license_ids=["apache-2.0"],
+                quoted_lines=["license: apache-2.0"],
+            ),
         ],
         bundled_third_party=False,
         model_generated_outputs=False,
@@ -79,18 +87,21 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_url=f"https://huggingface.co/datasets/{UPSTREAM}/tree/{UPSTREAM_REVISION}",
                 build_path=(
                     "Repaired FACET-Terminal canonical TaskSpec release "
-                    f"({REPAIR_PROTOCOL}) on one public digest-pinned shared base with per-task setup overlays"
+                    f"({REPAIR_PROTOCOL}) on the native #155 pool v7 TaskSpec schema, with existing Atlas "
+                    "QC-excluded and QC-BAD rows withheld"
                 ),
                 family="terminal",
                 tags=("license:apache-2.0", "facet-terminal", "terminal", "pristine-image", "root-delivery"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 license_receipt=license_receipt(),
                 notes=(
-                    "Consolidated shared-base pin of FACET-Terminal-Tasks-6k (6,010 canonical TaskSpecs "
-                    "on public cr.hf.co/open-athena/facet-terminal-base@sha256:"
-                    "f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f; each task "
-                    "replays its pinned Dockerfile as a /setup_files overlay; no private ghcr.io runtime "
-                    "images remain). The converter ingests each published TaskSpec unchanged under its "
+                    "Model-repaired FACET-Terminal-Tasks-6k canonical release (5,968 rows on the native "
+                    "#155 pool v7 TaskSpec schema): campaign scope 6,010 rows, 5,730 changed tasks with "
+                    "100% oracle pass, 290/290 empty-submission rejections, 201 reverted to exact upstream "
+                    "TaskSpec, 31 unbuildable-image tasks unchanged upstream. 42 rows marked by existing "
+                    "Atlas QC exclusions or exact QC BAD verdicts are withheld (bad_reintroduced == 0), "
+                    "leaving 5,968 published rows (5,689 repaired/changed, 200 reverted, 75 unchanged, "
+                    "4 invalid_json). The converter ingests each published TaskSpec unchanged under its "
                     "staged row identity."
                 ),
             ),

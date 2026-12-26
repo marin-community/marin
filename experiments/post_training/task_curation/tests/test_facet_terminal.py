@@ -86,6 +86,7 @@ def test_sources_declare_a_curation_recipe_pinned_to_the_prepared_cohort():
     recipe = source.config
     assert recipe.name == "facet-terminal-tasks-6k"
     assert recipe.version == facet_terminal.CONVERTER_VERSION
+    assert facet_terminal.COUNT == 5968
     assert recipe.source == HfSource(
         facet_terminal.PREPARED_REPO,
         facet_terminal.PREPARED_REVISION,
@@ -93,6 +94,20 @@ def test_sources_declare_a_curation_recipe_pinned_to_the_prepared_cohort():
         SourceFormat.PARQUET,
     )
     assert recipe.convert is facet_terminal.convert
+
+
+def test_license_receipt_binds_the_upstream_licence_and_release_card():
+    receipt = facet_terminal.license_receipt()
+    assert (receipt.dataset_id, receipt.revision) == (
+        facet_terminal.PREPARED_REPO,
+        facet_terminal.PREPARED_REVISION,
+    )
+    evidence = {item.kind: item for item in receipt.evidence}
+    assert evidence["licence_file"].sha256 == facet_terminal.UPSTREAM_LICENSE_SHA256
+    assert evidence["licence_file"].license_ids == ["apache-2.0"]
+    assert evidence["readme_license"].url.endswith(f"/{facet_terminal.PREPARED_REVISION}/README.md")
+    assert evidence["readme_license"].sha256 == facet_terminal.README_SHA256
+    assert evidence["readme_license"].license_ids == ["apache-2.0"]
 
 
 def test_conversion_ingests_published_task_unchanged_under_the_row_identity():
