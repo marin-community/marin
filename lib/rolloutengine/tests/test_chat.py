@@ -28,7 +28,8 @@ from rolloutengine.chat import ChatModel
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import AssistantPrefixHarness
 from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
-from rolloutengine.harness.shell import ShellHarness, ToolCallResult, ToolContext
+from rolloutengine.harness.shell import ShellHarness
+from rolloutengine.harness.tool import ToolCallResult, ToolContext
 from rolloutengine.models import (
     ContextRejected,
     Continuation,

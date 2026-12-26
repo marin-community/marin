@@ -20,7 +20,7 @@ from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, Machine, MachineSpec
 from shellbox.requirements import MachineRuntimeSpec
-from skyrl_gym.rollout_specs import is_shell_harness
+from rolloutengine.harness.shell import is_shell_harness
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import SourceTaskDataset
