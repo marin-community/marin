@@ -652,14 +652,14 @@ class LocalMachine(ProcessMachine):
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
         cgroup_pool: LocalCgroupPool | None = None,
-        overlay_source: Path | None = None,
+        overlay: bool = False,
     ):
         self.spec = spec
         self.root = root
         self.layers = layers
         self.mounts = mounts
         self.image = image
-        self.overlay_source = overlay_source
+        self.overlay = overlay
         # The host root's device: an overlay machine's pivoted root sits on a
         # different (anonymous) one, which its keeper-identity check relies on.
         self._host_root_device = os.stat("/").st_dev
@@ -686,6 +686,11 @@ class LocalMachine(ProcessMachine):
         self._commands: set[asyncio.subprocess.Process] = set()
         self._sessions: set[SubprocessSession] = set()
         self._watcher: asyncio.Task[None] | None = None
+
+    @property
+    def overlay_source(self) -> Path | None:
+        """The cached read-only rootfs an overlay machine mounts under its writable upper layer."""
+        return self.image.root if self.overlay and self.image is not None else None
 
     def _check_open(self) -> None:
         if self._closed:
@@ -866,7 +871,7 @@ class LocalMachine(ProcessMachine):
         return self._overlay_identity(Path(f"/proc/{pid}/root"), actual)
 
     def _overlay_identity(self, guest_root: Path, actual: os.stat_result) -> bool:
-        """Whether ``guest_root`` is this overlay machine's pivoted root, not the host root."""
+        """Whether ``guest_root`` carries this image's marker directory on a device other than the host root's."""
         marker = self.image.root_marker if self.image is not None else None
         if marker is None:
             return False
@@ -1702,31 +1707,9 @@ class LocalMachineFactory(MachineFactory):
     ) -> LocalMachine:
         if self.read_only or self.bin_dirs or self.system_directories is not SystemDirectories.READ_ONLY:
             raise UnsupportedMachineSpec("Prepared local images cannot use host program mounts or overlays")
-        overlay = self._overlay_supported(bwrap)
-        if self._reflink_required and not overlay and not self.reflink_supported:
-            # Fail closed at the one place a rootfs is cloned: without overlay and
-            # without reflinks every start pays a full copy of the multi-GiB tree.
-            raise SandboxUnavailable(
-                "Prepared local images require reflink clones or overlay support:"
-                f" cloning {self.unpack_cache} to {self.bundle_parent} would be a full copy"
-            )
+        overlay = self._require_rootfs_storage(bwrap)
 
-        async def cached_rootfs() -> PreparedLocalImage:
-            try:
-                prepared = (
-                    source
-                    if isinstance(source, PreparedImage)
-                    else await asyncio.to_thread(self.image_cache.prepare, source)
-                )
-                return await asyncio.to_thread(unpack_cached_rootfs, prepared, self.unpack_cache, self.umoci)
-            except UnsupportedImagePlatform as error:
-                raise UnsupportedMachineSpec(str(error)) from error
-            except FileNotFoundError as error:
-                if error.filename == "skopeo":
-                    raise MachineStartupRefused("Local image preparation requires skopeo") from error
-                raise
-
-        preparation = asyncio.create_task(cached_rootfs())
+        preparation = asyncio.create_task(self._cached_rootfs(source))
         parent = Path(tempfile.mkdtemp(prefix="shellbox-image-", dir=self.bundle_parent))
         machine = None
         cloning: asyncio.Task[Path] | None = None
@@ -1751,7 +1734,7 @@ class LocalMachineFactory(MachineFactory):
                 image=cached,
                 bundle=parent,
                 cgroup_pool=self._cgroup_pool,
-                overlay_source=cached.root if overlay else None,
+                overlay=overlay,
             )
             await _start_and_enter(machine, peer)
             await _prepare_image_guest(machine, aliases)
@@ -1775,6 +1758,34 @@ class LocalMachineFactory(MachineFactory):
             except BaseException as cleanup_error:
                 if cleanup_error is not error:
                     error.add_note(f"Local image cleanup failed ({type(cleanup_error).__name__})")
+            raise
+
+    def _require_rootfs_storage(self, bwrap: Path) -> bool:
+        """Whether starts may use an overlay here, refusing a clone when the host cannot reflink one."""
+        overlay = self._overlay_supported(bwrap)
+        if self._reflink_required and not overlay and not self.reflink_supported:
+            # Fail closed at the one place a rootfs is cloned: without overlay and
+            # without reflinks every start pays a full copy of the multi-GiB tree.
+            raise SandboxUnavailable(
+                "Prepared local images require reflink clones or overlay support:"
+                f" cloning {self.unpack_cache} to {self.bundle_parent} would be a full copy"
+            )
+        return overlay
+
+    async def _cached_rootfs(self, source: PreparedImage | RegistryImage) -> PreparedLocalImage:
+        """Resolve, prepare and unpack the start's image into the node's shared cache tree."""
+        try:
+            prepared = (
+                source
+                if isinstance(source, PreparedImage)
+                else await asyncio.to_thread(self.image_cache.prepare, source)
+            )
+            return await asyncio.to_thread(unpack_cached_rootfs, prepared, self.unpack_cache, self.umoci)
+        except UnsupportedImagePlatform as error:
+            raise UnsupportedMachineSpec(str(error)) from error
+        except FileNotFoundError as error:
+            if error.filename == "skopeo":
+                raise MachineStartupRefused("Local image preparation requires skopeo") from error
             raise
 
 

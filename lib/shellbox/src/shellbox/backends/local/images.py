@@ -11,6 +11,7 @@ from an overlay or a clone owned by that machine.
 """
 
 import fcntl
+import functools
 import json
 import os
 import shutil
@@ -120,10 +121,7 @@ def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> tuple[Path, s
 
 
 def _root_marker(root: Path) -> str | None:
-    """A guest directory that identifies this root's mount, or None when the image has neither.
-
-    ``/etc`` or ``/bin``, whichever is present; only an overlay machine needs it.
-    """
+    """The guest directory ``/etc`` or ``/bin`` that identifies this root's mount, or None."""
     for candidate in ("etc", "bin"):
         if (root / candidate).is_dir():
             return candidate
@@ -154,7 +152,7 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
         if tree.exists():
             try:
                 root, marker = _verified_unpacked_root(tree, image.manifest_digest)
-            except (FileNotFoundError, ValueError, KeyError, IndexError, json.JSONDecodeError):
+            except (FileNotFoundError, ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError):
                 # A killed owner can leave a partial tree it never verified: the
                 # lock holder that finds it wipes it and unpacks again, so one
                 # hard death never poisons the digest for every later start. A
@@ -176,11 +174,7 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
 
 
 def image_bundle_parent(cache: Path) -> Path:
-    """The parent directory image-machine clone roots are created under.
-
-    Beside the cache when a cache-to-target copy can reflink, so a clone stays a
-    metadata-only copy; the OS temp root otherwise.
-    """
+    """The directory clone roots go under: beside the cache when it can reflink, else the OS temp root."""
     if reflink_supported(cache, cache / BUNDLE_PARENT_SUBDIR):
         return cache / BUNDLE_PARENT_SUBDIR
     return Path(tempfile.gettempdir())
@@ -223,13 +217,16 @@ def clone_rootfs(source: Path, target: Path, *, require_reflink: bool = False) -
             text=True,
         )
         return target
-    result = subprocess.run(
-        ["cp", "-a", REFLINK_AUTO, str(source), str(target)],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        # A host whose cp has no --reflink, as on macOS, gets a plain copy.
-        shutil.rmtree(target, ignore_errors=True)
-        shutil.copytree(source, target, symlinks=True)
+    # `cp --reflink=auto` falls back to a full copy on its own; a host whose `cp`
+    # has no such option, as on macOS, needs the plain copy instead. Every other
+    # copy failure is real and propagates.
+    option = [REFLINK_AUTO] if cp_supports_reflink() else []
+    subprocess.run(["cp", "-a", *option, str(source), str(target)], check=True, capture_output=True, text=True)
     return target
+
+
+@functools.lru_cache(maxsize=1)
+def cp_supports_reflink() -> bool:
+    """Whether this host's ``cp`` accepts ``--reflink``, probed once per process."""
+    probe = subprocess.run(["cp", "--reflink=auto", os.devnull, os.devnull], capture_output=True)
+    return probe.returncode == 0

@@ -1799,7 +1799,7 @@ def test_overlay_keeper_identity_accepts_a_directory_root_marker(tmp_path):
         image=image,
         bundle=tmp_path / "bundle",
         cgroup_pool=None,
-        overlay_source=image.root,
+        overlay=True,
     )
     # A pivoted overlay root sits on its own anonymous device, not the host's.
     pivoted = os.stat_result((0o40755, 1, machine._host_root_device + 1, 1, 0, 0, 0, 0, 0, 0))
@@ -1813,12 +1813,7 @@ def test_overlay_keeper_identity_accepts_a_directory_root_marker(tmp_path):
 def test_image_machines_unpack_once_per_digest_and_write_privately(
     tmp_path, executable_oci_image, umoci_unpack_calls, umoci_path
 ):
-    """Two machines of one digest share one node unpack and keep private writes.
-
-    The first create unpacks the digest into the node cache; the second reuses that
-    tree, and each machine's writes land in its own private root, not in the shared
-    cache.
-    """
+    """Two machines of one digest share one node unpack and keep private writes."""
     factory = make_factory(umoci=umoci_path, image_cache=tmp_path / "cache")
     image = executable_oci_image
     spec = MachineSpec(image, workdir="/app", network=NetworkPolicy.DENY)
@@ -1866,12 +1861,9 @@ def test_image_machines_unpack_once_per_digest_and_write_privately(
     ids=["image-defaults", "entrypoint-only", "arguments-only", "both-overridden"],
 )
 def test_prepared_local_task_applies_startup_overrides_with_private_writable_roots(
-    executable_oci_image, tmp_path, entrypoint, arguments, expected
+    executable_oci_image, tmp_path, entrypoint, arguments, expected, umoci_path
 ):
-    umoci = shutil.which("umoci")
-    if umoci is None:
-        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
-    factory = make_factory(umoci=Path(umoci))
+    factory = make_factory(umoci=umoci_path)
     image = executable_oci_image
     original = {path.relative_to(image.layout): path.read_bytes() for path in image.layout.rglob("*") if path.is_file()}
     task = MachineSpec(image, workdir="", network=NetworkPolicy.DENY)
@@ -1976,11 +1968,8 @@ def test_image_sandbox_argv_selects_user_namespace_from_identity_and_capabilitie
     assert ("--unshare-net" in argv) is (network is NetworkPolicy.DENY)
 
 
-def test_prepared_local_images_use_host_resolver_and_run_apt_as_root(oci_image, busybox_layer):
+def test_prepared_local_images_use_host_resolver_and_run_apt_as_root(oci_image, busybox_layer, umoci_path):
     """Prepared images resolve names like the host, and APT keeps uid 0 (the namespace has no ``_apt`` uid)."""
-    umoci = shutil.which("umoci")
-    if umoci is None:
-        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w") as output:
         for directory in ("etc/apt", "etc/apt/apt.conf.d"):
@@ -1994,7 +1983,7 @@ def test_prepared_local_images_use_host_resolver_and_run_apt_as_root(oci_image, 
         "apt": oci_image((busybox_layer, archive.getvalue()), {"User": "0:0"}),
         "no-apt": oci_image((busybox_layer,), {"User": "0:0"}),
     }
-    factory = make_factory(umoci=Path(umoci))
+    factory = make_factory(umoci=umoci_path)
 
     async def configuration(image: PreparedImage, path: str) -> tuple[int, bytes]:
         machine = await factory.create(MachineSpec(image, workdir="", network=NetworkPolicy.DENY))
@@ -2011,12 +2000,9 @@ def test_prepared_local_images_use_host_resolver_and_run_apt_as_root(oci_image, 
         assert asyncio.run(configuration(image, "/etc/resolv.conf")) == (0, Path("/etc/resolv.conf").read_bytes())
 
 
-def test_prepared_local_images_run_root_user_aliases_and_reject_nonroot(executable_oci_image):
+def test_prepared_local_images_run_root_user_aliases_and_reject_nonroot(executable_oci_image, umoci_path):
     """Prepared LOCAL image machines run root aliases as uid 0 and reject non-root users."""
-    umoci = shutil.which("umoci")
-    if umoci is None:
-        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
-    factory = make_factory(umoci=Path(umoci))
+    factory = make_factory(umoci=umoci_path)
 
     for alias in ("0", "0:0", "root", "root:root"):
         assert factory.matches(

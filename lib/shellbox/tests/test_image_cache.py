@@ -97,7 +97,6 @@ def test_local_image_unpack_applies_layers_and_keeps_each_unpack_independent(tmp
 
 
 def unpacked_tree(cache: Path, image: PreparedImage) -> Path:
-    """The digest-keyed tree ``unpack_cached_rootfs`` publishes for ``image``."""
     return cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}"
 
 
@@ -124,14 +123,12 @@ def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(
     assert first.environment == second.environment
     assert first.root_marker == second.root_marker == "etc"
     assert (first.root / "etc").is_dir()
-    if first.root_marker is not None:
-        assert (first.root / first.root_marker).exists()
 
 
 def test_unpack_cache_failed_owner_removes_its_tree(tmp_path, layered_oci_image, monkeypatch):
     """An owner whose unpack fails removes the partial tree, so no waiter verifies it."""
 
-    def failed_unpack(args, *rest, **kwargs):
+    def failed_unpack(args, *_rest, **_kwargs):
         directory = Path(args[-1])
         (directory / "rootfs").mkdir(parents=True)
         (directory / "rootfs" / "partial").write_text("half-written")
@@ -158,7 +155,6 @@ def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(
     cached = unpack_cached_rootfs(layered_oci_image, cache, umoci_path)
     assert not (cached.root / "partial").exists(), "the holder must not trust a partial tree"
     assert (tree / "umoci.json").is_file()
-    # The rebuilt tree verifies, so the next caller reuses it instead of unpacking.
     assert unpack_cached_rootfs(layered_oci_image, cache, umoci_path).root == cached.root
     assert len(umoci_unpack_calls) == 1, "the rebuilt tree must verify for the second caller"
 
@@ -174,7 +170,6 @@ def test_clone_rootfs_makes_a_private_writable_copy(tmp_path, layered_oci_image,
 
 
 def test_image_bundle_parent_falls_back_to_the_temp_root_without_reflink(tmp_path, monkeypatch):
-    """A cache whose filesystem cannot reflink keeps the legacy temp-root placement."""
     monkeypatch.setattr(images_module, "reflink_supported", lambda source, target: False)
     assert image_bundle_parent(tmp_path / "cache") == Path(tempfile.gettempdir())
 
