@@ -302,6 +302,9 @@ def main(
         triage_llm = OpenAICompatibleLlmClient(
             base_url=triage_base_url.rstrip("/"),
             api_key=together_key_early or "not-needed",
+            # A control failure report carries several suite logs; the client's 60 s default timed out
+            # on a 25-failure batch and the judge fails safe to infra, which blocks the stage.
+            timeout=600.0,
         )
     else:
         triage_llm = llm_client
