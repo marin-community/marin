@@ -32,8 +32,8 @@ from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output
 from verifyit.modes.extract import unwrap_fence
 from verifyit.spec import JsonSchemaSpec, SchemaFormat, SchemaResponse
 
-TOOL_ACTION_PARSE_ERROR = "tool_action_parse_error"
 TOOL_ARGUMENTS_PARSE_ERROR = "tool_arguments_parse_error"
+"""The reply's tool-call arguments are not a JSON object."""
 
 
 def stringify_dates(node: Any) -> Any:
@@ -110,23 +110,41 @@ def coerce_xml(node: Any, schema: dict) -> Any:
         properties = schema.get("properties", {})
         return {key: coerce_xml(value, properties[key]) if key in properties else value for key, value in node.items()}
     if schema_type == "array":
-        if isinstance(node, dict) and len(node) == 1:
+        items = schema.get("items")
+        if isinstance(node, dict) and len(node) == 1 and not _property_of(items, next(iter(node))):
+            # A single repeated element's children are the item's own properties, not a wrapper.
             node = next(iter(node.values()))
         if not isinstance(node, list):
             node = [] if node is None else [node]
-        return [coerce_xml(item, schema.get("items", {})) for item in node]
+        return [coerce_xml(item, items if isinstance(items, dict) else {}) for item in node]
     if isinstance(node, dict) and set(node) == {"#text"}:
         node = node["#text"]
     return coerce_scalar(node, schema_type)
 
 
 def coerce_csv(rows: list[dict[str, str]], schema: dict) -> list[dict[str, Any]]:
-    """Coerce CSV cells to the column types the row schema declares."""
-    properties = schema.get("items", schema).get("properties", {})
-    return [
-        {key: coerce_scalar(value, properties.get(key, {}).get("type", "string")) for key, value in row.items()}
-        for row in rows
-    ]
+    """Coerce CSV cells to the column types the row schema declares.
+
+    A boolean subschema or a non-object row schema declares no column type, so its cells stay text.
+    """
+    item_schema = schema.get("items", schema)
+    properties = item_schema.get("properties", {}) if isinstance(item_schema, dict) else {}
+    if not isinstance(properties, dict):
+        properties = {}
+    return [{key: coerce_scalar(value, _column_type(properties.get(key))) for key, value in row.items()} for row in rows]
+
+
+def _column_type(subschema: Any) -> Any:
+    """The declared type of one column, or ``string`` when the subschema declares none."""
+    return subschema.get("type", "string") if isinstance(subschema, dict) else "string"
+
+
+def _property_of(subschema: Any, key: str) -> bool:
+    """Whether ``key`` is a declared property of the object subschema."""
+    if not isinstance(subschema, dict):
+        return False
+    properties = subschema.get("properties")
+    return isinstance(properties, dict) and key in properties
 
 
 def load_schema(path: Path) -> dict:
@@ -164,7 +182,12 @@ def parse_candidate(text: str, candidate_format: SchemaFormat) -> Any:
     if candidate_format is SchemaFormat.XML:
         return xmltodict.parse(text)
     if candidate_format is SchemaFormat.CSV:
-        return list(csv.DictReader(io.StringIO(text)))
+        rows = list(csv.DictReader(io.StringIO(text)))
+        if not rows:
+            raise ValueError("CSV has no data rows")
+        if any(None in row or None in row.values() for row in rows):
+            raise ValueError("CSV row does not match the header")
+        return rows
     document = yaml.safe_load(text)
     if document is None:
         raise ValueError("YAML document is empty")
@@ -246,10 +269,10 @@ def _tool_payload(spec: JsonSchemaSpec, conversation: list[Any]) -> tuple[Any, s
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments)
-        except ValueError:
-            return None, "tool_arguments_parse_error"
+        except (ValueError, RecursionError):
+            return None, TOOL_ARGUMENTS_PARSE_ERROR
     if not isinstance(arguments, dict):
-        return None, "tool_arguments_parse_error"
+        return None, TOOL_ARGUMENTS_PARSE_ERROR
     if spec.payload_key:
         if spec.payload_key not in arguments:
             return None, "missing_tool_payload_key"
@@ -275,6 +298,13 @@ def validate_json_schema(spec: JsonSchemaSpec) -> None:
             raise InvalidTask("tool-call grading requires a conversation path under the tests directory")
     elif spec.tool or spec.payload_key or spec.conversation:
         raise InvalidTask("tool and conversation fields require response = 'tool_call'")
+
+
+def validate_json_schema_in_process(spec: JsonSchemaSpec) -> None:
+    """Validate the contract of an in-process grader, which cannot read a staged conversation."""
+    validate_json_schema(spec)
+    if spec.response is SchemaResponse.TOOL_CALL:
+        raise InvalidTask("tool-call grading reads the staged conversation and needs a grader placement")
 
 
 def grade_json_resource_candidate(spec: JsonSchemaSpec, text: str, schema_data: bytes) -> Reward:

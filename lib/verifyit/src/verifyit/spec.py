@@ -600,7 +600,7 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.JSON_SCHEMA: ModeDescriptor(
         JsonSchemaSpec,
         "grade_json_schema",
-        CandidateEntrypoints("validate_json_schema", "grade_json_resource_candidate"),
+        CandidateEntrypoints("validate_json_schema_in_process", "grade_json_resource_candidate"),
     ),
     Mode.XML_ELEMENTS: ModeDescriptor(
         XmlElementsSpec, "grade_xml", CandidateEntrypoints("validate_xml_elements", "grade_xml_candidate")
