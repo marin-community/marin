@@ -33,6 +33,8 @@ from experiments.post_training.atlas_v2.adapters.source_specs import (
 )
 from experiments.post_training.atlas_v2.clean_room import (
     LIVE_ATLAS_APPLET_ID,
+    CleanRoomSummary,
+    LiveSourceSnapshot,
     fetch_live_catalog_reference,
     load_reference_json,
     recreate_catalog_clean_room,
@@ -374,13 +376,7 @@ def current_cmd(dsn: str) -> None:
 )
 def clean_room_recreate_cmd(dsn: str, reference_json: Path | None, applet_id: str) -> None:
     """Recreate the Atlas catalog state machine in an isolated local SQLite DB."""
-    snapshots = (
-        load_reference_json(reference_json)
-        if reference_json is not None
-        else fetch_live_catalog_reference(applet_id=applet_id)
-    )
-    db = _open_local_clean_room_db(dsn)
-    summary = recreate_catalog_clean_room(db=db, snapshots=snapshots)
+    _db, summary, _snapshots = _recreate_local_catalog(dsn, reference_json, applet_id)
     click.echo(
         json.dumps(
             {
@@ -399,6 +395,19 @@ def clean_room_recreate_cmd(dsn: str, reference_json: Path | None, applet_id: st
     )
 
 
+def _recreate_local_catalog(
+    dsn: str, reference_json: Path | None, applet_id: str
+) -> tuple[LocalAtlasDb, CleanRoomSummary, list[LiveSourceSnapshot]]:
+    """Load the reference catalog and replay it into the local clean-room database."""
+    snapshots = (
+        load_reference_json(reference_json)
+        if reference_json is not None
+        else fetch_live_catalog_reference(applet_id=applet_id)
+    )
+    db = _open_local_clean_room_db(dsn)
+    return db, recreate_catalog_clean_room(db=db, snapshots=snapshots), snapshots
+
+
 @cli.command(name="verify-parity")
 @click.option("--dsn", default=":memory:", show_default=True, help="Local SQLite path or :memory:.")
 @click.option(
@@ -415,13 +424,7 @@ def clean_room_recreate_cmd(dsn: str, reference_json: Path | None, applet_id: st
 )
 def verify_parity_cmd(dsn: str, reference_json: Path | None, applet_id: str) -> None:
     """Check that recorded source outcomes map into the local v2 catalog schema."""
-    snapshots = (
-        load_reference_json(reference_json)
-        if reference_json is not None
-        else fetch_live_catalog_reference(applet_id=applet_id)
-    )
-    db = _open_local_clean_room_db(dsn)
-    summary = recreate_catalog_clean_room(db=db, snapshots=snapshots)
+    db, summary, snapshots = _recreate_local_catalog(dsn, reference_json, applet_id)
     report = verify_clean_room_parity(db=db, reference=snapshots, load_id=summary.load_id)
     click.echo(
         json.dumps(
