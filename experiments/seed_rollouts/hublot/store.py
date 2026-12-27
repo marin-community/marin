@@ -810,7 +810,7 @@ def parse_grader_evidence(
             "error": meta["error_class"],
             "regrade": {
                 "job": release,
-                "mode": "Atlas chat grade overlay",
+                "mode": "Atlas grade overlay",
                 "score": rollout_grade,
                 "has_regraded_detail": False,
                 "grades_differ": rollout_grade != old_grade,
