@@ -5,7 +5,7 @@ import dataclasses
 import functools
 from collections import defaultdict
 from itertools import batched
-from typing import TypeVar
+from typing import TypedDict, TypeVar, Unpack
 
 import jax
 import numpy as np
@@ -32,6 +32,13 @@ from levanter.utils.mesh import local_cpu_mesh
 Ex = TypeVar("Ex")
 
 
+class _LoaderOptions(TypedDict, total=False):
+    max_buffered_batches: int | None
+    fetch_batch_size: int
+    pad_final_batch: bool
+    allow_nondivisible_batch_size: bool
+
+
 class DataLoader(ArrayDataLoader[Ex]):
     """Load named or mixed examples using the logical axis mapping for each leaf."""
 
@@ -41,12 +48,9 @@ class DataLoader(ArrayDataLoader[Ex]):
         batch_size: int | IntSchedule | hax.Axis,
         *,
         batch_axis_name: str | None = None,
-        max_buffered_batches: int | None = 64,
         mesh: Mesh | None = None,
         axis_resources: ResourceMapping | None = None,
-        fetch_batch_size: int = 32,
-        pad_final_batch: bool = True,
-        allow_nondivisible_batch_size: bool = False,
+        **options: Unpack[_LoaderOptions],
     ):
         if mesh is None:
             mesh = get_concrete_mesh()
@@ -63,10 +67,7 @@ class DataLoader(ArrayDataLoader[Ex]):
             data,
             batch_size,
             batch_sharding=hax.partitioning.sharding_for_axis(self.batch_axis_name, self.axis_resources, mesh),
-            max_buffered_batches=max_buffered_batches,
-            fetch_batch_size=fetch_batch_size,
-            pad_final_batch=pad_final_batch,
-            allow_nondivisible_batch_size=allow_nondivisible_batch_size,
+            **options,
         )
 
     def batch_axis_at_step(self, step: int):
@@ -84,7 +85,7 @@ class DataLoader(ArrayDataLoader[Ex]):
                 specs = lm_batch_pspecs(leaf, batch, pos, self.axis_resources)
                 return jax.tree.map(array_template, leaf, specs)
             if not is_named_array(leaf):
-                return jax.ShapeDtypeStruct((size, *leaf.shape), leaf.dtype, sharding=self._batch_sharding)
+                return self._raw_leaf_template(leaf, size)
             axes = (batch, *leaf.axes)
             sharding = NamedSharding(self.mesh, hax.partitioning.pspec_for_axis(axes, self.axis_resources))
             shape = jax.ShapeDtypeStruct((size, *leaf.array.shape), leaf.dtype, sharding=sharding)

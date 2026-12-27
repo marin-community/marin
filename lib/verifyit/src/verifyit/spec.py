@@ -51,6 +51,7 @@ class Mode(StrEnum):
     SCRIPT = "script"
     CASCADE = "cascade"
     LITMUS = "litmus"
+    SMILES = "smiles"
 
 
 class MathType(StrEnum):
@@ -99,12 +100,18 @@ class McqExtraction(StrEnum):
     ``ANSWER_LINE`` reads the last ``Answer: X`` line or a bare letter. ``SUPERGPQA_REFERENCE``
     reproduces the SuperGPQA runner's zero-shot extraction, including its option-text fallback.
     ``MEDMCQA_COT_REFERENCE`` reproduces lm-eval-harness's ``medmcqa_cot`` filter: the first
-    ``Final Answer: X``, where X must be a standalone letter.
+    ``Final Answer: X``, where X must be a standalone letter. ``FINAL_CHOICE`` reads one option
+    letter (including LaTeX, Markdown, parenthesis, and labeled-option-text wrappers) or matching
+    option text from the final answer, failing closed on ambiguity, prose discussion, or
+    out-of-range letters. A labeled-option answer such as ``\boxed{\textbf{(D)}~182}`` needs
+    ``option_texts`` so the label and its text can be checked against each other; without them
+    that form reads as no answer.
     """
 
     ANSWER_LINE = "answer_line"
     SUPERGPQA_REFERENCE = "supergpqa_reference"
     MEDMCQA_COT_REFERENCE = "medmcqa_cot_reference"
+    FINAL_CHOICE = "final_choice"
 
 
 @dataclass(frozen=True)
@@ -154,8 +161,13 @@ class McqSpec:
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     extraction: McqExtraction = field(default=McqExtraction.ANSWER_LINE, kw_only=True)
-    # The text of each option, in letter order; the SuperGPQA extraction maps matched option text to its letter.
+    # The text of each option, in letter order; used by SUPERGPQA_REFERENCE and FINAL_CHOICE.
     option_texts: tuple[str, ...] = field(default=(), kw_only=True)
+    # The letter of the option that states the evidence does not determine the answer, and the share a
+    # reply that selects it earns. Charging less than the key lets a task reward a calibrated abstention
+    # instead of a guess; the task chooses the share.
+    abstention: str | None = field(default=None, kw_only=True)
+    abstention_reward: float = field(default=0.0, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -202,6 +214,15 @@ class StructureClosureSpec:
 
 
 @dataclass(frozen=True)
+class SmilesSpec:
+    heavy_atom_formula: str | None = None
+    expected: str | None = None
+    require_canonical: bool = True
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
 class JsonSchemaSpec:
     schema: str = "schema.json"
     format: SchemaFormat = SchemaFormat.JSON
@@ -239,11 +260,23 @@ class Constraint:
     params: dict = field(default_factory=dict)
 
 
+class IfevalAggregation(StrEnum):
+    """How an instruction-following task turns its checks into one reward.
+
+    ``ALL`` scores 1.0 only when every constraint holds. ``FRACTION`` scores the share
+    that hold, for a task where partial compliance is meaningful.
+    """
+
+    ALL = "all"
+    FRACTION = "fraction"
+
+
 @dataclass(frozen=True)
 class IfevalSpec:
     constraints: tuple[Constraint, ...]
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+    aggregation: IfevalAggregation = field(default=IfevalAggregation.ALL, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -332,6 +365,17 @@ class JudgeCompletionPolicy(StrEnum):
     CONTENT = "content"
 
 
+class JudgePromptFormat(StrEnum):
+    """How a label judge's user message carries its fields.
+
+    ``TEMPLATE`` formats ``prompt_template``. ``JSON`` sends the question, reference, candidate and any
+    context as one JSON object, so candidate text cannot end a field early.
+    """
+
+    TEMPLATE = "template"
+    JSON = "json"
+
+
 @dataclass(frozen=True)
 class StripReasoningBlocks:
     """Drop reasoning blocks, text before the last closing delimiter, outer whitespace and a final ``<|eot_id|>``.
@@ -413,6 +457,7 @@ class JudgeSpec:
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     system_prompt: str = ""
     prompt_template: str = ""
+    prompt_format: JudgePromptFormat = field(default=JudgePromptFormat.TEMPLATE, kw_only=True)
     label_scores: dict[str, float] = field(default_factory=dict)
     label_metrics: dict[str, dict[str, float]] = field(default_factory=dict, kw_only=True)
     completion_policy: JudgeCompletionPolicy = field(default=JudgeCompletionPolicy.COMPLETED_TEXT, kw_only=True)
@@ -503,6 +548,7 @@ Spec = (
     | ScriptSpec
     | CascadeSpec
     | LitmusSpec
+    | SmilesSpec
 )
 
 
@@ -578,6 +624,9 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.SCRIPT: ModeDescriptor(ScriptSpec, "grade_script"),
     Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
     Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
+    Mode.SMILES: ModeDescriptor(
+        SmilesSpec, "grade_smiles", CandidateEntrypoints("validate_smiles", "grade_smiles_candidate")
+    ),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
 

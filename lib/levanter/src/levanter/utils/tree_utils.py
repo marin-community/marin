@@ -159,9 +159,7 @@ def leaf_key_paths(
     is_leaf: Optional[Callable[[Any], bool]] = None,
     use_state_dict_keys: bool = False,
 ):
-    """Creates unique, hopefully meaningful key paths for each leaf in a pytree. This is useful for
-    serialization mostly. This functions knows about dicts, lists, NamedTuples, tuples, and equinox-style modules"""
-    # TODO: jax now has a tree_flatten_with_path function. We should use that instead
+    """Return the tree's dotted leaf paths, preserving single-leaf wrapper names."""
     rec = lambda x, p: leaf_key_paths(  # noqa: E731
         x, prefix=join_key(prefix, p), is_leaf=is_leaf, use_state_dict_keys=use_state_dict_keys
     )
@@ -173,7 +171,12 @@ def leaf_key_paths(
     elif pytree is None:
         out = None
     elif isinstance(pytree, dict):
-        out = {k: rec(v, k) for k, v in pytree.items()}
+        # Registered mappings such as OrderedDict may flatten in a different order from dict.
+        out = jax.tree.map_with_path(
+            lambda path, value: rec(value, path[0].key) if path else prefix,
+            pytree,
+            is_leaf=lambda node: node is not pytree,
+        )
     elif _isnamedtupleinstance(pytree):
         d = {k: rec(v, k) for k, v in pytree._asdict().items()}
         out = pytree.__class__(**d)
@@ -183,16 +186,15 @@ def leaf_key_paths(
         out = tuple(rec(v, str(i)) for i, v in enumerate(pytree))
     elif isinstance(pytree, eqx.Module):
         rec_values = []
+        state_dict_keys = getattr(pytree, "_state_dict_key_map", None) if use_state_dict_keys else None
+        key_map = state_dict_keys() if state_dict_keys is not None else {}
         for field in dataclasses.fields(pytree):
             if field.metadata.get("static", False):
                 continue
             field_name = field.name
             field_value = getattr(pytree, field_name)
 
-            if use_state_dict_keys and hasattr(pytree, "_state_dict_key_map"):
-                field_name = pytree._state_dict_key_map().get(field_name, field_name)
-
-            rec_value = rec(field_value, field_name)
+            rec_value = rec(field_value, key_map.get(field_name, field_name))
             rec_values.append(rec_value)
 
         _, tree_def = eqx.tree_flatten_one_level(pytree)
@@ -200,11 +202,10 @@ def leaf_key_paths(
     else:
         leaves, treedef = jax.tree_util.tree_flatten(pytree, is_leaf=is_leaf)
         if len(leaves) == 0:
-            out = None
+            out = pytree
         elif len(leaves) == 1:
             out = jax.tree_util.tree_unflatten(treedef, [f"{prefix}"])
         else:
-            # new behavior: use registered keys
             leaves_with_keys, treedef = tree_flatten_one_level_with_keys(pytree)
             out_leaves = []
             for key, leaf in leaves_with_keys:

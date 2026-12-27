@@ -1,7 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Time the Pallas-Triton grouped GEMM behind ``haliax.nn.ragged_dot`` on one or more GPUs.
+"""Time the Pallas-Triton grouped GEMM behind ``levanter.kernels.ragged_dot`` on one or more GPUs.
 
 A routed-expert MLP runs three grouped-GEMM layouts per weight. With ``M`` routed rows, ``G``
 local experts and an expert weight ``[G, K, N]``:
@@ -33,7 +33,6 @@ Rows are JSON lines with the fields of ``BenchRow``. Example::
 
 import argparse
 import dataclasses
-import importlib
 import itertools
 import json
 import logging
@@ -50,11 +49,10 @@ from jax import shard_map
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 
+from levanter.kernels import ragged_dot as ragged_dot_module
+
 
 logger = logging.getLogger(__name__)
-
-# ``haliax.nn.ragged_dot`` is also the name of the function the package re-exports.
-ragged_dot_module = importlib.import_module("haliax.nn.ragged_dot")
 
 DTYPES = {"bfloat16": jnp.bfloat16, "float16": jnp.float16}
 LAYOUTS = [layout.value for layout in ragged_dot_module.RaggedLayout]
