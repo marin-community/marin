@@ -128,6 +128,7 @@ def queue_command(entry: dict) -> list[str]:
         "--max-shards",
         str(int(entry.get("max_shards", 1000))),
         *(arg for source in entry.get("only_sources", ()) for arg in ("--only-source", source)),
+        *(["--coverage-receipt", entry["coverage_receipt"]] if entry.get("coverage_receipt") else []),
         *(["--sandbox-org", entry["sandbox_org"]] if entry.get("sandbox_org") else []),
     ]
 

@@ -16,6 +16,7 @@ path a static stream uses, so the two kinds of root are interchangeable mid-flig
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -130,17 +131,28 @@ def stop_requested(arguments) -> bool:
 
 
 def run_worker(
-    arguments, teacher, queue, endpoint, shard_concurrency: int, worker: int, rounds: int, state: dict
+    arguments,
+    teacher,
+    queue,
+    endpoint,
+    shard_concurrency: int,
+    worker: int,
+    rounds: int,
+    state: dict,
+    covered_shards: frozenset[str],
 ) -> int:
     """Keep claiming until the queue is empty, a stop marker appears, or this worker has had its rounds."""
     finished = 0
+    sources = frozenset(arguments.only_source)
 
     def eligible(entry: QueueEntry) -> bool:
-        return str(entry.row.get("source") or "") in arguments.only_source and not should_skip(
-            entry.row, allow_blocked=arguments.allow_blocked_source
+        return (
+            entry.shard_id not in covered_shards
+            and (not sources or str(entry.row.get("source") or "") in sources)
+            and not should_skip(entry.row, allow_blocked=arguments.allow_blocked_source)
         )
 
-    source_filter = eligible if arguments.only_source else None
+    source_filter = eligible if sources or covered_shards else None
     skipped_shards = set()
     while rounds <= 0 or finished < rounds:
         if stop_requested(arguments):
@@ -212,6 +224,7 @@ def main() -> None:
     parser.add_argument(
         "--only-source", action="append", default=[], help="Claim shards from this exact approved source. Repeatable."
     )
+    parser.add_argument("--coverage-receipt", help="A plan-bound receipt of fully covered shards by teacher.")
     parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this root.")
     parser.add_argument(
         "--shards-in-flight",
@@ -243,6 +256,12 @@ def main() -> None:
     if not queue.has_plan():
         raise SystemExit(f"No plan is published for {arguments.teacher} under {arguments.queue_root}")
     plan = queue.plan
+    covered_shards: frozenset[str] = frozenset()
+    if arguments.coverage_receipt:
+        receipt = json.loads(StoragePath(arguments.coverage_receipt).read_text())[arguments.teacher]
+        if receipt["digest"] != plan.digest:
+            raise ValueError(f"Coverage receipt for {arguments.teacher} was built from a different queue plan")
+        covered_shards = frozenset(receipt["covered_shards"])
     logger.info(
         "%s: queue plan release=%s source=%s shards=%d, %d shards in flight",
         arguments.teacher,
@@ -267,7 +286,16 @@ def main() -> None:
     with ThreadPoolExecutor(max_workers=shards_in_flight) as pool:
         outcomes = [
             pool.submit(
-                run_worker, arguments, teacher, queues[worker], endpoint, shard_concurrency, worker, rounds, diagnostics
+                run_worker,
+                arguments,
+                teacher,
+                queues[worker],
+                endpoint,
+                shard_concurrency,
+                worker,
+                rounds,
+                diagnostics,
+                covered_shards,
             )
             for worker in range(shards_in_flight)
         ]
