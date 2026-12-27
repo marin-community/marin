@@ -31,11 +31,11 @@ from taskcompendium.models import (
     FunctionDefinition,
     ProviderRequirement,
     TaskSpec,
+    conversation_messages,
 )
 from taskcompendium.runtime.shell import BoundShellTool, ShellToolConfig, resolve_shell_tool, run_shell_call
 from taskcompendium.submission import (
     answer_call_tool,
-    conversation_messages,
     require_submission_compatibility,
     submission_instruction,
 )

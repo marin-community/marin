@@ -16,8 +16,7 @@ from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.evalchemy.judge_prompts import SIMPLEQA_VERIFIED_GRADER_TEMPLATE
 from taskcompendium.importers.evalchemy.multichallenge import MULTICHALLENGE_JUDGE_TEMPLATE
-from taskcompendium.models import ConversationTrace, GradingAttempt, TextMessage
-from taskcompendium.submission import conversation_messages
+from taskcompendium.models import ConversationTrace, GradingAttempt, TextMessage, conversation_messages
 from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.evaluation.benchmarks.multichallenge import sources as multichallenge_sources

@@ -223,6 +223,35 @@ def format_conversation(events: tuple[ConversationEvent, ...]) -> str:
     return "\n\n".join(sections)
 
 
+def conversation_messages(events: tuple[ConversationEvent, ...]) -> list[dict[str, Any]]:
+    """Convert conversation events to OpenAI-compatible chat messages."""
+    messages: list[dict[str, Any]] = []
+    for event in events:
+        if isinstance(event, TextMessage):
+            messages.append({"role": event.role, "content": event.content})
+        elif isinstance(event, AssistantToolCalls):
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": event.content,
+                    "tool_calls": [
+                        {
+                            "id": call.call_id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
+                            },
+                        }
+                        for call in event.calls
+                    ],
+                }
+            )
+        else:
+            messages.append({"role": "tool", "tool_call_id": event.call_id, "content": event.content})
+    return messages
+
+
 class ConversationInput(BaseModel):
     """Model-visible conversation prefix, without provider reasoning state."""
 
@@ -887,6 +916,17 @@ class JsonValueAnswer(BaseAnswerFormat):
             raise SubmissionFailure("JSON value submission is malformed") from error
 
 
+class ConversationTranscript(BaseAnswerFormat):
+    """The complete conversation as JSON chat messages, for transcript-level LLM judges."""
+
+    kind: Literal["conversation_transcript"] = "conversation_transcript"
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        messages = conversation_messages(attempt.conversation.events)
+        return TextSubmission(json.dumps(messages, ensure_ascii=False))
+
+
 class AnswerCall(BaseAnswerFormat):
     """The string ``answer`` argument of one ``submit_answer`` function call."""
 
@@ -962,7 +1002,15 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | ToolCallArgument | FinalAction,
+    PlainText
+    | Boxed
+    | StatedFormat
+    | JsonAnswer
+    | JsonValueAnswer
+    | AnswerCall
+    | ToolCallArgument
+    | ConversationTranscript
+    | FinalAction,
     Field(discriminator="kind"),
 ]
 

@@ -5,8 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from rolloutengine.models import ModelTurn, Prompt, Transition
-from taskcompendium.models import TaskSpec
-from taskcompendium.submission import conversation_messages
+from taskcompendium.models import TaskSpec, conversation_messages
 from taskcompendium.grading_result import GradeResult, Outcome
 
 from skyrl_gym.verification import RewardResult, RolloutEvidence, VerificationResult, VerificationStatus

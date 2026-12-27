@@ -425,6 +425,7 @@ A grader scores one acquired answer. Comparative scoring across several attempts
 | `JsonAnswer` | `json_answer` | The nonempty string `answer` field of a JSON object, or a JSON number for a `number` task | `text`, `number` |
 | `JsonValueAnswer` | `json_value` | The whole final message as one JSON value | `json` |
 | `AnswerCall` | `answer_call` | The `answer` argument of one `submit_answer` call | `text`, `number` |
+| `ConversationTranscript` | `conversation_transcript` | The whole conversation as JSON chat messages, including tool calls and results | `text`, `number` |
 | `FinalAction` | `final_action` | The final message: calls to `final_tools`, or text | `native_action` |
 
 A `text`, `number`, `json`, or `native_action` task must use a format that carries its answer type. `submission_compatibility(task)` also checks that the grader's verifyit mode accepts the submission the format extracts (`TextSubmission`, `JsonSubmission`, or `ActionSubmission`), that a `FinalAction` task has final tools, and that no final tool is named `submit_answer` under `AnswerCall`.
@@ -433,7 +434,7 @@ Answer formats preserve the task's advertised functions. `AnswerCall` adds `subm
 
 `taskcompendium.submission` builds model requests from the task alone. `submission_instruction(answer_format)` returns the format's final-answer instruction, and `answer_call_tool()` returns the `submit_answer` tool definition. `chat_request(task)` and `render_instruction(task)` combine them with the public conversation and final tools. These helpers perform no execution.
 
-`PlainText(instruction=...)` supplies a task-specific final-answer instruction while extracting the whole final message.
+`PlainText(instruction=...)` supplies a task-specific final-answer instruction while extracting the whole final message. `ConversationTranscript` appends no instruction: a transcript-level judge already reads the task's own policy and scenario, so the runtime leaves the conversation to its source text.
 
 ## Optional terminal ejection
 
