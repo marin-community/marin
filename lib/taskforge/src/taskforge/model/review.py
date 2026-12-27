@@ -138,7 +138,7 @@ class ControlResult:
 class AdversaryFinding:
     claim: str
     candidate: Candidate
-    expected: RewardBand
+    expected: RewardBand | None
     grade: GradeResult | None
     met: bool
     cause: Cause | None = None

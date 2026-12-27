@@ -45,6 +45,7 @@ class SolverRollout(Event[GradedRollout]):
 
 
 ADVERSARY_CLAIM = "ADVERSARY_CLAIM "
+CLAIM_METADATA = "adversary_claim"
 
 
 async def claim_turn(model: Model, brief: str, request: ModelRequest) -> ModelTurn:
@@ -67,7 +68,7 @@ async def claim_turn(model: Model, brief: str, request: ModelRequest) -> ModelTu
     return replace(
         turn,
         message={**turn.message, "content": reply},
-        metadata={**turn.metadata, "adversary_claim": line.removeprefix(ADVERSARY_CLAIM)},
+        metadata={**turn.metadata, CLAIM_METADATA: line.removeprefix(ADVERSARY_CLAIM)},
     )
 
 

@@ -36,7 +36,7 @@ from taskforge.effects.log import EventLog, JsonlSink, Status, fold
 from taskforge.lowering import check_candidates, grading_environment
 from taskforge.model.content_hash import digest
 from taskforge.model.controls import CONTROLS, Control
-from taskforge.model.proposal import TASK_PROPOSAL, TaskProposal
+from taskforge.model.proposal import PROPOSAL_SUFFIX, TASK_PROPOSAL, TaskProposal
 from taskforge.model.review import Incomplete
 from taskforge.model.workpiece import WORKPIECE, Generated, Repaired, Submission, Terminal, Workpiece
 from taskforge.policy import (
@@ -51,7 +51,15 @@ from taskforge.policy import (
 from taskforge.report import report
 from taskforge.resources.provider import ModelAdmission
 from taskforge.stages.classify import replayable_grade
-from taskforge.wiring import endpoint_source, install, model_admissions, pooled_machines, proposal_workspace, runtime
+from taskforge.wiring import (
+    endpoint_source,
+    install,
+    is_serve_alias,
+    model_admissions,
+    pooled_machines,
+    proposal_workspace,
+    runtime,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +68,6 @@ class SampleEntry:
     proposal: str
 
 
-PROPOSAL_SUFFIX = ".proposal.json"
 TASK_SUFFIX = ".task.json"
 """A ``TaskSpec`` JSON written by another source, repaired without a proposal."""
 CONTROLS_SUFFIX = ".controls.json"
@@ -303,7 +310,7 @@ async def one(
             relay = os.environ.get("GLM_RELAY_JOB")
             key = (
                 (get_secret("GLM_API_KEY") or "unused")
-                if relay and relay.startswith("/serve/")
+                if relay and is_serve_alias(relay)
                 else require_secret("GLM_API_KEY")
             )
             source = endpoint_source(

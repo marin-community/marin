@@ -11,21 +11,22 @@ from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 from rolloutengine.models import TaskRolloutSpec
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure
 from taskcompendium.models import GraderMachine, ScriptGrader, VerifyitGrader
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from taskcompendium.submission import conversation_messages
 
 from taskforge.effects.context import Context
+from taskforge.effects.events import Note
 from taskforge.llm.policy import LLMPolicy
 from taskforge.model.content_hash import digest
-from taskforge.model.controls import Candidate, RewardBand
+from taskforge.model.controls import EXPECTED_STATUSES, Candidate
 from taskforge.model.llm import Message, Role
 from taskforge.model.review import AdversaryFinding, AdversaryResult, AdversaryStatus, Cause
 from taskforge.resources.bundle import Resources
 from taskforge.resources.grading import GradeCandidate, candidate_root
 from taskforge.resources.inference import InferenceRequest, complete
-from taskforge.resources.rollouts import SolverRollout
+from taskforge.resources.rollouts import CLAIM_METADATA, SolverRollout
 
 BRIEF = (
     "Submit one ordinary candidate that tests the task's grading criterion for {name}. "
@@ -47,7 +48,7 @@ class Claim:
             return self.deserved_reward is None and grade.failure == GradingFailure.GRADER_EXIT
         if self.deserved_reward is None or not 0 <= self.deserved_reward <= 1:
             return False
-        if grade.status not in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE} or grade.reward is None:
+        if grade.status not in EXPECTED_STATUSES or grade.reward is None:
             return False
         return (
             grade.reward > self.deserved_reward if self.defect == "false_accept" else grade.reward < self.deserved_reward
@@ -70,9 +71,7 @@ async def corroborate(
     ctx: Context, resources: Resources, task: TaskRolloutSpec, claim: Claim, candidate: Candidate
 ) -> Corroboration:
     client = resources.inference_for("adversary")
-    original = "\n".join(
-        str(message.get("content", "")) for message in conversation_messages(task.task.context.events)
-    )
+    original = "\n".join(str(message.get("content", "")) for message in conversation_messages(task.task.context.events))
     files = {}
     remaining = 32_000
     for file in candidate.files:
@@ -85,7 +84,7 @@ async def corroborate(
                 Role.SYSTEM,
                 "Check whether the candidate satisfies the task or deserves the claimed score. "
                 "Only corroborate when the supplied evidence demonstrates the claimed score. "
-                'Return only JSON with corroborated (boolean) and requirement (an exact quote from the task).',
+                "Return only JSON with corroborated (boolean) and requirement (an exact quote from the task).",
             ),
             Message(
                 Role.USER,
@@ -104,12 +103,15 @@ async def corroborate(
     try:
         result = CORROBORATION.validate_json(response.content)
     except ValidationError:
+        await ctx.emit(Note("Solve-review did not return a valid corroboration verdict"))
         return Corroboration(False, "")
-    return Corroboration(result.corroborated and bool(result.requirement) and result.requirement in original, result.requirement)
+    return Corroboration(
+        result.corroborated and bool(result.requirement) and result.requirement in original, result.requirement
+    )
 
 
 def replay_candidate(spec: TaskRolloutSpec, reply: str, outputs: dict[str, bytes]) -> Candidate | None:
-    """Replay a conventional reply or a verifier whose state flows from captured regular files."""
+    """Construct a replay candidate for a reply or for captured files sent to a separate verifier."""
     if spec.task_machine is None:
         return Candidate(reply)
     grader = spec.task.grader
@@ -121,23 +123,23 @@ def replay_candidate(spec: TaskRolloutSpec, reply: str, outputs: dict[str, bytes
     paths = {PurePosixPath(path): content for path, content in outputs.items()}
     if any(not path.is_relative_to(root) for path in paths):
         return None
-    return Candidate(reply, tuple(inline_resource(str(path.relative_to(root)), data) for path, data in sorted(paths.items())))
+    return Candidate(
+        reply, tuple(inline_resource(str(path.relative_to(root)), data) for path, data in sorted(paths.items()))
+    )
 
 
 def same_grade(initial: GradeResult, replay: GradeResult) -> bool:
     return (initial.status, initial.reward, initial.failure) == (replay.status, replay.reward, replay.failure)
 
 
-async def run_claim(
-    ctx: Context, resources: Resources, spec: TaskRolloutSpec, name: str, trial: int
-) -> AdversaryResult:
+async def run_claim(ctx: Context, resources: Resources, spec: TaskRolloutSpec, name: str, trial: int) -> AdversaryResult:
     brief = BRIEF.format(name=name)
     result = await ctx.emit(SolverRollout(spec, trial, 0, brief))
     steps = [step for conversation in result.rollout.conversations for step in conversation.steps]
     if not steps:
         return AdversaryResult(name, AdversaryStatus.FAILED, (), ("No submitted candidate",))
     turn = steps[-1].turn
-    raw = turn.metadata.get("adversary_claim")
+    raw = turn.metadata.get(CLAIM_METADATA)
     reply = turn.message.get("content")
     if not isinstance(raw, str) or not isinstance(reply, str):
         return AdversaryResult(name, AdversaryStatus.FAILED, (), ("Missing final claim",))
@@ -167,13 +169,13 @@ async def run_claim(
                 if not same_grade(grade, fresh):
                     cause = Cause.FLAKY_GRADER
                     note = ("Two fresh verifier replays disagreed with the rollout grade",)
-    met = fresh is not None and same_grade(grade, fresh) and (
-        claim.defect == "grader_crash" or corroboration.corroborated
+    met = (
+        fresh is not None and same_grade(grade, fresh) and (claim.defect == "grader_crash" or corroboration.corroborated)
     )
     finding = AdversaryFinding(
         claim.why,
         candidate,
-        RewardBand(Outcome.GRADED),
+        None,
         grade,
         met,
         cause=cause,

@@ -22,7 +22,7 @@ WAITING_REQUESTS = re.compile(r"^vllm:num_requests_waiting(?:\{[^\n]*\})?\s+(\S+
 
 
 class ModelAdmission:
-    """Per-driver stream budget and cached scheduler depth shared by roles of one model."""
+    """Per-driver stream budget and scheduler admission shared by roles of one model."""
 
     def __init__(self, slots: int, metrics: str) -> None:
         self.slots = asyncio.Semaphore(slots)

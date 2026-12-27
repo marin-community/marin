@@ -56,7 +56,7 @@ from taskforge.lowering import (
     rollout_engine,
 )
 from taskforge.model.content_hash import digest
-from taskforge.model.proposal import TaskProposal
+from taskforge.model.proposal import PROPOSAL_SUFFIX, TaskProposal
 from taskforge.model.review import BandOutcome, BandRules, Budget
 from taskforge.model.workpiece import Submission, Workpiece
 from taskforge.policy import Policy, load_policy, resolution_lines
@@ -78,7 +78,7 @@ from taskforge.stages.rules import default_review
 
 def proposal_workspace(path: str, proposal: TaskProposal) -> tuple[WorkspaceHydration, tuple[TaskResource, ...]]:
     """Hydrate the declared seed sidecar and return the immutable inputs for replay identity."""
-    root = path.removesuffix(".proposal.json") + ".resources"
+    root = path.removesuffix(PROPOSAL_SUFFIX) + ".resources"
     files = []
     for name in proposal.header.resources:
         if not name.startswith("seed/"):
@@ -96,6 +96,10 @@ def proposal_workspace(path: str, proposal: TaskProposal) -> tuple[WorkspaceHydr
     return WorkspaceHydration(rendered=rendered), hydrated
 
 
+def is_serve_alias(job: str) -> bool:
+    return job.startswith("/serve/")
+
+
 @dataclass(frozen=True, slots=True)
 class RelayEndpoint(EndpointSource):
     """The endpoint that the Iris relay job ``job`` registers for ``model``, resolved on every call."""
@@ -110,7 +114,7 @@ class RelayEndpoint(EndpointSource):
         client = iris_ctx().client
         if client is None:
             raise RuntimeError("Iris client is unavailable inside the task")
-        if self.job.startswith("/serve/"):
+        if is_serve_alias(self.job):
             url = client.resolve_endpoint(self.job).rstrip("/")
         else:
             endpoints = client.resolver_for_job(JobName.from_string(self.job)).resolve(self.model).endpoints
@@ -205,10 +209,15 @@ def build_resources(
     if settings.agent_harness == WORKER_PI_HARNESS:
         if tokenize is None:
             raise ValueError("Pi requires the served model's tokenizer")
+        context_tokens = policy.setting("solver.context_tokens", int)
+        if policy.setting("adversary.roster", tuple):
+            if clients["adversary"].model != clients["solver"].model:
+                raise ValueError("Pi solver and adversary require the same counterpart model")
+            context_tokens = min(context_tokens, policy.setting("adversary.context_tokens", int))
         options = PiOptions(
             model=clients["solver"].model,
             thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
-            max_input_tokens=policy.setting("solver.context_tokens", int),
+            max_input_tokens=context_tokens,
             max_output_tokens=sampling.max_tokens,
         )
         agents[WORKER_PI_HARNESS] = worker_pi_harness(options, tokenize)

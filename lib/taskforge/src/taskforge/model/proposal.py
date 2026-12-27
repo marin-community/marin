@@ -25,6 +25,7 @@ from verifyit.json_objects import unique_object
 from taskforge.model.content_hash import digest, pretty_json
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+PROPOSAL_SUFFIX = ".proposal.json"
 
 CODE_FENCES = ("```", "~~~")
 FENCE_INDENT = " \t"
