@@ -841,7 +841,8 @@ The engine does not capture state, so `check` rejects a graded `state` task for 
 A `VerifyitGrader` with a placement cannot grade a `native_action` answer.
 
 A `ScriptGrader` declares a command, a placement, an answer path, a conversation path, and a reward source.
-The grading machine receives the extracted answer at `answer_path`.
+The grading machine receives the attempt's captured file at `answer_path` when the agent wrote one, and otherwise
+the extracted conversation answer; the measured reward therefore reflects the artifact the task's prompt names.
 It receives the conversation as OpenAI-style chat-message JSON at `conversation_path`, by default `/tests/conversation.json`.
 The verifier deadline controls the full grading phase.
 
