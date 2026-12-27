@@ -24,7 +24,10 @@ from levanter.utils.profiling import named_call
 def next_token_ids(tokens: jax.Array) -> jax.Array:
     """Shift targets along the last axis, wrapping the unscored final position."""
     # A roll can drop a unit batch mesh axis on only one of its two slices.
-    return jnp.take(tokens, jnp.arange(1, tokens.shape[-1] + 1), axis=-1, mode="wrap")
+    seq_len = tokens.shape[-1]
+    positions = jnp.arange(1, seq_len + 1) % seq_len
+    spec = jax.typeof(tokens).sharding.spec
+    return tokens.at[..., positions].get(out_sharding=spec if spec[-1] is not None else None)
 
 
 def _token_dim_specs(x: jax.Array) -> tuple:
