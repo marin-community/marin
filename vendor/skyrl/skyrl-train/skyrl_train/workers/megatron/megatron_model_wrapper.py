@@ -701,7 +701,9 @@ class MegatronModelWrapper:
             )
             if log_ratio_monitor is None:
                 log_ratio_monitor = LogRatioMonitor(action_log_probs.device)
-            log_ratio_monitor.add(action_log_probs, old_action_log_probs, loss_mask)
+            log_ratio_monitor.add(
+                action_log_probs, old_action_log_probs, loss_mask, response_mask=data.attention_mask[:, -num_actions:]
+            )
             completed_microbatches += 1
 
             metrics = {

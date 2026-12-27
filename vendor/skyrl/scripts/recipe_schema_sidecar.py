@@ -8,7 +8,7 @@ from skyrl_train.config.ftpo import FTPOBoundary
 from skyrl_train.config.objective_spec import KLEstimator, LossReduction
 from skyrl_train.config.query_bias import GrugQueryBiasUpdateMode
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyTarget
-from skyrl_train.config.rollout_validation import BatchPolicy, Refill
+from skyrl_train.config.rollout_validation import BatchPolicy, Refill, RolloutWorkerPlacement
 from skyrl_train.config.trajectory_selection import TrajectorySelectorKind
 from skyrl_train.config.weight_sync_pause import WeightSyncPauseMode
 from skyrl_train.curriculum import SamplingKind, WeightingKind
@@ -64,6 +64,7 @@ TYPES = MappingProxyType(
         "trainer.rollout_buffer.max_staleness_steps": "NonNegativeInt",
         "trainer.rollout_buffer.batch_policy": _literal(BatchPolicy),
         "trainer.rollout_buffer.refill": _literal(Refill),
+        "trajectory_runner.rollout_workers.placement": _literal(RolloutWorkerPlacement),
         "trainer.hf_upload_mode": _literal(HFUploadMode),
         "trainer.policy.grug_query_bias_update_mode": _literal(GrugQueryBiasUpdateMode),
         "trainer.algorithm.advantage_estimator": _literal(AdvantageEstimatorRegistry.list_available()),

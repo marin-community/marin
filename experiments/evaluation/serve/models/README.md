@@ -6,6 +6,11 @@ serve time. `experiments.evaluation.models.models()` scans this directory once a
 with the Python factory entries defined in `models.py`. Files and directories whose names start with
 `_` or `.` are skipped.
 
+The loader requires an immutable artifact pin. A Hub repo entry sets `revision` to the full commit
+SHA (read `https://huggingface.co/api/models/<repo>?fields=sha`). An
+object-store export sets `identity` to its pinned export identity instead; the versioned export path
+already names the producing run and step.
+
 The launcher also accepts one file with this schema directly, without adding it to the catalog:
 
 ```bash
@@ -23,7 +28,8 @@ the normalized schema under `model.config`.
 ```yaml
 name: qwen3-32b                 # slash-free launch identity; catalog entries must be unique
 location: Qwen/Qwen3-32B        # HF repo id, or gs://|s3:// HF-format export dir
-revision: null                  # pin an immutable checkpoint (base models); optional
+revision: 9216db5781bf21249d130ec9da846c4624c16137  # required Hub commit; object-store entries use identity
+identity: null                  # object-store export identity; required instead of revision for export paths
 tokenizer: null                 # required only when location is an object-store path
 apply_chat_template: true       # select curated chat or completion corpus variants
 
@@ -80,6 +86,18 @@ an exact `vllm_version`, and a plugin requirement pinned to a release or commit.
 part of the model catalog and the recorded effective serving configuration. The plugin is installed
 in the same isolated environment as vLLM; TPU serving does not accept these GPU-specific settings.
 
+For Levanter, put engine options in the optional `serve.levanter_config` mapping.
+The engine supplies defaults for omitted options.
+
+```yaml
+serve:
+  backend: levanter
+  tensor_parallel_size: 2
+  levanter_config:
+    expert_parallel_size: 2
+    max_seqs: 64
+```
+
 Workspace tool-call and reasoning parsers live in `experiments/evaluation/serve/vllm_plugins/`. Pass the
 parser's repository-relative path with `--tool-parser-plugin` or `--reasoning-parser-plugin` in
 `vllm_extra_args` and select its registered name with `tool_call_parser` or `reasoning_parser`. Iris
@@ -98,6 +116,22 @@ A GPU model that needs upstream support not yet in a vLLM release can pin a nigh
 `vllm_version` to the exact version that commit's index at `https://wheels.vllm.ai/<commit>/vllm/`
 publishes, for example `0.34.1rc1.dev13+g12eb1d4ee`. Not every `main` commit has published wheels;
 pick one whose index exists. Replace the pin with a release once one includes the support.
+
+## Judge binding
+
+`experiments.evaluation.judge_binding.judge_spec(identity, rubric)` binds a rubric template to a
+catalog `ModelConfig` or to a hosted `experiments.evaluation.judge_config.JudgeConfig`. The serving
+side supplies the request model name, revision or export identity, serving backend, declared
+`--quantization`/`--dtype`, chat template hash, the agent's `chat_template_kwargs`, and
+`max_model_len`. Sampling (`temperature`, `top_p`, `reasoning_effort`) always comes from the rubric;
+the serving YAML never supplies it. When the model declares `max_model_len`, the completion budget
+is bounded by it and the spec pins the window, so a judge cannot request a reply larger than the
+served context; without one the spec records a zero window and keeps the rubric's budget.
+
+The result carries a content-addressed `judge_spec_id` over the serving identity, the rubric template
+and the sampling settings. The same inputs produce the same id; changing a weight pin, template,
+prompt or sampling value produces a new one. Records can reference the id without restating the
+configuration.
 
 ## vLLM eager execution
 

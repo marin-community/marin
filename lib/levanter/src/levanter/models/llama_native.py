@@ -32,6 +32,7 @@ from levanter.layers.rotary_native import apply_rotary
 from levanter.layers.scan_checkpoint import ScanCheckpointSpec
 from levanter.layers.stacked import ArrayStacked
 from levanter.utils.activation import ActivationFunctionEnum, JaxActivationFunction
+from levanter.utils.profiling import named_call
 
 
 _HF_TOKEN_EMBEDDING_WEIGHT_KEY = "model.embed_tokens.weight"
@@ -134,7 +135,10 @@ class NativeLlamaConfig:
         self.activation_function.to_jax_fn()
         if self.attention_implementation == "xla_flash":
             raise ValueError("xla_flash still uses named-array operations; select a native attention implementation")
-        if self.upcast_attn and self.attention_implementation == "gpu_fa4_cute_sm100":
+        if self.upcast_attn and self.attention_implementation in (
+            "gpu_fa4_cute_sm100",
+            "gpu_fa4_cute_sm100_deterministic",
+        ):
             raise ValueError("SM100 FA4 requires BF16 queries and keys; disable upcast_attn")
         if self.num_heads % self.num_kv_heads:
             raise ValueError("num_heads must be divisible by num_kv_heads")
@@ -209,7 +213,7 @@ class NativeLlamaAttention(eqx.Module):
             sharding,
         )
 
-    @jax.named_call
+    @named_call
     def __call__(
         self,
         x: Float[Array, "B S D"],
@@ -301,10 +305,10 @@ class NativeLlamaMlp(eqx.Module):
             sharding,
         )
 
-    @jax.named_call
     def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
         return self.forward(x, sharding=self.sharding)
 
+    @named_call(name="NativeLlamaMlp")
     def forward(
         self,
         x: Float[Array, "B S D"],
@@ -338,7 +342,7 @@ class NativeLlamaBlock(eqx.Module):
             config.init_norm(config.hidden_dim, sharding.norm_storage) if config.hybrid_norm else None,
         )
 
-    @jax.named_call
+    @named_call
     def __call__(
         self,
         x: Float[Array, "B S D"],
@@ -421,7 +425,7 @@ class NativeLlamaModel(eqx.Module):
             sharding,
         )
 
-    @jax.named_call
+    @named_call
     def activations(
         self,
         tokens: Int[Array, "B S"],
@@ -494,7 +498,8 @@ class NativeLlamaModel(eqx.Module):
     ) -> jax.Array:
         """Predict next tokens, excluding the final position of each sequence."""
         hidden = self.activations(tokens, mask, pos_ids=pos_ids, key=key)
-        labels = jnp.roll(tokens, -1, axis=-1)
+        # A roll can drop a unit batch mesh axis on only one of its two slices.
+        labels = jnp.take(tokens, jnp.arange(1, tokens.shape[-1] + 1), axis=-1, mode="wrap")
         weights = loss_weight.astype(loss_dtype).at[:, -1].set(0)
         return fused_linear_softmax_cross_entropy_loss(
             hidden,

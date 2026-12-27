@@ -11,6 +11,7 @@ or missing fields; ``render_spec`` writes it back. Paths in a spec (``schema``, 
 """
 
 import dataclasses
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
@@ -51,6 +52,7 @@ class Mode(StrEnum):
     SCRIPT = "script"
     CASCADE = "cascade"
     LITMUS = "litmus"
+    SMILES = "smiles"
 
 
 class MathType(StrEnum):
@@ -99,12 +101,18 @@ class McqExtraction(StrEnum):
     ``ANSWER_LINE`` reads the last ``Answer: X`` line or a bare letter. ``SUPERGPQA_REFERENCE``
     reproduces the SuperGPQA runner's zero-shot extraction, including its option-text fallback.
     ``MEDMCQA_COT_REFERENCE`` reproduces lm-eval-harness's ``medmcqa_cot`` filter: the first
-    ``Final Answer: X``, where X must be a standalone letter.
+    ``Final Answer: X``, where X must be a standalone letter. ``FINAL_CHOICE`` reads one option
+    letter (including LaTeX, Markdown, parenthesis, and labeled-option-text wrappers) or matching
+    option text from the final answer, failing closed on ambiguity, prose discussion, or
+    out-of-range letters. A labeled-option answer such as ``\boxed{\textbf{(D)}~182}`` needs
+    ``option_texts`` so the label and its text can be checked against each other; without them
+    that form reads as no answer.
     """
 
     ANSWER_LINE = "answer_line"
     SUPERGPQA_REFERENCE = "supergpqa_reference"
     MEDMCQA_COT_REFERENCE = "medmcqa_cot_reference"
+    FINAL_CHOICE = "final_choice"
 
 
 @dataclass(frozen=True)
@@ -154,8 +162,13 @@ class McqSpec:
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     extraction: McqExtraction = field(default=McqExtraction.ANSWER_LINE, kw_only=True)
-    # The text of each option, in letter order; the SuperGPQA extraction maps matched option text to its letter.
+    # The text of each option, in letter order; used by SUPERGPQA_REFERENCE and FINAL_CHOICE.
     option_texts: tuple[str, ...] = field(default=(), kw_only=True)
+    # The letter of the option that states the evidence does not determine the answer, and the share a
+    # reply that selects it earns. Charging less than the key lets a task reward a calibrated abstention
+    # instead of a guess; the task chooses the share.
+    abstention: str | None = field(default=None, kw_only=True)
+    abstention_reward: float = field(default=0.0, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -202,6 +215,15 @@ class StructureClosureSpec:
 
 
 @dataclass(frozen=True)
+class SmilesSpec:
+    heavy_atom_formula: str | None = None
+    expected: str | None = None
+    require_canonical: bool = True
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
 class JsonSchemaSpec:
     schema: str = "schema.json"
     format: SchemaFormat = SchemaFormat.JSON
@@ -239,11 +261,23 @@ class Constraint:
     params: dict = field(default_factory=dict)
 
 
+class IfevalAggregation(StrEnum):
+    """How an instruction-following task turns its checks into one reward.
+
+    ``ALL`` scores 1.0 only when every constraint holds. ``FRACTION`` scores the share
+    that hold, for a task where partial compliance is meaningful.
+    """
+
+    ALL = "all"
+    FRACTION = "fraction"
+
+
 @dataclass(frozen=True)
 class IfevalSpec:
     constraints: tuple[Constraint, ...]
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+    aggregation: IfevalAggregation = field(default=IfevalAggregation.ALL, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -332,6 +366,17 @@ class JudgeCompletionPolicy(StrEnum):
     CONTENT = "content"
 
 
+class JudgePromptFormat(StrEnum):
+    """How a label judge's user message carries its fields.
+
+    ``TEMPLATE`` formats ``prompt_template``. ``JSON`` sends the question, reference, candidate and any
+    context as one JSON object, so candidate text cannot end a field early.
+    """
+
+    TEMPLATE = "template"
+    JSON = "json"
+
+
 @dataclass(frozen=True)
 class StripReasoningBlocks:
     """Drop reasoning blocks, text before the last closing delimiter, outer whitespace and a final ``<|eot_id|>``.
@@ -368,6 +413,7 @@ class JudgeSamplingParams:
     """Sampling options for judge requests. A ``None`` member is omitted."""
 
     temperature: float | None = None
+    top_p: float | None = None
 
 
 @dataclass(frozen=True)
@@ -395,7 +441,15 @@ class JudgeSpec:
 
     ``system_role`` is the role of the ``system_prompt`` message, ``system`` or ``developer``.
     ``response_format`` is sent with each Chat Completions label request. An empty ``sampling`` table
-    uses the endpoint defaults. The ``answers`` rubric always uses the endpoint sampling defaults.
+    uses the endpoint sampling defaults. The ``answers`` rubric always uses the endpoint sampling
+    defaults.
+
+    A bound spec also pins its serving identity. ``endpoint_kind`` names the kind of endpoint that
+    serves the judge (``vllm``, ``levanter`` or a hosted provider), ``model_revision`` pins the
+    weights, ``model_quantization`` and ``model_dtype`` record explicit serving overrides,
+    ``chat_template_sha256`` hashes a literal served template, and ``max_model_len`` is the served
+    context window. ``judge_spec_id`` is the content hash computed by :func:`judge_spec_id`. An
+    unbound spec leaves these empty.
     """
 
     references: tuple[str, ...] = ()
@@ -413,6 +467,7 @@ class JudgeSpec:
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     system_prompt: str = ""
     prompt_template: str = ""
+    prompt_format: JudgePromptFormat = field(default=JudgePromptFormat.TEMPLATE, kw_only=True)
     label_scores: dict[str, float] = field(default_factory=dict)
     label_metrics: dict[str, dict[str, float]] = field(default_factory=dict, kw_only=True)
     completion_policy: JudgeCompletionPolicy = field(default=JudgeCompletionPolicy.COMPLETED_TEXT, kw_only=True)
@@ -430,12 +485,86 @@ class JudgeSpec:
     context_char_limit: int = field(default=60_000, kw_only=True)
     max_turns: int = field(default=1, kw_only=True)
     parse_attempts: int = field(default=2, kw_only=True)
-    chat_template_kwargs: dict[str, str] = field(default_factory=dict, kw_only=True)
+    chat_template_kwargs: dict[str, str | bool] = field(default_factory=dict, kw_only=True)
     system_role: Literal["system", "developer"] = field(default="system", kw_only=True)
     response_format: dict[str, Any] = field(default_factory=dict, kw_only=True)
     sampling: JudgeSamplingParams = field(default_factory=lambda: JudgeSamplingParams(temperature=0.0), kw_only=True)
     verdict_patterns: tuple[str, ...] = field(default=(), kw_only=True)
     label_weights: dict[str, float] = field(default_factory=dict, kw_only=True)
+    endpoint_kind: str = field(default="", kw_only=True)
+    model_revision: str = field(default="", kw_only=True)
+    model_quantization: str = field(default="", kw_only=True)
+    model_dtype: str = field(default="", kw_only=True)
+    chat_template_sha256: str = field(default="", kw_only=True)
+    max_model_len: int = field(default=0, kw_only=True)
+    judge_spec_id: str = field(default="", kw_only=True)
+
+
+JUDGE_SPEC_ID_PREFIX = "sha256:"
+JUDGE_SPEC_ID_VERSION = 1
+
+
+def valid_chat_template_kwargs(kwargs: object) -> bool:
+    """Whether ``kwargs`` is a chat-template argument mapping of strings to strings or booleans."""
+    return isinstance(kwargs, dict) and all(
+        isinstance(key, str) and isinstance(value, str | bool) for key, value in kwargs.items()
+    )
+
+
+def judge_spec_id(spec: JudgeSpec) -> str:
+    """Content hash of ``spec``'s serving identity, rubric template and request sampling.
+
+    Task inputs (references, criteria, question, context and constraints) and the verdict id itself
+    are excluded, so rubrics that differ only in their task stay on one id. Any change to the served
+    artifact, the rubric template or its sampling produces a different id.
+    """
+    content = {
+        "version": JUDGE_SPEC_ID_VERSION,
+        "serving": {
+            "model": spec.model,
+            "endpoint_kind": spec.endpoint_kind,
+            "revision": spec.model_revision,
+            "quantization": spec.model_quantization,
+            "dtype": spec.model_dtype,
+            "chat_template_sha256": spec.chat_template_sha256,
+            "chat_template_kwargs": spec.chat_template_kwargs,
+            "api": spec.api,
+            "max_model_len": spec.max_model_len,
+        },
+        "rubric": {
+            "rubric": spec.rubric,
+            "system_prompt": spec.system_prompt,
+            "system_role": spec.system_role,
+            "prompt_template": spec.prompt_template,
+            "prompt_format": spec.prompt_format.value,
+            "response_format": spec.response_format,
+            "label_scores": spec.label_scores,
+            "label_metrics": spec.label_metrics,
+            "label_scan": spec.label_scan,
+            "label_field": spec.label_field,
+            "label_case": spec.label_case,
+            "label_weights": spec.label_weights,
+            "verdict_patterns": list(spec.verdict_patterns),
+            "candidate_steps": [dataclasses.asdict(step) for step in spec.candidate_steps],
+            "strip_reasoning_blocks": spec.strip_reasoning_blocks,
+            "completion_policy": spec.completion_policy.value,
+            "exact_gate": spec.exact_gate,
+            "exact_gate_label": spec.exact_gate_label,
+            "empty_output": spec.empty_output.value,
+            "parse_attempts": spec.parse_attempts,
+            "max_turns": spec.max_turns,
+            "context_char_limit": spec.context_char_limit,
+            "max_completion_tokens": spec.max_completion_tokens,
+            "incomplete_retry_tokens": spec.incomplete_retry_tokens,
+        },
+        "sampling": {
+            "temperature": spec.sampling.temperature,
+            "top_p": spec.sampling.top_p,
+            "reasoning_effort": spec.reasoning_effort,
+        },
+    }
+    encoded = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return JUDGE_SPEC_ID_PREFIX + hashlib.sha256(encoded.encode()).hexdigest()
 
 
 class JudgeRuntimeSource(StrEnum):
@@ -503,6 +632,7 @@ Spec = (
     | ScriptSpec
     | CascadeSpec
     | LitmusSpec
+    | SmilesSpec
 )
 
 
@@ -578,6 +708,9 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.SCRIPT: ModeDescriptor(ScriptSpec, "grade_script"),
     Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
     Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
+    Mode.SMILES: ModeDescriptor(
+        SmilesSpec, "grade_smiles", CandidateEntrypoints("validate_smiles", "grade_smiles_candidate")
+    ),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
 

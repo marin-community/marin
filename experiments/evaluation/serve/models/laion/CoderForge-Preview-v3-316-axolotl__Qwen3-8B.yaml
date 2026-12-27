@@ -1,5 +1,6 @@
 name: coderforge-preview-v3-316-axolotl__qwen3-8b
 location: laion/CoderForge-Preview-v3-316-axolotl__Qwen3-8B
+revision: 5341775f19d341fca1b6ca36348e9a4bef410d76
 apply_chat_template: true
 resource_hint:
   gpu:

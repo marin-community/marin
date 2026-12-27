@@ -1,5 +1,6 @@
 name: glm-4.7-awq
 location: QuantTrio/GLM-4.7-AWQ
+revision: ed9496bd930f4c89663de6f9fa2a6215002a3b4d
 apply_chat_template: true
 resource_hint:
   gpu:

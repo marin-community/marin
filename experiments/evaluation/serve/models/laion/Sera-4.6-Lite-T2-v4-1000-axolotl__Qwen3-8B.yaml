@@ -1,5 +1,6 @@
 name: sera-4.6-lite-t2-v4-1000-axolotl__qwen3-8b
 location: laion/Sera-4.6-Lite-T2-v4-1000-axolotl__Qwen3-8B
+revision: 261549dcf8d9703e6acaf7fd65b39fa8778e930d
 apply_chat_template: true
 resource_hint:
   gpu:

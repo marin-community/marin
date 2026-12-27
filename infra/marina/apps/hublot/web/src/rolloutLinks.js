@@ -92,3 +92,10 @@ export function rolloutRequest(run, date, search) {
     query: params.toString(), location, task, ranking, keys, sort, descending, page, term, detail, field: location.get('field'),
   };
 }
+
+// The table URL gains a commit after the first response. Keep that page
+// when returning to its pinned URL, but never reuse it for another commit.
+export function matchesRolloutPage(request, path, page, commit) {
+  return request?.path === path && request.page === page &&
+    (commit === null || request.data?.commit_id === commit);
+}

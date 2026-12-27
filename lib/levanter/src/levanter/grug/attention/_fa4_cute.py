@@ -454,11 +454,13 @@ def gpu_fa4_cute_sm100_attention(
     mask: AttentionMask | Bool[Array, "B Q K"] | Float[Array, "B Q K"] | None,
     *,
     context_layout: ContextAttentionLayout = DEFAULT_CONTEXT_ATTENTION_LAYOUT,
+    deterministic: bool = False,
 ) -> Float[Array, "B Q Hq D"]:
     """Run native SM100 forward and one-block backward for BF16 D128 GQA.
 
     Select with ``implementation="gpu_fa4_cute_sm100"``. Supports GQA ratios
     4, 6, and 8 and the same packed causal/window masks as ``gpu_fa4_cute``.
+    Select ``gpu_fa4_cute_sm100_deterministic`` for ordered gradient accumulation.
     Use ``gpu_fa4_cute`` on Hopper or for other supported head layouts.
     """
     if jax.default_backend() != "gpu":
@@ -469,7 +471,7 @@ def gpu_fa4_cute_sm100_attention(
         raise ValueError(f"gpu_fa4_cute_sm100 requires SM100 with BF16 and D == Dv == {SM100_HEAD_DIM}.")
     if q.shape[2] // k.shape[2] not in SM100_GQA_RATIOS:
         raise ValueError(f"gpu_fa4_cute_sm100 requires a GQA ratio in {SM100_GQA_RATIOS}.")
-    config = sm100_flash4_cute_kernel_config()
+    config = sm100_flash4_cute_kernel_config(deterministic=deterministic)
     return _gpu_fa4_cute_attention(q, k, v, mask, kernel_config=config, context_layout=context_layout)
 
 

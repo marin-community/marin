@@ -1,5 +1,6 @@
 name: r2egym-32b-agent
 location: R2E-Gym/R2EGym-32B-Agent
+revision: b7b39e295ca764d57ae05b72122da9659e1731b3
 apply_chat_template: true
 resource_hint:
   gpu:

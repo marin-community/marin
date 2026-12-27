@@ -6,6 +6,7 @@ import numpy as np
 from rigging.task_errors import ErrorIdentity
 
 from skyrl_gym.verification import VerificationResult
+from verifyit.closure_compiler import StructuralViolation
 from taskcompendium.grading_result import Outcome
 from skyrl_train.distillation import PreparedTeacherInput, TeacherEvidenceBatch
 from skyrl_train.group_admission import ROLLOUT_LOGPROBS_AVAILABLE_KEY
@@ -125,6 +126,8 @@ class TrajectoryBatch(TypedDict):
     reasoning_span_violation_tokens: NotRequired[List[List[int]]]
     # Per row, the total reasoning-span penalty charged to marker tokens in ``loop_advantages``.
     reasoning_span_token_penalties: NotRequired[List[float]]
+    closure_violations: NotRequired[list[list[StructuralViolation]]]
+    closure_advantages: NotRequired[list[list[float]]]
     reward_shaping_versions: Optional[List[int]]
     verification_results: List[Optional[VerificationResult]]
     evidence_messages: List[Optional[list[dict[str, Any]]]]

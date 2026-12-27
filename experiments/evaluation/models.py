@@ -43,6 +43,7 @@ def _snowball(
     return ModelConfig(
         name=name,
         location=location,
+        identity=location,
         tokenizer="marin-community/marin-tokenizer",
         apply_chat_template=True,
         resource_hint=ResourceHint(gpu={"H100": 8}, memory="512g"),
@@ -74,13 +75,14 @@ def _base_hf(name: str, location: str, revision: str, hbm_gb: int) -> ModelConfi
 
 _FACTORY_MODELS: tuple[ModelConfig, ...] = (
     # Base reference models, pinned to the revisions used elsewhere in experiments/models.py.
-    _base_hf("llama-3.1-8b-base", "meta-llama/Llama-3.1-8B", "d04e592", 21),
-    _base_hf("olmo-2-7b-base", "allenai/OLMo-2-1124-7B", "7df9a82", 18),
+    _base_hf("llama-3.1-8b-base", "meta-llama/Llama-3.1-8B", "d04e592bb4f6aa9cfee91e2e20afa771667e1d4b", 21),
+    _base_hf("olmo-2-7b-base", "allenai/OLMo-2-1124-7B", "7df9a82518afdecae4e8c026b27adccc8c1f0032", 18),
     # Qwen3.5-9B is a verbose hybrid-GDN reasoning model; its chains exceed the 8192-token chat default
     # and truncate before the boxed answer (OlympiadBench scored 0), so give it a 32k budget.
     ModelConfig(
         name="qwen3.5-9b",
         location="Qwen/Qwen3.5-9B",
+        revision="c202236235762e1c871ad0ccb60c8ee5ba337b9a",
         apply_chat_template=True,
         resource_hint=ResourceHint(hbm_gb=24),
         generation=GenerationConfig(max_gen_toks=32768),
@@ -88,6 +90,7 @@ _FACTORY_MODELS: tuple[ModelConfig, ...] = (
     ModelConfig(
         name="qwen3-8b",
         location="Qwen/Qwen3-8B",
+        revision="b968826d9c46dd6066d109eabc6255188de91218",
         apply_chat_template=True,
         resource_hint=ResourceHint(hbm_gb=21),
         serve=ServeConfig(tool_call_parser="hermes"),
@@ -96,24 +99,28 @@ _FACTORY_MODELS: tuple[ModelConfig, ...] = (
     ModelConfig(
         name="llama3.1-8b-instruct",
         location="meta-llama/Llama-3.1-8B-Instruct",
+        revision="0e9e39f249a16976918f6564b8830bc894c89659",
         apply_chat_template=True,
         resource_hint=ResourceHint(hbm_gb=21),
     ),
     ModelConfig(
         name="olmo2-7b-instruct",
         location="allenai/OLMo-2-1124-7B-Instruct",
+        revision="470b1fba1ae01581f270116362ee4aa1b97f4c84",
         apply_chat_template=True,
         resource_hint=ResourceHint(hbm_gb=18),
     ),
     ModelConfig(
         name="qwen3-0.6b",
         location="Qwen/Qwen3-0.6B",
+        revision="c1899de289a04d12100db370d81485cdf75e47ca",
         apply_chat_template=True,
         resource_hint=ResourceHint(hbm_gb=3),
     ),
     ModelConfig(
         name="qwen3-1.7b",
         location="Qwen/Qwen3-1.7B",
+        revision="70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
         apply_chat_template=True,
         resource_hint=ResourceHint(hbm_gb=5),
     ),

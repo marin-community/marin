@@ -24,9 +24,12 @@ from verifyit.spec import (
     Constraint,
     ExtractGroup,
     JudgeCompletionPolicy,
+    JudgePromptFormat,
     JudgeSpec,
     StripOuterWhitespace,
     StripReasoningBlocks,
+    judge_spec_id,
+    valid_chat_template_kwargs,
 )
 
 ANSWERS_FIELDS = frozenset({"question", "references", "candidate"})
@@ -55,10 +58,33 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
     temperature = spec.sampling.temperature
     if temperature is not None and (type(temperature) not in (int, float) or not 0 <= temperature <= 2):
         raise InvalidTask("judge temperature must be finite and between zero and two")
+    top_p = spec.sampling.top_p
+    if top_p is not None and (type(top_p) not in (int, float) or not 0 < top_p <= 1):
+        raise InvalidTask("judge top_p must be finite and between zero and one")
+    if not valid_chat_template_kwargs(spec.chat_template_kwargs):
+        raise InvalidTask("judge chat template options must map strings to strings or booleans")
     if spec.chat_template_kwargs and spec.api != "chat_completions":
         raise InvalidTask("chat template options require Chat Completions")
+    for name in (
+        "endpoint_kind",
+        "model_revision",
+        "model_quantization",
+        "model_dtype",
+        "chat_template_sha256",
+        "judge_spec_id",
+    ):
+        if not isinstance(getattr(spec, name), str):
+            raise InvalidTask(f"judge {name} must be a string")
+    if type(spec.max_model_len) is not int or spec.max_model_len < 0:
+        raise InvalidTask("judge max_model_len must be a nonnegative integer")
+    if spec.judge_spec_id and spec.judge_spec_id != judge_spec_id(spec):
+        raise InvalidTask("judge spec id does not match the bound serving identity, rubric and sampling")
     if not isinstance(spec.completion_policy, JudgeCompletionPolicy):
         raise InvalidTask("Unknown judge completion policy")
+    if not isinstance(spec.prompt_format, JudgePromptFormat):
+        raise InvalidTask("Unknown judge prompt format")
+    if spec.prompt_format is JudgePromptFormat.JSON and spec.rubric != RUBRIC_LABELS:
+        raise InvalidTask("JSON judge prompts require the labels rubric")
     if type(spec.transport_attempts) is not int or spec.transport_attempts < 1:
         raise InvalidTask("Judge transport attempts must be positive")
     if (
@@ -175,8 +201,11 @@ def _candidate_step(step: CandidateStep) -> Callable[[str], str]:
 
 
 def _validate_label_spec(spec: JudgeSpec, references: tuple[str, ...]) -> None:
-    if len(references) != 1 or len(spec.references) != 1 or not spec.prompt_template.strip() or not spec.label_scores:
-        raise InvalidTask("label rubric requires one reference, a prompt template and labels")
+    sends_json = spec.prompt_format is JudgePromptFormat.JSON
+    if len(references) != 1 or len(spec.references) != 1 or not spec.label_scores:
+        raise InvalidTask("label rubric requires one reference and labels")
+    if sends_json == bool(spec.prompt_template.strip()):
+        raise InvalidTask("label rubric requires a prompt template, or none with JSON prompts")
     if not isinstance(spec.label_scan, str) or spec.label_scan not in {"literal", "lines", "whole", "json", "pattern"}:
         raise InvalidTask("label_scan must be literal, lines, whole, json or pattern")
     if not isinstance(spec.label_field, str) or (spec.label_scan == "json") != bool(spec.label_field.strip()):
@@ -199,7 +228,8 @@ def _validate_label_spec(spec: JudgeSpec, references: tuple[str, ...]) -> None:
             )
         ):
             raise InvalidTask("label metrics require named finite observations")
-    if not {"reference", "candidate"} <= _template_fields(spec, LABEL_FIELDS):
+    used = _template_fields(spec, LABEL_FIELDS) | (LABEL_FIELDS if sends_json else set())
+    if not {"reference", "candidate"} <= used:
         raise InvalidTask("judge template must include reference and candidate")
 
 

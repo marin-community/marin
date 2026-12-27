@@ -24,6 +24,7 @@ from experiments.post_training.task_curation.selection import (
     FULL_VALIDATION_FILENAME,
     SELECTION_INPUT_PREFIX,
     SELECTION_PREFIX,
+    SUMMARY_FILENAME,
     TASK_MANIFEST_FILENAME,
     TRAIN_FILENAME,
     VALIDATION_FILENAME,
@@ -71,6 +72,28 @@ def _recipe[Recipe: SelectionRecipe | EvalLiteRecipe](
     return canonical_recipe(model.model_validate({**fields, "name": name, "version": version}))
 
 
+def _bind_published_release_ids(saved: dict, recipe: SelectionRecipe | EvalLiteRecipe) -> dict:
+    """Name a published recipe's releases, and their quotas, with the canonical IDs.
+
+    A summary written before releases carried ``source_id`` keys each release by its
+    URI; the definition supplies the canonical ID for that same pinned file.
+    """
+    if isinstance(recipe, EvalLiteRecipe) or "released" not in saved:
+        return saved
+    by_uri = {release.uri: release.source_id for release in recipe.released}
+    releases = []
+    for row in saved["released"]:
+        if "source_id" not in row:
+            if row["uri"] not in by_uri:
+                raise ValueError(f"Published release is not in the definition: {row['uri']}")
+            row = {**row, "source_id": by_uri[row["uri"]]}
+        releases.append(row)
+    migrated = {**saved, "released": releases}
+    if (limits := saved.get("source_limits")) is not None:
+        migrated["source_limits"] = {by_uri.get(key, key): value for key, value in limits.items()}
+    return migrated
+
+
 def _stored[Recipe: SelectionRecipe | EvalLiteRecipe](
     root: StoragePath, recipe: Recipe, version: str, files: tuple[str, ...] = _FILES
 ) -> tuple[dict, Recipe]:
@@ -79,8 +102,8 @@ def _stored[Recipe: SelectionRecipe | EvalLiteRecipe](
     for filename in files:
         if not (panel / filename).exists():
             raise FileNotFoundError(str(panel / filename))
-    summary = json.loads((panel / "summary.json").read_text())
-    saved = summary["recipe"]
+    summary = json.loads((panel / SUMMARY_FILENAME).read_text())
+    saved = _bind_published_release_ids(summary["recipe"], recipe)
     if (saved.get("name"), saved.get("version")) != (recipe.name, version):
         raise ValueError(f"Stored recipe does not describe {recipe.name}@{version}")
     return summary, canonical_recipe(type(recipe).model_validate(saved))

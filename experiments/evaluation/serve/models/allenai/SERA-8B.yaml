@@ -1,5 +1,6 @@
 name: sera-8b
 location: allenai/SERA-8B
+revision: 0d632b1191a040f318874752b05417b8a0a99e24
 apply_chat_template: true
 resource_hint:
   gpu:

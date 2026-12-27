@@ -8,6 +8,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
 from experiments.post_training.task_curation.source import (
+    DEPRECATED_TAG,
     EXCLUDED_TAG,
     RlDataSource,
     SourceInfo,
@@ -65,10 +66,12 @@ def sources() -> list[RlDataSource]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
-                tags=("agentic", "multi-turn", "license:cc-by-4.0"),
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", DEPRECATED_TAG),
                 notes=(
                     "Native Harbor tasks retained with original graders; snapshot-unsafe dependencies "
-                    "explicitly accepted."
+                    "explicitly accepted. Deprecated: TaskTrove:smartie-calibforge-rebuilt-v1 rebuilds "
+                    "these candidates, admitting 1,294 tasks across 17 snapshot identities and recording "
+                    "the deferred remainder in its release README."
                 ),
                 dataset=TASKTROVE_RELEASE,
             )
@@ -759,42 +762,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-instruction-following-citation-v2",
-                upstream_name="laion/nemotron-gym-instruction-following-citation-v2",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="instruction-following",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Grades presence of literal marker substrings; never checks the cited content.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-instruction-following-freeform-v2",
-                upstream_name="laion/nemotron-gym-instruction-following-freeform-v2",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="instruction-following",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Counts markdown tables and bullets; no content check.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__nemotron-gym-instruction-following-multiturnchat-v4",
                 upstream_name="laion/nemotron-gym-instruction-following-multiturnchat-v4",
                 subset=None,
@@ -862,28 +829,6 @@ def sources() -> list[RlDataSource]:
                 notes=(
                     "Instruction asks for ((answer)), verifier greps boxed or last number; SMILES tasks "
                     "with no RDKit. Fix format contract and install cheminformatics."
-                ),
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-math-advanced-calculations-v4",
-                upstream_name="laion/nemotron-gym-math-advanced-calculations-v4",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="math-answer",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes=(
-                    "Instruction refers to tools that do not exist and only the last number is graded. "
-                    "Ground-truth expression tree is present, so rewrite with a calculator tool and grade "
-                    "every subexpression."
                 ),
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=1,
@@ -1021,28 +966,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__toolscale-v4",
-                upstream_name="laion/toolscale-v4",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="tool-use",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes=(
-                    "Good design (offline tool service) but the CLI script embeds the gold calls and "
-                    "answer, and the prompt states the conclusion. Move the fixture behind a server and "
-                    "strip the success criteria."
-                ),
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=4048,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__tulu3-sft-personas-math-sandboxes-verified-v3",
                 upstream_name="laion/tulu3-sft-personas-math-sandboxes-verified-v3",
                 subset=None,
@@ -1109,14 +1032,19 @@ def sources() -> list[RlDataSource]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="swe",
-                tags=("agentic", "multi-turn", "license:apache-2.0", "language:unknown"),
+                tags=("agentic", "multi-turn", "license:apache-2.0", "language:unknown", EXCLUDED_TAG),
                 notes=(
                     "Full canonical code population with the complete native setup and grading lifecycle; "
-                    "no shipped solutions. Quality review pending at this release. Source-wide quality "
-                    "review is pending. Canonical no-op and empty-commit controls on one task matched "
-                    "separate direct native runs with reward 0. Four synthetic controls validated adapter "
-                    "behavior. These controls do not establish quality across all 2,698 tasks. Image tags "
-                    "and dependency resolution remain mutable."
+                    "no shipped solutions. Excluded: the converted form of this population is "
+                    "FWeindel:validated-tasks/mimo_v1, whose prepared release converts 2,509 of these "
+                    "2,698 tasks to Harbor tasks on pinned images and archives the remaining 189 with "
+                    "recorded reasons, 96 unavailable images and 4 incomplete package installations "
+                    "among them. Use that source. This pointer cannot be converted here: every task "
+                    "names its own mutable Docker Hub tag (2,698 distinct snapshot identities), and its "
+                    "scalar verifier exits 1 because grading runs through a host plugin package this "
+                    "repository does not carry. Canonical no-op and empty-commit controls on one task "
+                    "matched separate direct native runs with reward 0, and four synthetic controls "
+                    "validated adapter behavior; neither establishes quality across all 2,698 tasks."
                 ),
                 dataset=TASKTROVE_RELEASE,
                 daytona_snapshot_count=2698,
@@ -1134,15 +1062,18 @@ def sources() -> list[RlDataSource]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="cyber",
-                tags=("agentic", "multi-turn", "license:apache-2.0", "language:unknown"),
+                tags=("agentic", "multi-turn", "license:apache-2.0", "language:unknown", EXCLUDED_TAG),
                 notes=(
                     "All 1,000 canonical ARVO tasks with the full native SDK, recipes and restricted-user "
-                    "runtime. Quality review pending at this release. The audit matches every task "
-                    "archive to its original input and pinned native packages, covering all 1,000 tasks. "
-                    "A no-op control and a control that only wrote a note on canonical task arvo_35858 "
-                    "matched the direct native grader at zero without execution errors. Those controls "
-                    "submitted no input and executed no target; positive reproduction and independent "
-                    "benchmark-quality review are pending. See [pinned runtime provenance](provenance/"
+                    "runtime. Excluded: FWeindel/validated-tasks archived all 1,000 Cyber tasks in its "
+                    "MiMo audit because they require separate operating-system users, and the pinned "
+                    "payload's grading lifecycle runs through a host plugin package this repository does "
+                    "not carry, so its scalar verifier exits 1. The audit matches every task archive to "
+                    "its original input and pinned native packages, covering all 1,000 tasks. A no-op "
+                    "control and a control that only wrote a note on canonical task arvo_35858 matched the "
+                    "direct native grader at zero without execution errors. Those controls submitted no "
+                    "input and executed no target; positive reproduction and independent benchmark-quality "
+                    "review are pending. See [pinned runtime provenance](provenance/"
                     "XiaomiMiMo__MiMo-V2.6-RL-oss__cyber/source.json) for runtime revisions and file "
                     "hashes."
                 ),
@@ -1190,12 +1121,16 @@ def sources() -> list[RlDataSource]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="webdev",
-                tags=("agentic", "multi-turn", "license:apache-2.0", "language:unknown"),
+                tags=("agentic", "multi-turn", "license:apache-2.0", "language:unknown", EXCLUDED_TAG),
                 notes=(
                     "All 2,093 canonical webdev tasks with complete native rendering, query and group "
-                    "grading sources. Quality review pending at this release. The audit matches every "
-                    "task archive to its original input and pinned native packages, covering all 2,093 "
-                    "tasks. Canonical-image no-delivery controls measured zero. Four synthetic pages "
+                    "grading sources. Excluded: grading runs webdev's complete group lifecycle - native "
+                    "rendering, query grading and group finalization against externally configured vision "
+                    "judges - through a host plugin package this repository does not carry, and the "
+                    "pinned payload's scalar verifier exits 1, so no TaskSpec conversion reproduces the "
+                    "reward. No validated or qc-dropped release covers this config. The audit matches "
+                    "every task archive to its original input and pinned native packages, covering all "
+                    "2,093 tasks. Canonical-image no-delivery controls measured zero. Four synthetic pages "
                     "completed native rendering, query grading and group finalization using Kimi K3; "
                     "query-fit scores below the upstream threshold of 0.2 produced four measured zeros "
                     "without invalid rows or dropped slices. These controls do not establish benchmark "

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -16,6 +17,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.inference.config import (
+    LevanterEngineConfig,
     ObjectStoreLoadMode,
     ServingGeometry,
     SpeculativeServingConfig,
@@ -80,7 +82,7 @@ class ServeConfig:
     ``backend`` selects vLLM or Levanter. Parallelism, context, and engine limits become first-class
     inference settings. ``data_parallel_size`` counts replicas within one server. Its tensor and
     data ranks can fill multiple Iris tasks. ``instances`` starts independent servers behind
-    Marin's inference broker.
+    Marin's inference broker. ``levanter_config`` supplies engine settings for Levanter.
     The remaining typed vLLM fields map onto command-line flags or process settings.
     ``hf_hub_disable_xet`` selects regular HTTP for the worker's Hugging Face weight mirror when Xet
     is rate-limited. ``vllm_extra_args`` is the escape hatch for flags without a typed field.
@@ -95,6 +97,7 @@ class ServeConfig:
     backend: ServeBackend = ServeBackend.VLLM
     tensor_parallel_size: int | None = None
     data_parallel_size: int | None = None
+    levanter_config: LevanterEngineConfig | None = field(default=None, metadata={"fingerprint_omit_value": None})
     pipeline_parallel_size: int = 1
     pipeline_layer_partition: tuple[int, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
     instances: int = 1
@@ -135,10 +138,18 @@ class ServeConfig:
             raise ValueError("pipeline_parallel_size must be >= 1")
         if self.instances < 1:
             raise ValueError("instances must be >= 1")
+        if self.levanter_config is not None and self.backend is not ServeBackend.LEVANTER:
+            raise ValueError("levanter_config requires the Levanter backend")
         for name in ("tensor_parallel_size", "data_parallel_size"):
             value = getattr(self, name)
             if value is not None and value < 1:
                 raise ValueError(f"{name} must be positive")
+        if (
+            self.backend is ServeBackend.LEVANTER
+            and self.data_parallel_size is not None
+            and self.tensor_parallel_size is None
+        ):
+            raise ValueError("Levanter data_parallel_size requires an explicit tensor_parallel_size")
         if self.pipeline_parallel_size > 1:
             if self.backend is not ServeBackend.VLLM:
                 raise ValueError("pipeline parallelism requires the vLLM backend")
@@ -208,7 +219,8 @@ class ModelConfig:
     is an HF repo id or an object-store (``gs://``/``s3://``) HF-format export directory, while
     ``identity`` pins the producer of a resolved artifact. An object-store location requires
     ``tokenizer`` because the eval client loads its tokenizer through HF. ``revision`` pins an
-    immutable checkpoint for a base HF model. ``tokenizer_revision`` pins the tokenizer repository.
+    immutable checkpoint; a catalog YAML requires it for a Hub repo and requires ``identity`` for an
+    object-store export. ``tokenizer_revision`` pins the tokenizer repository.
     When ``tokenizer`` is omitted, it defaults to ``location`` and its revision defaults to
     ``revision``. ``apply_chat_template`` selects curated chat or completion protocols.
     ``resource_hint`` states where the model is compatible; ``serve``
@@ -286,10 +298,35 @@ def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | No
     return (*derived, *explicit)
 
 
+FULL_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def artifact_pin(config: ModelConfig) -> str:
+    """Return the immutable artifact pin of a model config.
+
+    A Hub location pins a full commit SHA in ``revision``. An object-store location pins the
+    producing export in ``identity``; the versioned export path already names its run and step.
+    """
+    if "://" in config.location:
+        if not config.identity:
+            raise ValueError("an object-store model requires identity: <export identity>")
+        return config.identity
+    if not config.revision:
+        raise ValueError("a Hub model requires revision: <40-character commit sha>")
+    if not FULL_COMMIT_SHA.fullmatch(config.revision):
+        raise ValueError(f"revision must be a 40-character commit sha, got {config.revision!r}")
+    return config.revision
+
+
 def load_model_config(path: Path) -> ModelConfig:
     """Load one model catalog file, rejecting fields outside the configuration schema."""
     with StoragePath(str(path)).open("r") as handle:
-        return draccus.load(ModelConfig, handle)
+        config = draccus.load(ModelConfig, handle)
+    try:
+        artifact_pin(config)
+    except ValueError as error:
+        raise ValueError(f"model config {path}: {error}") from error
+    return config
 
 
 def scan_model_config_entries(root: Path) -> dict[str, tuple[Path, ModelConfig]]:

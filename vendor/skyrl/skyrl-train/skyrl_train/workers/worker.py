@@ -80,7 +80,13 @@ from omegaconf import DictConfig
 from pathlib import Path
 import time
 from skyrl_train.batch_assembly import BatchPlan, assemble_rank_slice, forward_input, install_plan_advantages
-from skyrl_train.batch_metrics import advantage_metrics, forward_metrics, install_correction, token_staleness_metrics
+from skyrl_train.batch_metrics import (
+    advantage_metrics,
+    final_advantage_metrics,
+    forward_metrics,
+    install_correction,
+    token_staleness_metrics,
+)
 from skyrl_train.rollouts.payloads import RolloutReader
 from skyrl_train.utils.advantage_estimators import apply_loop_advantages, drop_advantage_inputs
 from skyrl_train.metric_reduction import WorldReduction
@@ -907,6 +913,7 @@ class PolicyWorkerBase(Worker):
             )
         )
         drop_advantage_inputs(apply_loop_advantages(batch))
+        metrics.update(final_advantage_metrics(batch, reduction=reduction))
         output = TrainingOutputBatch({})
         output.metadata = {"batch_metrics": metrics}
         return output
@@ -1273,7 +1280,9 @@ class PolicyWorkerBase(Worker):
         # all_reduce(status) stays keyset-compatible.
         if local_step % accumulation_steps == 0 or getattr(self, "_log_ratio_monitor", None) is None:
             self._log_ratio_monitor = LogRatioMonitor(action_log_probs.device)
-        self._log_ratio_monitor.add(action_log_probs, old_action_log_probs, loss_mask)
+        self._log_ratio_monitor.add(
+            action_log_probs, old_action_log_probs, loss_mask, response_mask=experience.action_mask
+        )
 
         grad_norm = None
         ratio_diag = {}

@@ -200,7 +200,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=_is_initial_segment,
                 ),
                 convert=convert_goedel_prover_v3,
-                version="1",
+                version="2",
                 intended_use=IntendedUse.TRAIN,
                 controls=LEAN_PROOF_CONTROLS,
                 grader=LEAN_KERNEL_GRADER_PACKAGES,
