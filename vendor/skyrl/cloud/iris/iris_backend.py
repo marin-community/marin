@@ -58,7 +58,7 @@ from marinskyrl.resource_locator import (
 from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.ray_ports import RayPort
 from marinskyrl.environment_contract import wandb_launch_environment
-from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
+from marinskyrl.runtime_options import RemoteJudgeSettings, dataset_shellbox_configs, shellbox_configs
 from cloud.iris.runtime_environment import (
     CHECKPOINT_EXPORT_ENTRYPOINT,
     IRIS_TASK_IMAGE,
@@ -604,11 +604,18 @@ def config_task_settings(config: DictConfig, *, openbao_names: frozenset[str] = 
     task_sessions = {} if sessions is None else OmegaConf.to_container(sessions, resolve=True)
     assert isinstance(task_sessions, dict)
     training, evaluation = shellbox_configs(task_sessions)
-    credential_names = (*training.credentials(), *evaluation.credentials())
-    domains = [*training.egress(), *evaluation.egress()]
+    deployments = (training, evaluation, *dataset_shellbox_configs(task_sessions).values())
+    credential_names = dict.fromkeys(name for deployment in deployments for name in deployment.credentials())
+    domains = [host for deployment in deployments for host in deployment.egress()]
+    pi_install = (task_sessions.get("agent_harnesses") or {}).get("pi", {}).get("install")
+    if pi_install is not None:
+        host = urlparse(pi_install["node_url"]).hostname
+        if host is None:
+            raise ValueError("Pi Node download URL must contain a hostname")
+        domains.append(host)
     if judge_config := task_sessions.get("remote_judge"):
         judge = RemoteJudgeSettings(**judge_config)
-        credential_names += (judge.api_key_env,)
+        credential_names[judge.api_key_env] = None
         host = urlparse(judge.base_url).hostname
         if host is None:
             raise ValueError("Remote judge base_url must contain a hostname")
