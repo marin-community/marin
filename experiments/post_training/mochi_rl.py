@@ -12,7 +12,6 @@ from marin.execution.lazy import ArtifactStep
 from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
 from rigging.task_errors import AGENT_TIMEOUT_ERROR
-from rolloutengine.agents.pi.agent import PI_HARNESS
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.locality import RoleTopologyMode
@@ -463,9 +462,17 @@ _SFT2_R9_RECIPE = replace(
                 task_sessions={
                     "task_spec": {
                         "online_setup_families": [*_ONLINE_SETUP_FAMILIES, _SYSTEMVERILOG_FAMILY],
-                        "harness_by_dataset": {dataset: PI_HARNESS for dataset in _SFT2_FILE_TASK_DATASETS},
                         "by_dataset": {
                             dataset: {"max_tokens": _SFT2_FILE_TASK_MAX_TOKENS} for dataset in _SFT2_FILE_TASK_DATASETS
+                        },
+                        "by_family": {
+                            family: {
+                                "session": {
+                                    "shell_tool": {"name": "bash"},
+                                    "max_turns": _BIG_MOCHI.recipe.config.context_budget.max_turns,
+                                }
+                            }
+                            for family in ("goedel", _SYSTEMVERILOG_FAMILY)
                         },
                     }
                 }
