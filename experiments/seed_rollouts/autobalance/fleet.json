@@ -52,7 +52,7 @@
           "TaskTrove:laion__toolscale-v4",
           "nvidia/Nemotron-RL-Finance-Tool-Calling-v1",
           "math_tir",
-          "Ricardo Stage 3"
+          "birdsql/six-gym-sqlite"
         ],
         "backlog": []
       },

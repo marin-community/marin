@@ -280,7 +280,14 @@ def owned_jobs(jobs: list[JobStatus], route: Route, parent: JobName) -> list[tup
 
 
 def start_stream(
-    client: IrisClient, route: Route, account: Account, common: dict, sources: tuple[str, ...], handoff: str | None
+    client: IrisClient,
+    route: Route,
+    account: Account,
+    common: dict,
+    sources: tuple[str, ...],
+    handoff: str | None,
+    *,
+    canary: bool,
 ) -> str:
     name = f"{route.prefix}{account}-{uuid4().hex[:12]}"
     command = queue_entrypoint(
@@ -293,7 +300,8 @@ def start_stream(
             "sandbox_org": account,
             "only_sources": sources,
             "route_stop_marker": handoff,
-            "max_shards": None,
+            "max_shards": 1 if canary else None,
+            "shards_in_flight": 1 if canary else 2,
         },
     )
     child = client.submit(
@@ -419,6 +427,7 @@ def run_pass(
     parent: JobName,
     shared: StoragePath,
     max_streams: int | None,
+    canary: bool,
     source_selection: dict[str, frozenset[str]],
     legacy_reserved: dict[Account, int],
     lease: DistributedLease | None,
@@ -515,6 +524,10 @@ def run_pass(
             decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
         if decision.start is not None and max_streams is not None and len(active) >= max_streams:
             decision = StreamDecision("pilot_stream_limit")
+        if decision.start is not None and canary:
+            history = client.list_jobs(prefix=f"{parent}/{route.prefix}")
+            if owned_jobs(history, route, parent):
+                decision = StreamDecision("canary_submitted")
         for root in decision.fence:
             if not dry_run:
                 if lease is not None:
@@ -539,6 +552,7 @@ def run_pass(
                 "sources": queue_state.sources,
                 "account": account,
                 "concurrency": route.concurrency,
+                "canary": canary,
                 "leased_before_submit": queue_state.all_leases,
                 "unclaimed_tasks": queue_state.unclaimed_tasks,
                 "reason": decision.reason,
@@ -561,6 +575,7 @@ def run_pass(
                     },
                     queue_state.sources,
                     str(handoff_marker) if route.handoff else None,
+                    canary=canary,
                 )
             record(directory, "actions", action, dry_run=dry_run)
         route_reports.append(
@@ -675,6 +690,7 @@ def run_controller(
                                 parent=parent,
                                 shared=shared,
                                 max_streams=args.max_streams_per_route,
+                                canary=args.canary,
                                 source_selection=source_selection,
                                 legacy_reserved={Account.RL: args.legacy_rl_slots, Account.DATA: args.legacy_data_slots},
                                 lease=None if args.dry_run else admission,
@@ -723,6 +739,7 @@ def main() -> None:
         "--source", action="append", help="Limit claimants to approved sources, optionally formatted as teacher=source."
     )
     parser.add_argument("--max-streams-per-route", type=int)
+    parser.add_argument("--canary", action="store_true", help="Admit one claimant for one shard on the selected route.")
     parser.add_argument(
         "--wait-for-controller", action="store_true", help="Wait for a previous regional controller lease to clear."
     )
@@ -769,6 +786,8 @@ def main() -> None:
         return
     if not routes or (args.route and set(args.route) != {route.name for route in routes}):
         parser.error("Unknown teacher or route selection for this cluster")
+    if args.canary and len(routes) != 1:
+        parser.error("Select one route for a canary")
     if not str(job.job_id).startswith(f"/{OWNER}/feeder-") or not job.job_id.is_root:
         parser.error(f"Use a feeder-prefixed controller job in the {OWNER} namespace")
     run_controller(args, config, routes, job.job_id, shared)

@@ -20,6 +20,7 @@ from experiments.seed_rollouts.autobalance.feeder import (
     next_refill,
     owned_jobs,
     rate_between,
+    start_stream,
     teacher_sources,
 )
 
@@ -65,6 +66,25 @@ def test_waiting_requests_fence_one_owned_stream():
     )
     assert decision.fence == (new,)
     assert decision.start is None
+
+
+def test_canary_runs_one_shard_and_preserves_the_approved_source():
+    client = Mock()
+    start_stream(
+        client,
+        MISTRAL,
+        Account.DATA,
+        {"queue_root": "/queue", "teacher": "mistral", "out_root": "/rollouts"},
+        ("birdsql/six-gym-sqlite",),
+        None,
+        canary=True,
+    )
+
+    command = client.submit.call_args.args[0].command
+    assert command[command.index("--shards-in-flight") + 1] == "1"
+    assert command[command.index("--max-shards") + 1] == "1"
+    assert command[command.index("--only-source") + 1] == "birdsql/six-gym-sqlite"
+    assert command[command.index("--sandbox-org") + 1] == "data"
 
 
 def test_refill_uses_index_refresh_interval_and_approval_order():
