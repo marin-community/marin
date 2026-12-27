@@ -218,7 +218,8 @@ class ModelConfig:
     is an HF repo id or an object-store (``gs://``/``s3://``) HF-format export directory, while
     ``identity`` pins the producer of a resolved artifact. An object-store location requires
     ``tokenizer`` because the eval client loads its tokenizer through HF. ``revision`` pins an
-    immutable checkpoint for a base HF model. ``tokenizer_revision`` pins the tokenizer repository.
+    immutable checkpoint; a catalog YAML requires it for a Hub repo and requires ``identity`` for an
+    object-store export. ``tokenizer_revision`` pins the tokenizer repository.
     When ``tokenizer`` is omitted, it defaults to ``location`` and its revision defaults to
     ``revision``. ``apply_chat_template`` selects curated chat or completion protocols.
     ``resource_hint`` states where the model is compatible; ``serve``
@@ -297,9 +298,19 @@ def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | No
 
 
 def load_model_config(path: Path) -> ModelConfig:
-    """Load one model catalog file, rejecting fields outside the configuration schema."""
+    """Load one model catalog file, rejecting fields outside the configuration schema.
+
+    A catalog entry must pin an immutable artifact: a Hugging Face commit in ``revision``, or an
+    export identity in ``identity`` for an object-store checkpoint.
+    """
     with StoragePath(str(path)).open("r") as handle:
-        return draccus.load(ModelConfig, handle)
+        config = draccus.load(ModelConfig, handle)
+    if "://" in config.location:
+        if not config.identity:
+            raise ValueError(f"model config {path} must pin the object-store export identity (identity: <value>)")
+    elif not config.revision:
+        raise ValueError(f"model config {path} must pin the Hugging Face revision (revision: <commit sha>)")
+    return config
 
 
 def scan_model_config_entries(root: Path) -> dict[str, tuple[Path, ModelConfig]]:

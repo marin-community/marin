@@ -31,6 +31,7 @@ _CATALOG_YAML = textwrap.dedent(
     """
     name: qwen3-32b
     location: Qwen/Qwen3-32B
+    revision: 0123456789abcdef0123456789abcdef01234567
     apply_chat_template: true
     resource_hint:
       gpu:
@@ -76,8 +77,17 @@ def test_load_model_config_round_trips_the_catalog_shape(tmp_path):
     assert "enable_thinking" in config.agent.agent_kwargs["extra_body"]
 
 
+def test_load_model_config_requires_a_pinned_artifact(tmp_path):
+    with pytest.raises(ValueError, match="must pin the Hugging Face revision"):
+        load_model_config(_write(tmp_path, "hub.yaml", "name: model\nlocation: org/model\n"))
+    with pytest.raises(ValueError, match="must pin the object-store export identity"):
+        load_model_config(
+            _write(tmp_path, "export.yaml", "name: model\nlocation: s3://bucket/model\ntokenizer: org/tokenizer\n")
+        )
+
+
 def test_load_model_config_rejects_name_with_job_path_separator(tmp_path):
-    body = "name: Qwen/Qwen3-8B\nlocation: Qwen/Qwen3-8B\n"
+    body = "name: Qwen/Qwen3-8B\nlocation: Qwen/Qwen3-8B\nrevision: 0123456789abcdef0123456789abcdef01234567\n"
 
     with pytest.raises(ParsingError):
         load_model_config(_write(tmp_path, "model.yaml", body))
@@ -88,7 +98,7 @@ def test_load_rejects_unknown_field_at_load_time(tmp_path, serve):
     # A typo in a serve field name is the exact class of bug the schema exists to catch: it must fail
     # at load, not surface as a dropped serve flag hours into a run. draccus wraps the field-level
     # decoding error, so the offending name rides on the exception chain rather than the top message.
-    bad = f"name: x\nlocation: org/x\nserve:\n{serve}"
+    bad = f"name: x\nlocation: org/x\nrevision: 0123456789abcdef0123456789abcdef01234567\nserve:\n{serve}"
     with pytest.raises(Exception) as excinfo:
         load_model_config(_write(tmp_path, "bad.yaml", bad))
     chain = " ".join(str(exc) for exc in (excinfo.value, excinfo.value.__cause__, excinfo.value.__context__) if exc)
@@ -104,7 +114,7 @@ def test_load_rejects_removed_serve_knob(tmp_path, field, value):
     # --swap-space, and the native server already forces --trust-remote-code on for every model, so a
     # per-model knob only duplicated the flag. A catalog file that still carries either must fail at
     # load rather than lower into a flag the server rejects or warns on.
-    body = f"name: x\nlocation: org/x\nserve:\n  {field}: {value}\n"
+    body = f"name: x\nlocation: org/x\nrevision: 0123456789abcdef0123456789abcdef01234567\nserve:\n  {field}: {value}\n"
     with pytest.raises(Exception) as excinfo:
         load_model_config(_write(tmp_path, "removed.yaml", body))
     chain = " ".join(str(exc) for exc in (excinfo.value, excinfo.value.__cause__, excinfo.value.__context__) if exc)
@@ -179,6 +189,7 @@ def test_gpu_catalog_can_pin_upstream_vllm_with_model_plugin(tmp_path):
             """\
 name: kolibri-smoke
 location: Aleph-Alpha/Kolibri-1
+revision: 0123456789abcdef0123456789abcdef01234567
 resource_hint:
   gpu:
     H100: 2
@@ -214,6 +225,7 @@ def test_gpu_catalog_can_pin_an_upstream_vllm_nightly(tmp_path):
             f"""\
 name: nightly-smoke
 location: org/model
+revision: 0123456789abcdef0123456789abcdef01234567
 resource_hint:
   gpu:
     GB200: 4
@@ -421,8 +433,16 @@ def test_explicit_memory_hint_wins_without_measuring_the_checkpoint():
 
 
 def test_scan_model_config_entries_keys_by_name_and_skips_underscored(tmp_path):
-    _write(tmp_path, "Qwen/Qwen3-8B.yaml", "name: qwen3-8b\nlocation: Qwen/Qwen3-8B\n")
-    _write(tmp_path, "org/other.yaml", "name: other\nlocation: org/other\n")
+    _write(
+        tmp_path,
+        "Qwen/Qwen3-8B.yaml",
+        "name: qwen3-8b\nlocation: Qwen/Qwen3-8B\nrevision: 0123456789abcdef0123456789abcdef01234567\n",
+    )
+    _write(
+        tmp_path,
+        "org/other.yaml",
+        "name: other\nlocation: org/other\nrevision: 0123456789abcdef0123456789abcdef01234567\n",
+    )
     _write(tmp_path, "_patterns.yaml", "name: ignored\nlocation: x\n")
     entries = scan_model_config_entries(tmp_path)
     assert set(entries) == {"qwen3-8b", "other"}
@@ -430,8 +450,8 @@ def test_scan_model_config_entries_keys_by_name_and_skips_underscored(tmp_path):
 
 
 def test_scan_model_config_entries_rejects_duplicate_names(tmp_path):
-    _write(tmp_path, "a/dup.yaml", "name: dup\nlocation: a/x\n")
-    _write(tmp_path, "b/dup.yaml", "name: dup\nlocation: b/x\n")
+    _write(tmp_path, "a/dup.yaml", "name: dup\nlocation: a/x\nrevision: 0123456789abcdef0123456789abcdef01234567\n")
+    _write(tmp_path, "b/dup.yaml", "name: dup\nlocation: b/x\nrevision: 0123456789abcdef0123456789abcdef01234567\n")
     with pytest.raises(ValueError, match="duplicate model name"):
         scan_model_config_entries(tmp_path)
 
@@ -634,6 +654,7 @@ def test_native_evaluation_lowers_levanter_config_from_yaml(tmp_path):
         """
         name: snowball
         location: fixture/snowball
+        revision: 0123456789abcdef0123456789abcdef01234567
         resource_hint:
           memory: 128g
         serve:

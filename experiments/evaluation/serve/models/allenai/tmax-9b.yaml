@@ -1,5 +1,6 @@
 name: tmax-9b
 location: allenai/tmax-9b
+revision: 3ac205b665d580123133b316206c434d4bf8d784
 apply_chat_template: true
 resource_hint:
   gpu:

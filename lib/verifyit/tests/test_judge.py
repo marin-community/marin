@@ -11,6 +11,7 @@ import httpx
 import pytest
 import tomli_w
 from verifyit.grade import GradingInfraError, InvalidTask, Status, grade, run, write_reward
+from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes import grade_judge
 from verifyit.spec import (
     Constraint,
@@ -23,6 +24,7 @@ from verifyit.spec import (
     StripOuterWhitespace,
     StripReasoningBlocks,
     apply_judge_extra_body,
+    judge_spec_id,
     parse_spec,
     render_spec,
     spec_to_table,
@@ -997,6 +999,35 @@ def test_judge_transport_retries_only_recoverable_failures_and_retains_unscored_
         assert verdict.reward == 1
         assert delays == [0.25]
         assert attempts[-1]["outcome"] == "succeeded"
+
+
+def test_judge_spec_id_covers_sampling_and_the_served_identity():
+    base = JudgeSpec(
+        references=("answer",),
+        model="org/judge",
+        endpoint_kind="vllm",
+        model_revision="a" * 40,
+        max_model_len=8192,
+    )
+
+    assert judge_spec_id(base) != judge_spec_id(replace(base, sampling=JudgeSamplingParams(temperature=0.0, top_p=0.9)))
+    assert judge_spec_id(base) != judge_spec_id(replace(base, model_revision="b" * 40))
+    # The hash excludes the verdict id it fills, so recomputing it is stable.
+    assert judge_spec_id(replace(base, judge_spec_id="sha256:" + "0" * 64)) == judge_spec_id(base)
+
+
+def test_bound_judge_spec_rejects_a_stale_content_hash():
+    bound = JudgeSpec(
+        references=("answer",),
+        model="org/judge",
+        endpoint_kind="vllm",
+        model_revision="a" * 40,
+        max_model_len=8192,
+        judge_spec_id="sha256:" + "0" * 64,
+    )
+
+    with pytest.raises(InvalidTask, match="does not match"):
+        validate_judge_spec(bound)
 
 
 def test_direct_candidate_validates_trusted_constraints_before_empty_gate():

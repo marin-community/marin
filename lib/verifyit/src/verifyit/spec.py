@@ -11,6 +11,7 @@ or missing fields; ``render_spec`` writes it back. Paths in a spec (``schema``, 
 """
 
 import dataclasses
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
@@ -444,6 +445,7 @@ class JudgeSamplingParams:
     """Sampling options for judge requests. A ``None`` member is omitted."""
 
     temperature: float | None = None
+    top_p: float | None = None
 
 
 @dataclass(frozen=True)
@@ -471,7 +473,15 @@ class JudgeSpec:
 
     ``system_role`` is the role of the ``system_prompt`` message, ``system`` or ``developer``.
     ``response_format`` is sent with each Chat Completions label request. An empty ``sampling`` table
-    uses the endpoint defaults. The ``answers`` rubric always uses the endpoint sampling defaults.
+    uses the endpoint sampling defaults. The ``answers`` rubric always uses the endpoint sampling
+    defaults.
+
+    A bound spec also pins its serving identity. ``endpoint_kind`` names the kind of endpoint that
+    serves the judge (``vllm``, ``levanter`` or a hosted provider), ``model_revision`` pins the
+    weights, ``model_quantization`` and ``model_dtype`` record explicit serving overrides,
+    ``chat_template_sha256`` hashes a literal served template, and ``max_model_len`` is the served
+    context window. ``judge_spec_id`` is the content hash computed by :func:`judge_spec_id`. An
+    unbound spec leaves these empty.
     """
 
     references: tuple[str, ...] = ()
@@ -507,12 +517,76 @@ class JudgeSpec:
     context_char_limit: int = field(default=60_000, kw_only=True)
     max_turns: int = field(default=1, kw_only=True)
     parse_attempts: int = field(default=2, kw_only=True)
-    chat_template_kwargs: dict[str, str] = field(default_factory=dict, kw_only=True)
+    chat_template_kwargs: dict[str, str | bool] = field(default_factory=dict, kw_only=True)
     system_role: Literal["system", "developer"] = field(default="system", kw_only=True)
     response_format: dict[str, Any] = field(default_factory=dict, kw_only=True)
     sampling: JudgeSamplingParams = field(default_factory=lambda: JudgeSamplingParams(temperature=0.0), kw_only=True)
     verdict_patterns: tuple[str, ...] = field(default=(), kw_only=True)
     label_weights: dict[str, float] = field(default_factory=dict, kw_only=True)
+    endpoint_kind: str = field(default="", kw_only=True)
+    model_revision: str = field(default="", kw_only=True)
+    model_quantization: str = field(default="", kw_only=True)
+    model_dtype: str = field(default="", kw_only=True)
+    chat_template_sha256: str = field(default="", kw_only=True)
+    max_model_len: int = field(default=0, kw_only=True)
+    judge_spec_id: str = field(default="", kw_only=True)
+
+
+JUDGE_SPEC_ID_PREFIX = "sha256:"
+JUDGE_SPEC_ID_VERSION = 1
+
+
+def judge_spec_id(spec: JudgeSpec) -> str:
+    """Content hash of ``spec``'s serving identity, rubric template and request sampling.
+
+    Task inputs (references, criteria, question, context and constraints) and the verdict id itself
+    are excluded, so rubrics that differ only in their task stay on one id. Any change to the served
+    artifact, the rubric template or its sampling produces a different id.
+    """
+    content = {
+        "version": JUDGE_SPEC_ID_VERSION,
+        "serving": {
+            "model": spec.model,
+            "endpoint_kind": spec.endpoint_kind,
+            "revision": spec.model_revision,
+            "quantization": spec.model_quantization,
+            "dtype": spec.model_dtype,
+            "chat_template_sha256": spec.chat_template_sha256,
+            "chat_template_kwargs": spec.chat_template_kwargs,
+            "api": spec.api,
+            "max_model_len": spec.max_model_len,
+        },
+        "rubric": {
+            "rubric": spec.rubric,
+            "system_prompt": spec.system_prompt,
+            "system_role": spec.system_role,
+            "prompt_template": spec.prompt_template,
+            "prompt_format": spec.prompt_format.value,
+            "response_format": spec.response_format,
+            "label_scores": spec.label_scores,
+            "label_scan": spec.label_scan,
+            "label_field": spec.label_field,
+            "label_case": spec.label_case,
+            "label_weights": spec.label_weights,
+            "verdict_patterns": list(spec.verdict_patterns),
+            "candidate_steps": [dataclasses.asdict(step) for step in spec.candidate_steps],
+            "strip_reasoning_blocks": spec.strip_reasoning_blocks,
+            "completion_policy": spec.completion_policy.value,
+            "exact_gate": spec.exact_gate,
+            "empty_output": spec.empty_output.value,
+            "parse_attempts": spec.parse_attempts,
+            "max_turns": spec.max_turns,
+            "max_completion_tokens": spec.max_completion_tokens,
+            "incomplete_retry_tokens": spec.incomplete_retry_tokens,
+        },
+        "sampling": {
+            "temperature": spec.sampling.temperature,
+            "top_p": spec.sampling.top_p,
+            "reasoning_effort": spec.reasoning_effort,
+        },
+    }
+    encoded = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return JUDGE_SPEC_ID_PREFIX + hashlib.sha256(encoded.encode()).hexdigest()
 
 
 class JudgeRuntimeSource(StrEnum):
