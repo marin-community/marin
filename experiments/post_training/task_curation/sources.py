@@ -81,6 +81,9 @@ from experiments.post_training.task_curation.datasets.tasktrove import instructi
 from experiments.post_training.task_curation.datasets.tasktrove import judged as tasktrove_judged
 from experiments.post_training.task_curation.datasets.tasktrove import math as tasktrove_math
 from experiments.post_training.task_curation.datasets.tasktrove import multichallenge as tasktrove_multichallenge
+from experiments.post_training.task_curation.datasets.tasktrove import (
+    multichallenge_repaired as tasktrove_multichallenge_repaired,
+)
 from experiments.post_training.task_curation.datasets.tasktrove import nl2bash as tasktrove_nl2bash
 from experiments.post_training.task_curation.datasets.tasktrove import puzzles as tasktrove_puzzles
 from experiments.post_training.task_curation.datasets.tasktrove import python_tests as tasktrove_python_tests
@@ -125,6 +128,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *tasktrove_calendar.sources(),
         *tasktrove_instructions.sources(),
         *tasktrove_multichallenge.sources(),
+        *tasktrove_multichallenge_repaired.sources(),
         *tasktrove_puzzles.sources(),
         *tasktrove_identity_following.sources(),
         *lean_proofs.sources(),

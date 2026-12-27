@@ -846,8 +846,12 @@ def sources() -> list[RlDataSource]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="llm-judge-freeform",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Single subjective criterion with 'Expected answer: YES' embedded in the judge prompt.",
+                tags=("agentic", "multi-turn", EXCLUDED_TAG, DEPRECATED_TAG),
+                notes=(
+                    "Superseded by the repaired 2026-12-27 release, which drops the criterion the final user "
+                    "turn contradicts or cannot grade. The single subjective criterion embedded "
+                    "'Expected answer: YES' in the judge prompt."
+                ),
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
