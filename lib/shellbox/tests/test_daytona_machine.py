@@ -115,6 +115,12 @@ def offline_probe_on_loopback(monkeypatch):
     monkeypatch.setattr(daytona_machine, "CUTOFF_POLL", 0.0)
 
 
+@pytest.fixture(autouse=True)
+def poll_local_commands_promptly(monkeypatch):
+    """Let local subprocesses report completion within the tests' command deadlines."""
+    monkeypatch.setattr(daytona_machine, "COMMAND_POLL_SECONDS", 0.01)
+
+
 def offline_answer(command: str) -> SimpleNamespace | None:
     """A sandbox without egress answering the egress probe, for fakes that answer every other command alike."""
     return SimpleNamespace(exit_code=0, result="CLOSED\n") if "/dev/tcp" in command else None
@@ -1536,15 +1542,21 @@ def test_daytona_output_capture_preserves_provider_startup_failure(tmp_path: Pat
 @pytest.mark.parametrize("interruption", ["timeout", "cancel", "cancel_twice", "cancel_during_timeout_stop"])
 def test_daytona_command_interruption_stops_descendants_and_preserves_next_command(tmp_path, interruption):
     async def scenario():
+        polling = asyncio.Event()
         stopping, release_stop = asyncio.Event(), asyncio.Event()
 
-        class HeldStop(LocalProcess):
+        class HeldControl(LocalProcess):
             def __init__(self):
                 super().__init__()
                 self.cancellations = []
+                self.hold_poll = False
 
             async def exec(self, command, **kwargs):
                 try:
+                    if self.hold_poll and "MISSING_PIDFILE" in command:
+                        self.hold_poll = False
+                        polling.set()
+                        await asyncio.Future()
                     if "stop-command" in command and interruption in {"cancel_twice", "cancel_during_timeout_stop"}:
                         stopping.set()
                         await release_stop.wait()
@@ -1554,13 +1566,14 @@ def test_daytona_command_interruption_stops_descendants_and_preserves_next_comma
                     raise
 
         client = LocalDaytona()
-        client.sandbox.process = HeldStop()
+        client.sandbox.process = process = HeldControl()
         machine = await DaytonaMachineFactory(lambda: client).create(
             MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         child = None
         try:
             await machine.run(Command(("sh", "-c", "echo 12 > answer")))
+            process.hold_poll = True
             pending = asyncio.create_task(
                 machine.run(
                     Command(
@@ -1570,6 +1583,7 @@ def test_daytona_command_interruption_stops_descendants_and_preserves_next_comma
                 )
             )
             async with asyncio.timeout(5):
+                await polling.wait()
                 while not (tmp_path / "child.pid").exists() or not (tmp_path / "child.pid").read_text().strip():
                     # Wait for the real child to publish its PID before cancelling its parent.
                     await asyncio.sleep(0)
@@ -1588,7 +1602,7 @@ def test_daytona_command_interruption_stops_descendants_and_preserves_next_comma
                 with pytest.raises(asyncio.CancelledError) as caught:
                     await pending
                 assert caught.value.args == ("agent deadline",)
-                assert caught.value is client.sandbox.process.cancellations[-1]
+                assert caught.value is process.cancellations[-1]
             stopped = await machine.run(
                 Command(
                     (
@@ -2422,8 +2436,6 @@ def test_daytona_completion_between_probe_and_stop_preserves_the_machine(tmp_pat
                 argv = shlex.split(command_script(command))
                 index = argv.index("shellbox-command")
                 paths.extend(Path(path) for path in argv[index + 1 : index + 3])
-                await super().exec(command, **kwargs)
-                paths[1].unlink()
                 paths[0].write_text("99999999\n")
                 await asyncio.Future()
             if "stop-command" in command:
