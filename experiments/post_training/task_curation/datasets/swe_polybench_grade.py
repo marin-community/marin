@@ -46,7 +46,7 @@ def strip_ansi(text):
     return ANSI.sub("", text)
 
 
-def json_object_after(text, anchor):
+def json_object_around(text, anchor):
     """The first complete JSON object whose text carries ``anchor``, or ``None``.
 
     ``anchor`` is a key such as ``"stats"``; the object holding it may open on an earlier line,
@@ -115,7 +115,7 @@ def record_title(records, file_name, title, status, separator):
 
 def jest_records(text):
     """Jest's JSON report: ``testResults[].name`` plus each assertion's ``fullName`` and ``title``."""
-    payload = json_object_after(text, '"numFailedTestSuites"')
+    payload = json_object_around(text, '"numFailedTestSuites"')
     if payload is None or not isinstance(payload.get("testResults"), list):
         return {}, False
     records = {}
@@ -135,8 +135,8 @@ def jest_records(text):
 
 
 def mocha_records(text):
-    """Mocha's JSON report: ``passes`` and ``failures`` with a ``fullTitle`` and usually a ``file``."""
-    payload = json_object_after(text, '"stats"')
+    """Mocha's JSON report: ``fullTitle`` and usually a ``file``, with the status per reporter."""
+    payload = json_object_around(text, '"stats"')
     if payload is None:
         return {}, False
     passes = payload.get("passes") if isinstance(payload.get("passes"), list) else []

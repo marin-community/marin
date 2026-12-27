@@ -309,15 +309,18 @@ def test_the_verifier_reads_the_id_convention_of_each_released_runner(tmp_path):
     assert _grade(tmp_path / "tap", tap, _config(tap, tap_commit, tmp_path / "tap", parser="tap")) == "1"
 
 
-def test_the_verifier_reads_a_report_whose_tests_array_carries_no_status(tmp_path):
-    """Some repositories' Mocha reporters list every test separately without a status field."""
-    repository, commit = _fixture_repository(tmp_path, MOCHA_STATUSLESS_TESTS)
-    assert _grade(tmp_path, repository, _config(repository, commit, tmp_path)) == "1"
-
-
-def test_the_verifier_reads_a_status_that_a_repositorys_reporter_puts_on_each_test(tmp_path):
-    """Material-UI's reporter lists every test once in ``tests`` with the status on the entry."""
-    repository, commit = _fixture_repository(tmp_path, MOCHA_REPOSITORY_REPORTER)
+@pytest.mark.parametrize(
+    "report",
+    [
+        pytest.param(MOCHA_STATUSLESS_TESTS, id="statusless-tests"),
+        pytest.param(MOCHA_REPOSITORY_REPORTER, id="status-per-test"),
+        pytest.param(json.dumps(json.loads(MOCHA_PASS), indent=2), id="indented"),
+    ],
+)
+def test_the_verifier_reads_each_mocha_report_shape_its_runners_emit(tmp_path, report):
+    """Mocha's own reporter splits status into two arrays; a repository's reporter may indent, or
+    carry the status on each test instead, and none of those shapes may hide a passing suite."""
+    repository, commit = _fixture_repository(tmp_path, report)
     assert _grade(tmp_path, repository, _config(repository, commit, tmp_path)) == "1"
 
 
@@ -351,15 +354,8 @@ def test_the_shipped_verifier_and_its_configuration_grade_the_task_they_belong_t
             "gold_patch": "",
         }
     )
-    tests = tmp_path / "tests"
-    tests.mkdir(exist_ok=True)
-    for path, payload in resources.items():
-        (tests / path).write_bytes(payload)
-    (tests / "config.json").write_text(json.dumps(config))
+    _run_grade(tmp_path, repository, config, resources)
     logs = tmp_path / "logs"
-    subprocess.run(
-        ("python3", str(tests / "swe_polybench_grade.py"), str(tests), str(repository), str(logs)), check=True
-    )
     assert (logs / "reward.txt").read_text().strip() == "1"
     assert FAIL_TO_PASS[0] in (logs / "test_output.txt").read_text()
 
