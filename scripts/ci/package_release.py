@@ -320,11 +320,22 @@ def cargo_compatible_version(version: str) -> str:
     return f"{release}-dev.{serial}"
 
 
+def normalized_local_segment(local: str) -> str:
+    """Return the local segment as PEP 440 spells it in a built filename.
+
+    ``uv build`` normalizes a numeric local part by dropping leading zeros, so a revision
+    beginning with one (``03570128``) is written as ``3570128``. File names are predicted from
+    this value, so it has to match the built artifact.
+    """
+    return ".".join(str(int(part)) if part.isdigit() else part.lower() for part in re.split(r"[.-]", local))
+
+
 def python_compatible_version(version: str) -> str:
-    """Return the canonical Python version, preserving validated local metadata."""
+    """Return the canonical Python version, with its validated local metadata normalized."""
     if "+" in version:
         cargo_compatible_version(version)
-        return version
+        release, local = version.split("+", maxsplit=1)
+        return f"{release}+{normalized_local_segment(local)}"
     return canonical_version(version)
 
 
