@@ -41,7 +41,9 @@ def pattern_table(artifact: dict) -> list[str]:
     lines = ["| key | " + " | ".join(artifact["configs"]) + " |", "| --- |" + " ---: |" * len(artifact["configs"])]
     for key in keys:
         lines.append(
-            f"| `{key}` | " + " | ".join(str(record.get("stats", {}).get(key, 0)) for record in artifact["configs"].values()) + " |"
+            f"| `{key}` | "
+            + " | ".join(str(record.get("stats", {}).get(key, 0)) for record in artifact["configs"].values())
+            + " |"
         )
     return lines
 
@@ -68,8 +70,11 @@ def qc_section(qc: dict) -> list[str]:
         lines.append(f"- reviewer: `{record['judge']['spec_id']}`")
         lines.append(f"- panel: {record['sample_size']}")
         lines.append(f"- verdicts: `{json.dumps(record['verdict_counts'], sort_keys=True)}`")
-        lines.append(f"- issues: {record['issue_count']}; pattern counts: `{json.dumps(record['pattern_counts'], sort_keys=True)}`")
-        lines.append(f"- flagged tasks: {record['flagged_tasks']}; missing-history tasks: {record['missing_history_tasks']}")
+        pattern_counts = json.dumps(record["pattern_counts"], sort_keys=True)
+        lines.append(f"- issues: {record['issue_count']}; pattern counts: `{pattern_counts}`")
+        lines.append(
+            f"- flagged tasks: {record['flagged_tasks']}; missing-history tasks: {record['missing_history_tasks']}"
+        )
         lines.append("")
         if not record["findings"]:
             lines.append("No non-good reviewed task.")
