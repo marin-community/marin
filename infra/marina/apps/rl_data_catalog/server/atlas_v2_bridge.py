@@ -744,20 +744,35 @@ def _qc_projection(qc_ref: dict[str, Any], *, source_id: str) -> dict[str, Any] 
     }
 
 
-def _fill_qc_fields(row: dict[str, Any], qc_ref: dict[str, Any], *, source_id: str) -> None:
-    """Fill QC fields a source row lacks without replacing stored assessment evidence."""
+QC_RECEIPT_FIELDS: tuple[str, ...] = (
+    "quality",
+    "review_scope",
+    "result",
+    "issue_rate",
+    "quality_result",
+    "review_coverage",
+    "review_completeness",
+    "result_provisional",
+    "independent_qc",
+)
+"""The QC fields one frozen ``qc_review`` receipt owns on a served source row."""
+
+
+def overlay_qc_fields(row: dict[str, Any], qc_ref: dict[str, Any], *, source_id: str) -> None:
+    """Serve a source row's QC fields from its frozen ``qc_review`` receipt.
+
+    The receipt is the source's current review evidence, so it replaces what a legacy
+    catalog row recorded before the receipt existed: a stale verdict, a counts-only
+    summary or a reviewer label with no spec never outranks the frozen record. Keys the
+    row owns outside QC, and a legacy ``assessment`` payload, are preserved.
+    """
     projection = _qc_projection(qc_ref, source_id=source_id)
     if projection is None:
         return
-    for key, value in projection.items():
-        if row.get(key) is None:
-            row[key] = value
-    if row.get("quality") == "QUICK" and projection["quality"] != "QUICK":
-        row["quality"] = projection["quality"]
-        row["review_scope"] = projection["review_scope"]
+    for key in QC_RECEIPT_FIELDS:
+        row[key] = projection[key]
     assessment = row.get("assessment")
-    if isinstance(assessment, dict) and assessment.get("status") != "complete":
-        row["assessment"] = {**assessment, "status": "complete"}
+    row["assessment"] = {**(assessment if isinstance(assessment, dict) else {}), "status": "complete"}
 
 
 def v2_assessment_response(
@@ -1470,7 +1485,7 @@ def overlay_v2_sources_payload(
                 }
         qref = _parse_json_obj(sr.get("qc_review"))
         if qref:
-            _fill_qc_fields(row, qref, source_id=sid)
+            overlay_qc_fields(row, qref, source_id=sid)
 
     patched_sources.sort(key=lambda row: str(row.get("id") or ""))
     parents = _v2_source_parents(connection)

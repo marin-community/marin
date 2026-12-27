@@ -326,28 +326,36 @@ def test_overlay_fills_a_quick_row_from_the_qc_receipt(qc_engine: Engine) -> Non
     assert row["assessment"] == {"status": "complete"}
 
 
-def test_overlay_preserves_stored_assessment_fields(qc_engine: Engine) -> None:
+def test_overlay_replaces_stale_stored_qc_fields_with_the_receipt(qc_engine: Engine) -> None:
+    """A frozen qc_review receipt outranks the QC fields a legacy row recorded before it."""
     stored = {
         "id": GRAPH_WALKS,
-        "quality": "FULL",
-        "review_scope": "FULL",
+        "quality": "QUICK",
+        "review_scope": "QUICK",
         "result": "BAD",
         "issue_rate": 0.7,
-        "quality_result": {"reviewed": 100, "issue_count": 70},
+        "quality_result": {"reviewed": 100, "issue_count": 70, "issues": []},
         "review_coverage": {"reviewed": 100, "required": 100},
-        "independent_qc": {"reviewed": 100, "evidence_url": "s3://stored"},
+        "independent_qc": {
+            "verdict": "bad",
+            "method": "Atlas v2 qc_review (unknown judge, SAMPLE): 30 good, 40 some_issues, 30 bad",
+            "reviewed": 100,
+            "evidence_url": "s3://stored",
+        },
         "assessment": {"status": "complete", "pipeline_key": "legacy-pipeline"},
     }
     with qc_engine.connect() as connection:
         payload = overlay_v2_sources_payload(connection, active_v2_load(connection), {"sources": [stored]})
     row = {row["id"]: row for row in payload["sources"]}[GRAPH_WALKS]
-    assert row["quality"] == "FULL"
-    assert row["result"] == "BAD"
-    assert row["issue_rate"] == 0.7
-    assert row["quality_result"] == stored["quality_result"]
-    assert row["review_coverage"] == stored["review_coverage"]
-    assert row["independent_qc"] == stored["independent_qc"]
-    assert row["assessment"] == stored["assessment"]
+    assert row["quality"] == "SAMPLE"
+    assert row["result"] == "GOOD"
+    assert row["issue_rate"] == 0.01
+    assert row["quality_result"]["issue_count"] == 1
+    assert [finding["task_id"] for finding in row["quality_result"]["issues"]] == ["task-0"]
+    assert row["independent_qc"]["evidence_url"] == GRAPH_WALKS_PANEL
+    assert row["independent_qc"]["reviewer"]["spec_id"] == ATLAS_QC_JUDGE.spec_id
+    assert "unknown judge" not in row["independent_qc"]["method"]
+    assert row["assessment"] == {"status": "complete", "pipeline_key": "legacy-pipeline"}
 
 
 def test_synthesize_usable_v2_source_carries_the_qc_projection(qc_engine: Engine) -> None:

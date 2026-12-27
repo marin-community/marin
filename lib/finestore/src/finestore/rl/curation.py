@@ -304,11 +304,6 @@ def source_display_name(source_id: str) -> str:
     return f"{origin} · {dataset}"
 
 
-def huggingface_dataset_url(repo: str, revision: str) -> str:
-    """The canonical tree URL of one pinned Hugging Face dataset revision."""
-    return f"https://huggingface.co/datasets/{repo}/tree/{revision}"
-
-
 def source_title(name: str, subset: str | None, variant: str | None) -> str:
     return " · ".join(part for part in (name, subset, variant) if part)
 
