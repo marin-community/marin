@@ -1,13 +1,14 @@
 diff --git a/experiments/evaluation/benchmarks/lean.py b/experiments/evaluation/benchmarks/lean.py
-index 39c3cc6af8d..4c3dea7916c 100644
+index 39c3cc6af8d..d73ee3af263 100644
 --- a/experiments/evaluation/benchmarks/lean.py
 +++ b/experiments/evaluation/benchmarks/lean.py
 @@ -45,0 +46 @@ from collections.abc import Callable, Iterator, Mapping
 +from dataclasses import replace
 @@ -104,0 +106 @@ from experiments.post_training.task_curation.datasets.lean.proofs import (
 +    lean_local_environment,
-@@ -222,0 +225 @@ def convert_minif2f(row: RawRow, context: ConversionContext) -> TaskSpec | Impor
-+    context = replace(context, grader_environment=lean_local_environment())
-@@ -418 +421 @@ def minif2f(protocol: str) -> RlDataSource[EvaluationCorpusRecipe]:
+@@ -222,0 +225,2 @@ def convert_minif2f(row: RawRow, context: ConversionContext) -> TaskSpec | Impor
++    environment = lean_local_environment().model_copy(update={"storage_mb": 10240})
++    context = replace(context, grader_environment=environment)
+@@ -418 +422 @@ def minif2f(protocol: str) -> RlDataSource[EvaluationCorpusRecipe]:
 -            version=CONVERSION_REVISION,
-+            version=f"{CONVERSION_REVISION}-local-oci",
++            version=f"{CONVERSION_REVISION}-daytona-pinned-oci-10gib",

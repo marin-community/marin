@@ -69,9 +69,11 @@ def run(variant: str, mode: str) -> None:
         settings["evaluations"][name]["run"]["concurrency"] = 24 if mode == "compiler" else 8
     if mode == "one-reply":
         settings["evaluations"]["minif2f-avg8"]["run"]["task_machine"] = {
-            "backend": "local",
+            "backend": "daytona",
+            "image_build": "declarative",
             "cpus": 4,
             "memory_mb": 8192,
+            "storage_mb": 10240,
         }
     with tempfile.TemporaryDirectory(prefix="snowball-lean-config-") as directory:
         model_config = Path(directory) / "model.yaml"
@@ -82,14 +84,14 @@ def run(variant: str, mode: str) -> None:
             model_config=model_config,
             evaluation_config=eval_config,
             eval_names=eval_names,
-            run_id=f"sv02m-{variant}-{mode}" if mode == "compiler" else f"sv02m-{variant}-{mode}-local",
+            run_id=f"sv02m-{variant}-{mode}" if mode == "compiler" else f"sv02m-{variant}-{mode}-daytona10",
             records_prefix=RECORDS,
             instances=1,
         )
         batch = launcher.prepare_evaluation_batch(spec)
     manifest = {
         "protocol_revision": PROTOCOL_REVISION,
-        "grader_backend": "local",
+        "grader_backend": "local" if mode == "compiler" else "daytona-pinned-10gib",
         "records_prefix": batch.records_prefix,
         "runs": {
             name: evaluation.identity.run_id for name, evaluation in zip(eval_names, batch.evaluations, strict=True)
