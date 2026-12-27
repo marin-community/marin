@@ -994,8 +994,6 @@ class PolicyWorkerBase(Worker):
             outcome = "failure"
             try:
                 output = self._ppo_train_impl(train_data, timing)
-                if self.cfg.trainer.policy.megatron_config.trim_pinned_host_cache_after_update:
-                    self._memory.trim_pinned_host_cache(step)
                 outcome = "success"
             finally:
                 timing.publish(
