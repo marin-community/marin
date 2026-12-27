@@ -16,7 +16,6 @@ from iris.client.client import JobFailedError, iris_ctx
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from openai import OpenAI
-from rigging.timing import Duration
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import PiThinkingFormat
 from rolloutengine.models import RolloutLimits
@@ -41,7 +40,6 @@ from marin.evaluation.task_worker import (
     JUDGE_ENDPOINT,
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
-    WORKER_TIMEOUT,
     execution_config,
     run_worker,
     worker_container_profile,
@@ -240,7 +238,7 @@ class DatasetEvaluator:
             ),
             egress_allow=config.deployment.egress(),
             container_profile=worker_container_profile(config.deployment),
-            timeout=Duration.from_seconds(WORKER_TIMEOUT),
+            timeout=None,
             max_retries_failure=0,
             tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
         )
