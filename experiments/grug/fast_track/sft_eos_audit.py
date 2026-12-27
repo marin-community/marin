@@ -17,7 +17,7 @@ import collections
 import json
 
 import numpy as np
-from levanter.store.cache import TreeCache
+from levanter.store.cache import CacheCatalog, TreeCache
 from rigging.filesystem.storage_path import StoragePath
 from transformers import AutoTokenizer
 
@@ -64,9 +64,11 @@ def main() -> None:
     print("manifest keys:", sorted(manifest), flush=True)
     components = manifest["components"]
     print("component example:", next(iter(components.items())), flush=True)
-    weights = next(v for k, v in manifest.items() if "weight" in k and isinstance(v, dict))
-    if isinstance(next(iter(weights.values())), list):
-        weights = {k: v[0][1] if isinstance(v[0], list) else v[0] for k, v in weights.items()}
+    print("enforce_eos:", manifest["enforce_eos"], "train_weights type:", type(manifest["train_weights"]).__name__)
+    weights = manifest["train_weights"]
+    if isinstance(weights, list):  # staged weights: [[start_step, {name: weight}], ...]; the first stage
+        weights = weights[0][1]
+    catalog = CacheCatalog.load(manifest["cache_catalog"])
     chat = {k: float(weights.get(k, 0.0)) for k in components if k.startswith("sft/")}
     chosen = sorted(chat.items(), key=lambda kv: -kv[1])[: args.stores]
     print(f"chat weight share covered: {sum(w for _, w in chosen) / sum(weights.values()):.3f}", flush=True)
@@ -76,11 +78,10 @@ def main() -> None:
     endings = collections.Counter()
     rng = np.random.default_rng(0)
     for name, mix_weight in chosen:
-        root = StoragePath(components[name]["cache_dir"])
-        if not (root / "shard_ledger.json").exists():
-            root = root / "train"
+        entry = catalog.entry("train", name)
+        exemplar = {"input_ids": np.zeros(0, np.int32), "loss_weights": np.zeros(0, np.float32)}
         try:
-            cache = TreeCache.load(str(root), {"input_ids": np.zeros(0, np.int32)}).as_sync_dataset()
+            cache = TreeCache.load_from_ledger(entry.cache_dir, exemplar, entry.ledger).as_sync_dataset()
         except Exception as error:
             print(f"{name}: unreadable ({type(error).__name__}: {error})", flush=True)
             continue
@@ -90,7 +91,9 @@ def main() -> None:
         total = 0
         i = start
         while total < args.tokens_per_store and i < rows:
-            ids = np.asarray(cache[i]["input_ids"], np.int64)
+            row = cache[i]
+            ids = np.asarray(row["input_ids"], np.int64)
+            stored = np.asarray(row["loss_weights"], np.float32) > 0
             i += 1
             total += len(ids)
             counts["docs"] += 1
@@ -109,6 +112,9 @@ def main() -> None:
             counts["end_space_eos"] += tail[-2:] == (LONE_SPACE, END_OF_TEXT)
             counts["end_space_eos_scored"] += tail[-2:] == (LONE_SPACE, END_OF_TEXT) and bool(scored[-1] and scored[-2])
             counts["end_eot_space_eos"] += tail == (EOT, LONE_SPACE, END_OF_TEXT)
+            counts["stored_weight_on_last_two"] += int(stored[-2:].sum())
+            counts["stored_weight_on_final_eot"] += bool(len(eots)) and bool(stored[eots[-1]])
+            counts["stored_weight_before_final_eot"] += bool(len(eots)) and bool(stored[eots[-1] - 1])
             counts["lone_space_scored"] += int(np.sum(scored & (ids == LONE_SPACE)))
             counts["scored"] += int(scored.sum())
             counts["tokens"] += len(ids)
