@@ -125,7 +125,8 @@
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-mistral",
         "running_per_worker": 16,
-        "concurrency": 10
+        "concurrency": 6,
+        "sandbox_account": "data"
       },
       {
         "name": "mistral-east-3",
