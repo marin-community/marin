@@ -525,7 +525,7 @@ def test_daytona_creation_sets_orphan_cleanup_and_caller_labels(lifecycle_client
 
 
 def test_daytona_lifetime_never_deletes_a_stopped_sandbox_at_once():
-    # A zero grace deletes a sandbox the moment it stops, which is how a live trial's sandbox disappeared.
+    # A session holds its sandbox until it closes it, so the provider may not delete a stopped sandbox at once.
     with pytest.raises(ValueError, match="auto_delete_minutes"):
         DaytonaLifetime(ttl_minutes=120, auto_stop_minutes=60, auto_delete_minutes=0)
 

@@ -61,6 +61,7 @@ BASE_ENVIRONMENT_ARGUMENTS = frozenset(
         "mounts",
         "host_capabilities",
         "guest_environment",
+        "sandbox_clock_sec",
     }
 )
 
@@ -110,6 +111,12 @@ class BaseEnvironment(ABC):
 
     default_user: str | int | None
 
+    # The clock (seconds) that bounds one attempt of the trial the environment serves:
+    # its attempt deadline, else its bounded setup, build, agent and verifier phases.
+    # A provider that keeps a sandbox alive reads it; None means the trial has no
+    # deadline, which a provider that must cap its own allocation rejects.
+    sandbox_clock_sec: float | None
+
     # The CURRENT agent-phase deadline (seconds), recorded by the trial around
     # each agent run via ``with_agent_timeout`` so an installed agent that
     # launches a long-lived, DETACHED sandbox command can apply a matching
@@ -136,6 +143,7 @@ class BaseEnvironment(ABC):
         mounts: list[ServiceVolumeConfig] | None = None,
         host_capabilities: HostCapabilities = HostCapabilities(),
         guest_environment: Mapping[str, str] = {},
+        sandbox_clock_sec: float | None = None,
         *args,
         **kwargs,
     ):
@@ -174,6 +182,7 @@ class BaseEnvironment(ABC):
         self.trial_paths = trial_paths
         self.default_user = None
         self.agent_timeout_sec = None
+        self.sandbox_clock_sec = sandbox_clock_sec
         self.task_env_config = task_env_config
         self.host_capabilities = host_capabilities
         self.guest_environment = dict(guest_environment)

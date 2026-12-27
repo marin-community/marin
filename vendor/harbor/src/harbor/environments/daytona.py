@@ -97,7 +97,7 @@ class DaytonaEnvironment(BaseEnvironment):
     def __init__(
         self,
         *args,
-        sandbox_clock_sec: float,
+        sandbox_clock_sec: float | None = None,
         client_factory: Callable[[], AsyncDaytona] | None = None,
         network_policy: dict[str, str] | None = None,
         create_timeout: float = 600,
@@ -125,6 +125,10 @@ class DaytonaEnvironment(BaseEnvironment):
             # preflight; the factory then fails when a sandbox is requested.
             client_factory = (
                 connection.client_factory() if connection is not None else None
+            )
+        if sandbox_clock_sec is None:
+            raise ValueError(
+                "A Daytona task machine needs a bounded clock: set the trial attempt timeout or every phase timeout"
             )
         self.image_build = DaytonaImageBuild(image_build)
         self.lifetime = DaytonaLifetime.covering(sandbox_clock_sec)
