@@ -24,10 +24,10 @@ Usage: ``swe_polybench_grade.py TESTS_DIR WORKDIR [LOG_DIR]`` with ``config.json
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
-import time
 
 TESTBED = "/testbed"
 DEFAULT_LOG_DIR = "/logs/verifier"
@@ -244,19 +244,31 @@ def test_patch_paths(patch):
 
 
 def run(command, cwd=None, timeout_seconds=None):
-    """Run ``command``, returning its (exit status, combined output)."""
-    started = time.time()
+    """Run ``command``, returning its (exit status, combined output).
+
+    ``communicate`` drains the pipe while the child runs. Polling for exit and reading only
+    afterwards deadlocks a suite that prints past the pipe buffer, because the reporter blocks in
+    ``write`` and can never exit: Jest and Mocha print far more than that, so a chatty row would
+    stall until the enclosing ``timeout`` killed it and reported no output at all.
+    """
     try:
-        process = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        process = subprocess.Popen(
+            command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
+        )
     except OSError:
         return 127, ""
-    while process.poll() is None:
-        if timeout_seconds is not None and time.time() - started > timeout_seconds:
+    try:
+        output, _ = process.communicate(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        # The command runs in its own session, so killing the group also stops the test-runner
+        # children that would otherwise keep the pipe open and block the final read.
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        except OSError:
             process.kill()
-            process.communicate()
-            return 124, ""
-        time.sleep(0.2)
-    return process.returncode, process.communicate()[0].decode("utf-8", "replace")
+        output, _ = process.communicate()
+        return 124, output.decode("utf-8", "replace")
+    return process.returncode, output.decode("utf-8", "replace")
 
 
 def restore_test_files(workdir, commit, paths, report):
