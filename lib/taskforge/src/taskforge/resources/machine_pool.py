@@ -18,7 +18,6 @@ from shellbox.machine import (
     MachineUnavailable,
     Result,
 )
-
 from shellbox.process_session import await_cleanup, own_cleanup
 from shellbox.task import MachineFactory
 
@@ -120,9 +119,7 @@ class MachinePool(MachineFactory):
     async def create(self, spec: MachineSpec) -> Machine:
         evicted = None
         async with self._condition:
-            await self._condition.wait_for(
-                lambda: self._closed or bool(self._idle) or self._slots < self._capacity
-            )
+            await self._condition.wait_for(lambda: self._closed or bool(self._idle) or self._slots < self._capacity)
             if self._closed:
                 raise MachineTerminated("Machine pool has closed")
             for entry in self._idle:
@@ -170,10 +167,14 @@ class MachinePool(MachineFactory):
             self._condition.notify_all()
 
     async def reset(self, entry: _WarmMachine) -> bool:
+        """Return whether this machine was reset and matches a verified pristine workdir."""
         if entry.baseline is None:
             return False
         try:
-            if await entry.machine.reset() and await _workdir_digest(entry.machine, entry.spec.workdir) == entry.baseline:
+            if (
+                await entry.machine.reset()
+                and await _workdir_digest(entry.machine, entry.spec.workdir) == entry.baseline
+            ):
                 return True
         except (MachineTerminated, MachineUnavailable) as error:
             logger.warning("Discarding machine after reset failure: %s", error)

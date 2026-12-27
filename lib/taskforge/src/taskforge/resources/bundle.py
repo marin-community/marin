@@ -32,6 +32,7 @@ class Resources:
     role_inference: Mapping[str, InferenceClient] = field(default_factory=dict)
 
     verifiers: RoundVerifier | None = None
+    serial_validation: bool = False
 
     async def close_round(self) -> None:
         if self.verifiers is not None:

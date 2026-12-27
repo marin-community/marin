@@ -12,7 +12,7 @@ import os
 import subprocess
 import sys
 import traceback
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -249,6 +249,18 @@ def check_seed(published: Path, initial: Workpiece) -> None:
         raise ValueError(f"{published} was published for another version of this input; use a new --output")
 
 
+async def hydrated_input(path: str, workpiece: Workpiece) -> tuple[Workpiece, WorkspaceHydration]:
+    if not isinstance(workpiece.origin, Generated):
+        return workpiece, WorkspaceHydration()
+    proposal = workpiece.origin.proposal
+    workspace, files = await asyncio.to_thread(proposal_workspace, path, proposal)
+    if not files:
+        return workpiece, workspace
+    source = replace(proposal.header.source, hash=digest((proposal.header.source.hash, files)))
+    proposal = replace(proposal, header=replace(proposal.header, source=source))
+    return replace(workpiece, origin=Generated(proposal)), workspace
+
+
 async def one(
     args: argparse.Namespace,
     *,
@@ -260,17 +272,8 @@ async def one(
     initial = seed(args.inputs, policy)
     if initial is None:
         return
-    workspace = WorkspaceHydration()
-    if isinstance(initial.origin, Generated):
-        proposal = initial.origin.proposal
-        workspace, files = await asyncio.to_thread(proposal_workspace, args.inputs, proposal)
-        if files:
-            source = replace(proposal.header.source, hash=digest((proposal.header.source.hash, files)))
-            proposal = replace(proposal, header=replace(proposal.header, source=source))
-            initial = replace(initial, origin=Generated(proposal))
+    initial, workspace = await hydrated_input(args.inputs, initial)
     policy = policy.overlaid(source_settings(initial))
-    if machines is not None:
-        policy = policy.overlaid({"sandbox.serial_validation": True})
     identity = input_key(args.inputs)
     if identity.is_absolute() or ".." in identity.parts:
         raise ValueError("Proposal id must be a relative path without '..'")
@@ -337,19 +340,23 @@ async def one(
             publish(workdir, destination, SNAPSHOT_FILES if log is not None else STATE_FILES)
 
 
+def bucket_inputs(args: argparse.Namespace) -> Iterator[str]:
+    start, end = args.bucket_range or (0, args.buckets)
+    if args.concurrency < 1 or not 0 <= start < end <= args.buckets:
+        raise ValueError("Concurrency must be positive and bucket range nonempty within buckets")
+    return (path for path in inputs(args.inputs, args.ranks) if start <= input_bucket(path, args.buckets) < end)
+
+
 async def run_pool(args: argparse.Namespace) -> None:
     """Run one image group without starting one process per workpiece."""
     configure_coreweave_s3()
     _, policy = run_policy(args.policy)
-    start, end = args.bucket_range or (0, args.buckets)
-    if not 0 <= start < end <= args.buckets:
-        raise ValueError("Bucket range must be nonempty and within buckets")
     # Allow parallel solvers or the adversary roster, with room for a staged verifier and control replays.
     width = max(policy.setting("solver.k", int), len(policy.setting("adversary.roster", tuple)) + 2) + 2
     concurrency = min(args.concurrency, args.pool // width)
     if concurrency < 1:
         raise ValueError(f"The pool needs at least {width} slots for a workpiece")
-    pending = iter(path for path in inputs(args.inputs, args.ranks) if start <= input_bucket(path, args.buckets) < end)
+    pending = bucket_inputs(args)
     admissions = model_admissions(policy)
     failures = []
     async with pooled_machines(policy, args.pool) as machines:
@@ -374,10 +381,7 @@ async def run_pool(args: argparse.Namespace) -> None:
 async def run(args: argparse.Namespace) -> None:
     configure_coreweave_s3()
     logging.info("Secret files (names only): %s", ", ".join(list_secret_names()) or "none")
-    start, end = args.bucket_range or (0, args.buckets)
-    if args.concurrency < 1 or not 0 <= start < end <= args.buckets:
-        raise ValueError("Concurrency must be positive and bucket range nonempty within buckets")
-    pending = (path for path in inputs(args.inputs, args.ranks) if start <= input_bucket(path, args.buckets) < end)
+    pending = bucket_inputs(args)
     active: dict[asyncio.Task[int], tuple[str, subprocess.Popen[bytes]]] = {}
     failures: list[str] = []
     _, policy = run_policy(args.policy)

@@ -57,8 +57,8 @@ from taskforge.effects.issues import EnvironmentSetupFailed, OutputBudgetExhaust
 from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import ToolResult as ToolReply
 from taskforge.harness.tools.grade import GradeTool
-from taskforge.lowering import TOOL_HARNESS, LoweringSettings, requirements, rollout_engine
-from taskforge.model.controls import Candidate
+from taskforge.lowering import LoweringSettings, requirements, rollout_engine
+from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Candidate
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, candidate_turns, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
@@ -330,7 +330,7 @@ async def test_solver_rollout_continues_after_iris_command_timeout(tmp_path: Pat
     )
     spec = rollout_spec(
         task,
-        harness=TOOL_HARNESS,
+        harness=CANDIDATE_REPLAY_HARNESS,
         machine=machine_runtime(),
         tool_turn_timeout=5,
         trace=TraceMode.MESSAGES,

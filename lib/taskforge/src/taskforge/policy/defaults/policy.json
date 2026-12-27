@@ -14,7 +14,6 @@
   "sandbox.task_images": [],
   "sandbox.agent_harness": "tools",
   "sandbox.pi_images": [],
-  "sandbox.serial_validation": false,
   "source.task_id": "",
   "source.task_source": "",
   "proposals.environments": ["reasoning", "shellsim"],

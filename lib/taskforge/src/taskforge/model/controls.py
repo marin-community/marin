@@ -20,6 +20,8 @@ class ControlKind(StrEnum):
     MALFORMED = "malformed"
 
 
+CANDIDATE_REPLAY_HARNESS = "tools"
+
 EXPECTED_STATUSES = frozenset({Outcome.GRADED, Outcome.SUBMISSION_FAILURE})
 
 

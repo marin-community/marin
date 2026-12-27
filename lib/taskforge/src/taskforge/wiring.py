@@ -21,6 +21,7 @@ from rigging.filesystem.storage_path import prefix_join
 from rolloutengine.agents.model_relay import PromptTokenizer
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinkingFormat, pi_harness
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
+from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
 from shellbox.backends.iris.machine import IrisMachineFactory
@@ -248,14 +249,21 @@ def build_resources(
         web,
         inference,
         verifiers,
+        serial_validation=fresh_machines is not None,
     )
 
 
-def submit_gate(submission: Submission, *, settings: LoweringSettings, machines: ShellboxContext) -> tuple[str, ...]:
+def submit_gate(
+    submission: Submission,
+    *,
+    settings: LoweringSettings,
+    machines: ShellboxContext,
+    engine: RolloutEngine | None = None,
+) -> tuple[str, ...]:
     if not submission.controls:
         return ("Supply at least one control candidate",)
     try:
-        lower(submission.task, settings, machines)
+        lower(submission.task, settings, machines, engine=engine)
     except InvalidTaskSpec as error:
         return (str(error),)
     except (ValueError, NotImplementedError) as error:
@@ -268,10 +276,12 @@ def prompt_limit(policy: Policy, role: str = "author") -> int:
     return policy.setting(f"{role}.context_tokens", int)
 
 
-def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> TaskforgeConfig:
+def build_config(
+    policy: Policy, arm: str, machines: ShellboxContext, *, engine: RolloutEngine | None = None
+) -> TaskforgeConfig:
     settings = lowering_settings(policy)
     sampling = policy_sampling(policy)
-    gate = partial(submit_gate, settings=settings, machines=machines)
+    gate = partial(submit_gate, settings=settings, machines=machines, engine=engine)
     author = AgenticHarness(
         prompt_limit(policy),
         sampling,
@@ -297,6 +307,7 @@ def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> Taskfor
             machines=machines,
             settings=settings,
             gate=gate,
+            engine=engine,
         )
     }
     if arm == "T":
@@ -306,7 +317,9 @@ def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> Taskfor
         }
     tools.update(
         {
-            name: adversary_tools(task_path=task_path, policy=policy, machines=machines, settings=settings)
+            name: adversary_tools(
+                task_path=task_path, policy=policy, machines=machines, settings=settings, engine=engine
+            )
             for name in adversaries
         }
     )
@@ -436,7 +449,7 @@ async def runtime(
                 provider.backoff_maximum,
                 provider.backoff_factor,
                 admission=admissions.get(model),
-                http=client.http if model in admissions else None,
+                read_metrics=client.metrics_text if model in admissions else None,
             )
         http = await owned.enter_async_context(
             httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
@@ -448,6 +461,6 @@ async def runtime(
         resources = build_resources(
             policy, clients, machines, ParallelWeb(http), tokenize=tokenize, fresh_machines=fresh
         )
-        if resources.verifiers is not None:
-            owned.push_async_callback(resources.verifiers.shutdown)
-        yield build_config(policy, arm, machines), resources
+        assert resources.verifiers is not None
+        owned.push_async_callback(resources.verifiers.shutdown)
+        yield build_config(policy, arm, machines, engine=resources.verifiers.engine), resources

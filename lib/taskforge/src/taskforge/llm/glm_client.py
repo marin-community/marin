@@ -250,7 +250,9 @@ def request_kwargs(
     if not isinstance(fields, Mapping):
         raise ValueError("chat_template_kwargs must be an object")
     template: dict[str, object] = dict(fields)
-    effort_value = extra_fields.pop("reasoning_effort", template.pop("reasoning_effort", policy.reasoning_effort.value))
+    effort_value = extra_fields.pop(
+        "reasoning_effort", template.pop("reasoning_effort", policy.template_kwargs()["reasoning_effort"])
+    )
     if effort is EffortPlacement.TOP_LEVEL:
         extra_fields["reasoning_effort"] = effort_value
     else:
@@ -409,6 +411,12 @@ class GlmClient:
             if not pool.in_flight and pool in retired:
                 retired.remove(pool)
                 await pool.http.aclose()
+
+    async def metrics_text(self, url: str) -> str:
+        async with self._leased() as (_, http):
+            response = await http.get(url, timeout=CONNECT_TIMEOUT)
+            response.raise_for_status()
+            return response.text
 
     async def tokenize(self, payload: dict[str, Any]) -> Any:
         self._refresh_endpoint()

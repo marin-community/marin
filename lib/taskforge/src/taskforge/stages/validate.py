@@ -245,7 +245,8 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     settings = lowering_settings(config.policy)
     task = submission.task
     try:
-        spec = lower(task, settings, resources.machines).model_copy(update={"trace": TraceMode.MESSAGES})
+        engine = resources.verifiers.engine if resources.verifiers is not None else None
+        spec = lower(task, settings, resources.machines, engine=engine).model_copy(update={"trace": TraceMode.MESSAGES})
     except (ValueError, NotImplementedError) as error:
         return Validated(
             ValidationResult(
@@ -262,7 +263,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         raise ValueError("Validation needs at least one solver trial")
     async with ctx.scope("validate"):
         ctx.observe(Resolved, grader_infra_unavailable)
-        serial = config.policy.setting("sandbox.serial_validation", bool)
+        serial = resources.serial_validation
         async with asyncio.TaskGroup() as group:
             controls = [
                 group.create_task(control_result(ctx, spec, index, control))
