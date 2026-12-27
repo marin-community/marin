@@ -7,7 +7,8 @@ Reads about ``--tokens`` tokens from the Harrier store's cells in proportion to 
 phase run 3 trains on), counts unigrams and within-document bigrams, and uploads per vocabulary token: its count,
 the entropy and top probability of the next token given it, the same for the previous token, how often the next
 token equals it, and how often it, or the token after it, already occurred in the previous ``REPEAT_WINDOW`` tokens
-of the document (how copyable it is from context).
+of the document (how copyable it is from context), and how often the next token opens a new word (starts with
+whitespace or is punctuation): whether the token tends to end a word.
 
     python -m experiments.grug.fast_track.token_context_stats --artifact <name>
 """
@@ -23,9 +24,11 @@ import numpy as np
 import wandb
 from levanter.store.cache import TreeCache
 from rigging.secrets import require_secret
+from transformers import AutoTokenizer
 
 from experiments.grug.fast_track.launch import MARIN_TOKENIZER_VOCAB
 from experiments.grug.moe_hero_ep.harrier_mix_2026_08_18 import HARRIER_2026_08_16_STORE_US_EAST_06A
+from experiments.marin_tokenizer import marin_tokenizer
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +118,13 @@ def main() -> None:
     h_prev, p_prev, _ = conditional_stats(codes, counts, vocab, key_is_first=False)
     same = codes // vocab == codes % vocab
     next_same = np.bincount(codes[same] // vocab, weights=counts[same], minlength=vocab) / np.maximum(unigram, 1)
+    tokenizer = AutoTokenizer.from_pretrained(marin_tokenizer)
+    texts = [tokenizer.decode([i]) for i in range(vocab)]
+    opens_word = np.array([t[:1].isspace() or (t.strip() != "" and not any(c.isalnum() for c in t)) for t in texts])
+    word_end = opens_word[codes % vocab]
+    next_opens_word = np.bincount(codes[word_end] // vocab, weights=counts[word_end], minlength=vocab) / np.maximum(
+        np.bincount(codes // vocab, weights=counts, minlength=vocab), 1
+    )
     flags = repeat_flags(all_docs)
     ids = np.concatenate(all_docs)
     repeat_rate = np.bincount(ids, weights=flags, minlength=vocab) / np.maximum(unigram, 1)
@@ -138,6 +148,7 @@ def main() -> None:
             h_prev=h_prev,
             p_prev_top=p_prev,
             p_next_same=next_same,
+            next_opens_word=next_opens_word,
             repeat_rate=repeat_rate,
             next_repeat_rate=next_repeat_rate,
             tokens=np.asarray(read),
