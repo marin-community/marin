@@ -35,7 +35,9 @@ transformer_config_kwargs:
   recompute_num_layers: 1
 
 empty_cuda_cache: true
+# Release idle CUDA pinned host allocations after each policy update.
 trim_pinned_host_cache_after_update: false
+# Store MuonH's independent FP32 master weights on the host during forward and backward.
 offload_master_weights_during_backward: false
 
 logprob_chunk_size: 1024
