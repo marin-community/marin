@@ -205,6 +205,27 @@ MOCHA_STATUSLESS_TESTS = json.dumps(
         ],
     }
 )
+MOCHA_REPOSITORY_REPORTER = json.dumps(
+    {
+        "stats": {"suites": 1, "tests": 2, "passes": 2, "failures": 0},
+        "tests": [
+            {
+                "title": "adds a snippet argument",
+                "fullTitle": "adds a snippet argument",
+                "file": "tests/a.test.js",
+                "status": "passed",
+                "duration": 1,
+            },
+            {
+                "title": "keeps parsing",
+                "fullTitle": "keeps parsing",
+                "file": "tests/a.test.js",
+                "status": "passed",
+                "duration": 1,
+            },
+        ],
+    }
+)
 
 FIXTURE_PATCH = (
     "diff --git a/tests/a.test.js b/tests/a.test.js\n"
@@ -291,6 +312,12 @@ def test_the_verifier_reads_the_id_convention_of_each_released_runner(tmp_path):
 def test_the_verifier_reads_a_report_whose_tests_array_carries_no_status(tmp_path):
     """Some repositories' Mocha reporters list every test separately without a status field."""
     repository, commit = _fixture_repository(tmp_path, MOCHA_STATUSLESS_TESTS)
+    assert _grade(tmp_path, repository, _config(repository, commit, tmp_path)) == "1"
+
+
+def test_the_verifier_reads_a_status_that_a_repositorys_reporter_puts_on_each_test(tmp_path):
+    """Material-UI's reporter lists every test once in ``tests`` with the status on the entry."""
+    repository, commit = _fixture_repository(tmp_path, MOCHA_REPOSITORY_REPORTER)
     assert _grade(tmp_path, repository, _config(repository, commit, tmp_path)) == "1"
 
 
