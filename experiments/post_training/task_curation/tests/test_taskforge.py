@@ -153,9 +153,10 @@ def test_a_task_without_a_buildable_golden_control_is_rejected(task, kind, reaso
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))
-def test_a_judge_graded_task_with_a_hardcoded_model_is_rejected(release):
+@pytest.mark.parametrize("model", ["", "fixed"])
+def test_a_judge_graded_task_with_an_unbound_or_unapproved_model_is_rejected(release, model):
     task = numeric_task(answer=b"7").model_copy(
-        update={"grader": verifyit_package(JudgeSpec(references=("7",), model="fixed")).grader}
+        update={"grader": verifyit_package(JudgeSpec(references=("7",), model=model)).grader}
     )
 
     result = converted(release, task)
@@ -165,8 +166,9 @@ def test_a_judge_graded_task_with_a_hardcoded_model_is_rejected(release):
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))
-def test_a_judge_graded_task_preserves_the_unbound_rubric(release):
-    grader = verifyit_package(JudgeSpec(references=("7",))).grader
+@pytest.mark.parametrize("model", ["mistralai/mistral-5-flash", "deepseek/deepseek-v4.1-flash-1214"])
+def test_a_judge_graded_task_preserves_the_hosted_rubric(release, model):
+    grader = verifyit_package(JudgeSpec(references=("7",), model=model)).grader
     task = numeric_task(answer=b"7").model_copy(update={"grader": grader})
 
     result = converted(release, task)

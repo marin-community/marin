@@ -11,7 +11,7 @@ solution, in its ``oracle`` resources, is its golden control; without one, its i
 reference answer is. The converter rejects a task whose solution files cannot produce a submission
 its grader reads, and a task with no golden control: the releases do not carry the controls that
 Taskforge authored, and an empty submission alone never shows that the grader gives credit.
-Host judge graders must declare a supported rubric and leave the model to the release binding.
+Host judge graders must declare a supported rubric and name the hosted counterpart in the release.
 """
 
 import json
@@ -49,6 +49,10 @@ CONVERTER_VERSION = "5"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 SUPPORTED_JUDGE_RUBRICS = frozenset({RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_REFERENCE})
+HOSTED_COUNTERPARTS = {
+    "teacher-deepseek-v4.1-flash-1214": "mistralai/mistral-5-flash",
+    "teacher-mistral-5-flash-preview": "deepseek/deepseek-v4.1-flash-1214",
+}
 TAGS = ("rlvr", "synthetic", "taskforge")
 IDENTITY_REASON = "release row identity replaces the Taskforge task identity"
 NO_ENVIRONMENT = "no_declared_environment"
@@ -80,8 +84,13 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=NO_ENVIRONMENT, detail=f"{task.id}: {reason}")
     if (judge := judge_spec(task.grader)) is not None:
         try:
-            if not isinstance(task.grader, VerifyitGrader) or judge.model or judge.rubric not in SUPPORTED_JUDGE_RUBRICS:
-                raise InvalidTask("expected a supported host judge rubric with an empty model")
+            if (
+                not isinstance(task.grader, VerifyitGrader)
+                or task.grader.placement is not None
+                or judge.rubric not in SUPPORTED_JUDGE_RUBRICS
+                or judge.model not in HOSTED_COUNTERPARTS.values()
+            ):
+                raise InvalidTask("expected a supported host judge rubric bound to a hosted counterpart")
             validated_judge_spec(judge)
         except InvalidTask as error:
             return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=JUDGE_GRADED, detail=f"{task.id}: {error}")

@@ -74,6 +74,25 @@ def test_gated_presets_require_checkpoint_free_runs_and_descriptions():
         )
 
 
+@pytest.mark.parametrize(
+    ("bindings", "error"),
+    [
+        (None, "must contain no AI-judge"),
+        ({"models": ["other"]}, "must declare a model"),
+        ({"models": ["hosted"]}, None),
+    ],
+)
+def test_selected_remote_judges_require_an_explicit_matching_connection(bindings, error):
+    summary = selection_summary(1)
+    summary["grader_kind_counts"]["train"]["remote_judge"] = 1
+    summary["remote_judge_model_counts"] = {"train": {"hosted": 1}}
+    if error:
+        with pytest.raises(click.BadParameter, match=error):
+            rl_compose._refuse_judged(summary, "train", bindings)
+    else:
+        rl_compose._refuse_judged(summary, "train", bindings)
+
+
 def test_coordinator_scopes_hublot_to_its_native_attempt(monkeypatch, caplog):
     monkeypatch.setattr(rl_hublot, "get_job_info", object)
     start = Mock(return_value=Mock(poll=Mock(return_value=3)))

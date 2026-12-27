@@ -542,9 +542,20 @@ def _training_config(
     return config
 
 
-def _refuse_judged(summary: dict, filename: str) -> None:
-    if summary["grader_kind_counts"][filename].get(GraderKind.REMOTE_JUDGE, 0):
+def _refuse_judged(summary: dict, filename: str, remote_judge: object) -> None:
+    count = summary["grader_kind_counts"][filename].get(GraderKind.REMOTE_JUDGE, 0)
+    if not count:
+        return
+    if not isinstance(remote_judge, dict):
         raise click.BadParameter("task selections must contain no AI-judge-graded tasks")
+    allowed = remote_judge.get("models")
+    models = summary.get("remote_judge_model_counts", {}).get(filename, {})
+    if (
+        not isinstance(allowed, list | tuple)
+        or sum(models.values()) != count
+        or any(not model or model not in allowed for model in models)
+    ):
+        raise click.BadParameter("Every selected remote judge must declare a model in task_sessions.remote_judge.models")
 
 
 def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) -> ArtifactStep:
@@ -630,7 +641,8 @@ def run_spec(
     config = config.merge(RecipePatch.from_document({"trainer": derived}))
     default, selection = task_selections(preset, tasks)
     summary = selection_summary(selection)
-    _refuse_judged(summary, "train")
+    remote_judge = get_path(authored, "environment.task_sessions.remote_judge")
+    _refuse_judged(summary, "train", remote_judge)
     training_selection = _training_selection(selection, summary, authored)
     holdout = preset.training_holdout
     if holdout is not None:
@@ -663,7 +675,7 @@ def run_spec(
         )
         # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
         if holdout is None:
-            _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
+            _refuse_judged(selection_summary(evaluation_tasks), evaluation.file, remote_judge)
         tasks_for_evaluation = evaluation_tasks
         if evaluation.sample is not None:
             tasks_for_evaluation = sampled_tasks_step(
