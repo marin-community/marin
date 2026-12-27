@@ -53,6 +53,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.code import convert_python
 from taskcompendium.importers.nemo_predicted_action import import_row
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     AssistantToolCalls,
     ConversationInput,
@@ -86,6 +87,7 @@ from taskcompendium.runtime.grading import (
     STAGING_ARCHIVE,
     _relay_script_judge,
     grade_empty_in_sandbox,
+    grade_in_agent_machine,
     grade_in_sandbox,
 )
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
@@ -879,6 +881,89 @@ def test_nemo_import_accepts_untyped_source_messages_and_checks_actions():
     task = import_row(data, expected_sha256=canonical_sha256(data))
     assert all(check.status == CheckStatus.PASS for check in verify_task(task))
     assert task.context.events[-1].content == data["responses_create_params"]["input"][-1]["content"]
+
+
+ANSWER_FILE = "/app/answer.txt"
+
+
+def answer_file_task(shell_task: TaskSpec, expected: str) -> TaskSpec:
+    """A text task whose script grader reads the file the prompt tells the agent to write."""
+    return TaskSpec.model_validate(
+        shell_task.model_copy(
+            update={
+                "answer_type": AnswerType.TEXT,
+                "output_paths": (ANSWER_FILE,),
+                "grader": ScriptGrader(
+                    argv=("sh", "-c", f'test "$(cat answer.txt)" = {expected}'),
+                    placement=GraderMachine(environment=GRADER_ENVIRONMENT),
+                    reward=ExitCodeReward(),
+                ),
+            }
+        ).model_dump()
+    )
+
+
+def saved_message(task: TaskSpec, message: str) -> GradingAttempt:
+    return GradingAttempt(
+        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=message)))
+    )
+
+
+@pytest.mark.parametrize(
+    "task_answer, files, message, reward",
+    [
+        (
+            "captured-file-answer",
+            {ANSWER_FILE: b"captured-file-answer\n"},
+            "Saved the answer to /app/answer.txt",
+            1.0,
+        ),
+        ("captured-file-answer", {ANSWER_FILE: b"wrong answer\n"}, "captured-file-answer", 0.0),
+        ("final-message-answer", {}, "final-message-answer", 1.0),
+    ],
+    ids=["captured-file-wins", "file-failure-is-not-rescued", "message-fallback"],
+)
+@pytest.mark.asyncio
+async def test_script_grader_prefers_the_captured_answer_file_and_falls_back_to_the_message(
+    shell_task, tmp_path, task_answer, files, message, reward
+):
+    task = answer_file_task(shell_task, task_answer)
+    attempt = replace(saved_message(task, message), files=files)
+
+    result = await grade_in_sandbox(task, attempt, ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE)
+
+    assert (result.status, result.reward) == (Outcome.GRADED, reward), result.error
+
+
+@pytest.mark.asyncio
+async def test_script_grader_fails_closed_without_a_file_or_a_gradeable_message(shell_task, tmp_path):
+    task = answer_file_task(shell_task, "captured-file-answer")
+    attempt = saved_message(task, " \n")
+
+    result = await grade_in_sandbox(task, attempt, ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE)
+
+    assert (result.status, result.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_agent_machine_script_grader_stages_the_captured_answer_file(shell_task, tmp_path):
+    task = answer_file_task(shell_task, "captured-file-answer")
+    grader = task.grader
+    assert isinstance(grader, ScriptGrader)
+    task = TaskSpec.model_validate(
+        task.model_copy(update={"grader": grader.model_copy(update={"placement": AgentMachine()})}).model_dump()
+    )
+    task_machine = LocalGradingMachine(root=tmp_path, workdir="/app", env={})
+    task_machine.local(ANSWER_FILE).parent.mkdir(parents=True, exist_ok=True)
+    task_machine.local(ANSWER_FILE).write_bytes(b"stale answer\n")
+    attempt = replace(
+        saved_message(task, "Saved the answer to /app/answer.txt"),
+        files={ANSWER_FILE: b"captured-file-answer\n"},
+    )
+
+    result = await grade_in_agent_machine(task, attempt, task_machine)
+
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
 
 
 @pytest.mark.asyncio
