@@ -172,7 +172,8 @@ def main() -> None:
             p = [i for i in p if ids[i + 1] != LONE_SPACE or ids[i] == EOT]
             picks.append(p)
             targets.append([int(ids[i + 1]) for i in p])
-            last_content = max(i for i in range(len(ids)) if ids[i] < 128000 and scored[i])
+            # The content token before the conversation's last turn-ending special (the trailing space comes after).
+            last_content = max(i for i in range(len(ids) - 1) if ids[i] < 128000 and ids[i + 1] in (EOT, END_SPECIAL))
             finals.append(np.concatenate([ids[: last_content + 1], [LONE_SPACE]]))
             final_targets.append(int(ids[last_content + 1]))
         rows = score(model, head, step, mesh, docs, picks, seq_len)
@@ -195,7 +196,7 @@ def main() -> None:
         )
 
         # Reference: training-mixture document ends (... last, ' ', EOS).
-        tokens, _ = packed_sequences(16, seq_len)
+        tokens, _ = packed_sequences(8, seq_len)
         pre_rows = [tokens[i] for i in range(len(tokens))]
         pre_picks = [
             [i for i in range(seq_len - 2) if tokens[r, i + 1] == LONE_SPACE and tokens[r, i + 2] == END_OF_TEXT]
