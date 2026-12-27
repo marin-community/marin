@@ -46,6 +46,7 @@ A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-chec
 | `train-long-3rack` | One-turn training with dedicated racks for training and inference. | 48 nodes × 4 GB200s, three racks | CPU plan only |
 | `train-long-agentic` | Mixed training and held-out evaluation with a single-rack allocation. | 15 nodes × 4 GB200s, one rack | CPU plan only |
 | `train-long-agentic-3rack` | Mixed training and held-out evaluation across three racks. | 48 nodes × 4 GB200s, three racks | CPU plan only |
+| `rl-ablations-mochi-default` | Big Mochi with no step deadlines and a 30-minute deadline on each trial attempt. | 48 nodes × 4 GB200s, three racks | CPU plan only |
 
 Mochi saves no checkpoint or HF export by default. Scheduled evaluation scores the live policy.
 Enable checkpointing if you need to resume. The default Mochi run path is under the cluster's
@@ -58,6 +59,7 @@ EvalLite active set as `eval_lite_100`.
 | --- | --- | --- | --- | --- |
 | `train-medium-agentic` | Ten updates with held-out evaluation on one inference engine. | `h100x88`, 11 nodes × 8 H100s | Best eligible policy. | [Ran with reduced batches and a bounded attempt](https://github.com/marin-community/marin/pull/11728) |
 | `train-long-agentic` | Up to 10,000 updates with held-out evaluation on 22 inference engines. | `h100x256`, 32 nodes × 8 H100s | Best eligible policy. | CPU plan only |
+| `rl-ablations-snowball-default` | The rollout timeout default on the 112-H100 layout, with held-out evaluation every three updates. | `h100x112`, 14 nodes × 8 H100s | Best eligible policy. | CPU plan only |
 | `train-medium-tools` | Ten updates on a `--tasks` selection of shell-tool tasks. | `p40`, 5 nodes × 8 H100s | None by default. | [Ran three updates](https://github.com/marin-community/marin/pull/11921) |
 
 When a trained step has the best eligible score, a successful waiting run keeps that native

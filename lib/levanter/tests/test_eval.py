@@ -212,8 +212,8 @@ def test_tagged_evaluator_accepts_mixed_lm_example_types(first_type):
             axis_mapping={EvalBatch.name: ResourceAxis.DATA},
         )
         (first, _), (last, _) = evaluator.loader
-        assert type(first) is first_type
-        assert type(last) is type(last_examples[0])
+        assert isinstance(first, first_type)
+        assert isinstance(last, type(last_examples[0]))
         weights = last.loss_weight.array if isinstance(last, LmExample) else last.loss_weight
         np.testing.assert_array_equal(weights[-1], 0)
         result = evaluator.evaluate(model)

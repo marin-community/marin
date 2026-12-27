@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from haliax.nn.ragged_dot import ragged_dot
+from levanter.kernels.ragged_dot import ragged_dot
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 from levanter.grug._moe import ep_ring, ep_ring_filtered
 from levanter.grug._moe.ep_ring_filtered import destination_hit_fraction

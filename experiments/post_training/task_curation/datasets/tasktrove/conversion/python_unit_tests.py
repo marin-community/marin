@@ -32,9 +32,9 @@ ORACLE_SCRIPT = """#!/bin/bash
 set -e
 cp /solution/solution.py /app/solution.py
 """
-PUBLIC_MODULE_PATH = re.compile(r"/app/([A-Za-z_]\w*)(?:/|\.py\b)")
+PUBLIC_MODULE_PATH = re.compile(r"(?<![\w/])(?:/)?app/([A-Za-z_]\w*)(?:/|\.py\b)")
 PUBLIC_MODULE_FILE = re.compile(r"(?<![\w/])([A-Za-z_]\w*)\.py\b")
-PUBLIC_APP_PATH = re.compile(r"/app/((?:[A-Za-z_]\w*/)*[A-Za-z_]\w*(?:\.py)?)")
+PUBLIC_APP_PATH = re.compile(r"(?<![\w/])(?:/)?app/((?:[A-Za-z_]\w*/)*[A-Za-z_]\w*(?:\.py)?)")
 PUBLIC_APP_IMPORT = re.compile(r"\bfrom\s+app\s+import\b")
 
 
@@ -59,8 +59,10 @@ def _validated_test_file(task: TaskFiles, test_files: tuple[str, ...]) -> str | 
             f"expected one supported pytest file, found {candidates}",
         )
     path = candidates[0]
+    source = task.files[path]
     try:
-        tree = ast.parse(task.files[path])
+        tree = ast.parse(source)
+        compile(source, path, "exec", dont_inherit=True)
     except SyntaxError as error:
         return Rejected(ConvertStatus.UNSUPPORTED_VARIANT, f"{path} is not valid Python: {error.msg}")
     has_test = any(

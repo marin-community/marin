@@ -24,7 +24,7 @@ from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB, THREAD_ENVIRONMEN
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import grader_config
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import BaseAnswerFormat, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
@@ -108,6 +108,7 @@ def scored_task(
     grade: tuple[TaskResource, ...],
     config: Mapping[str, Any],
     evidence: Mapping[str, Any],
+    answer_format: BaseAnswerFormat | None = None,
 ) -> TaskSpec:
     """A conversation task whose reply the ``grade`` script scores with its vendored scorer."""
     package = script_package(
@@ -118,7 +119,13 @@ def scored_task(
         answer_path=DEFAULT_OUTPUT,
         env=THREAD_ENVIRONMENT,
     )
-    return conversation_task(row, events=_with_instruction(events, instruction), package=package, evidence=evidence)
+    return conversation_task(
+        row,
+        events=_with_instruction(events, instruction),
+        package=package,
+        evidence=evidence,
+        answer_format=answer_format,
+    )
 
 
 def convert_apps(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -295,6 +302,9 @@ def convert_gretel_text_to_sql(row: RawRow, context: ConversionContext) -> TaskS
         instruction=SQL_INSTRUCTION,
         grade=SQL_GRADE,
         config={"ground_truth": ground_truth, "reference_reply": f"<solution>{reference}</solution>"},
+        # SQL_INSTRUCTION asks for the query inside <solution></solution>, so the source text owns
+        # the answer contract and the runtime must not append a competing plain-text instruction.
+        answer_format=StatedFormat(),
         evidence={
             key: row.data[key] for key in ("sql_explanation", "sql_complexity", "sql_task_type", "id") if key in row.data
         },
@@ -415,7 +425,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.PARQUET,
                 ),
                 convert=convert_gretel_text_to_sql,
-                version="1",
+                version="2",
                 intended_use=IntendedUse.TRAIN,
                 rubric=GRETEL_TEXT_TO_SQL_RUBRIC,
                 controls=CONTROLS,

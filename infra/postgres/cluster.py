@@ -152,10 +152,15 @@ BARMAN_S3_STATIC_SECRET = VaultStaticSecretSpec(BARMAN_S3_SECRET_NAME, "postgres
 
 POSTGRES_STATIC_SECRETS: tuple[VaultStaticSecretSpec, ...] = (BARMAN_S3_STATIC_SECRET,)
 
+MARINA_APPLETS_GROUP = "marina_applets"
 MARINA_PUBLIC_READER_GROUP = "marina_public_reader"
 
 POSTGRES_MANAGED_ROLES: tuple[ManagedRoleSpec, ...] = (
-    ManagedRoleSpec(name="marina"),
+    # `marina_applets` is an unmanaged NOLOGIN group role created by Marina's admin
+    # provisioning SQL; dynamic `applet_<id>` roles are granted to `marina_applets` so
+    # CNPG's managed-role reconciler preserves `marina`'s membership without stripping
+    # per-applet roles.
+    ManagedRoleSpec(name="marina", in_roles=(MARINA_APPLETS_GROUP,)),
     # NOLOGIN group role holding only public-applet registry/schema read grants;
     # declared before `marina_public_ro` so CNPG creates it before applying `inRoles`.
     ManagedRoleSpec(name=MARINA_PUBLIC_READER_GROUP, login=False, inherit=True),
@@ -639,7 +644,7 @@ def build_object_store_manifest(
                         "key": "SECRET_ACCESS_KEY",
                     },
                 },
-                "wal": {"compression": "gzip"},
+                "wal": {"compression": "gzip", "maxParallel": 8},
                 "data": {"compression": "gzip"},
             },
         },

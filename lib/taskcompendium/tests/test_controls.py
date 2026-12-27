@@ -47,7 +47,13 @@ from taskcompendium.models import (
     VerifierArtifact,
     VerifierCommand,
 )
-from taskcompendium.pipeline.controls import answer_reply, control_machine_spec, reference_reply, run_controls
+from taskcompendium.pipeline.controls import (
+    answer_reply,
+    control_machine_spec,
+    controls_identity,
+    reference_reply,
+    run_controls,
+)
 from taskcompendium.pipeline.models import CheckStatus, Controls, OracleCommand, RawRow, Reply, WorkspaceFiles
 from taskcompendium.runtime.resources import inline_resource
 
@@ -62,6 +68,8 @@ PASS, FAIL, DEFECT = CheckStatus.PASS, CheckStatus.FAIL, CheckStatus.DEFECT
 ROW = RawRow("task", Source(dataset="fixture", revision="1", row="0", importer_revision="1"), {})
 REFERENCE_CONTROLS = Controls(golden=reference_reply)
 AGENT_IMAGE = "agent@sha256:" + "a" * 64
+CONTROL_DISK_MB = 2048
+AGENT_DISK_MB = 4096
 SERVICE_CONF = "/etc/service.conf"
 
 
@@ -71,6 +79,7 @@ class ImageMachine(ShellboxMachine):
 
     machine: Machine
     image: str
+    storage_mb: int | None
     uploads: list[str] = field(default_factory=list)
 
     async def run(self, command: Command) -> Result:
@@ -100,7 +109,7 @@ class RecordingImages(DockerMachineFactory):
 
     async def create(self, spec: MachineSpec) -> ImageMachine:
         assert isinstance(spec.source, DockerImage | RegistryImage)
-        machine = ImageMachine(await ShellSimImages().create(spec), spec.source.reference)
+        machine = ImageMachine(await ShellSimImages().create(spec), spec.source.reference, spec.storage_mb)
         self.created.append(machine)
         return machine
 
@@ -184,6 +193,11 @@ def test_sandbox_golden_is_graded_in_a_fresh_grader_machine(task, golden):
     assert checks(task, Controls(golden=golden), ShellboxContext((ShellSimImages(),))) == {"golden": PASS}
 
 
+def test_control_identity_preserves_unsized_sources_and_distinguishes_disk_sizes():
+    assert "storage_mb" not in controls_identity(Controls())
+    assert controls_identity(Controls(storage_mb=1024)) != controls_identity(Controls(storage_mb=CONTROL_DISK_MB))
+
+
 @pytest.mark.parametrize(
     "task,oracle",
     [
@@ -251,23 +265,24 @@ def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_
 
 
 @pytest.mark.parametrize(
-    "agent_image, oracle_image",
-    [(AGENT_IMAGE, AGENT_IMAGE), (None, GRADER_IMAGE)],
+    "agent_image, oracle_image, oracle_disk",
+    [(AGENT_IMAGE, AGENT_IMAGE, AGENT_DISK_MB), (None, GRADER_IMAGE, CONTROL_DISK_MB)],
     ids=["agent_image", "no_agent_image"],
 )
-def test_oracle_runs_in_the_agent_image_and_otherwise_in_the_grader_image(agent_image, oracle_image):
+def test_oracle_uses_the_agent_environment_or_falls_back_to_the_grader(agent_image, oracle_image, oracle_disk):
     task = file_task()
     if agent_image is not None:
         requirements = EnvironmentRequirements(
-            command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=agent_image
+            command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=agent_image, storage_mb=AGENT_DISK_MB
         )
         task = TaskSpec.model_validate(task.model_copy(update={"environment_requirements": requirements}).model_dump())
     images = RecordingImages()
-    controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
+    controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"), storage_mb=CONTROL_DISK_MB)
     assert checks(task, controls, ShellboxContext((images,))) == {"golden": PASS}
     oracles = [machine for machine in images.created if "/solution/solve.sh" in machine.uploads]
-    assert [machine.image for machine in oracles] == [oracle_image]
-    assert {machine.image for machine in images.created if machine not in oracles} == {GRADER_IMAGE}
+    graders = [machine for machine in images.created if machine not in oracles]
+    assert [(m.image, m.storage_mb) for m in oracles] == [(oracle_image, oracle_disk)]
+    assert [(m.image, m.storage_mb) for m in graders] == [(GRADER_IMAGE, CONTROL_DISK_MB)]
 
 
 def test_oracle_uses_simulator_directory_and_setup_before_native_grading(monkeypatch):
@@ -526,7 +541,7 @@ def test_controls_run_a_task_that_needs_network_only_for_setup_and_refuse_one_th
     image = {"docker_image": "fixture@sha256:" + "a" * 64, "command_semantics": CommandSemantics.LINUX_PROCESS}
     online = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW)
     with pytest.raises(UnsupportedMachineSpec, match="network access denied"):
-        control_machine_spec(online, 4096)
+        control_machine_spec(online, Controls())
     setup_only = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW, offline_after_setup=True)
-    spec = control_machine_spec(setup_only, 4096)
+    spec = control_machine_spec(setup_only, Controls())
     assert spec.offline_after_setup and spec.network is NetworkPolicy.ALLOW
