@@ -1,5 +1,6 @@
 name: grug-67b-a2b-datakit-sft-262k-2026-09-21
 location: open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21
+revision: fe666478454e79fe6027a0bab0388d9abd68f51a
 apply_chat_template: true
 resource_hint:
   gpu:

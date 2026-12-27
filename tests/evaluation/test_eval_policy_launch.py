@@ -72,7 +72,10 @@ def test_policy_launcher_rejects_historical_evalchemy_before_writing_or_launchin
     output_dir = tmp_path / "eval_policy"
     output_dir.mkdir()
     model_path = tmp_path / "model.yaml"
-    model_path.write_text("name: model\nlocation: org/model\nresource_hint:\n  gpu:\n    H100: 1\n")
+    model_path.write_text(
+        "name: model\nlocation: org/model\nrevision: 0123456789abcdef0123456789abcdef01234567\n"
+        "resource_hint:\n  gpu:\n    H100: 1\n"
+    )
     launched = []
     monkeypatch.setattr("eval_policy.launch.ROOT", tmp_path)
     monkeypatch.setattr("eval_policy.launch.run", lambda command, **_kwargs: launched.append(command))
