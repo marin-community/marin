@@ -10,7 +10,8 @@ import logging
 import re
 import time
 from collections import Counter
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -217,6 +218,14 @@ def hublot_sample() -> RateSample | None:
     return None
 
 
+def refresh_hublot(shared: StoragePath, *, dry_run: bool) -> RateSample | None:
+    """Sample the regional Hublot endpoint and publish its snapshot for other controllers."""
+    sample = hublot_sample()
+    if sample is not None and not dry_run:
+        (shared / HUBLOT_SAMPLE_FILE).write_text(json.dumps(asdict(sample)))
+    return sample
+
+
 def offline_discards(log: LogClient, now: int) -> tuple[dict[str, float], Counter[Account]]:
     """Count offline discards per runner per hour over a bounded claimant-log window."""
     start = (now - DISCARD_WINDOW) * 1000
@@ -419,11 +428,9 @@ def run_pass(
     sample_path = shared / HUBLOT_SAMPLE_FILE
     if cluster == "cw-rno2a":
         try:
-            sample = hublot_sample()
+            sample = refresh_hublot(shared, dry_run=dry_run)
         except httpx.HTTPError:
             logger.warning("Hublot overview is unavailable")
-        if sample is not None and not dry_run:
-            sample_path.write_text(json.dumps(asdict(sample)))
     elif sample_path.exists():
         sample = RateSample(**json.loads(sample_path.read_text()))
     if sample is not None and (not rate_window or sample.refreshed_at > rate_window[-1].refreshed_at):
@@ -588,6 +595,47 @@ def run_pass(
     )
 
 
+@contextmanager
+def regional_lease(directory: StoragePath, *, dry_run: bool, wait: bool) -> Iterator[None]:
+    """Give one controller or Hublot sampler ownership of this region."""
+    if dry_run:
+        yield
+        return
+    lease = create_lock(str(directory / "controller.json"))
+    while not lease.try_acquire():
+        if not wait:
+            raise RuntimeError("A feeder already owns this region")
+        logger.info("Waiting for the previous regional controller lease to clear")
+        time.sleep(CONTROLLER_LOCK_RETRY)
+    try:
+        with lease_refresh(lease):
+            yield
+    finally:
+        lease.release()
+
+
+def run_hublot_sampler(args: argparse.Namespace, shared: StoragePath) -> None:
+    """Supply fresh shared throughput samples before RNO2A takes claimant routes."""
+    with regional_lease(shared / args.cluster, dry_run=args.dry_run, wait=args.wait_for_controller):
+        previous_refresh = None
+        while True:
+            try:
+                sample = refresh_hublot(shared, dry_run=args.dry_run)
+            except (httpx.TransportError, httpx.HTTPStatusError) as error:
+                if args.once or (isinstance(error, httpx.HTTPStatusError) and error.response.status_code < 500):
+                    raise
+                logger.warning("Hublot overview is temporarily unavailable")
+                sample = None
+            if sample is not None and sample.refreshed_at != previous_refresh:
+                print(json.dumps(asdict(sample)), flush=True)
+                previous_refresh = sample.refreshed_at
+            if args.once:
+                if sample is None:
+                    raise RuntimeError("Hublot index snapshot is unavailable")
+                return
+            time.sleep(args.interval)
+
+
 def run_controller(
     args: argparse.Namespace, config: dict, routes: tuple[Route, ...], parent: JobName, shared: StoragePath
 ) -> None:
@@ -653,20 +701,8 @@ def run_controller(
             time.sleep(args.interval)
 
     try:
-        if args.dry_run:
+        with regional_lease(directory, dry_run=args.dry_run, wait=args.wait_for_controller):
             loop()
-        else:
-            lease = create_lock(str(directory / "controller.json"))
-            while not lease.try_acquire():
-                if not args.wait_for_controller:
-                    raise RuntimeError("A feeder already owns this region")
-                logger.info("Waiting for the previous regional controller lease to clear")
-                time.sleep(CONTROLLER_LOCK_RETRY)
-            try:
-                with lease_refresh(lease):
-                    loop()
-            finally:
-                lease.release()
     finally:
         log.close()
         telemetry.shutdown()
@@ -692,7 +728,7 @@ def main() -> None:
     )
     parser.add_argument("--legacy-rl-slots", type=int, default=0)
     parser.add_argument("--legacy-data-slots", type=int, default=0)
-    parser.add_argument("--hublot-only", action="store_true", help="Read Hublot from its hosting region and exit.")
+    parser.add_argument("--hublot-only", action="store_true", help="Sample Hublot without taking claimant routes.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     if min(args.legacy_rl_slots, args.legacy_data_slots) < 0:
@@ -714,12 +750,9 @@ def main() -> None:
     configure_coreweave_s3()
     shared = StoragePath(config["log_root"]) / "feeder"
     if args.hublot_only:
-        sample = hublot_sample()
-        if sample is None:
-            raise RuntimeError("Hublot index snapshot is unavailable")
-        payload = json.dumps(asdict(sample))
-        (shared / HUBLOT_SAMPLE_FILE).write_text(payload)
-        print(payload, flush=True)
+        if args.cluster != "cw-rno2a" or args.handoff_188 or args.route or args.teacher:
+            parser.error("Run the Hublot sampler in RNO2A without a route selection or handoff")
+        run_hublot_sampler(args, shared)
         return
     iris_telemetry.configure("seed155-feeder")
     directory = shared / args.cluster

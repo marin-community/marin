@@ -105,9 +105,9 @@ uv run iris --cluster=marin job run --target-cluster cw-us-west-01a \
 
 For live claimants, use a distinct controller job name, inherit the normal claimant workload
 secrets from the controller, and omit `--once --dry-run`. Select regional routes with repeated
-`--route` arguments or teachers with repeated `--teacher` arguments. The RNO2A controller
-updates shared Hublot samples. A standalone RNO2A CPU task can collect a sample using
-`--cluster cw-rno2a --hublot-only`. The feeder calculates throughput from distinct Hublot index
+`--route` arguments or teachers with repeated `--teacher` arguments. Run the RNO2A controller
+with `--cluster cw-rno2a --hublot-only` while the lead owns RNO2A claimant slots. It updates
+shared Hublot samples. Add `--once` for a single sample. The feeder calculates throughput from distinct Hublot index
 refreshes. It records launch plans, actions, and pass summaries under `log_root/feeder/<cluster>/`.
 Each action also emits a Finelog event. The Daytona client exposes runner assignment after
 creation. The feeder reports discards per runner and drains its streams on an account with
