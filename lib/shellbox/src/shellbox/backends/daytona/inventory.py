@@ -19,13 +19,7 @@ def _identity(sandbox: AsyncSandbox) -> tuple[str | None, str | None]:
 
 
 async def _read_inventory(client: AsyncDaytona) -> tuple[list[AsyncSandbox], set[str]]:
-    """Read one pass of pages; return one record per ID plus IDs that disagree.
-
-    The cursor walks a set that callers keep changing, so a sandbox can appear on
-    two pages. The later record replaces the earlier one, so each ID is reported
-    once with its newest state. A repeat whose organization or region disagrees
-    cannot be resolved by recency and is reported as a conflict.
-    """
+    """Return one record per sandbox ID plus the IDs whose organization or region disagreed."""
     records: dict[str, AsyncSandbox] = {}
     conflicts = set()
     async for sandbox in client.list(request_timeout=INVENTORY_REQUEST_TIMEOUT):

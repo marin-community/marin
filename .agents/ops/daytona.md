@@ -44,14 +44,15 @@ requirement. See the source Jupiter runbook below for that workflow.
 ## Purge idle sandboxes
 
 `shellbox-daytona-stale` lists every sandbox page in the selected accounts.
-Pagination repeats a sandbox when the account changes while it is read; each ID
-is reported once with its latest record. A read whose repeated IDs disagree on
-organization or region is repeated up to three times, then fails.
-It uses the freshest valid activity or update timestamp. Sandboxes without a
-timezone-aware timestamp are skipped. Sandboxes in `destroying` or `destroyed`
-are also skipped. Other states use the same idle threshold, which defaults to
-60 minutes. Cleanup is account-wide and includes sandboxes created outside
-Shellbox. The command does not change snapshots.
+Every sandbox is considered once, using its latest record, even when the
+provider repeats it because the account changes during the read. If two
+records of one sandbox disagree on its organization or region, the account
+reports an inventory error after three reads instead of deleting anything
+from a misclassified listing. It uses the freshest valid activity or update
+timestamp. Sandboxes without a timezone-aware timestamp are skipped. Sandboxes
+in `destroying` or `destroyed` are also skipped. Other states use the same idle
+threshold, which defaults to 60 minutes. Cleanup is account-wide and includes
+sandboxes created outside Shellbox. The command does not change snapshots.
 
 Use named credential files for the accounts you intend to inspect:
 
