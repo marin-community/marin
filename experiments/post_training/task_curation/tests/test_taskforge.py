@@ -153,13 +153,25 @@ def test_a_task_without_a_buildable_golden_control_is_rejected(task, kind, reaso
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))
-def test_a_judge_graded_task_is_rejected(release):
-    task = numeric_task(answer=b"7").model_copy(update={"grader": verifyit_package(JudgeSpec(references=("7",))).grader})
+def test_a_judge_graded_task_with_a_hardcoded_model_is_rejected(release):
+    task = numeric_task(answer=b"7").model_copy(
+        update={"grader": verifyit_package(JudgeSpec(references=("7",), model="fixed")).grader}
+    )
 
     result = converted(release, task)
 
     assert isinstance(result, ImportRejection)
     assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, JUDGE_GRADED)
+
+
+@pytest.mark.parametrize("release", sorted(RELEASES))
+def test_a_judge_graded_task_preserves_the_unbound_rubric(release):
+    grader = verifyit_package(JudgeSpec(references=("7",))).grader
+    task = numeric_task(answer=b"7").model_copy(update={"grader": grader})
+
+    result = converted(release, task)
+
+    assert result.task.grader == grader
 
 
 def test_a_lowered_envelope_with_machine_sizes_the_task_cannot_carry_is_rejected():

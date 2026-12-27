@@ -10,14 +10,15 @@ in its ShellSim sandbox), since curation cannot provision one. A task's authored
 solution, in its ``oracle`` resources, is its golden control; without one, its in-process grader's
 reference answer is. The converter rejects a task whose solution files cannot produce a submission
 its grader reads, and a task with no golden control: the releases do not carry the controls that
-Taskforge authored, and an empty submission alone never shows that the grader gives credit. It
-rejects a task graded by an LLM judge, which these releases are meant to leave out.
+Taskforge authored, and an empty submission alone never shows that the grader gives credit.
+Host judge graders must declare a supported rubric and leave the model to the release binding.
 """
 
 import json
 
+from finestore.rl.licenses import LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader, grades_with_judge
+from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader, judge_spec
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -33,6 +34,9 @@ from taskcompendium.pipeline.models import (
     RawRow,
 )
 from taskcompendium.runtime.resources import resource_bytes
+from verifyit.grade import InvalidTask
+from verifyit.judge_contract import validated_judge_spec
+from verifyit.spec import RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_REFERENCE
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.environment_fidelity import missing_environment
@@ -41,9 +45,11 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-CONVERTER_VERSION = "4"
+CONVERTER_VERSION = "5"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
+SYNTH_FAMILY = "taskforge-synth"
+SUPPORTED_JUDGE_RUBRICS = frozenset({RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_REFERENCE})
 TAGS = ("rlvr", "synthetic", "taskforge")
 IDENTITY_REASON = "release row identity replaces the Taskforge task identity"
 NO_ENVIRONMENT = "no_declared_environment"
@@ -73,10 +79,13 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
     reason = missing_environment(task)
     if reason is not None:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=NO_ENVIRONMENT, detail=f"{task.id}: {reason}")
-    if grades_with_judge(task.grader):
-        return ImportRejection(
-            kind=ImportFailureKind.UNSUPPORTED, reason=JUDGE_GRADED, detail=f"{task.id}: grading needs an LLM judge"
-        )
+    if (judge := judge_spec(task.grader)) is not None:
+        try:
+            if not isinstance(task.grader, VerifyitGrader) or judge.model or judge.rubric not in SUPPORTED_JUDGE_RUBRICS:
+                raise InvalidTask("expected a supported host judge rubric with an empty model")
+            validated_judge_spec(judge)
+        except InvalidTask as error:
+            return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=JUDGE_GRADED, detail=f"{task.id}: {error}")
     defect = _unbuildable_golden(task)
     if defect is not None:
         return ImportRejection(
@@ -144,7 +153,15 @@ def reference_solution(task: TaskSpec) -> ControlSubmission | None:
 
 
 def _release(
-    *, name: str, upstream_name: str, repository: str, revision: str, convert: Converter, notes: str
+    *,
+    name: str,
+    upstream_name: str,
+    repository: str,
+    revision: str,
+    convert: Converter,
+    notes: str,
+    family: str = FAMILY,
+    license_receipt: LicenseReceipt | None = None,
 ) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         info=SourceInfo(
@@ -153,7 +170,8 @@ def _release(
             upstream_name=upstream_name,
             build_path=BUILD_PATH,
             origin=SourceOrigin.MARIN,
-            family=FAMILY,
+            family=family,
+            license_receipt=license_receipt,
             tags=TAGS,
             task_format=TaskFormat.TASKCOMPENDIUM,
             notes=notes,

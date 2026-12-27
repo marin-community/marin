@@ -25,6 +25,7 @@ from experiments.datakit.decontam import pinned_references
 from experiments.datakit.decontam.items import coverage_rows, item_row
 from experiments.datakit.decontam.pinned_references import (
     ReferenceFile,
+    TextPolicy,
     prepare_references,
     reference_catalog,
     reference_records,
@@ -70,6 +71,26 @@ def test_benchmark_problem_copy_reaches_stage_two(name, stage_one_candidates):
     assert record["id"] == sample["record_id"]
     assert record["text"] == sample["text"]
     assert name in stage_one_candidates[name]
+
+
+def test_published_eval_tasks_supply_only_prompt_text(tmp_path, monkeypatch):
+    source = next(source for source in SOURCES if source.name == "micro210-gsm8k-0shot")
+    sample = SAMPLES[source.name]
+    raw = tmp_path / "tasks.parquet"
+    pq.write_table(pa.Table.from_pylist([{"task_id": "benchmark-row", "task_json": sample["row"]["task_spec"]}]), raw)
+    pin = replace(
+        source,
+        benchmark=None,
+        policy=TextPolicy.TASK_JSON,
+        file=ReferenceFile(path=raw.name, sha256=hashlib.sha256(raw.read_bytes()).hexdigest()),
+        expected_records=1,
+    )
+    monkeypatch.setattr(pinned_references, "hf_hub_download", lambda *args, **kwargs: str(raw))
+
+    manifest = prepare_references(str(tmp_path / "release"), (pin,))
+
+    artifact = tmp_path / "release" / manifest["benchmarks"][0]["artifact"]
+    assert pq.read_table(artifact).to_pylist() == [{"id": f"{source.name}:benchmark-row", "text": sample["text"]}]
 
 
 def test_empty_configured_family_does_not_publish_manifest(tmp_path, monkeypatch):

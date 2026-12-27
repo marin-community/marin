@@ -5,19 +5,16 @@
 
 import argparse
 import hashlib
-import io
 import json
 import logging
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import Any
 
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from marin.datakit.decon_keys import WINDOW, text_stream
-from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
@@ -32,6 +29,7 @@ COVERAGE_MANIFEST = "_manifest.json"
 class TextPolicy(StrEnum):
     PROBLEM = "problem"
     TASK_SPEC = "task_spec"
+    TASK_JSON = "task_json"
 
 
 @dataclass(frozen=True)
@@ -166,7 +164,7 @@ def reference_records(rows: Iterator[dict[str, Any]], source: ReferenceSource) -
     for index, row in enumerate(rows):
         if source.benchmark is not None and row["benchmark"] != source.benchmark:
             continue
-        spec = json.loads(row["task_spec"]) if source.policy == TextPolicy.TASK_SPEC else None
+        spec = json.loads(row[source.policy]) if source.policy in (TextPolicy.TASK_SPEC, TextPolicy.TASK_JSON) else None
         if spec is not None:
             events = spec["context"]["events"]
             text = "\n\n".join(
@@ -183,16 +181,23 @@ def reference_records(rows: Iterator[dict[str, Any]], source: ReferenceSource) -
 
 def _reference_rows(source: ReferenceSource) -> Iterator[dict[str, Any]]:
     if source.repository.startswith("s3://"):
-        fs, key = filesystem_for(prefix_join(source.repository, source.file.path))
-        with fs.open(key, "rb") as stream:
-            content = stream.read()
+        path = StoragePath(prefix_join(source.repository, source.file.path))
     else:
-        path = hf_hub_download(source.repository, source.file.path, repo_type="dataset", revision=source.revision)
-        content = Path(path).read_bytes()
-    if hashlib.sha256(content).hexdigest() != source.file.sha256:
-        raise ValueError(f"{source.name}: source SHA-256 differs from its pin")
-    for batch in pq.ParquetFile(io.BytesIO(content)).iter_batches(batch_size=256):
-        yield from batch.to_pylist()
+        cached = hf_hub_download(source.repository, source.file.path, repo_type="dataset", revision=source.revision)
+        path = StoragePath(cached)
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != source.file.sha256:
+            raise ValueError(f"{source.name}: source SHA-256 differs from its pin")
+        stream.seek(0)
+        parquet = pq.ParquetFile(stream)
+        columns = None
+        if source.policy is not TextPolicy.PROBLEM:
+            columns = (
+                source.policy.value,
+                *(name for name in ("task_id", "instance_id", "id", "benchmark") if name in parquet.schema_arrow.names),
+            )
+        for batch in parquet.iter_batches(batch_size=32, columns=columns):
+            yield from batch.to_pylist()
 
 
 def prepare_references(output_root: str, sources: tuple[ReferenceSource, ...]) -> dict[str, Any]:
