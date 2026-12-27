@@ -229,6 +229,8 @@ def build_resources(
                     role,
                     policy.setting(f"{'solver' if role == 'judge' else role}.context_tokens", int),
                     policy.entries.get(f"{role}.pool", policy.setting("provider.pool", str)),
+                    policy.setting(f"{role}.relay_job", str),
+                    policy.setting(f"{role}.reasoning_effort_placement", str),
                 )
             ),
         )
@@ -240,7 +242,7 @@ def build_resources(
         RolloutResource(
             verifiers.rollouts,
             partial(solver_turn, clients["solver"], sampling),
-            digest((provider, clients["solver"].model, sampling, execution)),
+            digest((inference["solver"].fingerprint(), sampling, execution)),
         ),
         GradingResource(verifiers.grades, execution, fresh_engine),
         Clock(),

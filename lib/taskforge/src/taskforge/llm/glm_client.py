@@ -413,6 +413,9 @@ class GlmClient:
                 await pool.http.aclose()
 
     async def metrics_text(self, url: str) -> str:
+        self._refresh_endpoint()
+        if url.startswith("/"):
+            url = self._endpoint.base_url.removesuffix(API_ROOT) + url
         async with self._leased() as (_, http):
             response = await http.get(url, timeout=CONNECT_TIMEOUT)
             response.raise_for_status()
