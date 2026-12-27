@@ -1052,7 +1052,7 @@ def release_plan(
         explicit_versions = {}
     else:
         raise ValueError(f"Unsupported release event {event_name!r} on {ref!r}")
-    if not selected:
+    if not selected and event_name != "pull_request":
         raise ValueError("Package release workflow did not find an affected package")
 
     versions = {}
@@ -1143,7 +1143,7 @@ def _plan_command(args: argparse.Namespace) -> None:
         ),
         "build_matrix": json.dumps({"include": plan.builds}, separators=(",", ":")),
         "bump": str(plan.bump).lower(),
-        "publish": str(next(iter(plan.versions.values())).mode != ReleaseMode.MANUAL).lower(),
+        "publish": str(any(version.mode != ReleaseMode.MANUAL for version in plan.versions.values())).lower(),
     }
     print(json.dumps(values, indent=2, sort_keys=True))
     emit_github_output(args.github_output, **values)
