@@ -11,6 +11,8 @@ shard stays claimable exactly as before.
 import json
 from datetime import UTC, datetime
 
+from marin.rollouts.shard_queue import CURSOR_FILE
+from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
@@ -46,14 +48,20 @@ def main() -> None:
         if not pending:
             report[teacher] = {"facet_rows": 0}
             continue
-        cursor = StoragePath(f"{QUEUE}/queue/{teacher}/cursor.json")
-        before = cursor.read_text() if cursor.exists() else None
-        cursor.write_text(json.dumps({"next_index": pending[0], "updated_at": datetime.now(UTC).isoformat()}))
+        cursor = conditional_object(f"{QUEUE}/queue/{teacher}/{CURSOR_FILE}")
+        before = cursor.read()
+        data = json.dumps({"next_index": pending[0], "updated_at": datetime.now(UTC).isoformat()}).encode()
+        updated = True
+        try:
+            cursor.write(data, expected_version=before.version if before else None)
+        except ConditionalWriteError:
+            updated = False
         report[teacher] = {
             "facet_rows": len(pending),
             "next_index": pending[0],
             "plan_rows": len(rows),
-            "cursor_before": before,
+            "cursor_before": before.data.decode() if before else None,
+            "cursor_updated": updated,
         }
     print(json.dumps(report, sort_keys=True), flush=True)
 
