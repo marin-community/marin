@@ -24,6 +24,15 @@ FIRST_SPECIAL = 128002
 EXAMPLES_PER_ID = 3
 WINDOW = 40
 CLUSTERS = 40
+SEARCH_STRINGS = (
+    "<|eot_id|>",
+    "<|start_header_id|>",
+    "<tool_call>",
+    "</tool_call>",
+    "<|im_start|>",
+    "<think>",
+    "<|reserved_special_token",
+)
 QUALITIES = 5
 
 
@@ -38,7 +47,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--store", action="append", required=True)
     parser.add_argument("--tokens-per-cell", type=int, required=True)
+    parser.add_argument("--text-search-cells", default="", help="Comma-separated cells whose decoded text is searched.")
     args = parser.parse_args()
+    search_cells = set(filter(None, args.text_search_cells.split(",")))
     tok = AutoTokenizer.from_pretrained(marin_tokenizer)
     patterns = {
         text: tok.encode(text, add_special_tokens=False, split_special_tokens=True)
@@ -78,15 +89,24 @@ def main() -> None:
                             examples[t].append((cell, tok.decode(window.tolist())))
                     for text, pattern in patterns.items():
                         text_counts[text] += text_pattern_count(ids, pattern)
+                    if cell in search_cells:
+                        decoded = tok.decode(ids.tolist())
+                        for needle in SEARCH_STRINGS:
+                            at = decoded.find(needle)
+                            if at >= 0:
+                                text_counts[f"str:{needle}"] += decoded.count(needle)
+                                if len(examples[needle]) < EXAMPLES_PER_ID:
+                                    examples[needle].append((cell, decoded[max(0, at - 200) : at + 200]))
                 read += n
                 totals.update(counts)
                 text_totals.update(text_counts)
                 if counts or any(text_counts.values()):
                     print(f"  {cell}: read {n} special {dict(counts)} text {dict(text_counts)}", flush=True)
         print(f"STORE {store}: read {read} tokens; special ids {dict(totals)}; plain text {dict(text_totals)}")
-        for t, items in sorted(examples.items()):
+        for t, items in sorted(examples.items(), key=lambda kv: str(kv[0])):
+            label = t if isinstance(t, str) else f"{t} {tok.convert_ids_to_tokens(t)!r}"
             for cell, text in items:
-                print(f"EXAMPLE {t} {tok.convert_ids_to_tokens(t)!r} {cell}: {text!r}", flush=True)
+                print(f"EXAMPLE {label} {cell}: {text!r}", flush=True)
     print("DONE")
 
 
