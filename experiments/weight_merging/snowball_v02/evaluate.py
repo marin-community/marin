@@ -22,12 +22,17 @@ from experiments.evaluation.launch import launch_group
 from experiments.evaluation.policy.identity import CheckoutState
 from experiments.evaluation.policy.plan import plan_launch, prepare_model
 from experiments.evaluation.policy.versions.marin_2026_12_10.policy import POLICY
-from experiments.weight_merging.snowball_v02.merge import RECIPES, ROOT, V02, wait_for_artifact
+from experiments.weight_merging.snowball_v02.followup import FAMILIES
+from experiments.weight_merging.snowball_v02.lean_merge import RECIPES as LEAN_RECIPES
+from experiments.weight_merging.snowball_v02.merge import CLUSTER, RECIPES, ROOT, V02, wait_for_artifact
 
 EVALUATIONS = ("genomeqa", "gpqa-diamond", "swebench-multilingual", "ds-1000")
-CLUSTER = "cw-rno2a"
 SECRET_REFS = ("secret/tasks/users/me/evals",)
 RECORDS = "s3://marin-rno2a/marin/experiments/snowball-v02-merge-20261226/evals"
+FOLLOWUP_VARIANTS = (
+    *LEAN_RECIPES,
+    *(f"{track}-{family}" for track in ("m1", "lean") for family in FAMILIES),
+)
 logger = logging.getLogger(__name__)
 
 
@@ -104,7 +109,7 @@ def run(variant: str, checkout: CheckoutState) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("variant", choices=("control", *RECIPES))
+    parser.add_argument("variant", choices=("control", *RECIPES, *FOLLOWUP_VARIANTS))
     parser.add_argument("--commit", required=True)
     parser.add_argument("--dirty-tree", required=True)
     args = parser.parse_args()

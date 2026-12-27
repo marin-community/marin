@@ -17,7 +17,15 @@ from rigging.filesystem.storage_path import prefix_join
 
 from experiments.weight_merging import constrained_merge, serial_iso
 from experiments.weight_merging.snowball_v02.lean_merge import DIVERGENCE, FINISH, START, load, matched_layout
-from experiments.weight_merging.snowball_v02.merge import ARM_A, OCT05, ROOT, V02, checkpoint_headers, tensor_layout, wait_for_artifact
+from experiments.weight_merging.snowball_v02.merge import (
+    ARM_A,
+    OCT05,
+    ROOT,
+    V02,
+    checkpoint_headers,
+    tensor_layout,
+    wait_for_artifact,
+)
 from experiments.weight_merging.supports import routed_support
 
 ADAPTIVE_REPO = "open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-08-2026.10.14"
@@ -70,8 +78,8 @@ def serial_recipe(headers: dict, variant: str) -> dict:
         "parameters": {"method": "serial_iso", "keep": 0.50},
         "stages": [
             {
-                "output": prefix_join(ROOT, "intermediate", variant),
-                "audit": prefix_join(ROOT, "provenance", f"{variant}-first.json"),
+                "output": prefix_join(ROOT, f"intermediate/{variant}"),
+                "audit": prefix_join(ROOT, f"provenance/{variant}-first.json"),
                 "parameters": {
                     "method": "dare_ties",
                     "coefficients": [1.0],
@@ -111,7 +119,7 @@ def run(track: str, family: str) -> None:
         task_vector_start=asdict(start_source),
         rebased_donor_dtype=str(dtype),
         output=prefix_join(ROOT, variant),
-        audit=prefix_join(ROOT, "provenance", f"{variant}.json"),
+        audit=prefix_join(ROOT, f"provenance/{variant}.json"),
     )
     donor = RebasedDonor(base, finish, start, dtype)
     if serial:

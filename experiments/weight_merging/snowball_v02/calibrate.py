@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Record exact prompt-prefill expert routes on held-out genomics and science questions."""
+"""Aggregate prompt-prefill expert counts and record the calibration inputs."""
 
 import base64
 import csv
@@ -24,7 +24,6 @@ from marin.evaluation.model_config import load_model_config
 from marin.evaluation.serving_config import inference_config_for_model
 from marin.external_dependencies import VLLM_GPU_RELEASE
 from marin.inference.iris import remote_inference
-from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
@@ -43,7 +42,7 @@ from experiments.post_training.task_curation.datasets.finedna.genomeqa_overlap i
     holdouts,
     training_rows,
 )
-from experiments.weight_merging.snowball_v02.merge import EXPERTS, LAYERS, ROUTING, V02, wait_for_artifact
+from experiments.weight_merging.snowball_v02.merge import CLUSTER, EXPERTS, LAYERS, ROUTING, V02, wait_for_artifact
 
 GPQA_REPO = "Idavidrein/gpqa"
 GPQA_FILE = "gpqa_diamond.csv"
@@ -146,7 +145,7 @@ def science_prompts() -> tuple[list[Prompt], dict]:
     }
 
 
-def prompt_routes(client: httpx.Client, endpoint, prompt: Prompt) -> tuple[np.ndarray, int]:
+def prompt_route_counts(client: httpx.Client, endpoint, prompt: Prompt) -> tuple[np.ndarray, int]:
     response = client.post(
         endpoint.url("chat/completions"),
         headers={"Authorization": f"Bearer {endpoint.api_key}"} if endpoint.api_key else {},
@@ -171,6 +170,55 @@ def prompt_routes(client: httpx.Client, endpoint, prompt: Prompt) -> tuple[np.nd
     return counts, tokens
 
 
+def capture_routes(pools: dict[str, list[Prompt]], sources: dict, output: str, name: str) -> None:
+    wait_for_artifact(f"{V02.path}/.cache_metadata.json")
+    config = load_model_config(Path(__file__).with_name("serve.yaml"))
+    model = replace(
+        config,
+        name=name,
+        location=V02.path,
+        revision=None,
+        tokenizer=config.location,
+        tokenizer_revision=config.revision,
+        serve=replace(config.serve, vllm_extra_args=(*config.serve.vllm_extra_args, "--enable-return-routed-experts")),
+    )
+    accelerator = replace(MARIN_EVAL_HARDWARE.select(model, default_platform(model), None), target_cluster=CLUSTER)
+    inference = inference_config_for_model(
+        model, accelerator, env_vars={}, priority=job_pb2.PRIORITY_BAND_BATCH, api_model=model.name
+    )
+    counts = {}
+    inputs = {}
+    with remote_inference(inference) as session, httpx.Client(timeout=300) as client, ThreadPoolExecutor(16) as executor:
+        endpoint = session.model.endpoint
+        for domain, prompts in pools.items():
+            captures = list(executor.map(lambda prompt: prompt_route_counts(client, endpoint, prompt), prompts))
+            counts[domain] = np.sum([count for count, _ in captures], axis=0).tolist()
+            inputs[domain] = [
+                {
+                    "id": prompt.item,
+                    "source_row": prompt.source_row,
+                    "prompt_sha256": prompt.sha256,
+                    "tokens": tokens,
+                }
+                for prompt, (_, tokens) in zip(prompts, captures, strict=True)
+            ]
+            logger.info("Captured %d %s prompt routes", len(prompts), domain)
+    StoragePath(output).write_text(
+        json.dumps(
+            {
+                "anchor_revision": V02.revision,
+                "vllm_source_commit": VLLM_GPU_RELEASE.source_commit,
+                "prompt_counts": {domain: len(prompts) for domain, prompts in pools.items()},
+                "counts": counts,
+                "inputs": inputs,
+                "sources": sources,
+            },
+            indent=2,
+        ),
+    )
+    logger.info("Saved calibration counts and item manifest to %s", output)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -184,55 +232,7 @@ def main() -> None:
         pools[domain] = prompts
         sources[domain] = source
         logger.info("Selected %d disjoint prompts for %s", len(prompts), domain)
-
-    wait_for_artifact(f"{V02.path}/.cache_metadata.json")
-    config = load_model_config(Path(__file__).with_name("serve.yaml"))
-    model = replace(
-        config,
-        name="sv02m-calibration",
-        location=V02.path,
-        revision=None,
-        tokenizer=config.location,
-        tokenizer_revision=config.revision,
-        serve=replace(config.serve, vllm_extra_args=(*config.serve.vllm_extra_args, "--enable-return-routed-experts")),
-    )
-    accelerator = replace(MARIN_EVAL_HARDWARE.select(model, default_platform(model), None), target_cluster="cw-rno2a")
-    inference = inference_config_for_model(
-        model, accelerator, env_vars={}, priority=job_pb2.PRIORITY_BAND_BATCH, api_model=model.name
-    )
-    counts = {}
-    inputs = {}
-    with remote_inference(inference) as session, httpx.Client(timeout=300) as client, ThreadPoolExecutor(16) as executor:
-        endpoint = session.model.endpoint
-        for domain, prompts in pools.items():
-            captures = list(executor.map(lambda prompt: prompt_routes(client, endpoint, prompt), prompts))
-            counts[domain] = np.sum([count for count, _ in captures], axis=0).tolist()
-            inputs[domain] = [
-                {
-                    "id": prompt.item,
-                    "source_row": prompt.source_row,
-                    "prompt_sha256": prompt.sha256,
-                    "tokens": tokens,
-                }
-                for prompt, (_, tokens) in zip(prompts, captures, strict=True)
-            ]
-            logger.info("Captured %d %s prompt routes", len(prompts), domain)
-    fs, path = filesystem_for(ROUTING)
-    fs.pipe_file(
-        path,
-        json.dumps(
-            {
-                "anchor_revision": V02.revision,
-                "vllm_source_commit": VLLM_GPU_RELEASE.source_commit,
-                "prompt_counts": {domain: len(prompts) for domain, prompts in pools.items()},
-                "counts": counts,
-                "inputs": inputs,
-                "sources": sources,
-            },
-            indent=2,
-        ).encode(),
-    )
-    logger.info("Saved calibration routes and item manifest to %s", ROUTING)
+    capture_routes(pools, sources, ROUTING, "sv02m-calibration")
 
 
 if __name__ == "__main__":

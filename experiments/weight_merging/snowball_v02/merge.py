@@ -22,6 +22,7 @@ from rigging.filesystem.storage_path import prefix_join
 from experiments.weight_merging.supports import EXPERT_NAME, routed_support
 
 ROOT = "s3://marin-rno2a/marin/checkpoints/snowball/v02-merge-20261226"
+CLUSTER = "cw-rno2a"
 V02 = CheckpointSource(f"{ROOT}/inputs/v02", "b6bec6aa5681a117ac511ed92538df652684c877")
 OCT05 = CheckpointSource(f"{ROOT}/inputs/1005", "ac60d9401820953943f5a56e06f36e13c86b12d6")
 ARM_A = CheckpointSource(
