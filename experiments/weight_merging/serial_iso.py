@@ -41,7 +41,7 @@ def transform_row(
     return merge_tensor(current, [specialist], arithmetic, tensor_name=f"{name}:{row}")
 
 
-def run(recipe: dict, device: torch.device) -> None:
+def run(recipe: dict, device: torch.device, *, resume_incomplete: bool = False) -> None:
     stages = recipe["stages"]
     if not stages or stages[-1]["output"] != recipe["output"] or stages[-1]["audit"] != recipe["audit"]:
         raise ValueError("Serial final output does not match experiment recipe")
@@ -56,7 +56,15 @@ def run(recipe: dict, device: torch.device) -> None:
         if method != "iso":
             arithmetic = merge_parameters(parameters)
         transform = partial(transform_row, previous, donor, parameters, arithmetic, device)
-        audit = materialize_serial_stage(original, recipe, stage, stage_index + 1, support, transform)
+        audit = materialize_serial_stage(
+            original,
+            recipe,
+            stage,
+            stage_index + 1,
+            support,
+            transform,
+            resume_incomplete=resume_incomplete,
+        )
         previous = CheckpointReader(CheckpointSource(stage["output"], f"{recipe['id']}:stage-{stage_index + 1}"))
         logging.info("Verified serial stage %d: %.6f%% changed", stage_index + 1, audit["changed_percent"])
 
@@ -64,13 +72,14 @@ def run(recipe: dict, device: torch.device) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path, required=True)
+    parser.add_argument("--resume-incomplete", action="store_true")
     args = parser.parse_args()
     recipe = json.loads(args.recipe.read_text())
     torch.set_num_threads(recipe["threads"])
     logging.basicConfig(level=logging.INFO)
     if not torch.cuda.is_available():
         raise ValueError("Serial ISO requires a reserved CUDA device")
-    run(recipe, torch.device("cuda:0"))
+    run(recipe, torch.device("cuda:0"), resume_incomplete=args.resume_incomplete)
 
 
 if __name__ == "__main__":

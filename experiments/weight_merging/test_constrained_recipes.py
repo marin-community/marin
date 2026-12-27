@@ -205,7 +205,8 @@ def test_row_scaled_merge_applies_each_expert_fraction(tmp_path, monkeypatch):
     assert (output / "config.json").read_bytes() == (tmp_path / "base/config.json").read_bytes()
 
 
-def test_serial_iso_matches_two_stage_composition_and_preserves_original_base(tmp_path):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_serial_iso_matches_two_stage_composition_and_preserves_original_base(tmp_path, monkeypatch, interrupted):
     generator = torch.Generator().manual_seed(12)
     weights = torch.randn(8, 4, 3, generator=generator)
     specialist = weights + 0.15 * torch.randn(weights.shape, generator=generator)
@@ -249,7 +250,21 @@ def test_serial_iso_matches_two_stage_composition_and_preserves_original_base(tm
         serial_iso_run(invalid_recipe, torch.device("cpu"))
     assert not (tmp_path / "stage1").exists()
 
-    serial_iso_run(recipe, torch.device("cpu"))
+    if interrupted:
+
+        def interrupt_iso(*args, **kwargs):
+            raise RuntimeError("Interrupted during the ISO stage")
+
+        with monkeypatch.context() as context:
+            context.setattr("experiments.weight_merging.serial_iso.isospectral_merge", interrupt_iso)
+            with pytest.raises(RuntimeError, match="Interrupted"):
+                serial_iso_run(recipe, torch.device("cpu"))
+        first_audit = tmp_path / "audit1.json"
+        audit_before = first_audit.read_bytes()
+        serial_iso_run(recipe, torch.device("cpu"), resume_incomplete=True)
+        assert first_audit.read_bytes() == audit_before
+    else:
+        serial_iso_run(recipe, torch.device("cpu"))
     expected = weights.clone()
     arithmetic = MergeParameters(**{**parameters, "method": MergeMethod.DARE_TIES, "coefficients": (1.0,)})
     for row in [1, 3]:

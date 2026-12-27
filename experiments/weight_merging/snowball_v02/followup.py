@@ -106,7 +106,7 @@ def run(track: str, family: str) -> None:
     if serial:
         recipe["stages"][-1].update(output=recipe["output"], audit=recipe["audit"])
         torch.set_num_threads(recipe["threads"])
-        serial_iso.run(recipe, torch.device("cuda:0"))
+        serial_iso.run(recipe, torch.device("cuda:0"), resume_incomplete=True)
     else:
         constrained_merge.run(recipe)
 
