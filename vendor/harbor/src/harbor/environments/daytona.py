@@ -126,13 +126,16 @@ class DaytonaEnvironment(BaseEnvironment):
             client_factory = (
                 connection.client_factory() if connection is not None else None
             )
-        if sandbox_clock_sec is None:
-            raise ValueError(
-                "A Daytona task machine needs a bounded clock: set the trial attempt timeout or every phase timeout"
-            )
         self.image_build = DaytonaImageBuild(image_build)
-        self.lifetime = DaytonaLifetime.covering(sandbox_clock_sec)
-        self.deployment = ShellboxConfig(
+        # An absent clock keeps the environment constructible for callers that only
+        # inspect the task definition, such as snapshot preflight; starting a
+        # sandbox then fails with the error below.
+        self.lifetime = (
+            None
+            if sandbox_clock_sec is None
+            else DaytonaLifetime.covering(sandbox_clock_sec)
+        )
+        self.deployment = None if self.lifetime is None else ShellboxConfig(
             order=(Backend.DAYTONA,),
             options={
                 Backend.DAYTONA: {
@@ -212,6 +215,10 @@ class DaytonaEnvironment(BaseEnvironment):
         if force_build:
             raise ValueError(
                 "Shellbox snapshots are immutable; change the prepared image or build inputs"
+            )
+        if self.deployment is None:
+            raise ValueError(
+                "A Daytona task machine needs a bounded clock: set the trial attempt timeout or every phase timeout"
             )
         spec = self._machine_spec()
         judge, candidate = task_model_relays(
