@@ -39,6 +39,7 @@ BAZEL_STATUS = re.compile(r"^(//\S+)\s+(PASSED|FAILED|NO STATUS|TIMEOUT)\b", re.
 BAZEL_SUMMARY = re.compile(r"^(\S+)\s+\.\.\.\s+(PASSED|FAILED)\b", re.MULTILINE)
 OUTPUT_HEAD_LINES = 40
 OUTPUT_HEAD_CHARS = 6000
+TEST_STATUSES = frozenset({"passed", "failed"})
 
 
 def strip_ansi(text):
@@ -141,20 +142,19 @@ def mocha_records(text):
     passes = payload.get("passes") if isinstance(payload.get("passes"), list) else []
     failures = payload.get("failures") if isinstance(payload.get("failures"), list) else []
     # The reporters disagree about where the status lives: Mocha's own JSON lists passing and failing
-    # tests in separate arrays, while some repositories' reporters emit a ``tests`` array that carries
-    # no status at all. Read the status from the arrays and take each test's ``file`` from ``tests``.
-    files = {}
+    # tests in separate arrays and leaves its ``tests`` entries statusless, while a repository's own
+    # reporter, such as Material-UI's, lists every test once in ``tests`` with the status on the entry.
+    reported = [(test, "passed") for test in passes] + [(test, "failed") for test in failures]
     if isinstance(payload.get("tests"), list):
         for test in payload["tests"]:
-            if isinstance(test, dict) and test.get("fullTitle"):
-                files[str(test["fullTitle"])] = str(test.get("file") or "")
-    reported = [(test, "passed") for test in passes] + [(test, "failed") for test in failures]
+            if isinstance(test, dict) and test.get("status") in TEST_STATUSES:
+                reported.append((test, test["status"]))
     records = {}
     for test, status in reported:
         if not isinstance(test, dict):
             continue
         title = str(test.get("fullTitle") or "")
-        file_name = str(test.get("file") or files.get(title, ""))
+        file_name = str(test.get("file") or "")
         record_title(records, file_name, title, status, "->")
         if file_name and title:
             for alias in path_aliases(file_name):
