@@ -219,7 +219,6 @@ def test_empty_inventory_reports_unused_quota_without_other_api_access():
 @pytest.mark.parametrize(
     "rows",
     [
-        [sandbox("same"), sandbox("same")],
         [sandbox("one"), sandbox("two", organization_id="other")],
         [sandbox("no-target", target=None)],
         [sandbox("unrecorded-region", target="eu")],

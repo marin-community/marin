@@ -1,0 +1,78 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Check inventory reads over pages that repeat sandbox IDs."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("daytona")
+
+from shellbox.backends.daytona.inventory import INVENTORY_READ_ATTEMPTS, inventory_sandboxes
+
+def sandbox(
+    identifier: str,
+    *,
+    organization_id: str = "org",
+    target: str = "us",
+    state: str = "started",
+    updated_at: str = "2026-12-26T00:00:00Z",
+):
+    return SimpleNamespace(
+        id=identifier, organization_id=organization_id, target=target, state=state, updated_at=updated_at
+    )
+
+
+class PagedClient:
+    """Serve SDK-style pages, one pass per entry in ``passes``."""
+
+    def __init__(self, *passes):
+        self._passes = passes
+        self.reads = 0
+
+    def list(self, **_kwargs):
+        pages = self._passes[min(self.reads, len(self._passes) - 1)]
+        self.reads += 1
+
+        async def iterate():
+            for page in pages:
+                for row in page:
+                    yield row
+
+        return iterate()
+
+
+def test_overlapping_pages_report_each_id_once_with_its_latest_record():
+    stale = sandbox("shared", state="started", updated_at="2026-12-26T00:00:00Z")
+    fresh = sandbox("shared", state="destroying", updated_at="2026-12-26T01:00:00Z")
+    client = PagedClient((([sandbox("first"), stale], [fresh, sandbox("last")]),))
+
+    sandboxes = asyncio.run(inventory_sandboxes(client))
+
+    assert [row.id for row in sandboxes] == ["first", "shared", "last"]
+    assert next(row for row in sandboxes if row.id == "shared").updated_at == fresh.updated_at
+    assert client.reads == 1
+
+
+def test_disagreeing_organization_retries_then_fails():
+    page = ([sandbox("moved", organization_id="org")], [sandbox("moved", organization_id="other")])
+    client = PagedClient((page,))
+
+    with pytest.raises(ValueError, match="organization or region"):
+        asyncio.run(inventory_sandboxes(client))
+
+    assert client.reads == INVENTORY_READ_ATTEMPTS
+
+
+def test_transient_disagreement_recovers_on_a_later_read():
+    client = PagedClient(
+        (([sandbox("moved", target="us")], [sandbox("moved", target="eu")]),),
+        (([sandbox("moved", target="us"), sandbox("steady")],),),
+    )
+
+    sandboxes = asyncio.run(inventory_sandboxes(client))
+
+    assert [row.id for row in sandboxes] == ["moved", "steady"]
+    assert client.reads == 2

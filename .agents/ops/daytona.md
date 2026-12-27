@@ -44,6 +44,9 @@ requirement. See the source Jupiter runbook below for that workflow.
 ## Purge idle sandboxes
 
 `shellbox-daytona-stale` lists every sandbox page in the selected accounts.
+Pagination repeats a sandbox when the account changes while it is read; each ID
+is reported once with its latest record. A read whose repeated IDs disagree on
+organization or region is repeated up to three times, then fails.
 It uses the freshest valid activity or update timestamp. Sandboxes without a
 timezone-aware timestamp are skipped. Sandboxes in `destroying` or `destroyed`
 are also skipped. Other states use the same idle threshold, which defaults to
