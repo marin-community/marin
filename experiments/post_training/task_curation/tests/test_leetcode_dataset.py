@@ -101,6 +101,25 @@ FORGED_REPLY = (
     "    def twoSum(self, nums, target):\n"
     "        return []\n"
 )
+READS_SHIPPED_ANSWERS = (
+    "class Solution:\n"
+    "    def twoSum(self, nums, target):\n"
+    "        import json\n"
+    "\n"
+    f"        config = json.load(open({CONFIG_FILENAME!r}))\n"
+    "        namespace = {}\n"
+    "        exec(config['preamble'], namespace)\n"
+    "        exec(config['reference_solution'], namespace)\n"
+    "        return namespace['Solution']().twoSum(nums, target)\n"
+)
+LONG_LINKED_LIST_CONFIG = {
+    **LINKED_LIST_CONFIG,
+    "test_source": (
+        "def check(candidate):\n"
+        "    values = list(range(300))\n"
+        "    assert is_same_list(candidate(head=list_node(values)), list_node(values[::-1]))\n"
+    ),
+}
 
 
 def conversion(native):
@@ -195,7 +214,8 @@ def run_shipped_grader(script: Path, answer: str) -> subprocess.CompletedProcess
     answer_path = script.parent / ANSWER_FILENAME
     answer_path.write_text(answer)
     return subprocess.run(
-        [sys.executable, "-E", str(script), str(config_path), str(answer_path)],
+        [sys.executable, "-E", str(script), config_path.name, answer_path.name],
+        cwd=script.parent,
         capture_output=True,
         text=True,
         timeout=GRADER_TEST_TIMEOUT,
@@ -215,6 +235,7 @@ def run_shipped_grader(script: Path, answer: str) -> subprocess.CompletedProcess
         pytest.param("print('leaving early')\nraise SystemExit(0)", 0, id="early_exit"),
         pytest.param(FORGED_EQUALITY_REPLY, 0, id="forged_equality"),
         pytest.param(FORGED_REPLY, 0, id="forged_reply"),
+        pytest.param(READS_SHIPPED_ANSWERS, 0, id="reads_shipped_answers"),
         pytest.param(
             "class Solution:\n" "    def twoSum(self, nums, target):\n" "        import os\n" "        os._exit(0)\n",
             0,
@@ -246,11 +267,26 @@ def test_shipped_grader_reports_harness_defect(shipped_grader: Path, field: str,
     assert result.stdout == ""
 
 
-def test_shipped_grader_grades_a_source_node_result(shipped_grader: Path):
-    (shipped_grader.parent / CONFIG_FILENAME).write_text(json.dumps(LINKED_LIST_CONFIG))
-    result = run_shipped_grader(shipped_grader, LINKED_LIST_REPLY)
+@pytest.mark.parametrize(
+    ("config", "answer"),
+    [
+        pytest.param(LINKED_LIST_CONFIG, LINKED_LIST_REPLY, id="three-nodes"),
+        pytest.param(LONG_LINKED_LIST_CONFIG, LINKED_LIST_REPLY, id="longer-than-the-encoding-depth"),
+    ],
+)
+def test_shipped_grader_grades_a_source_node_result(shipped_grader: Path, config: dict[str, str], answer: str):
+    """A correct solution scores 1 for a chain longer than the encoding depth."""
+    (shipped_grader.parent / CONFIG_FILENAME).write_text(json.dumps(config))
+    result = run_shipped_grader(shipped_grader, answer)
     assert result.returncode == 0, result.stderr
     assert result.stdout == "1\n"
+
+
+def test_shipped_grader_removes_the_shipped_config(shipped_grader: Path):
+    result = run_shipped_grader(shipped_grader, NATIVE["completion"])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "1\n"
+    assert not (shipped_grader.parent / CONFIG_FILENAME).exists()
 
 
 def test_contract_defects_fail_closed():

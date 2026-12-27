@@ -85,8 +85,6 @@ def move_tree_to_memory_kind(tree: T, *, memory_kind: str) -> T:
     return jax.tree.map(_move_leaf, tree)
 
 
-# from https://stackoverflow.com/questions/2166818/how-to-check-if-an-object-is-an-instance-of-a-namedtuple
-# python is a disgusting language
 def key_iterator(key: PRNGKeyArray | int):
     if isinstance(key, int):
         key = jax.random.PRNGKey(key)
@@ -106,10 +104,8 @@ def best_effort_sharding(shape, *, devices=None, mesh=None):
     if mesh is None:
         # TODO: we shouldn't be getting a concrete mesh here. Need to fix/remove this whole function
         mesh = get_concrete_mesh()
-        if mesh is not None and mesh.shape == ():
-            mesh = None
 
-    if mesh is None:
+    if mesh is None or mesh.empty:
         device_shape = (len(devices),)
         # we want to shard an array with shape shape across len(devices)
         # each axis in the array has to be divisible by the corresponding axis in device_shape, so

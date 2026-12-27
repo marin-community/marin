@@ -476,12 +476,12 @@ def landing_page(
         released = datetime.fromisoformat(str(app["published_at"])).astimezone(UTC)
         rows.append(
             f'<tr><td><a class="app-name" href="{html.escape(str(app["path"]))}">'
-            f'{html.escape(str(app["title"]))}</a>'
+            f"{html.escape(str(app['title']))}</a>"
             f'<p class="description">{html.escape(str(app["description"]))}</p></td>'
             f'<td class="released"><time datetime="{released.isoformat()}">'
-            f'{released.strftime("%Y-%m-%d %H:%M")}</time></td>'
+            f"{released.strftime('%Y-%m-%d %H:%M')}</time></td>"
             f'<td class="version">v{app["version"]}</td>'
-            f'<td>{html.escape(str(app["mode"]))}</td>'
+            f"<td>{html.escape(str(app['mode']))}</td>"
             f'<td class="publisher">{html.escape(str(app["published_by"]))}</td></tr>'
         )
     headings = []
@@ -789,7 +789,15 @@ def create_app(config: MarinaConfig) -> ASGIApp:
     validate_applet_origin(config.applet_origin, APPLET_ORIGIN_ENV)
     validate_applet_origin(config.public_applet_origin, PUBLIC_APPLET_ORIGIN_ENV)
     applet_store = AppletStore(config.database) if config.database is not None else None
-    applet_runtime = AppletRuntime(applet_store, config.data_root) if applet_store is not None else None
+    applet_runtime = (
+        AppletRuntime(
+            applet_store,
+            config.data_root,
+            assume_applet_role=config.surface is not MarinaSurface.PUBLIC_APPLETS,
+        )
+        if applet_store is not None
+        else None
+    )
     if config.require_registered_apps:
         if applet_store is None:
             raise ValueError("Runtime cutover requires the application registry")

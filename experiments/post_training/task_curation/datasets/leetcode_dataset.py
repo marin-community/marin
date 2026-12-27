@@ -40,7 +40,7 @@ REVISION = "215604aeed660029df7de2fea5a4d7b6ed476a08"
 TRAIN_FILES = ("LeetCodeDataset-train.jsonl",)
 UPSTREAM_DATASET = "LeetCodeDataset"
 SOURCE_ID = source_identifier(SourceOrigin.NEWFACADE, UPSTREAM_DATASET, None, None)
-VERSION = "leetcode-harness-grader-v5"
+VERSION = "leetcode-harness-grader-v6"
 GRADER_REQUIREMENTS = ("sortedcontainers==2.4.0",)
 """The source's own eval environment provides sortedcontainers; the grader pins it hash-locked."""
 GRADER_TIMEOUT = 330.0
@@ -149,8 +149,9 @@ def source() -> RlDataSource:
                 f"environment pins {GRADER_REQUIREMENTS[0]} (the source's own eval environment provides it) "
                 "compiled to a hash lock. Reward 1 when every harness assertion passes; candidate failures, "
                 "exits and timeouts score 0, and harness defects exit nonzero as infrastructure errors. The "
-                "grader config keeps the reference completion private, and the recipe's golden control grades "
-                f"it through the shipped grader. The train split is the population: problems dated "
+                "grader config keeps the reference completion for the recipe's golden control and is removed "
+                "from disk once read, before any candidate code runs, so a submission can read neither the "
+                "reference nor the expected outputs. The train split is the population: problems dated "
                 f"{LIVE_CODE_BENCH_HELD_OUT_START} or later are held out inside LiveCodeBench release_v6's LeetCode "
                 "window, and the test split "
                 "(228 rows) stays held out as shipped. The completion format instruction is recorded as a "
