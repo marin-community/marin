@@ -138,9 +138,17 @@ excluded from the processed-examples total.
 **Not assessed** means there is no current sampled assessment; **Unknown** is a
 completed assessment without enough conclusive judgments. Curation never re-grades
 independent QC; the **Independent QC** column and the source details present the
-release's own admission evidence — verdict, method, reviewed count, admitted count
+release's own admission evidence — verdict, method, reviewer, reviewed count, admitted count
 where the release claims one, and a link to its pinned manifest — beside, and
-distinct from, the sampled quality. Open a source for
+distinct from, the sampled quality. A QC record is published only when it is
+complete: the summary counts and verdict, one finding per non-good reviewed task
+carrying its task id and the reviewer's note, and a reviewer that resolves to a
+content-review `verifyit.spec.JudgeSpec` defined in the code. The reviewer is a
+chip linked to the judge-spec section of the guide. Free-text reviewer strings,
+counts without findings and a verdict that does not follow from its counts are
+refused by the QC writer and by the release snapshot gate, so an incomplete record
+never reaches the page. Completeness is not admission policy: a BAD or
+SOME_ISSUES verdict still admits a source with its weakness recorded. Open a source for
 pipeline details and links to its original dataset, assessment and curriculum
 coverage. The leading curriculum domain links directly to that source's coverage
 within the domain. On small screens the card list carries name, status, tasks,

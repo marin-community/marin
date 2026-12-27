@@ -5,6 +5,7 @@
 
 import json
 from collections.abc import Iterator
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -22,6 +23,8 @@ from rl_data_catalog.server.atlas_v2_bridge import (
     v2_source_response,
 )
 from sqlalchemy import Engine, text
+from taskcompendium.pipeline.assessment_specs import ATLAS_QC_JUDGE, QC_JUDGE_SPECS
+from taskcompendium.pipeline.qc_record import IncompleteQcRecord
 
 APP = "atlas_v2_qc_projection"
 LOAD_ID = "load-qc-projection"
@@ -36,6 +39,15 @@ TACO_PANEL = "s3://marin-us-east-02a/marin/rl-data/atlas/qc/Marin__taco/sample/p
 PARTIAL_PANEL = "s3://marin-us-east-02a/marin/rl-data/atlas/qc/Marin__partial/sample/panel.parquet"
 JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 
+
+def _findings(count: int, verdict: str = "some_issues", *, start: int = 0) -> list[dict[str, str]]:
+    """One per-task finding per non-good reviewed task, with the reviewer's note."""
+    return [
+        {"task_id": f"task-{index}", "verdict": verdict, "note": f"Reviewer note {index}"}
+        for index in range(start, start + count)
+    ]
+
+
 # The live summary-only shape: a canonical verdict, an issue_rate, an empty sample_rows list,
 # no qc_result key and no inline per-task rows to count reviewed tasks from.
 GRAPHWALKS_QC = {
@@ -43,7 +55,11 @@ GRAPHWALKS_QC = {
     "verdict": "GOOD",
     "issue_rate": 0.01,
     "judge_model": JUDGE_MODEL,
+    "judge_spec": ATLAS_QC_JUDGE.spec_id,
     "panel_size": 100,
+    "reviewed": 100,
+    "issue_count": 1,
+    "findings": _findings(1, "bad"),
     "verdict_counts": {"good": 99, "some_issues": 0, "bad": 1, "unknown": 0},
     "defect_counts": {},
     "panel_uri": GRAPH_WALKS_PANEL,
@@ -56,8 +72,11 @@ TACO_QC = {
     "qc_result": "SOME_ISSUES",
     "issue_rate": 0.216495,
     "judge_model": JUDGE_MODEL,
+    "judge_spec": ATLAS_QC_JUDGE.spec_id,
     "panel_size": 100,
     "reviewed": 97,
+    "issue_count": 21,
+    "findings": _findings(12) + _findings(9, "bad", start=12),
     "unavailable_count": 0,
     "uncertain_count": 3,
     "defect_counts": {"some_issues": 12, "bad": 9},
@@ -70,8 +89,11 @@ PARTIAL_QC = {
     "qc_result": "GOOD",
     "issue_rate": 0.04,
     "judge_model": JUDGE_MODEL,
+    "judge_spec": ATLAS_QC_JUDGE.spec_id,
     "panel_size": 100,
     "reviewed": 90,
+    "issue_count": 4,
+    "findings": _findings(4),
     "unavailable_count": 10,
     "uncertain_count": 0,
     "defect_counts": {"some_issues": 4},
@@ -212,7 +234,7 @@ def test_overlay_projects_verdict_only_summary_receipt(qc_engine: Engine) -> Non
     assert row["quality_result"] == {
         "reviewed": 100,
         "issue_count": 1,
-        "issues": [],
+        "issues": [{"task_id": "task-0", "verdict": "bad", "note": "Reviewer note 0"}],
         "repair_recommendation": "See the sampled assessment evidence",
         "unavailable_count": 0,
         "uncertain_count": 0,
@@ -241,7 +263,11 @@ def test_overlay_projects_verdict_only_summary_receipt(qc_engine: Engine) -> Non
     assert row["independent_qc"]["reviewed"] == 100
     assert row["independent_qc"]["evidence_url"] == GRAPH_WALKS_PANEL
     assert row["independent_qc"]["panel_currency"] == "current-pin"
+    assert row["independent_qc"]["reviewer"]["spec_id"] == ATLAS_QC_JUDGE.spec_id
+    assert row["independent_qc"]["reviewer"]["name"] == "atlas-v2-qc-v1"
+    assert row["independent_qc"]["reviewer"]["model"] == ATLAS_QC_JUDGE.spec.model
     assert "qc_review" in row["independent_qc"]["method"]
+    assert "unknown judge" not in row["independent_qc"]["method"]
     assert row["assessment"] == {"status": "complete"}
 
 
@@ -255,6 +281,8 @@ def test_overlay_projects_qc_result_summary_receipt_with_partial_panel(qc_engine
     assert row["quality_result"]["uncertain_count"] == 3
     assert row["quality_result"]["sample_count"] == 100
     assert row["quality_result"]["verdict"] == "some_issues"
+    assert [finding["verdict"] for finding in row["quality_result"]["issues"]] == ["some_issues"] * 12 + ["bad"] * 9
+    assert all(finding["note"] for finding in row["quality_result"]["issues"])
     assert row["review_coverage"]["reviewed"] == 97
     assert row["review_coverage"]["required"] == 100
     assert row["review_coverage"]["coverage_complete"] is False
@@ -364,7 +392,9 @@ def test_assessment_response_serves_a_verdict_only_summary_receipt(qc_engine: En
     assert counts["population"] == 100
     assert counts["reviewed"] == 100
     assert response["report"]["evidence"] == {"total": 0, "offset": 0, "limit": 100, "items": []}
-    assert response["report"]["model"]["model"] == JUDGE_MODEL
+    assert response["report"]["model"]["model"] == ATLAS_QC_JUDGE.spec.model
+    assert response["report"]["model"]["revision"] == ATLAS_QC_JUDGE.revision
+    assert response["report"]["reviewer"]["spec_id"] == ATLAS_QC_JUDGE.spec_id
 
 
 def test_assessment_response_serves_a_qc_result_summary_receipt(qc_engine: Engine) -> None:
@@ -407,3 +437,164 @@ def test_source_response_exposes_the_qc_projection(qc_engine: Engine) -> None:
     assert response["review_coverage"]["required"] == 100
     assert response["review_completeness"]["reviewed"] == 100
     assert response["result_provisional"] is False
+
+
+INCOMPLETE_LOAD_ID = "load-qc-incomplete"
+
+# The published defect shapes: counts without findings, a free-text reviewer, and a
+# verdict with no counts at all. Each one must stop the served QC projection.
+INCOMPLETE_RECORDS = {
+    "Marin:counts-without-findings": {
+        "qc_tier": "SAMPLE",
+        "qc_result": "SOME_ISSUES",
+        "issue_rate": 0.24,
+        "judge_model": JUDGE_MODEL,
+        "judge_spec": ATLAS_QC_JUDGE.spec_id,
+        "panel_size": 100,
+        "reviewed": 100,
+        "issue_count": 24,
+        "findings": [],
+        "defect_counts": {"some_issues": 20, "bad": 4},
+        "panel_uri": "s3://bucket/qc/incomplete/sample/panel.parquet",
+    },
+    "Marin:free-text-reviewer": {
+        "qc_tier": "SAMPLE",
+        "qc_result": "SOME_ISSUES",
+        "issue_rate": 0.06,
+        "judge_model": JUDGE_MODEL,
+        "judge_spec": "unknown judge",
+        "panel_size": 100,
+        "reviewed": 100,
+        "issue_count": 6,
+        "findings": _findings(6),
+        "panel_uri": "s3://bucket/qc/unknown-judge/sample/panel.parquet",
+    },
+    "Marin:verdict-without-counts": {
+        "qc_tier": "SAMPLE",
+        "qc_result": "SOME_ISSUES",
+        "judge_spec": ATLAS_QC_JUDGE.spec_id,
+        "panel_uri": "s3://bucket/qc/no-counts/sample/panel.parquet",
+    },
+}
+
+# A complete BAD record: the verdict is unfavourable, and the record is publishable.
+BAD_LOAD_ID = "load-qc-bad-complete"
+BAD_SOURCE = "Marin:bad-complete"
+BAD_QC = {
+    "qc_tier": "SAMPLE",
+    "qc_result": "BAD",
+    "issue_rate": 0.6,
+    "judge_model": JUDGE_MODEL,
+    "judge_spec": ATLAS_QC_JUDGE.spec_id,
+    "panel_size": 100,
+    "reviewed": 100,
+    "issue_count": 60,
+    "findings": _findings(60, "bad"),
+    "defect_counts": {"bad": 60},
+    "panel_uri": "s3://bucket/qc/bad-complete/sample/panel.parquet",
+}
+
+
+def _insert_load(engine: Engine, load_id: str, records: dict[str, dict], *, main_commit_sha: str) -> None:
+    """Freeze one load carrying the given qc_review receipts."""
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+            INSERT INTO atlas_v2_loads (
+                load_id, main_commit_sha, run_id, available_sources, drifted_sources, pending_sources,
+                excluded_sources, deprecated_sources, total_tasks, open_action_items_json, created_at
+            ) VALUES (
+                :load_id, :main_commit_sha, :run_id, :count, 0, 0, 0, 0, 0, '[]'::jsonb, NOW()
+            )
+            """
+            ),
+            {
+                "load_id": load_id,
+                "main_commit_sha": main_commit_sha,
+                "run_id": str(uuid4()),
+                "count": len(records),
+            },
+        )
+        for source_id, qc_ref in records.items():
+            receipt_id = str(uuid4())
+            connection.execute(
+                text(
+                    """
+                INSERT INTO atlas_v2_load_sources (
+                    load_id, source_id, status, final_tasks_uri, final_tasks_sha256, final_task_count,
+                    receipts_json, drift_json
+                ) VALUES (
+                    :load_id, :source_id, 'Available', :final_tasks_uri, :final_tasks_sha256, 100,
+                    CAST(:receipts_json AS jsonb), NULL
+                )
+                """
+                ),
+                {
+                    "load_id": load_id,
+                    "source_id": source_id,
+                    "final_tasks_uri": f"file:///fixture/{source_id}/tasks.parquet",
+                    "final_tasks_sha256": "b" * 64,
+                    "receipts_json": json.dumps({"qc_review": receipt_id}),
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                INSERT INTO atlas_v2_stage_receipts (
+                    receipt_id, source_id, stage, status, stage_commit_sha, input_pin, output_ref, created_at
+                ) VALUES (
+                    :receipt_id, :source_id, 'qc_review', 'valid', :main_commit_sha,
+                    '{}'::jsonb, CAST(:output_ref AS jsonb), NOW()
+                )
+                """
+                ),
+                {
+                    "receipt_id": receipt_id,
+                    "source_id": source_id,
+                    "main_commit_sha": main_commit_sha,
+                    "output_ref": json.dumps(qc_ref),
+                },
+            )
+
+
+def _overlay_load(engine: Engine, load_id: str) -> list[dict]:
+    with engine.connect() as connection:
+        load = {"load_id": load_id, "flipped_at": None, "created_at": None}
+        return overlay_v2_sources_payload(connection, load, {"sources": []})["sources"]
+
+
+@pytest.mark.parametrize(
+    ("source_id", "message"),
+    [
+        ("Marin:counts-without-findings", "issue_count 24 but 0 per-task findings"),
+        ("Marin:free-text-reviewer", "is not a JudgeSpec defined in"),
+        ("Marin:verdict-without-counts", "no reviewed count"),
+    ],
+)
+def test_overlay_refuses_an_incomplete_qc_record(qc_engine: Engine, source_id: str, message: str) -> None:
+    load_id = f"{INCOMPLETE_LOAD_ID}-{source_id}"
+    _insert_load(qc_engine, load_id, {source_id: INCOMPLETE_RECORDS[source_id]}, main_commit_sha="c" * 40)
+    with pytest.raises(IncompleteQcRecord) as error:
+        _overlay_load(qc_engine, load_id)
+    assert source_id in str(error.value)
+    assert message in str(error.value)
+
+
+def test_overlay_serves_a_complete_bad_verdict_record(qc_engine: Engine) -> None:
+    _insert_load(qc_engine, BAD_LOAD_ID, {BAD_SOURCE: BAD_QC}, main_commit_sha="e" * 40)
+    row = {source["id"]: source for source in _overlay_load(qc_engine, BAD_LOAD_ID)}[BAD_SOURCE]
+    assert row["result"] == "BAD"
+    assert row["quality_result"]["verdict"] == "bad"
+    assert row["quality_result"]["issue_count"] == 60
+    assert len(row["quality_result"]["issues"]) == 60
+    assert all(finding["verdict"] == "bad" and finding["note"] for finding in row["quality_result"]["issues"])
+    assert row["independent_qc"]["verdict"] == "bad"
+    assert row["independent_qc"]["reviewer"]["spec_id"] == ATLAS_QC_JUDGE.spec_id
+
+
+@pytest.mark.parametrize("judge", sorted(QC_JUDGE_SPECS.values(), key=lambda entry: entry.name))
+def test_every_judge_spec_has_a_guide_anchor(judge) -> None:
+    """The reviewer chip links to the spec's entry, so each defined spec must be documented."""
+    guide = Path(__file__).parent.parent / "dist" / "guide.html"
+    assert f'id="judge-spec-{judge.name}"' in guide.read_text(encoding="utf-8")

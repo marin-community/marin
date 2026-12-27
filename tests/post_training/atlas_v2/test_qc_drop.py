@@ -11,6 +11,8 @@ from uuid import uuid4
 import pytest
 from click import BadParameter
 from click.testing import CliRunner
+from taskcompendium.pipeline.assessment_specs import ATLAS_QC_JUDGE
+from taskcompendium.pipeline.qc_record import verdict_for_counts
 from taskcompendium.task_key import format_task_key
 
 from experiments.post_training.atlas_v2 import cli as cli_module
@@ -416,7 +418,8 @@ class _VerdictQcJudge:
     """QC judge whose rows carry the real QcPanelJudge verdict shape (lowercase)."""
 
     verdicts_by_task_id: dict[str, str]
-    model_id: str = "glm-4.7-qc"
+    model_id: str = ATLAS_QC_JUDGE.spec.model
+    judge_spec_id: str = ATLAS_QC_JUDGE.spec_id
 
     def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment:
         rows: list[dict[str, object]] = []
@@ -436,7 +439,7 @@ class _VerdictQcJudge:
                 }
             )
         return QcPanelJudgment(
-            verdict="Bad" if len(defective) > len(tasks) / 2 else "Some issues",
+            verdict={"bad": "Bad", "good": "Good"}.get(verdict_for_counts(len(tasks), len(defective)), "Some issues"),
             defective_task_ids=sorted(defective),
             defect_counts={"bad": len(defective)},
             rows=rows,

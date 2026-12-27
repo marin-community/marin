@@ -239,9 +239,10 @@ function render(data, sourceId, auxiliary) {
     ['Rubric', (() => { const details = node('details'); details.append(node('summary', 'Show the rubric'), node('pre', assessment.rubric)); return details; })()],
   ] : [], 'A GLM judge grades a seeded sample of admitted and excluded tasks; it does not change admission.'));
   sections.push(card('Independent QC', d.independent_qc ? [
-    ['Verdict', d.independent_qc.verdict], ['Method', d.independent_qc.method], ['Reviewed', d.independent_qc.reviewed],
+    ['Verdict', d.independent_qc.verdict], ['Reviewer', reviewerChip(d.independent_qc.reviewer)],
+    ['Judge spec id', d.independent_qc.reviewer?.spec_id], ['Method', d.independent_qc.method], ['Reviewed', d.independent_qc.reviewed],
     ['Evidence', d.independent_qc.evidence_url && pointer(d.independent_qc.evidence_url, 'Release manifest ↗')],
-  ] : [], 'Quality control recorded by the pinned release. Complete content-review coverage is shown separately from execution qualification. QC never rejects a source.'));
+  ] : [], 'Quality control recorded by the pinned release. The reviewer is a JudgeSpec defined in the codebase, linked to its entry in Getting started. Every non-good reviewed task carries its own finding with a reviewer note; a record without them is refused by the writer and the release gate. Complete content-review coverage is shown separately from execution qualification. QC never rejects a source.'));
   sections.push(card('Converted examples', d.converted_examples ? [
     ['TaskSpecs', number.format(d.converted_examples.count)], ['Input revision', d.converted_examples.source_revision],
     ['Converter revision', d.converted_examples.converter_revision], ['Conversion basis', d.converted_examples.converter_version],

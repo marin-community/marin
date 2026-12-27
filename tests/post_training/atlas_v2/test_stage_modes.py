@@ -3,11 +3,12 @@
 
 """Tests for Stage 5/6/7/8 modes, LLM triage auto-resume, and Release Stage 3 auto-rollback."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from taskcompendium.pipeline.qc_record import IncompleteQcRecord
 from taskcompendium.task_key import TaskKey, parse_task_key
 
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
@@ -17,6 +18,7 @@ from experiments.post_training.atlas_v2.models import (
     SourceStatus,
     StageModes,
     StageName,
+    TaskSpec,
     TriageClassification,
 )
 from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
@@ -26,6 +28,7 @@ from experiments.post_training.atlas_v2.runner import (
     run_release_pipeline,
 )
 from experiments.post_training.atlas_v2.stages.convert import ConversionResult
+from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
@@ -216,7 +219,7 @@ def test_qc_review_never_excludes_even_on_bad_verdict(
         store=object_store,
         fixtures_by_repo={"demo/qc": fixture_dir},
         licenses_by_repo={"demo/qc": ("MIT",)},
-        qc_judge=FakeQcJudge(verdict="Bad", defective_task_ids=["t1"]),
+        qc_judge=FakeQcJudge(defective_task_ids=["t1"]),
     )
 
     batch = run_batch_pipeline(
@@ -232,6 +235,11 @@ def test_qc_review_never_excludes_even_on_bad_verdict(
     assert qc_out["verdict"] == "Bad"
     assert qc_out["disposition"] == "pass"
     assert qc_out["dropped_task_ids"] == expected_dropped
+    assert qc_out["judge_spec"] == FakeQcJudge.judge_spec_id
+    assert qc_out["issue_count"] == 1
+    assert qc_out["findings"] == [
+        {"task_id": "t1", "verdict": "bad", "note": "Task prompt is ambiguous"},
+    ]
     published = outcome.receipts[StageName.COMMIT_DB].output_ref
     assert published["final_task_count"] == expected_final_count
     release = run_snapshot_db(
@@ -250,6 +258,51 @@ def test_qc_review_never_excludes_even_on_bad_verdict(
     assert panel_rows
     for row in panel_rows:
         assert parse_task_key(str(row["task_key"])) == TaskKey(source.source_id, str(row["task_id"]))
+
+
+def test_qc_review_refuses_a_panel_without_per_task_findings(
+    tmp_path: Path,
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    """A judge that reports counts but no per-task verdict or note cannot write a QC record."""
+
+    @dataclass
+    class _CountsOnlyQcJudge:
+        model_id: str = FakeQcJudge.model_id
+        judge_spec_id: str = FakeQcJudge.judge_spec_id
+
+        def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment:
+            return QcPanelJudgment(
+                verdict="Bad",
+                defective_task_ids=["t1"],
+                rows=[{"task_id": task.task_id, "defective": task.task_id == "t1"} for task in tasks],
+            )
+
+    fixture_dir = write_jsonl_fixture(
+        tmp_path / "counts_only",
+        [
+            {"task_id": "t1", "prompt": "Ambiguous prompt one", "answer": "a"},
+            {"task_id": "t2", "prompt": "Clear prompt two", "answer": "b"},
+        ],
+    )
+    source = make_source(source_id="demo/qc-counts-only", repo="demo/qc-counts-only")
+    deps = make_per_source_deps(
+        store=object_store,
+        fixtures_by_repo={"demo/qc-counts-only": fixture_dir},
+        licenses_by_repo={"demo/qc-counts-only": ("MIT",)},
+        qc_judge=_CountsOnlyQcJudge(),
+    )
+
+    with pytest.raises(IncompleteQcRecord, match="demo/qc-counts-only"):
+        run_batch_pipeline(
+            db=atlas_db,
+            deps=deps,
+            specs=[source],
+            stage_commit_sha="1" * 40,
+            main_commit_sha="1" * 40,
+        )
+    assert StageName.QC_REVIEW not in atlas_db.get_valid_receipts(source.source_id)
 
 
 def test_flip_live_auto_rollback_and_clean_retry_on_post_flip_playwright_failure(

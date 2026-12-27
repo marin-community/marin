@@ -24,6 +24,7 @@ from finestore.rl.licenses import (
 from finestore.rl.licenses import LicenseEvidence as PinnedLicenseEvidence
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.models import Source
+from taskcompendium.pipeline.assessment_specs import ATLAS_QC_JUDGE
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.task_key import TaskKey, parse_task_key
 from verifyit.spec import EmptyOutputPolicy, ExactSpec
@@ -367,7 +368,7 @@ def test_qc_panel_judge_delegates_to_taskcompendium_assessment_review() -> None:
             "t4": _assess_task_response(task_id="t4", verdict="good"),
         }
     )
-    judge = QcPanelJudge(transport, model_id="qc-test-v1", max_concurrent=2)
+    judge = QcPanelJudge(transport, judge=ATLAS_QC_JUDGE, max_concurrent=2)
     tasks = [
         TaskSpec(
             task_id=f"t{i}",
@@ -406,7 +407,7 @@ def test_qc_receipt_uses_conclusive_review_rate(
                 "t4": {"choices": []},
             }
         ),
-        model_id="qc-test-v1",
+        judge=ATLAS_QC_JUDGE,
     )
     deps = make_per_source_deps(
         store=object_store,
@@ -717,10 +718,11 @@ class _FakeChatTransport:
 
 def test_openai_compatible_llm_client_with_triage_failsafe_and_qc_panel() -> None:
     ok_transport = _FakeChatTransport(_assess_task_response(task_id="t1", verdict="good"))
-    qc_judge = QcPanelJudge(ok_transport, model_id="gpt-5-mini", max_concurrent=1)
+    qc_judge = QcPanelJudge(ok_transport, judge=ATLAS_QC_JUDGE, max_concurrent=1)
     judgment = qc_judge.review_panel([TaskSpec(task_id="t1", prompt="2+2?", grader_type=GraderType.RULE_BASED)])
     assert judgment.verdict == "GOOD"
-    assert ok_transport.seen_bodies[0]["model"] == "gpt-5-mini"
+    assert ok_transport.seen_bodies[0]["model"] == ATLAS_QC_JUDGE.spec.model
+    assert ok_transport.seen_bodies[0]["messages"][0]["content"] == ATLAS_QC_JUDGE.spec.system_prompt
 
     err_client = OpenAICompatibleLlmClient(
         base_url="https://ortet.example/v1",
@@ -771,6 +773,10 @@ def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_
                 "verdict": "Good",
                 "qc_result": "GOOD",
                 "issue_rate": 0.0,
+                "reviewed": 1,
+                "issue_count": 0,
+                "findings": [],
+                "judge_spec": ATLAS_QC_JUDGE.spec_id,
                 "panel_uri": "s3://bucket/qc/frontend-contract/sample/panel.parquet",
                 "panel_sha256": "a" * 64,
             },

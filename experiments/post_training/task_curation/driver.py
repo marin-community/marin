@@ -26,7 +26,8 @@ from shellbox.deployment import DAYTONA_API_KEY, ShellboxConfig
 from shellbox.machine import Backend
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.assessment import AssessmentSampling
-from taskcompendium.pipeline.assessment_review import ASSESSMENT_RUBRIC, AssessmentModel
+from taskcompendium.pipeline.assessment_review import AssessmentModel
+from taskcompendium.pipeline.assessment_specs import ASSESSMENT_RUBRIC
 from taskcompendium.pipeline.chat_requests import MAX_DIRECT_CONCURRENT_REQUESTS
 from taskcompendium.pipeline.curriculum.models import EmbeddingSpec
 from taskcompendium.pipeline.query_cache import compact_query_cache
