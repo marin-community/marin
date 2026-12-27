@@ -37,10 +37,6 @@ SOLUTION_FIELDS = ("solution", "answer_type", "extracted_answer", "source")
 ASDIV_REVISION = "883f90a9a65bf00304ba8f37423910fe743abc47"
 NUMINA_INEQUALITY = re.compile(r"[<>≤≥]|\\(?:leqslant|geqslant|leq|geq|le|ge|lt|gt)\b")
 ASDIV_UNITS = re.compile(r"\s*\([^)]*\)\s*$")
-HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
-HARDMATH_SYMBOLIC_TYPE = "nondimensionalization_symbolic"
-HARDMATH_SYMBOLIC_COEFFICIENTS = ("a_1", "a_2", "a_3")
-HARDMATH_POSITIVE_PREMISE = "Assume $a_1$, $a_2$, and $a_3$ are positive."
 
 REFERENCE_CHECK = (
     "Check that the reference answer solves the complete public problem. Difficulty alone is not a quality defect."
@@ -91,19 +87,6 @@ The final #### answer is the numeric key; the worked derivation is kept as refer
 against the question.
 
 {REFERENCE_CHECK}
-"""
-
-HARDMATH_RUBRIC = """
-Check the question, reference solution, and ground_truths together. Symbolic regimes, approximations, boundary
-conditions, and equations are part of the task.
-
-Compare every requested regime or deliverable with the reference list. A key omitting a requested asymptotic regime is
-a concrete mismatch.
-
-Check limiting powers and coefficients before certifying asymptotic formulas; do not confuse necessary and sufficient
-regimes or invent precision requirements.
-
-This training source is not an evaluation benchmark. Hard mathematics alone is not a defect.
 """
 
 HENDRYCKS_MATH_RUBRIC = """
@@ -284,30 +267,6 @@ def convert_gsm8k(row: RawRow, _context: ConversionContext) -> TaskSpec | Import
     if not isinstance(question, str) or not isinstance(answer, str) or "####" not in answer:
         return source_defect("missing_prompt_or_reference", "question and answer with #### final separator are required")
     return math_answer_task(row, prompt=question, answer=answer.rsplit("####", 1)[-1], evidence={"answer": answer})
-
-
-def convert_hardmath(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    if row.data.get("question_type") == HARDMATH_SYMBOLIC_TYPE and row.data.get("source") == HARDMATH_SYMBOLIC_SOURCE:
-        question = row.data.get("question")
-        answer = row.data.get("ground_truths")
-        if not isinstance(question, str) or not all(name in question for name in ("a_{1}", "a_{2}", "a_{3}")):
-            return source_defect("invalid_question", "Symbolic nondimensionalization requires the three coefficients")
-        boxed = extract_boxed(answer) if isinstance(answer, str) else None
-        if not boxed or not boxed.startswith(r"\epsilon="):
-            return source_defect("invalid_reference", "Symbolic nondimensionalization requires an epsilon equation")
-        return math_answer_task(
-            row,
-            prompt=f"{question}\n\n{HARDMATH_POSITIVE_PREMISE}",
-            answer=boxed.removeprefix(r"\epsilon="),
-            evidence=_fields(row, ("question", *SOLUTION_FIELDS)),
-            positive_symbols=HARDMATH_SYMBOLIC_COEFFICIENTS,
-        )
-    return math_answer_task(
-        row,
-        prompt=row.data.get("question"),
-        answer=row.data.get("ground_truths"),
-        evidence=_fields(row, SOLUTION_FIELDS),
-    )
 
 
 def convert_hendrycks_math(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -518,28 +477,6 @@ SOURCES = (
             origin=SourceOrigin.OPENAI,
             family="math-answer",
             tags=("rlvr", "single-turn", "benchmark", "license:mit", "gym/gsm8k"),
-        ),
-    ),
-    MathSource(
-        "hardmath",
-        HfSource(
-            "pafitis/HARDMath_processed_training",
-            "937e9f10356e31e854f6efb9a2507f1e200c8b25",
-            ("data/train-00000-of-00001.parquet",),
-            SourceFormat.PARQUET,
-        ),
-        convert_hardmath,
-        IntendedUse.TRAIN,
-        HARDMATH_RUBRIC,
-        info=SourceInfo(
-            data_restriction=DataRestriction.OPEN,
-            upstream_dataset="hardmath",
-            upstream_name="pafitis/HARDMath_processed_training",
-            subset=None,
-            build_path="MarinSkyRL",
-            origin=SourceOrigin.PAFITIS,
-            family="math-answer",
-            tags=("rlvr", "single-turn", "gym/aime"),
         ),
     ),
     MathSource(
