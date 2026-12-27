@@ -12,6 +12,7 @@ from marin.execution.lazy import ArtifactStep
 from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
 from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from rolloutengine.agents.pi.agent import PI_HARNESS
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.locality import RoleTopologyMode
@@ -428,6 +429,16 @@ _BIG_MOCHI = _mochi_agentic_preset(
 )
 
 _SFT2_TASK_SET = "mochi-sft2-rl"
+# Dataset labels in the locked TaskSpecs. These select runtime behavior by source dataset.
+_SFT2_FILE_TASK_DATASETS = (
+    "Goedel v3",
+    *(
+        f"s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/"
+        f"seed_tasks.filtered.mode.graded.all.v{version}.parquet"
+        for version in (14, 18, 19, 21, 24)
+    ),
+)
+_SFT2_FILE_TASK_MAX_TOKENS = 32_768
 _SFT2_GROUPS = {
     _CALIBFORGE_FAMILY: 10,
     "goedel": 10,
@@ -437,7 +448,7 @@ _SFT2_GROUPS = {
     _SYSTEMVERILOG_FAMILY: 10,
 }
 _SFT2_BATCH_SIZE = sum(_SFT2_GROUPS.values())
-_SFT2_R8_RECIPE = replace(
+_SFT2_R9_RECIPE = replace(
     _BIG_MOCHI.recipe,
     layout=replace(
         _BIG_MOCHI.recipe.layout,
@@ -449,7 +460,15 @@ _SFT2_R8_RECIPE = replace(
     config=_BIG_MOCHI.recipe.config.merge(
         RecipePatch(
             environment=sections.Environment(
-                task_sessions={"task_spec": {"online_setup_families": [*_ONLINE_SETUP_FAMILIES, _SYSTEMVERILOG_FAMILY]}}
+                task_sessions={
+                    "task_spec": {
+                        "online_setup_families": [*_ONLINE_SETUP_FAMILIES, _SYSTEMVERILOG_FAMILY],
+                        "harness_by_dataset": {dataset: PI_HARNESS for dataset in _SFT2_FILE_TASK_DATASETS},
+                        "by_dataset": {
+                            dataset: {"max_tokens": _SFT2_FILE_TASK_MAX_TOKENS} for dataset in _SFT2_FILE_TASK_DATASETS
+                        },
+                    }
+                }
             ),
             trainer=sections.Trainer(
                 rollout_buffer=sections.RolloutBuffer(batch_policy="rolling"),
@@ -463,9 +482,9 @@ _SFT2_R8_RECIPE = replace(
         )
     ),
 )
-_SFT2_R8 = replace(
+_SFT2_R9 = replace(
     _BIG_MOCHI.with_updates(50),
-    name="mochi-sft2-rl-r8",
+    name="mochi-sft2-rl-r9",
     model=replace(
         _MODEL,
         step=ArtifactStep.adopt(
@@ -477,8 +496,8 @@ _SFT2_R8 = replace(
     ),
     default_export_marker="model.safetensors.index.json",
     tasks=task_set_ref(_SFT2_TASK_SET),
-    recipe=_SFT2_R8_RECIPE,
-    rack_recipes={_BIG_MOCHI_DEFAULT_RACKS: _SFT2_R8_RECIPE},
+    recipe=_SFT2_R9_RECIPE,
+    rack_recipes={_BIG_MOCHI_DEFAULT_RACKS: _SFT2_R9_RECIPE},
     batch_mix=BatchMix({family: Fraction(groups, _SFT2_BATCH_SIZE) for family, groups in _SFT2_GROUPS.items()}),
     checkpoint_every=1,
 )
@@ -500,7 +519,7 @@ MOCHI = ModelPresets(
     model="mochi",
     presets=(
         _BIG_MOCHI,
-        _SFT2_R8,
+        _SFT2_R9,
         _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,
