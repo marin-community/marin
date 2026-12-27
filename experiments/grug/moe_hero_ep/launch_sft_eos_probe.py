@@ -59,7 +59,8 @@ BASE_CHECKPOINT = "s3://marin-us-east-02a/marin/grug/hero-lce-log65536sq-step390
 SFT_ROOT = (
     "s3://marin-us-east-02a/marin/grug/hero-sft-fullab-step393k-v2/2026.11.10/expert-placement-1e80fa529585/checkpoints"
 )
-SFT_STEPS = (397242, 398500, 400407, 397500, 398000, 399000, 399500, 400000)
+# The run's complete checkpoints; step-397242 has no metadata.json and is missing leaves.
+SFT_STEPS = (397500, 398000, 398500, 399000, 399500, 400000, 400407)
 RELEASE = "s3://marin-us-east-08a/marin/users/benfeuer/exp3-data-mix/2026.11.25-v10-1-balanced-toolconv/release-v10.1"
 # Chat components of the release: high-weight chat, reasoning and code, and tool use, which ends turns with the
 # end marker more often.
