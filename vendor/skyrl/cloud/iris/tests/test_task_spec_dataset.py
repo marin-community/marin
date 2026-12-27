@@ -12,6 +12,7 @@ from omegaconf import OmegaConf
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS
 from rolloutengine.validation import validate_spec
 from shellbox.context import ShellboxContext
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.machine import HostImage
@@ -80,7 +81,10 @@ def _load(tmp_path: Path, tasks, families=None, **task_spec_overrides) -> list[T
 
 
 FACTORIES = {
-    "daytona": DaytonaMachineFactory(client_factory=lambda: pytest.fail("No sandbox may be created")),
+    "daytona": DaytonaMachineFactory(
+        DaytonaLifetime(ttl_minutes=120, auto_stop_minutes=60, auto_delete_minutes=30),
+        client_factory=lambda: pytest.fail("No sandbox may be created"),
+    ),
     "local": LocalAdmissionFactory(),
 }
 
