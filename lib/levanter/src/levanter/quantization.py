@@ -17,13 +17,15 @@ import jax
 import jax.random as jrandom
 from aqt.jax.v2.aqt_dot_general import DotGeneral
 from jax import numpy as jnp
-from jax.tree_util import DictKey, FlattenedIndexKey, GetAttrKey, SequenceKey
+from jax.tree_util import GetAttrKey
 from jaxtyping import DTypeLike, PyTree
 
 from levanter.gradients import CustomGradientAccumulation
 from levanter.kernels.fp8 import fp8_scaled_dot_general
+from levanter.utils.tree_utils import key_path_to_str
 
 T = TypeVar("T")
+_DEFAULT_AMAX_HISTORY_LENGTH = 1024
 
 
 class Fp8DotGeneralOp(CustomGradientAccumulation):
@@ -57,7 +59,7 @@ class Fp8DotGeneralOp(CustomGradientAccumulation):
     @classmethod
     def init(
         cls,
-        amax_history_length: int = 1024,
+        amax_history_length: int = _DEFAULT_AMAX_HISTORY_LENGTH,
         compute_dtype: DTypeLike | None = None,
         fwd_dtype: DTypeLike = jnp.float8_e4m3fn,
         rev_dtype: DTypeLike = jnp.float8_e5m2,
@@ -155,7 +157,7 @@ class QuantizationConfig:
     If provided, only modules with names in this list will be quantized. If a single string, will be treated as a regex
     """
 
-    amax_history_length: int = 1024
+    amax_history_length: int = _DEFAULT_AMAX_HISTORY_LENGTH
     compute_dtype: DTypeLike | None = None
 
     fp8: bool = False
@@ -192,10 +194,8 @@ def _quantize_linear_layers(tree: T, config: QuantizationConfig, dot_general_cls
         return isinstance(module, hax.nn.Linear) or isinstance(module, hax.nn.Stacked)
 
     def _batchify_ctor(ctor, batch_dims):
-        # this is gross but it basically just vmaps the ctor over each batch dimension
         return functools.reduce(lambda ctor, batch_axis: hax.vmap(ctor, batch_axis), reversed(batch_dims), ctor)
 
-    # TODO: test scanlayers for dg
     def quantize_module(path_prefix, batch_dims: tuple[hax.Axis, ...], path, module: T) -> T:
         path = path_prefix + path
         if isinstance(module, hax.nn.Stacked):
@@ -219,39 +219,10 @@ def _quantize_linear_layers(tree: T, config: QuantizationConfig, dot_general_cls
 
 
 def _matches_target(key_path, config: QuantizationConfig) -> bool:
-    if not key_path:
-        key = ""
-    else:
-        key = _key_path_to_str(key_path[-1:])
-
     if config.targets is None:
         return True
     if isinstance(config.targets, list):
-        return key in config.targets
+        return key_path_to_str(key_path) in config.targets
 
-    key_path_str = _key_path_to_str(key_path)
-    return re.match(config.targets, key_path_str) is not None
-
-
-def _key_path_to_str(key_path: tuple) -> str:
-    out = ""
-    for k in key_path:
-        match k:
-            case SequenceKey(i):  # type: ignore
-                out = _join_key(out, str(i))
-            case GetAttrKey(name):  # type: ignore
-                out = _join_key(out, name)
-            case DictKey(key):  # type: ignore
-                out = _join_key(out, key)
-            case FlattenedIndexKey(i):  # type: ignore
-                out = _join_key(out, str(i))
-            case _:
-                warnings.warn(f"Unsupported key type {k}")
-                out = _join_key(out, str(k))
-    return out
-
-
-def _join_key(prefix: str, key: str) -> str:
-    if prefix:
-        return f"{prefix}.{key}"
-    return key
+    full_path = ".".join(key_path_to_str([key]) for key in key_path)
+    return re.match(config.targets, full_path) is not None

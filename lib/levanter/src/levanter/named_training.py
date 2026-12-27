@@ -48,14 +48,14 @@ class NamedTrainingLayout:
     def place_state(self, state):
         return hax.shard(state, self.parameter_mapping)
 
-    def data_loader(self, dataset, batch_size, batch_name, allow_nondivisible):
+    def data_loader(self, dataset, batch_size, batch_name, allow_nondivisible, *, max_buffered_batches):
         return DataLoader(
             dataset,
             batch_size,
             batch_axis_name=batch_name,
             mesh=self.mesh,
             axis_resources=self.compute_mapping,
-            max_buffered_batches=128,
+            max_buffered_batches=max_buffered_batches,
             allow_nondivisible_batch_size=allow_nondivisible,
         )
 

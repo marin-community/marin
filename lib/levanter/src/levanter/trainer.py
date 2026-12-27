@@ -111,9 +111,6 @@ class ComputeLossFunction[Model, Input](Protocol):
     ) -> Scalar | tuple[Scalar, LossMetrics | LossAux[LossMetrics]]: ...
 
 
-_HAS_HALIAX = find_spec("haliax") is not None
-
-
 class BatchAxis(Protocol):
     @property
     def name(self) -> str: ...
@@ -175,7 +172,7 @@ class ExplicitTrainingLayout:
     def place_state(self, state):
         return state
 
-    def data_loader(self, dataset, batch_size, _batch_name, allow_nondivisible):
+    def data_loader(self, dataset, batch_size, _batch_name, allow_nondivisible, *, max_buffered_batches):
         if any(axis is not None for axis in self.batch_spec[1:]):
             raise ValueError(
                 "Explicit data loaders only shard the leading example dimension; "
@@ -185,7 +182,7 @@ class ExplicitTrainingLayout:
             dataset,
             batch_size,
             batch_sharding=NamedSharding(self.mesh, PartitionSpec(self.batch_axes)),
-            max_buffered_batches=128,
+            max_buffered_batches=max_buffered_batches,
             allow_nondivisible_batch_size=allow_nondivisible,
         )
 
@@ -413,8 +410,8 @@ class Trainer:
         self.hooks = TrainerHooks()
         self.config = config
         self.optimizer = optimizer
-        if layout is None and not _HAS_HALIAX:
-            layout = ExplicitTrainingLayout(config.device_mesh, PartitionSpec(config.batch_axes))
+        if layout is None and find_spec("haliax") is None:
+            layout = config.array_layout
         self._layout = layout
         if isinstance(layout, ExplicitTrainingLayout):
             if config.quantization is not None:
@@ -889,7 +886,9 @@ class Trainer:
             batch_name = self.config.batch_axis_name
             batch_size = self.config.train_batch_size
 
-        return self.layout.data_loader(dataset, batch_size, batch_name, self.config.allow_nondivisible_batch_size)
+        return self.layout.data_loader(
+            dataset, batch_size, batch_name, self.config.allow_nondivisible_batch_size, max_buffered_batches=128
+        )
 
     @cached_property
     def _jit_train_step_fn(self):
@@ -1037,7 +1036,7 @@ class TrainerConfig:
 
     # config related to partitioning
     mesh: MeshConfig = MeshConfig()
-    use_explicit_mesh_axes: bool = not _HAS_HALIAX
+    use_explicit_mesh_axes: bool = False
     """If True, build the device mesh with `AxisType.Explicit` axes.
 
     This is required for code paths that call `jax.sharding.reshard(..., PartitionSpec(...))`,
@@ -1179,12 +1178,16 @@ class TrainerConfig:
 
     @property
     def device_mesh(self) -> Mesh:
+        return self._build_mesh(AxisType.Explicit if self.use_explicit_mesh_axes else AxisType.Auto)
+
+    @property
+    def array_layout(self) -> ExplicitTrainingLayout:
+        """Use explicit JAX sharding for the model and the configured batch axes."""
+        return ExplicitTrainingLayout(self._build_mesh(AxisType.Explicit), PartitionSpec(self.batch_axes))
+
+    def _build_mesh(self, axis_type: AxisType) -> Mesh:
         ici, dcn = self.mesh.axis_shapes(jax.device_count(), self.num_slices)
-        axis_types = None
-        if self.use_explicit_mesh_axes:
-            axis_names = list(ici.keys()) + [k for k in dcn.keys() if k not in ici]
-            axis_types = tuple(AxisType.Explicit for _ in axis_names)
-        return create_mesh_from_axis_specs(ici_axes=ici, dcn_axes=dcn, axis_types=axis_types)
+        return create_mesh_from_axis_specs(ici_axes=ici, dcn_axes=dcn, axis_types=(axis_type,) * (len(ici) + len(dcn)))
 
     def use_device_mesh(self) -> ContextManager[None]:
         """Activate the configured JAX device mesh."""

@@ -25,13 +25,11 @@ caller's complete vocabulary and architecture configuration.
 
 The [base installation](../Installation.md#installing-as-a-library) supports
 `NativeLlamaConfig.build` and `NativeLlamaModel.next_token_loss` directly.
-With Haliax absent, `Trainer` uses explicit JAX mesh axes and shards the leading
-batch dimension according to `TrainerConfig.mesh`. Use `trainer.data_loader(dataset)`
-for training and `trainer.add_eval_hook(dataset)` for validation. To select the
-same layout in an environment with the `named` extra, set
-`use_explicit_mesh_axes=True` on `TrainerConfig` and pass
-`layout=ExplicitTrainingLayout(config.device_mesh, PartitionSpec(config.batch_axes))`
-to `Trainer`.
+Pass `layout=config.array_layout` to `Trainer` to use explicit JAX sharding
+with or without the `named` extra. Build the model inside the trainer context
+so it uses `trainer.device_mesh`. The loader shards the leading batch dimension
+according to `TrainerConfig.mesh`. Use `trainer.data_loader(dataset)` for training
+and `trainer.add_eval_hook(dataset)` for validation.
 
 The [two-device example](https://github.com/marin-community/marin/blob/main/lib/levanter/scripts/check_native_llama.py)
 compares microbatch gradients with a full batch, runs an Adam update and validation
