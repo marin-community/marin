@@ -25,7 +25,7 @@ import hashlib
 import json
 import logging
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -318,8 +318,8 @@ class TeacherQueue:
             return 0
         return index % total if total else 0
 
-    def claim_next(self, *, owner: str) -> Claim | None:
-        """Claim the next shard that is neither finished nor held by another live runner."""
+    def claim_next(self, *, owner: str, eligible: Callable[[QueueEntry], bool] | None = None) -> Claim | None:
+        """Claim an available shard, optionally limiting this worker to eligible plan rows."""
         entries = self.entries()
         if not entries:
             return None
@@ -330,6 +330,8 @@ class TeacherQueue:
             entry = entries[index]
             if entry.shard_id in done:
                 continue
+            if eligible is not None and not eligible(entry):
+                continue
             lease = create_lock(str(self._claim_file(entry.shard_id)), worker_id=_owner(owner, self.worker_id))
             # This worker's own lease is returned immediately; a lease held by another live runner is
             # refused on read; a stale lease passes the conditional write and is taken over.
@@ -339,7 +341,8 @@ class TeacherQueue:
                 # Another producer finished the shard between the initial snapshot and the acquisition.
                 lease.release()
                 continue
-            self._write_cursor((index + 1) % len(entries))
+            if eligible is None:
+                self._write_cursor((index + 1) % len(entries))
             logger.info("Teacher queue %s: %s claimed shard %s", self.teacher, owner, entry.shard_id)
             return Claim(
                 teacher=self.teacher,

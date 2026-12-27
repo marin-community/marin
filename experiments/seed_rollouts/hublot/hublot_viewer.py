@@ -361,7 +361,10 @@ def main() -> None:
     port = allocate_tcp_port(job_info.ports.get(args.endpoint_name, 0))
     address = f"http://{job_info.advertise_host}:{port}"
     endpoint_id = ctx.registry.register(args.endpoint_name, address, {"job_id": ctx.job_id.to_wire()})
-    public = proxy_path(f"/{Namespace.from_job_id(ctx.job_id)}/{args.endpoint_name}")
+    endpoint_path = args.endpoint_name
+    if not endpoint_path.startswith("/"):
+        endpoint_path = f"/{Namespace.from_job_id(ctx.job_id)}/{endpoint_path}"
+    public = proxy_path(endpoint_path)
     logger.info("Hublot #155 serving at %s (Iris proxy URL: https://iris.oa.dev%s/)", address, public)
     try:
         uvicorn.run(

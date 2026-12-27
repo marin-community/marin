@@ -22,7 +22,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from marin.rollouts import shards
-from marin.rollouts.shard_queue import TeacherQueue
+from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
 from rigging.filesystem.distributed_lock import default_worker_id
 from rigging.filesystem.storage_path import StoragePath
 
@@ -134,12 +134,19 @@ def run_worker(
 ) -> int:
     """Keep claiming until the queue is empty, a stop marker appears, or this worker has had its rounds."""
     finished = 0
+
+    def eligible(entry: QueueEntry) -> bool:
+        return str(entry.row.get("source") or "") in arguments.only_source and not should_skip(
+            entry.row, allow_blocked=arguments.allow_blocked_source
+        )
+
+    source_filter = eligible if arguments.only_source else None
     skipped_shards = set()
     while rounds <= 0 or finished < rounds:
         if stop_requested(arguments):
             logger.info("%s: worker %d saw the stop marker and stops claiming", arguments.teacher, worker)
             break
-        claim = queue.claim_next(owner=current_root())
+        claim = queue.claim_next(owner=current_root(), eligible=source_filter)
         if claim is None:
             break
         logger.info("%s: worker %d claimed %s", arguments.teacher, worker, claim.shard_id)
@@ -202,6 +209,9 @@ def main() -> None:
     parser.add_argument("--teacher", required=True, help="Teacher label, as the plan names it.")
     parser.add_argument("--region", required=True, help="Cluster this runner works in.")
     parser.add_argument("--endpoint", required=True, help="Endpoint name serving the teacher in this region.")
+    parser.add_argument(
+        "--only-source", action="append", default=[], help="Claim shards from this exact approved source. Repeatable."
+    )
     parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this root.")
     parser.add_argument(
         "--shards-in-flight",

@@ -44,6 +44,21 @@ def test_one_runner_may_overlap_two_claims_with_independent_leases(tmp_path: Pat
     assert make_queue(tmp_path, worker_id="other").claim_next(owner="/root/b") is None
 
 
+def test_filtered_claims_share_leases_and_leave_general_order_intact(tmp_path: Path) -> None:
+    publish(make_queue(tmp_path), ["general-1", "priority-1", "general-2", "priority-2"])
+
+    def priority(entry):
+        return entry.shard_id.startswith("priority-")
+
+    priority_queue = make_queue(tmp_path, worker_id="priority")
+    first = priority_queue.claim_next(owner="/root/priority", eligible=priority)
+    general = make_queue(tmp_path, worker_id="general").claim_next(owner="/root/general")
+    second = make_queue(tmp_path, worker_id="priority-2").claim_next(owner="/root/priority", eligible=priority)
+
+    assert [first.shard_id, general.shard_id, second.shard_id] == ["priority-1", "general-1", "priority-2"]
+    assert make_queue(tmp_path, worker_id="empty").claim_next(owner="/root/empty", eligible=priority) is None
+
+
 def test_a_finished_shard_is_never_handed_out_again(tmp_path: Path) -> None:
     queue = make_queue(tmp_path)
     publish(queue, ["s1", "s2"])
