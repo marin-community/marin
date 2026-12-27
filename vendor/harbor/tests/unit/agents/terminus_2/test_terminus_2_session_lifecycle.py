@@ -94,6 +94,7 @@ async def test_run_after_cleanup_starts_a_new_terminal_and_retains_phase_files(
     environment_dir = tmp_path / "environment"
     environment_dir.mkdir()
     adapter = DaytonaEnvironment(
+        sandbox_clock_sec=3600,
         environment_dir=environment_dir,
         environment_name="session-lifecycle",
         session_id="session-lifecycle",
@@ -177,6 +178,7 @@ async def test_cancelled_run_stops_foreground_job_and_preserves_background_servi
     environment_dir = tmp_path / "environment"
     environment_dir.mkdir()
     adapter = DaytonaEnvironment(
+        sandbox_clock_sec=3600,
         environment_dir=environment_dir,
         environment_name="foreground-lifecycle",
         session_id="foreground-lifecycle",

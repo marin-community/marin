@@ -22,6 +22,7 @@ from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.deployment import DAYTONA_API_KEY, ShellboxConfig
 from shellbox.machine import Backend
 from taskcompendium.identity import canonical_sha256
@@ -110,7 +111,11 @@ def _deployment(image_backend: str | None, controller_url: str | None, simulator
         options[Backend.IRIS] = {"controller_url": controller_url, "job_ttl": IRIS_JOB_TTL}
     elif image_backend == Backend.DAYTONA:
         order.append(Backend.DAYTONA)
-        options[Backend.DAYTONA] = {"api_key_env": DAYTONA_API_KEY}
+        # A curation machine runs under the same ceiling as an Iris curation job.
+        options[Backend.DAYTONA] = {
+            "api_key_env": DAYTONA_API_KEY,
+            **DaytonaLifetime.covering(IRIS_JOB_TTL).options(),
+        }
     order.append(Backend.LOCAL)
     return ShellboxConfig(order=tuple(order), options=options)
 

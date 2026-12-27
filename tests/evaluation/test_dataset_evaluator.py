@@ -177,6 +177,12 @@ def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_f
     _, args, _ = submitted["entrypoint"].resolve()
     task_machine = args[2].task_machine
     assert (args[2].deployment.order[0], task_machine.cpus, task_machine.memory_mb) == (backend, 2, 4096)
+    if daytona:
+        # A task sandbox must outlive the attempt clock, not a provider default that is shorter than it.
+        daytona_options = args[2].deployment.options[Backend.DAYTONA]
+        assert daytona_options["auto_stop_minutes"] * 60 > args[2].limits.attempt_timeout
+        assert daytona_options["ttl_minutes"] > daytona_options["auto_stop_minutes"]
+        assert daytona_options["auto_delete_minutes"] > 0
     assert submitted["tags"] == job_pb2.JobTags(category="evaluation")
     environment = submitted["environment"]
     assert (environment.secrets.get(DAYTONA_EVAL_API_KEY_ENV) == "eval-org-key") is daytona

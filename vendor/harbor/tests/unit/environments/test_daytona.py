@@ -86,6 +86,7 @@ async def test_daytona_provisions_artifact_mounts_as_root_before_actor_access(tm
     environment_dir = tmp_path / "environment"
     environment_dir.mkdir()
     adapter = DaytonaEnvironment(
+        sandbox_clock_sec=3600,
         environment_dir=environment_dir,
         environment_name="task",
         session_id="trial",
@@ -161,6 +162,7 @@ async def test_shellbox_environment_captures_terminus_scrollback_and_preserves_p
 @pytest.mark.parametrize("cleanup_failure", [False, True])
 def test_cancelled_start_reclaims_a_late_daytona_machine(tmp_path, cleanup_failure):
     adapter = DaytonaEnvironment(
+        sandbox_clock_sec=3600,
         environment_dir=tmp_path,
         environment_name="task",
         session_id="trial",
@@ -256,6 +258,7 @@ def test_shellbox_daytona_runs_verifier_through_host_only_judge_relay(
     async def run():
         async with asyncio.TaskGroup() as service_tasks:
             adapter = DaytonaEnvironment(
+                sandbox_clock_sec=3600,
                 host_capabilities=HostCapabilities(
                     daytona=DaytonaConnection(
                         api_key="host-daytona-private",
@@ -314,6 +317,7 @@ def test_daytona_rejects_legacy_dind_and_unknown_runtime_options(tmp_path):
     environment_dir = tmp_path / "environment"
     environment_dir.mkdir()
     arguments = dict(
+        sandbox_clock_sec=3600,
         environment_dir=environment_dir,
         environment_name="task",
         session_id="trial",
@@ -408,6 +412,7 @@ async def test_installed_candidate_relay_buffers_sdk_events_and_keeps_judge_sepa
         )
         factory = ProcessFactory(tmp_path / "guest")
         adapter = DaytonaEnvironment(
+            sandbox_clock_sec=3600,
             host_capabilities=HostCapabilities(
                 daytona=None,
                 model_authentication={
@@ -692,6 +697,7 @@ def test_host_connection_prevents_sdk_ambient_auth_and_destination_fallback(
     async def run():
         async with asyncio.TaskGroup() as service_tasks:
             adapter = DaytonaEnvironment(
+                sandbox_clock_sec=3600,
                 host_capabilities=HostCapabilities(
                     daytona=DaytonaConnection(
                         api_key="explicit-key",
@@ -754,6 +760,7 @@ def test_daytona_adapter_launches_from_the_override_snapshot_request(tmp_path):
     client = RecordingSnapshotClient()
 
     adapter = DaytonaEnvironment(
+        sandbox_clock_sec=3600,
         environment_dir=environment_dir,
         environment_name="task",
         session_id="trial",
@@ -796,6 +803,7 @@ def test_declarative_adapter_builds_the_sandbox_image_without_a_snapshot(tmp_pat
     client = RecordingSnapshotClient()
 
     adapter = DaytonaEnvironment(
+        sandbox_clock_sec=3600,
         environment_dir=environment_dir,
         environment_name="task",
         session_id="trial",

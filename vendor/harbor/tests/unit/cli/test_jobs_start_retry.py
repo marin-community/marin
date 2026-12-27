@@ -214,6 +214,7 @@ def test_cli_snapshots_private_backend_connection_after_dotenv_and_isolates_gues
         monkeypatch.setenv("DAYTONA_TARGET", "changed-target")
         environment = EnvironmentFactory.create_environment_from_config(
             config.environment,
+            sandbox_clock_sec=3600,
             environment_dir=tmp_path,
             environment_name="test",
             session_id="test",

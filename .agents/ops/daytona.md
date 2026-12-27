@@ -316,12 +316,17 @@ snapshot change, run the campaign's end-to-end smoke before scaling collection.
 
 ## Sandbox lifecycle and idle cleanup
 
-Shellbox creates each sandbox with a 15-minute auto-stop and deletion on stop,
-and an open machine renews the sandbox's activity every five minutes. Daytona
-does not count a running command as activity. A sandbox stops only when its
-owning process stops renewing it, and Daytona then deletes it. Many stopped
-`shellbox-` sandboxes that each lived 15 to 20 minutes mean the renewal is
-missing. Long commands then fail mid-trial with `failed to resolve container IP
+Shellbox derives each sandbox's provider lifetime from the clock its caller runs
+under: the trial attempt deadline, else the agent, verifier, setup and build
+timeouts. The idle stop is that clock plus a 30-minute grace, the hard cap is
+another 30 minutes past the idle stop, and a stopped sandbox keeps a 30-minute
+deletion grace. An open machine renews the sandbox's activity every third of the
+idle window. Daytona does not count a running command as activity, so a sandbox
+stops only when its owning process stops renewing it, and is deleted after the
+grace. Many stopped `shellbox-` sandboxes whose lifetime matches their trial's
+clock mean the renewal is missing or the provider refused it; a refused renewal
+after its retries closes the machine. Long commands then fail mid-trial with
+`failed to resolve container IP
 ... Is the Sandbox started?`. A provider failure on a sandbox that is no longer
 started surfaces as `MachineTerminated`. So does a timed-out command that Shellbox
 cannot stop or clean up, because Shellbox then closes the machine. A lost

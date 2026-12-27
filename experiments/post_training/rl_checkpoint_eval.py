@@ -16,6 +16,7 @@ from pydantic import TypeAdapter
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, RolloutLimits, TaskRolloutSpec
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.machine import NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
 from skyrlrecipe.declared import EvaluationProfile
@@ -38,7 +39,8 @@ CHECKPOINT_EVALUATION_TIMEOUT = 10_800
 MINIMUM_COHORT_COVERAGE = 0.9
 COHORT_SIZE = 30
 CHECKPOINT_REPLY_TOKENS = 8192
-CHECKPOINT_DAYTONA_TTL = 90
+# A checkpoint evaluation's task machines outlive its own run clock, not a smaller provider default.
+CHECKPOINT_DAYTONA_LIFETIME = DaytonaLifetime.covering(CHECKPOINT_EVALUATION_TIMEOUT)
 CHECKPOINT_RETRY_BUDGET = 1
 AGENT_SETUP_TIMEOUT = 360
 AGENT_TIMEOUT = 600

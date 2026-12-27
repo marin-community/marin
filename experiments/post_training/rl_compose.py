@@ -61,7 +61,7 @@ from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_checkpoint_eval import (
-    CHECKPOINT_DAYTONA_TTL,
+    CHECKPOINT_DAYTONA_LIFETIME,
     CHECKPOINT_HARNESS_OPTIONS,
     CHECKPOINT_PROFILE,
     CHECKPOINT_REPLY_TOKENS,
@@ -575,8 +575,8 @@ def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:
         retry = {"max_retries": CHECKPOINT_RETRY_BUDGET}
     evaluation_daytona = {
         "api_key_env": DAYTONA_EVAL_API_KEY_ENV,
-        "ttl_minutes": CHECKPOINT_DAYTONA_TTL,
         "image_build": "declarative",
+        **CHECKPOINT_DAYTONA_LIFETIME.options(),
     }
     return RecipePatch(
         environment=sections.Environment(

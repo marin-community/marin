@@ -388,8 +388,10 @@ def validate_agentic_recipe(config: RecipePatch) -> None:
     if attempt_timeout is None:
         return
     daytona = sessions.get("daytona") or {}
-    if "ttl_minutes" in daytona and daytona["ttl_minutes"] * 60 < attempt_timeout:
-        raise ValueError("Daytona ttl_minutes must cover the task attempt timeout")
+    for name in ("ttl_minutes", "auto_stop_minutes"):
+        minutes = daytona.get(name)
+        if minutes is not None and minutes * 60 < attempt_timeout:
+            raise ValueError(f"Daytona {name} must cover the task attempt timeout")
     stall = config.trainer.algorithm.group_admission.stall_timeout
     retry = RetrySettings.model_validate(sessions.get("retry", {}))
     if stall is not None and stall < (1 + retry.max_retries) * attempt_timeout:

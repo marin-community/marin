@@ -24,6 +24,7 @@ from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation import task_worker
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity
 from rolloutengine.models import RolloutLimits
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend
@@ -373,7 +374,12 @@ def test_cli_uses_only_the_declared_daytona_account(tmp_path, iris_submission, d
     client, requests = iris_submission
     deployment = ShellboxConfig(
         order=(Backend.DAYTONA,),
-        options={Backend.DAYTONA: {"api_key_env": credential}} if credential is not None else {},
+        options={
+            Backend.DAYTONA: {
+                **DaytonaLifetime.covering(7_200).options(),
+                **({} if credential is None else {"api_key_env": credential}),
+            }
+        },
     )
     config_path = tmp_path / "run.json"
     config_path.write_text(driver_config.model_copy(update={"deployment": deployment}).model_dump_json())

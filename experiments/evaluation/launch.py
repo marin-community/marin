@@ -41,7 +41,11 @@ from iris.cluster.config import load_config
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp, region_constraint
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
-from marin.evaluation.dataset_evaluator import DatasetEvaluator, evaluation_deployment
+from marin.evaluation.dataset_evaluator import (
+    DatasetEvaluator,
+    attempt_clock_seconds,
+    evaluation_deployment,
+)
 from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV, EVAL_ENV_KEYS, EVAL_SECRET_KEYS, env_vars_from_keys
 from marin.evaluation.harbor.dataset import validate_harbor_dataset_source
 from marin.evaluation.harbor.driver_config import (
@@ -306,7 +310,9 @@ def _resolve_definitions(
                 if source.config is not None
                 for host in download_hosts(source.config.recipe)
             )
-            deployment = evaluation_deployment(settings.task_machine)
+            deployment = evaluation_deployment(
+                settings.task_machine, clock_seconds=attempt_clock_seconds(model, settings)
+            )
             backend_secrets = {DAYTONA_EVAL_API_KEY_ENV: DAYTONA_EVAL_SECRET}
             for credential in deployment.credentials():
                 secret_env[credential] = backend_secrets.get(credential, (f"secret:{credential}",))
