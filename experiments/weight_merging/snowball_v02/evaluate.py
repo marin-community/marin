@@ -111,7 +111,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("variant", choices=("control", *RECIPES, *FOLLOWUP_VARIANTS))
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--dirty-tree", required=True)
+    parser.add_argument("--dirty-tree")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     configure_coreweave_s3()

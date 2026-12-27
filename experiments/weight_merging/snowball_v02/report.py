@@ -48,14 +48,14 @@ class Estimate:
     trials: int
 
 
-def archive_trials(prefix: str, run_id: str, family: str) -> tuple[Trials, float]:
+def archive_trials(prefix: str, run_id: str, family: str, *, expected: int | None = None) -> tuple[Trials, float]:
     record = read_record(record_path(prefix, run_id))
     if record.status != RunStatus.SUCCEEDED or not record.results_path.startswith("s3://marin-rno2a/"):
         raise ValueError(f"{run_id} lacks a succeeded rno2a evaluation record")
     (score,) = benchmark_scores(ReadView(record.results_path), include_trials=True).values()
     trials = score.primary_trials
     coverage = score.coverage
-    expected = EXPECTED_TRIALS[family]
+    expected = EXPECTED_TRIALS[family] if expected is None else expected
     if (
         not trials
         or coverage.n_benchmark != expected
@@ -63,7 +63,7 @@ def archive_trials(prefix: str, run_id: str, family: str) -> tuple[Trials, float
         or coverage.n_scored != len(trials)
         or len(trials) < math.ceil(0.98 * expected)
     ):
-        raise ValueError(f"{run_id} lacks December policy coverage: {coverage}")
+        raise ValueError(f"{run_id} lacks required coverage for {family}: {coverage}")
     return trials, score.metrics[score.protocol.primary_metric]
 
 
