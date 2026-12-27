@@ -6,16 +6,10 @@
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
 
 from sqlalchemy import create_engine, text
 
-APP_ROOT = Path(__file__).resolve().parents[1]
-if str(APP_ROOT) not in sys.path:
-    sys.path.insert(0, str(APP_ROOT))
-
-from server.atlas_v2_bridge import overlay_v2_sources_payload  # noqa: E402
+from infra.marina.apps.rl_data_catalog.server.atlas_v2_bridge import overlay_v2_sources_payload
 
 
 def test_overlay_v2_sources_payload_updates_legacy_source_pin_from_registry() -> None:
