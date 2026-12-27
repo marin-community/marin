@@ -77,6 +77,7 @@ PASS_RATE_ATTEMPTS = 8
 TRAIN_FILENAME = "train.parquet"
 VALIDATION_FILENAME = "validation.parquet"
 SUMMARY_FILENAME = "summary.json"
+REMOTE_JUDGE_MODEL_COUNTS = "remote_judge_model_counts"
 FULL_VALIDATION_FILENAME = "full_validation.parquet"
 TASK_MANIFEST_FILENAME = "task_manifest.parquet"
 TASK_SPEC_COLUMN = "task_spec"
@@ -624,6 +625,7 @@ def _manifest_records(tasks: tuple[TaskSpec, ...], active: set[str]) -> Iterator
 
 
 def _grader_counts(path: Path) -> tuple[dict[str, int], dict[str, int]]:
+    """Count grader kinds and count remote judges by their bound model."""
     rows = _parquet_rows(StoragePath(str(path)), TASK_SPEC_COLUMN)
     counts: Counter[GraderKind] = Counter()
     models: Counter[str] = Counter()
@@ -831,7 +833,7 @@ def _publish_selection(directory: Path, output_path: str, task_files: tuple[str,
     graders = {name.removesuffix(".parquet"): _grader_counts(directory / name) for name in task_files}
     summary = {**summary, "grader_kind_counts": {name: counts for name, (counts, _) in graders.items()}}
     if judged := {name: models for name, (_, models) in graders.items() if models}:
-        summary["remote_judge_model_counts"] = judged
+        summary[REMOTE_JUDGE_MODEL_COUNTS] = judged
     (directory / SUMMARY_FILENAME).write_text(json.dumps(summary))
     read_selection_manifest(str(directory))
     destination = StoragePath(output_path)

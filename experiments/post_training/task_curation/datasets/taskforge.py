@@ -15,6 +15,7 @@ Host judge graders must declare a supported rubric and name the hosted counterpa
 """
 
 import json
+from types import MappingProxyType
 
 from finestore.rl.licenses import LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
@@ -49,10 +50,12 @@ CONVERTER_VERSION = "5"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 SUPPORTED_JUDGE_RUBRICS = frozenset({RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_REFERENCE})
-HOSTED_COUNTERPARTS = {
-    "teacher-deepseek-v4.1-flash-1214": "mistralai/mistral-5-flash",
-    "teacher-mistral-5-flash-preview": "deepseek/deepseek-v4.1-flash-1214",
-}
+HOSTED_COUNTERPARTS = MappingProxyType(
+    {
+        "teacher-deepseek-v4.1-flash-1214": "mistralai/mistral-5-flash",
+        "teacher-mistral-5-flash-preview": "deepseek/deepseek-v4.1-flash-1214",
+    }
+)
 TAGS = ("rlvr", "synthetic", "taskforge")
 IDENTITY_REASON = "release row identity replaces the Taskforge task identity"
 NO_ENVIRONMENT = "no_declared_environment"

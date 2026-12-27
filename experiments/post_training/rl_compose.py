@@ -72,6 +72,7 @@ from experiments.post_training.rl_checkpoint_eval import (
 from experiments.post_training.rl_presets import Evaluation, HfInitializer, PolicyInitializer, Preset, StoredInitializer
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.selection import (
+    REMOTE_JUDGE_MODEL_COUNTS,
     SELECTION_PREFIX,
     SUMMARY_FILENAME,
     TASK_MANIFEST_FILENAME,
@@ -542,14 +543,14 @@ def _training_config(
     return config
 
 
-def _refuse_judged(summary: dict, filename: str, remote_judge: object) -> None:
+def _check_judge_bindings(summary: dict, filename: str, remote_judge: object) -> None:
     count = summary["grader_kind_counts"][filename].get(GraderKind.REMOTE_JUDGE, 0)
     if not count:
         return
     if not isinstance(remote_judge, dict):
         raise click.BadParameter("task selections must contain no AI-judge-graded tasks")
     allowed = remote_judge.get("models")
-    models = summary.get("remote_judge_model_counts", {}).get(filename, {})
+    models = summary.get(REMOTE_JUDGE_MODEL_COUNTS, {}).get(filename, {})
     if (
         not isinstance(allowed, list | tuple)
         or sum(models.values()) != count
@@ -642,7 +643,7 @@ def run_spec(
     default, selection = task_selections(preset, tasks)
     summary = selection_summary(selection)
     remote_judge = get_path(authored, "environment.task_sessions.remote_judge")
-    _refuse_judged(summary, "train", remote_judge)
+    _check_judge_bindings(summary, "train", remote_judge)
     training_selection = _training_selection(selection, summary, authored)
     holdout = preset.training_holdout
     if holdout is not None:
@@ -675,7 +676,7 @@ def run_spec(
         )
         # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
         if holdout is None:
-            _refuse_judged(selection_summary(evaluation_tasks), evaluation.file, remote_judge)
+            _check_judge_bindings(selection_summary(evaluation_tasks), evaluation.file, remote_judge)
         tasks_for_evaluation = evaluation_tasks
         if evaluation.sample is not None:
             tasks_for_evaluation = sampled_tasks_step(

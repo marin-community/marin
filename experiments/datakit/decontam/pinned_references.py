@@ -265,7 +265,7 @@ def main() -> None:
     parser.add_argument("--source-catalog", nargs=2, metavar=("URI", "SHA256"))
     args = parser.parse_args()
     default_root = prefix_join(marin_prefix(), COVERAGE_RELATIVE)
-    if args.source_catalog and (not args.output_root or args.output_root.rstrip("/") == default_root.rstrip("/")):
+    if args.source_catalog and (not args.output_root or StoragePath(args.output_root) == StoragePath(default_root)):
         parser.error("--source-catalog requires an --output-root distinct from the built-in coverage release")
     configure_logging(logging.INFO)
     sources = load_reference_catalog(*args.source_catalog) if args.source_catalog else reference_catalog()
