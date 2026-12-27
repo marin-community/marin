@@ -46,13 +46,17 @@ def strip_ansi(text):
 
 
 def json_object_after(text, anchor):
-    """The first complete JSON object that starts at ``anchor``, or ``None``.
+    """The first complete JSON object whose text carries ``anchor``, or ``None``.
 
-    Scans for the matching closing brace outside strings so an older interpreter's ``raw_decode``
-    signature is not required.
+    ``anchor`` is a key such as ``"stats"``; the object holding it may open on an earlier line,
+    because Mocha's reporter pretty-prints its report. Scans for the matching closing brace outside
+    strings so an older interpreter's ``raw_decode`` signature is not required.
     """
-    start = text.find(anchor)
-    while start != -1:
+    found = text.find(anchor)
+    while found != -1:
+        start = text.rfind("{", 0, found + 1)
+        if start == -1:
+            return None
         depth = 0
         in_string = False
         escaped = False
@@ -77,7 +81,7 @@ def json_object_after(text, anchor):
                         return json.loads(text[start : index + 1])
                     except ValueError:
                         break
-        start = text.find(anchor, start + 1)
+        found = text.find(anchor, found + 1)
     return None
 
 
@@ -110,7 +114,7 @@ def record_title(records, file_name, title, status, separator):
 
 def jest_records(text):
     """Jest's JSON report: ``testResults[].name`` plus each assertion's ``fullName`` and ``title``."""
-    payload = json_object_after(text, '{"numFailedTestSuites"')
+    payload = json_object_after(text, '"numFailedTestSuites"')
     if payload is None or not isinstance(payload.get("testResults"), list):
         return {}, False
     records = {}
@@ -131,7 +135,7 @@ def jest_records(text):
 
 def mocha_records(text):
     """Mocha's JSON report: ``passes`` and ``failures`` with a ``fullTitle`` and usually a ``file``."""
-    payload = json_object_after(text, '{"stats"')
+    payload = json_object_after(text, '"stats"')
     if payload is None:
         return {}, False
     passes = payload.get("passes") if isinstance(payload.get("passes"), list) else []
