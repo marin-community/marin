@@ -556,9 +556,10 @@ class ScriptGrader(BaseModel):
 
     Before ``argv`` runs in ``cwd``, or in the machine's own working directory when ``cwd`` is ``None``
     (an image's ``WORKDIR``, for example), a grading machine collects its inputs from the agent's machine,
-    verifier resources are installed under ``/tests``, the extracted answer is written to
-    ``answer_path`` (``None`` when the agent's files are the result), and the conversation is
-    written to ``conversation_path`` as JSON chat messages.
+    verifier resources are installed under ``/tests``, the answer file is written to ``answer_path``
+    (``None`` when the agent's files are the result), and the conversation is written to
+    ``conversation_path`` as JSON chat messages. The answer file is the attempt's captured file at
+    ``answer_path`` when the agent wrote one, and otherwise the extracted conversation answer.
 
     ``judge`` declares a required service contract, staged as ``/tests/judge.toml``. The runtime
     supplies endpoint credentials only to the grading command's machine. ``empty_output`` permits scripts
