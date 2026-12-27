@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from finestore.rl.curation import SourceQualityResult, Verdict
+
 from taskcompendium.pipeline.assessment_specs import UnknownJudgeSpecError, require_qc_judge_spec
 
 QC_VERDICTS: frozenset[str] = frozenset({Verdict.GOOD.value, Verdict.SOME_ISSUES.value, Verdict.BAD.value})
