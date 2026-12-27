@@ -210,7 +210,8 @@ def readers(checkpoint: str, cfg) -> dict[str, list]:
             if k.startswith(f"{p}/attn/") and k.rsplit("/", 1)[1] in ("w_q", "w_k", "w_v", "w_dkv", "w_dq", "w_q_down")
         )
         attn = [read_array(checkpoint, k) for k in attn_keys]
-        assert all(w.shape[1] == cfg.hidden_dim for w in attn), [(k, w.shape) for k, w in zip(attn_keys, attn, strict=True)]
+        shapes = [(k, w.shape) for k, w in zip(attn_keys, attn, strict=True)]
+        assert all(w.shape[1] == cfg.hidden_dim for w in attn), shapes
         for row, layer in enumerate(layers):
             out["shared"][layer] = np.concatenate([u[row] for u in ups], axis=1)
             out["router"][layer] = router[row]
