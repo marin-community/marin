@@ -27,12 +27,13 @@ from typing import Any
 
 from shellbox import http_service
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
-from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
+from taskcompendium.models import ProviderRequirement, TaskSpec
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
 from rolloutengine.agents.pi.install import PiInstall, install_pi_bundle
-from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.agents.taskcontext import mcp_servers, task_instruction
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
 
@@ -56,9 +57,6 @@ STAGING_DIR_TEMPLATE = "/tmp/harbor-pi.XXXXXXXX"
 ENDPOINT_ENV_FILENAME = "harbor-pi-endpoint.env"
 INSTRUCTION_FILENAME = "instruction.md"
 CONTEXT_BUDGET_EXTENSION_FILENAME = "harbor-pi-context-budget.js"
-MCP_INTERFACE = "mcp:v1"
-"""The action interface of a task's MCP server, which Pi's MCP extension connects to."""
-MCP_TRANSPORTS = frozenset({"sse", "streamable-http"})
 MCP_EXTENSION_PATH = "/opt/harbor-pi/node_modules/pi-mcp-extension/src/index.ts"
 MCP_CONFIGURE_SCRIPT = Path(__file__).with_name("pi_configure_mcp.cjs")
 MCP_CONFIGURE_PATH = f"{INSTALLED_AGENT_DIR}/pi_configure_mcp.cjs"
@@ -301,10 +299,21 @@ export default function (pi) {
 
 
 class PiThinkingFormat(StrEnum):
-    """How Pi turns thinking on and off: the ``enable_thinking`` chat-template argument of the served model."""
+    """How Pi sends the served model's thinking level: the field its template reads.
+
+    A model whose template reads ``enable_thinking`` takes it as a chat-template argument. A teacher served with a
+    tokenizer mode that rejects chat-template arguments takes the top-level ``reasoning_effort`` field instead,
+    which Pi writes under its own name for that behavior, ``openai``.
+    """
 
     CHAT_TEMPLATE = "chat-template"
     QWEN_CHAT_TEMPLATE = "qwen-chat-template"
+    REASONING_EFFORT = "openai"
+
+
+REASONING_EFFORT_LEVELS: dict[str, str] = {"xhigh": "max", "max": "max"}
+"""Pi's extension thinking levels for a reasoning-effort endpoint: the provider's own maximum effort, which Pi
+sends in place of the level name. Pi only offers ``xhigh`` and ``max`` to a model that maps them."""
 
 
 class PiThinking(StrEnum):
@@ -316,6 +325,7 @@ class PiThinking(StrEnum):
     MEDIUM = "medium"
     HIGH = "high"
     XHIGH = "xhigh"
+    MAX = "max"
 
 
 @dataclass(frozen=True)
@@ -343,6 +353,7 @@ class PiOptions:
     setup_timeout: float | None = None
     relay_port: int = RELAY_PORT
     install: PiInstall | None = None
+    input_modalities: tuple[str, ...] = ("text",)
 
     def __post_init__(self) -> None:
         if not self.model:
@@ -381,6 +392,29 @@ class PiOptions:
             + "\n"
         )
 
+    def provider_compat(self) -> dict[str, Any]:
+        """Pi's compatibility settings for the served endpoint, by thinking format.
+
+        The chat-template formats write ``enable_thinking`` into ``chat_template_kwargs``, and such an endpoint
+        requires the reasoning field on a replayed assistant message. The reasoning-effort format sends the level
+        as the top-level ``reasoning_effort`` field and no chat-template arguments at all, and replays each
+        assistant message as the model sent it.
+        """
+        if self.thinking_format is PiThinkingFormat.REASONING_EFFORT:
+            return {
+                "supportsDeveloperRole": False,
+                "supportsReasoningEffort": True,
+                "requiresReasoningContentOnAssistantMessages": False,
+                "thinkingFormat": self.thinking_format.value,
+            }
+        return {
+            "supportsDeveloperRole": False,
+            "supportsReasoningEffort": False,
+            "requiresReasoningContentOnAssistantMessages": True,
+            "thinkingFormat": self.thinking_format.value,
+            "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}},
+        }
+
     def provider_document(self) -> dict[str, Any]:
         return {
             "providers": {
@@ -388,22 +422,21 @@ class PiOptions:
                     "baseUrl": "",
                     "api": "openai-completions",
                     "apiKey": API_KEY_ENV,
-                    "compat": {
-                        "supportsDeveloperRole": False,
-                        "supportsReasoningEffort": False,
-                        "requiresReasoningContentOnAssistantMessages": True,
-                        "thinkingFormat": self.thinking_format.value,
-                        "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}},
-                    },
+                    "compat": self.provider_compat(),
                     "models": [
                         {
                             "id": self.model,
                             "name": self.model,
                             "reasoning": True,
-                            "input": ["text"],
+                            "input": list(self.input_modalities),
                             "contextWindow": self.max_input_tokens,
                             "maxTokens": self.max_output_tokens,
                             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                            **(
+                                {"thinkingLevelMap": REASONING_EFFORT_LEVELS}
+                                if self.thinking_format is PiThinkingFormat.REASONING_EFFORT
+                                else {}
+                            ),
                         }
                     ],
                 }
@@ -462,9 +495,9 @@ class PiHarness(Harness):
         return self.harness.context_recovery
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
-        task_instruction(task)
+        task_instruction(task, agent="Pi")
         requirements = task.environment_requirements
-        servers = mcp_servers(requirements.tool_providers)
+        servers = pi_mcp_servers(requirements.tool_providers)
         others = {name: provider for name, provider in requirements.tool_providers.items() if name not in servers}
         self.harness.check(
             task.model_copy(
@@ -490,33 +523,16 @@ def pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> PiHarness:
     return PiHarness(AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.EXACT))
 
 
-def task_instruction(task: TaskSpec) -> str:
-    events = task.context.events
-    if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
-        raise UnsupportedTask("Pi requires one user instruction as the task context")
-    return events[0].content
-
-
-def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[str, Any]]:
+def pi_mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[str, Any]]:
     """Pi's MCP extension configuration of each ``mcp:v1`` provider, by name.
 
     Raises:
         UnsupportedTask: A provider's initial state is not an HTTP transport and URL.
     """
-    servers: dict[str, dict[str, Any]] = {}
-    for name, provider in providers.items():
-        if provider.action_interface != MCP_INTERFACE:
-            continue
-        state = provider.initial_state
-        if (
-            not isinstance(state, dict)
-            or state.keys() != {"transport", "url"}
-            or state["transport"] not in MCP_TRANSPORTS
-            or not isinstance(state["url"], str)
-        ):
-            raise UnsupportedTask(f"MCP server {name!r} must name an SSE or streamable HTTP transport and its URL")
-        servers[name] = {"transport": state["transport"], "lifecycle": "eager", "url": state["url"]}
-    return servers
+    return {
+        name: {"transport": server["transport"], "lifecycle": "eager", "url": server["url"]}
+        for name, server in mcp_servers(providers).items()
+    }
 
 
 def _relay_request_timeout(limits: RolloutLimits) -> float:
@@ -540,13 +556,13 @@ async def run_pi(
     Raises:
         UnsupportedTask: The task is not one user instruction.
     """
-    instruction = task_instruction(context.task)
+    instruction = task_instruction(context.task, agent="Pi")
     if context.machine is None:
         raise ValueError("Pi requires a task machine")
     agent = PiAgent(
         options,
         MachineEnvironment(context.machine, context.rollout_id),
-        mcp_servers(context.task.environment_requirements.tool_providers),
+        pi_mcp_servers(context.task.environment_requirements.tool_providers),
     )
     completed_turn = False
 
