@@ -24,6 +24,7 @@ from experiments.datakit.decontam.prepare_eval_corpus import _write_json, _write
 COVERAGE_VERSION = "atlas-benchmark-references-v1"
 COVERAGE_RELATIVE = f"datakit/decontam/evals/{COVERAGE_VERSION}"
 COVERAGE_MANIFEST = "_manifest.json"
+RECORD_ID_COLUMNS = ("task_id", "instance_id", "id")
 
 
 class TextPolicy(StrEnum):
@@ -171,7 +172,7 @@ def _field_text(value: Any) -> str:
 
 def _record_identifier(row: dict[str, Any], index: int, spec: dict[str, Any] | None) -> str:
     """Trace a record to its task: id columns first, then the TaskSpec payload."""
-    for column in ("task_id", "instance_id", "id"):
+    for column in RECORD_ID_COLUMNS:
         if row.get(column):
             return str(row[column])
     if spec is not None and spec.get("id"):
@@ -214,7 +215,7 @@ def _reference_rows(source: ReferenceSource) -> Iterator[dict[str, Any]]:
         if source.policy is not TextPolicy.PROBLEM:
             columns = (
                 source.policy.value,
-                *(name for name in ("task_id", "instance_id", "id", "benchmark") if name in parquet.schema_arrow.names),
+                *(name for name in (*RECORD_ID_COLUMNS, "benchmark") if name in parquet.schema_arrow.names),
             )
         for batch in parquet.iter_batches(batch_size=32, columns=columns):
             yield from batch.to_pylist()
@@ -260,12 +261,15 @@ def prepare_references(output_root: str, sources: tuple[ReferenceSource, ...]) -
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-root", default=prefix_join(marin_prefix(), COVERAGE_RELATIVE))
+    parser.add_argument("--output-root")
     parser.add_argument("--source-catalog", nargs=2, metavar=("URI", "SHA256"))
     args = parser.parse_args()
+    default_root = prefix_join(marin_prefix(), COVERAGE_RELATIVE)
+    if args.source_catalog and (not args.output_root or args.output_root.rstrip("/") == default_root.rstrip("/")):
+        parser.error("--source-catalog requires an --output-root distinct from the built-in coverage release")
     configure_logging(logging.INFO)
     sources = load_reference_catalog(*args.source_catalog) if args.source_catalog else reference_catalog()
-    prepare_references(args.output_root, sources)
+    prepare_references(args.output_root or default_root, sources)
 
 
 if __name__ == "__main__":

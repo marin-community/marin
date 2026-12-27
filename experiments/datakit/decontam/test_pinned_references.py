@@ -35,6 +35,7 @@ from experiments.datakit.decontam.pinned_references import (
 
 SAMPLES = json.loads(Path(__file__).with_name("fixtures").joinpath("reference_samples.json").read_text())
 SOURCES = reference_catalog()
+TASK_SOURCE = next(source for source in SOURCES if source.name == "micro210-gsm8k-0shot")
 
 
 @pytest.fixture(scope="module")
@@ -75,7 +76,7 @@ def test_benchmark_problem_copy_reaches_stage_two(name, stage_one_candidates):
 
 
 def test_published_eval_tasks_supply_only_prompt_text(tmp_path, monkeypatch):
-    source = next(source for source in SOURCES if source.name == "micro210-gsm8k-0shot")
+    source = TASK_SOURCE
     sample = SAMPLES[source.name]
     raw = tmp_path / "tasks.parquet"
     pq.write_table(pa.Table.from_pylist([{"task_id": "benchmark-row", "task_json": sample["row"]["task_spec"]}]), raw)
@@ -103,7 +104,7 @@ def test_published_eval_tasks_supply_only_prompt_text(tmp_path, monkeypatch):
 
 
 def test_empty_configured_family_does_not_publish_manifest(tmp_path, monkeypatch):
-    source = next(source for source in SOURCES if source.name == "micro210-gsm8k-0shot")
+    source = TASK_SOURCE
     raw = tmp_path / "input.parquet"
     pq.write_table(pa.Table.from_pylist([SAMPLES[source.name]["row"]]), raw)
     source = replace(
@@ -119,7 +120,7 @@ def test_empty_configured_family_does_not_publish_manifest(tmp_path, monkeypatch
 
 
 def test_changed_reference_bytes_are_rejected_before_the_item_table_is_built(tmp_path, monkeypatch):
-    source = next(source for source in SOURCES if source.name == "micro210-gsm8k-0shot")
+    source = TASK_SOURCE
     raw = tmp_path / "input.parquet"
     pq.write_table(pa.Table.from_pylist([SAMPLES[source.name]["row"]]), raw)
     source = replace(
@@ -139,7 +140,7 @@ def test_changed_reference_bytes_are_rejected_before_the_item_table_is_built(tmp
 
 
 def test_source_pin_update_cannot_reuse_sealed_reference_release(tmp_path, monkeypatch):
-    source = next(source for source in SOURCES if source.name == "micro210-gsm8k-0shot")
+    source = TASK_SOURCE
     raw = tmp_path / "input.parquet"
     pq.write_table(pa.Table.from_pylist([SAMPLES[source.name]["row"]]), raw)
     source = replace(

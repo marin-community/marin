@@ -48,7 +48,6 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 CONVERTER_VERSION = "5"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
-SYNTH_FAMILY = "taskforge-synth"
 SUPPORTED_JUDGE_RUBRICS = frozenset({RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_REFERENCE})
 TAGS = ("rlvr", "synthetic", "taskforge")
 IDENTITY_REASON = "release row identity replaces the Taskforge task identity"
