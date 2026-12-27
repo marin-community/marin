@@ -509,6 +509,13 @@ JUDGE_SPEC_ID_PREFIX = "sha256:"
 JUDGE_SPEC_ID_VERSION = 1
 
 
+def valid_chat_template_kwargs(kwargs: object) -> bool:
+    """Whether ``kwargs`` is a chat-template argument mapping of strings to strings or booleans."""
+    return isinstance(kwargs, dict) and all(
+        isinstance(key, str) and isinstance(value, str | bool) for key, value in kwargs.items()
+    )
+
+
 def judge_spec_id(spec: JudgeSpec) -> str:
     """Content hash of ``spec``'s serving identity, rubric template and request sampling.
 
@@ -537,6 +544,7 @@ def judge_spec_id(spec: JudgeSpec) -> str:
             "prompt_format": spec.prompt_format.value,
             "response_format": spec.response_format,
             "label_scores": spec.label_scores,
+            "label_metrics": spec.label_metrics,
             "label_scan": spec.label_scan,
             "label_field": spec.label_field,
             "label_case": spec.label_case,
@@ -546,9 +554,11 @@ def judge_spec_id(spec: JudgeSpec) -> str:
             "strip_reasoning_blocks": spec.strip_reasoning_blocks,
             "completion_policy": spec.completion_policy.value,
             "exact_gate": spec.exact_gate,
+            "exact_gate_label": spec.exact_gate_label,
             "empty_output": spec.empty_output.value,
             "parse_attempts": spec.parse_attempts,
             "max_turns": spec.max_turns,
+            "context_char_limit": spec.context_char_limit,
             "max_completion_tokens": spec.max_completion_tokens,
             "incomplete_retry_tokens": spec.incomplete_retry_tokens,
         },

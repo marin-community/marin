@@ -15,8 +15,8 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 
-from marin.evaluation.model_config import ModelConfig, ServeConfig
-from verifyit.spec import JudgeSpec, judge_spec_id
+from marin.evaluation.model_config import ModelConfig, ServeConfig, artifact_pin
+from verifyit.spec import JudgeSpec, judge_spec_id, valid_chat_template_kwargs
 
 from experiments.evaluation.judge_config import JudgeConfig
 
@@ -46,9 +46,9 @@ def judge_spec(identity: ModelConfig | JudgeConfig, rubric: JudgeSpec) -> JudgeS
     ``chat_template_kwargs`` and context window. A hosted judge contributes its provider and model
     id. Sampling always comes from ``rubric``; the serving configuration never supplies it.
 
-    The completion budget and context character limit are bounded by the served
-    ``max_model_len`` when the model declares one. A served model must apply a chat template and
-    pin a weight revision or export identity.
+    The completion budget is bounded by the served ``max_model_len`` when the model declares one,
+    and the spec pins that window. A served model must apply a chat template and pin a weight
+    revision or export identity.
     """
     if isinstance(identity, ModelConfig):
         serving = _served_identity(identity)
@@ -60,12 +60,8 @@ def judge_spec(identity: ModelConfig | JudgeConfig, rubric: JudgeSpec) -> JudgeS
         raise TypeError(f"judge identity must be a ModelConfig or JudgeConfig, not {type(identity).__name__}")
 
     max_completion_tokens = rubric.max_completion_tokens
-    context_char_limit = rubric.context_char_limit
     if serving.max_model_len:
         max_completion_tokens = min(max_completion_tokens, serving.max_model_len)
-        # One character per token is a conservative bound: a context this size tokenizes to
-        # fewer tokens than the window, leaving room for the reply.
-        context_char_limit = min(context_char_limit, serving.max_model_len)
         if rubric.incomplete_retry_tokens > serving.max_model_len:
             raise ValueError(
                 f"{serving.model} allows {rubric.incomplete_retry_tokens} retry tokens, above its "
@@ -84,7 +80,6 @@ def judge_spec(identity: ModelConfig | JudgeConfig, rubric: JudgeSpec) -> JudgeS
         api=api,
         max_model_len=serving.max_model_len,
         max_completion_tokens=max_completion_tokens,
-        context_char_limit=context_char_limit,
     )
     return replace(bound, judge_spec_id=judge_spec_id(bound))
 
@@ -92,9 +87,7 @@ def judge_spec(identity: ModelConfig | JudgeConfig, rubric: JudgeSpec) -> JudgeS
 def _served_identity(model: ModelConfig) -> ServingIdentity:
     if not model.apply_chat_template:
         raise ValueError(f"{model.name} serves completions without a chat template and cannot grade as a judge")
-    revision = model.revision or model.identity
-    if not revision:
-        raise ValueError(f"{model.name} must pin a revision or export identity to bind a judge")
+    revision = artifact_pin(model)
     if model.serve.max_model_len is not None and model.serve.max_model_len < 1:
         raise ValueError(f"{model.name} declares a nonpositive serve.max_model_len")
     quantization, dtype = _declared_precision(model.serve)
@@ -162,8 +155,6 @@ def _agent_chat_template_kwargs(model: ModelConfig) -> dict[str, str | bool]:
     if not isinstance(extra_body, dict):
         raise ValueError(f"{model.name} agent extra_body must be a JSON object")
     kwargs = extra_body.get("chat_template_kwargs", {})
-    if not isinstance(kwargs, dict) or any(
-        not isinstance(key, str) or not isinstance(value, str | bool) for key, value in kwargs.items()
-    ):
+    if not valid_chat_template_kwargs(kwargs):
         raise ValueError(f"{model.name} agent chat_template_kwargs must map strings to strings or booleans")
     return dict(kwargs)

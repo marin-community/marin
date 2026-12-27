@@ -14,7 +14,6 @@ from verifyit.modes.grade_ifeval import resolve_checks
 from verifyit.modes.ifeval import Check
 from verifyit.reasoning_markup import REASONING_DELIMITERS
 from verifyit.spec import (
-    JUDGE_SPEC_ID_PREFIX,
     RUBRIC_ANSWERS,
     RUBRIC_CHECKLIST,
     RUBRIC_LABELS,
@@ -30,6 +29,7 @@ from verifyit.spec import (
     StripOuterWhitespace,
     StripReasoningBlocks,
     judge_spec_id,
+    valid_chat_template_kwargs,
 )
 
 ANSWERS_FIELDS = frozenset({"question", "references", "candidate"})
@@ -61,9 +61,7 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
     top_p = spec.sampling.top_p
     if top_p is not None and (type(top_p) not in (int, float) or not 0 < top_p <= 1):
         raise InvalidTask("judge top_p must be finite and between zero and one")
-    if not isinstance(spec.chat_template_kwargs, dict) or any(
-        not isinstance(key, str) or not isinstance(value, str | bool) for key, value in spec.chat_template_kwargs.items()
-    ):
+    if not valid_chat_template_kwargs(spec.chat_template_kwargs):
         raise InvalidTask("judge chat template options must map strings to strings or booleans")
     if spec.chat_template_kwargs and spec.api != "chat_completions":
         raise InvalidTask("chat template options require Chat Completions")
@@ -79,12 +77,8 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
             raise InvalidTask(f"judge {name} must be a string")
     if type(spec.max_model_len) is not int or spec.max_model_len < 0:
         raise InvalidTask("judge max_model_len must be a nonnegative integer")
-    if spec.judge_spec_id:
-        expected = judge_spec_id(spec)
-        if spec.judge_spec_id != expected:
-            raise InvalidTask("judge spec id does not match the bound serving identity, rubric and sampling")
-        if not spec.judge_spec_id.startswith(JUDGE_SPEC_ID_PREFIX):
-            raise InvalidTask("judge spec id must be a content hash")
+    if spec.judge_spec_id and spec.judge_spec_id != judge_spec_id(spec):
+        raise InvalidTask("judge spec id does not match the bound serving identity, rubric and sampling")
     if not isinstance(spec.completion_policy, JudgeCompletionPolicy):
         raise InvalidTask("Unknown judge completion policy")
     if not isinstance(spec.prompt_format, JudgePromptFormat):
