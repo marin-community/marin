@@ -17,6 +17,7 @@ Uploads the arrays as a W&B artifact.
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -46,6 +47,7 @@ from experiments.grug.fast_track.model import (
     ACT_MLP_PRE,
     ROUTED_INPUT_KEY,
     SHARED_PRE_KEY,
+    SharedExpertPlacement,
     Transformer,
     _stack_layer_indices,
 )
@@ -285,7 +287,9 @@ def main() -> None:
     parser.add_argument("--batch", type=int, default=16)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    cfg = model_config()
+    # Run 3 pins the shared experts under the EP dispatch (``overlap``), which does not report their
+    # pre-activations; every placement computes the same function.
+    cfg = dataclasses.replace(model_config(), moe_shared_placement=SharedExpertPlacement.FUSED)
     mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1, model_axis_size=1)
     tokens, segments = packed_sequences(args.sequences, cfg.max_seq_len)
     print(f"tokens {tokens.shape}, documents per sequence {np.mean(segments.max(axis=1) + 1):.1f}", flush=True)
