@@ -93,6 +93,7 @@ class Route:
     concurrency: int
     handoff: bool = False
     sandbox_account: str | None = None
+    canary: bool = False
 
     @property
     def prefix(self) -> str:
@@ -495,6 +496,7 @@ def run_pass(
     save_reservation()
     route_reports = []
     for route in routes:
+        route_canary = canary or route.canary
         queue_state = queue_reports.get(route.teacher)
         load = read_route_load(client, log, route, now)
         if load is not None and load.waiting > 0 and load.running > 0:
@@ -524,7 +526,7 @@ def run_pass(
             decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
         if decision.start is not None and max_streams is not None and len(active) >= max_streams:
             decision = StreamDecision("pilot_stream_limit")
-        if decision.start is not None and canary:
+        if decision.start is not None and route_canary:
             history = client.list_jobs(prefix=f"{parent}/{route.prefix}")
             if owned_jobs(history, route, parent):
                 decision = StreamDecision("canary_submitted")
@@ -552,7 +554,7 @@ def run_pass(
                 "sources": queue_state.sources,
                 "account": account,
                 "concurrency": route.concurrency,
-                "canary": canary,
+                "canary": route_canary,
                 "leased_before_submit": queue_state.all_leases,
                 "unclaimed_tasks": queue_state.unclaimed_tasks,
                 "reason": decision.reason,
@@ -575,7 +577,7 @@ def run_pass(
                     },
                     queue_state.sources,
                     str(handoff_marker) if route.handoff else None,
-                    canary=canary,
+                    canary=route_canary,
                 )
             record(directory, "actions", action, dry_run=dry_run)
         route_reports.append(
