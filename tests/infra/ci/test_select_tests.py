@@ -407,6 +407,43 @@ def test_changed_helper_module_forces_full_scope(tmp_path: Path) -> None:
     assert result.direct_tests == {}
 
 
+def test_hub_yaml_selects_both_config_readers(tmp_path: Path) -> None:
+    hub = "lib/iris/tests/cluster/backends/test_config.py"
+    policy = "infra/control-plane/tests/test_control_plane.py"
+    write(tmp_path, hub)
+    write(tmp_path, policy)
+
+    for select in (select_changed_tests, select_local_tests):
+        matrix = select(["lib/iris/config/marin.yaml"], tmp_path).matrix
+        assert hub in leg_paths(matrix, "iris")
+        assert leg_paths(matrix, "iac") == [policy]
+        stack = select(["infra/control-plane/Pulumi.cw-us-east-02a.yaml"], tmp_path).matrix
+        assert leg_paths(stack, "iac") == [policy]
+        assert scopes_in(stack) == {"iac"}
+
+
+def test_spoke_yaml_selects_cluster_and_provisioning_tests(tmp_path: Path) -> None:
+    pods = "lib/iris/tests/cluster/backends/k8s/test_coreweave.py"
+    pools = "infra/pulumi/tests/test_nodepools.py"
+    policy = "infra/control-plane/tests/test_control_plane.py"
+    for test in (pods, pools, policy):
+        write(tmp_path, test)
+
+    east = select_matrix(["lib/iris/config/cw-us-east-02a.yaml"], tmp_path)
+    assert leg_paths(east, "iris") == [pods]
+    assert set(leg_paths(east, "iac")) == {pools, policy}
+    reno = select_matrix(["lib/iris/config/cw-rno2a.yaml"], tmp_path)
+    assert leg_paths(reno, "iac") == [pools]
+
+
+def test_new_iris_cluster_selects_forwarding_check_without_selecting_docs(tmp_path: Path) -> None:
+    forwarding = "lib/iris/tests/cluster/controller/test_observability_rows.py"
+    write(tmp_path, forwarding)
+    matrix = select_matrix(["lib/iris/config/cw-new.yaml"], tmp_path)
+    assert leg_paths(matrix, "iris") == [forwarding]
+    assert not select_matrix(["lib/iris/config/README.md"], tmp_path)
+
+
 @pytest.mark.parametrize(
     "path", [".github/workflows/ops-codehealth-refinement.yaml", ".github/actions/launch-loom-run/action.yaml"]
 )
