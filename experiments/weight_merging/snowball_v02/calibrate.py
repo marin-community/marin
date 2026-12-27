@@ -19,13 +19,14 @@ import httpx
 import numpy as np
 from huggingface_hub import hf_hub_download
 from iris.rpc import job_pb2
+from levanter.model_cache import DEFAULT_COMPLETE_MARKER
 from marin.evaluation.hardware import default_platform
 from marin.evaluation.model_config import load_model_config
 from marin.evaluation.serving_config import inference_config_for_model
 from marin.external_dependencies import VLLM_GPU_RELEASE
 from marin.inference.iris import remote_inference
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.importers.genomeqa import EVAL_REPO, EVAL_REVISION, read_genomeqa
 from taskcompendium.pipeline.sources import raw_input_sha256
@@ -42,12 +43,19 @@ from experiments.post_training.task_curation.datasets.finedna.genomeqa_overlap i
     holdouts,
     training_rows,
 )
-from experiments.weight_merging.snowball_v02.merge import CLUSTER, EXPERTS, LAYERS, ROUTING, V02, wait_for_artifact
+from experiments.weight_merging.snowball_v02.merge import (
+    CLUSTER,
+    EXPERTS,
+    LAYERS,
+    PROMPTS_PER_DOMAIN,
+    ROUTING,
+    V02,
+    wait_for_artifact,
+)
 
 GPQA_REPO = "Idavidrein/gpqa"
 GPQA_FILE = "gpqa_diamond.csv"
 SCIENCE_REPO = "m-a-p/SuperGPQA"
-PROMPTS_PER_DOMAIN = 200
 TOP_K = 4
 logger = logging.getLogger(__name__)
 
@@ -171,7 +179,7 @@ def prompt_route_counts(client: httpx.Client, endpoint, prompt: Prompt) -> tuple
 
 
 def capture_routes(pools: dict[str, list[Prompt]], sources: dict, output: str, name: str) -> None:
-    wait_for_artifact(f"{V02.path}/.cache_metadata.json")
+    wait_for_artifact(prefix_join(V02.path, DEFAULT_COMPLETE_MARKER))
     config = load_model_config(Path(__file__).with_name("serve.yaml"))
     model = replace(
         config,

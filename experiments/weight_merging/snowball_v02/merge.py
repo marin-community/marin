@@ -12,21 +12,21 @@ from dataclasses import dataclass
 from functools import partial
 
 import torch
+from levanter.model_cache import DEFAULT_COMPLETE_MARKER
 from marin.merging.arithmetic import MergeMethod, MergeParameters, task_vector_update
 from marin.merging.checkpoint import CheckpointReader, CheckpointSource
 from marin.merging.constrained import TensorSupport, changed_elements, export_constrained, finalize_constrained_export
-from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.weight_merging.supports import EXPERT_NAME, routed_support
 
 ROOT = "s3://marin-rno2a/marin/checkpoints/snowball/v02-merge-20261226"
 CLUSTER = "cw-rno2a"
-V02 = CheckpointSource(f"{ROOT}/inputs/v02", "b6bec6aa5681a117ac511ed92538df652684c877")
-OCT05 = CheckpointSource(f"{ROOT}/inputs/1005", "ac60d9401820953943f5a56e06f36e13c86b12d6")
+V02 = CheckpointSource(prefix_join(ROOT, "inputs/v02"), "b6bec6aa5681a117ac511ed92538df652684c877")
+OCT05 = CheckpointSource(prefix_join(ROOT, "inputs/1005"), "ac60d9401820953943f5a56e06f36e13c86b12d6")
 ARM_A = CheckpointSource(
-    f"{ROOT}/inputs/arm-a",
+    prefix_join(ROOT, "inputs/arm-a"),
     "d8bb05e65575df3270af16e842b883a6ec445ed7",
 )
 ARM_A_ORIGINAL = "s3://marin-rno2a/marin/checkpoints/snowball/packed-longctx-swap-262k-16node/2026.12.19.1/hf/step-654"
@@ -36,7 +36,8 @@ LAYERS = 26
 EXPERTS = 256
 ACTIVE_EXPERTS = 24
 SALIENT_EXPERTS = 12
-ROUTING = f"{ROOT}/provenance/routing.json"
+ROUTING = prefix_join(ROOT, "provenance/routing.json")
+PROMPTS_PER_DOMAIN = 200
 logger = logging.getLogger(__name__)
 
 
@@ -64,9 +65,9 @@ RECIPES = {
 
 
 def wait_for_artifact(url: str) -> None:
-    fs, path = filesystem_for(url)
+    artifact = StoragePath(url)
     logger.info("Waiting for %s", url)
-    while not fs.exists(path):
+    while not artifact.exists():
         time.sleep(30)
 
 
@@ -97,10 +98,11 @@ def tensor_layout(headers: dict) -> dict:
 
 
 def activation_support(layout: dict) -> tuple[tuple[TensorSupport, ...], dict[int, set[int]]]:
+    """Return routed support and the subset of experts receiving the layer multiplier."""
     wait_for_artifact(ROUTING)
-    fs, path = filesystem_for(ROUTING)
-    routing = json.loads(fs.cat_file(path))
-    if routing["anchor_revision"] != V02.revision or routing["prompt_counts"] != {"genomeqa": 200, "science": 200}:
+    routing = json.loads(StoragePath(ROUTING).read_text())
+    expected_counts = dict.fromkeys(("genomeqa", "science"), PROMPTS_PER_DOMAIN)
+    if routing["anchor_revision"] != V02.revision or routing["prompt_counts"] != expected_counts:
         raise ValueError("Calibration provenance does not match this run")
     rows = {}
     salient = {}
@@ -207,13 +209,13 @@ def transform(
 
 def run(variant: str) -> None:
     recipe = RECIPES[variant]
-    wait_for_artifact(f"{V02.path}/.cache_metadata.json")
-    wait_for_artifact(f"{OCT05.path}/.cache_metadata.json")
+    wait_for_artifact(prefix_join(V02.path, DEFAULT_COMPLETE_MARKER))
+    wait_for_artifact(prefix_join(OCT05.path, DEFAULT_COMPLETE_MARKER))
     base = CheckpointReader(V02)
     october = CheckpointReader(OCT05)
     arm = None
     if "undo" in recipe.directions:
-        wait_for_artifact(f"{ARM_A.path}/.cache_metadata.json")
+        wait_for_artifact(prefix_join(ARM_A.path, DEFAULT_COMPLETE_MARKER))
         arm = CheckpointReader(ARM_A)
     headers = checkpoint_headers(base)
     layout = tensor_layout(headers)
@@ -234,8 +236,8 @@ def run(variant: str) -> None:
 
     salient = {}
     if recipe.density < 1:
-        support = routed_support(headers, cap=0.25, seed=0)
         support_cap, change_cap = 0.25, 0.05 if variant == "m1-e" else 0.10
+        support = routed_support(headers, cap=support_cap, seed=0)
     elif recipe.salient > 1:
         support, salient = activation_support(layout)
         support_cap, change_cap = 0.10, 0.10
@@ -257,7 +259,7 @@ def run(variant: str) -> None:
     logger.info("Verified parent checkpoint layouts, with %d supported tensors for %s", len(support), variant)
 
     blocks = {}
-    output = f"{ROOT}/{variant}"
+    output = prefix_join(ROOT, variant)
     audit = export_constrained(
         base,
         output,
@@ -290,7 +292,7 @@ def run(variant: str) -> None:
         calibration=ROUTING if salient else None,
         frozen_dtype_differences=frozen_dtype_differences,
     )
-    finalize_constrained_export(audit, f"{ROOT}/provenance/{variant}.json")
+    finalize_constrained_export(audit, prefix_join(ROOT, f"provenance/{variant}.json"))
     logger.info("%s passed readback: %.6f%% changed", variant, audit["changed_percent"])
 
 

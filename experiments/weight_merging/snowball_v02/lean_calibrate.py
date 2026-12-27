@@ -17,8 +17,9 @@ from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 impo
     REPO,
     REVISION,
 )
-from experiments.weight_merging.snowball_v02.calibrate import PROMPTS_PER_DOMAIN, Prompt, capture_routes, digest
+from experiments.weight_merging.snowball_v02.calibrate import Prompt, capture_routes, digest
 from experiments.weight_merging.snowball_v02.lean_merge import LEAN_ROUTING
+from experiments.weight_merging.snowball_v02.merge import PROMPTS_PER_DOMAIN
 
 TRACES_PER_ITERATION = PROMPTS_PER_DOMAIN // len(ITERATIONS)
 MAX_TURNS = 8

@@ -15,25 +15,27 @@ import numpy as np
 from evalrecords.records import RunStatus, read_record, record_path
 from evalrecords.rollout_results import benchmark_scores
 from finestore.reader import ReadView
-from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from experiments.weight_merging.snowball_v02.evaluate import EVALUATIONS, RECORDS
-from experiments.weight_merging.snowball_v02.merge import RECIPES, ROOT, V02, wait_for_artifact
+from experiments.weight_merging.snowball_v02.evaluate import EVALUATION_TRIALS, EVALUATIONS, RECORDS
+from experiments.weight_merging.snowball_v02.merge import ACTIVE_EXPERTS, RECIPES, ROOT, V02, wait_for_artifact
 
-EXPECTED_TRIALS = dict(zip(EVALUATIONS, (5200, 594, 100, 200), strict=True))
+EXPECTED_TRIALS = EVALUATION_TRIALS
 METHODS = {
     "control": "Pinned v0.2 re-serve",
-    "m1-a": "Rewind at 0.15",
-    "m1-b": "Rewind at 0.30",
-    "m1-c": "Inverse Arm A at 0.25",
-    "m1-d": "Inverse Arm A at 0.50",
-    "m1-e": "DARE-linear inverse Arm A",
-    "m1-f": "Routing top 24, inverse Arm A at 1.0 / salient multiplier 1.5",
-    "m1-g": "Routing top 24, inverse Arm A at 1.5 / salient multiplier 2.0",
-    "m1-ties": "Two-delta DARE-TIES, scale 0.10",
+    **{name: f"Rewind at {RECIPES[name].scale:.2f}" for name in ("m1-a", "m1-b")},
+    **{name: f"Inverse Arm A at {RECIPES[name].scale:.2f}" for name in ("m1-c", "m1-d")},
+    "m1-e": f"DARE-linear inverse Arm A, scale {RECIPES['m1-e'].scale:.2f}",
+    **{
+        name: f"Routing top {ACTIVE_EXPERTS}, inverse Arm A at {recipe.scale} / salient multiplier {recipe.salient}"
+        for name, recipe in RECIPES.items()
+        if recipe.salient > 1
+    },
+    "m1-ties": f"Two-delta DARE-TIES, scale {RECIPES['m1-ties'].scale:.2f}",
 }
 BOOTSTRAPS = 10000
+BOOTSTRAP_BATCH = 100
 type Trial = tuple[str, str, int]
 type Trials = dict[Trial, tuple[float, float]]
 logger = logging.getLogger(__name__)
@@ -68,6 +70,7 @@ def archive_trials(prefix: str, run_id: str, family: str, *, expected: int | Non
 
 
 def bootstrap(trials: Trials, control: Trials | None) -> Estimate:
+    """Estimate a score or a paired delta with item-clustered percentile intervals."""
     names = sorted(trials.keys() if control is None else trials.keys() & control.keys())
     if not names:
         raise ValueError("No common scored trials for paired inference")
@@ -86,8 +89,8 @@ def bootstrap(trials: Trials, control: Trials | None) -> Estimate:
     count = len(observations)
     rng = np.random.default_rng(20261226)
     samples = []
-    for start in range(0, BOOTSTRAPS, 100):
-        indices = rng.integers(0, count, size=(min(100, BOOTSTRAPS - start), count))
+    for start in range(0, BOOTSTRAPS, BOOTSTRAP_BATCH):
+        indices = rng.integers(0, count, size=(min(BOOTSTRAP_BATCH, BOOTSTRAPS - start), count))
         sums = observations[indices].sum(axis=1)
         samples.extend(sums[:, 0] / sums[:, 1])
     low, high = np.percentile(samples, [2.5, 97.5])
@@ -108,18 +111,16 @@ def cell(score: Estimate, delta: Estimate | None, expected: int) -> str:
 
 
 def read_json(url: str) -> dict | list:
-    fs, path = filesystem_for(url)
-    return json.loads(fs.cat_file(path))
+    return json.loads(StoragePath(url).read_text())
 
 
 def wait_for_records(variants: tuple[str, ...]) -> None:
-    wait_for_artifact(f"{ROOT}/provenance/control.json")
+    wait_for_artifact(prefix_join(ROOT, "provenance/control.json"))
     pending = set(variants)
     while pending:
         for variant in sorted(pending):
-            launch_url = f"{RECORDS}/launch/{variant}.json"
-            fs, path = filesystem_for(launch_url)
-            if not fs.exists(path):
+            launch_url = prefix_join(RECORDS, f"launch/{variant}.json")
+            if not StoragePath(launch_url).exists():
                 continue
             records = {
                 name: record_path(group["records_prefix"], run_id)
@@ -128,8 +129,7 @@ def wait_for_records(variants: tuple[str, ...]) -> None:
             }
             if records.keys() != set(EVALUATIONS):
                 continue
-            urls = [filesystem_for(url) for url in records.values()]
-            if not all(record_fs.exists(record_key) for record_fs, record_key in urls):
+            if not all(StoragePath(url).exists() for url in records.values()):
                 continue
             failed = {
                 name: record.status
@@ -152,15 +152,19 @@ def summarize(variants: tuple[str, ...]) -> str:
     sources = []
     control = {}
     candidates = []
-    verified = read_json(f"{ROOT}/provenance/control.json")
+    verified = read_json(prefix_join(ROOT, "provenance/control.json"))
     if verified["revision"] != V02.revision or len(verified["files"]) != 50:
         raise ValueError("The control byte verification does not match the pinned checkpoint")
     for variant in ("control", *variants):
-        launch = read_json(f"{RECORDS}/launch/{variant}.json")
+        launch = read_json(prefix_join(RECORDS, f"launch/{variant}.json"))
         run_index = {
             name: (group["records_prefix"], run_id) for group in launch for name, run_id in group["runs"].items()
         }
-        changed = 0.0 if variant == "control" else read_json(f"{ROOT}/provenance/{variant}.json")["changed_percent"]
+        changed = (
+            0.0
+            if variant == "control"
+            else read_json(prefix_join(ROOT, f"provenance/{variant}.json"))["changed_percent"]
+        )
         cells = []
         deltas = {}
         for family in EVALUATIONS:
@@ -225,8 +229,7 @@ def main() -> None:
     if args.wait:
         wait_for_records(("control", *variants))
     report = summarize(variants)
-    fs, path = filesystem_for(f"{RECORDS}/RESULTS.md")
-    fs.pipe_file(path, report.encode())
+    StoragePath(prefix_join(RECORDS, "RESULTS.md")).write_text(report)
     for line in report.splitlines():
         print(f"RESULTS_MD {line}", flush=True)
 

@@ -14,6 +14,8 @@ import yaml
 
 WATCHDOG = Path.home() / "Documents/experiments/active/job-watchdog"
 WATCHDOG_WORKTREE = Path.home() / "Documents/marin-worktrees/job-watchdog"
+USER_PREFIX = "/benfeuer/"
+LANE_PREFIX = "sv02m-"
 
 
 def main() -> None:
@@ -21,7 +23,7 @@ def main() -> None:
     parser.add_argument("roots", nargs="+")
     parser.add_argument("--owner", required=True)
     args = parser.parse_args()
-    if any(not root.startswith("/benfeuer/sv02m-") for root in args.roots):
+    if any(not root.startswith(USER_PREFIX + LANE_PREFIX) for root in args.roots):
         raise ValueError("Expected a Snowball v0.2 campaign root")
     registry = WATCHDOG / "registry.yaml"
     with (WATCHDOG / "registry.lock").open("a") as lock:
@@ -31,7 +33,7 @@ def main() -> None:
         ids = {entry["id"] for entry in data["entries"]}
         additions = []
         for root in dict.fromkeys(args.roots):
-            job_id = root.removeprefix("/benfeuer/")
+            job_id = root.removeprefix(USER_PREFIX)
             if job_id in ids:
                 continue
             source = {"cluster": "marin", "job": root}
@@ -39,7 +41,7 @@ def main() -> None:
                 {
                     "id": job_id,
                     "owner": args.owner,
-                    "description": f"Snowball v0.2 knowledge merge campaign, {job_id.removeprefix('sv02m-')}",
+                    "description": f"Snowball v0.2 merge campaign, {job_id.removeprefix(LANE_PREFIX)}",
                     "iris": source,
                     "probe": {"type": "iris_task_states", **source},
                 }
@@ -60,7 +62,7 @@ def main() -> None:
         path = Path(directory)
         selected = {
             **data,
-            "entries": [entry for entry in data["entries"] if entry["id"].startswith("sv02m-")],
+            "entries": [entry for entry in data["entries"] if entry["id"].startswith(LANE_PREFIX)],
         }
         scoped = path / "registry.yaml"
         scoped.write_text(yaml.safe_dump(selected))

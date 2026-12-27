@@ -7,16 +7,18 @@ import argparse
 import json
 import logging
 import time
-from dataclasses import replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from fray.types import JobTags
 from iris.client.client import iris_ctx
 from iris.resources.state import JobState, is_job_finished
 from iris.rpc import job_pb2
+from levanter.model_cache import DEFAULT_COMPLETE_MARKER
 from marin.evaluation.model_config import load_model_config
-from rigging.filesystem.buckets import filesystem_for
+from marin.merging.checkpoint import INCOMPLETE_NAME
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.evaluation.launch import launch_group
 from experiments.evaluation.policy.identity import CheckoutState
@@ -26,7 +28,8 @@ from experiments.weight_merging.snowball_v02.followup import FAMILIES
 from experiments.weight_merging.snowball_v02.lean_merge import RECIPES as LEAN_RECIPES
 from experiments.weight_merging.snowball_v02.merge import CLUSTER, RECIPES, ROOT, V02, wait_for_artifact
 
-EVALUATIONS = ("genomeqa", "gpqa-diamond", "swebench-multilingual", "ds-1000")
+EVALUATION_TRIALS = {"genomeqa": 5200, "gpqa-diamond": 594, "swebench-multilingual": 100, "ds-1000": 200}
+EVALUATIONS = tuple(EVALUATION_TRIALS)
 SECRET_REFS = ("secret/tasks/users/me/evals",)
 RECORDS = "s3://marin-rno2a/marin/experiments/snowball-v02-merge-20261226/evals"
 FOLLOWUP_VARIANTS = (
@@ -36,22 +39,34 @@ FOLLOWUP_VARIANTS = (
 logger = logging.getLogger(__name__)
 
 
-def run(variant: str, checkout: CheckoutState) -> None:
+@dataclass(frozen=True)
+class LaunchManifest:
+    job: str
+    records_prefix: str
+    runs: dict[str, str]
+
+
+def checkpoint_for_variant(variant: str) -> str:
     if variant == "control":
-        wait_for_artifact(f"{V02.path}/.cache_metadata.json")
-        model_path = V02.path
-    else:
-        wait_for_artifact(f"{ROOT}/provenance/{variant}.json")
-        model_path = f"{ROOT}/{variant}"
-        marker_fs, marker_path = filesystem_for(f"{model_path}/.merge-incomplete")
-        while marker_fs.exists(marker_path):
-            time.sleep(2)
+        wait_for_artifact(prefix_join(V02.path, DEFAULT_COMPLETE_MARKER))
+        return V02.path
+    wait_for_artifact(prefix_join(ROOT, f"provenance/{variant}.json"))
+    model_path = prefix_join(ROOT, variant)
+    marker = StoragePath(prefix_join(model_path, INCOMPLETE_NAME))
+    while marker.exists():
+        time.sleep(2)
+    return model_path
+
+
+def run(variant: str, checkout: CheckoutState) -> None:
     config = load_model_config(Path(__file__).with_name("serve.yaml"))
+    if config.revision != V02.revision:
+        raise ValueError("Serving config and control staging revisions differ")
     model = prepare_model(
         replace(
             config,
             name=f"sv02m-{variant}",
-            location=model_path,
+            location=checkpoint_for_variant(variant),
             revision=None,
             tokenizer=config.location,
             tokenizer_revision=config.revision,
@@ -78,19 +93,18 @@ def run(variant: str, checkout: CheckoutState) -> None:
     client = iris_ctx().client
     groups = []
     manifest = []
-    fs, path = filesystem_for(f"{RECORDS}/launch/{variant}.json")
+    path = StoragePath(prefix_join(RECORDS, f"launch/{variant}.json"))
     for batch in plan.batches:
         group = launch_group(replace(batch, submission_cluster=CLUSTER), client)
         groups.append(group)
-        manifest.append(
-            {
-                "job": str(group.job.job_id),
-                "records_prefix": group.records_prefix,
-                "runs": {evaluation.eval_name: evaluation.run_id for evaluation in group.evaluations},
-            }
+        entry = LaunchManifest(
+            str(group.job.job_id),
+            group.records_prefix,
+            {evaluation.eval_name: evaluation.run_id for evaluation in group.evaluations},
         )
-        fs.pipe_file(path, json.dumps(manifest, indent=2).encode())
-        logger.info("Submitted %s: %s", group.job.job_id, manifest[-1]["runs"])
+        manifest.append(entry)
+        path.write_text(json.dumps([asdict(item) for item in manifest], indent=2))
+        logger.info("Submitted %s: %s", group.job.job_id, entry.runs)
     pending = {str(group.job.job_id): group.job for group in groups}
     failed = []
     while pending:

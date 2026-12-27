@@ -10,10 +10,10 @@ from dataclasses import asdict
 from functools import partial
 
 import torch
+from levanter.model_cache import DEFAULT_COMPLETE_MARKER
 from marin.merging.arithmetic import MergeMethod
 from marin.merging.checkpoint import CheckpointReader, CheckpointSource
 from marin.merging.constrained import TensorSupport, changed_elements, export_constrained, finalize_constrained_export
-from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
@@ -34,9 +34,9 @@ from experiments.weight_merging.snowball_v02.merge import (
 )
 from experiments.weight_merging.supports import EXPERT_NAME, routed_support
 
-START = CheckpointSource(f"{ROOT}/inputs/lean0921", "fe666478454e79fe6027a0bab0388d9abd68f51a")
-FINISH = CheckpointSource(f"{ROOT}/inputs/lean785", "32372570d03acc131d9c38e90566f398844225c3")
-DIVERGENCE = f"{ROOT}/provenance/lean-lineage.json"
+START = CheckpointSource(prefix_join(ROOT, "inputs/lean0921"), "fe666478454e79fe6027a0bab0388d9abd68f51a")
+FINISH = CheckpointSource(prefix_join(ROOT, "inputs/lean785"), "32372570d03acc131d9c38e90566f398844225c3")
+DIVERGENCE = prefix_join(ROOT, "provenance/lean-lineage.json")
 LEAN_ROUTING = prefix_join(ROOT, "provenance/lean-routing.json")
 RECIPES = {
     "lean-025": Recipe(MergeMethod.TASK_ARITHMETIC, ("undo",), 0.25),
@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 
 def load(source: CheckpointSource) -> CheckpointReader:
-    wait_for_artifact(f"{source.path}/.cache_metadata.json")
+    wait_for_artifact(prefix_join(source.path, DEFAULT_COMPLETE_MARKER))
     return CheckpointReader(source)
 
 
@@ -103,8 +103,7 @@ def measure_divergence() -> None:
         "dtype_differences": dtype_differences,
         "comparison": "bitwise at equal dtype, numeric at differing dtype",
     }
-    fs, path = filesystem_for(DIVERGENCE)
-    fs.pipe_file(path, json.dumps(payload, indent=2).encode())
+    StoragePath(DIVERGENCE).write_text(json.dumps(payload, indent=2))
     logger.info(
         "Snowball v0.2 differs from the Lean starting checkpoint at %.6f%% of scalar positions",
         payload["changed_percent"],
@@ -139,7 +138,7 @@ def run(variant: str) -> None:
     blocks = {}
     audit = export_constrained(
         base,
-        f"{ROOT}/{variant}",
+        prefix_join(ROOT, variant),
         support,
         support_cap,
         change_cap,
@@ -151,7 +150,7 @@ def run(variant: str) -> None:
     audit.update(variant=variant, recipe=asdict(recipe), lineage=DIVERGENCE, blocks=blocks)
     if variant == "lean-routed":
         audit["calibration"] = LEAN_ROUTING
-    finalize_constrained_export(audit, f"{ROOT}/provenance/{variant}.json")
+    finalize_constrained_export(audit, prefix_join(ROOT, f"provenance/{variant}.json"))
     logger.info("%s passed readback at %.6f%% changed", variant, audit["changed_percent"])
 
 
