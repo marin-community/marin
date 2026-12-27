@@ -22,6 +22,8 @@ RECORDS = "s3://marin-rno2a/marin/experiments/snowball-v02-merge-20261226/lean-e
 TOKENIZER = "open-athena/Marin-Snowball-67B-A2B-v0.2"
 TOKENIZER_REVISION = "b6bec6aa5681a117ac511ed92538df652684c877"
 PROTOCOL_ROOT = Path("experiments/lean_snowball")
+# This runner reads Snowball exports from a different checkout and depends on their on-disk marker.
+EXPORT_INCOMPLETE_MARKER = ".merge-incomplete"
 MODES = {
     "compiler": (
         "model-arm3-both-7p26-hf-262k.yaml",
@@ -40,7 +42,7 @@ def checkpoint(variant: str) -> str:
     audit_name = f"{variant}.json"
     while (
         not StoragePath(prefix_join(CHECKPOINTS, f"provenance/{audit_name}")).exists()
-        or StoragePath(prefix_join(model_path, ".merge-incomplete")).exists()
+        or StoragePath(prefix_join(model_path, EXPORT_INCOMPLETE_MARKER)).exists()
     ):
         time.sleep(30)
     return model_path

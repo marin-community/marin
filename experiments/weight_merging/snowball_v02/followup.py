@@ -11,7 +11,7 @@ from pathlib import Path
 
 import torch
 from huggingface_hub import hf_hub_download
-from marin.merging.checkpoint import CheckpointReader, checkpoint_headers
+from marin.merging.checkpoint import checkpoint_headers
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
 
@@ -35,25 +35,6 @@ SERIAL_ISO_KEEP = 0.50
 ADAPTIVE_SCALE = {"adaptive-100": 0.50, "adaptive-125": 0.625, "adaptive-08": 1.0}
 FAMILIES = (*ADAPTIVE_SCALE, "serial-iso")
 TRACKS = ("m1", "lean")
-
-
-class RebasedDonor:
-    """Expose the recipient-relative donor in the dtype required by the published recipe."""
-
-    def __init__(self, base: CheckpointReader, finish: CheckpointReader, start: CheckpointReader, dtype: torch.dtype):
-        self.base = base
-        self.finish = finish
-        self.start = start
-        self.dtype = dtype
-        self.last_name = ""
-        self.last_tensor = torch.empty(0)
-
-    def tensor(self, name: str) -> torch.Tensor:
-        if name != self.last_name:
-            delta = self.finish.tensor(name).float() - self.start.tensor(name).float()
-            self.last_tensor = self.base.tensor(name).float().add_(delta).to(self.dtype)
-            self.last_name = name
-        return self.last_tensor
 
 
 def adaptive_recipe(family: str) -> dict:
@@ -122,13 +103,12 @@ def run(track: str, family: str) -> None:
         output=prefix_join(ROOT, variant),
         audit=prefix_join(ROOT, f"provenance/{variant}.json"),
     )
-    donor = RebasedDonor(base, finish, start, dtype)
     if serial:
         recipe["stages"][-1].update(output=recipe["output"], audit=recipe["audit"])
         torch.set_num_threads(recipe["threads"])
-        serial_iso.run(recipe, torch.device("cuda:0"), donor=donor)
+        serial_iso.run(recipe, torch.device("cuda:0"))
     else:
-        constrained_merge.run(recipe, donors=(donor,))
+        constrained_merge.run(recipe)
 
 
 def main() -> None:

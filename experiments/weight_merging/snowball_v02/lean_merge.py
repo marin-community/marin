@@ -37,11 +37,11 @@ FINISH = CheckpointSource(prefix_join(ROOT, "inputs/lean785"), "32372570d03acc13
 DIVERGENCE = prefix_join(ROOT, "provenance/lean-lineage.json")
 LEAN_ROUTING = prefix_join(ROOT, "provenance/lean-routing.json")
 RECIPES = {
-    "lean-025": Recipe(MergeMethod.TASK_ARITHMETIC, ("undo",), 0.25),
-    "lean-050": Recipe(MergeMethod.TASK_ARITHMETIC, ("undo",), 0.50),
-    "lean-100": Recipe(MergeMethod.TASK_ARITHMETIC, ("undo",), 1.00),
-    "lean-ties": Recipe(MergeMethod.DARE_TIES, ("undo",), 0.10, density=0.20, trim=0.20),
-    "lean-routed": Recipe(MergeMethod.TASK_ARITHMETIC, ("undo",), 1.0, routing=LEAN_ROUTING),
+    "lean-025": Recipe(MergeMethod.TASK_ARITHMETIC, ("difference",), 0.25),
+    "lean-050": Recipe(MergeMethod.TASK_ARITHMETIC, ("difference",), 0.50),
+    "lean-100": Recipe(MergeMethod.TASK_ARITHMETIC, ("difference",), 1.00),
+    "lean-ties": Recipe(MergeMethod.DARE_TIES, ("difference",), 0.10, density=0.20, trim=0.20),
+    "lean-routed": Recipe(MergeMethod.TASK_ARITHMETIC, ("difference",), 1.0, routing=LEAN_ROUTING),
 }
 logger = logging.getLogger(__name__)
 

@@ -7,13 +7,12 @@ import argparse
 import json
 import logging
 import time
-from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
 import torch
 from marin.merging.arithmetic import merge_tensor
-from marin.merging.checkpoint import CheckpointReader, CheckpointSource, TensorReader
+from marin.merging.checkpoint import CheckpointReader, CheckpointSource
 from marin.merging.constrained import (
     TensorSupport,
     export_constrained,
@@ -23,14 +22,13 @@ from marin.merging.constrained import (
 from marin.merging.isospectral import isospectral_merge
 from rigging.filesystem.buckets import filesystem_for
 
-from experiments.weight_merging.merge import merge_parameters
+from experiments.weight_merging.merge import merge_parameters, recipe_donors
 
 
-def run(recipe: dict, donors: Sequence[TensorReader] | None = None) -> None:
+def run(recipe: dict) -> None:
     torch.set_num_threads(recipe["threads"])
     base = CheckpointReader(CheckpointSource(**recipe["base"]))
-    if donors is None:
-        donors = [CheckpointReader(CheckpointSource(**item)) for item in recipe["donors"]]
+    donors = recipe_donors(base, recipe)
     support = tuple(TensorSupport(x["name"], None if x["rows"] is None else tuple(x["rows"])) for x in recipe["support"])
     params = recipe["parameters"].copy()
     iso = params["method"] == "iso"

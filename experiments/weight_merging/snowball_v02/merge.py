@@ -68,12 +68,12 @@ TA = MergeMethod.TASK_ARITHMETIC
 RECIPES = {
     "m1-a": Recipe(TA, ("rewind",), 0.15),
     "m1-b": Recipe(TA, ("rewind",), 0.30),
-    "m1-c": Recipe(TA, ("undo",), 0.25),
-    "m1-d": Recipe(TA, ("undo",), 0.50),
-    "m1-e": Recipe(MergeMethod.DARE_LINEAR, ("undo",), 0.50, density=0.20),
-    "m1-f": Recipe(TA, ("undo",), 1.0, salient=1.5),
-    "m1-g": Recipe(TA, ("undo",), 1.5, salient=2.0),
-    "m1-ties": Recipe(MergeMethod.DARE_TIES, ("undo", "rewind"), 0.10, density=0.20, trim=0.20),
+    "m1-c": Recipe(TA, ("difference",), 0.25),
+    "m1-d": Recipe(TA, ("difference",), 0.50),
+    "m1-e": Recipe(MergeMethod.DARE_LINEAR, ("difference",), 0.50, density=0.20),
+    "m1-f": Recipe(TA, ("difference",), 1.0, salient=1.5),
+    "m1-g": Recipe(TA, ("difference",), 1.5, salient=2.0),
+    "m1-ties": Recipe(MergeMethod.DARE_TIES, ("difference", "rewind"), 0.10, density=0.20, trim=0.20),
 }
 
 
@@ -151,7 +151,7 @@ def merge_block(
             deltas.append(old - base)
         else:
             if arm is None:
-                raise ValueError("Arm A is required for the inverse SFT delta")
+                raise ValueError("The task vector requires a reference checkpoint")
             deltas.append(old - arm.float())
     block_name = name if row is None else f"{name}:{row}"
     parameters = MergeParameters(recipe.method, (1.0,) * len(deltas), recipe.density, 1.0, 0, ties_density=recipe.trim)
@@ -223,7 +223,7 @@ def run(variant: str) -> None:
     base = CheckpointReader(V02)
     october = CheckpointReader(OCT05)
     arm = None
-    if "undo" in recipe.directions:
+    if "difference" in recipe.directions:
         wait_for_artifact(prefix_join(ARM_A.path, DEFAULT_COMPLETE_MARKER))
         arm = CheckpointReader(ARM_A)
     headers = checkpoint_headers(base)

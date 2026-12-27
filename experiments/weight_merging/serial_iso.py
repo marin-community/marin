@@ -17,7 +17,7 @@ from marin.merging.constrained import (
 )
 from marin.merging.isospectral import isospectral_merge
 
-from experiments.weight_merging.merge import merge_parameters
+from experiments.weight_merging.merge import merge_parameters, recipe_donors
 from experiments.weight_merging.serial_merge import materialize_serial_stage
 
 
@@ -41,13 +41,12 @@ def transform_row(
     return merge_tensor(current, [specialist], arithmetic, tensor_name=f"{name}:{row}")
 
 
-def run(recipe: dict, device: torch.device, donor: TensorReader | None = None) -> None:
+def run(recipe: dict, device: torch.device) -> None:
     stages = recipe["stages"]
     if not stages or stages[-1]["output"] != recipe["output"] or stages[-1]["audit"] != recipe["audit"]:
         raise ValueError("Serial final output does not match experiment recipe")
     original = CheckpointReader(CheckpointSource(**recipe["base"]))
-    if donor is None:
-        donor = CheckpointReader(CheckpointSource(**recipe["donors"][0]))
+    (donor,) = recipe_donors(original, recipe)
     support = tuple(TensorSupport(item["name"], tuple(item["rows"])) for item in recipe["support"])
     previous = original
     for stage_index, stage in enumerate(stages):

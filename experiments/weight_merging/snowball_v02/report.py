@@ -59,7 +59,7 @@ class Estimate:
     trials: int
 
 
-def archive_trials(prefix: str, run_id: str, family: str, *, expected: int | None = None) -> tuple[Trials, float]:
+def archive_trials(prefix: str, run_id: str, family: str, *, expected: int) -> tuple[Trials, float]:
     """Load scored trials and the archive's published primary metric for comparison."""
     record = read_record(record_path(prefix, run_id))
     if record.status != RunStatus.SUCCEEDED or not record.results_path.startswith("s3://marin-rno2a/"):
@@ -67,7 +67,6 @@ def archive_trials(prefix: str, run_id: str, family: str, *, expected: int | Non
     (score,) = benchmark_scores(ReadView(record.results_path), include_trials=True).values()
     trials = score.primary_trials
     coverage = score.coverage
-    expected = EXPECTED_TRIALS[family] if expected is None else expected
     if (
         not trials
         or coverage.n_benchmark != expected
@@ -168,6 +167,7 @@ def verified_score(prefix: str, run_id: str, family: str, expected: int) -> tupl
 
 
 def eligible_delta(deltas: dict[str, Estimate], targets: tuple[str, ...]) -> bool:
+    """Require a positive target lower bound and nonnegative upper bounds on every benchmark."""
     return (
         bool(deltas)
         and any(deltas[name].low > 0 for name in targets)
