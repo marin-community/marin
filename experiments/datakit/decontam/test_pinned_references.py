@@ -5,7 +5,7 @@
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +26,7 @@ from experiments.datakit.decontam.items import coverage_rows, item_row
 from experiments.datakit.decontam.pinned_references import (
     ReferenceFile,
     TextPolicy,
+    load_reference_catalog,
     prepare_references,
     reference_catalog,
     reference_records,
@@ -87,7 +88,15 @@ def test_published_eval_tasks_supply_only_prompt_text(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(pinned_references, "hf_hub_download", lambda *args, **kwargs: str(raw))
 
-    manifest = prepare_references(str(tmp_path / "release"), (pin,))
+    catalog = tmp_path / "sources.json"
+    catalog.write_text(json.dumps([asdict(pin)]))
+    fingerprint = reference_sources_sha256((pin,))
+    sources = load_reference_catalog(str(catalog), fingerprint)
+    manifest = prepare_references(str(tmp_path / "release"), sources)
+
+    catalog.write_text(json.dumps([asdict(replace(pin, revision="changed-revision"))]))
+    with pytest.raises(ValueError, match="does not match its SHA-256 pin"):
+        load_reference_catalog(str(catalog), fingerprint)
 
     artifact = tmp_path / "release" / manifest["benchmarks"][0]["artifact"]
     assert pq.read_table(artifact).to_pylist() == [{"id": f"{source.name}:benchmark-row", "text": sample["text"]}]
