@@ -5,17 +5,21 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 
 from experiments.seed_rollouts.hublot.store import SeedRolloutStore, parse_grader_evidence
 
 
-def test_overlay_fails_closed_and_does_not_regrade_a_different_response(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["chat", "agentic"])
+def test_overlay_fails_closed_and_does_not_regrade_a_different_response(tmp_path: Path, mode: str) -> None:
     chat = tmp_path / "chat"
-    path = chat / "rollouts" / "shard.parquet"
+    agentic = tmp_path / "agentic"
+    path = (chat if mode == "chat" else agentic) / "rollouts" / "shard.parquet"
     path.parent.mkdir(parents=True)
     teacher = "glm-5.3-awq-int4"
     source = "example"
@@ -34,6 +38,8 @@ def test_overlay_fails_closed_and_does_not_regrade_a_different_response(tmp_path
         ),
         path,
     )
+    version = 1_700_000_000
+    os.utime(path, (version, version))
     original = path.read_bytes()
     release = "atlas-v1"
     directory = chat / "grade_overlays" / release
@@ -52,29 +58,30 @@ def test_overlay_fails_closed_and_does_not_regrade_a_different_response(tmp_path
         "current_base_outcome": "graded",
         "current_stop_reason": "stop",
     }
-    pq.write_table(
-        pa.Table.from_pylist(
-            [
-                common
-                | {"pool_task_key": "a", "task_id": "a", "current_completion_tokens": 10, "match_status": "exact"},
-                common
-                | {
-                    "pool_task_key": "b",
-                    "task_id": "b",
-                    "current_completion_tokens": 12,
-                    "match_status": "different_response",
-                },
-            ]
-        ),
-        overlay_path,
-    )
+    first = common | {"pool_task_key": "a", "task_id": "a", "current_completion_tokens": 10, "match_status": "exact"}
+    second = common | {
+        "pool_task_key": "b",
+        "task_id": "b",
+        "current_completion_tokens": 12,
+        "match_status": "different_response",
+    }
+    if mode == "agentic":
+        location = {
+            "mode": "agentic",
+            "current_parquet_path": str(path),
+            "current_parquet_mtime": version,
+            "current_row_index": 0,
+        }
+        first.update(location)
+        second.update(location | {"match_status": "exact"})
+    pq.write_table(pa.Table.from_pylist([first, second]), overlay_path)
     (directory.parent / "current.json").write_text(
         json.dumps({"release": release, "rows": 2, "sha256": hashlib.sha256(overlay_path.read_bytes()).hexdigest()})
     )
     store = SeedRolloutStore(
         db_path=tmp_path / "index.sqlite3",
         nonagentic_root=str(chat),
-        agentic_root=str(tmp_path / "agentic"),
+        agentic_root=str(agentic),
         configure_s3=False,
     )
     store.refresh()

@@ -180,6 +180,7 @@ SOURCE_AREA_MAP: dict[str, str] = {
 def source_area(source: str) -> str:
     return SOURCE_AREA_MAP.get(source, "Other")
 
+
 TEACHER_ALIAS_MAP: dict[str, str] = {
     "amazon-ergo-1.0": "amazon-ergo-1.0",
     "amazon-fmr/ergo": "amazon-ergo-1.0",
@@ -241,6 +242,7 @@ GRADE_OVERLAY_COLUMNS = (
     "current_completion_tokens",
     "match_status",
 )
+GRADE_OVERLAY_ATTEMPT_COLUMNS = ("mode", "current_parquet_path", "current_row_index", "current_parquet_mtime")
 
 DETAIL_COLUMNS: tuple[str, ...] = (
     "pool_task_key",
@@ -1054,6 +1056,10 @@ def _init_db(db_path: Path) -> None:
                 current_completion_tokens INTEGER,
                 match_status TEXT NOT NULL,
                 release TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'chat',
+                current_parquet_path TEXT,
+                current_row_index INTEGER,
+                current_parquet_mtime REAL,
                 PRIMARY KEY (source, teacher, shard_id, pool_task_key, task_id)
             );
 
@@ -1079,6 +1085,12 @@ def _init_db(db_path: Path) -> None:
         indexed_cols = {r[1] for r in conn.execute("PRAGMA table_info(indexed_files)")}
         if "indexed_at" not in indexed_cols:
             conn.execute("ALTER TABLE indexed_files ADD COLUMN indexed_at REAL")
+        overlay_cols = {row[1] for row in conn.execute("PRAGMA table_info(grade_overlays)")}
+        for column, data_type in zip(
+            GRADE_OVERLAY_ATTEMPT_COLUMNS, ("TEXT NOT NULL DEFAULT 'chat'", "TEXT", "INTEGER", "REAL"), strict=True
+        ):
+            if column not in overlay_cols:
+                conn.execute(f"ALTER TABLE grade_overlays ADD COLUMN {column} {data_type}")
         rollout_cols = {row[1] for row in conn.execute("PRAGMA table_info(rollouts)")}
         for column, data_type in (
             ("superseded_grade", "REAL"),
@@ -1865,10 +1877,22 @@ class SeedRolloutStore:
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError(f"Grade overlay {release} failed its checksum")
-        rows = pq.read_table(BytesIO(data), columns=list(GRADE_OVERLAY_COLUMNS)).to_pylist()
+        table = pq.read_table(BytesIO(data))
+        columns = (
+            *GRADE_OVERLAY_COLUMNS,
+            *(name for name in GRADE_OVERLAY_ATTEMPT_COLUMNS if name in table.schema.names),
+        )
+        rows = table.select(columns).to_pylist()
         if len(rows) != pointer["rows"]:
             raise ValueError(f"Grade overlay {release} has unexpected row count")
-        return digest, [(*(row[column] for column in GRADE_OVERLAY_COLUMNS), release) for row in rows]
+        records = []
+        for row in rows:
+            mode = row.get("mode") or "chat"
+            location = tuple(row.get(name) for name in GRADE_OVERLAY_ATTEMPT_COLUMNS[1:])
+            if mode not in ("chat", "agentic") or (mode == "agentic" and None in location):
+                raise ValueError(f"Grade overlay {release} has an invalid attempt location")
+            records.append((*(row[column] for column in GRADE_OVERLAY_COLUMNS), release, mode, *location))
+        return digest, records
 
     def _materialize_rollouts(self, conn: sqlite3.Connection) -> None:
         """Rebuild deduplicated rollouts using approved-manifest revision precedence.
@@ -1907,6 +1931,7 @@ class SeedRolloutStore:
                     r.teacher_license,
                     r.task_license,
                     r.sandbox_org,
+                    f.mtime AS file_mtime,
                     ROW_NUMBER() OVER (
                         PARTITION BY r.pool_task_key, r.teacher, r.mode
                         ORDER BY
@@ -1941,7 +1966,11 @@ class SeedRolloutStore:
             LEFT JOIN grade_overlays o
                 ON o.source = r.source AND o.teacher = r.teacher AND o.shard_id = r.shard_id
                AND o.pool_task_key = r.pool_task_key AND o.task_id = r.task_id
-               AND r.mode = 'chat' AND o.match_status IN ('exact', 'same_response')
+               AND r.mode = o.mode AND o.match_status IN ('exact', 'same_response')
+               AND (o.mode = 'chat' OR (
+                   o.current_parquet_path = r.parquet_path AND o.current_row_index = r.row_index
+                   AND o.current_parquet_mtime = r.file_mtime
+               ))
                AND o.current_base_grade IS r.grade AND o.current_base_outcome IS r.outcome
                AND o.current_stop_reason IS r.stop_reason AND o.current_completion_tokens IS r.completion_tokens
             WHERE r.rn = 1
@@ -2193,7 +2222,11 @@ class SeedRolloutStore:
                 if grade_overlay is not None:
                     _, overlay_rows = grade_overlay
                     conn.execute("DELETE FROM grade_overlays")
-                    conn.executemany("INSERT INTO grade_overlays VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", overlay_rows)
+                    columns = (*GRADE_OVERLAY_COLUMNS, "release", *GRADE_OVERLAY_ATTEMPT_COLUMNS)
+                    placeholders = ", ".join("?" for _ in columns)
+                    conn.executemany(
+                        f"INSERT INTO grade_overlays ({', '.join(columns)}) VALUES ({placeholders})", overlay_rows
+                    )
                 if (
                     grade_overlay is not None
                     or pending_materialization
