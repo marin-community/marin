@@ -8,8 +8,10 @@ from a Hugging Face repository, a repository archive and a Hub release share one
 """
 
 import hashlib
-import io
+import logging
+import os
 import shutil
+import subprocess
 import tarfile
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
@@ -21,6 +23,9 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.inputs import ConversionContext
 
 from experiments.post_training.task_curation.calibforge_fixtures import write_tar_gz
+from experiments.post_training.task_curation.task_tars import open_task_tar
+
+logger = logging.getLogger(__name__)
 
 PACKAGE_ARCHIVES = "tasks/*.tar.gz"
 TASK_CONFIG = "task.toml"
@@ -28,6 +33,8 @@ ARCHIVE_SUFFIX = ".tar.gz"
 PACKAGE_ARCHIVE_REVISION = "1"
 """The format revision of ``package_archive``; bump it when the archive bytes for a package change."""
 READ_BYTES = 1024 * 1024
+GIT_FETCH_TIMEOUT = 1800.0
+LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
 
 
 def package_archive(directory: Path) -> bytes:
@@ -52,13 +59,90 @@ def package_archive(directory: Path) -> bytes:
     return write_tar_gz(fill)
 
 
+def git_checkout_repository(repo: str, revision: str, directory: Path) -> bool:
+    """Fetch one pinned commit of a dataset repository with git, without any LFS content.
+
+    Hugging Face serves an arbitrary commit to a shallow fetch, so a repository of thousands of small
+    files arrives in one pack instead of one resolve request per file, which a resolver rate limit can
+    refuse. Small files are ordinary git blobs; an LFS-tracked file stays a pointer, so the caller
+    validates the tree before it archives packages from it.
+    """
+    steps = (
+        ("git", "init", "-q", str(directory)),
+        ("git", "-C", str(directory), "remote", "add", "origin", f"https://huggingface.co/datasets/{repo}"),
+        ("git", "-C", str(directory), "fetch", "--depth", "1", "origin", revision),
+        ("git", "-C", str(directory), "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"),
+    )
+    for step in steps:
+        try:
+            completed = subprocess.run(
+                step,
+                capture_output=True,
+                timeout=GIT_FETCH_TIMEOUT,
+                env={
+                    "GIT_TERMINAL_PROMPT": "0",
+                    "HOME": os.environ.get("HOME", "/tmp"),
+                    "PATH": "/usr/local/bin:/usr/bin:/bin",
+                },
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            logger.warning("git %s of %s@%s failed: %s", " ".join(step), repo, revision, error)
+            return False
+        if completed.returncode != 0:
+            logger.warning(
+                "git %s of %s@%s exited %s: %s",
+                " ".join(step),
+                repo,
+                revision,
+                completed.returncode,
+                completed.stderr.decode("utf-8", errors="replace").strip()[-500:],
+            )
+            return False
+    return True
+
+
+def _lfs_pointers(package_root: Path) -> list[Path]:
+    """The small files under ``package_root`` that a checkout left as LFS pointers."""
+    if not package_root.is_dir():
+        return []
+    return [
+        path
+        for path in package_root.rglob("*")
+        if path.is_file() and path.stat().st_size < len(LFS_POINTER) * 8 and path.read_bytes().startswith(LFS_POINTER)
+    ]
+
+
+def _stage_snapshot(repo: str, revision: str, directory: Path) -> Path:
+    return Path(snapshot_download(repo, repo_type="dataset", revision=revision, local_dir=str(directory)))
+
+
+def _repository_snapshot(repo: str, revision: str, directory: Path, root: str) -> Path:
+    """A git checkout of the pin, or the Hub snapshot when git cannot serve a usable tree."""
+    checkout = directory / "repository"
+    if git_checkout_repository(repo, revision, checkout):
+        package_root = (checkout / root).resolve()
+        pointers = _lfs_pointers(package_root) if package_root.is_relative_to(checkout.resolve()) else []
+        if not pointers:
+            return checkout
+        logger.warning(
+            "%s@%s leaves %d package file(s) as LFS pointers (e.g. %s); downloading the Hub snapshot",
+            repo,
+            revision,
+            len(pointers),
+            pointers[0],
+        )
+    return _stage_snapshot(repo, revision, directory / "snapshot")
+
+
 def stage_repository_packages(repo: str, revision: str, output: StoragePath, *, root: str = "") -> None:
     """Archive packages directly under ``root`` of a pinned Hugging Face repository.
 
-    A directory is a package when it holds ``task.toml``.
+    A directory is a package when it holds ``task.toml``. The repository is fetched with git when the
+    server serves its pin, so thousands of small files cost one pack; a checkout that leaves an
+    LFS pointer under ``root`` or a failed fetch falls back to the Hub snapshot download.
     """
     with TemporaryDirectory(prefix="harbor-repository-") as directory:
-        snapshot = Path(snapshot_download(repo, repo_type="dataset", revision=revision, local_dir=directory))
+        snapshot = _repository_snapshot(repo, revision, Path(directory), root)
         package_root = (snapshot / root).resolve()
         if not package_root.is_relative_to(snapshot.resolve()):
             raise ValueError(f"Package root escapes the repository: {root!r}")
@@ -238,6 +322,6 @@ def staged_tar_package_rows(path: StoragePath, _context: ConversionContext) -> I
 
 
 def extract_package(archive: bytes, destination: Path) -> None:
-    """Unpack a package archive without allowing files or links outside ``destination``."""
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
+    """Unpack a gzipped or plain package archive without allowing files or links outside ``destination``."""
+    with open_task_tar(archive) as package:
         package.extractall(destination, filter="data")
