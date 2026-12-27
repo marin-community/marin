@@ -80,7 +80,7 @@ from levanter.cutlass_kernel_cache import cutlass_kernel_cache
 from levanter.cutlass_kernel_cache import install as install_cutlass_kernel_cache
 from levanter.data.dataset import AsyncDataset
 from levanter.data.loader import DataLoader
-from levanter.data.array_loader import ArrayDataLoader, _round_to_nearest_multiple
+from levanter.data.array_loader import ArrayDataLoader, _round_up_to_multiple
 from levanter.distributed import DistributedConfig
 from levanter.grad_accum import microbatched_arrays
 from levanter.named_grad_accum import microbatched
@@ -118,6 +118,8 @@ class ComputeLossFunction[Model, Input](Protocol):
         **kwargs,
     ) -> Scalar | hax.NamedArray | tuple[Scalar | hax.NamedArray, LossMetrics | LossAux[LossMetrics]]: ...
 
+
+_TRAINER_MAX_BUFFERED_BATCHES = 128
 
 DEFAULT_JAX_CONFIG: Dict[str, JsonAtom] = {
     "jax_threefry_partitionable": True,
@@ -163,7 +165,7 @@ class NamedTrainingLayout:
             batch_axis_name=batch_name,
             mesh=self.mesh,
             axis_resources=self.compute_mapping,
-            max_buffered_batches=128,
+            max_buffered_batches=_TRAINER_MAX_BUFFERED_BATCHES,
             allow_nondivisible_batch_size=allow_nondivisible,
         )
 
@@ -230,7 +232,7 @@ class ExplicitTrainingLayout:
             dataset,
             batch_size,
             batch_sharding=NamedSharding(self.mesh, PartitionSpec(self.batch_axes)),
-            max_buffered_batches=128,
+            max_buffered_batches=_TRAINER_MAX_BUFFERED_BATCHES,
             allow_nondivisible_batch_size=allow_nondivisible,
         )
 
@@ -1354,7 +1356,7 @@ class TrainerConfig:
             if self.per_device_parallelism == -1:
                 tbs = max(distinct_values(self.train_batch_size))
                 self.per_device_eval_parallelism = (
-                    _round_to_nearest_multiple(tbs, self.data_axis_size) // self.data_axis_size
+                    _round_up_to_multiple(tbs, self.data_axis_size) // self.data_axis_size
                 )
             else:
                 self.per_device_eval_parallelism = self.per_device_parallelism
