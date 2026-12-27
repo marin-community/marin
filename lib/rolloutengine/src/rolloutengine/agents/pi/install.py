@@ -23,6 +23,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from rigging.filesystem.storage_path import StoragePath
+
 from rolloutengine.agents.environment import MachineEnvironment
 
 INSTALLED_PI_DIR = "/opt/harbor-pi"
@@ -37,6 +39,18 @@ _bundle_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
+class PiBundle:
+    """A verified archive built for the task machine's architecture."""
+
+    uri: str
+    sha256: str
+
+    def __post_init__(self) -> None:
+        if not _SHA256.fullmatch(self.sha256):
+            raise ValueError("Pi's prebuilt bundle requires a pinned sha256")
+
+
+@dataclass(frozen=True)
 class PiInstall:
     """A pinned Node distribution and npm package that provides a specific Pi version."""
 
@@ -44,6 +58,7 @@ class PiInstall:
     node_sha256: str
     package: str
     version: str
+    bundle: PiBundle | None = None
 
     def __post_init__(self) -> None:
         if not self.node_url.startswith(("https://", "http://")):
@@ -63,13 +78,14 @@ class PiInstall:
     @property
     def key(self) -> str:
         """The identity of the bundle this install builds, across runners."""
-        return hashlib.sha256(
-            "\0".join((self.node_url, self.node_sha256, self.package, self.version)).encode()
-        ).hexdigest()[:24]
+        pins = (self.node_url, self.node_sha256, self.package, self.version)
+        if self.bundle is not None:
+            pins += (self.bundle.sha256,)
+        return hashlib.sha256("\0".join(pins).encode()).hexdigest()[:24]
 
 
 def bundle_tarball(install: PiInstall) -> Path:
-    """The cached tarball of ``install``, built on this host on first use.
+    """The cached tarball of ``install``, built or fetched on first use.
 
     The tarball holds one top-level ``bundle`` directory whose ``bin`` holds Node, npm and Pi, so the
     task machine needs no Node of its own.
@@ -77,9 +93,25 @@ def bundle_tarball(install: PiInstall) -> Path:
     with _bundle_lock:
         if (cached := _bundles.get(install.key)) is not None and cached.is_file():
             return cached
-        path = _build(install)
+        path = _build(install) if install.bundle is None else _fetch_bundle(install.bundle)
         _bundles[install.key] = path
         return path
+
+
+def _fetch_bundle(bundle: PiBundle) -> Path:
+    directory = Path(tempfile.mkdtemp(prefix="marin-pi-bundle-"))
+    archive = directory / BUNDLE_FILENAME
+    try:
+        with StoragePath(bundle.uri).open("rb") as source, archive.open("wb") as destination:
+            shutil.copyfileobj(source, destination)
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != bundle.sha256:
+            raise ValueError("Pi's prebuilt bundle checksum differs")
+    except Exception:
+        shutil.rmtree(directory)
+        raise
+    return archive
 
 
 def _build(install: PiInstall) -> Path:

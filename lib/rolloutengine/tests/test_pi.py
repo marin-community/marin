@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import shutil
 import signal
 import socket
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -58,7 +59,7 @@ from rolloutengine.agents.pi.agent import (
     pi_harness,
     pi_mcp_servers,
 )
-from rolloutengine.agents.pi.install import PiInstall
+from rolloutengine.agents.pi.install import PiBundle, PiInstall
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
 from rolloutengine.agents.taskcontext import MCP_INTERFACE
 from rolloutengine.engine import RolloutEngine
@@ -174,6 +175,23 @@ def test_pi_install_rejects_a_bundle_without_a_pin_or_a_version():
         PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="abc", package="pi@1", version="1")
     with pytest.raises(ValueError, match="the version it provides"):
         PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="a" * 64, package="pi@1", version="")
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_pi_reuses_a_digest_pinned_guest_bundle(tmp_path, corrupt):
+    original = f"Pi guest archive {corrupt}".encode()
+    release = tmp_path / "archived-pi.tar.gz"
+    release.write_bytes(b"corrupt archive" if corrupt else original)
+    config = replace(PI_INSTALL, bundle=PiBundle(str(release), hashlib.sha256(original).hexdigest()))
+
+    if corrupt:
+        with pytest.raises(ValueError, match="prebuilt bundle checksum"):
+            pi_install.bundle_tarball(config)
+    else:
+        archived = pi_install.bundle_tarball(config)
+        assert archived.read_bytes() == original
+        release.unlink()
+        assert pi_install.bundle_tarball(config) == archived
 
 
 def test_pi_options_must_agree_with_the_installs_version():

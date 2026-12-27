@@ -608,7 +608,7 @@ def config_task_settings(config: DictConfig, *, openbao_names: frozenset[str] = 
     credential_names = dict.fromkeys(name for deployment in deployments for name in deployment.credentials())
     domains = [host for deployment in deployments for host in deployment.egress()]
     pi_install = (task_sessions.get("agent_harnesses") or {}).get("pi", {}).get("install")
-    if pi_install is not None:
+    if pi_install is not None and pi_install.get("bundle") is None:
         host = urlparse(pi_install["node_url"]).hostname
         if host is None:
             raise ValueError("Pi Node download URL must contain a hostname")
