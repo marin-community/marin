@@ -244,6 +244,37 @@ def _v2_source_parents(connection: Connection) -> dict[str, str | None]:
     return {str(row["source_id"]): str(row["parent_source_id"]) if row["parent_source_id"] else None for row in rows}
 
 
+def _parse_upstream_pin(raw: Any) -> tuple[str, str] | None:
+    """Extract a ``(repo, revision)`` pair from ``atlas_v2_source_registry.upstream_json``."""
+    obj = _parse_json_obj(raw)
+    if not obj:
+        return None
+    repo = str(obj.get("repo") or "").strip()
+    revision = str(obj.get("revision") or "").strip()
+    prefix = "https://huggingface.co/datasets/"
+    if repo.startswith(prefix) and "/tree/" in repo:
+        rest = repo[len(prefix) :]
+        repo_part, _, rev_part = rest.partition("/tree/")
+        repo = repo_part.strip("/")
+        revision = revision or rev_part.strip("/")
+    if not repo or not revision:
+        return None
+    return repo, revision
+
+
+def _v2_source_pins(connection: Connection) -> dict[str, tuple[str, str]]:
+    """Committed ``(repo, revision)`` pins from ``atlas_v2_source_registry``."""
+    if not _table_exists(connection, "atlas_v2_source_registry"):
+        return {}
+    rows = connection.execute(text("SELECT source_id, upstream_json FROM atlas_v2_source_registry")).mappings()
+    pins: dict[str, tuple[str, str]] = {}
+    for row in rows:
+        pin = _parse_upstream_pin(row.get("upstream_json"))
+        if pin is not None:
+            pins[str(row["source_id"])] = pin
+    return pins
+
+
 _USABLE_STATUS_VALUES: frozenset[str] = frozenset(status.value for status in USABLE_SOURCE_STATUSES)
 
 ATLAS_V2_TAG = "atlas-v2"
@@ -1365,6 +1396,7 @@ def overlay_v2_sources_payload(
 ) -> dict[str, Any]:
     """Overlay active Atlas v2 load_sources onto v49 /sources payload while preserving all UI fields."""
     by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
+    v2_pins = _v2_source_pins(connection)
     lc_map = lifecycle_rows or {}
     seen_ids: set[str] = set()
     patched_sources: list[dict[str, Any]] = []
@@ -1385,6 +1417,16 @@ def overlay_v2_sources_payload(
         }
         if v2["final_task_count"] is not None and int(v2["final_task_count"]) > 0:
             patched["task_count"] = int(v2["final_task_count"])
+        v2_pin = v2_pins.get(sid)
+        if v2_pin is not None:
+            repo, revision = v2_pin
+            patched["dataset_id"] = repo
+            patched["dataset_revision"] = revision
+            patched["current_release"] = {
+                "repo": repo,
+                "revision": revision,
+                "url": f"https://huggingface.co/datasets/{repo}/tree/{revision}",
+            }
         lifecycle = patched.get("lifecycle")
         if isinstance(lifecycle, dict):
             lc = {**lifecycle, "status": new_status}
