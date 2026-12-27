@@ -135,6 +135,7 @@ class QueueReport:
     done_by_owner: Mapping[str, int]
     claimed_by_owner: Mapping[str, int]
     unclaimed_tasks: int = 0
+    live_leases: int = 0
 
     @property
     def complete(self) -> bool:
@@ -516,4 +517,5 @@ class TeacherQueue:
             done_by_owner=dict(done_by_owner),
             claimed_by_owner=dict(claimed_by_owner),
             unclaimed_tasks=unclaimed_tasks,
+            live_leases=len(live_claims),
         )

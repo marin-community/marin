@@ -44,7 +44,7 @@
   ],
   "feeder": {
     "out_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic-v2",
-    "coverage_receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/checkpoint-0710-coverage.json",
+    "coverage_receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/checkpoint-0905-deepseek-web-coverage.json",
     "queues": {
       "mistral": {
         "queue": "mistral-5-flash-preview",
@@ -52,7 +52,7 @@
           "TaskTrove:laion__toolscale-v4",
           "nvidia/Nemotron-RL-Finance-Tool-Calling-v1",
           "math_tir",
-          "Ricardo"
+          "Ricardo Stage 3"
         ],
         "backlog": []
       },

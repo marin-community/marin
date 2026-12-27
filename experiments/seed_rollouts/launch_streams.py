@@ -63,12 +63,11 @@ def agentic_command(entry: dict) -> list[str]:
     return command
 
 
-def queue_command(entry: dict, *, priority_band: str | None = None) -> list[str]:
+def queue_command(entry: dict) -> list[str]:
     """Submit a queue-claiming runner: it leases its own shards instead of walking a published stream."""
     if is_retired_teacher(entry["teacher"]):
         raise ValueError(f"Teacher {entry['teacher']} is retired")
     region = entry["region"]
-    max_shards = entry.get("max_shards", 1000)
     return [
         *IRIS,
         "job",
@@ -85,7 +84,7 @@ def queue_command(entry: dict, *, priority_band: str | None = None) -> list[str]
         "100GB",
         "--enable-extra-resources",
         "--priority",
-        priority_band or priority(region),
+        priority(region),
         "--egress-policy",
         "egress_policy_cluster",
         "--secret-behavior",
@@ -96,7 +95,6 @@ def queue_command(entry: dict, *, priority_band: str | None = None) -> list[str]
         "secret/tasks/users/me/rl",
         "--secret-ref",
         "secret/tasks/users/me/hf",
-        *(arg for ref in entry.get("extra_secret_refs", ()) for arg in ("--secret-ref", ref)),
         "--extra",
         "daytona",
         "--tracking-category",
@@ -107,6 +105,14 @@ def queue_command(entry: dict, *, priority_band: str | None = None) -> list[str]
         f"Queue-claiming seed-task shards for {entry['teacher']} on {region}",
         "--no-wait",
         "--",
+        *queue_entrypoint(entry),
+    ]
+
+
+def queue_entrypoint(entry: dict) -> list[str]:
+    """Run the shared queue claimant inside an Iris task."""
+    max_shards = entry.get("max_shards", 1000)
+    return [
         "uv",
         "run",
         "--no-sync",
@@ -118,7 +124,7 @@ def queue_command(entry: dict, *, priority_band: str | None = None) -> list[str]
         "--teacher",
         entry["teacher"],
         "--region",
-        region,
+        entry["region"],
         "--endpoint",
         entry["endpoint"],
         "--concurrency",

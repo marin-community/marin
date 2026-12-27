@@ -1,18 +1,17 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Keep the #155 shared teacher queues fed from one Interactive Iris CPU job."""
+"""Keep the #155 shared teacher queues fed from regional Interactive Iris CPU jobs."""
 
 import argparse
 import asyncio
 import json
 import logging
-import os
 import re
-import subprocess
 import time
 from collections import Counter
-from dataclasses import asdict, dataclass
+from contextlib import nullcontext
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -20,23 +19,24 @@ from uuid import uuid4
 import httpx
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from daytona import DaytonaConnectionError
 from finelog.client.log_client import LogClient
 from iris.client.client import IrisClient, iris_ctx
 from iris.client.workload import JobStatus
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.types import JobName
+from iris.cluster.types import Entrypoint, JobName, ResourceSpec
 from iris.resources.state import JobState
+from iris.rpc import job_pb2
 from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
 from rigging import telemetry
-from rigging.auth import cf_access_service_token_credentials
-from rigging.credentials import ClientCredentials
 from rigging.filesystem.distributed_lock import DistributedLease, create_lock, lease_refresh
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 from rigging.telemetry.serialization import EventBody
 from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, DAYTONA_TARGET, Account, DaytonaConnection
+from shellbox.backends.daytona.inventory import InventoryChangedError
 from shellbox.backends.daytona.usage import SandboxProfile, account_usage, usage_report
 from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 
@@ -50,29 +50,27 @@ from experiments.seed_rollouts.autobalance.autoscaler import (
     probe_vllm,
 )
 from experiments.seed_rollouts.autobalance.queue_build import read_pool, select_rows
-from experiments.seed_rollouts.launch_streams import queue_command
+from experiments.seed_rollouts.launch_streams import queue_entrypoint
 
 logger = logging.getLogger(__name__)
 OWNER = "benfeuer"
-CONTROLLER_CLUSTER = "cw-rno2a"
-CONTROLLER_REGION = "RNO2A"
-HUB = "https://iris.oa.dev"
+CLUSTER_REGIONS = {"cw-rno2a": "RNO2A", "cw-us-east-02a": "US-EAST-02A", "cw-us-west-01a": "US-WEST-01A"}
 HUBLOT_ROUTE = "/benfeuer/hublot-155/hublot-155"
 HUBLOT_ROOT = "/benfeuer/hublot-155-main-overlay"
 HANDOFF_188_FILE = "handoff-188.json"
+HUBLOT_SAMPLE_FILE = "hublot.json"
 ACCOUNTS = (Account.RL, Account.DATA)
 PROFILE = SandboxProfile(SANDBOX_CPUS, SANDBOX_MEMORY_MB // 1024, SANDBOX_DISK_MB // 1024)
 REFILL_HOURS = 3
 HIGH_KV = 0.90
 DISCARD_WINDOW = 30 * 60
 CLAIMANT_WARMUP = 5 * 60
+DISCARD_SPIKE = 6
+INVENTORY_ATTEMPTS = 3
+REGIONAL_RESERVATION_TTL = 15 * 60
 DISCARD_RUNNER = re.compile(r"Discarding offline Daytona sandbox=\S+ runner_id=(\S+)")
 AUTH_ERRORS = {Code.UNAUTHENTICATED, Code.PERMISSION_DENIED}
 ACTIVE_STATES = (JobState.PENDING, JobState.BUILDING, JobState.RUNNING)
-
-
-class SubmissionUnconfirmed(RuntimeError):
-    """Iris did not confirm the claimant, so reconcile it from the next job listing."""
 
 
 @dataclass(frozen=True)
@@ -94,13 +92,14 @@ class Route:
 
     @property
     def prefix(self) -> str:
-        return f"/{OWNER}/feeder-{self.name}-"
+        return f"feeder-{self.name}-"
 
 
 @dataclass(frozen=True)
 class RateSample:
     refreshed_at: str
     indexed: dict[str, int]
+    graded: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -116,6 +115,7 @@ class QueueRunway:
     sources: tuple[str, ...]
     unclaimed: int
     leased: int
+    all_leases: int
     unclaimed_tasks: int
     rows_per_hour: float | None
     unclaimed_hours: float | None
@@ -181,8 +181,17 @@ def next_refill(
 async def daytona_headroom() -> dict[Account, int]:
     async def read(account: Account) -> tuple[Account, int]:
         connection = DaytonaConnection(api_key=require_secret(ACCOUNT_KEY_ENVS[account]))
-        report = usage_report(await account_usage(connection, ACCOUNT_LIMITS[account]), PROFILE)
-        return account, int(report["regions"][DAYTONA_TARGET]["additional_slots"] or 0)
+        for attempt in range(INVENTORY_ATTEMPTS):
+            try:
+                usage = await account_usage(connection, ACCOUNT_LIMITS[account])
+            except (InventoryChangedError, DaytonaConnectionError):
+                if attempt + 1 == INVENTORY_ATTEMPTS:
+                    raise
+                logger.info("Retrying Daytona inventory for %s", account)
+            else:
+                report = usage_report(usage, PROFILE)
+                return account, report["regions"][DAYTONA_TARGET]["max_concurrency"]["limit"]
+        raise AssertionError("Inventory attempts exhausted")
 
     return dict(await asyncio.gather(*(read(account) for account in ACCOUNTS)))
 
@@ -196,11 +205,15 @@ def hublot_sample() -> RateSample | None:
         result.raise_for_status()
         payload = result.json()
         if refreshed_at := payload["refresh"]["last_refresh_at"]:
-            return RateSample(refreshed_at, {row["teacher"]: row["indexed_rows"] for row in payload["teachers"]})
+            return RateSample(
+                refreshed_at,
+                {row["teacher"]: row["indexed_rows"] for row in payload["teachers"]},
+                {row["teacher"]: row["graded_rows"] for row in payload["teachers"]},
+            )
     return None
 
 
-def offline_discards(log: LogClient, now: int) -> dict[str, float]:
+def offline_discards(log: LogClient, now: int) -> tuple[dict[str, float], Counter[Account]]:
     """Count offline discards per runner per hour over a bounded claimant-log window."""
     start = (now - DISCARD_WINDOW) * 1000
     rows = log.query(
@@ -212,21 +225,24 @@ def offline_discards(log: LogClient, now: int) -> dict[str, float]:
           AND data LIKE '%Discarding offline Daytona sandbox=%'
         """
     ).to_pylist()
-    counts = Counter(match[1] for row in rows if (match := DISCARD_RUNNER.search(str(row["data"]))))
-    return {runner: count * 3600 / DISCARD_WINDOW for runner, count in counts.items()}
+    counts: Counter[str] = Counter()
+    accounts: Counter[Account] = Counter()
+    for row in rows:
+        if match := DISCARD_RUNNER.search(str(row["data"])):
+            counts[match[1]] += 1
+            claimant = re.match(r"/benfeuer/feeder-[^/]+/feeder-[^/]+-(rl|data)-[0-9a-f]{12}/", row["key"])
+            if claimant:
+                accounts[Account(claimant[1])] += 1
+    return {runner: count * 3600 / DISCARD_WINDOW for runner, count in counts.items()}, accounts
 
 
-def read_route_load(client: IrisClient, log: LogClient, route: Route, now: int, regional: bool) -> AliasLoad | None:
+def read_route_load(client: IrisClient, log: LogClient, route: Route, now: int) -> AliasLoad | None:
     registrations = client.list_endpoint_instances(route.endpoint)
-    roots = {
-        str(JobName.from_string(instance.task_id).root_job)
-        for instance in registrations
-        if instance.peer_id == route.cluster or regional
-    }
+    roots = {str(JobName.from_string(instance.task_id).root_job) for instance in registrations}
     if not roots:
         return None
-    series = TelemetrySnapshot(log, route.cluster, (), now * 1000).load_for_roots(roots, regional=regional)
-    if series is not None or not regional:
+    series = TelemetrySnapshot(log, route.cluster, (), now * 1000).load_for_roots(roots, regional=True)
+    if series is not None:
         return series
     # Brokers expose vLLM's gauges on their worker registrations.
     addresses = [
@@ -239,9 +255,9 @@ def read_route_load(client: IrisClient, log: LogClient, route: Route, now: int, 
     return probe_vllm(addresses)
 
 
-def owned_jobs(jobs: list[JobStatus], route: Route) -> list[tuple[JobStatus, Account]]:
-    """Recognize only top-level jobs using this route's feeder name and account suffix."""
-    pattern = re.compile(re.escape(route.prefix) + r"(rl|data)-[0-9a-f]{12}")
+def owned_jobs(jobs: list[JobStatus], route: Route, parent: JobName) -> list[tuple[JobStatus, Account]]:
+    """Recognize only this controller's direct claimant children for the route."""
+    pattern = re.compile(re.escape(f"{parent}/{route.prefix}") + r"(rl|data)-[0-9a-f]{12}")
     result = []
     for job in jobs:
         match = pattern.fullmatch(str(job.job_id))
@@ -250,9 +266,11 @@ def owned_jobs(jobs: list[JobStatus], route: Route) -> list[tuple[JobStatus, Acc
     return sorted(result, key=lambda pair: pair[0].submitted_at.epoch_ms() if pair[0].submitted_at else 0)
 
 
-def start_stream(route: Route, account: Account, common: dict, sources: tuple[str, ...], handoff: str | None) -> str:
-    name = route.prefix.removeprefix(f"/{OWNER}/") + f"{account}-{uuid4().hex[:12]}"
-    command = queue_command(
+def start_stream(
+    client: IrisClient, route: Route, account: Account, common: dict, sources: tuple[str, ...], handoff: str | None
+) -> str:
+    name = f"{route.prefix}{account}-{uuid4().hex[:12]}"
+    command = queue_entrypoint(
         {
             **common,
             "name": name,
@@ -263,24 +281,16 @@ def start_stream(route: Route, account: Account, common: dict, sources: tuple[st
             "only_sources": sources,
             "route_stop_marker": handoff,
             "max_shards": None,
-            "extra_secret_refs": ("secret/tasks/users/me/evals",),
         },
-        priority_band="interactive",
     )
-    options = command.index("--target-cluster")
-    command[options:options] = ["--user", OWNER]
-    # This subprocess uses the mounted user-scoped service identity. Leave the
-    # controller task's identity with its task-scoped S3 credential process.
-    env = {key: value for key, value in os.environ.items() if not key.startswith("IRIS_")}
-    env.pop("MARIN_CLUSTER_TOKEN", None)
-    result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
-    root = f"/{OWNER}/{name}"
-    if result.returncode != 0 or root not in result.stdout.splitlines():
-        output = (result.stdout + result.stderr).lower()
-        if any(word in output for word in ("unauthenticated", "permission_denied", "forbidden", "auth expired")):
-            raise PermissionError("Iris claimant submission identity was rejected")
-        raise SubmissionUnconfirmed(f"Iris did not confirm submission of {root} (exit {result.returncode})")
-    return root
+    child = client.submit(
+        Entrypoint.from_command(*command),
+        name,
+        ResourceSpec(cpu=8, memory="32GB", disk="100GB"),
+        priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+        description=f"#155 queue claimant for {route.endpoint} in {route.cluster}",
+    )
+    return str(child.job_id)
 
 
 def record(directory: StoragePath, kind: str, data: dict, *, dry_run: bool) -> None:
@@ -305,26 +315,42 @@ def run_pass(
     saturation: dict[str, float],
     *,
     dry_run: bool,
-    regional: bool,
+    cluster: str,
+    parent: JobName,
+    shared: StoragePath,
+    max_streams: int | None,
+    pilot_sources: frozenset[str],
+    legacy_reserved: dict[Account, int],
     lease: DistributedLease | None,
 ) -> None:
     now = int(time.time())
-    if sample := hublot_sample():
-        if not rate_window or sample.refreshed_at != rate_window[-1].refreshed_at:
-            rate_window[:] = [*rate_window[-1:], sample]
+    sample = None
+    sample_path = shared / HUBLOT_SAMPLE_FILE
+    if cluster == "cw-rno2a":
+        try:
+            sample = hublot_sample()
+        except httpx.HTTPError:
+            logger.warning("Hublot overview is unavailable")
+        if sample is not None and not dry_run:
+            sample_path.write_text(json.dumps(asdict(sample)))
+    elif sample_path.exists():
+        sample = RateSample(**json.loads(sample_path.read_text()))
+    if sample is not None and (not rate_window or sample.refreshed_at > rate_window[-1].refreshed_at):
+        rate_window[:] = [*rate_window[-1:], sample]
     rates = rate_between(*rate_window) if len(rate_window) == 2 else {}
     headroom = asyncio.run(daytona_headroom())
     available = headroom.copy()
-    discards = offline_discards(log, now)
+    discards, org_discards = offline_discards(log, now)
+    spiking = {account for account in ACCOUNTS if org_discards[account] >= DISCARD_SPIKE}
     queue_root = config["queue_root"]
     feeder = config["feeder"]
     out_root = feeder["out_root"]
     coverage_uri = feeder["coverage_receipt"]
     coverage = json.loads(StoragePath(coverage_uri).read_text())
-    active_jobs = [job for state in ACTIVE_STATES for job in client.list_jobs(prefix=f"/{OWNER}/feeder-", state=state)]
+    active_jobs = [job for state in ACTIVE_STATES for job in client.list_jobs(prefix=f"{parent}/", state=state)]
     all_routes = (Route(**entry) for entry in feeder["routes"])
-    jobs = {route: owned_jobs(active_jobs, route) for route in all_routes}
-    handoff_marker = directory / HANDOFF_188_FILE
+    jobs = {route: owned_jobs(active_jobs, route, parent) for route in all_routes}
+    handoff_marker = shared / HANDOFF_188_FILE
     handed_off = {route for route in routes if route.handoff} if handoff_marker.exists() else set()
     queue_reports: dict[str, QueueRunway] = {}
     for teacher in dict.fromkeys(route.teacher for route in routes):
@@ -340,6 +366,11 @@ def run_pass(
         backlog = tuple(ApprovedManifest(**item) for item in entry["backlog"])
         published = {plan.release: plan.source for plan in queue.appended_plans()}
         sources = (*entry["sources"], *(item.source for item in backlog if published.get(item.release) == item.manifest))
+
+        if pilot_sources:
+            if missing := pilot_sources - set(sources):
+                raise ValueError(f"Unapproved source selection for {teacher}: {sorted(missing)}")
+            sources = tuple(source for source in sources if source in pilot_sources)
 
         def eligible(row: QueueEntry, accepted=sources, fully_covered=covered) -> bool:
             return row.shard_id not in fully_covered and row.row.get("source") in accepted and not should_skip(row.row)
@@ -370,21 +401,39 @@ def run_pass(
             sources,
             queue_report.unclaimed,
             queue_report.claimed,
+            queue_report.live_leases,
             queue_report.unclaimed_tasks,
             rate,
             0.0 if queue_report.unclaimed_tasks == 0 else hours,
         )
 
-    # Inventory counts allocated sandboxes. Reserve each still-live feeder's full
-    # allowance too, covering pending starts and sandboxes between episodes.
+    # Count live streams' full allowances to cover starts and queued episodes.
+    reserved = Counter[Account]()
     for route, active in jobs.items():
         for _, account in active:
-            available[account] = max(0, available[account] - route.concurrency)
+            reserved[account] += route.concurrency
+    reservation_path = shared / "reservations" / f"{cluster}.json"
+    for peer in CLUSTER_REGIONS.keys() - {cluster}:
+        path = reservation_path.parent / f"{peer}.json"
+        if path.exists():
+            snapshot = json.loads(path.read_text())
+            if now - snapshot["time"] < REGIONAL_RESERVATION_TTL:
+                for account in ACCOUNTS:
+                    available[account] -= snapshot["slots"].get(account, 0)
+    for account in ACCOUNTS:
+        available[account] = (
+            0 if account in spiking else max(0, available[account] - reserved[account] - legacy_reserved[account])
+        )
 
+    def save_reservation() -> None:
+        if not dry_run:
+            reservation_path.write_text(json.dumps({"time": now, "slots": dict(reserved)}))
+
+    save_reservation()
     route_reports = []
     for route in routes:
         queue_state = queue_reports.get(route.teacher)
-        load = read_route_load(client, log, route, now, regional)
+        load = read_route_load(client, log, route, now)
         if load is not None and load.waiting > 0 and load.running > 0:
             saturation[route.name] = load.running / load.workers
         active = jobs[route]
@@ -405,6 +454,13 @@ def run_pass(
             handed_off=route in handed_off,
             measured_running_per_worker=saturation.get(route.name),
         )
+        backing_off = next(
+            (str(job.job_id) for job, org in reversed(active) if org in spiking and job in unfenced), None
+        )
+        if backing_off and route not in handed_off and len(active) == len(unfenced):
+            decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
+        if decision.start is not None and max_streams is not None and len(active) >= max_streams:
+            decision = StreamDecision("pilot_stream_limit")
         for root in decision.fence:
             if not dry_run:
                 if lease is not None:
@@ -421,28 +477,38 @@ def run_pass(
         if decision.start is not None and queue_state is not None:
             account = decision.start
             available[account] -= route.concurrency
-            action = {"action": "launch", "route": route.name, "account": account, "reason": decision.reason}
+            action = {
+                "action": "launch",
+                "route": route.name,
+                "endpoint": route.endpoint,
+                "region": route.cluster,
+                "sources": queue_state.sources,
+                "account": account,
+                "concurrency": route.concurrency,
+                "leased_before_submit": queue_state.all_leases,
+                "unclaimed_tasks": queue_state.unclaimed_tasks,
+                "reason": decision.reason,
+            }
+            record(directory, "launch-plans", action, dry_run=dry_run)
             if not dry_run:
+                reserved[account] += route.concurrency
+                save_reservation()
                 if lease is not None:
                     lease.refresh()
-                try:
-                    action["root"] = start_stream(
-                        route,
-                        account,
-                        {
-                            "queue_root": queue_root,
-                            "teacher": queue_state.queue,
-                            "out_root": out_root,
-                            "coverage_receipt": coverage_uri,
-                        },
-                        queue_state.sources,
-                        str(handoff_marker) if route.handoff else None,
-                    )
-                except SubmissionUnconfirmed as error:
-                    logger.warning("%s", error)
-                    decision = StreamDecision("submission_unconfirmed")
-            if decision.start is not None:
-                record(directory, "actions", action, dry_run=dry_run)
+                action["root"] = start_stream(
+                    client,
+                    route,
+                    account,
+                    {
+                        "queue_root": queue_root,
+                        "teacher": queue_state.queue,
+                        "out_root": out_root,
+                        "coverage_receipt": coverage_uri,
+                    },
+                    queue_state.sources,
+                    str(handoff_marker) if route.handoff else None,
+                )
+            record(directory, "actions", action, dry_run=dry_run)
         route_reports.append(
             {
                 "name": route.name,
@@ -461,8 +527,11 @@ def run_pass(
         "passes",
         {
             "daytona_headroom": headroom,
+            "legacy_slots_reserved": legacy_reserved,
             "daytona_remaining_budget": available,
             "daytona_offline_discards_per_hour": discards,
+            "daytona_org_discards_in_window": dict(org_discards),
+            "daytona_org_backoff": sorted(spiking),
             "daytona_runner_exclusion": "unsupported",
             "teachers": {teacher: asdict(report) for teacher, report in queue_reports.items()},
             "routes": route_reports,
@@ -481,47 +550,62 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--handoff-188", action="store_true", help="Record the coordinator's #188 handoff signal.")
     parser.add_argument("--hublot-checkpoint", type=Path, help="Seed rates from a lead checkpoint's end snapshot.")
-    parser.add_argument("--regional-only", action="store_true", help="Use local route telemetry for an RNO2A dry run.")
+    parser.add_argument("--cluster", required=True, choices=CLUSTER_REGIONS)
+    parser.add_argument("--route", action="append", help="Limit ownership to these fleet route names.")
+    parser.add_argument("--source", action="append", help="Limit claimants to these approved sources.")
+    parser.add_argument("--max-streams-per-route", type=int)
+    parser.add_argument("--legacy-rl-slots", type=int, default=0)
+    parser.add_argument("--legacy-data-slots", type=int, default=0)
+    parser.add_argument("--hublot-only", action="store_true", help="Read Hublot from its hosting region and exit.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    if args.interval <= 0 or (args.regional_only and not args.dry_run):
-        parser.error("Use a positive interval; regional-only is for dry runs.")
+    if min(args.legacy_rl_slots, args.legacy_data_slots) < 0:
+        parser.error("Legacy reservations must be nonnegative")
+    if args.interval <= 0 or (args.max_streams_per_route is not None and args.max_streams_per_route < 1):
+        parser.error("Use a positive interval and stream limit.")
     config = json.loads(args.config.read_text())
+    fleet_routes = tuple(Route(**row) for row in config["feeder"]["routes"])
     routes = tuple(
-        Route(**row) for row in config["feeder"]["routes"] if not args.teacher or row["teacher"] in args.teacher
+        route
+        for route in fleet_routes
+        if route.cluster == args.cluster
+        and (not args.teacher or route.teacher in args.teacher)
+        and (not args.route or route.name in args.route)
     )
-    if not routes or (args.teacher and set(args.teacher) - {route.teacher for route in routes}):
-        parser.error("Unknown feeder teacher selection")
     job = get_job_info()
-    if job is None or job.worker_region != CONTROLLER_REGION:
-        parser.error(f"Run this feeder inside an Iris task on {CONTROLLER_REGION}")
+    if job is None or job.worker_region != CLUSTER_REGIONS[args.cluster]:
+        parser.error(f"Run this feeder inside an Iris task in {CLUSTER_REGIONS[args.cluster]}")
     configure_coreweave_s3()
+    shared = StoragePath(config["log_root"]) / "feeder"
+    if args.hublot_only:
+        sample = hublot_sample()
+        if sample is None:
+            raise RuntimeError("Hublot index snapshot is unavailable")
+        payload = json.dumps(asdict(sample))
+        (shared / HUBLOT_SAMPLE_FILE).write_text(payload)
+        print(payload, flush=True)
+        return
     iris_telemetry.configure("seed155-feeder")
-    directory = StoragePath(config["log_root"]) / "feeder"
+    directory = shared / args.cluster
     if args.handoff_188:
         if args.dry_run or args.teacher:
             parser.error("Run the fleet-wide handoff separately from the dry run or teacher selection")
-        marker = directory / HANDOFF_188_FILE
+        marker = shared / HANDOFF_188_FILE
         if not marker.exists():
-            action = {"action": "handoff_188", "routes": [route.name for route in routes if route.handoff]}
+            action = {"action": "handoff_188", "routes": [route.name for route in fleet_routes if route.handoff]}
             marker.parent.mkdirs()
             marker.write_text(json.dumps(action) + "\n")
             record(directory, "actions", action, dry_run=False)
             telemetry.shutdown()
         return
-    if args.regional_only:
-        client = iris_ctx().client
-        log = LogClient.connect(_log_server_url(client))
-        routes = tuple(route for route in routes if route.cluster == CONTROLLER_CLUSTER)
-    else:
-        token = cf_access_service_token_credentials()
-        if token is None:
-            raise PermissionError("Feeder requires a mounted headless Iris submitter identity")
-        credentials = ClientCredentials(cf_access_service_token=token)
-        client = IrisClient.remote(HUB, credentials=credentials)
-        log = LogClient.connect(f"{HUB}/proxy/system.log-server/", interceptors=credentials.interceptors())
+    if not routes or (args.route and set(args.route) != {route.name for route in routes}):
+        parser.error("Unknown teacher or route selection for this cluster")
+    if not str(job.job_id).startswith(f"/{OWNER}/feeder-") or not job.job_id.is_root:
+        parser.error(f"Use a feeder-prefixed controller job in the {OWNER} namespace")
+    client = iris_ctx().client
+    log = LogClient.connect(_log_server_url(client))
 
-    def loop(lease: DistributedLease | None) -> None:
+    def loop() -> None:
         rate_window: list[RateSample] = []
         if args.hublot_checkpoint:
             checkpoint = json.loads(args.hublot_checkpoint.read_text())["end"]
@@ -534,22 +618,40 @@ def main() -> None:
         saturation: dict[str, float] = {}
         while True:
             try:
-                run_pass(
-                    client,
-                    log,
-                    config,
-                    routes,
-                    directory,
-                    rate_window,
-                    saturation,
-                    dry_run=args.dry_run,
-                    regional=args.regional_only,
-                    lease=lease,
-                )
+                admission = create_lock(str(shared / "admission.json"))
+                if args.dry_run or admission.try_acquire():
+                    try:
+                        with nullcontext() if args.dry_run else lease_refresh(admission):
+                            run_pass(
+                                client,
+                                log,
+                                config,
+                                routes,
+                                directory,
+                                rate_window,
+                                saturation,
+                                dry_run=args.dry_run,
+                                cluster=args.cluster,
+                                parent=job.job_id,
+                                shared=shared,
+                                max_streams=args.max_streams_per_route,
+                                pilot_sources=frozenset(args.source or ()),
+                                legacy_reserved={Account.RL: args.legacy_rl_slots, Account.DATA: args.legacy_data_slots},
+                                lease=None if args.dry_run else admission,
+                            )
+                    finally:
+                        if not args.dry_run:
+                            admission.release()
+                else:
+                    logger.info("Another region is reading and reserving Daytona headroom")
             except ConnectError as error:
                 if error.code in AUTH_ERRORS or args.once:
                     raise
                 logger.warning("Feeder Iris/Finelog request failed (%s)", error.code)
+            except (InventoryChangedError, DaytonaConnectionError):
+                if args.once:
+                    raise
+                logger.warning("Daytona inventory unavailable this pass")
             except httpx.TransportError:
                 if args.once:
                     raise
@@ -560,14 +662,14 @@ def main() -> None:
 
     try:
         if args.dry_run:
-            loop(None)
+            loop()
         else:
             lease = create_lock(str(directory / "controller.json"))
             if not lease.try_acquire():
                 raise RuntimeError("A feeder already owns the fleet")
             try:
                 with lease_refresh(lease):
-                    loop(lease)
+                    loop()
             finally:
                 lease.release()
     finally:

@@ -2,19 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from dataclasses import replace
+from unittest.mock import Mock
 
+import pyarrow as pa
 import pytest
+from iris.cluster.types import JobName
 from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
 from rigging.filesystem import distributed_lock
 from shellbox.backends.daytona.connection import Account
 
-from experiments.seed_rollouts.autobalance.autoscaler import AliasLoad
+from experiments.seed_rollouts.autobalance.autoscaler import AliasLoad, TelemetrySnapshot
 from experiments.seed_rollouts.autobalance.feeder import (
     ApprovedManifest,
     RateSample,
     Route,
     decide_streams,
     next_refill,
+    owned_jobs,
     rate_between,
 )
 
@@ -100,3 +104,33 @@ def test_held_shard_does_not_block_an_appended_successor(tmp_path, monkeypatch):
     replacement = worker.claim_next(owner="/feeder/replacement")
     assert replacement is not None and replacement.shard_id == "held"
     assert replacement.root == "/feeder/replacement"
+
+
+def test_route_load_excludes_gauges_duplicated_by_broker():
+    root = "/benfeuer/teacher-mistral-west"
+    finelog = Mock()
+    finelog.query.return_value = pa.Table.from_pylist(
+        [
+            {"job_id": job, "name": name, "value": value}
+            for job, running, kv in ((root, 6, 0.1), (root + "/worker-0", 6, 0.1), (root + "/worker-1", 17, 0.2))
+            for name, value in (
+                ("num_requests_running", float(running)),
+                ("num_requests_waiting", 0.0),
+                ("kv_cache_usage_perc", kv),
+            )
+        ]
+    )
+    snapshot = TelemetrySnapshot(finelog, "cw-us-west-01a", (), 100_000)
+    load = snapshot.load_for_roots({root}, regional=True)
+    assert load is not None
+    assert (load.workers, load.running, load.kv_cache_usage) == (2, 23, 0.2)
+
+
+def test_controller_owns_only_its_direct_route_claimants():
+    parent = JobName.from_string("/benfeuer/feeder-mistral-west-pilot")
+    claimant = f"{MISTRAL.prefix}data-123456789abc"
+    own = Mock(job_id=parent.child(claimant), submitted_at=None)
+    other_parent = JobName.from_string("/benfeuer/feeder-other-west")
+    legacy = Mock(job_id=other_parent.child(claimant), submitted_at=None)
+    nested = Mock(job_id=parent.child("stray").child(claimant), submitted_at=None)
+    assert owned_jobs([legacy, nested, own], MISTRAL, parent) == [(own, Account.DATA)]

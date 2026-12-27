@@ -82,34 +82,36 @@ uv run ... -- uv run --no-sync python -c "$(cat experiments/seed_rollouts/autoba
 
 ## Feeding claimant streams
 
-`feeder.py` runs as one Interactive CPU job in RNO2A. It sizes claimant streams from route
-vLLM load, unclaimed approved tasks, and RL and DATA inventory with shellbox's 20% reserve.
-The per-worker running targets in `fleet.json` are initial estimates. The feeder updates a
-route's target from observations with waiting requests. The feeder reads the latest two distinct
-Hublot index refreshes for rows per hour and measures queue runway in task rows.
+`feeder.py` runs as one Interactive CPU job per Iris cluster. Each controller uses the local
+Iris task identity to launch and drain its own claimant children. An S3 lease coordinates
+admission across controllers that share the RL and DATA accounts. Shellbox inventory supplies
+the 20% reserve. Region-specific reservation records cover feeder streams that have yet to
+allocate their sandboxes. During migration, the pilot also reserves known legacy commitments.
 
-Agree on teacher ownership with the #155 lead. Start with a single read-only Mistral pass. For a
-fleet-wide view or live submission, pass the authorized Iris headless secret ref mapped to the
-`benfeuer` job namespace. The controller's task token can submit descendants on its own peer.
-The feeder needs top-level roots so it can place claimants next to their teacher routes across
-peers. A one-pass RNO2A dry run can use `--regional-only` and omit the headless ref.
+Agree on ownership with the #155 lead and start with read-only passes. This example selects
+the West Mistral pilot route and accounts for two active DATA claimants of eight slots each.
 
 ```bash
-uv run iris --cluster=marin job run --target-cluster cw-rno2a --job-name feeder-mistral-dry-run \
-  --cpu 2 --memory 8GB --disk 10GB --priority interactive --enable-extra-resources --extra daytona \
+uv run iris --cluster=marin job run --target-cluster cw-us-west-01a \
+  --job-name feeder-mistral-west-dry --cpu 2 --memory 8GB --disk 20GB --priority interactive \
+  --enable-extra-resources --extra daytona --egress-policy egress_policy_cluster \
   --tracking-category evaluation --tracking-gh-issue marin-community/marin-logbooks#155 \
-  --description 'Inspect Mistral claimant capacity' --no-wait --secret-behavior isolate \
+  --description 'Inspect West Mistral claimant capacity' --no-wait --secret-behavior isolate \
   --secret-ref secret/tasks/users/me/daytona --secret-ref secret/tasks/users/me/rl \
-  --secret-ref "$FEEDER_IRIS_SUBMITTER_REF" \
-  -- python -m experiments.seed_rollouts.autobalance.feeder --teacher mistral --once --dry-run
+  -- python -m experiments.seed_rollouts.autobalance.feeder --cluster cw-us-west-01a \
+     --route mistral-west-0830 --source math_tir --legacy-data-slots 16 \
+     --max-streams-per-route 1 --once --dry-run
 ```
 
-For the live Mistral controller, use a distinct job name and keep `--teacher mistral`. Run with
-no teacher selection to manage the full fleet after the pilot. Supply `--hublot-checkpoint` with
-a bundled lead checkpoint to seed throughput on the first pass. The live controller writes
-JSON records to `log_root/feeder/actions/` and `log_root/feeder/passes/`. Each action also emits
-a `seed155_feeder_action` event to Finelog. Offline sandbox discard rates are events per hour,
-grouped by runner ID. The Daytona client exposes runner assignment after creation.
+For live claimants, use a distinct controller job name, inherit the normal claimant workload
+secrets from the controller, and omit `--once --dry-run`. The East pilot uses
+`cw-us-east-02a` and `--route mistral-east-4`. The RNO2A controller updates shared Hublot
+samples. During the pilot, a separate RNO2A CPU task can collect a sample using
+`--cluster cw-rno2a --hublot-only`. The feeder calculates throughput from distinct Hublot index
+refreshes. It records launch plans, actions, and pass summaries under `log_root/feeder/<cluster>/`.
+Each action also emits a Finelog event. The Daytona client exposes runner assignment after
+creation. The feeder reports discards per runner and drains its streams on an account with
+six or more offline discards in 30 minutes.
 
 The lead lists already approved base-plan sources and ordered `backlog` entries in each feeder
 queue in `fleet.json`. Each backlog entry names its `release`, the exact exclusion-checked
@@ -119,6 +121,6 @@ same shard lease namespace. Base-plan replacement is disabled after the first ap
 claimants can finish their base-plan work while the feeder's claimants pick up appends. Failed
 claimants leave their leases to expire and be reclaimed.
 
-When the coordinator signals the #188 handoff, run `feeder --handoff-188` in an Interactive
+When the coordinator signals the #188 handoff, run `feeder --cluster cw-rno2a --handoff-188` in an Interactive
 RNO2A CPU task with the fleet config. Its S3 marker drains both #188 feeder routes at their
 next claim boundary. The lead handles the handoff of any manually launched claimants.

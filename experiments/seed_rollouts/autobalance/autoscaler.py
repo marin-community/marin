@@ -284,7 +284,17 @@ class TelemetrySnapshot:
         for row in rows:
             if row["value"] is not None:
                 workers.setdefault(row["job_id"], {})[row["name"]] = float(row["value"])
-        vllm = [values for values in workers.values() if all(name in values for name in (RUNNING, WAITING, KV_USAGE))]
+        vllm_by_job = {
+            job: values
+            for job, values in workers.items()
+            if all(name in values for name in (RUNNING, WAITING, KV_USAGE))
+        }
+        # A broker can export a worker's gauges from its proxy as well as from the worker.
+        vllm = [
+            values
+            for job, values in vllm_by_job.items()
+            if not any(worker.startswith(f"{job}/") for worker in vllm_by_job)
+        ]
         if not vllm:
             return None
         return AliasLoad(

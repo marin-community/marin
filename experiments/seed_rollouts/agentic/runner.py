@@ -571,9 +571,11 @@ def run_shard_row(
     out_root: str,
     endpoint: str,
     backend: str = "daytona",
+    claimant: str | None = None,
 ) -> dict[str, Any]:
     """Record a shard as running, run it, and record what it produced."""
     shard = queue_row.shard
+    owner = claimant or current_root()
     if shard.sandbox_org not in SANDBOX_ORG_KEYS:
         raise ValueError(f"Shard {shard.shard_id} names no sandbox account")
     write_ledger(
@@ -582,7 +584,7 @@ def run_shard_row(
             "shard_id": shard.shard_id,
             "teacher": shard.teacher,
             "region": shard.region,
-            "root": current_root(),
+            "root": owner,
             "state": "running",
             "rows_written": None,
             "failures": None,
@@ -601,6 +603,7 @@ def run_shard_row(
         endpoint=endpoint,
         backend=backend,
     )
+    entry["root"] = owner
     write_ledger(out_root, entry)
     print(json.dumps(entry, sort_keys=True), flush=True)
     return entry

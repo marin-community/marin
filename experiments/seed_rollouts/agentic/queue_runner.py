@@ -22,12 +22,13 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+from iris.client.client import iris_ctx
 from marin.rollouts import shards
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
 from rigging.filesystem.distributed_lock import default_worker_id
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.seed_rollouts.agentic.runner import QueueRow, current_root, resolve_endpoint, run_shard_row
+from experiments.seed_rollouts.agentic.runner import QueueRow, resolve_endpoint, run_shard_row
 from experiments.seed_rollouts.agentic.teachers import teachers
 from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
 
@@ -130,7 +131,7 @@ def stop_marker(out_root: str, root: str) -> StoragePath:
 
 def stop_requested(arguments) -> bool:
     """True when this root's control marker exists, so it stops claiming after the shard it holds."""
-    return stop_marker(arguments.out_root, current_root()).exists() or (
+    return stop_marker(arguments.out_root, str(iris_ctx().job_id)).exists() or (
         arguments.route_stop_marker is not None and StoragePath(arguments.route_stop_marker).exists()
     )
 
@@ -148,6 +149,7 @@ def run_worker(
 ) -> int:
     """Keep claiming until the queue is empty, a stop marker appears, or this worker has had its rounds."""
     finished = 0
+    claimant = str(iris_ctx().job_id)
     sources = frozenset(arguments.only_source)
 
     def eligible(entry: QueueEntry) -> bool:
@@ -163,7 +165,7 @@ def run_worker(
         if stop_requested(arguments):
             logger.info("%s: worker %d saw the stop marker and stops claiming", arguments.teacher, worker)
             break
-        claim = queue.claim_next(owner=current_root(), eligible=source_filter)
+        claim = queue.claim_next(owner=claimant, eligible=source_filter)
         if claim is None:
             break
         logger.info("%s: worker %d claimed %s", arguments.teacher, worker, claim.shard_id)
@@ -198,6 +200,7 @@ def run_worker(
                 out_root=arguments.out_root,
                 endpoint=endpoint,
                 backend=backend,
+                claimant=claimant,
             )
         finally:
             stop.set()
@@ -277,7 +280,7 @@ def main() -> None:
         arguments.shards_in_flight,
     )
     endpoint = resolve_endpoint(arguments.endpoint, arguments.wait_endpoint)
-    diagnostics = {"root": current_root(), "shards": set()}
+    diagnostics = {"root": str(iris_ctx().job_id), "shards": set()}
     diagnostics_stop = threading.Event()
     threading.Thread(target=log_diagnostics, args=(diagnostics_stop, diagnostics), daemon=True).start()
     shards_in_flight = max(1, arguments.shards_in_flight)
