@@ -467,10 +467,11 @@ _SFT2_R9_RECIPE = replace(
                         },
                         "by_family": {
                             family: {
+                                "workspace_shell": True,
                                 "session": {
                                     "shell_tool": {"name": "bash"},
                                     "max_turns": _BIG_MOCHI.recipe.config.context_budget.max_turns,
-                                }
+                                },
                             }
                             for family in ("goedel", _SYSTEMVERILOG_FAMILY)
                         },

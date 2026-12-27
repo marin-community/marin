@@ -23,7 +23,7 @@ from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from shellbox.requirements import MachineRuntimeSpec
 from rolloutengine.validation import task_machine_reason
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
-from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
+from skyrl_gym.rollout_specs import SHELLBOX_HARNESS, is_shell_harness, rollout_spec, shell_harness
 from skyrl_gym.source_task import session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
 from shellbox.machine import CommandSemantics, NetworkPolicy
@@ -270,6 +270,15 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     session = {**config["session"], **family_settings.get("session", {}), "task_session": harness}
     actor = _task_machine_settings(config, task, family_settings.get("task_machine", {}))
     environment = task.environment_requirements
+    if family_settings.get("workspace_shell"):
+        if (
+            harness != SHELLBOX_HARNESS
+            or actor is None
+            or environment.command_semantics != CommandSemantics.LINUX_PROCESS
+        ):
+            raise ValueError("workspace_shell needs a Shellbox harness and a Linux task machine")
+        capabilities = tuple(dict.fromkeys((*environment.capabilities, "shell")))
+        environment = environment.model_copy(update={"capabilities": capabilities})
     if (
         actor is not None
         and family in config.get("online_setup_families", ())
@@ -282,11 +291,12 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     ):
         # Setup runs online. The request asks for the network-cutoff capability, so only a
         # backend that can cut a running machine before the first solver turn accepts it.
-        setup = EnvironmentRequirements.model_validate(
+        environment = EnvironmentRequirements.model_validate(
             {**dict(environment), "network": NetworkPolicy.ALLOW, "offline_after_setup": True}
         )
-        task = task.model_copy(update={"environment_requirements": setup})
         actor = actor.model_copy(update={"network": NetworkPolicy.ALLOW})
+    if environment is not task.environment_requirements:
+        task = task.model_copy(update={"environment_requirements": environment})
     lowered = rollout_spec(
         task,
         session,

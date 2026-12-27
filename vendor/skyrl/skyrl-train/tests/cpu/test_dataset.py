@@ -16,6 +16,7 @@ from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from shellbox.image import DockerBuildContext
 from shellbox.machine import NetworkPolicy
 from shellbox.requirements import machine_spec
+from skyrl_gym.rollout_specs import shell_harness
 from skyrl_train import task_inputs
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY
 from skyrl_train.config.utils import get_default_config
@@ -28,6 +29,7 @@ from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.task_inputs import task_messages
 from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
 from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.runtime.shell import resolve_shell_tool
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace, WhitespaceSplit
@@ -66,6 +68,25 @@ def test_actor_network_during_setup(family, setup, network, build_image, online_
     request = machine_spec(lowered.task.environment_requirements, lowered.task_machine)
     assert request.network == (NetworkPolicy.ALLOW if online_setup else NetworkPolicy.DENY)
     assert request.offline_after_setup is online_setup
+
+
+def test_workspace_shell_binds_bash_only_for_the_configured_family():
+    config = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)
+    config["task_spec"]["by_family"] = {
+        "file": {"workspace_shell": True, "session": {"shell_tool": {"name": "bash"}}}
+    }
+    task = text_task().model_copy(update={"environment_requirements": NATIVE_ENVIRONMENT})
+
+    def bound_tool(family):
+        row = {TASK_SPEC_COLUMN: task.model_dump_json(), FAMILY_COLUMN: family}
+        prompt = dataset_tasks._canonical_task_prompt(row, 0, environment_configs=config)
+        lowered = TaskRolloutSpec.from_artifact(prompt[TASK_ROLLOUT_COLUMN])
+        return resolve_shell_tool(lowered.task, shell_harness(lowered.harness).shell_tool)
+
+    bash = bound_tool("file")
+    assert bash is not None
+    assert bash.definition.name == "bash"
+    assert bound_tool("other") is None
 
 
 @pytest.mark.parametrize("widths", [(False, True), (True, False), (False, False)])
