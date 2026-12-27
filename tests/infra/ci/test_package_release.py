@@ -4,6 +4,7 @@
 """Behavioral contracts for Marin-owned package releases."""
 
 import hashlib
+import json
 import subprocess
 import sys
 import tomllib
@@ -205,8 +206,8 @@ def test_pull_request_plan_with_no_package_changes_skips_build_and_publish(tmp_p
         check=True,
     )
     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert values["packages"] == "[]"
-    assert values["build_matrix"] == '{"include":[]}'
+    assert json.loads(values["packages"]) == []
+    assert json.loads(values["build_matrix"]) == {"include": []}
     assert values["publish"] == "false"
 
 
