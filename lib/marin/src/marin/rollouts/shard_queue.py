@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 PLAN_FILE = "plan.json"
 PLAN_ROWS_FILE = "plan.jsonl"
+APPENDS_FILE = "appends.json"
+APPEND_ROWS_DIR = "appends"
 CLAIMS_DIR = "claims"
 DONE_DIR = "done"
 PARTIAL_DIR = "partial"
@@ -59,6 +61,7 @@ class QueueEntry:
 
     shard_id: str
     row: Mapping[str, object]
+    plan_release: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,7 @@ class Claim:
     row: Mapping[str, object]
     lease: DistributedLease
     owner: str
+    plan_release: str | None = None
 
     @property
     def root(self) -> str:
@@ -130,6 +134,7 @@ class QueueReport:
     unclaimed: int
     done_by_owner: Mapping[str, int]
     claimed_by_owner: Mapping[str, int]
+    unclaimed_tasks: int = 0
 
     @property
     def complete(self) -> bool:
@@ -158,6 +163,7 @@ class TeacherQueue:
         self.worker_id = worker_id or default_worker_id()
         self.path = StoragePath(self.root) / "queue" / teacher
         self._entries: list[QueueEntry] | None = None
+        self._append_entries: dict[str, list[QueueEntry]] = {}
         self._plan: QueuePlan | None = None
 
     def _file(self, name: str) -> StoragePath:
@@ -182,7 +188,7 @@ class TeacherQueue:
         return self._plan
 
     def entries(self) -> list[QueueEntry]:
-        """The plan's ordered shard rows, read once per queue instance."""
+        """The base rows followed by committed append rows in publication order."""
         if self._entries is None:
             entries: list[QueueEntry] = []
             with self._file(PLAN_ROWS_FILE).open("r") as stream:
@@ -190,7 +196,15 @@ class TeacherQueue:
                     row = json.loads(line)
                     entries.append(QueueEntry(shard_id=str(row["shard_id"]), row=row))
             self._entries = entries
-        return self._entries
+        appends = self.appended_plans()
+        if not appends:
+            return self._entries
+        for plan in appends:
+            if plan.digest not in self._append_entries:
+                path = self._file(f"{APPEND_ROWS_DIR}/{plan.digest}.jsonl")
+                rows = [json.loads(line) for line in path.read_text().splitlines()]
+                self._append_entries[plan.digest] = [QueueEntry(str(row["shard_id"]), row, plan.release) for row in rows]
+        return [*self._entries, *(entry for plan in appends for entry in self._append_entries[plan.digest])]
 
     def publish(
         self,
@@ -239,6 +253,8 @@ class TeacherQueue:
                     f"Teacher queue {self.teacher} already holds release {existing.release} "
                     f"({existing.shards} shards); refusing to publish {release}"
                 )
+            if self.appended_plans():
+                raise QueueConflict(f"Teacher queue {self.teacher} has appended releases")
         with self._file(PLAN_ROWS_FILE).open("w") as stream:
             for row in rows:
                 stream.write(json.dumps(row, sort_keys=True) + "\n")
@@ -246,6 +262,47 @@ class TeacherQueue:
         self._entries = None
         self._plan = None
         logger.info("Published teacher queue %s: %d shards from %s", self.teacher, len(ids), source)
+        return plan
+
+    def appended_plans(self) -> tuple[QueuePlan, ...]:
+        """Return the committed manifest receipts in publish order."""
+        index = conditional_object(str(self._file(APPENDS_FILE))).read()
+        return () if index is None else tuple(QueuePlan(**row) for row in json.loads(index.data))
+
+    def append(self, entries: Iterable[Mapping[str, object]], *, release: str, source: str) -> QueuePlan:
+        """Publish additional approved rows into the existing claim and receipt namespace."""
+        encoded_rows: dict[str, str] = {}
+        for row in entries:
+            shard_id = str(row.get("shard_id") or "")
+            if not shard_id or shard_id in encoded_rows:
+                raise ValueError("An appended manifest needs unique, nonempty shard IDs")
+            encoded_rows[shard_id] = json.dumps(dict(row), sort_keys=True)
+        if not encoded_rows:
+            raise ValueError("An appended manifest needs at least one shard")
+        data = "\n".join(encoded_rows.values()).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        index = conditional_object(str(self._file(APPENDS_FILE)))
+        before = index.read()
+        receipts = [] if before is None else json.loads(before.data)
+        for receipt in receipts:
+            if receipt["release"] == release:
+                if receipt["digest"] == digest and receipt["source"] == source:
+                    return QueuePlan(**receipt)
+                raise QueueConflict(f"Appended release {release} already refers to a different manifest")
+        if overlap := encoded_rows.keys() & {entry.shard_id for entry in self.entries()}:
+            raise QueueConflict(f"Appended release {release} overlaps {len(overlap)} existing shards")
+        plan = QueuePlan(self.teacher, release, source, len(encoded_rows), digest, _now(), self.plan.completed_root)
+        rows_object = conditional_object(str(self._file(f"{APPEND_ROWS_DIR}/{digest}.jsonl")))
+        try:
+            rows_object.write(data, expected_version=None)
+        except ConditionalWriteError:
+            existing = rows_object.read()
+            if existing is None or existing.data != data:
+                raise
+        index.write(
+            json.dumps([*receipts, plan.__dict__], sort_keys=True).encode(),
+            expected_version=before.version if before else None,
+        )
         return plan
 
     def receipt_ids(self) -> set[str]:
@@ -352,6 +409,7 @@ class TeacherQueue:
                 row=entry.row,
                 lease=lease,
                 owner=_owner(owner, self.worker_id),
+                plan_release=entry.plan_release,
             )
         logger.info("Teacher queue %s: no unclaimed shard left for %s", self.teacher, owner)
         return None
@@ -387,7 +445,7 @@ class TeacherQueue:
         receipt = CompletionReceipt(
             shard_id=claim.shard_id,
             teacher=self.teacher,
-            release=self.plan.release,
+            release=claim.plan_release or self.plan.release,
             source=self.plan.source,
             owner=claim.owner,
             root=claim.root,
@@ -423,9 +481,14 @@ class TeacherQueue:
         )
         return receipt
 
-    def report(self, *, owners: bool = False) -> QueueReport:
+    def report(
+        self,
+        *,
+        owners: bool = False,
+        eligible: Callable[[QueueEntry], bool] | None = None,
+    ) -> QueueReport:
         """Count planned, finished and still-claimed shards, optionally attributing them to owners."""
-        entries = self.entries()
+        entries = [entry for entry in self.entries() if eligible is None or eligible(entry)]
         planned = {entry.shard_id for entry in entries}
         done_ids = self._done_ids() & planned
         live_claims = self.live_claims()
@@ -438,12 +501,19 @@ class TeacherQueue:
                 done_by_owner[_owner_name(receipt.owner)] += 1
             for shard_id in claimed_ids:
                 claimed_by_owner[_owner_name(live_claims[shard_id])] += 1
+        unclaimed_ids = planned - done_ids - claimed_ids
+        unclaimed_tasks = 0
+        for entry in entries:
+            task_keys = entry.row.get("task_keys")
+            if entry.shard_id in unclaimed_ids and isinstance(task_keys, list):
+                unclaimed_tasks += len(task_keys)
         return QueueReport(
             teacher=self.teacher,
             planned=len(planned),
             done=len(done_ids),
             claimed=len(claimed_ids),
-            unclaimed=max(len(planned) - len(done_ids) - len(claimed_ids), 0),
+            unclaimed=len(unclaimed_ids),
             done_by_owner=dict(done_by_owner),
             claimed_by_owner=dict(claimed_by_owner),
+            unclaimed_tasks=unclaimed_tasks,
         )

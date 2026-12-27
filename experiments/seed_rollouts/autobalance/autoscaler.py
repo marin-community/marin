@@ -254,6 +254,49 @@ class TelemetrySnapshot:
             )
         return loads
 
+    def load_for_roots(self, roots: set[str], *, regional: bool) -> AliasLoad | None:
+        """Read fresh vLLM gauges for the workers of the route's live registrations."""
+        if not roots:
+            return None
+        prefixes = []
+        for root in sorted(roots):
+            root = root.replace("'", "''")
+            prefixes.append(f"(job_id = '{root}' OR starts_with(job_id, '{root}/'))")
+        cluster = f"cluster = '{self._cluster}'"
+        if regional:
+            cluster += " OR coalesce(cluster, '') = ''"
+        gauges = (RUNNING, WAITING, KV_USAGE, BROKER_QUEUE)
+        rows = self._query(
+            f"""
+            WITH latest AS (
+              SELECT job_id, name, value,
+                     row_number() OVER (PARTITION BY job_id, name ORDER BY timestamp_ms DESC, seq DESC) AS rn
+              FROM "{VLLM_TABLE}"
+              WHERE timestamp_ms >= {self._now_ms - 3 * 60 * 1000}
+                AND timestamp_ms <= {self._now_ms}
+                AND ({cluster}) AND ({' OR '.join(prefixes)})
+                AND name IN ({_quoted(gauges)})
+            )
+            SELECT job_id, name, value FROM latest WHERE rn = 1
+            """
+        )
+        workers: dict[str, dict[str, float]] = {}
+        for row in rows:
+            if row["value"] is not None:
+                workers.setdefault(row["job_id"], {})[row["name"]] = float(row["value"])
+        vllm = [values for values in workers.values() if all(name in values for name in (RUNNING, WAITING, KV_USAGE))]
+        if not vllm:
+            return None
+        return AliasLoad(
+            workers=len(vllm),
+            running=sum(values[RUNNING] for values in vllm),
+            waiting=sum(values[WAITING] for values in vllm),
+            kv_cache_usage=max(values[KV_USAGE] for values in vllm),
+            broker_queue=sum(values.get(BROKER_QUEUE, 0.0) for values in workers.values()),
+            queue_time_share=0.0,
+            generated_tokens=0.0,
+        )
+
 
 def probe_alias(client: IrisClient, endpoint: str) -> AliasLoad | None:
     """Read an alias's registrations directly when Finelog has no recent series for it.
@@ -261,19 +304,26 @@ def probe_alias(client: IrisClient, endpoint: str) -> AliasLoad | None:
     Works for direct registrations only; a brokered alias exposes one proxy, so its numbers describe the
     proxy. The fallback keeps the controller useful on a cluster whose Finelog export is sparse.
     """
+    return probe_vllm([instance.address for instance in client.list_endpoint_instances(endpoint)])
+
+
+def probe_vllm(addresses: list[str]) -> AliasLoad | None:
+    """Read complete vLLM gauge sets from addressable registrations."""
     loads = []
-    for instance in client.list_endpoint_instances(endpoint):
-        address = instance.address.rstrip("/")
+    for address in dict.fromkeys(addresses):
+        address = address.rstrip("/")
         if not address.startswith(("http://", "https://")):
             address = f"http://{address}"
         try:
-            text = httpx.get(f"{address}/metrics", timeout=5.0).text
+            response = httpx.get(f"{address}/metrics", timeout=5.0)
+            response.raise_for_status()
         except httpx.HTTPError:
             continue
-        running = gauge_sum(text, "vllm:num_requests_running") or 0.0
-        waiting = gauge_sum(text, "vllm:num_requests_waiting") or 0.0
-        kv = gauge_max(text, "vllm:kv_cache_usage_perc") or 0.0
-        loads.append((running, waiting, kv))
+        running = gauge_sum(response.text, "vllm:num_requests_running")
+        waiting = gauge_sum(response.text, "vllm:num_requests_waiting")
+        kv = gauge_max(response.text, "vllm:kv_cache_usage_perc")
+        if running is not None and waiting is not None and kv is not None:
+            loads.append((running, waiting, kv))
     if not loads:
         return None
     return AliasLoad(

@@ -41,5 +41,326 @@
       "min_replicas": 1,
       "max_replicas": 4
     }
-  ]
+  ],
+  "feeder": {
+    "out_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic-v2",
+    "coverage_receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/checkpoint-0710-coverage.json",
+    "queues": {
+      "mistral": {
+        "queue": "mistral-5-flash-preview",
+        "sources": [
+          "TaskTrove:laion__toolscale-v4",
+          "nvidia/Nemotron-RL-Finance-Tool-Calling-v1",
+          "math_tir",
+          "Ricardo"
+        ],
+        "backlog": []
+      },
+      "deepseek": {
+        "queue": "deepseek-v4.1-flash-1214",
+        "sources": [
+          "TIGER-Lab/WebInstruct-verified",
+          "TaskTrove:laion__toolscale-v4"
+        ],
+        "backlog": []
+      },
+      "ergo": {
+        "queue": "amazon-ergo-1.0",
+        "sources": [
+          "TIGER-Lab/WebInstruct-verified",
+          "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2",
+          "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2"
+        ],
+        "backlog": []
+      },
+      "glm": {
+        "queue": "glm-5.3-awq-int4",
+        "sources": [
+          "TIGER-Lab/WebInstruct-verified",
+          "piyushgupta53/english-to-latex-notation-sft",
+          "alea-institute/alea-web-svg"
+        ],
+        "backlog": []
+      },
+      "inkling": {
+        "queue": "inkling-2-small-h100",
+        "sources": [
+          "piyushgupta53/english-to-latex-notation-sft",
+          "kyhe/spec-first-geometry-tikz",
+          "alea-institute/alea-web-svg"
+        ],
+        "backlog": []
+      },
+      "kimi": {
+        "queue": "kimi-k3.1-pro-reap50-h100",
+        "sources": [
+          "TIGER-Lab/WebInstruct-verified",
+          "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2",
+          "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2"
+        ],
+        "backlog": []
+      },
+      "muse": {
+        "queue": "muse-spark-open-816b-a42b-nvfp4-h100",
+        "sources": [
+          "kyhe/spec-first-geometry-tikz",
+          "alea-institute/alea-web-svg",
+          "crawlshark/text-to-svg"
+        ],
+        "backlog": []
+      }
+    },
+    "routes": [
+      {
+        "name": "mistral-rno",
+        "teacher": "mistral",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-mistral",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-east",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral",
+        "running_per_worker": 16,
+        "concurrency": 10
+      },
+      {
+        "name": "mistral-east-3",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-02a-v96-3",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-east-4",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-02a-v96-4",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-east-5",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-02a-v96-5",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-west",
+        "teacher": "mistral",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-mistral-west",
+        "running_per_worker": 16,
+        "concurrency": 10
+      },
+      {
+        "name": "mistral-west-0830",
+        "teacher": "mistral",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-mistral-west-0830",
+        "running_per_worker": 16,
+        "concurrency": 6
+      },
+      {
+        "name": "mistral-west-188",
+        "teacher": "mistral",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-mistral-west-188",
+        "running_per_worker": 16,
+        "concurrency": 6,
+        "handoff": true
+      },
+      {
+        "name": "deepseek-rno",
+        "teacher": "deepseek",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-deepseek",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "deepseek-west",
+        "teacher": "deepseek",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-deepseek-west",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "deepseek-west-0830-1",
+        "teacher": "deepseek",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-deepseek-west-0830-1",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "deepseek-west-0830-2",
+        "teacher": "deepseek",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-deepseek-west-0830-2",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "deepseek-west-188",
+        "teacher": "deepseek",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-deepseek-west-188",
+        "running_per_worker": 16,
+        "concurrency": 8,
+        "handoff": true
+      },
+      {
+        "name": "ergo-rno",
+        "teacher": "ergo",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-ergo",
+        "running_per_worker": 40,
+        "concurrency": 8
+      },
+      {
+        "name": "ergo-w1",
+        "teacher": "ergo",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-ergo-w1",
+        "running_per_worker": 35,
+        "concurrency": 8
+      },
+      {
+        "name": "ergo-w2",
+        "teacher": "ergo",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-ergo-w2",
+        "running_per_worker": 35,
+        "concurrency": 8
+      },
+      {
+        "name": "ergo-w3",
+        "teacher": "ergo",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-ergo-w3",
+        "running_per_worker": 35,
+        "concurrency": 8
+      },
+      {
+        "name": "glm-rno",
+        "teacher": "glm",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-glm-rno2a",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "glm-east",
+        "teacher": "glm",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-glm-02a",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "glm-west",
+        "teacher": "glm",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-glm",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "inkling-east",
+        "teacher": "inkling",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-inkling",
+        "running_per_worker": 16,
+        "concurrency": 12
+      },
+      {
+        "name": "inkling-west",
+        "teacher": "inkling",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-inkling-west",
+        "running_per_worker": 16,
+        "concurrency": 12
+      },
+      {
+        "name": "kimi-rno",
+        "teacher": "kimi",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-kimi",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-east",
+        "teacher": "muse",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-muse",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-east-1",
+        "teacher": "muse",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-muse-02a-v96-1",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-east-2",
+        "teacher": "muse",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-muse-02a-v96-2",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-east-3",
+        "teacher": "muse",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-muse-02a-v96-3",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-w1",
+        "teacher": "muse",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-muse-w1",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-w2",
+        "teacher": "muse",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-muse-w2",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-w3",
+        "teacher": "muse",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-muse-w3",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-west-0830",
+        "teacher": "muse",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-muse-west-0830",
+        "running_per_worker": 16,
+        "concurrency": 10
+      }
+    ]
+  }
 }

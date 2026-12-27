@@ -79,3 +79,46 @@ telemetry model name, model config, queue key, replica bounds, and any region-lo
 uv run ... -- uv run --no-sync python -c "$(cat experiments/seed_rollouts/autobalance/load_probe.py)" \
   --samples 12 --interval 10
 ```
+
+## Feeding claimant streams
+
+`feeder.py` runs as one Interactive CPU job in RNO2A. It sizes claimant streams from route
+vLLM load, unclaimed approved tasks, and RL and DATA inventory with shellbox's 20% reserve.
+The per-worker running targets in `fleet.json` are initial estimates. The feeder updates a
+route's target from observations with waiting requests. The feeder reads the latest two distinct
+Hublot index refreshes for rows per hour and measures queue runway in task rows.
+
+Agree on teacher ownership with the #155 lead. Start with a single read-only Mistral pass. For a
+fleet-wide view or live submission, pass the authorized Iris headless secret ref mapped to the
+`benfeuer` job namespace. The controller's task token can submit descendants on its own peer.
+The feeder needs top-level roots so it can place claimants next to their teacher routes across
+peers. A one-pass RNO2A dry run can use `--regional-only` and omit the headless ref.
+
+```bash
+uv run iris --cluster=marin job run --target-cluster cw-rno2a --job-name feeder-mistral-dry-run \
+  --cpu 2 --memory 8GB --disk 10GB --priority interactive --enable-extra-resources --extra daytona \
+  --tracking-category evaluation --tracking-gh-issue marin-community/marin-logbooks#155 \
+  --description 'Inspect Mistral claimant capacity' --no-wait --secret-behavior isolate \
+  --secret-ref secret/tasks/users/me/daytona --secret-ref secret/tasks/users/me/rl \
+  --secret-ref "$FEEDER_IRIS_SUBMITTER_REF" \
+  -- python -m experiments.seed_rollouts.autobalance.feeder --teacher mistral --once --dry-run
+```
+
+For the live Mistral controller, use a distinct job name and keep `--teacher mistral`. Run with
+no teacher selection to manage the full fleet after the pilot. Supply `--hublot-checkpoint` with
+a bundled lead checkpoint to seed throughput on the first pass. The live controller writes
+JSON records to `log_root/feeder/actions/` and `log_root/feeder/passes/`. Each action also emits
+a `seed155_feeder_action` event to Finelog. Offline sandbox discard rates are events per hour,
+grouped by runner ID. The Daytona client exposes runner assignment after creation.
+
+The lead lists already approved base-plan sources and ordered `backlog` entries in each feeder
+queue in `fleet.json`. Each backlog entry names its `release`, the exact exclusion-checked
+parquet `manifest`, and its `source` label. Append only manifests whose shards are clear of
+existing owners. The append keeps the base digest used by the coverage receipt and uses the
+same shard lease namespace. Base-plan replacement is disabled after the first append. Older
+claimants can finish their base-plan work while the feeder's claimants pick up appends. Failed
+claimants leave their leases to expire and be reclaimed.
+
+When the coordinator signals the #188 handoff, run `feeder --handoff-188` in an Interactive
+RNO2A CPU task with the fleet config. Its S3 marker drains both #188 feeder routes at their
+next claim boundary. The lead handles the handoff of any manually launched claimants.

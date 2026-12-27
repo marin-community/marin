@@ -123,11 +123,16 @@ def keep_claim_alive(claim, stop: threading.Event) -> None:
             return
 
 
+def stop_marker(out_root: str, root: str) -> StoragePath:
+    """Return the existing per-root drain marker."""
+    return StoragePath(out_root) / "control" / f"stop-{root.strip('/').replace('/', '-')}"
+
+
 def stop_requested(arguments) -> bool:
     """True when this root's control marker exists, so it stops claiming after the shard it holds."""
-    return StoragePath(
-        f"{arguments.out_root.rstrip('/')}/control/stop-{current_root().strip('/').replace('/', '-')}"
-    ).exists()
+    return stop_marker(arguments.out_root, current_root()).exists() or (
+        arguments.route_stop_marker is not None and StoragePath(arguments.route_stop_marker).exists()
+    )
 
 
 def run_worker(
@@ -225,6 +230,7 @@ def main() -> None:
         "--only-source", action="append", default=[], help="Claim shards from this exact approved source. Repeatable."
     )
     parser.add_argument("--coverage-receipt", help="A plan-bound receipt of fully covered shards by teacher.")
+    parser.add_argument("--route-stop-marker", help="Drain this route after its handoff marker is published.")
     parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this root.")
     parser.add_argument(
         "--shards-in-flight",

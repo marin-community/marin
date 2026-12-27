@@ -1,0 +1,102 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+from dataclasses import replace
+
+import pytest
+from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
+from rigging.filesystem import distributed_lock
+from shellbox.backends.daytona.connection import Account
+
+from experiments.seed_rollouts.autobalance.autoscaler import AliasLoad
+from experiments.seed_rollouts.autobalance.feeder import (
+    ApprovedManifest,
+    RateSample,
+    Route,
+    decide_streams,
+    next_refill,
+    rate_between,
+)
+
+MISTRAL = Route("mistral-west", "mistral", "cw-us-west-01a", "/serve/teacher-mistral-west", 16, 6)
+WEST_LOAD = AliasLoad(
+    workers=2, running=6, waiting=0, kv_cache_usage=0.056, broker_queue=0, queue_time_share=0, generated_tokens=0
+)
+
+
+def test_idle_route_uses_org_with_room_for_a_whole_stream():
+    decision = decide_streams(
+        MISTRAL,
+        WEST_LOAD,
+        (),
+        starting=False,
+        unclaimed_tasks=400,
+        headroom={Account.RL: 5, Account.DATA: 6},
+        handed_off=False,
+    )
+    assert decision.start is Account.DATA
+
+
+def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
+    root = MISTRAL.prefix + "rl-123456789abc"
+    parameters = {"starting": True, "unclaimed_tasks": 400, "headroom": {Account.RL: 100, Account.DATA: 0}}
+    assert decide_streams(MISTRAL, WEST_LOAD, (root,), **parameters, handed_off=False).start is None
+    decision = decide_streams(MISTRAL, None, (root,), **parameters, handed_off=True)
+    assert decision.fence == (root,)
+    assert decision.start is None
+
+
+def test_waiting_requests_fence_one_owned_stream():
+    old = MISTRAL.prefix + "rl-123456789abc"
+    new = MISTRAL.prefix + "data-56789abcdef0"
+    decision = decide_streams(
+        MISTRAL,
+        replace(WEST_LOAD, running=26, waiting=1),
+        (old, new),
+        starting=False,
+        unclaimed_tasks=400,
+        headroom={Account.RL: 100, Account.DATA: 10},
+        handed_off=False,
+    )
+    assert decision.fence == (new,)
+    assert decision.start is None
+
+
+def test_refill_uses_index_refresh_interval_and_approval_order():
+    start = RateSample("2026-12-27T13:30:00+00:00", {"mistral": 2000})
+    end = RateSample("2026-12-27T14:00:00+00:00", {"mistral": 2240})
+    manifest = ApprovedManifest("approved-finance", "finance.parquet", "finance")
+    later = ApprovedManifest("approved-toolscale", "toolscale.parquet", "toolscale")
+    rate = rate_between(start, end)["mistral"]
+    assert rate == 480
+    assert rate_between(end, end) == {}
+    assert next_refill((manifest, later), set(), 1440, rate) is None
+    assert next_refill((manifest, later), set(), 1439, rate) == manifest
+    assert next_refill((manifest, later), {manifest.release}, 0, None) == later
+
+
+def test_held_shard_does_not_block_an_appended_successor(tmp_path, monkeypatch):
+    queue = TeacherQueue(str(tmp_path), "mistral", worker_id="first")
+    worker = TeacherQueue(str(tmp_path), "mistral", worker_id="second")
+    queue.publish([{"shard_id": "held", "task_keys": ["h"]}], release="base", source="base.parquet")
+
+    held = queue.claim_next(owner="/manual/claimant")
+    assert held is not None
+    assert worker.claim_next(owner="/feeder/claimant") is None
+    rows = [{"shard_id": "new", "task_keys": ["a", "b"]}]
+    appended = queue.append(rows, release="next", source="approved.parquet")
+    assert worker.append(rows, release="next", source="approved.parquet") == appended
+    with pytest.raises(QueueConflict):
+        queue.append(rows, release="another", source="other.parquet")
+
+    report = worker.report()
+    assert (report.claimed, report.unclaimed, report.unclaimed_tasks) == (1, 1, 2)
+    successor = worker.claim_next(owner="/feeder/claimant")
+    assert successor is not None and successor.shard_id == "new"
+    worker.complete(successor, rollout_parquet="new.parquet", rows_written=2, region="test")
+
+    now = distributed_lock.time.time()
+    monkeypatch.setattr(distributed_lock.time, "time", lambda: now + distributed_lock.HEARTBEAT_TIMEOUT + 1)
+    replacement = worker.claim_next(owner="/feeder/replacement")
+    assert replacement is not None and replacement.shard_id == "held"
+    assert replacement.root == "/feeder/replacement"

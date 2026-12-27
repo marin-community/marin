@@ -63,11 +63,12 @@ def agentic_command(entry: dict) -> list[str]:
     return command
 
 
-def queue_command(entry: dict) -> list[str]:
+def queue_command(entry: dict, *, priority_band: str | None = None) -> list[str]:
     """Submit a queue-claiming runner: it leases its own shards instead of walking a published stream."""
     if is_retired_teacher(entry["teacher"]):
         raise ValueError(f"Teacher {entry['teacher']} is retired")
     region = entry["region"]
+    max_shards = entry.get("max_shards", 1000)
     return [
         *IRIS,
         "job",
@@ -84,7 +85,7 @@ def queue_command(entry: dict) -> list[str]:
         "100GB",
         "--enable-extra-resources",
         "--priority",
-        priority(region),
+        priority_band or priority(region),
         "--egress-policy",
         "egress_policy_cluster",
         "--secret-behavior",
@@ -95,6 +96,7 @@ def queue_command(entry: dict) -> list[str]:
         "secret/tasks/users/me/rl",
         "--secret-ref",
         "secret/tasks/users/me/hf",
+        *(arg for ref in entry.get("extra_secret_refs", ()) for arg in ("--secret-ref", ref)),
         "--extra",
         "daytona",
         "--tracking-category",
@@ -125,11 +127,11 @@ def queue_command(entry: dict) -> list[str]:
         entry["out_root"],
         "--shards-in-flight",
         str(int(entry.get("shards_in_flight", 2))),
-        "--max-shards",
-        str(int(entry.get("max_shards", 1000))),
+        *(["--max-shards", str(int(max_shards))] if max_shards is not None else []),
         *(arg for source in entry.get("only_sources", ()) for arg in ("--only-source", source)),
         *(["--coverage-receipt", entry["coverage_receipt"]] if entry.get("coverage_receipt") else []),
         *(["--sandbox-org", entry["sandbox_org"]] if entry.get("sandbox_org") else []),
+        *(["--route-stop-marker", entry["route_stop_marker"]] if entry.get("route_stop_marker") else []),
     ]
 
 
