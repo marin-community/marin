@@ -1128,8 +1128,6 @@ def load_checkpoint_or_initialize(
     This function is commonly used for initializing training state from a possibly non-existent checkpoint, but it can be used
     for initializing any state from a checkpoint.
 
-    By default, this function will donate all arguments to init_fn that are not present in the checkpoint.
-
     Args:
         init_fn: a function to initialize if needed
         checkpoint_search_paths: paths to search for a checkpoint. If discover_latest is False, this must contain exactly one concrete checkpoint path.
@@ -1138,7 +1136,8 @@ def load_checkpoint_or_initialize(
         axis_mapping: the axis mapping to use for loading the checkpoint
         mesh: the mesh to use for loading the checkpoint
         is_checkpointed: a FilterSpec that specifies which parameters are checkpointed
-        donate_args: whether the initialization and merge may reuse input buffers
+        donate_args: By default, initialization and merging may reuse input buffers, including
+            restored arrays. Set this to False if you need to reuse the inputs after the call.
         do_load: if True, always load the checkpoint. If False, always initialize. If None, load if the checkpoint exists, otherwise initialize
         allow_partial: if True, allow partial loading of the checkpoint. If False, all parameters must be present in the checkpoint.
 

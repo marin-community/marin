@@ -12,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from haliax.partitioning import ResourceAxis
+from jax._src.mesh import get_concrete_mesh
 from jax.sharding import AxisType
 
 from levanter.utils import multihost
@@ -33,6 +34,14 @@ def _assert_can_put_with_sharding(array, sharding):
     except ValueError:
         # assert False, f"Could not put array with shape {array.shape} with sharding {sharding}"
         raise AssertionError(f"Could not put array with shape {array.shape} with sharding {sharding}")
+
+
+def test_best_effort_sharding_with_explicit_empty_mesh():
+    array = np.arange(8).reshape(2, 4)
+    mesh = get_concrete_mesh()
+    assert mesh.empty
+    sharding = best_effort_sharding(array.shape, mesh=mesh)
+    np.testing.assert_array_equal(jax.device_put(array, sharding), array)
 
 
 def test_best_effort_sharding():

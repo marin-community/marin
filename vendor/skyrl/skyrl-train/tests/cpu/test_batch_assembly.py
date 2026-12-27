@@ -56,7 +56,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 )
 from skyrl_train.trajectory_runners.selected_topk import align_student_topk, collate_response_topk
 from skyrl_train.trajectory_runners.types import BatchFields, TrajectoryID
-from skyrl_train.utils.importance_ratio_diagnostics import mismatch_ratio_metrics
+from skyrl_train.utils.importance_ratio_diagnostics import LogRatioMonitor, mismatch_ratio_metrics
 from skyrl_train.metric_reduction import WorldReduction
 from tests.batch_assertions import WORKER_OMITTED_METRICS
 from skyrl_train.utils.advantage_estimators import (
@@ -578,6 +578,7 @@ def test_worker_ratio_moments_match_known_finite_token_values():
         torch.zeros(1, 5),
         torch.ones(1, 5),
         torch.zeros(1, 5),
+        response_mask=torch.ones(1, 5),
         reduction=WorldReduction(lambda values, operation: values, True),
     )
     expected = {
@@ -590,14 +591,59 @@ def test_worker_ratio_moments_match_known_finite_token_values():
         assert {key: metrics[f"policy/mismatch/{scope}/{key}"] for key in expected} == expected
 
 
+def test_ratio_windows_include_tool_positions_and_exclude_padding():
+    # Internal tool output, a fully masked tail, and a short unmasked response.
+    response = torch.arange(1200) < torch.tensor([[1200], [556], [200]])
+    loss = response.clone()
+    loss[0, 100:1100] = False
+    loss[1, 300:] = False
+    learner = torch.full(loss.shape, 1.0)
+    learner[0, 1100:] = 3.0
+    learner[~loss] = torch.nan
+    sampler = torch.zeros_like(learner)
+    staleness = torch.arange(3)[:, None].expand_as(loss)
+
+    metrics = mismatch_ratio_metrics(learner, sampler, loss, staleness, response_mask=response)
+    assert metrics["policy/mismatch/staleness0/pos_last256/selected_tokens"] == 100
+    assert metrics["policy/mismatch/staleness1/pos_last256/selected_tokens"] == 0
+    assert metrics["policy/mismatch/staleness1/pos_middle/selected_tokens"] == 44
+    assert metrics["policy/mismatch/staleness2/pos_first256/selected_tokens"] == 200
+    assert metrics["policy/mismatch/staleness2/pos_last256/selected_tokens"] == 200
+    expected = (100 * 3 + 200 * 1) / 300
+    assert metrics["policy/mismatch/pooled/pos_last256/log_ratio_abs_mean"] == pytest.approx(expected)
+
+    monitor = LogRatioMonitor(learner.device)
+    monitor.add(learner, sampler, loss, response_mask=response)
+    assert monitor.metrics()["log_ratio_pos_last256/log_ratio_abs_mean"] == pytest.approx(expected)
+
+
+def test_ratio_windows_with_no_selected_tokens():
+    scores = torch.zeros(1, 300)
+    response = torch.ones_like(scores)
+    metrics = mismatch_ratio_metrics(scores, scores, scores, scores, response_mask=response)
+    assert metrics["policy/mismatch/pooled/pos_last256/selected_tokens"] == 0
+    assert "policy/mismatch/pooled/pos_last256/log_ratio_abs_mean" not in metrics
+
+    monitor = LogRatioMonitor(scores.device)
+    monitor.add(scores, scores, scores, response_mask=response)
+    aggregate = monitor.metrics()
+    assert aggregate["log_ratio_diagnostics_failed"] == 0
+    assert aggregate["log_ratio_pos_last256/log_ratio_abs_mean"] == 0
+
+
 def test_worker_ratio_keys_match_driver_for_mixed_staleness():
     learner = torch.tensor([[-1.0, 0.0], [1.0, 2.0]])
     sampler = torch.zeros_like(learner)
     mask = torch.ones_like(learner)
     staleness = torch.tensor([[0, 0], [1, 1]])
-    driver = mismatch_ratio_metrics(learner, sampler, mask, staleness)
+    driver = mismatch_ratio_metrics(learner, sampler, mask, staleness, response_mask=mask)
     worker = mismatch_ratio_metrics(
-        learner, sampler, mask, staleness, reduction=WorldReduction(lambda values, operation: values, True)
+        learner,
+        sampler,
+        mask,
+        staleness,
+        response_mask=mask,
+        reduction=WorldReduction(lambda values, operation: values, True),
     )
     assert worker.keys() == driver.keys() - WORKER_OMITTED_METRICS
 

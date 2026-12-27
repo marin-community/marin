@@ -16,7 +16,6 @@ import numpy as np
 from jax.sharding import NamedSharding
 from optax.tree_utils import tree_zeros_like
 
-
 from levanter.data.dataset import AsyncDataset
 from levanter.schedule import BatchSchedule, IntSchedule
 from levanter.utils.background_iterable import BackgroundIterator
@@ -106,30 +105,17 @@ class ArrayDataLoader(Iterable[Ex]):
                 )
 
     def local_data_indices_by_device_for_step(self, step: int) -> dict[jax.Device, range]:
-        """
-
-        Returns the 0-based indices of the data that should be loaded by each device for a given step.
-
-        That is, if we are on step i with a fixed batch size of b, then device d should load the data at indices
-        [step * bs + (d * local_bs), step * bs + ((d + 1) * local_bs) ) where local_bs is the number of data points
-        that device d should load.
-
-        In the case where the batch size is not divisible by the number of devices, the last device(s) will
-        have fewer specified indices. The caller is responsible for handling this case.
-        """
-        batch_size = self.scheduler.batch_size_at_step(step)
-        local_indices = self.compute_local_device_indices_for_bs(batch_size)
-
-        return local_indices
+        """Return batch-local indices for each device, including padding positions."""
+        return self.compute_local_device_indices_for_bs(self.scheduler.batch_size_at_step(step))
 
     def rounded_batch_size_at_step(self, step: int) -> int:
         return self._round_batch_size(self.scheduler.batch_size_at_step(step))
 
     def _batch_template(self, example: Ex, size: int):
-        return jax.tree.map(
-            lambda leaf: jax.ShapeDtypeStruct((size, *leaf.shape), leaf.dtype, sharding=self._batch_sharding),
-            example,
-        )
+        return jax.tree.map(lambda leaf: self._raw_leaf_template(leaf, size), example)
+
+    def _raw_leaf_template(self, leaf, size: int) -> jax.ShapeDtypeStruct:
+        return jax.ShapeDtypeStruct((size, *leaf.shape), leaf.dtype, sharding=self._batch_sharding)
 
     def _round_batch_size(self, size: int) -> int:
         if size % self._data_axis_size == 0:
@@ -138,7 +124,7 @@ class ArrayDataLoader(Iterable[Ex]):
         if not self._allow_non_divisible_batch_size and not self._pad_final_batch:
             raise ValueError(f"Batch size {size} is not divisible by data axis size {self._data_axis_size}")
 
-        out = _round_to_nearest_multiple(size, self._data_axis_size)
+        out = _round_up_to_multiple(size, self._data_axis_size)
 
         warnings.warn(
             f"Padding batch size {size} to {out} to be divisible by data axis size {self._data_axis_size}."
@@ -152,7 +138,6 @@ class ArrayDataLoader(Iterable[Ex]):
         """Return the local indices for each device for a given batch size and sharding."""
         rounded_bs = self._round_batch_size(bs)
         local_indices_map = self._batch_sharding.addressable_devices_indices_map((rounded_bs,))
-        # we just want all the indices
         local_device_indices: dict[jax.Device, range] = {
             device: range(*idx[0].indices(rounded_bs)) for device, idx in local_indices_map.items() if idx is not None
         }
@@ -270,14 +255,7 @@ class DataLoaderIterator(Iterator[Ex]):
             logger.debug(f"DataLoaderIterator finished at batch number {batch_number}")
 
     async def _dataset_get_available_batch_number(self, target_max_batch_number: int) -> tuple[int, int | None]:
-        """
-        Check if the data store has enough data to support the given batch number.
-        For finite datasets, this returns the highest reachable batch.
-
-        Returns:
-            int: The batch number that the data store has data for.
-            int | None: The size of the final batch if the final batch is partial and needs to be padded.
-        """
+        """Return the exclusive batch limit and the unpadded size of a partial final batch, if any."""
         if self.dl.data_store.is_finite():
             next_end = self.dl.scheduler.global_data_offset_by_step(target_max_batch_number)
             available_len = await self.dl.data_store.async_len()
@@ -344,14 +322,7 @@ class DataLoaderIterator(Iterator[Ex]):
         return structure.unflatten([make_global_array(i, template) for i, template in enumerate(templates)])
 
     async def _do_retrieve_batch_of_batches(self, batch_specs: list[_Batch[None]]) -> list[_Batch[Ex]]:
-        """
-        Retrieve the data for a batch of batches.
-
-        - For each batch number, we get the mapping from our local devices to the indices in the data store that we need
-          to load.
-        - We then load the data for all the devices for all the batch numbers.
-        - we then return each batch as a dictionary from device to the data for that device.
-        """
+        """Fetch local examples in one request and index them by position within each batch."""
         global_indices_for_each_batch = []
 
         for batch in batch_specs:
@@ -434,5 +405,5 @@ class _JaxCpuBackgroundIterator(BackgroundIterator[Ex]):
             super()._fill_queue_with_batches()
 
 
-def _round_to_nearest_multiple(x: int, multiple: int) -> int:
+def _round_up_to_multiple(x: int, multiple: int) -> int:
     return ((x + multiple - 1) // multiple) * multiple

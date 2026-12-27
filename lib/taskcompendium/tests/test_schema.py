@@ -475,6 +475,31 @@ def test_schema_0_30_nulls_from_a_sibling_publisher_are_dropped_but_values_fail(
         TaskSpec.model_validate(payload)
 
 
+def test_a_published_null_on_a_non_nullable_grader_field_takes_the_schema_default():
+    """A sibling publisher's explicit null carries no data; a nullable field keeps its null."""
+    script = ScriptGrader(
+        argv=("python", "/tests/grade.py"),
+        placement=GraderMachine(environment=GRADING_ENVIRONMENT),
+        answer_path=None,
+    )
+    published = TaskSpec(
+        id="schema-null-grader",
+        context=ConversationInput(events=(TextMessage(role="user", content="Repair the project."),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=script,
+        source=Source(dataset="org/project", revision="pinned-revision", row="0", importer_revision="1"),
+    )
+    payload = json.loads(published.model_dump_json())
+    payload["grader"]["timeout"] = None
+    payload["grader"]["answer_path"] = None
+
+    restored = TaskSpec.model_validate(payload)
+
+    assert restored.grader == script
+
+
 def test_grading_trace_keeps_an_empty_model_reply_that_a_source_conversation_rejects():
     """A model can reply with nothing mid-episode; the trace records it, while task context must not hold one."""
     events = (

@@ -581,7 +581,7 @@ def test_run_archive_serves_only_its_own_execution_without_finelog(archive_stora
         detail = client.get("/rollout", params={"run": other, "attempt": "train", "rollout": "rollout-1"})
         assert detail.status_code == 404
         foreign = {"run": f"fixture@{other}@{JOB}", "from": str(RUN_END - 10000), "to": str(RUN_END)}
-        for route in ("/window", "/samples"):
+        for route in ("/window", "/samples", "/buffer"):
             assert client.get(route, params=foreign).status_code == 404
 
 
@@ -1372,3 +1372,29 @@ def test_phase_view_opens_if_step_history_exceeds_the_record_limit(
     assert len([row for row in phases.json()["rows"] if row["name"] == "work_completed"]) == 5
     [wait] = [row for row in phases.json()["rows"] if row["name"] == "async_phase_window"]
     assert wait["body_json"]["started_unix_ms"] == END - 2_000
+
+
+def test_buffer_pages_cover_same_millisecond_and_late_readings(
+    api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app, "BUFFER_PAGE_SIZE", 1)
+    run = api.get("/run", params={"run": "iris:fixture"}).json()["run"]["id"]
+    params = {"run": run, "from": START, "to": RUN_END + 1}
+    first = Telemetry(END, "rollout_buffer_snapshot", "{}", '{"ordinal":1}')
+    telemetry.write([first, replace(first, job_id="other"), replace(first, body_json='{"ordinal":3}')])
+    telemetry.flush(timeout=10)
+    pages = []
+    while True:
+        page = api.get("/buffer", params=params).json()
+        pages.append([json.loads(row)["ordinal"] for row in page["rows"]])
+        if not page["next"]:
+            break
+        params["cursor"] = page["next"]
+    assert pages == [[1], [3], []]
+    assert page["ended"]
+    telemetry.write([replace(first, timestamp_ms=END + 2, body_json='{"ordinal":2}')])
+    telemetry.flush(timeout=10)
+    late = api.get("/buffer", params={"run": run, "from": END + 1, "to": RUN_END}).json()
+    assert [json.loads(row)["ordinal"] for row in late["rows"]] == [2]
+    assert late["through"] == END + 2
+    assert not late["ended"]

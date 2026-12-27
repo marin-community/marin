@@ -21,7 +21,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue
 from shellbox.image import TaskResource
-from taskcompendium.convert.answers import math_type, source_defect, unsupported
+from taskcompendium.convert.answers import BOXED_ANSWER_FORMAT, math_type, source_defect, unsupported
 from taskcompendium.convert.code import (
     CODE_GRADER_MEMORY_MB,
     THREAD_ENVIRONMENT,
@@ -42,6 +42,7 @@ from taskcompendium.grader import GraderPackage, grader_config, verifyit_package
 from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
+    BaseAnswerFormat,
     ConversationInput,
     EnvironmentRequirements,
     FinalAction,
@@ -51,6 +52,7 @@ from taskcompendium.models import (
     ProviderRequirement,
     ReasoningMarkupPolicy,
     ResourceGroups,
+    StatedFormat,
     TaskSpec,
     TextMessage,
 )
@@ -301,6 +303,7 @@ def _scored(
     timeout: float = SCORER_TIMEOUT,
     env: Mapping[str, str] | None = None,
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask:
     package = script_package(
         files,
@@ -310,7 +313,7 @@ def _scored(
         answer_path=DEFAULT_OUTPUT,
         env=env,
     )
-    return blend_task(row, request, package, answer_type, reasoning_markup=reasoning_markup)
+    return blend_task(row, request, package, answer_type, reasoning_markup=reasoning_markup, answer_format=answer_format)
 
 
 def _text_scored(
@@ -319,11 +322,12 @@ def _text_scored(
     agents: tuple[str, ...],
     files: tuple[TaskResource, ...],
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask | ImportRejection:
     request = text_request(row.data, agents)
     if isinstance(request, ImportRejection):
         return request
-    return _scored(row, request, files, context, reasoning_markup=reasoning_markup)
+    return _scored(row, request, files, context, reasoning_markup=reasoning_markup, answer_format=answer_format)
 
 
 def convert_calendar(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -410,6 +414,7 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
 
 
 def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+    """Each row's question states its own answer format (12+ families), so no instruction is appended."""
     request = text_request(row.data, ("mcqa_simple_agent",))
     if isinstance(request, ImportRejection):
         return request
@@ -418,7 +423,7 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     request = _shown_answer_slot(request)
     if unresolved := _unresolved_mcqa_placeholder(request):
         return unresolved
-    return _scored(row, request, MCQA_GRADE, context)
+    return _scored(row, request, MCQA_GRADE, context, answer_format=StatedFormat())
 
 
 def _strip_mcqa_annotation(request: BlendRequest) -> BlendRequest:
@@ -585,7 +590,10 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
         empty_output=EmptyOutputPolicy.GRADE,
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
-    normalized = blend_task(row, request, package)
+    # The source system prompt demands \boxed{...}, so no instruction is appended and the judge's
+    # StripReasoningBlocks step removes the reasoning before it reads the answer. Boxed would unwrap
+    # a \boxed value inside the reasoning and score it as the submission.
+    normalized = blend_task(row, request, package, answer_format=StatedFormat())
     task = normalized.task.model_copy(update={"tags": ("judge", "abstention")})
     return NormalizedTask(task, normalized.changes)
 
@@ -956,6 +964,7 @@ def _agent_task(
     providers: dict[str, ProviderRequirement],
     package: GraderPackage,
     changes: tuple[NormalizationChange, ...] = (),
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask:
     """Keep the conversation, with the tools and initial state the NeMo Gym agent serves."""
     expected_action = request.contract.get("expected_action", {})
@@ -971,7 +980,7 @@ def _agent_task(
         final_tools=request.tools,
         interaction_tools=request.tools,
         answer_type=AnswerType.NATIVE_ACTION if action else AnswerType.TEXT,
-        answer_format=FinalAction() if action else PlainText(),
+        answer_format=FinalAction() if action else (answer_format if answer_format is not None else PlainText()),
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
         labels={SUBSET_LABEL: blend_component(request.contract)},
@@ -1117,8 +1126,8 @@ def convert_math(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
     )
     changes = (*changes, replacement)
     if request.tools:
-        return _agent_task(row, request, _agent_provider(request), package, changes)
-    return blend_task(row, request, package, changes=changes)
+        return _agent_task(row, request, _agent_provider(request), package, changes, answer_format=BOXED_ANSWER_FORMAT)
+    return blend_task(row, request, package, changes=changes, answer_format=BOXED_ANSWER_FORMAT)
 
 
 def mcqa_reference(contract: Mapping[str, Any]) -> str | None:

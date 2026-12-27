@@ -76,7 +76,7 @@ from levanter.field_dtype_overrides import check_field_dtype_overrides, with_fie
 from levanter.cutlass_kernel_cache import cutlass_kernel_cache
 from levanter.cutlass_kernel_cache import install as install_cutlass_kernel_cache
 from levanter.data.dataset import AsyncDataset
-from levanter.data.array_loader import ArrayDataLoader, _round_to_nearest_multiple
+from levanter.data.array_loader import ArrayDataLoader, _round_up_to_multiple
 from levanter.distributed import DistributedConfig
 from levanter.grad_accum import microbatched_arrays
 from levanter.quantization import QuantizationConfig, quantize_linear_layers
@@ -124,6 +124,8 @@ def _batch_axis(name: str, size: int):
 
     return Axis(name, size)
 
+
+_TRAINER_MAX_BUFFERED_BATCHES = 128
 
 DEFAULT_JAX_CONFIG: Dict[str, JsonAtom] = {
     "jax_threefry_partitionable": True,
@@ -887,7 +889,11 @@ class Trainer:
             batch_size = self.config.train_batch_size
 
         return self.layout.data_loader(
-            dataset, batch_size, batch_name, self.config.allow_nondivisible_batch_size, max_buffered_batches=128
+            dataset,
+            batch_size,
+            batch_name,
+            self.config.allow_nondivisible_batch_size,
+            max_buffered_batches=_TRAINER_MAX_BUFFERED_BATCHES,
         )
 
     @cached_property
@@ -1324,7 +1330,7 @@ class TrainerConfig:
             if self.per_device_parallelism == -1:
                 tbs = max(distinct_values(self.train_batch_size))
                 self.per_device_eval_parallelism = (
-                    _round_to_nearest_multiple(tbs, self.data_axis_size) // self.data_axis_size
+                    _round_up_to_multiple(tbs, self.data_axis_size) // self.data_axis_size
                 )
             else:
                 self.per_device_eval_parallelism = self.per_device_parallelism

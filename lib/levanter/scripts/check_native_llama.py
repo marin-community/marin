@@ -101,6 +101,8 @@ def check_gradients(model, batch):
     targets = np.asarray(batch.tokens)[:, 1:, None]
     expected = -np.take_along_axis(log_probs[:, :-1], targets, axis=-1).mean()
     np.testing.assert_allclose(loss, expected, rtol=1e-5, atol=1e-5)
+    assert all(np.isfinite(np.asarray(leaf)).all() for leaf in jax.tree.leaves(grads))
+    assert np.any(np.asarray(grads.get_lm_head()))
 
     def evaluate(microbatch):
         value, gradient = next_token_loss(model, microbatch)
