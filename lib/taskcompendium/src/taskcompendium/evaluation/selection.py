@@ -25,8 +25,7 @@ from taskcompendium.evaluation.spec import (
     OutputFit,
     TextGeneration,
 )
-from taskcompendium.models import TaskSpec
-from taskcompendium.submission import conversation_messages
+from taskcompendium.models import TaskSpec, conversation_messages
 
 SELECTIONS_TABLE = "evaluation_selection"
 

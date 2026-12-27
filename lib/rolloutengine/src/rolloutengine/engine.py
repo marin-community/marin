@@ -14,10 +14,9 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
 from shellbox.transfer import DownloadRejected
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
-from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
+from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader, conversation_messages
 from taskcompendium.runtime.grading import Verifier
 from taskcompendium.runtime.output_capture import captured_output_files
-from taskcompendium.submission import conversation_messages
 
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.event_delivery import _EventDelivery

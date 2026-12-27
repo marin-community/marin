@@ -31,10 +31,9 @@ from taskcompendium.importers.fewshot import (
     GenerationTemplate,
     pinned_prompts,
 )
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, TaskSpec, TextMessage, conversation_messages
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
-from taskcompendium.submission import conversation_messages
 
 MMLU_VALIDATION_FILE = "data/validation-00000-of-00001.parquet"
 GPQA_PROMPT = (

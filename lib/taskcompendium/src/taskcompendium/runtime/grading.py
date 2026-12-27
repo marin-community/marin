@@ -60,6 +60,7 @@ from taskcompendium.models import (
     TextSubmission,
     VerifierArtifact,
     VerifyitGrader,
+    conversation_messages,
     grader_collects_task_machine,
     grader_workspace,
     under_grader_root,
@@ -70,7 +71,7 @@ from taskcompendium.models import (
 from taskcompendium.runtime.environment import resolve_env_vars, resolve_host_environment, setup_commands
 from taskcompendium.runtime.output_capture import selected_output_files
 from taskcompendium.runtime.staging import StagedFile, resource_files, write_archive
-from taskcompendium.submission import conversation_messages, native_action_text, require_submission_compatibility
+from taskcompendium.submission import native_action_text, require_submission_compatibility
 
 GRADING_TIMEOUT = 600.0
 SPEC_PATH = "/tests/verifier.toml"

@@ -6,8 +6,14 @@
 from dataclasses import dataclass
 from typing import Any
 
-from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, StatedFormat, TaskSpec, TextMessage
-from taskcompendium.submission import conversation_messages
+from taskcompendium.models import (
+    CONVERSATION_ANSWERS,
+    PlainText,
+    StatedFormat,
+    TaskSpec,
+    TextMessage,
+    conversation_messages,
+)
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
