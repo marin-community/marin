@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import ast
 import json
 import subprocess
 from pathlib import Path
@@ -357,3 +358,10 @@ def test_the_verifier_drains_a_suite_that_prints_past_the_pipe_buffer(tmp_path):
     chatty = "yes 'a diagnostic line the runner prints' | head -n 4000 && ./run-tests"
     repository, commit = _fixture_repository(tmp_path, MOCHA_PASS)
     assert _grade(tmp_path, repository, _config(repository, commit, tmp_path, test_command=chatty)) == "1"
+
+
+def test_the_verifier_stays_within_the_interpreter_its_images_ship():
+    """Images older than Python 3.6 read the verifier as a syntax error, so it cannot use f-strings."""
+    tree = ast.parse((swe_polybench.HERE / "swe_polybench_grade.py").read_text())
+
+    assert [node.lineno for node in ast.walk(tree) if isinstance(node, ast.JoinedStr)] == []
