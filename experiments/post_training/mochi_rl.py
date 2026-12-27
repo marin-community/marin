@@ -427,7 +427,7 @@ _BIG_MOCHI = _mochi_agentic_preset(
     calibforge_session=_CalibforgeSession(total_turn_timeout=45 * 60, attempt_timeout=60 * 60),
 )
 
-_SFT2_PRESET_NAME = "mochi-sft2-rl"
+_SFT2_TASK_SET = "mochi-sft2-rl"
 _SFT2_GROUPS = {
     _CALIBFORGE_FAMILY: 10,
     "goedel": 10,
@@ -437,27 +437,35 @@ _SFT2_GROUPS = {
     _SYSTEMVERILOG_FAMILY: 10,
 }
 _SFT2_BATCH_SIZE = sum(_SFT2_GROUPS.values())
-_SFT2_LAYOUT = replace(
-    _BIG_MOCHI.recipe.layout,
-    priority="batch",
-    workload=_BIG_MOCHI.recipe.layout.workload.with_batches(
-        {"train_batch_size": _SFT2_BATCH_SIZE, "policy_mini_batch_size": _SFT2_BATCH_SIZE}
-    ),
-)
-_SFT2_RECIPE = replace(
+_SFT2_R8_RECIPE = replace(
     _BIG_MOCHI.recipe,
-    layout=_SFT2_LAYOUT,
+    layout=replace(
+        _BIG_MOCHI.recipe.layout,
+        priority="batch",
+        workload=_BIG_MOCHI.recipe.layout.workload.with_batches(
+            {"train_batch_size": _SFT2_BATCH_SIZE, "policy_mini_batch_size": _SFT2_BATCH_SIZE}
+        ),
+    ),
     config=_BIG_MOCHI.recipe.config.merge(
         RecipePatch(
             environment=sections.Environment(
                 task_sessions={"task_spec": {"online_setup_families": [*_ONLINE_SETUP_FAMILIES, _SYSTEMVERILOG_FAMILY]}}
-            )
+            ),
+            trainer=sections.Trainer(
+                rollout_buffer=sections.RolloutBuffer(batch_policy="rolling"),
+                policy=sections.Policy(
+                    megatron_config=sections.PolicyMegatronConfig(
+                        offload_master_weights_during_backward=True,
+                        trim_pinned_host_cache_after_update=True,
+                    )
+                ),
+            ),
         )
     ),
 )
-_SFT2 = replace(
+_SFT2_R8 = replace(
     _BIG_MOCHI.with_updates(50),
-    name=_SFT2_PRESET_NAME,
+    name="mochi-sft2-rl-r8",
     model=replace(
         _MODEL,
         step=ArtifactStep.adopt(
@@ -468,10 +476,11 @@ _SFT2 = replace(
         ),
     ),
     default_export_marker="model.safetensors.index.json",
-    tasks=task_set_ref(_SFT2_PRESET_NAME),
-    recipe=_SFT2_RECIPE,
-    rack_recipes={3: _SFT2_RECIPE},
+    tasks=task_set_ref(_SFT2_TASK_SET),
+    recipe=_SFT2_R8_RECIPE,
+    rack_recipes={_BIG_MOCHI_DEFAULT_RACKS: _SFT2_R8_RECIPE},
     batch_mix=BatchMix({family: Fraction(groups, _SFT2_BATCH_SIZE) for family, groups in _SFT2_GROUPS.items()}),
+    checkpoint_every=1,
 )
 
 _RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"
@@ -491,7 +500,7 @@ MOCHI = ModelPresets(
     model="mochi",
     presets=(
         _BIG_MOCHI,
-        _SFT2,
+        _SFT2_R8,
         _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,
