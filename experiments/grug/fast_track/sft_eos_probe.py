@@ -156,11 +156,10 @@ def main() -> None:
         if head.shape[0] != cfg.hidden_dim:
             raise ValueError(f"output_proj {head.shape} is not [hidden, vocab]")
         special = np.array(sorted(ANCHORS))
-        head = (
-            jnp.asarray(head, jnp.float32)
-            .at[:, special]
-            .set(jnp.asarray(head, jnp.float32)[:, np.array([ANCHORS[s] for s in special])])
-        )
+        # Reseed on the host: the sharded head cannot be gathered by column without an explicit out sharding.
+        head = np.asarray(jax.device_get(head), np.float32)
+        head[:, special] = head[:, np.array([ANCHORS[s] for s in special])]
+        head = jax.device_put(head, NamedSharding(mesh, P(None, None)))
         step = make_hidden()
 
         # Turn ends: every scored prediction of a turn-ending special, plus the trailing space and EOS.
