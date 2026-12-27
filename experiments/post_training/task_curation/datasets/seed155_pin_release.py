@@ -4,16 +4,87 @@
 """Shared declaration builder for repaired #155 sources pinned to canonical TaskSpec releases."""
 
 from dataclasses import replace
+from enum import StrEnum
 
 from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics, NetworkPolicy
+from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, TaskFormat
 
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
 PRODUCER_REF = "marin-community/marin-logbooks#155"
+UPSTREAM_RECIPE_BUILD_PATH = "Pinned upstream full-train CurationRecipe"
+
+
+class ReductionReason(StrEnum):
+    """Why a full release holds fewer rows than its upstream source population.
+
+    Every value names a row-level, non-sampling reduction; a #155 rollout-manifest
+    subset is provenance only, never a population cap.
+    """
+
+    USER_EXCLUDED_ROWS = "user_excluded_rows"
+    LICENSE_EXCLUSION = "license_exclusion"
+    DEDUPLICATION = "deduplication"
+    DECONTAMINATION = "decontamination"
+    CONTENT_FILTER = "content_filter"
+    FAILED_REPAIR = "failed_repair"
+    QC_REJECTED_ROWS = "qc_rejected_rows"
+    EVAL_SPLIT_HOLDOUT = "eval_split_holdout"
+
+
+def validate_population(
+    source_id: str,
+    *,
+    rows: int,
+    upstream_rows: int | None,
+    filter_reason: ReductionReason | None = None,
+) -> None:
+    """Fail fast when a declaration is not the full upstream source population.
+
+    ``rows == upstream_rows`` declares the full source. A smaller release requires an explicit
+    typed ``ReductionReason`` for its non-sampling reduction; a #155 manifest subset cannot be
+    passed off as the population size, and a release cannot declare more rows than upstream.
+    A declaration that names no ``upstream_rows`` is not cap-checked: it predates the guard and
+    neither claims the full population nor gets the check.
+    """
+    if upstream_rows is None:
+        if rows <= 0:
+            raise ValueError(f"{source_id}: rows must be positive, got {rows}")
+        return
+    if upstream_rows <= 0:
+        raise ValueError(f"{source_id}: upstream_rows must be positive, got {upstream_rows}")
+    if rows <= 0:
+        raise ValueError(f"{source_id}: rows must be positive, got {rows}")
+    if rows > upstream_rows:
+        raise ValueError(f"{source_id}: declared {rows} rows exceeds full upstream population {upstream_rows}")
+    if filter_reason is not None and not isinstance(filter_reason, ReductionReason):
+        raise ValueError(
+            f"{source_id}: filter_reason must be a ReductionReason, got {filter_reason!r}; "
+            "sampling caps such as #155 manifest subsets are not reduction reasons"
+        )
+    if rows < upstream_rows and filter_reason is None:
+        raise ValueError(
+            f"{source_id}: declared {rows:,} rows is below the full upstream population {upstream_rows:,}; "
+            "record a #155 manifest subset as provenance only and pass an explicit non-sampling "
+            "ReductionReason (license exclusion, dedup, decontamination, content filter, failed repair, "
+            "or eval-split holdout)"
+        )
+
+
+def docker_environment(dockerfile: str) -> EnvironmentRequirements:
+    """The shellbox environment for a task whose Dockerfile is installed inline."""
+    return EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", dockerfile.encode()),)),
+        network=NetworkPolicy.ALLOW,
+    )
 
 
 def license_receipt(source_id, repo, revision, readme_sha256, license_ids, license_line, *, resolved_at):
@@ -54,11 +125,23 @@ def release(
     license_ids,
     license_line,
     *,
+    upstream_rows: int | None = None,
     release_version,
     resolved_at,
     build_path,
     upstream_url: str | None = None,
+    filter_reason: ReductionReason | None = None,
+    manifest_subset_rows: int | None = None,
 ):
+    validate_population(source_id, rows=rows, upstream_rows=upstream_rows, filter_reason=filter_reason)
+    if manifest_subset_rows is not None and manifest_subset_rows <= 0:
+        raise ValueError(f"{source_id}: manifest_subset_rows must be positive, got {manifest_subset_rows}")
+    provenance = (
+        f" #155 manifest subset provenance: {manifest_subset_rows:,} distinct rollout keys (provenance only; "
+        "not the source population cap)."
+        if manifest_subset_rows is not None
+        else ""
+    )
     cohort = PrebuiltCohort(
         name=source_id.replace(":", "-").replace("/", "-").replace("@", "-").lower(),
         version=release_version,
@@ -81,6 +164,6 @@ def release(
         license_receipt=license_receipt(
             source_id, repo, revision, readme_sha256, license_ids, license_line, resolved_at=resolved_at
         ),
-        notes=f"{notes} Repair commit {REPAIR_COMMIT}; producer {PRODUCER_REF}.",
+        notes=f"{notes}{provenance} Repair commit {REPAIR_COMMIT}; producer {PRODUCER_REF}.",
     )
     return RlDataSource(info=replace(info, dataset=cohort.dataset), config=cohort, pipeline=import_canonical_prebuilt)
