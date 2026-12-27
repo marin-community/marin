@@ -11,6 +11,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 import numpy as np
 from evalrecords.records import RunStatus, read_record, record_path
@@ -132,7 +133,12 @@ def december_index(variant: str) -> RunIndex:
     }
 
 
-def wait_for_run_indexes(expected: dict[str, set[str]], load_index: Callable[[str], RunIndex]) -> dict[str, RunIndex]:
+def wait_for_run_indexes(
+    expected: dict[str, set[str]],
+    load_index: Callable[[str], RunIndex],
+    *,
+    retry_started_at: datetime | None = None,
+) -> dict[str, RunIndex]:
     pending = set(expected)
     sealed = {}
     while pending:
@@ -144,12 +150,19 @@ def wait_for_run_indexes(expected: dict[str, set[str]], load_index: Callable[[st
             if not all(StoragePath(url).exists() for url in urls.values()):
                 continue
             failed = {
-                name: record.status
-                for name, url in urls.items()
-                if (record := read_record(url)).status != RunStatus.SUCCEEDED
+                name: record for name, url in urls.items() if (record := read_record(url)).status != RunStatus.SUCCEEDED
             }
+            unrecovered = {
+                name: record.status
+                for name, record in failed.items()
+                if retry_started_at is None
+                or record.status != RunStatus.INFRA_FAILED
+                or datetime.fromisoformat(record.created_at) >= retry_started_at
+            }
+            if unrecovered:
+                raise ValueError(f"{variant} has failed evaluation records: {unrecovered}")
             if failed:
-                raise ValueError(f"{variant} has failed evaluation records: {failed}")
+                continue
             sealed[variant] = index
             pending.remove(variant)
             logger.info("%s has %d succeeded evaluation records", variant, len(index))

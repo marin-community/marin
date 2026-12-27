@@ -3,8 +3,10 @@
 
 """Compare the follow-up knowledge and Lean merges against paired control trials."""
 
+import argparse
 import json
 import logging
+from datetime import datetime
 
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -85,6 +87,9 @@ def table(index: dict[str, RunIndex], variants: tuple[str, ...], targets: tuple[
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--retry-started-at", type=datetime.fromisoformat)
+    args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     configure_coreweave_s3()
     index = wait_for_run_indexes(
@@ -93,6 +98,7 @@ def main() -> None:
             for variant in ("control", *FOLLOWUP_VARIANTS)
         },
         run_index,
+        retry_started_at=args.retry_started_at,
     )
     divergence = json.loads(StoragePath(DIVERGENCE).read_text())
     knowledge = tuple(variant for variant in FOLLOWUP_VARIANTS if variant.startswith("m1-"))

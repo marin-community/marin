@@ -9,9 +9,11 @@ import json
 import logging
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
+from iris.rpc.proto_display import priority_band_value
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.provenance import Provenance
@@ -48,12 +50,14 @@ def checkpoint(variant: str) -> str:
     return model_path
 
 
-def run(variant: str, mode: str) -> None:
+def run(variant: str, mode: str, resume_families: tuple[str, ...] = ()) -> None:
     commit = Provenance.capture().base_commit
     if len(commit) < 10 or not PROTOCOL_REVISION.startswith(commit):
         raise ValueError("Lean evaluation requires the pinned harness checkout")
     launcher = importlib.import_module("experiments.lean_snowball.launch_evals")
     model_file, evaluation_file, eval_names = MODES[mode]
+    if unknown := set(resume_families) - set(eval_names):
+        raise ValueError(f"Families do not belong to {mode}: {sorted(unknown)}")
     model = yaml.safe_load((PROTOCOL_ROOT / model_file).read_text())
     model.pop("revision", None)
     model.update(
@@ -88,6 +92,8 @@ def run(variant: str, mode: str) -> None:
             records_prefix=RECORDS,
             instances=1,
         )
+        if resume_families:
+            spec = replace(spec, priority_band=priority_band_value("interactive"))
         batch = launcher.prepare_evaluation_batch(spec)
     manifest = {
         "protocol_revision": PROTOCOL_REVISION,
@@ -97,7 +103,22 @@ def run(variant: str, mode: str) -> None:
             name: evaluation.identity.run_id for name, evaluation in zip(eval_names, batch.evaluations, strict=True)
         },
     }
-    StoragePath(prefix_join(RECORDS, f"launch/{variant}-{mode}.json")).write_text(json.dumps(manifest))
+    manifest_path = StoragePath(prefix_join(RECORDS, f"launch/{variant}-{mode}.json"))
+    if resume_families:
+        previous = json.loads(manifest_path.read_text())
+        identity_fields = ("protocol_revision", "records_prefix", "runs")
+        if any(previous[field] != manifest[field] for field in identity_fields):
+            raise ValueError(f"Resume would change the recorded run identity for {variant} {mode}")
+        batch = replace(
+            batch,
+            evaluations=tuple(
+                evaluation
+                for name, evaluation in zip(eval_names, batch.evaluations, strict=True)
+                if name in resume_families
+            ),
+        )
+    else:
+        manifest_path.write_text(json.dumps(manifest))
     launcher.run_evaluation_group(batch)
 
 
@@ -105,10 +126,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("variant")
     parser.add_argument("mode", choices=tuple(MODES))
+    parser.add_argument("--resume-families", nargs="+", default=())
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     configure_coreweave_s3()
-    run(args.variant, args.mode)
+    run(args.variant, args.mode, tuple(args.resume_families))
 
 
 if __name__ == "__main__":

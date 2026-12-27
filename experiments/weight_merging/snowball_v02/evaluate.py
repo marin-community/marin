@@ -58,7 +58,7 @@ def checkpoint_for_variant(variant: str) -> str:
     return model_path
 
 
-def run(variant: str, checkout: CheckoutState) -> None:
+def run(variant: str, checkout: CheckoutState, resume_families: tuple[str, ...] = ()) -> None:
     config = load_model_config(Path(__file__).with_name("serve.yaml"))
     if config.revision != V02.revision:
         raise ValueError("Serving config and control staging revisions differ")
@@ -72,28 +72,37 @@ def run(variant: str, checkout: CheckoutState) -> None:
             tokenizer_revision=config.revision,
         )
     )
+    families = set(resume_families or EVALUATIONS)
     plan = plan_launch(
         POLICY,
         model,
         baseline=False,
         checkout=checkout,
-        evaluations=EVALUATIONS,
-        priority_band=job_pb2.PRIORITY_BAND_BATCH,
+        evaluations=resume_families or EVALUATIONS,
+        priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE if resume_families else job_pb2.PRIORITY_BAND_BATCH,
         federated_cluster=CLUSTER,
         records_prefix=RECORDS,
         secret_refs=SECRET_REFS,
         tags=JobTags(category="evaluation"),
     )
     assigned = {evaluation.identity.eval_ref.name for batch in plan.batches for evaluation in batch.evaluations}
-    if assigned != set(EVALUATIONS):
-        raise ValueError(f"Expected all four fresh evaluations: {plan.decisions}")
+    if assigned != families:
+        raise ValueError(f"Expected to submit {sorted(families)}: {plan.decisions}")
     if any(batch.accelerator.target_cluster != CLUSTER for batch in plan.batches):
         raise ValueError("The policy selected a different region")
 
     client = iris_ctx().client
     groups = []
-    manifest = []
     path = StoragePath(prefix_join(RECORDS, f"launch/{variant}.json"))
+    manifest = [LaunchManifest(**entry) for entry in json.loads(path.read_text())] if resume_families else []
+    if resume_families:
+        prior_runs = {name: (group.records_prefix, run_id) for group in manifest for name, run_id in group.runs.items()}
+        for batch in plan.batches:
+            for evaluation in batch.evaluations:
+                identity = evaluation.identity
+                expected = (batch.records_prefix, identity.run_id)
+                if prior_runs.get(identity.eval_ref.name) != expected:
+                    raise ValueError(f"Resume would change the recorded run identity for {identity.eval_ref.name}")
     for batch in plan.batches:
         group = launch_group(replace(batch, submission_cluster=CLUSTER), client)
         groups.append(group)
@@ -102,6 +111,12 @@ def run(variant: str, checkout: CheckoutState) -> None:
             group.records_prefix,
             {evaluation.eval_name: evaluation.run_id for evaluation in group.evaluations},
         )
+        if resume_families:
+            manifest = [
+                replace(old, runs=remaining)
+                for old in manifest
+                if (remaining := {name: run_id for name, run_id in old.runs.items() if name not in entry.runs})
+            ]
         manifest.append(entry)
         path.write_text(json.dumps([asdict(item) for item in manifest], indent=2))
         logger.info("Submitted %s: %s", group.job.job_id, entry.runs)
@@ -126,10 +141,11 @@ def main() -> None:
     parser.add_argument("variant", choices=("control", *RECIPES, *FOLLOWUP_VARIANTS))
     parser.add_argument("--commit", required=True)
     parser.add_argument("--dirty-tree")
+    parser.add_argument("--resume-families", nargs="+", choices=EVALUATIONS, default=())
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     configure_coreweave_s3()
-    run(args.variant, CheckoutState(commit=args.commit, dirty_tree=args.dirty_tree))
+    run(args.variant, CheckoutState(commit=args.commit, dirty_tree=args.dirty_tree), tuple(args.resume_families))
 
 
 if __name__ == "__main__":
