@@ -198,7 +198,8 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-deepseek-west-0830-1",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 6,
+        "sandbox_account": "data"
       },
       {
         "name": "deepseek-west-0830-2",

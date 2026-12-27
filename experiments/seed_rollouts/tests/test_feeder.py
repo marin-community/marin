@@ -20,6 +20,7 @@ from experiments.seed_rollouts.autobalance.feeder import (
     next_refill,
     owned_jobs,
     rate_between,
+    teacher_sources,
 )
 
 MISTRAL = Route("mistral-west", "mistral", "cw-us-west-01a", "/serve/teacher-mistral-west", 16, 6)
@@ -134,3 +135,29 @@ def test_controller_owns_only_its_direct_route_claimants():
     legacy = Mock(job_id=other_parent.child(claimant), submitted_at=None)
     nested = Mock(job_id=parent.child("stray").child(claimant), submitted_at=None)
     assert owned_jobs([legacy, nested, own], MISTRAL, parent) == [(own, Account.DATA)]
+
+
+def test_data_only_route_holds_even_when_rl_has_capacity():
+    route = replace(MISTRAL, sandbox_account="data")
+    decision = decide_streams(
+        route,
+        WEST_LOAD,
+        (),
+        starting=False,
+        unclaimed_tasks=40,
+        headroom={Account.RL: 80, Account.DATA: 5},
+        handed_off=False,
+    )
+    assert decision.start is None
+    assert decision.reason == "daytona_reserve"
+
+
+def test_teacher_sources_allow_distinct_slices_on_one_controller():
+    sources = teacher_sources(
+        ["mistral=math_tir", "deepseek=TaskTrove:laion__toolscale-v4"],
+        {"mistral", "deepseek"},
+    )
+    assert sources == {
+        "mistral": {"math_tir"},
+        "deepseek": {"TaskTrove:laion__toolscale-v4"},
+    }

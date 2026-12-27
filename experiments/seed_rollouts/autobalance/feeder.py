@@ -68,6 +68,7 @@ CLAIMANT_WARMUP = 5 * 60
 DISCARD_SPIKE = 6
 INVENTORY_ATTEMPTS = 3
 REGIONAL_RESERVATION_TTL = 15 * 60
+CONTROLLER_LOCK_RETRY = 15
 DISCARD_RUNNER = re.compile(r"Discarding offline Daytona sandbox=\S+ runner_id=(\S+)")
 CLAIMANT_ACCOUNT = re.compile(rf"/{re.escape(OWNER)}/feeder-[^/]+/feeder-[^/]+-(rl|data)-[0-9a-f]{{12}}/")
 AUTH_ERRORS = {Code.UNAUTHENTICATED, Code.PERMISSION_DENIED}
@@ -90,6 +91,7 @@ class Route:
     running_per_worker: int
     concurrency: int
     handoff: bool = False
+    sandbox_account: str | None = None
 
     @property
     def prefix(self) -> str:
@@ -148,7 +150,8 @@ def decide_streams(
     spare = load.workers * target - load.running
     if spare < route.concurrency / 2:
         return StreamDecision("near_saturation")
-    account = max(ACCOUNTS, key=headroom.__getitem__)
+    accounts = (Account(route.sandbox_account),) if route.sandbox_account else ACCOUNTS
+    account = max(accounts, key=headroom.__getitem__)
     if headroom[account] < route.concurrency:
         return StreamDecision("daytona_reserve")
     return StreamDecision("spare_serving_capacity", start=account)
@@ -306,6 +309,21 @@ def record(directory: StoragePath, kind: str, data: dict, *, dry_run: bool) -> N
     print(json.dumps({"kind": kind, "dry_run": dry_run, **payload}, sort_keys=True), flush=True)
 
 
+def teacher_sources(sources: list[str], teachers: set[str]) -> dict[str, frozenset[str]]:
+    """Resolve common or teacher-qualified source selections for these queues."""
+    common: set[str] = set()
+    qualified: dict[str, set[str]] = {}
+    for value in sources:
+        teacher, separator, source = value.partition("=")
+        if not separator:
+            common.add(value)
+            continue
+        if teacher not in teachers or not source:
+            raise ValueError(f"Invalid teacher-qualified source {value!r}")
+        qualified.setdefault(teacher, set()).add(source)
+    return {teacher: frozenset(qualified.get(teacher, common)) for teacher in teachers}
+
+
 def reconcile_queues(
     config: dict,
     routes: tuple[Route, ...],
@@ -314,7 +332,7 @@ def reconcile_queues(
     directory: StoragePath,
     *,
     dry_run: bool,
-    pilot_sources: frozenset[str],
+    source_selection: dict[str, frozenset[str]],
     lease: DistributedLease | None,
 ) -> dict[str, QueueRunway]:
     """Read approved queue runway and publish a pending manifest when work runs low."""
@@ -336,10 +354,10 @@ def reconcile_queues(
         published = {plan.release: plan.source for plan in queue.appended_plans()}
         sources = (*entry["sources"], *(item.source for item in backlog if published.get(item.release) == item.manifest))
 
-        if pilot_sources:
-            if missing := pilot_sources - set(sources):
+        if selected := source_selection[teacher]:
+            if missing := selected - set(sources):
                 raise ValueError(f"Unapproved source selection for {teacher}: {sorted(missing)}")
-            sources = tuple(source for source in sources if source in pilot_sources)
+            sources = tuple(source for source in sources if source in selected)
 
         def eligible(row: QueueEntry, accepted=sources, fully_covered=covered) -> bool:
             return row.shard_id not in fully_covered and row.row.get("source") in accepted and not should_skip(row.row)
@@ -392,7 +410,7 @@ def run_pass(
     parent: JobName,
     shared: StoragePath,
     max_streams: int | None,
-    pilot_sources: frozenset[str],
+    source_selection: dict[str, frozenset[str]],
     legacy_reserved: dict[Account, int],
     lease: DistributedLease | None,
 ) -> None:
@@ -431,7 +449,7 @@ def run_pass(
         rates,
         directory,
         dry_run=dry_run,
-        pilot_sources=pilot_sources,
+        source_selection=source_selection,
         lease=lease,
     )
 
@@ -441,7 +459,8 @@ def run_pass(
         for _, account in active:
             reserved[account] += route.concurrency
     reservation_path = shared / "reservations" / f"{cluster}.json"
-    for peer in CLUSTER_REGIONS.keys() - {cluster}:
+    peers = CLUSTER_REGIONS.keys() if dry_run else CLUSTER_REGIONS.keys() - {cluster}
+    for peer in peers:
         path = reservation_path.parent / f"{peer}.json"
         if path.exists():
             snapshot = json.loads(path.read_text())
@@ -576,6 +595,7 @@ def run_controller(
     directory = shared / args.cluster
     client = iris_ctx().client
     log = LogClient.connect(_log_server_url(client))
+    source_selection = teacher_sources(args.source or [], {route.teacher for route in routes})
 
     def loop() -> None:
         rate_window: list[RateSample] = []
@@ -607,7 +627,7 @@ def run_controller(
                                 parent=parent,
                                 shared=shared,
                                 max_streams=args.max_streams_per_route,
-                                pilot_sources=frozenset(args.source or ()),
+                                source_selection=source_selection,
                                 legacy_reserved={Account.RL: args.legacy_rl_slots, Account.DATA: args.legacy_data_slots},
                                 lease=None if args.dry_run else admission,
                             )
@@ -637,8 +657,11 @@ def run_controller(
             loop()
         else:
             lease = create_lock(str(directory / "controller.json"))
-            if not lease.try_acquire():
-                raise RuntimeError("A feeder already owns the fleet")
+            while not lease.try_acquire():
+                if not args.wait_for_controller:
+                    raise RuntimeError("A feeder already owns this region")
+                logger.info("Waiting for the previous regional controller lease to clear")
+                time.sleep(CONTROLLER_LOCK_RETRY)
             try:
                 with lease_refresh(lease):
                     loop()
@@ -660,8 +683,13 @@ def main() -> None:
     parser.add_argument("--hublot-checkpoint", type=Path, help="Seed rates from a lead checkpoint's end snapshot.")
     parser.add_argument("--cluster", required=True, choices=CLUSTER_REGIONS)
     parser.add_argument("--route", action="append", help="Limit ownership to these fleet route names.")
-    parser.add_argument("--source", action="append", help="Limit claimants to these approved sources.")
+    parser.add_argument(
+        "--source", action="append", help="Limit claimants to approved sources, optionally formatted as teacher=source."
+    )
     parser.add_argument("--max-streams-per-route", type=int)
+    parser.add_argument(
+        "--wait-for-controller", action="store_true", help="Wait for a previous regional controller lease to clear."
+    )
     parser.add_argument("--legacy-rl-slots", type=int, default=0)
     parser.add_argument("--legacy-data-slots", type=int, default=0)
     parser.add_argument("--hublot-only", action="store_true", help="Read Hublot from its hosting region and exit.")
