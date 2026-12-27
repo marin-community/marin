@@ -8,7 +8,7 @@ import json
 import logging
 import re
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol
 
 import safetensors.torch
 import torch
@@ -66,6 +66,10 @@ class CurvatureMerge:
     second_moments: tuple[CheckpointSource, ...]
     density: float
     epsilon: float
+
+
+class TensorReader(Protocol):
+    def tensor(self, name: str) -> torch.Tensor: ...
 
 
 class CheckpointReader:

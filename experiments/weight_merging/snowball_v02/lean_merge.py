@@ -83,7 +83,10 @@ def measure_divergence() -> None:
     }
     fs, path = filesystem_for(DIVERGENCE)
     fs.pipe_file(path, json.dumps(payload, indent=2).encode())
-    logger.info("Snowball v0.2 differs from the Lean starting checkpoint at %.6f%% of scalar positions", payload["changed_percent"])
+    logger.info(
+        "Snowball v0.2 differs from the Lean starting checkpoint at %.6f%% of scalar positions",
+        payload["changed_percent"],
+    )
 
 
 def run(variant: str) -> None:
@@ -101,7 +104,9 @@ def run(variant: str) -> None:
         support = routed_support(headers, cap=0.25, seed=0)
         support_cap, change_cap = 0.25, 0.10
     else:
-        support = tuple(TensorSupport(name, None) for name in sorted(layout) if name in experts or EDITABLE.fullmatch(name))
+        support = tuple(
+            TensorSupport(name, None) for name in sorted(layout) if name in experts or EDITABLE.fullmatch(name)
+        )
         support_cap, change_cap = 1.0, 1.0
     for item in support:
         if any(source[item.name][1] != "BF16" for source in (layout, finish_layout, start_layout)):

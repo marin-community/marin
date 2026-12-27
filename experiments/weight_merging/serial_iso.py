@@ -11,7 +11,7 @@ from pathlib import Path
 
 import torch
 from marin.merging.arithmetic import MergeParameters, merge_tensor
-from marin.merging.checkpoint import CheckpointReader, CheckpointSource
+from marin.merging.checkpoint import CheckpointReader, CheckpointSource, TensorReader
 from marin.merging.constrained import (
     TensorSupport,
 )
@@ -23,7 +23,7 @@ from experiments.weight_merging.serial_merge import materialize_serial_stage
 
 def transform_row(
     previous: CheckpointReader,
-    donor: CheckpointReader,
+    donor: TensorReader,
     parameters: dict,
     arithmetic: MergeParameters | None,
     device: torch.device,
@@ -41,12 +41,13 @@ def transform_row(
     return merge_tensor(current, [specialist], arithmetic, tensor_name=f"{name}:{row}")
 
 
-def run(recipe: dict, device: torch.device) -> None:
+def run(recipe: dict, device: torch.device, donor: TensorReader | None = None) -> None:
     stages = recipe["stages"]
     if not stages or stages[-1]["output"] != recipe["output"] or stages[-1]["audit"] != recipe["audit"]:
         raise ValueError("Serial final output does not match experiment recipe")
     original = CheckpointReader(CheckpointSource(**recipe["base"]))
-    donor = CheckpointReader(CheckpointSource(**recipe["donors"][0]))
+    if donor is None:
+        donor = CheckpointReader(CheckpointSource(**recipe["donors"][0]))
     support = tuple(TensorSupport(item["name"], tuple(item["rows"])) for item in recipe["support"])
     previous = original
     for stage_index, stage in enumerate(stages):
