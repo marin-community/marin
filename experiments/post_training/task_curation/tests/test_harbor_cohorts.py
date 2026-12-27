@@ -9,6 +9,7 @@ import json
 import subprocess
 import tarfile
 from collections.abc import Mapping
+from pathlib import Path
 
 import pytest
 from finestore.rl.curation import SourceUse
@@ -29,13 +30,14 @@ from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     RTS_UPSTREAM,
     RTS_UPSTREAM_REVISION,
     RTS_UPSTREAM_SOURCE,
+    OverlayFallback,
     convert_package,
     convert_package_with_shared_bases,
     convert_scale_swe,
     scale_swe_package,
 )
 from experiments.post_training.task_curation.environment_fidelity import SETUP_ROOT, PackageOverlay
-from experiments.post_training.task_curation.harbor_packages import staged_tar_package_rows
+from experiments.post_training.task_curation.harbor_packages import staged_package_dirs, staged_tar_package_rows
 from experiments.post_training.task_curation.pipeline import HarborRepoSource
 from experiments.post_training.task_curation.source import TaskFormat
 from experiments.post_training.task_curation.tests.conversion import converted_task
@@ -185,6 +187,24 @@ def test_a_shard_tar_is_read_as_one_package_archive_per_directory(tmp_path):
     assert task.context.events[0].content == PACKAGE["instruction.md"]
 
 
+def test_a_shard_tar_rejects_a_member_that_escapes_the_staging_root(tmp_path):
+    shard = tmp_path / "tasks-00000.tar"
+    with tarfile.open(shard, mode="w") as archive:
+        for path in ("tasks/rts_task/../escape.txt", "tasks/rts_task/instruction.md"):
+            payload = b"escaped\n"
+            member = tarfile.TarInfo(path)
+            member.size = len(payload)
+            member.mode = 0o644
+            archive.addfile(member, io.BytesIO(payload))
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    with pytest.raises(ValueError, match="escapes the package staging root"):
+        list(staged_package_dirs(StoragePath(str(shard)), staging))
+    assert list(staging.iterdir()) == []
+    assert not (tmp_path / "escape.txt").exists()
+
+
 def test_a_package_with_an_unsupported_feature_is_deferred():
     rejection = convert_package(
         package_row({**PACKAGE, "task.toml": PACKAGE["task.toml"] + "gpus = 1\n"}), ConversionContext({}, None)
@@ -230,6 +250,17 @@ def package_without_image(dockerfile: str, context: Mapping[str, bytes] | None =
     return package_row(files)
 
 
+def run_overlay(task: TaskSpec, tmp_path: Path) -> Path:
+    worker = {resource.path: resource for resource in task.resources.worker}
+    stage_root = tmp_path / "setup_files"
+    stage_root.mkdir()
+    for name in (OVERLAY_ARCHIVE, OVERLAY_SCRIPT):
+        (stage_root / name).write_bytes(base64.b64decode(worker[f"setup_files/{name}"].source.content_base64))
+    script = (stage_root / OVERLAY_SCRIPT).read_text().replace(SETUP_ROOT, str(stage_root))
+    subprocess.run(["sh"], input=script, text=True, check=True)
+    return stage_root
+
+
 def test_rts_packages_consolidate_onto_a_pinned_base_with_a_setup_overlay(monkeypatch, tmp_path):
     monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
     workdir = tmp_path / "task"
@@ -261,12 +292,7 @@ def test_rts_packages_consolidate_onto_a_pinned_base_with_a_setup_overlay(monkey
     worker = {resource.path: resource for resource in task.resources.worker}
     assert f"setup_files/{OVERLAY_ARCHIVE}" in worker
     assert f"setup_files/{OVERLAY_SCRIPT}" in worker
-    stage_root = tmp_path / "setup_files"
-    stage_root.mkdir()
-    for name in (OVERLAY_ARCHIVE, OVERLAY_SCRIPT):
-        (stage_root / name).write_bytes(base64.b64decode(worker[f"setup_files/{name}"].source.content_base64))
-    script = (stage_root / OVERLAY_SCRIPT).read_text().replace(SETUP_ROOT, str(stage_root))
-    subprocess.run(["sh"], input=script, text=True, check=True)
+    stage_root = run_overlay(task, tmp_path)
     assert (workdir / "run.txt").read_text() == "ran\n"
     assert config_target.read_bytes() == b"#!/bin/sh\necho fixture\n"
     assert config_target.stat().st_mode & 0o111
@@ -344,10 +370,15 @@ def test_overlay_fixtures_preserve_bytes_and_executable_mode(monkeypatch):
 @pytest.mark.parametrize(
     ("dockerfile", "reason"),
     [
+        ("FROM ubuntu:22.04\nCOPY missing /app/missing\n", "missing_source:missing"),
         ("FROM ubuntu:22.04 AS build\nFROM ubuntu:22.04\n", "requires_multistage_support"),
-        ("FROM ubuntu:22.04\nARG VERSION=1\n", "requires_arg_support"),
+        ("FROM ubuntu:22.04\nARG 1BAD=value\n", "requires_arg_support"),
         (
             "FROM ubuntu:22.04\nCOPY --from=example.test/base@sha256:" + "b" * 64 + " /a /b\n",
+            "requires_external_image_copy_support",
+        ),
+        (
+            "FROM ubuntu:22.04\nCOPY --link a /b\n",
             "requires_copy_flags_support",
         ),
         (
@@ -358,6 +389,7 @@ def test_overlay_fixtures_preserve_bytes_and_executable_mode(monkeypatch):
             "FROM ubuntu:22.04\nRUN --network=none pip install fixture\n",
             "requires_run_flags_support",
         ),
+        ("FROM ubuntu:22.04\nONBUILD RUN echo later\n", "requires_instruction_support:onbuild"),
     ],
 )
 def test_an_unreplayable_dockerfile_step_defers_with_its_reason(monkeypatch, dockerfile, reason):
@@ -367,3 +399,79 @@ def test_an_unreplayable_dockerfile_step_defers_with_its_reason(monkeypatch, doc
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "harbor_feature"
     assert reason in rejection.detail
+
+
+def test_multistage_with_distinct_bases_keeps_the_complete_pinned_build_context(monkeypatch):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    dockerfile_text = (
+        "FROM golang:1.24-bookworm AS build\n"
+        "COPY main.go /src/main.go\n"
+        "RUN go build -o /src/app /src/main.go\n"
+        "FROM debian:bookworm-slim\n"
+        "COPY --from=build /src/app /usr/local/bin/app\n"
+        "COPY data.txt /app/data.txt\n"
+    )
+    task = convert_package_with_shared_bases(
+        package_without_image(dockerfile_text, {"main.go": b"package main\n", "data.txt": b"fixture\n"}),
+        ConversionContext({}, None),
+        overlay_fallback=OverlayFallback.KEEP_PINNED_BUILD,
+    )
+
+    assert isinstance(task, TaskSpec)
+    build = task.environment_requirements.docker_build
+    assert build is not None
+    assert {resource.path for resource in build.files} == {"Dockerfile", "main.go", "data.txt"}
+    rendered = dockerfile(task)
+    assert "FROM golang:1.24-bookworm@" in rendered
+    assert "FROM debian:bookworm-slim@" in rendered
+
+
+def test_multistage_copy_of_a_path_onto_itself_is_a_noop(monkeypatch, tmp_path):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    shared = tmp_path / "mod"
+    dockerfile_text = (
+        "FROM ubuntu:22.04 AS build\n"
+        f"RUN mkdir -p {shared} && echo ok > {shared}/file\n"
+        "FROM ubuntu:22.04\n"
+        f"COPY --from=build {shared} {shared}\n"
+    )
+    task = convert_package_with_shared_bases(
+        package_without_image(dockerfile_text, {"seed.txt": b"fixture\n"}),
+        ConversionContext({}, None),
+    )
+
+    assert isinstance(task, TaskSpec)
+    run_overlay(task, tmp_path)
+    assert (shared / "file").read_text() == "ok\n"
+
+
+def test_multistage_copy_expands_args_globs_and_user_on_the_shared_base(monkeypatch, tmp_path):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    build = tmp_path / "build"
+    workdir = tmp_path / "task"
+    dockerfile = (
+        "FROM ubuntu:22.04 AS build\n"
+        "ARG VERSION=1\n"
+        f"WORKDIR {build}\n"
+        "COPY run-*.sh ./out-$VERSION/\n"
+        "FROM ubuntu:22.04\n"
+        "USER nobody\n"
+        f"WORKDIR {workdir}\n"
+        f"COPY --from=build {build}/out-1/run-a.sh ./result.sh\n"
+    )
+    task = convert_package_with_shared_bases(
+        package_without_image(
+            dockerfile,
+            {"run-a.sh": b"#!/bin/sh\necho a\n", "run-b.sh": b"#!/bin/sh\necho b\n"},
+        ),
+        ConversionContext({}, None),
+    )
+
+    assert isinstance(task, TaskSpec)
+    requirements = task.environment_requirements
+    assert requirements.docker_image == f"ubuntu:22.04@{DIGEST}"
+    assert requirements.execution_user == "nobody"
+    assert requirements.working_directory == str(workdir)
+    run_overlay(task, tmp_path)
+    assert (workdir / "result.sh").read_bytes() == b"#!/bin/sh\necho a\n"
+    assert (build / "out-1" / "run-b.sh").is_file()

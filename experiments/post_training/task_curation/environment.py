@@ -147,11 +147,22 @@ def dockerfile_instructions(text: str) -> list[str]:
     return [line.split(maxsplit=1)[0].upper() for line in dockerfile_lines(text)]
 
 
+HEREDOC = re.compile(r"<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
+"""A Dockerfile heredoc marker with its optional strip-tabs flag and delimiter."""
+
+
 def dockerfile_lines(dockerfile: str) -> list[str]:
-    """Recipe lines with backslash continuations joined, comments and blanks dropped."""
+    """Recipe lines with backslash continuations joined, comments, blanks and heredoc bodies dropped."""
     lines: list[str] = []
     buffer: str | None = None
+    heredocs: list[tuple[str, bool]] = []
     for raw in dockerfile.splitlines():
+        if heredocs:
+            delimiter, strip_tabs = heredocs[0]
+            candidate = raw.lstrip("\t") if strip_tabs else raw
+            if candidate == delimiter:
+                heredocs.pop(0)
+            continue
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -161,10 +172,16 @@ def dockerfile_lines(dockerfile: str) -> list[str]:
             buffer += line[:-1].rstrip() + " "
             continue
         buffer += line
-        lines.append(buffer.strip())
+        logical = buffer.strip()
+        lines.append(logical)
         buffer = None
+        for match in HEREDOC.finditer(logical):
+            delimiter = match.group(2) or match.group(3) or match.group(4)
+            heredocs.append((delimiter, match.group(1) == "-"))
     if buffer:
         raise ValueError("unterminated Dockerfile continuation")
+    if heredocs:
+        raise ValueError("unterminated Dockerfile heredoc")
     return lines
 
 
