@@ -125,8 +125,8 @@ side supplies the request model name, revision or export identity, serving backe
 `--quantization`/`--dtype`, chat template hash, the agent's `chat_template_kwargs`, and
 `max_model_len`. Sampling (`temperature`, `top_p`, `reasoning_effort`) always comes from the rubric;
 the serving YAML never supplies it. When the model declares `max_model_len`, the completion budget
-and context character limit are bounded by it, so a judge cannot request a reply larger than the
-served window; without one the spec records a zero window and keeps the rubric's budget.
+is bounded by it and the spec pins the window, so a judge cannot request a reply larger than the
+served context; without one the spec records a zero window and keeps the rubric's budget.
 
 The result carries a content-addressed `judge_spec_id` over the serving identity, the rubric template
 and the sampling settings. The same inputs produce the same id; changing a weight pin, template,
