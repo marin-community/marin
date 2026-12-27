@@ -56,7 +56,6 @@ Iris cluster run (from a dev box, on `marin` prod cluster):
 
 ```bash
 uv run iris --cluster=marin job run --cpu=1 --memory=2G --extra=cpu \
-  -e WANDB_API_KEY "$WANDB_API_KEY" \
   -- python -m experiments.grug.base.launch --version dev --run
 ```
 
@@ -64,21 +63,18 @@ The entrypoint job is CPU-only; the `StepRunner` inside it submits TPU sub-tasks
 
 ## Preemption checkpoints
 
-The Grug trainer variants coordinate SIGTERM at each completed step. Every rank
-finishes that step, then the run saves a permanent checkpoint and waits for its
-commit marker before exiting. The pipeline variant uses the same stop decision
-and its canonical checkpoint root. Retries must use the same run ID and
-checkpoint root to restore the saved step and data position. Checkpoint
-discovery ignores directories without a completed `metadata.json` marker.
-After committing a preemption checkpoint, the trainer exits with SIGTERM status
-so Iris retries the task instead of reporting partial training as complete.
+Grug trainers coordinate SIGTERM at each completed step. Hero EP saves to the
+rolling checkpoint root when checkpoint loading is enabled and retries search
+that root. Otherwise, Hero EP skips the SIGTERM save. Other variants save to
+their permanent checkpoint root. Hero EP saves its final checkpoint permanently
+on normal completion.
 
-Grug dispatch sets `JobRequest.termination_grace` to 60 seconds. Override it
-with the `termination_grace=Duration.from_seconds(...)` argument to
-`dispatch_grug_training_run`. Iris validates values from 1 to 110 seconds when
-accepting the job and preserves the resolved value across retries and federation.
-The supervisor receives that budget; the task Pod and worker receive five
-additional seconds for teardown.
+After any recovery save finishes, the trainer exits with SIGTERM status so
+Iris retries the task. Use the same run ID and checkpoint roots on retry.
+
+Grug dispatch requests 60 seconds of termination grace by default. The Hero
+CoreWeave launchers request 600 seconds on Kubernetes. Iris RPC workers accept
+up to 110 seconds.
 
 A controlled two-H100 base-model probe with remote CoreWeave checkpoints passed
 preemption during a step and an async save, exact restore, and continuation with
@@ -138,9 +134,9 @@ Useful flags:
 - If `trainer.load_checkpoint=True` and no resume checkpoint is found, startup fails. With no resume checkpoint and no
   `trainer.initialize_from`, the run starts from scratch.
 
-## Environment variables you will likely use
+## W&B credentials and run settings
 
-- `WANDB_API_KEY`: required for W&B logging in the default launch config.
+- For W&B logging, store the key in a file named `WANDB_API_KEY` in the submitting machine's Rigging secrets directory. Iris forwards it to the job.
 - `GRUG_RUN_ID`: overrides the default run id.
 - `FERRY_DATE`: appended to run id for ferry-style launches.
 

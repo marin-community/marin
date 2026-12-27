@@ -7,6 +7,7 @@ import hashlib
 from pathlib import Path
 
 from verifyit.grade import VERDICT_JSON
+from verifyit.modes.grade_judge import judge_call_window
 from verifyit.spec import EmptyOutputPolicy, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, source_evidence
@@ -28,12 +29,18 @@ from taskcompendium.pipeline.inputs import ConversionContext, required_grader_en
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
-# Appendix B, transcribed by bytedance/axion1_0 at 96ce1830d87399f20577790f405fe2407da34156.
+JUDGE_MAX_COMPLETION_TOKENS = 32768
+JUDGE_REQUEST_TIMEOUT = 300.0
+
+# Appendix B prompts transcribed by bytedance/axion1_0 at 96ce1830d87399f20577790f405fe2407da34156;
+# the Research prompt adds a POINTS line so the scorer sums per-item rubric awards in Python.
 _ASSETS = Path(__file__).with_name("assets")
 _RESEARCH_FILES = grade_script(Path(__file__).with_name("scorers") / "frontierscience.py")
-RESEARCH_SCORER_REVISION = hashlib.sha256(resource_bytes(_RESEARCH_FILES[0])).hexdigest()[:16]
 _OLYMPIAD_PROMPT = (_ASSETS / "frontierscience_olympiad_judge.txt").read_text(encoding="utf-8").rstrip("\n")
 _RESEARCH_PROMPT = (_ASSETS / "frontierscience_research_judge.txt").read_text(encoding="utf-8").rstrip("\n")
+RESEARCH_SCORER_REVISION = hashlib.sha256(
+    resource_bytes(_RESEARCH_FILES[0]) + b"\0" + _RESEARCH_PROMPT.encode("utf-8")
+).hexdigest()[:16]
 
 
 def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
@@ -45,6 +52,8 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
         references=(row.data["answer"],),
         reasoning_effort="high",
         prompt_template=_OLYMPIAD_PROMPT,
+        max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
+        request_timeout=JUDGE_REQUEST_TIMEOUT,
         exact_gate=False,
         label_scores={"VERDICT: CORRECT": 1.0, "VERDICT: INCORRECT": 0.0},
         label_scan="lines",
@@ -61,18 +70,18 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
         references=(row.data["answer"],),
         reasoning_effort="high",
         prompt_template=_RESEARCH_PROMPT,
-        max_completion_tokens=32768,
-        request_timeout=300,
+        max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
+        request_timeout=JUDGE_REQUEST_TIMEOUT,
         exact_gate=False,
     )
     environment = required_grader_environment(context)
-    environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})
     grader = ScriptGrader(
         argv=GRADE_ARGV,
         placement=GraderMachine(environment=environment),
         judge=spec,
         empty_output=EmptyOutputPolicy.GRADE,
-        timeout=60 + max(spec.transport_budget, spec.request_timeout),
+        # The scorer asks the judge once through judge_reply, so it needs one call window.
+        timeout=60 + judge_call_window(spec),
         reward=FileReward(files=(RewardFile(path=f"/app/{VERDICT_JSON}", format=RewardFileFormat.VERDICT_JSON),)),
     )
     task = conversation_task(

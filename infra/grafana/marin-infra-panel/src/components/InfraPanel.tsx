@@ -1,6 +1,7 @@
 import React from 'react';
 import { PanelProps } from '@grafana/data';
 import { CommitStrip } from './CommitStrip';
+import { AllocationStrips } from './AllocationStrips';
 import { ClusterCapacity } from './ClusterCapacity';
 import { NightlyMatrix } from './NightlyMatrix';
 import { SmUtilizationRaster } from './SmUtilizationRaster';
@@ -20,6 +21,9 @@ export function InfraPanel({ options, data, width, height }: PanelProps<InfraPan
   }
   if (options.view === 'wandb') {
     return <WandbChart frames={data.series} width={width} height={height} />;
+  }
+  if (options.view === 'allocation') {
+    return <AllocationStrips frames={data.series} width={width} height={height} />;
   }
   if (options.view === 'sm') {
     return <SmUtilizationRaster frames={data.series} width={width} height={height} />;

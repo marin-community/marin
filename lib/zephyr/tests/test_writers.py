@@ -3,6 +3,10 @@
 
 """Tests for writers module."""
 
+import http.server
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -15,6 +19,7 @@ import pyarrow.parquet as pq
 import pytest
 import vortex
 from pyarrow import fs as pa_fs
+from rigging.secrets import secret_file_contents, secret_file_environment
 from zephyr.readers import load_jsonl
 from zephyr.writers import (
     ThreadedBatchWriter,
@@ -332,6 +337,60 @@ def test_s3_filesystem_kwargs_from_fsspec_conf(monkeypatch):
     monkeypatch.delenv("AWS_REGION", raising=False)
     assert "endpoint_override" not in _s3_filesystem_kwargs()
     assert "force_virtual_addressing" not in _s3_filesystem_kwargs()
+
+
+_SIGNED_HEAD_SCRIPT = """
+import sys
+
+import fsspec.config
+from zephyr.writers import _pyarrow_filesystem
+
+fsspec.config.conf["s3"] = {"endpoint_url": sys.argv[1], "client_kwargs": {"region_name": "auto"}}
+fs, path = _pyarrow_filesystem("s3://bucket/data/shard.parquet")
+fs.get_file_info(path)
+"""
+
+
+def test_native_s3_filesystem_signs_with_the_iris_credential_bundle(tmp_path):
+    """Iris delivers CoreWeave keys only as a ``credential_process`` profile. The AWS C++
+    SDK under pyarrow reads that setting only from ``AWS_CONFIG_FILE``; without it, parquet
+    writes went out unsigned and CoreWeave refused them with 403. The SDK reads its config
+    once per process, so the writer runs in a fresh process with the task environment.
+    """
+    auth_headers: list[str] = []
+
+    class _StubS3Handler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            auth_headers.append(self.headers.get("Authorization", ""))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.send_header("Last-Modified", "Wed, 09 Dec 2026 00:00:00 GMT")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _StubS3Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    bundle = {"CW_KEY_ID": "AKIA_BUNDLE", "CW_KEY_SECRET": "bundle-secret"}
+    for name, content in secret_file_contents(bundle, directory=tmp_path).items():
+        (tmp_path / name).write_text(content)
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("AWS_", "FSSPEC_"))}
+    env |= secret_file_environment(bundle, directory=tmp_path)
+    env |= {"AWS_PROFILE": "default", "AWS_EC2_METADATA_DISABLED": "true"}
+
+    try:
+        subprocess.run(
+            [sys.executable, "-c", _SIGNED_HEAD_SCRIPT, f"http://127.0.0.1:{server.server_address[1]}"],
+            env=env,
+            check=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+
+    assert "Credential=AKIA_BUNDLE/" in auth_headers[-1]
 
 
 def test_infer_arrow_schema_basic():

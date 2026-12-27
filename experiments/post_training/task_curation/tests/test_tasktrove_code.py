@@ -14,8 +14,9 @@ from typing import cast
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from taskcompendium.models import TaskSpec, VerifyitGrader, verifyit_spec
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask
+from taskcompendium.models import StatedFormat, TaskSpec, VerifyitGrader, verifyit_spec
+from taskcompendium.pipeline.answer_contract import answer_contract_check
+from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection, NormalizedTask
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.grade import Status, grade
 from verifyit.spec import ScriptSpec, StdioSpec
@@ -426,6 +427,8 @@ def test_structured_outputs_ask_for_the_answer_in_the_reply():
         RECIPES["tasktrove-structured_outputs"], structured_row(NAME_SCHEMA, "json", STRUCTURED_PROMPT + footer)
     )
     assert isinstance(result, NormalizedTask)
+    assert isinstance(result.task.answer_format, StatedFormat)
+    assert answer_contract_check(result.task).status == CheckStatus.PASS
     prompt = cast(str, result.task.context.events[-1].content)
     assert "Return your final JSON in the assistant response." in prompt
     assert "Missing data convention" in prompt

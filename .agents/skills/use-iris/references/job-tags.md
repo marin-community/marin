@@ -36,6 +36,17 @@ The list is `iris.cluster.types.JobCategory`, and the SDK takes a member or its
 value (`JobTags(category="rl")`). To add a category, add a member there and a
 line above; jobs can use it once a controller with it is deployed.
 
+### Set by libraries
+
+Library calls can override the job category for jobs they launch, e.g. an
+inference server is always launched and accounted to `inference`. To group
+compute by purpose, group by the root job's category, not each job's own.
+
+Fray jobs take `JobRequest(tags=JobTags(category=..., gh_issue=...))` and
+`ActorConfig(tags=...)`, with `JobTags` from `fray.types`, and
+`JobRequest(description=...)` for the job's own description; only the Iris
+backend uses them.
+
 ## Description
 
 `--description` takes free text of up to 1000 characters on what the job does.

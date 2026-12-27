@@ -15,6 +15,7 @@ export const plugin = new PanelPlugin<InfraPanelOptions>(InfraPanel).setPanelOpt
         { value: 'commits', label: 'Commit strip' },
         { value: 'wandb', label: 'W&B chart' },
         { value: 'sm', label: 'SM utilization raster' },
+        { value: 'allocation', label: 'Fleet allocation strips' },
       ],
     },
   });

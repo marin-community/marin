@@ -6,11 +6,11 @@
 The kernel knows one database. Each app gets its own engine on it whose every connection
 has ``search_path`` set to the app's schema (then ``public``, where extensions such as
 pgvector live), so an app's tables, migration ledger, and queries are unqualified and
-land in its own schema. In production the database is
-reached through the Cloud SQL connector with IAM authentication as the service's own
-account; locally and in tests it is a plain SQLAlchemy URL.
+land in its own schema. Connections use a direct PostgreSQL URL (with optional verified
+TLS CA bundle) rather than a cloud proxy.
 """
 
+import os
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping
@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 import sqlalchemy
-from google.cloud.sql.connector import Connector
+from rigging.postgres_tls import prepare_pg8000_connection
+from rigging.secrets import get_secret
 from sqlalchemy import event, text
 from sqlalchemy.engine import Connection, Engine
 
@@ -30,9 +31,12 @@ QUERY_POOL_SIZE = 1
 QUERY_MAX_OVERFLOW = 1
 GRANT_LOCK_TIMEOUT = "5s"
 DATABASE_URL_ENV = "MARINA_DATABASE_URL"
-CLOUDSQL_CONNECTION_ENV = "CLOUDSQL_CONNECTION"
-PGDATABASE_ENV = "PGDATABASE"
-PGUSER_ENV = "PGUSER"
+DATABASE_SSLROOTCERT_ENV = "MARINA_DATABASE_SSLROOTCERT"
+DATABASE_SSLCERT_ENV = "MARINA_DATABASE_SSLCERT"
+DATABASE_SSLKEY_ENV = "MARINA_DATABASE_SSLKEY"
+PGSSLROOTCERT_ENV = "PGSSLROOTCERT"
+PGSSLCERT_ENV = "PGSSLCERT"
+PGSSLKEY_ENV = "PGSSLKEY"
 RUNNER_LOCK_PREFIX = "marina-runner:"
 MIGRATION_LOCK_NAME = "marina-migrations"
 
@@ -43,62 +47,75 @@ class LockAcquisition(StrEnum):
 
 
 @dataclass(frozen=True)
-class CloudSqlDatabase:
-    """A Cloud SQL Postgres reached through the connector with IAM authentication."""
-
-    connection_name: str
-    database: str
-    user: str
-
-
-@dataclass(frozen=True)
 class UrlDatabase:
-    """A Postgres reached by SQLAlchemy URL (local development and tests)."""
+    """A Postgres reached by SQLAlchemy URL with optional TLS CA and client credentials."""
 
     url: str
+    sslrootcert: str | None = None
+    sslcert: str | None = None
+    sslkey: str | None = None
 
 
-DatabaseSpec = CloudSqlDatabase | UrlDatabase
+DatabaseSpec = UrlDatabase
 
 
-def database_from_env(environ: Mapping[str, str]) -> DatabaseSpec | None:
-    """The database the environment names, or None when it names none.
+def pg8000_url_and_connect_args(
+    url: str,
+    *,
+    sslrootcert: str | None = None,
+    sslcert: str | None = None,
+    sslkey: str | None = None,
+) -> tuple[sqlalchemy.URL, dict[str, object]]:
+    """Normalize a PostgreSQL URL for ``pg8000`` and build its TLS/mTLS ``connect_args``."""
+    prepared = prepare_pg8000_connection(url, sslrootcert=sslrootcert, sslcert=sslcert, sslkey=sslkey)
+    return sqlalchemy.make_url(prepared.url), prepared.connect_args
 
-    ``MARINA_DATABASE_URL`` wins; otherwise ``CLOUDSQL_CONNECTION``, ``PGDATABASE`` and
-    ``PGUSER`` together name a Cloud SQL instance reached with IAM authentication.
-    """
-    url = environ.get(DATABASE_URL_ENV)
-    if url:
-        return UrlDatabase(url=url)
-    connection = environ.get(CLOUDSQL_CONNECTION_ENV)
-    if not connection:
+
+def database_from_env(
+    environ: Mapping[str, str] | None = None,
+    *,
+    url_env: str = DATABASE_URL_ENV,
+    sslrootcert_env: str = DATABASE_SSLROOTCERT_ENV,
+    sslcert_env: str = DATABASE_SSLCERT_ENV,
+    sslkey_env: str = DATABASE_SSLKEY_ENV,
+) -> UrlDatabase | None:
+    """Resolve a PostgreSQL URL (from secrets/env) and optional TLS/mTLS file paths, or None when unset."""
+    if environ is None:
+        url = (get_secret(url_env) or "").strip() or None
+        env: Mapping[str, str] = os.environ
+    else:
+        url = (environ.get(url_env) or "").strip() or None
+        env = environ
+    if not url:
         return None
-    missing = [name for name in (PGDATABASE_ENV, PGUSER_ENV) if not environ.get(name)]
-    if missing:
-        raise ValueError(f"{CLOUDSQL_CONNECTION_ENV} is set but {missing} are not")
-    return CloudSqlDatabase(connection_name=connection, database=environ[PGDATABASE_ENV], user=environ[PGUSER_ENV])
+    sslrootcert = (env.get(sslrootcert_env) or env.get(PGSSLROOTCERT_ENV) or "").strip() or None
+    sslcert = (env.get(sslcert_env) or env.get(PGSSLCERT_ENV) or "").strip() or None
+    sslkey = (env.get(sslkey_env) or env.get(PGSSLKEY_ENV) or "").strip() or None
+    return UrlDatabase(url=url, sslrootcert=sslrootcert, sslcert=sslcert, sslkey=sslkey)
 
 
 def _bare_engine(spec: DatabaseSpec, *, pool_size: int = POOL_SIZE, max_overflow: int = MAX_OVERFLOW) -> Engine:
-    match spec:
-        case UrlDatabase(url=url):
-            return sqlalchemy.create_engine(url, pool_size=pool_size, max_overflow=max_overflow, pool_pre_ping=True)
-        case CloudSqlDatabase(connection_name=name, database=database, user=user):
-            connector = Connector(refresh_strategy="lazy")
+    prepared = prepare_pg8000_connection(
+        spec.url,
+        sslrootcert=spec.sslrootcert,
+        sslcert=spec.sslcert,
+        sslkey=spec.sslkey,
+    )
+    engine = sqlalchemy.create_engine(
+        prepared.url,
+        connect_args=prepared.connect_args,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_pre_ping=True,
+    )
+    tls_cache = prepared.tls_cache
+    if tls_cache is not None:
 
-            def connect():
-                return connector.connect(name, "pg8000", user=user, db=database, enable_iam_auth=True)
+        @event.listens_for(engine, "do_connect")
+        def _refresh_ssl_context(_dialect, _conn_rec, _cargs, cparams) -> None:
+            cparams["ssl_context"] = tls_cache.get_context()
 
-            engine = sqlalchemy.create_engine(
-                "postgresql+pg8000://",
-                creator=connect,
-                pool_size=pool_size,
-                max_overflow=max_overflow,
-                pool_pre_ping=True,
-            )
-            event.listens_for(engine, "engine_disposed")(lambda _engine: connector.close())
-            return engine
-    raise ValueError(f"unknown database spec {spec!r}")
+    return engine
 
 
 def schema_name(app: str) -> str:
@@ -120,10 +137,22 @@ def grant_read_on_connection(connection: Connection, schema: str, role: str) -> 
     connection.execute(text(f'ALTER DEFAULT PRIVILEGES IN SCHEMA "{schema}" GRANT SELECT ON SEQUENCES TO "{role}"'))
 
 
-def engine_for(spec: DatabaseSpec, app: str) -> Engine:
+def revoke_read_on_connection(connection: Connection, schema: str, role: str) -> None:
+    """Revoke existing and future read privileges for ``role`` in ``schema`` within a caller transaction."""
+    connection.execute(text(f"SET LOCAL lock_timeout = '{GRANT_LOCK_TIMEOUT}'"))
+    connection.execute(text(f'ALTER DEFAULT PRIVILEGES IN SCHEMA "{schema}" REVOKE SELECT ON TABLES FROM "{role}"'))
+    connection.execute(text(f'ALTER DEFAULT PRIVILEGES IN SCHEMA "{schema}" REVOKE SELECT ON SEQUENCES FROM "{role}"'))
+    connection.execute(text(f'REVOKE SELECT ON ALL TABLES IN SCHEMA "{schema}" FROM "{role}"'))
+    connection.execute(text(f'REVOKE SELECT ON ALL SEQUENCES IN SCHEMA "{schema}" FROM "{role}"'))
+    connection.execute(text(f'REVOKE USAGE ON SCHEMA "{schema}" FROM "{role}"'))
+
+
+def engine_for(spec: DatabaseSpec, app: str, *, create_schema: bool = True) -> Engine:
     """An engine with its own pool whose connections search the app's schema first.
 
-    The schema is created if it does not exist, so the first app to run owns no setup step.
+    When ``create_schema`` is True (the default), the schema is created if it does not exist,
+    so standalone test services own no setup step. Pass ``create_schema=False`` when callers
+    defer schema creation to migration or connect to a read-only replica without DDL access.
     """
     schema = schema_name(app)
     engine = _bare_engine(spec)
@@ -138,8 +167,9 @@ def engine_for(spec: DatabaseSpec, app: str) -> Engine:
         # rollback undoes the SET and the connection falls back to public.
         dbapi_connection.commit()
 
-    with engine.begin() as conn:
-        conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
+    if create_schema:
+        with engine.begin() as conn:
+            conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
     return engine
 
 
@@ -202,7 +232,7 @@ class QueryEngineCache:
     """Bound idle SQL-request pools and retire active pools after their last user.
 
     Each role/schema pair has its own pool. Evicted pools can finish in-flight
-    requests before disposal closes their Cloud SQL connector.
+    requests before disposal closes their connections.
     """
 
     def __init__(self, database: DatabaseSpec, capacity: int = QUERY_ENGINE_CACHE_SIZE):

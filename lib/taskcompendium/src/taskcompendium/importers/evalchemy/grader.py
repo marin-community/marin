@@ -10,6 +10,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from shellbox.image import TaskResource
 from verifyit.spec import EmptyOutputPolicy, JudgeSpec
 
 from taskcompendium.grader import GraderPackage
@@ -21,7 +22,6 @@ from taskcompendium.models import (
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
-    TaskResource,
 )
 from taskcompendium.runtime.grading import JUDGE_SPEC_PATH
 from taskcompendium.runtime.resources import inline_resource, resource_bytes

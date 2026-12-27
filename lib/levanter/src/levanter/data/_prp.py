@@ -85,6 +85,10 @@ def _np_rng_from_jax_key(prng_key: PRNGKeyArray) -> np.random.Generator:
         return np.random.Generator(np.random.PCG64(jrandom.randint(key, (), 0, 2**30).item()))
 
 
+# Largest length for which the LCG's a * x + b cannot overflow uint64.
+_MAX_UINT64_LCG_LENGTH = 2**32
+
+
 class LcgPermutation(Permutation):
     # Pseudo-Random Permutation Code
     """A stateless pseudo-random permutation.
@@ -138,7 +142,13 @@ class LcgPermutation(Permutation):
             indices = np.array(indices)
             was_int = True
 
-        out = (a * indices.astype(np.uint64) + b) % length  # Compute permutation on-the-fly
+        if length <= _MAX_UINT64_LCG_LENGTH:
+            # a, b, and every index are below 2**32, so a * x + b fits in uint64 exactly. The
+            # parameters must be uint64 too: int64 * uint64 promotes to float64, which rounds
+            # products above 2**53 and maps distinct indices to the same output.
+            out = (np.uint64(a) * indices.astype(np.uint64) + np.uint64(b)) % np.uint64(length)
+        else:
+            out = np.asarray((int(a) * indices.astype(object) + int(b)) % length, dtype=object)
         out = out.astype(indices.dtype)
 
         if was_int:

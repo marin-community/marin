@@ -5,6 +5,7 @@
 
 import argparse
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -71,7 +72,7 @@ def write_length_stats(
     return stats
 
 
-def _run_length_stats(config: LengthStatsConfig) -> Artifact:
+def run_length_stats(config: LengthStatsConfig) -> Artifact:
     context = ZephyrContext(
         resources=ResourceConfig(cpu=1, ram="2g"),
         coordinator_resources=ResourceConfig(cpu=1, ram="4g", preemptible=False),
@@ -90,28 +91,45 @@ def _run_length_stats(config: LengthStatsConfig) -> Artifact:
     return Artifact(path=config.output_path)
 
 
-def harrier_length_statistics() -> ArtifactStep[Artifact]:
-    """Bind the Harrier offset scan into the training artifact graph."""
+def length_statistics_step(
+    name: str,
+    version: str,
+    store: ArtifactStep,
+    cells: tuple[str, ...],
+    *,
+    run: Callable[[LengthStatsConfig], Artifact] = run_length_stats,
+) -> ArtifactStep[Artifact]:
+    """Scan the document offsets of ``cells`` in a store of Harrier cell caches."""
 
     def build_config(ctx: StepContext) -> LengthStatsConfig:
         return LengthStatsConfig(
             output_path=ctx.output_path,
-            store=ctx.artifact_path(HARRIER_MIX_2026_08_18_STORE),
-            cells=tuple(cell for cell, _ in _SPEC.available_tokens),
+            store=ctx.artifact_path(store),
+            cells=cells,
             thresholds=LENGTH_THRESHOLDS,
             chunk_rows=DOCUMENT_CHUNK_ROWS,
         )
 
     return ArtifactStep(
-        name="grug/moe-hero/harrier-length-stats",
-        version="2026.11.05",
+        name=name,
+        version=version,
         artifact_type=Artifact,
         run=remote(
-            _run_length_stats,
+            run,
             resources=ResourceConfig(cpu=1, ram="4g", disk="8g"),
         ),
         build_config=build_config,
-        deps=(HARRIER_MIX_2026_08_18_STORE,),
+        deps=(store,),
+    )
+
+
+def harrier_length_statistics() -> ArtifactStep[Artifact]:
+    """Bind the Harrier offset scan into the training artifact graph."""
+    return length_statistics_step(
+        "grug/moe-hero/harrier-length-stats",
+        "2026.11.05",
+        HARRIER_MIX_2026_08_18_STORE,
+        tuple(cell for cell, _ in _SPEC.available_tokens),
     )
 
 

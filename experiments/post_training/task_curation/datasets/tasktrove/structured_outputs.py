@@ -16,8 +16,8 @@ from taskcompendium.models import (
     ConversationInput,
     EnvironmentRequirements,
     GraderMachine,
-    PlainText,
     ResourceGroups,
+    StatedFormat,
     TaskSpec,
     TextMessage,
 )
@@ -133,7 +133,7 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
         context=ConversationInput(events=(TextMessage(role="user", content=instruction),)),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
+        answer_format=StatedFormat(),
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
         tags=converted.tags,

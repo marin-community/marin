@@ -18,6 +18,14 @@ from taskcompendium.pipeline.models import SourceRecipe
 
 NORMALIZATION_STAGE_REVISION = "12"
 VERIFICATION_STAGE_REVISION = "5"
+"""Bump when a verification change must reach a source whose converter did not change: a bump
+rebuilds every admitted source. A new admission check does not get one, because a bump would
+re-verify sources whose converters have not declared the format the check wants yet, and every
+row it rejects would drop out of the next build. The declaration travels in the converter's own
+``version``, which is part of this same identity, so the check reaches a source as that source's
+rows are rebuilt. Until then a cached audit and a fresh build can disagree about that source's
+rows; that window is the cheaper failure, since a stage bump would eject rows no converter can
+repair before its own release."""
 REVIEW_STAGE_REVISION = "4"
 
 

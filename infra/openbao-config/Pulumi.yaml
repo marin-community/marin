@@ -1,0 +1,13 @@
+name: marin-openbao-config
+# Dedicated CoreWeave S3 state backend (virtual-hosted style; do not set s3ForcePathStyle=true).
+# Operators configure AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION=us-east-02a,
+# AWS_ENDPOINT_URL_S3=https://cwobject.com, PULUMI_CONFIG_PASSPHRASE, and VAULT_TOKEN
+# (from `bao login -method=oidc -role=operator && export VAULT_TOKEN="$(bao print token)"`).
+backend:
+  url: s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2
+runtime:
+  name: python
+  # Use the shared repo venv (`uv sync --all-packages --extra deploy`).
+  options:
+    virtualenv: ../../.venv
+description: Declarative OpenBao policies, auth roles, CoreWeave WIF OIDC roles, and PKI signing roles.

@@ -4,14 +4,14 @@ A searchable catalog of Marin evaluation launches, runs, and benchmark results, 
 `/evaldash/` on `marina.oa.dev`. The legacy `evaldash.oa.dev` hostname routes to
 the same Marina service.
 
-Cloud Run has a `marina` web service and a separate `marina-evaldash` job.
-The job is the scheduled ingestion worker; it scans evaluation records and
+CoreWeave Kubernetes (`infra/marina/k8s/cw-us-east-02a.yaml`) runs the `marina` web
+Deployment and a separate `marina-evaldash` CronJob.
+The CronJob is the scheduled ingestion worker; it scans evaluation records and
 playground reports and updates the serving catalog. It serves no web traffic. Both use the Marina
 base image, while the released EvalDash package supplies the UI, API and
 ingestion module.
 
-Eval runs write one canonical JSON record per run under `gs://marin-eval-metadata/evals` for GCP or
-`s3://marin-us-east-02a/marin/evals` for CoreWeave. The run directory also holds the evaluator's
+Eval runs write one canonical JSON record per run under `s3://marin-us-east-02a/marin/evals`. The run directory also holds the evaluator's
 results and per-sample artifacts. The app's own Postgres schema is the serving catalog: it loads the
 full validated record snapshot before answering, and object storage stays the durable producer and
 recovery input. The EvalDash Marina runner scans object storage and commits catalog changes; serving
@@ -38,14 +38,14 @@ corpus identities, differing identities remain incompatible. Metric changes such
 normalized accuracy or exact match versus F1 remain separate, and existing cohort and coverage gates
 still apply. Historical verified-cohort labels keep their original policy requirements.
 
-The default scan also includes the former flat `gs://marin-eval-metadata/runs` and
-`s3://marin-us-east-02a/marin/eval-metadata/runs` roots because older CLI checkouts still write there.
+The default scan also includes the former flat `s3://marin-us-east-02a/marin/eval-metadata/runs`
+root because older CLI checkouts still write there.
 Canonical `evals` roots have precedence when the same migrated `run_id` exists in both locations.
 
 Record discovery runs every 10 minutes using a delimiter-based directory listing and checks only
 `*/record.json`. It does not recursively enumerate results, samples, trajectories, or other evaluator
-payloads. New record bodies are read with up to 16 concurrent requests. Known objects carry a GCS
-generation, S3 ETag, or local content hash plus the StepSpec state in the PostgreSQL source inventory.
+payloads. New record bodies are read with up to 16 concurrent requests. Known objects carry an
+S3 ETag or local content hash plus the StepSpec state in the PostgreSQL source inventory.
 Running or failed steps, and recent runs still waiting for a status file, are checked on each scan.
 Completed steps and older records are checked once per 24 hours after their first recheck is spread
 across the first day. The record body is reread only when its version or step state changes. A missing
@@ -118,7 +118,7 @@ and recorded runs. **Reports** opens Playground reports from the serving dashboa
 
 Playground reports are the model-feedback reports that the marin-serve dashboard's Report issue
 button saves, one immutable JSON object per report under `{prefix}/{YYYY-MM-DD}/{id}.json` in
-`gs://marin-eval-metadata/model-feedback` and `s3://marin-us-east-02a/marin/model-feedback`. The
+`s3://marin-us-east-02a/marin/model-feedback`. The
 writer is `marin.inference.model_feedback`; EvalDash cannot import marin at runtime, so it keeps its
 own copy of the format, and a test ingests a report saved by that writer. Each ingest pass, before
 the record pass, copies objects it has not seen into the `playground_reports` table and never rereads
@@ -137,12 +137,34 @@ Model detail links record the selected cohort in `?cohort=`, including `all` and
 so reopening a link restores the same runs and scores. Links without a cohort resolve to the
 dashboard's default cohort and add it to the URL.
 
-The per-sample browser shows how each prediction was graded (the grader method, headline metric,
-score, and verbatim grader detail) and highlights the picked-versus-gold answer. Agentic (Harbor)
-samples reference a step trajectory by URI; the browser lazy-loads it through the artifact endpoint
-and renders the agent's turns, tool calls, observations, and reward. A sample's one unbounded
+The per-sample browser opens one sample at a time with four tabs. **Transcript** shows what the
+model was asked and what it did: ranked choices, a prompt and output, or an agent's steps.
+**Scoring** shows the answer beside its target, every recorded metric, the grader's own output, and
+for a Harbor trial the verifier's stdout and stderr with the per-test outcomes pytest printed.
+**Metadata** shows the sample's identity and its source dataset row. **JSON** shows the raw row. The
+grader method, headline metric and score stay above the tabs.
+
+Agentic (Harbor) samples reference a step trajectory by URI; the browser lazy-loads it through the
+artifact endpoint. The transcript joins each tool call to the observation it produced, keeps
+reasoning collapsed beside the reply, shows long arguments and output as expandable blocks, and
+marks `old_*`/`new_*` arguments as removed and added text. A step outline jumps to a step, search
+narrows the transcript to matching steps, and `?step=` links one step. A sample's one unbounded
 payload, the trajectory, lives as an archive blob referenced by URI, so paging the light columns
 never materializes it.
+
+The artifact endpoint converts a curated sample's `evaluation-attempt://<blob>` evidence into a
+trajectory, with reasoning, token usage, and stop reasons alongside model replies. Nonempty
+extracted answers and references appear below it.
+
+A harness records a new conversation each time it opens a model session, and each one restates
+history. The transcript shows every message once. A step that does not follow the one above it
+carries a `context` note saying which step its context resumes from, and a compaction summary names
+the kept steps that were sent after it (`then_sent_again`). A reply the harness ran nothing from is
+marked **Not run** with the harness's error; it is recognised by how the harness's next prompt
+opens, per harness, in `attempt_transcript.REPLY_NOT_RUN`, so a reworded harness prompt needs the
+rule updated. A Terminus 2 reply the harness ran is shown as its analysis, plan, and one
+`bash_command` per command, with the terminal output as the observation. A malformed reply that
+Terminus repaired before running is shown as written. **Raw** on a step shows the recorded text.
 
 The sample and artifact endpoints accept both FineStore format v2 and format v1 during the writer
 rollout. V2 reads are pinned to `HEAD`. V1 reads use `finestore.migrations.LegacyReadView`, which
@@ -153,9 +175,7 @@ unsealed-v1 set. Run the inventory over every record root EvalDash scans:
 
 ```bash
 uv run python -m experiments.evaluation.migrations.cli smoke-upgrade-fleet --mode inventory \
-  --records-prefix gs://marin-eval-metadata/evals \
   --records-prefix s3://marin-us-east-02a/marin/evals \
-  --records-prefix gs://marin-eval-metadata/runs \
   --records-prefix s3://marin-us-east-02a/marin/eval-metadata/runs
 ```
 
@@ -181,7 +201,7 @@ GET  /runs/{run_id}/jobs           live iris job + per-task attempt status for e
 GET  /runs/{run_id}/logs?role=&tail=&substring=   live finelog log lines for one role
 GET  /runs/{run_id}/samples/tasks  tasks with exported per-sample parquets
 GET  /runs/{run_id}/samples?task=&offset=&limit=&correct=   paged sample rows
-GET  /runs/{run_id}/samples/artifact?uri=   one run-local sample artifact (the trajectory) as text
+GET  /runs/{run_id}/samples/artifact?uri=   one run-local sample artifact (a trajectory, episode summary, or verifier stream) as text
 POST /runs/{run_id}/samples/review   LLM failure-mode review of up to n sampled task rows ({task, filter, n})
 GET  /runs/{run_id}/group          sibling runs sharing the run's group_id
 GET  /models/{model}?cohort=    one model configuration's identity, cohorts, score history and runs (404 if absent)
@@ -192,7 +212,7 @@ GET  /compare?models=a,b[,c,d]&<panel filters>   head-to-head: per-benchmark cel
 GET  /history?model=&task=&cohort=   admitted scores for one model and benchmark over time
 GET  /meta              distinct models / evals / suites / families / users / statuses / versions + filter facets + archived_models + current_user
 GET  /status            store info + per-prefix ingest probes (last probe/success/error)
-POST /refresh           queue the EvalDash Cloud Run rescan; returns 202 + operation + /status
+POST /refresh           reload the latest committed catalog generation in Postgres mode (or run a local ingest pass in local mode); returns /status
 POST /models/{model_name}/archive   set a model's archive flag ({"archived": bool})
 GET  /playground-reports            the newest playground reports without conversations, and whether older ones were left out
 GET  /playground-reports/{report_id}   one stored report with its source URL (404 if absent)
@@ -272,6 +292,13 @@ benchmark config, evaluator revision, and thinking mode. Results share a row by 
 the selected cohort, including benchmark-specific serving overrides. Each run retains its source
 configuration and digest.
 
+A released eval policy version ([`experiments/evaluation/policy`](../../../../experiments/evaluation/policy/README.md))
+is a verified cohort. Ingest reads self-contained release manifests from `POLICY_RELEASES_PREFIX` into the
+`policy_releases` table (`policy release` pushes the git tag before writing the manifest, so every manifest
+represents a released version). Each released cohort overlays its pinned baseline runs at their manifest scores
+(including runs a patch carries from its base release) and directly verifies post-release runs at the release
+commit against the manifest's frozen evaluation specs. Non-compliant runs are reported under `policy_rejections`.
+
 Within the selected cohort, each benchmark uses the newest run that clears the request's admission rules
 (`min_coverage`, default 0.9, and a succeeded status). `min_benchmark_coverage`, also 0.9, is the share
 of the benchmark the run set out to grade; a capped run whose benchmark size is unrecorded is never
@@ -301,9 +328,10 @@ the aggregate over the shared benchmarks only, under `require_complete`.
 suites for the column tree, lists every variant each benchmark family has been run under, and lists
 the filter facets a panel request accepts.
 
-The `jobs` and `logs` endpoints use generated Connect clients to reach the Iris controller and
-finelog hub by internal IP over Direct VPC egress. GCE instance discovery requires
-`roles/compute.viewer` on the runtime service account. Outside the VPC (local dev) they return a `reachable: false`
+The `jobs` and `logs` endpoints use generated Connect clients to reach Iris (`MARINA_IRIS_URL` with
+Cloudflare Access service-token headers from `IRIS_CF_ACCESS_CLIENT_ID`/`IRIS_CF_ACCESS_CLIENT_SECRET`)
+and the Finelog hub (`MARINA_FINELOG_URL` with Ed25519 JWTs from `FINELOG_SIGNING_KEY`/`FINELOG_SIGNING_ISSUER`).
+When a backend is unconfigured or unreachable (local dev) they return a `reachable: false`
 payload rather than erroring, so the dashboard shows "unreachable" and falls back to the log
 tails recorded on the run.
 
@@ -321,6 +349,11 @@ viewer renders the ordered conversation, evaluator reasoning, dimension scores, 
 data.
 If no summary is available, the endpoint reports that status. This fallback does not change the
 archived sample or its reward.
+
+Every agentic sample with a Harbor trial ID carries `verifier_uris`, one
+`harbor-verifier://<trial>/<stream>` reference for each of `stdout` and `stderr`. The artifact
+endpoint resolves them to `verifier/test-stdout.txt` and `verifier/test-stderr.txt` under the same
+selected attempt, and reports a stream the verifier did not write as unavailable.
 
 `/models/{model}` aggregates in one call everything the Model view needs: the model's identity from
 its newest record, one cohort entry per distinct version (newest first), each eval's score-over-time
@@ -341,11 +374,11 @@ Resolved once when the kernel mounts the app, from the environment:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `RECORDS_PREFIXES` | the four roots above | Comma-separated record roots, highest precedence first. |
-| `PLAYGROUND_REPORT_PREFIXES` | the two report prefixes above | Comma-separated playground report roots. |
+| `RECORDS_PREFIXES` | the two `s3://` roots above | Comma-separated record roots, highest precedence first. |
+| `PLAYGROUND_REPORT_PREFIXES` | the `s3://` report prefix above | Comma-separated playground report roots. |
+| `POLICY_RELEASES_PREFIX` | `s3://marin-us-east-02a/marin/evals/policy-releases` for `postgres`, unset for `local` | Released eval policy manifests. |
 | `EVALDASH_STORE` | `postgres` | `local` serves from the record snapshot with no database. |
 | `EVALDASH_INGEST_INTERVAL` | `600` | Local-store polling cadence. Production uses the manifest's ten-minute schedule. |
-| `EVALDASH_INGEST_JOB` | unset | Full Cloud Run job resource queued by `POST /refresh`; Marina derives it from the manifest in production. |
 | `EVALDASH_REVALIDATE_AFTER` | `86400` | Seconds before a known object is rechecked. |
 | `EVALDASH_REVIEW_MODEL` | `claude-haiku-4-5-20251001` | The model behind `samples/review`. |
 | `ANTHROPIC_API_KEY` | unset | Without it the review endpoint degrades rather than failing. |
@@ -364,8 +397,7 @@ migrations/             frozen numbered database migrations
 record_reconciliation.py  version checks and record validation
 playground_reports.py   playground report ingest, list, and detail
 metrics.py              panel and comparison views over the shared statistics engine
-discovery.py            resolve a VM internal IP from a GCE list filter
-cluster.py              Iris and finelog generated Connect clients over Direct VPC egress
+cluster.py              Iris and finelog generated Connect clients (CF Access + Ed25519 JWT)
 samples.py              typed sample API responses over fsspec + pyarrow
 fixtures.py             a deterministic local record set for development and journeys
 web/                    Vue 3 + TypeScript SPA (rsbuild + Tailwind 4 + Observable Plot)
@@ -398,7 +430,7 @@ rerun the `release --local` command to build and install the new package.
 The browser journeys below exercise the Postgres serving catalog. Their fixtures
 install the schema and ingest local records before opening the browser. A plain
 Postgres `release --local` starts with an empty catalog; it does not start an
-ingestion worker, and `Rescan` returns 503 without a configured job.
+ingestion worker, and `Rescan` only reloads the latest committed Postgres catalog generation.
 
 ## Test
 
@@ -422,8 +454,8 @@ uv run marina release infra/marina/apps/evaldash --base-version CURRENT_VERSION
 ```
 
 Release from clean current main by default. The release transaction applies application
-migrations before selecting the package. `/evaldash/`, the `evaldash` schema and
-`EVALDASH_INGEST_JOB` stay stable. The scheduled base-image runner snapshots and
+migrations before selecting the package. `/evaldash/` and the `evaldash` schema stay
+stable. The scheduled base-image runner (`CronJob/marina-evaldash`) snapshots and
 executes the package's `ingest` module; running jobs keep their selected code.
 Marina deployment and restart do not publish EvalDash or run its migrations.
 

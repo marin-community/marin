@@ -24,14 +24,14 @@ from typing import Any, Callable, List, Optional, ParamSpec, Protocol, Sequence,
 
 import equinox
 import fsspec
-import haliax.partitioning
 import humanfriendly
 import jax
 import jax.numpy as jnp
+import numpy as np
 from draccus import field
 from fsspec import AbstractFileSystem
-from haliax.jax_utils import broadcast_one_to_all, is_in_jit, is_jax_array_like
 from jax.experimental.array_serialization.serialization import GlobalAsyncCheckpointManager
+from jax.experimental.multihost_utils import broadcast_one_to_all
 from jaxtyping import PyTree
 
 from rigging import telemetry
@@ -40,9 +40,11 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.fsutil.deletion import delete_prefix
 
 from levanter._debug_logging import flush_debug_output
+from levanter.gradients import is_arrayish
 from levanter.tensorstore_serialization import (
     TensorStoreReadConfig,
     TensorStoreWriteConfig,
+    restore_sharding,
     tree_deserialize_leaves_tensorstore,
     tree_serialize_leaves_tensorstore,
 )
@@ -57,6 +59,7 @@ _CHECKPOINT_CURRENT = telemetry.snapshot_attributes("gauge", telemetry.CURRENT_S
 _CHECKPOINT_PHASE_DURATION_METRIC = "checkpoint_phase_duration_seconds"
 
 PathLike = Union[str, pathlib.Path]
+AxisMapping = Mapping[str, str | Sequence[str]]
 
 M = TypeVar("M", bound=PyTree)
 Sig = ParamSpec("Sig")
@@ -560,8 +563,8 @@ class Checkpointer:
         state: M,
         checkpoint_path: PathLike,
         *,
-        axis_mapping: Optional[haliax.partitioning.ResourceMapping] = None,
-        mesh: Optional[haliax.partitioning.Mesh] = None,
+        axis_mapping: Optional[AxisMapping] = None,
+        mesh: Optional[jax.sharding.Mesh] = None,
     ) -> M:
         return load_checkpoint(state, checkpoint_path, axis_mapping=axis_mapping, mesh=mesh)
 
@@ -570,8 +573,8 @@ class Checkpointer:
         model: M,
         checkpoint_path: PathLike,
         *,
-        axis_mapping: Optional[haliax.partitioning.ResourceMapping] = None,
-        mesh: Optional[haliax.partitioning.Mesh] = None,
+        axis_mapping: Optional[AxisMapping] = None,
+        mesh: Optional[jax.sharding.Mesh] = None,
     ) -> M:
         """
         Convenience method/holdover from  previous API for loading checkpoints.
@@ -620,9 +623,8 @@ class Checkpointer:
         my_save_permanent_ckpt = force or requested_retention == CheckpointRetention.PERMANENT
 
         if not force:
-            current_every = self._get_current_step_save_interval(step)
             last_save_time = self._dt_now_injection() - self._last_save_time
-            if current_every is not None and step % current_every == 0:
+            if self._is_permanent_save_step(step):
                 my_should_save = True
                 my_save_permanent_ckpt = True
             elif requested_retention is None and self.save_interval and last_save_time >= self.save_interval:
@@ -630,10 +632,8 @@ class Checkpointer:
                 my_save_permanent_ckpt = False
 
         should_save, save_permanent_ckpt = broadcast_one_to_all(
-            jnp.array([my_should_save, my_save_permanent_ckpt], dtype=jnp.bool_)
-        )
-        # this comes out as np.bool_, so we need to convert it to a regular bool so json serialization works
-        save_permanent_ckpt = bool(save_permanent_ckpt)
+            np.asarray([my_should_save, my_save_permanent_ckpt], dtype=np.bool_)
+        ).tolist()
 
         # log the decision
         if should_save:
@@ -643,33 +643,74 @@ class Checkpointer:
                 logger.info(f"Saving temporary checkpoint at step {step}.")
 
         if should_save:
-            destination = f"step-{step}"
-
-            # Route temporary checkpoints to temporary_base_path when configured
-            if not save_permanent_ckpt and self.temporary_base_path is not None:
-                save_base_path = self.temporary_base_path
-            else:
-                save_base_path = self.base_path
-
-            checkpoint_path = os.path.join(save_base_path, destination)
-
-            def callback():
-                if jax.process_index() == 0:
-                    if not save_permanent_ckpt:
-                        self._record_temporary_checkpoint(checkpoint_path)
-                        self._prune_temporary_checkpoints(self.keep_last_temporary_checkpoints)
-                    else:
-                        self._prune_temporary_checkpoints(0)
-
-            self.save_checkpoint(
+            save_base_path = (
+                self.temporary_base_path
+                if not save_permanent_ckpt and self.temporary_base_path is not None
+                else self.base_path
+            )
+            self._save_step(
                 tree=tree,
                 step=step,
-                destination=destination,
-                commit_callback=callback,
+                base_path=save_base_path,
                 is_temporary=not save_permanent_ckpt,
-                base_path_override=save_base_path,
                 metadata=metadata_provider.checkpoint_metadata() if metadata_provider is not None else None,
             )
+
+    def _save_step(
+        self,
+        *,
+        tree: PyTree,
+        step: int,
+        base_path: str,
+        is_temporary: bool,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        destination = f"step-{step}"
+        checkpoint_path = os.path.join(base_path, destination)
+
+        def update_retention():
+            if is_temporary:
+                self._record_temporary_checkpoint(checkpoint_path)
+                self._prune_temporary_checkpoints(self.keep_last_temporary_checkpoints)
+            else:
+                self._prune_temporary_checkpoints(0)
+
+        self.save_checkpoint(
+            tree=tree,
+            step=step,
+            destination=destination,
+            commit_callback=update_retention,
+            is_temporary=is_temporary,
+            base_path_override=base_path,
+            metadata=metadata,
+        )
+
+    def save_preemption_checkpoint(self, *, tree: PyTree, step: int) -> None:
+        """Commit a recovery checkpoint under the caller's rolling root."""
+        rolling_root = self.temporary_base_path
+        if (
+            rolling_root is None
+            or StoragePath(rolling_root) == StoragePath(self.base_path)
+            or self.keep_last_temporary_checkpoints == 0
+            or self._is_permanent_save_step(step)
+        ):
+            # A rolling save at a permanent milestone would let the retry skip that milestone.
+            return
+
+        self._manager.wait_until_finished()
+        if self._last_save_step == step:
+            return
+
+        already_committed = False
+        if jax.process_index() == 0:
+            for root in (self.base_path, rolling_root):
+                path = prefix_join(root, f"step-{step}/{CHECKPOINT_METADATA_FILENAME}")
+                if StoragePath(path).exists():
+                    already_committed = True
+                    break
+        if not broadcast_one_to_all(np.asarray(already_committed)):
+            self._save_step(tree=tree, step=step, base_path=rolling_root, is_temporary=True)
+            self._manager.wait_until_finished()
 
     def _promote_temporary_checkpoint(self, step: int) -> None:
         self._manager.wait_until_finished()
@@ -747,6 +788,10 @@ class Checkpointer:
                 retained.append(record)
 
         self._temporary_checkpoints = sorted(retained, key=_temporary_checkpoint_sort_key)
+
+    def _is_permanent_save_step(self, step: int) -> bool:
+        interval = self._get_current_step_save_interval(step)
+        return interval is not None and step % interval == 0
 
     def _get_current_step_save_interval(self, step):
         # binary search for the correct interval
@@ -921,7 +966,7 @@ def save_checkpoint(
             if progress_logger is not None:
                 progress_logger.finish(status)
 
-    tree = equinox.filter(tree, lambda x: is_jax_array_like(x) or isinstance(x, (int, float, bool, complex)))
+    tree = equinox.filter(tree, lambda x: is_arrayish(x) or isinstance(x, (int, float, bool, complex)))
 
     def on_staged(staged_host_bytes: int) -> None:
         if progress_logger is not None:
@@ -989,7 +1034,7 @@ def load_checkpoint(
     checkpoint_path: PathLike,
     *,
     subpath: Optional[str] = None,
-    axis_mapping: Optional[haliax.partitioning.ResourceMapping] = None,
+    axis_mapping: Optional[AxisMapping] = None,
     mesh: Optional[jax.sharding.Mesh] = None,
     allow_partial: bool = False,
     read_config: TensorStoreReadConfig | None = None,
@@ -1018,7 +1063,7 @@ def load_checkpoint(
     """
     checkpoint_path = str(checkpoint_path)
 
-    if is_in_jit():
+    if isinstance(jnp.zeros(()), jax.core.Tracer):
         logger.warning("Loading checkpoint in jit. This is not recommended and probably won't work.")
 
     if not StoragePath(checkpoint_path).exists():
@@ -1029,12 +1074,23 @@ def load_checkpoint(
     if subpath:
         checkpoint_path = os.path.join(checkpoint_path, subpath)
 
-    ser, non_ser = equinox.partition(tree, is_jax_array_like)
+    def placement(leaf):
+        if equinox.is_array(leaf) or isinstance(leaf, jax.ShapeDtypeStruct):
+            return restore_sharding(leaf, mesh)
+
+        import haliax as hax  # noqa: PLC0415 - optional dependency for named templates
+
+        if hax.is_named_array(leaf):
+            sharding = hax.partitioning.sharding_for_axis(leaf.axes, axis_mapping, mesh)
+            return jax.tree.map(lambda _: sharding, leaf)
+        return restore_sharding(leaf, mesh)
+
+    ser, non_ser = equinox.partition(tree, is_arrayish)
+    shardings = jax.tree.map(placement, ser, is_leaf=is_arrayish)
     tree = tree_deserialize_leaves_tensorstore(
         checkpoint_path,
         ser,
-        axis_mapping=axis_mapping,
-        mesh=mesh,
+        shardings=shardings,
         allow_missing=allow_partial,
         read_config=read_config,
     )
@@ -1048,11 +1104,10 @@ def load_checkpoint_or_initialize(
     *,
     subpath: Optional[str] = None,
     discover_latest=True,
-    axis_mapping: Optional[haliax.partitioning.ResourceMapping] = None,
+    axis_mapping: Optional[AxisMapping] = None,
     mesh: Optional[jax.sharding.Mesh] = None,
     is_checkpointed: FilterSpec = True,
-    donate_args: FilterSpec = True,
-    donate_kwargs: Optional[FilterSpec] = None,
+    donate_args: bool = True,
     do_load: Optional[bool] = None,
     allow_partial: bool = False,
 ) -> Callable[Sig, M]:
@@ -1073,8 +1128,6 @@ def load_checkpoint_or_initialize(
     This function is commonly used for initializing training state from a possibly non-existent checkpoint, but it can be used
     for initializing any state from a checkpoint.
 
-    By default, this function will donate all arguments to init_fn that are not present in the checkpoint.
-
     Args:
         init_fn: a function to initialize if needed
         checkpoint_search_paths: paths to search for a checkpoint. If discover_latest is False, this must contain exactly one concrete checkpoint path.
@@ -1083,8 +1136,8 @@ def load_checkpoint_or_initialize(
         axis_mapping: the axis mapping to use for loading the checkpoint
         mesh: the mesh to use for loading the checkpoint
         is_checkpointed: a FilterSpec that specifies which parameters are checkpointed
-        donate_args: a FilterSpec that specifies which arguments to donate to init_fn if we need to initialize
-        donate_kwargs: a FilterSpec that specifies which kwargs to donate to init_fn if we need to initialize
+        donate_args: By default, initialization and merging may reuse input buffers, including
+            restored arrays. Set this to False if you need to reuse the inputs after the call.
         do_load: if True, always load the checkpoint. If False, always initialize. If None, load if the checkpoint exists, otherwise initialize
         allow_partial: if True, allow partial loading of the checkpoint. If False, all parameters must be present in the checkpoint.
 
@@ -1099,12 +1152,6 @@ def load_checkpoint_or_initialize(
 
     # some state might not be initialized, so we need to initialize it
     # JAX will be smart and only do the compute for things we actually need
-    @haliax.named_jit(
-        axis_resources=axis_mapping,
-        out_axis_resources=axis_mapping,
-        donate_args=donate_args,
-        donate_kwargs=donate_kwargs,
-    )
     def init_and_merge(state, *args, **kwargs):
         init_state = init_fn(*args, **kwargs)
         # remove all ShapeDTypeStructs from the state
@@ -1145,9 +1192,19 @@ def load_checkpoint_or_initialize(
                     raise
                 logger.info(f"Checkpoint not found in {checkpoint_search_paths}. Initializing from scratch.")
 
-        state = init_and_merge(loaded_state, *args, **kwargs)
+        # Named initializers may inherit an axis mapping from the caller at invocation time.
+        if axis_mapping is not None or any(
+            is_arrayish(leaf) and not (equinox.is_array(leaf) or isinstance(leaf, jax.ShapeDtypeStruct))
+            for leaf in jax.tree.leaves(state_shape, is_leaf=is_arrayish)
+        ):
+            from haliax import named_jit  # noqa: PLC0415 - optional compiler for named layouts
 
-        return state
+            merge = named_jit(
+                init_and_merge, axis_resources=axis_mapping, out_axis_resources=axis_mapping, donate_args=donate_args
+            )
+        else:
+            merge = equinox.filter_jit(init_and_merge, donate="all" if donate_args else "none")
+        return merge(loaded_state, *args, **kwargs)
 
     return load_or_init
 
