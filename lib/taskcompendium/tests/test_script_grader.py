@@ -524,7 +524,7 @@ async def test_script_grader_reads_extracted_answer_and_conversation_at_declared
     )
     final = json.dumps({"answer": "12"})
 
-    attempt = replace(answered(task, final), files={"/submission/final.txt": b"captured"})
+    attempt = answered(task, final)
     result = await grade_in_sandbox(task, attempt, ShellboxContext((FixtureImageFactory(),)), GRADER_MACHINE)
 
     assert result.status == Outcome.GRADED, result.error
