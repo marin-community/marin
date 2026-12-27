@@ -5,8 +5,7 @@ If you're using a TPU, more complete documentation for setting that up is availa
 
 ## Installing as a library
 
-For the training and evaluation commands, `Trainer`, and models that use named
-arrays, install the `named` extra. This includes runs that select
+For the training and evaluation commands and models that use named arrays, install the `named` extra. This includes runs that select
 `model.type: llama_native` through the CLI.
 
 ```bash
@@ -15,7 +14,7 @@ pip install "marin-levanter[named]"
 
 For the [Native Llama array APIs](reference/Native-Llama.md), install
 `marin-levanter` without extras. This environment runs the model, array data loader,
-Adam optimizer and checkpoint APIs without Haliax. Add the appropriate accelerator
+`Trainer`, Adam optimizer and checkpoint APIs without Haliax. Add the appropriate accelerator
 extra for your platform. For example, use `marin-levanter[gpu]` for the array
 APIs on NVIDIA GPUs or `marin-levanter[gpu,named]` for CLI training.
 

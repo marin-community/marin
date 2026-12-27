@@ -3,47 +3,72 @@
 
 """Exercise the Native Llama core in a Levanter environment without marin-haliax."""
 
+from dataclasses import replace
 from importlib.util import find_spec
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import equinox as eqx
 import jax
 import numpy as np
-from jax.sharding import AxisType, NamedSharding, PartitionSpec
+from jax.sharding import NamedSharding
 
-from levanter.checkpoint import load_checkpoint_or_initialize, save_checkpoint
-from levanter.data.array_loader import ArrayDataLoader
+from levanter.callbacks.watch import WatchConfig
+from levanter.checkpoint import CheckpointerConfig
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.examples import LmExample
 from levanter.grad_accum import microbatched_arrays
 from levanter.models.llama_native import NativeLlamaConfig, NativeLlamaSharding
 from levanter.optim.config import AdamConfig
-from levanter.trainer_state import TrainerState
+from levanter.tracker import NoopConfig
+from levanter.trainer import Trainer, TrainerConfig
+from levanter.utils.mesh import MeshConfig
 from levanter.utils.types import LossAux
 
 
 def main():
     assert find_spec("haliax") is None, "Run this check with marin-haliax omitted"
-    mesh = jax.make_mesh((1, 2), ("data", "model"), axis_types=(AxisType.Explicit, AxisType.Explicit))
+    with TemporaryDirectory() as directory:
+        train_and_restore(Path(directory))
+
+
+def train_and_restore(directory: Path):
+    training = TrainerConfig(
+        id="native-llama",
+        tracker=NoopConfig(),
+        require_accelerator=False,
+        train_batch_size=2,
+        per_device_parallelism=1,
+        num_train_steps=1,
+        watch=WatchConfig(interval=1),
+        mesh=MeshConfig(axes={"model": 2}, compute_mapping={"batch": "data"}),
+        checkpointer=CheckpointerConfig(base_path=str(directory), save_interval=None, keep=None),
+        log_dir=directory,
+        log_jaxprs=False,
+        log_xla_hlo=False,
+    )
+    training.initialize()
+    mesh = training.device_mesh
+    optimizer = AdamConfig(learning_rate=1e-3, warmup=0, weight_decay=0.1).build(num_train_steps=10)
     layout = NativeLlamaSharding(batch_axes=("data",), fsdp_axis="data", model_axis="model")
     config = NativeLlamaConfig(
         vocab_size=128, hidden_dim=64, intermediate_dim=128, num_layers=2, num_heads=4, num_kv_heads=2
     )
-    with jax.set_mesh(mesh), jax.default_matmul_precision("highest"):
+
+    def compute_loss(model, batch, *, key=None):
+        return model.next_token_loss(batch.tokens, batch.loss_weight, mask=batch.attn_mask)
+
+    with Trainer(training, optimizer, compute_loss) as trainer:
         model = config.build(key=jax.random.key(42), sharding=layout)
         sequences = np.array([[3, 87, 3, 121], [2, 7, 90, 7]], dtype=np.int32)
         dataset = ListAsyncDataset(list(sequences)).map(LmExample.causal)
-        loader = ArrayDataLoader(dataset, 2, batch_sharding=NamedSharding(mesh, PartitionSpec(layout.batch)))
+        loader = trainer.data_loader(dataset)
         (batch,) = loader
         tokens = batch.tokens
         np.testing.assert_array_equal(tokens, sequences)
         assert tokens.sharding.is_equivalent_to(NamedSharding(mesh, layout.tokens), tokens.ndim)
 
-        @eqx.filter_jit
-        @eqx.filter_value_and_grad
-        def next_token_loss(model, batch):
-            return model.next_token_loss(batch.tokens, batch.loss_weight, mask=batch.attn_mask)
-
+        next_token_loss = eqx.filter_jit(eqx.filter_value_and_grad(compute_loss))
         loss, grads = next_token_loss(model, batch)
         logits = eqx.filter_jit(model)(tokens, batch.attn_mask)
         log_probs = np.asarray(jax.nn.log_softmax(logits, axis=-1))
@@ -60,19 +85,25 @@ def main():
         for actual, full in zip(jax.tree.leaves(accumulated), jax.tree.leaves(grads), strict=True):
             np.testing.assert_allclose(actual, full, rtol=1e-5, atol=1e-5, equal_nan=False)
 
-        optimizer = AdamConfig(learning_rate=1e-3, warmup=0, weight_decay=0.1).build(num_train_steps=10)
-        initial = TrainerState.init(optimizer, model, key=jax.random.PRNGKey(0))
-        updated, _ = eqx.filter_jit(TrainerState.take_step)(initial, accumulated, key=jax.random.PRNGKey(1))
-        with TemporaryDirectory() as directory:
-            save_checkpoint(updated.saveable_state, step=1, checkpoint_path=directory, is_temporary=False)
-            restored = load_checkpoint_or_initialize(
-                lambda: initial, [directory], discover_latest=False, mesh=mesh, donate_args=False, do_load=True
-            )()
+        initial = trainer.initial_state(jax.random.PRNGKey(0), model=model)
+        trainer.add_eval_hook(dataset)
+        info = trainer.train(initial, loader)
+        np.testing.assert_allclose(info.loss, loss, rtol=1e-5, atol=1e-5)
+        updated = info.state
+        assert int(updated.step) == 1
 
+    with Trainer(replace(training, load_checkpoint=True), optimizer, compute_loss, add_default_hooks=False) as trainer:
+        restored = trainer.initial_state(
+            jax.random.PRNGKey(99), model_init=lambda: config.build(key=jax.random.key(98), sharding=layout)
+        )
         for actual, saved in zip(jax.tree.leaves(restored), jax.tree.leaves(updated), strict=True):
             np.testing.assert_array_equal(actual, saved)
             assert actual.sharding.is_equivalent_to(saved.sharding, actual.ndim)
-        assert next_token_loss(restored.eval_model, batch)[0] < loss
+        restored_loss = next_token_loss(restored.eval_model, batch)[0]
+        assert restored_loss < loss
+        resumed = trainer.train_step(restored, batch)
+        np.testing.assert_allclose(resumed.loss, restored_loss, rtol=1e-5, atol=1e-5)
+        assert int(resumed.state.step) == 2
 
 
 if __name__ == "__main__":

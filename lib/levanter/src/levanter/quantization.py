@@ -20,12 +20,6 @@ from jax import numpy as jnp
 from jax.tree_util import DictKey, FlattenedIndexKey, GetAttrKey, SequenceKey
 from jaxtyping import DTypeLike, PyTree
 
-import haliax.nn as hnn
-from haliax.axis import Axis
-from haliax.hof import vmap
-from haliax.state_dict import StateDict
-from haliax.types import PrecisionLike
-
 from levanter.gradients import CustomGradientAccumulation
 from levanter.kernels.fp8 import fp8_scaled_dot_general
 
@@ -85,7 +79,7 @@ class Fp8DotGeneralOp(CustomGradientAccumulation):
         lhs,
         rhs,
         dimension_numbers,
-        precision: PrecisionLike = None,
+        precision: jax.lax.PrecisionLike = None,
         preferred_element_type: DTypeLike | None = None,
         **kwargs,
     ):
@@ -149,7 +143,7 @@ class Int8DotGeneralOp(CustomGradientAccumulation):
     def accumulate(self, other: Self) -> Self:
         return other
 
-    def to_state_dict(tree: PyTree, prefix: str | None = None) -> StateDict:
+    def to_state_dict(tree: PyTree, prefix: str | None = None) -> dict:
         warnings.warn("Ignore all int8 states (if any) for now.")
         return {}
 
@@ -192,25 +186,26 @@ def _quantize_linear_layers(tree: T, config: QuantizationConfig, dot_general_cls
     This essentially goes through and adds corresponding DotGeneralOp to the Linear modules.
     """
 
+    import haliax as hax  # noqa: PLC0415 - optional named layers
+
     def _is_special_module(module):
-        # TODO: add conv?
-        return isinstance(module, hnn.Linear) or isinstance(module, hnn.Stacked)
+        return isinstance(module, hax.nn.Linear) or isinstance(module, hax.nn.Stacked)
 
     def _batchify_ctor(ctor, batch_dims):
         # this is gross but it basically just vmaps the ctor over each batch dimension
-        return functools.reduce(lambda ctor, batch_axis: vmap(ctor, batch_axis), reversed(batch_dims), ctor)
+        return functools.reduce(lambda ctor, batch_axis: hax.vmap(ctor, batch_axis), reversed(batch_dims), ctor)
 
     # TODO: test scanlayers for dg
-    def quantize_module(path_prefix, batch_dims: tuple[Axis, ...], path, module: T) -> T:
+    def quantize_module(path_prefix, batch_dims: tuple[hax.Axis, ...], path, module: T) -> T:
         path = path_prefix + path
-        if isinstance(module, hnn.Stacked):
+        if isinstance(module, hax.nn.Stacked):
             new_inner = jax.tree_util.tree_map_with_path(
                 functools.partial(quantize_module, path_prefix + (GetAttrKey("stacked"),), batch_dims + (module.Block,)),  # type: ignore
                 module.stacked,
                 is_leaf=_is_special_module,
             )
             return dataclasses.replace(module, stacked=new_inner)  # type: ignore
-        elif isinstance(module, hnn.Linear):
+        elif isinstance(module, hax.nn.Linear):
             if _matches_target(path, config):
                 vmapped_dg = _batchify_ctor(dot_general_cls.init, batch_dims)(*args, **kwargs)
                 module = dataclasses.replace(module, dot_general=vmapped_dg)  # type: ignore
