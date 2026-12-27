@@ -347,3 +347,22 @@ def test_padded_final_batch(model_axis_size):
         # ensure all the padded examples are all 0's
         num_padding = 32 - (1007 - 240) % 32
         assert np.all(batch[-num_padding:] == 0)
+
+
+def test_fetch_batch_size_ramps_from_one():
+    with use_test_mesh() as mesh, haliax.axis_mapping({"batch": ResourceAxis.DATA}):
+        batch_size = len(jax.devices())
+        dataset = _small_dataset(16, num_sequences=batch_size * 12)
+        seen_sizes: list[int] = []
+        orig_get_batch = dataset.get_batch
+
+        async def recording_get_batch(indices):
+            seen_sizes.append(len(indices))
+            return await orig_get_batch(indices)
+
+        dataset.get_batch = recording_get_batch  # type: ignore[method-assign]
+        loader = DataLoader(dataset, batch_size, max_buffered_batches=0, fetch_batch_size=4, mesh=mesh)
+        seen_sizes.clear()
+        batches = list(loader.iter_from_step(2))
+        assert len(batches) == 10
+        assert seen_sizes == [batch_size, batch_size * 2, batch_size * 4, batch_size * 3]

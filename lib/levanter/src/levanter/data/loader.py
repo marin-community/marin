@@ -284,9 +284,12 @@ class DataLoaderIterator(Iterator[Ex]):
     async def _produce_batches(self):
         with local_cpu_mesh():
             batch_number = self._start_from_batch or 0
+            # Ramp fetch_size from 1 up to fetch_batch_size so startup and preemption resumes
+            # yield the first batch promptly while subsequent fetches amortize storage latency.
+            fetch_size = 1
             done = False
             while not done:
-                target_next_batch_number = batch_number + self.dl.fetch_batch_size
+                target_next_batch_number = batch_number + fetch_size
                 max_achievable_batch_number, final_batch_size = await self._dataset_get_available_batch_number(
                     target_next_batch_number
                 )
@@ -324,6 +327,7 @@ class DataLoaderIterator(Iterator[Ex]):
                     yield batch
 
                 batch_number = next_batch_numbers[-1] + 1
+                fetch_size = min(fetch_size * 2, self.dl.fetch_batch_size)
 
             logger.debug(f"DataLoaderIterator finished at batch number {batch_number}")
 
