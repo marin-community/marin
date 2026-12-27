@@ -230,13 +230,15 @@ def _fixture_repository(root: Path, report: str, files: dict[str, str] | None = 
     return repository, _git(repository, "rev-parse", "HEAD").strip()
 
 
-def _config(repository: Path, base_commit: str, root: Path, *, parser: str = "mocha") -> dict:
+def _config(
+    repository: Path, base_commit: str, root: Path, *, parser: str = "mocha", test_command: str = "./run-tests"
+) -> dict:
     return {
         "workdir": str(repository),
         "base_commit": base_commit,
         "base_commit_file": str(root / "base-commit"),
         "test_patch": FIXTURE_PATCH,
-        "test_command": "./run-tests",
+        "test_command": test_command,
         "timeout_seconds": 60,
         "parser": parser,
         "fail_to_pass": ["adds a snippet argument"],
@@ -259,6 +261,7 @@ def _run_grade(
         check=True,
         capture_output=True,
         text=True,
+        timeout=300,
     )
 
 
@@ -346,3 +349,11 @@ def test_the_verifier_prints_why_a_control_failed(tmp_path):
     completed = _run_grade(tmp_path, repository, _config(repository, commit, tmp_path))
     assert "F2P\tmissing\tadds a snippet argument" in completed.stdout
     assert "--- suite output head ---" in completed.stdout
+
+
+def test_the_verifier_drains_a_suite_that_prints_past_the_pipe_buffer(tmp_path):
+    """Jest and Mocha print more than a pipe buffer, which strands a reader that waits for exit first."""
+
+    chatty = "yes 'a diagnostic line the runner prints' | head -n 4000 && ./run-tests"
+    repository, commit = _fixture_repository(tmp_path, MOCHA_PASS)
+    assert _grade(tmp_path, repository, _config(repository, commit, tmp_path, test_command=chatty)) == "1"
