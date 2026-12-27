@@ -141,6 +141,10 @@ norm, as full ``[B, S, D]`` tensors (the ``ACT_*`` stats, ``<name>_L<layer>`` in
 ACT_ATTN_PRE = f"{_LAYER_KNOB_PREFIX}act_attn_pre"
 ACT_MLP_PRE = f"{_LAYER_KNOB_PREFIX}act_mlp_pre"
 ACT_ATTN_IN = f"{_LAYER_KNOB_PREFIX}act_attn_in"
+SHARED_NEURON_ABLATION: tuple[np.ndarray, np.ndarray] | None = None
+"""Set by the massive-activation probe: ``(mask, value)``, each ``[num_layers, num_shared * I]``; every layer's
+shared-expert ReLU^2 activations where ``mask`` is 1 are replaced by ``value`` (needs a placement other than
+``overlap``, which does not report the shared pre-activations)."""
 ACT_MLP_IN = f"{_LAYER_KNOB_PREFIX}act_mlp_in"
 ATTN_PROBE_STAT = f"{PROBE_STAT}attn"
 ATTN_PROBE_KEYS = 2048
@@ -4706,6 +4710,8 @@ def _attn_res_mlp_sublayer(
     route["moe_k_keep"] = None if attn_out is None else _moe_k_keep(cfg, physical, mask, attn_out)
     route["moe_dynamic_layer"] = physical in cfg.moe_dynamic_layers
     mlp_out, router_stats = layer.mlp_branch(h, mask, **shared_kwargs, **route)
+    if SHARED_NEURON_ABLATION is not None:
+        mlp_out = _ablate_shared_neurons(layer, mlp_out, router_stats[_SHARED_PRE], physical)
     mem_out, mem_stats = _memory_branch(h, logit_bias)
     if mem_out is not None:
         mlp_out = mlp_out + mem_out
@@ -4749,6 +4755,24 @@ def _attn_res_mlp_sublayer(
     if attn.weights is not None:
         stats[_ATTN_RES_W_ATTN] = attn.weights
     return mlp_partial + mlp_out, stats
+
+
+def _ablate_shared_neurons(
+    layer: Block, mlp_out: Float[Array, "B S D"], shared_pre: Float[Array, "T N"], physical: int | jax.Array
+) -> Float[Array, "B S D"]:
+    """``mlp_out`` with the ``SHARED_NEURON_ABLATION`` neurons of layer ``physical`` set to their replacement value:
+    adds ``(value - relu(pre)^2) * mask`` through the shared experts' down projections."""
+    assert SHARED_NEURON_ABLATION is not None and layer.shared is not None
+    mask_table, value_table = SHARED_NEURON_ABLATION
+    mask = jnp.asarray(mask_table, jnp.float32)[physical]
+    value = jnp.asarray(value_table, jnp.float32)[physical]
+    act = jnp.square(jax.nn.relu(shared_pre.astype(jnp.float32)))
+    delta = ((value - act) * mask).reshape(*mlp_out.shape[:2], -1)
+    w_down = jnp.concatenate([e.w_down.astype(jnp.float32) for e in layer.shared], axis=0)
+    w_down = reshard(w_down, P(None, None))
+    delta = reshard(delta, P(_BATCH_AXES, None, None))
+    fix = jnp.einsum("bsn,nd->bsd", delta, w_down, out_sharding=P(_BATCH_AXES, None, None))
+    return mlp_out + fix.astype(mlp_out.dtype)
 
 
 def _kv_stream_input(extras: dict[str, jax.Array | None] | None) -> jax.Array | None:
