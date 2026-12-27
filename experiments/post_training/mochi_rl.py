@@ -426,6 +426,159 @@ _BIG_MOCHI = _mochi_agentic_preset(
     calibforge_session=_CalibforgeSession(total_turn_timeout=45 * 60, attempt_timeout=60 * 60),
 )
 
+_SFT2_R9_NAME = "mochi-sft2-rl-r9"
+_SFT2_POLICY_URI = "s3://marin-us-east-08a/marin/models/mochi-sft2/ricardo-lean-repair-books/step-404731/hf"
+_SFT2_SYSTEMVERILOG_DATASETS = (
+    "AI-Institute-BSC/SystemVerilog-RL-12k",
+    *(
+        f"s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.mode.graded.all.v{version}.parquet"
+        for version in (14, 18, 19, 21, 24)
+    ),
+)
+_SFT2_LEAN_DATASETS = ("GoedelLM:RL_dataset_V2/lean4_revision",)
+_SFT2_155_DATASETS = (*_SFT2_SYSTEMVERILOG_DATASETS, *_SFT2_LEAN_DATASETS)
+_SFT2_R9_GROUPS = {
+    _CALIBFORGE_FAMILY: 10,
+    "lean": 10,
+    "polaris": 14,
+    "reasoning_gym": 10,
+    _SWE_REBENCH_FAMILY: 10,
+    "systemverilog": 10,
+}
+_SFT2_R9_BATCH_SIZE = sum(_SFT2_R9_GROUPS.values())
+_SFT2_155_SESSION = {
+    "max_turns": None,
+    "max_total_tokens": None,
+    "model_turn_timeout": 3600,
+    "tool_turn_timeout": None,
+    "total_turn_timeout": 7200,
+    "attempt_timeout": 7800,
+    "verifier_timeout": None,
+    "cleanup_timeout": 60,
+}
+_SFT2_155_TASK_MACHINE = {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "gpus": 0,
+    "network": "allow",
+    "startup_timeout": 900,
+    "cleanup_timeout": 60,
+}
+_SFT2_155_SETTINGS = sections.Environment(
+    task_sessions={
+        "agent_harnesses": {
+            "pi": {
+                "version": "0.87.0",
+                "thinking": "high",
+                "thinking_format": "chat-template",
+                "setup_timeout": None,
+                "install": {
+                    "node_url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz",
+                    "node_sha256": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+                    "package": "@earendil-works/pi-coding-agent@0.87.0",
+                    "version": "0.87.0",
+                    "bundle": {
+                        "uri": (
+                            "s3://marin-us-east-08a/marin/users/benfeuer/sft2-rl-launch/2026.12.27.r9-155/pi/"
+                            "a1c94411dba4daa95f9e9b81899457b89c773d77c41641c7612e66a371de88ce/marin-pi-bundle.tar.gz"
+                        ),
+                        "sha256": "a1c94411dba4daa95f9e9b81899457b89c773d77c41641c7612e66a371de88ce",
+                    },
+                },
+            }
+        },
+        "deployment_by_dataset": {
+            **{
+                dataset: {
+                    "order": ["daytona"],
+                    "options": {"daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "image_build": "declarative"}},
+                }
+                for dataset in _SFT2_SYSTEMVERILOG_DATASETS
+            },
+            **{
+                dataset: {
+                    "order": ["daytona"],
+                    "options": {"daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "image_build": "snapshot"}},
+                }
+                for dataset in _SFT2_LEAN_DATASETS
+            },
+        },
+        "task_spec": {
+            "harness_by_dataset": {dataset: "pi" for dataset in _SFT2_155_DATASETS},
+            "by_dataset": {dataset: {"max_tokens": 32768} for dataset in _SFT2_155_DATASETS},
+            "by_family": {
+                family: {
+                    "session": _SFT2_155_SESSION,
+                    "task_machine": _SFT2_155_TASK_MACHINE,
+                    "verifier_machine": {**_SFT2_155_TASK_MACHINE, "startup_timeout": 600},
+                }
+                for family in ("systemverilog", "lean")
+            },
+        },
+    }
+)
+_SFT2_R9_RECIPE = replace(
+    _BIG_MOCHI.recipe,
+    layout=replace(
+        _BIG_MOCHI.recipe.layout,
+        priority="batch",
+        workload=_BIG_MOCHI.recipe.layout.workload.with_batches(
+            {"train_batch_size": _SFT2_R9_BATCH_SIZE, "policy_mini_batch_size": _SFT2_R9_BATCH_SIZE}
+        ),
+    ),
+    config=_BIG_MOCHI.recipe.config.merge(
+        RecipePatch(
+            environment=_SFT2_155_SETTINGS,
+            trainer=sections.Trainer(
+                rollout_buffer=sections.RolloutBuffer(batch_policy="rolling"),
+                policy=sections.Policy(
+                    megatron_config=sections.PolicyMegatronConfig(
+                        offload_master_weights_during_backward=True,
+                        trim_pinned_host_cache_after_update=True,
+                    )
+                ),
+            ),
+            generator=sections.Generator(
+                apply_overlong_filtering=False,
+                trajectory_reward_shaping=sections.TrajectoryRewardShaping(
+                    enabled=True,
+                    reasoning_span=sections.ReasoningSpan(penalty=0.0, target="marker"),
+                    closure_compiler=sections.ClosureCompiler(
+                        enabled=True,
+                        markup_weight=0.25,
+                        json_weight=0.25,
+                        schema_weight=0.15,
+                        stray_weight=0.10,
+                        max_penalty=1.0,
+                    ),
+                ),
+            ),
+        )
+    ),
+)
+_SFT2_R9 = replace(
+    _BIG_MOCHI.with_updates(50),
+    name=_SFT2_R9_NAME,
+    model=replace(
+        _MODEL,
+        step=ArtifactStep.adopt(
+            "models/mochi-sft2/ricardo-lean-repair-books/step-404731",
+            "2026.12.21",
+            _SFT2_POLICY_URI,
+            read_only=True,
+        ),
+    ),
+    default_export_marker="model.safetensors.index.json",
+    tasks=task_set_ref(_SFT2_R9_NAME),
+    tasks_input="forbidden",
+    recipe=_SFT2_R9_RECIPE,
+    rack_recipes={_BIG_MOCHI_DEFAULT_RACKS: _SFT2_R9_RECIPE},
+    batch_mix=BatchMix({family: Fraction(groups, _SFT2_R9_BATCH_SIZE) for family, groups in _SFT2_R9_GROUPS.items()}),
+    checkpoint_every=1,
+)
+
+
 _RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"
 _RL_ABLATIONS_MOCHI_DEFAULT = _mochi_agentic_preset(
     _BIG_MOCHI_CORE,
@@ -443,6 +596,7 @@ MOCHI = ModelPresets(
     model="mochi",
     presets=(
         _BIG_MOCHI,
+        _SFT2_R9,
         _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,

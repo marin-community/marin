@@ -1,0 +1,15 @@
+{
+  "kind": "selection",
+  "version": "2026.12.27.11879401",
+  "definition_sha256": "f71b7ff049b333445a61c46feef3ef3b75848ebbc6e06e6f582acd6febe899fd",
+  "content_sha256": "e83f80ffeefb4e630b1ffd2cd9d8a62d0a26d0ba96f52dbef59290287a046118",
+  "sources": {},
+  "held_out": {
+    "eval-lite": "2026.11.25.1"
+  },
+  "skip_lists": [],
+  "rows": {
+    "train": 113106,
+    "skipped": 0
+  }
+}
