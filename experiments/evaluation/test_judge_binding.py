@@ -61,23 +61,13 @@ def test_judge_spec_copies_the_served_identity_and_keeps_rubric_sampling():
     validate_judge_spec(spec)
 
 
-def test_judge_spec_bounds_the_request_by_the_served_context():
-    model = replace(MODEL, serve=replace(MODEL.serve, max_model_len=2048))
+@pytest.mark.parametrize(("declared_window", "spec_window", "spec_budget"), [(2048, 2048, 2048), (None, 0, 4096)])
+def test_judge_spec_bounds_the_request_by_a_declared_window(declared_window, spec_window, spec_budget):
+    model = replace(MODEL, serve=replace(MODEL.serve, max_model_len=declared_window))
 
     spec = judge_spec(model, RUBRIC)
 
-    assert spec.max_model_len == 2048
-    assert spec.max_completion_tokens == 2048
-    assert spec.context_char_limit == 2048
-
-
-def test_judge_spec_leaves_the_rubric_budget_when_the_model_declares_no_window():
-    model = replace(MODEL, serve=replace(MODEL.serve, max_model_len=None))
-
-    spec = judge_spec(model, RUBRIC)
-
-    assert spec.max_model_len == 0
-    assert spec.max_completion_tokens == RUBRIC.max_completion_tokens
+    assert (spec.max_model_len, spec.max_completion_tokens) == (spec_window, spec_budget)
     assert spec.context_char_limit == RUBRIC.context_char_limit
 
 
@@ -129,7 +119,9 @@ def test_judge_spec_round_trips_the_wire_format():
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"revision": None}, "must pin a revision or export identity"),
+        ({"revision": None}, "requires revision"),
+        ({"revision": SHA[:7]}, "40-character commit sha"),
+        ({"location": "s3://bucket/model", "revision": None}, "requires identity"),
         ({"apply_chat_template": False}, "cannot grade as a judge"),
     ],
 )

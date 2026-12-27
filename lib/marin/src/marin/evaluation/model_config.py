@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -297,19 +298,34 @@ def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | No
     return (*derived, *explicit)
 
 
-def load_model_config(path: Path) -> ModelConfig:
-    """Load one model catalog file, rejecting fields outside the configuration schema.
+FULL_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
-    A catalog entry must pin an immutable artifact: a Hugging Face commit in ``revision``, or an
-    export identity in ``identity`` for an object-store checkpoint.
+
+def artifact_pin(config: ModelConfig) -> str:
+    """Return the immutable artifact pin of a model config.
+
+    A Hub location pins a full commit SHA in ``revision``. An object-store location pins the
+    producing export in ``identity``; the versioned export path already names its run and step.
     """
-    with StoragePath(str(path)).open("r") as handle:
-        config = draccus.load(ModelConfig, handle)
     if "://" in config.location:
         if not config.identity:
-            raise ValueError(f"model config {path} must pin the object-store export identity (identity: <value>)")
-    elif not config.revision:
-        raise ValueError(f"model config {path} must pin the Hugging Face revision (revision: <commit sha>)")
+            raise ValueError("an object-store model requires identity: <export identity>")
+        return config.identity
+    if not config.revision:
+        raise ValueError("a Hub model requires revision: <40-character commit sha>")
+    if not FULL_COMMIT_SHA.fullmatch(config.revision):
+        raise ValueError(f"revision must be a 40-character commit sha, got {config.revision!r}")
+    return config.revision
+
+
+def load_model_config(path: Path) -> ModelConfig:
+    """Load one model catalog file, rejecting fields outside the configuration schema."""
+    with StoragePath(str(path)).open("r") as handle:
+        config = draccus.load(ModelConfig, handle)
+    try:
+        artifact_pin(config)
+    except ValueError as error:
+        raise ValueError(f"model config {path}: {error}") from error
     return config
 
 
