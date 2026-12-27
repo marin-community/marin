@@ -47,16 +47,19 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
+    sources = policy.setting(SOURCE_IMAGES, tuple) or policy.setting("sandbox.task_images", tuple)
     environments = tuple(
         environment.model_dump(mode="json", include={"docker_image", "command_semantics"})
         for environment in (
-            EnvironmentRequirements(docker_image=GRADER_BASE_IMAGE, command_semantics=CommandSemantics.LINUX_PROCESS),
+            *(
+                EnvironmentRequirements(docker_image=allowed, command_semantics=CommandSemantics.LINUX_PROCESS)
+                for allowed in sources or (GRADER_BASE_IMAGE,)
+            ),
             EnvironmentRequirements(docker_image=None, command_semantics=CommandSemantics.SHELL_SIMULATOR),
         )
     )
     image = machine.docker_image
     workdir = policy.setting("author.workdir", str)
-    sources = policy.setting(SOURCE_IMAGES, tuple)
     # Only a source task's run has source images; its author keeps them even on the author.image fallback.
     rule = (
         policy.prompt("author.source_image_rule").render(images=", ".join(f"`{source}`" for source in sources))

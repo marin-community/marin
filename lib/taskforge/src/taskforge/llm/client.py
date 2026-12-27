@@ -36,6 +36,7 @@ class FinishReason(StrEnum):
 class AttemptOutcome(StrEnum):
     COMPLETED = "completed"
     RETRYABLE_STATUS = "retryable_status"
+    BACKPRESSURE = "backpressure"
     ROUTE_MISSING = "route_missing"
     CONTEXT_OVERFLOW = "context_overflow"
     TRANSPORT_ERROR = "transport_error"

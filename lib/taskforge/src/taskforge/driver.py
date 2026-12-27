@@ -12,7 +12,9 @@ import os
 import subprocess
 import sys
 import traceback
-from dataclasses import asdict, dataclass
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -22,14 +24,17 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
 from rigging.log_setup import configure_logging
 from rigging.secrets import get_secret, list_secret_names, require_secret
+from shellbox.context import ShellboxContext
 from taskcompendium.models import TaskSpec
 
 from taskforge.checkpoint import CheckpointSink
+from taskforge.config import WorkspaceHydration
 from taskforge.coordinator import reasons, run_workpiece
 from taskforge.effects.events import StageCompleted
 from taskforge.effects.issues import Hold, LogFailure, Restart, Transient
 from taskforge.effects.log import EventLog, JsonlSink, Status, fold
 from taskforge.lowering import check_candidates, grading_environment
+from taskforge.model.content_hash import digest
 from taskforge.model.controls import CONTROLS, Control
 from taskforge.model.proposal import TASK_PROPOSAL, TaskProposal
 from taskforge.model.review import Incomplete
@@ -44,8 +49,9 @@ from taskforge.policy import (
     parse_overlay,
 )
 from taskforge.report import report
+from taskforge.resources.provider import ModelAdmission
 from taskforge.stages.classify import replayable_grade
-from taskforge.wiring import endpoint_source, install, runtime
+from taskforge.wiring import endpoint_source, install, model_admissions, pooled_machines, proposal_workspace, runtime
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +159,9 @@ def run_policy(path: str) -> tuple[Policy, Policy]:
 
 
 def eligible(proposal: TaskProposal, policy: Policy) -> bool:
+    if proposal.header.null_reason:
+        logging.info("SKIP %s: %s", proposal.header.id, proposal.header.null_reason)
+        return False
     for field, key in (("environment", "proposals.environments"), ("verification", "proposals.verifications")):
         value = getattr(proposal.header, field).value
         if value not in policy.setting(key, tuple):
@@ -240,13 +249,28 @@ def check_seed(published: Path, initial: Workpiece) -> None:
         raise ValueError(f"{published} was published for another version of this input; use a new --output")
 
 
-async def one(args: argparse.Namespace) -> None:
+async def one(
+    args: argparse.Namespace,
+    *,
+    machines: ShellboxContext | None = None,
+    admissions: Mapping[str, ModelAdmission] | None = None,
+) -> None:
     configure_coreweave_s3()
     _, policy = run_policy(args.policy)
     initial = seed(args.inputs, policy)
     if initial is None:
         return
+    workspace = WorkspaceHydration()
+    if isinstance(initial.origin, Generated):
+        proposal = initial.origin.proposal
+        workspace, files = await asyncio.to_thread(proposal_workspace, args.inputs, proposal)
+        if files:
+            source = replace(proposal.header.source, hash=digest((proposal.header.source.hash, files)))
+            proposal = replace(proposal, header=replace(proposal.header, source=source))
+            initial = replace(initial, origin=Generated(proposal))
     policy = policy.overlaid(source_settings(initial))
+    if machines is not None:
+        policy = policy.overlaid({"sandbox.serial_validation": True})
     identity = input_key(args.inputs)
     if identity.is_absolute() or ".." in identity.parts:
         raise ValueError("Proposal id must be a relative path without '..'")
@@ -280,8 +304,14 @@ async def one(args: argparse.Namespace) -> None:
                 policy.setting("author.model", str),
                 policy.setting("provider.pool", str),
             )
-            async with runtime(policy, args.arm, source, get_secret("PARALLEL_API_KEY") or "") as (config, resources):
-                wp = await run_workpiece(initial, config, resources, log, install=install)
+            open_runtime = (
+                partial(runtime, shared_machines=machines, admissions=admissions) if machines is not None else runtime
+            )
+            async with open_runtime(policy, args.arm, source, get_secret("PARALLEL_API_KEY") or "") as (
+                config,
+                resources,
+            ):
+                wp = await run_workpiece(initial, replace(config, workspace=workspace), resources, log, install=install)
     except* (Hold, Restart, Transient, LogFailure) as error:
         wp = wp.with_(terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(reasons(error))))
         if log is not None:
@@ -305,6 +335,40 @@ async def one(args: argparse.Namespace) -> None:
             )
             (workdir / "status.json").write_text(json.dumps(asdict(status)))
             publish(workdir, destination, SNAPSHOT_FILES if log is not None else STATE_FILES)
+
+
+async def run_pool(args: argparse.Namespace) -> None:
+    """Run one image group without starting one process per workpiece."""
+    configure_coreweave_s3()
+    _, policy = run_policy(args.policy)
+    start, end = args.bucket_range or (0, args.buckets)
+    if not 0 <= start < end <= args.buckets:
+        raise ValueError("Bucket range must be nonempty and within buckets")
+    # Allow parallel solvers or the adversary roster, with room for a staged verifier and control replays.
+    width = max(policy.setting("solver.k", int), len(policy.setting("adversary.roster", tuple)) + 2) + 2
+    concurrency = min(args.concurrency, args.pool // width)
+    if concurrency < 1:
+        raise ValueError(f"The pool needs at least {width} slots for a workpiece")
+    pending = iter(path for path in inputs(args.inputs, args.ranks) if start <= input_bucket(path, args.buckets) < end)
+    admissions = model_admissions(policy)
+    failures = []
+    async with pooled_machines(policy, args.pool) as machines:
+
+        async def worker() -> None:
+            for path in pending:
+                try:
+                    await one(
+                        argparse.Namespace(**{**vars(args), "inputs": path}), machines=machines, admissions=admissions
+                    )
+                except Exception:
+                    logging.exception("Workpiece failed: %s", path)
+                    failures.append(path)
+
+        async with asyncio.TaskGroup() as group:
+            for _ in range(concurrency):
+                group.create_task(worker())
+    if failures:
+        raise RuntimeError(f"{len(failures)} workpieces failed: {failures}")
 
 
 async def run(args: argparse.Namespace) -> None:
@@ -383,6 +447,7 @@ def main() -> None:
         command.add_argument("--resume-held", action="store_true", help="Explicitly resume published held workpieces")
         if name == "run":
             command.add_argument("--concurrency", type=int, required=True)
+            command.add_argument("--pool", type=int, metavar="CAPACITY")
             command.add_argument("--buckets", type=int, default=4096)
             command.add_argument("--bucket-range", type=lambda value: tuple(map(int, value.split(":"))))
             command.add_argument("--ranks", type=lambda value: tuple(map(int, value.split(","))), default=())
@@ -391,7 +456,10 @@ def main() -> None:
         configure_coreweave_s3()
         print("\n".join(asyncio.run(report(args.output_root, args.since_hours))))
     else:
-        asyncio.run(run(args) if args.command == "run" else one(args))
+        if args.command == "one":
+            asyncio.run(one(args))
+        else:
+            asyncio.run(run(args) if args.pool is None else run_pool(args))
 
 
 if __name__ == "__main__":

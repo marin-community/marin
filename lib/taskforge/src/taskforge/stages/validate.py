@@ -262,12 +262,17 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         raise ValueError("Validation needs at least one solver trial")
     async with ctx.scope("validate"):
         ctx.observe(Resolved, grader_infra_unavailable)
+        serial = config.policy.setting("sandbox.serial_validation", bool)
         async with asyncio.TaskGroup() as group:
             controls = [
                 group.create_task(control_result(ctx, spec, index, control))
                 for index, control in enumerate(submission.controls)
             ]
+            if serial:
+                await asyncio.gather(*controls)
             solver = [group.create_task(solver_result(ctx, spec, trial, len(workpiece.evidence))) for trial in range(k)]
+            if serial:
+                await asyncio.gather(*solver)
             adversary = [
                 group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name))
                 for name in config.policy.setting("adversary.roster", tuple)

@@ -16,16 +16,25 @@ from iris.client.client import iris_ctx
 from iris.cluster.types import JobName
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
 from pydantic import TypeAdapter
+from rigging.filesystem.factory import open_url
+from rigging.filesystem.storage_path import prefix_join
+from rolloutengine.agents.model_relay import PromptTokenizer
+from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinkingFormat, pi_harness
+from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
+from rolloutengine.harness.core import Harness
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
+from shellbox.backends.iris.machine import IrisMachineFactory
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.image import TaskResource
 from shellbox.machine import Backend
 from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import transitions
-from taskforge.config import TaskforgeConfig
+from taskforge.config import TaskforgeConfig, WorkspaceHydration
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import Hold
@@ -33,7 +42,7 @@ from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.tools import adversary_tools, standard_tools
 from taskforge.harness.tools.validate import ValidateTool
 from taskforge.llm.glm_client import EndpointSource, FixedEndpoint, GlmClient, GlmEndpoint, Pool
-from taskforge.llm.policy import LLMPolicy, LLMProviderConfig
+from taskforge.llm.policy import EffortPlacement, LLMPolicy, LLMProviderConfig
 from taskforge.llm.wire import model_turn
 from taskforge.lowering import (
     SANDBOX_SCHEDULING_TIMEOUT,
@@ -46,8 +55,9 @@ from taskforge.lowering import (
     rollout_engine,
 )
 from taskforge.model.content_hash import digest
+from taskforge.model.proposal import TaskProposal
 from taskforge.model.review import BandOutcome, BandRules, Budget
-from taskforge.model.workpiece import Submission
+from taskforge.model.workpiece import Submission, Workpiece
 from taskforge.policy import Policy, load_policy, resolution_lines
 from taskforge.policy import sampling as policy_sampling
 from taskforge.resources.bundle import Resources
@@ -57,11 +67,32 @@ from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.ids import Ids, NewId, new_id
 from taskforge.resources.inference import CompletionBackend, GlmInference, InferenceRequest, complete
 from taskforge.resources.judge import JudgeEngine
-from taskforge.resources.provider import WaitingBackend
+from taskforge.resources.machine_pool import MachinePool
+from taskforge.resources.provider import ModelAdmission, WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
 from taskforge.stages.rules import default_review
+
+
+def proposal_workspace(path: str, proposal: TaskProposal) -> tuple[WorkspaceHydration, tuple[TaskResource, ...]]:
+    """Hydrate the declared seed sidecar and return the immutable inputs for replay identity."""
+    root = path.removesuffix(".proposal.json") + ".resources"
+    files = []
+    for name in proposal.header.resources:
+        if not name.startswith("seed/"):
+            continue
+        relative = PurePosixPath(name)
+        if relative.as_posix() != name or ".." in relative.parts or len(relative.parts) < 2:
+            raise ValueError(f"Invalid proposal seed path: {name}")
+        with open_url(prefix_join(root, name), "rb") as stream:
+            files.append(inline_resource(name, stream.read()))
+    hydrated = tuple(files)
+
+    def rendered(_workpiece: Workpiece, _policy: Policy) -> tuple[TaskResource, ...]:
+        return hydrated
+
+    return WorkspaceHydration(rendered=rendered), hydrated
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,15 +186,39 @@ async def solver_turn(client: CompletionBackend, sampling: LLMPolicy, request: M
 
 
 def build_resources(
-    policy: Policy, clients: Mapping[str, CompletionBackend], machines: ShellboxContext, web: WebClient
+    policy: Policy,
+    clients: Mapping[str, CompletionBackend],
+    machines: ShellboxContext,
+    web: WebClient,
+    *,
+    tokenize: PromptTokenizer | None = None,
+    fresh_machines: ShellboxContext | None = None,
 ) -> Resources:
     settings = lowering_settings(policy)
     command_timeout = policy.setting("solver.command_timeout", float)
-    base_engine = rollout_engine(machines, command_timeout=command_timeout)
+    sampling = policy_sampling(policy)
+    agents: dict[str, Harness] = {}
+    if settings.agent_harness == WORKER_PI_HARNESS:
+        if tokenize is None:
+            raise ValueError("Pi requires the served model's tokenizer")
+        options = PiOptions(
+            model=clients["solver"].model,
+            thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+            max_input_tokens=policy.setting("solver.context_tokens", int),
+            max_output_tokens=sampling.max_tokens,
+        )
+        agents[WORKER_PI_HARNESS] = worker_pi_harness(options, tokenize)
+        if settings.pi_images:
+            agents[PI_HARNESS] = pi_harness(options, tokenize)
+    base_engine = rollout_engine(machines, command_timeout=command_timeout, agents=agents)
+    fresh_engine = (
+        rollout_engine(fresh_machines, command_timeout=command_timeout, agents=agents)
+        if fresh_machines is not None
+        else base_engine
+    )
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
     execution = digest((settings, command_timeout))
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
-    sampling = policy_sampling(policy)
     inference = {
         role: GlmInference(
             client,
@@ -186,7 +241,7 @@ def build_resources(
             partial(solver_turn, clients["solver"], sampling),
             digest((provider, clients["solver"].model, sampling, execution)),
         ),
-        GradingResource(verifiers.grades, execution, base_engine),
+        GradingResource(verifiers.grades, execution, fresh_engine),
         Clock(),
         Ids(),
         machines,
@@ -291,11 +346,43 @@ def provider_policy(policy: Policy) -> Policy:
     return policy
 
 
+def model_admissions(policy: Policy) -> dict[str, ModelAdmission]:
+    """Use one admission limit for every role served by the same model."""
+    limits: dict[str, tuple[int, str]] = {}
+    for role in ("author", "solver", "adversary", "judge"):
+        model = policy.setting(f"{role}.model", str)
+        slots = policy.setting(f"{role}.model_slots", int)
+        metrics = policy.setting(f"{role}.metrics_url", str)
+        if slots < 0 or (metrics and not slots):
+            raise ValueError(f"{role} requires a positive model slot limit when using scheduler metrics")
+        if model and slots:
+            if limits.setdefault(model, (slots, metrics)) != (slots, metrics):
+                raise ValueError(f"Roles for {model} disagree on model admission settings")
+    return {model: ModelAdmission(slots, metrics) for model, (slots, metrics) in limits.items()}
+
+
+@asynccontextmanager
+async def pooled_machines(policy: Policy, capacity: int) -> AsyncIterator[ShellboxContext]:
+    """Share an Iris pool and Shellbox deployment across workpieces in a driver."""
+    pool = MachinePool(IrisMachineFactory(scheduling_timeout=SANDBOX_SCHEDULING_TIMEOUT), capacity)
+    shellsim = ShellSimMachineFactory(output=policy.setting("sandbox.output_budget_mb", int) * 1024 * 1024)
+    async with AsyncExitStack() as owned:
+        owned.push_async_callback(pool.close)
+        yield await owned.enter_async_context(ShellboxContext((pool, shellsim)))
+
+
 @asynccontextmanager
 async def runtime(
-    policy: Policy, arm: str, source: EndpointSource, parallel_api_key: str
+    policy: Policy,
+    arm: str,
+    source: EndpointSource,
+    parallel_api_key: str,
+    *,
+    admissions: Mapping[str, ModelAdmission] | None = None,
+    shared_machines: ShellboxContext | None = None,
 ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
     policy = provider_policy(policy)
+    admissions = model_admissions(policy) if admissions is None else admissions
     declared = load_policy(Path(__file__).parent / "policy/defaults")
     logging.info("\n".join(resolution_lines(declared, policy)))
     logging.info(
@@ -321,6 +408,7 @@ async def runtime(
     headers = {"x-api-key": parallel_api_key}
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
+        tokenize: PromptTokenizer | None = None
         roles = (
             ("author", "solver", "adversary", "judge")
             if policy.setting("judge.model", str)
@@ -330,22 +418,36 @@ async def runtime(
             model = policy.setting(f"{role}.model", str)
             provider = TypeAdapter(LLMProviderConfig).validate_python({**provider_fields, "model": model})
             role_source = replace(source, model=model) if isinstance(source, RelayEndpoint) else source
+            if job := policy.setting(f"{role}.relay_job", str):
+                if not isinstance(role_source, RelayEndpoint):
+                    raise ValueError("Role relay jobs require a GLM relay endpoint")
+                role_source = replace(role_source, job=job)
             if role == "judge":
                 role_source = PooledEndpoint(role_source, Pool(policy.setting("judge.pool", str)))
             logging.info("MODEL role=%s model=%s endpoint=%s", role, model, role_source.current().base_url)
-            client = await owned.enter_async_context(GlmClient(role_source, provider, limit_output=False))
+            effort = EffortPlacement(policy.setting(f"{role}.reasoning_effort_placement", str))
+            client = await owned.enter_async_context(GlmClient(role_source, provider, limit_output=False, effort=effort))
+            if role == "solver":
+                tokenize = client.tokenize
             clients[role] = WaitingBackend(
                 client,
                 policy.setting("provider.unavailable_wait", float),
                 provider.backoff_initial,
                 provider.backoff_maximum,
                 provider.backoff_factor,
+                admission=admissions.get(model),
+                http=client.http if model in admissions else None,
             )
         http = await owned.enter_async_context(
             httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
         )
-        machines = await owned.enter_async_context(deployment.context())
-        resources = build_resources(policy, clients, machines, ParallelWeb(http))
+        machines = (
+            shared_machines if shared_machines is not None else await owned.enter_async_context(deployment.context())
+        )
+        fresh = await owned.enter_async_context(deployment.context()) if shared_machines is not None else None
+        resources = build_resources(
+            policy, clients, machines, ParallelWeb(http), tokenize=tokenize, fresh_machines=fresh
+        )
         if resources.verifiers is not None:
             owned.push_async_callback(resources.verifiers.shutdown)
         yield build_config(policy, arm, machines), resources

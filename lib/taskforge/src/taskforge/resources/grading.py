@@ -14,6 +14,7 @@ from taskcompendium.grading_result import GradeResult, GradingFailure
 from taskcompendium.models import AssistantToolCalls, TaskSpec, TextMessage
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, event_digest
+from taskforge.lowering import TOOL_HARNESS
 from taskforge.model.controls import Candidate
 from taskforge.resources.execution import Notify, retry_effect
 from taskforge.resources.rollouts import Engine, interruption
@@ -98,7 +99,11 @@ class GradingResource:
                 "resources": spec.task.resources.model_copy(update={"worker": (*spec.task.resources.worker, *staged)})
             }
         )
-        spec = spec.model_copy(update={"task": task})
+        # A scripted replay installs the supplied files without asking Pi to regenerate a candidate.
+        updates: dict[str, object] = {"task": task}
+        if spec.task_machine is not None:
+            updates["harness"] = TOOL_HARNESS
+        spec = spec.model_copy(update=updates)
         turns = candidate_turns(event.candidate, spec)
         count = sum(
             isinstance(message, AssistantToolCalls) or (isinstance(message, TextMessage) and message.role == "assistant")
