@@ -361,7 +361,7 @@ A `ScriptGrader` declares:
 | --- | --- |
 | `argv`, `cwd`, `env` | The grader command, its working directory (default `/app`; `None` keeps the machine's own, such as an image's `WORKDIR`), and added environment variables. |
 | `placement` | Where the command runs: `AgentMachine()` or `GraderMachine(environment, collect, artifacts)`. |
-| `answer_path` | Where the extracted answer is written (default `/app/answer.txt`): text as text, JSON as JSON, and a final action as the final assistant message's JSON. |
+| `answer_path` | Where the answer file is written (default `/app/answer.txt`): the attempt's captured file at that path when the agent wrote one, otherwise the extracted answer, as text, JSON, or a final action's final message as JSON. |
 | `conversation_path` | Where the conversation is written as OpenAI-style chat messages in JSON (default `/tests/conversation.json`). |
 | `reward` | `StdoutReward` (default), `ExitCodeReward`, or `FileReward`. |
 | `empty_output` | `ZERO` rejects an empty extracted answer; `GRADE` passes it to the script. |
@@ -374,7 +374,7 @@ A grader placement is one of two models in `taskcompendium.models`:
 
 | `kind` | Class | Grading machine |
 | --- | --- | --- |
-| `agent_machine` | `AgentMachine` | The agent's machine, after the harness ends. The grader sees every file and change the agent left, and the machine's network policy applies. Verifier resources, the conversation and the extracted answer are staged as root, and `/logs/verifier` is emptied, before the command runs. |
+| `agent_machine` | `AgentMachine` | The agent's machine, after the harness ends. The grader sees every file and change the agent left, and the machine's network policy applies. Verifier resources, the conversation and the answer file are staged as root, and `/logs/verifier` is emptied, before the command runs. |
 | `grader_machine` | `GraderMachine` | A fresh machine built from `environment`. Agent state reaches it only through captured `output_paths`, `collect` commands run as root on the agent's machine, each within its `timeout` and the grader's limit, and `artifacts` copied from the agent's machine with exclusions and a missing-file policy. |
 
 `RewardFileFormat.VERDICT_JSON` reads Verifyit's structured `reward`, `status`

@@ -1,10 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Mode ifeval: the answer file must satisfy every IFEval constraint the spec lists.
+"""Mode ifeval: the answer file is checked against the IFEval constraints the spec lists.
 
-The reward is all-or-nothing, and the detail records each constraint's verdict. An unknown
-constraint raises ``InvalidTask`` before the candidate is read.
+The detail records each constraint's verdict. ``IfevalAggregation.ALL`` scores one only when every
+constraint holds; ``IfevalAggregation.FRACTION`` scores the share that hold. An unknown constraint
+raises ``InvalidTask`` before the candidate is read.
 """
 
 from collections.abc import Mapping
