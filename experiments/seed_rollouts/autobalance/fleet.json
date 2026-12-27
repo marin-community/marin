@@ -60,8 +60,15 @@
         "queue": "deepseek-v4.1-flash-1214",
         "sources": [
           "TIGER-Lab/WebInstruct-verified",
-          "TaskTrove:laion__toolscale-v4"
+          "TaskTrove:laion__toolscale-v4",
+          "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k"
         ],
+        "source_pins": {
+          "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k": {
+            "pool_revision": "c3a68429ce250eb409ae18fe7c236172a561c4bd67ff5a8a4b9fc03c9e896d38",
+            "shard_prefix": "v95-facet-atlas-v2-"
+          }
+        },
         "backlog": []
       },
       "ergo": {
@@ -208,7 +215,9 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-deepseek-west-0830-2",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 2,
+        "sandbox_account": "data",
+        "canary": true
       },
       {
         "name": "deepseek-west-188",

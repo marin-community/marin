@@ -41,7 +41,7 @@ from shellbox.backends.daytona.inventory import InventoryChangedError
 from shellbox.backends.daytona.usage import SandboxProfile, account_usage, usage_report
 from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 
-from experiments.seed_rollouts.agentic.queue_runner import should_skip, stop_marker
+from experiments.seed_rollouts.agentic.queue_runner import SourcePin, should_skip, stop_marker
 from experiments.seed_rollouts.agentic.runner import SANDBOX_CPUS, SANDBOX_DISK_MB, SANDBOX_MEMORY_MB
 from experiments.seed_rollouts.autobalance.autoscaler import (
     DEFAULT_CONFIG,
@@ -118,6 +118,7 @@ class StreamDecision:
 class QueueRunway:
     queue: str
     sources: tuple[str, ...]
+    source_pins: tuple[SourcePin, ...]
     unclaimed: int
     leased: int
     all_leases: int
@@ -377,8 +378,19 @@ def reconcile_queues(
                 raise ValueError(f"Unapproved source selection for {teacher}: {sorted(missing)}")
             sources = tuple(source for source in sources if source in selected)
 
-        def eligible(row: QueueEntry, accepted=sources, fully_covered=covered) -> bool:
-            return row.shard_id not in fully_covered and row.row.get("source") in accepted and not should_skip(row.row)
+        pins = {
+            source: SourcePin(source, **pin) for source, pin in entry.get("source_pins", {}).items() if source in sources
+        }
+
+        def eligible(row: QueueEntry, accepted=sources, fully_covered=covered, source_pins=pins) -> bool:
+            source = str(row.row.get("source") or "")
+            pin = source_pins.get(source)
+            return (
+                row.shard_id not in fully_covered
+                and source in accepted
+                and (pin is None or pin.matches(row))
+                and not should_skip(row.row)
+            )
 
         queue_report = queue.report(eligible=eligible)
         rate = rates.get(queue.teacher)
@@ -404,6 +416,7 @@ def reconcile_queues(
         queue_reports[teacher] = QueueRunway(
             queue.teacher,
             sources,
+            tuple(pins.values()),
             queue_report.unclaimed,
             queue_report.claimed,
             queue_report.live_leases,
@@ -552,6 +565,7 @@ def run_pass(
                 "endpoint": route.endpoint,
                 "region": route.cluster,
                 "sources": queue_state.sources,
+                "source_pins": [asdict(pin) for pin in queue_state.source_pins],
                 "account": account,
                 "concurrency": route.concurrency,
                 "canary": route_canary,
@@ -574,6 +588,9 @@ def run_pass(
                         "teacher": queue_state.queue,
                         "out_root": out_root,
                         "coverage_receipt": coverage_uri,
+                        "source_pins": [
+                            (pin.source, pin.pool_revision, pin.shard_prefix) for pin in queue_state.source_pins
+                        ],
                     },
                     queue_state.sources,
                     str(handoff_marker) if route.handoff else None,

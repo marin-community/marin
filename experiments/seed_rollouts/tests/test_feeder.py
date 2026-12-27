@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from dataclasses import replace
 from unittest.mock import Mock
 
@@ -9,6 +10,7 @@ import pytest
 from iris.cluster.types import JobName
 from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
 from rigging.filesystem import distributed_lock
+from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import Account
 
 from experiments.seed_rollouts.autobalance.autoscaler import AliasLoad, TelemetrySnapshot
@@ -20,6 +22,7 @@ from experiments.seed_rollouts.autobalance.feeder import (
     next_refill,
     owned_jobs,
     rate_between,
+    reconcile_queues,
     start_stream,
     teacher_sources,
 )
@@ -74,7 +77,12 @@ def test_canary_runs_one_shard_and_preserves_the_approved_source():
         client,
         MISTRAL,
         Account.DATA,
-        {"queue_root": "/queue", "teacher": "mistral", "out_root": "/rollouts"},
+        {
+            "queue_root": "/queue",
+            "teacher": "mistral",
+            "out_root": "/rollouts",
+            "source_pins": [("birdsql/six-gym-sqlite", "repaired", "new-")],
+        },
         ("birdsql/six-gym-sqlite",),
         None,
         canary=True,
@@ -85,6 +93,51 @@ def test_canary_runs_one_shard_and_preserves_the_approved_source():
     assert command[command.index("--max-shards") + 1] == "1"
     assert command[command.index("--only-source") + 1] == "birdsql/six-gym-sqlite"
     assert command[command.index("--sandbox-org") + 1] == "data"
+    pin_index = command.index("--source-pin")
+    assert command[pin_index + 1 : pin_index + 4] == ["birdsql/six-gym-sqlite", "repaired", "new-"]
+
+
+def test_source_runway_excludes_old_shard_family_and_pool_revision(tmp_path):
+    queue_root = str(tmp_path / "queues")
+    queue = TeacherQueue(queue_root, "mistral")
+    queue.publish(
+        [
+            {"shard_id": "old-1", "source": "repair", "pool_revision": "accepted", "task_keys": ["old-a"]},
+            {"shard_id": "new-1", "source": "repair", "pool_revision": "superseded", "task_keys": ["old-b"]},
+            {"shard_id": "new-2", "source": "repair", "pool_revision": "accepted", "task_keys": ["usable"]},
+        ],
+        release="base",
+        source="base.parquet",
+    )
+    coverage = tmp_path / "coverage.json"
+    coverage.write_text(json.dumps({"mistral": {"digest": queue.plan.digest, "covered_shards": []}}))
+    config = {
+        "queue_root": queue_root,
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "queues": {
+                "mistral": {
+                    "queue": "mistral",
+                    "sources": ["repair"],
+                    "source_pins": {"repair": {"pool_revision": "accepted", "shard_prefix": "new-"}},
+                    "backlog": [],
+                }
+            },
+        },
+    }
+
+    reports = reconcile_queues(
+        config,
+        (MISTRAL,),
+        set(),
+        {},
+        StoragePath(str(tmp_path)),
+        dry_run=True,
+        source_selection={"mistral": frozenset({"repair"})},
+        lease=None,
+    )
+
+    assert reports["mistral"].unclaimed_tasks == 1
 
 
 def test_refill_uses_index_refresh_interval_and_approval_order():

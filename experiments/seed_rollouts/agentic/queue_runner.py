@@ -21,6 +21,7 @@ import logging
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 from iris.client.client import iris_ctx
 from marin.rollouts import shards
@@ -61,6 +62,17 @@ BLOCKED_SOURCES = frozenset({"nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use
 TIKZ_SOURCE = "Praha-Labs/tikz-qwen4-datikz-422k"
 TIKZ_REPAIRED_POOL_REVISIONS: frozenset[str] = frozenset()
 PARTIAL_RELEASE_FRACTION = 0.5
+
+
+@dataclass(frozen=True)
+class SourcePin:
+    source: str
+    pool_revision: str
+    shard_prefix: str
+
+    def matches(self, entry: QueueEntry) -> bool:
+        """Match the repaired pool revision and shard family before taking a claim."""
+        return entry.row.get("pool_revision") == self.pool_revision and entry.shard_id.startswith(self.shard_prefix)
 
 
 def should_skip(row, *, allow_blocked: bool = False) -> bool:
@@ -146,6 +158,7 @@ def run_worker(
     rounds: int,
     state: dict,
     covered_shards: frozenset[str],
+    source_pins: dict[str, SourcePin],
 ) -> int:
     """Keep claiming until the queue is empty, a stop marker appears, or this worker has had its rounds."""
     finished = 0
@@ -153,13 +166,16 @@ def run_worker(
     sources = frozenset(arguments.only_source)
 
     def eligible(entry: QueueEntry) -> bool:
+        source = str(entry.row.get("source") or "")
+        pin = source_pins.get(source)
         return (
             entry.shard_id not in covered_shards
-            and (not sources or str(entry.row.get("source") or "") in sources)
+            and (not sources or source in sources)
+            and (pin is None or pin.matches(entry))
             and not should_skip(entry.row, allow_blocked=arguments.allow_blocked_source)
         )
 
-    source_filter = eligible if sources or covered_shards else None
+    source_filter = eligible if sources or covered_shards or source_pins else None
     skipped_shards = set()
     while rounds <= 0 or finished < rounds:
         if stop_requested(arguments):
@@ -232,6 +248,7 @@ def main() -> None:
     parser.add_argument(
         "--only-source", action="append", default=[], help="Claim shards from this exact approved source. Repeatable."
     )
+    parser.add_argument("--source-pin", action="append", nargs=3, default=[], metavar=("SOURCE", "REVISION", "PREFIX"))
     parser.add_argument("--coverage-receipt", help="A plan-bound receipt of fully covered shards by teacher.")
     parser.add_argument("--route-stop-marker", help="Drain this route after its handoff marker is published.")
     parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this root.")
@@ -259,6 +276,7 @@ def main() -> None:
     parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
 
     arguments = parser.parse_args()
+    source_pins = {source: SourcePin(source, revision, prefix) for source, revision, prefix in arguments.source_pin}
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
     teacher = teachers()[arguments.teacher]
     queue = TeacherQueue(arguments.queue_root, arguments.teacher)
@@ -305,6 +323,7 @@ def main() -> None:
                 rounds,
                 diagnostics,
                 covered_shards,
+                source_pins,
             )
             for worker in range(shards_in_flight)
         ]
