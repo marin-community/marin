@@ -6,7 +6,10 @@ from pathlib import Path
 
 import pytest
 from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
+from rigging.filesystem.conditional_object import LocalConditionalObject
 from rigging.filesystem.distributed_lock import Lease, LeaseLostError
+from rigging.filesystem.storage_path import StoragePath
+from s3fs.utils import FileExpired
 
 
 def make_queue(tmp_path: Path, *, teacher: str = "deepseek", worker_id: str = "w1") -> TeacherQueue:
@@ -42,6 +45,48 @@ def test_one_runner_may_overlap_two_claims_with_independent_leases(tmp_path: Pat
     first.refresh()
     second.refresh()
     assert make_queue(tmp_path, worker_id="other").claim_next(owner="/root/b") is None
+
+
+def test_claim_can_read_cursor_when_the_streaming_reader_would_expire(tmp_path: Path, monkeypatch) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1", "s2"])
+    cursor = tmp_path / "queue" / "deepseek" / "cursor.json"
+    cursor.write_text('{"next_index": 1}')
+    read_text = StoragePath.read_text
+
+    def read_with_expired_cursor(path, *args, **kwargs):
+        if str(path) == str(cursor):
+            raise FileExpired(str(cursor), '"old-etag"')
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(StoragePath, "read_text", read_with_expired_cursor)
+
+    claim = queue.claim_next(owner="/root/a")
+
+    assert claim.shard_id == "s2"
+    assert json.loads(cursor.read_text())["next_index"] == 0
+
+
+def test_concurrent_cursor_update_preserves_the_claim_and_the_newer_cursor(tmp_path: Path, monkeypatch) -> None:
+    queue = make_queue(tmp_path)
+    publish(queue, ["s1", "s2", "s3"])
+    cursor = tmp_path / "queue" / "deepseek" / "cursor.json"
+    cursor.write_text('{"next_index": 1}')
+    version = LocalConditionalObject.version
+
+    def version_with_concurrent_update(obj):
+        previous = version(obj)
+        if obj.path == str(cursor):
+            obj.write(b'{"next_index": 0, "updated_at": "other-runner"}', expected_version=previous)
+        return previous
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalConditionalObject, "version", version_with_concurrent_update)
+        claim = queue.claim_next(owner="/root/a")
+
+    assert claim.shard_id == "s2"
+    assert queue.live_claims() == {"s2": claim.owner}
+    assert json.loads(cursor.read_text()) == {"next_index": 0, "updated_at": "other-runner"}
 
 
 def test_filtered_claims_share_leases_and_leave_general_order_intact(tmp_path: Path) -> None:

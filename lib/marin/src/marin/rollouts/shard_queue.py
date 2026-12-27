@@ -29,6 +29,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
 from rigging.filesystem.distributed_lock import DistributedLease, create_lock, default_worker_id
 from rigging.filesystem.storage_path import StoragePath
 
@@ -308,12 +309,13 @@ class TeacherQueue:
         return claims
 
     def _cursor(self, total: int) -> int:
-        path = self._file(CURSOR_FILE)
-        if not path.exists():
+        # Read the complete object in one request so an S3 overwrite cannot expire a streaming read.
+        current = conditional_object(str(self._file(CURSOR_FILE))).read()
+        if current is None:
             return 0
         try:
-            index = int(json.loads(path.read_text()).get("next_index", 0))
-        except (ValueError, json.JSONDecodeError):
+            index = int(json.loads(current.data).get("next_index", 0))
+        except (AttributeError, TypeError, ValueError):
             logger.warning("Teacher queue %s has a malformed scan cursor; restarting the scan", self.teacher)
             return 0
         return index % total if total else 0
@@ -356,8 +358,13 @@ class TeacherQueue:
 
     def _write_cursor(self, next_index: int) -> None:
         """Advance the advisory scan cursor; a lost update only makes the next scan longer."""
+        cursor = conditional_object(str(self._file(CURSOR_FILE)))
         try:
-            self._file(CURSOR_FILE).write_text(json.dumps({"next_index": next_index, "updated_at": _now()}) + "\n")
+            version = cursor.version()
+            data = (json.dumps({"next_index": next_index, "updated_at": _now()}) + "\n").encode()
+            cursor.write(data, expected_version=version)
+        except ConditionalWriteError:
+            logger.debug("Another runner advanced the scan cursor for teacher %s", self.teacher)
         except OSError as error:
             logger.warning("Teacher queue %s could not update its scan cursor: %s", self.teacher, error)
 
