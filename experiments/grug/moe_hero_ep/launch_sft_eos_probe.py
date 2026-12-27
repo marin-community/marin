@@ -10,8 +10,9 @@ marker ``<|reserved_special_token_3|>``. Mochi's SFT seeds each chat special tok
 On whole conversations from the top chat components of an SFT release, one per row, this records for each checkpoint
 and LM head, at every scored prediction of ``<|eot_id|>``, the end marker, the trailing space and the end of text:
 the log probability of the target, of a lone space, of the end-of-text column, of both chat end tokens, and the top
-tokens. At each conversation's last content token it also scores the pretraining-style stop: the conversation cut
-there with a lone space appended. It records the loss over all scored assistant tokens for scale. The base checkpoint
+tokens; it records the same at every other scored special-token target, to show what the reseed does to them. At
+each conversation's last content token it also scores the pretraining-style stop: the conversation cut there with a
+lone space appended. It records the loss over all scored assistant tokens for scale. The base checkpoint
 is scored with its raw head and with the reseeded head SFT step 0 sees; SFT checkpoints with their trained heads.
 
 Each checkpoint writes ``<output>/results/<step>.json``; a retried job skips finished checkpoints.
@@ -78,7 +79,7 @@ PER_COMPONENT = 16
 ROWS_SCANNED = 800
 SEQ_LEN = 32768
 BATCH_ROWS = 64
-MAX_PICKS = 128
+MAX_PICKS = 512
 TOP = 5
 
 HEADER_START = 128006
@@ -175,7 +176,7 @@ def turn_end_rows(tokens: np.ndarray, lengths: np.ndarray) -> tuple[Rows, Rows]:
         chosen = [
             i - 1
             for i in range(1, len(ids))
-            if scored[i] and ids[i] in WATCHED and (ids[i] != LONE_SPACE or ids[i - 1] == EOT)
+            if scored[i] and (ids[i] >= FIRST_SPECIAL or (ids[i] == LONE_SPACE and ids[i - 1] == EOT))
         ]
         if len(chosen) > MAX_PICKS:
             logger.warning("EOSPROBE row %d has %d turn-end picks; keeping the last %d", r, len(chosen), MAX_PICKS)
