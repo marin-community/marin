@@ -16,7 +16,7 @@ import torch
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from marin.merging.checkpoint import INCOMPLETE_NAME, INDEX_NAME, CheckpointReader
+from marin.merging.checkpoint import INCOMPLETE_NAME, INDEX_NAME, CheckpointReader, checkpoint_headers
 
 
 @dataclass(frozen=True)
@@ -106,19 +106,13 @@ def export_constrained(
     selections = {item.name: item.rows for item in support}
     if len(selections) != len(support) or not selections.keys() <= base.weight_map.keys():
         raise ValueError("Support contains duplicate or unknown tensors")
-    headers = {}
+    headers = checkpoint_headers(base)
     total = 0
     selected = 0
-    for shard in sorted(set(base.weight_map.values())):
-        with base.fs.open(prefix_join(base.path, shard), "rb") as stream:
-            length = int.from_bytes(stream.read(8), "little")
-            header = json.loads(stream.read(length))
-        headers[shard] = header
+    for header in headers.values():
         for name, spec in header.items():
             if name == "__metadata__":
                 continue
-            if base.weight_map.get(name) != shard:
-                raise ValueError(f"Shard/index disagreement: {name}")
             count = math.prod(spec["shape"])
             total += count
             if name not in selections:
@@ -135,7 +129,7 @@ def export_constrained(
         raise ValueError(f"Support exceeds scalar budget: {selected}/{total}")
     fs, path = filesystem_for(output)
     marker = prefix_join(path, INCOMPLETE_NAME)
-    resuming = resume_incomplete and fs.exists(marker)
+    resuming = resume_incomplete and StoragePath(prefix_join(output, INCOMPLETE_NAME)).exists()
     if fs.exists(path) and fs.ls(path) and not resuming:
         raise FileExistsError(output)
     if str(StoragePath.parse(output)).rstrip("/") == str(StoragePath.parse(base.source.path)).rstrip("/"):

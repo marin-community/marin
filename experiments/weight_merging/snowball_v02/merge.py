@@ -8,13 +8,13 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
 
 import torch
 from levanter.model_cache import DEFAULT_COMPLETE_MARKER
 from marin.merging.arithmetic import MergeMethod, MergeParameters, task_vector_update
-from marin.merging.checkpoint import CheckpointReader, CheckpointSource
+from marin.merging.checkpoint import CheckpointReader, CheckpointSource, checkpoint_headers
 from marin.merging.constrained import TensorSupport, changed_elements, export_constrained, finalize_constrained_export
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -37,6 +37,7 @@ EXPERTS = 256
 ACTIVE_EXPERTS = 24
 SALIENT_EXPERTS = 12
 ROUTING = prefix_join(ROOT, "provenance/routing.json")
+CONTROL_AUDIT = prefix_join(ROOT, "provenance/control.json")
 PROMPTS_PER_DOMAIN = 200
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,18 @@ class Recipe:
     density: float = 1.0
     trim: float = 1.0
     salient: float = 1.0
+    routing: str | None = None
+
+
+@dataclass(frozen=True)
+class BlockAudit:
+    scalars: int
+    changed_scalars: int
+    nominal_scale_after_mask: float
+    realized_scale: float | None
+    reference_energy: float
+    realized_energy: float
+    rounding_error_energy: float
 
 
 TA = MergeMethod.TASK_ARITHMETIC
@@ -71,23 +84,6 @@ def wait_for_artifact(url: str) -> None:
         time.sleep(30)
 
 
-def checkpoint_headers(reader: CheckpointReader) -> dict:
-    headers = {}
-    indexed_names = set()
-    for shard in sorted(set(reader.weight_map.values())):
-        with reader.fs.open(prefix_join(reader.path, shard), "rb", block_size=256 * 1024) as stream:
-            header_size = int.from_bytes(stream.read(8), "little")
-            header = json.loads(stream.read(header_size))
-        headers[shard] = header
-        for name in header.keys() - {"__metadata__"}:
-            if reader.weight_map.get(name) != shard or name in indexed_names:
-                raise ValueError(f"Index mismatch in {reader.source.path}: {name}")
-            indexed_names.add(name)
-    if indexed_names != reader.weight_map.keys():
-        raise ValueError(f"Missing indexed tensors: {reader.source.path}")
-    return headers
-
-
 def tensor_layout(headers: dict) -> dict:
     return {
         name: (tuple(spec["shape"]), spec["dtype"])
@@ -95,6 +91,19 @@ def tensor_layout(headers: dict) -> dict:
         for name, spec in header.items()
         if name != "__metadata__"
     }
+
+
+def routed_experts(layout: dict) -> set[str]:
+    if sum(bool(FROZEN_GATES.fullmatch(name)) for name in layout) != 3 * LAYERS:
+        raise ValueError("Unexpected inventory of attention GatedNorm and gate tensors")
+    experts = {name: spec for name, spec in layout.items() if EXPERT_NAME.fullmatch(name)}
+    if len(experts) != 3 * LAYERS or any(shape[0] != EXPERTS for shape, _ in experts.values()):
+        raise ValueError("Unexpected routed expert layout")
+    return set(experts)
+
+
+def dense_support(layout: dict, experts: set[str]) -> tuple[TensorSupport, ...]:
+    return tuple(TensorSupport(name, None) for name in sorted(layout) if name in experts or EDITABLE.fullmatch(name))
 
 
 def activation_support(layout: dict) -> tuple[tuple[TensorSupport, ...], dict[int, set[int]]]:
@@ -132,7 +141,7 @@ def merge_block(
     arm: torch.Tensor | None,
     recipe: Recipe,
     scale: float,
-    audit: dict,
+    audit: dict[str, BlockAudit],
 ) -> torch.Tensor:
     base = anchor.float()
     old = october.float()
@@ -155,17 +164,17 @@ def merge_block(
     reference_energy = torch.dot(reference.flatten(), reference.flatten()).item()
     realized_energy = torch.dot(realized.flatten(), realized.flatten()).item()
     rounding_error = stored.float() - proposal
-    audit[block_name] = {
-        "scalars": anchor.numel(),
-        "changed_scalars": changed_elements(anchor, stored),
-        "nominal_scale_after_mask": nominal_scale,
-        "realized_scale": (
+    audit[block_name] = BlockAudit(
+        scalars=anchor.numel(),
+        changed_scalars=changed_elements(anchor, stored),
+        nominal_scale_after_mask=nominal_scale,
+        realized_scale=(
             torch.dot(realized.flatten(), reference.flatten()).item() / reference_energy if reference_energy else None
         ),
-        "reference_energy": reference_energy,
-        "realized_energy": realized_energy,
-        "rounding_error_energy": torch.dot(rounding_error.flatten(), rounding_error.flatten()).item(),
-    }
+        reference_energy=reference_energy,
+        realized_energy=realized_energy,
+        rounding_error_energy=torch.dot(rounding_error.flatten(), rounding_error.flatten()).item(),
+    )
     return stored
 
 
@@ -174,7 +183,7 @@ def transform(
     arm: CheckpointReader | None,
     recipe: Recipe,
     salient: dict[int, set[int]],
-    audit: dict,
+    audit: dict[str, BlockAudit],
     name: str,
     row: int | None,
     anchor: torch.Tensor,
@@ -228,11 +237,7 @@ def run(variant: str) -> None:
         if missing or extra or mismatched:
             raise ValueError(f"Misaligned checkpoint {reader.source.path}: {missing=}, {extra=}, {mismatched=}")
         donor_layouts[reader.source.path] = target
-    if sum(bool(FROZEN_GATES.fullmatch(name)) for name in layout) != 3 * LAYERS:
-        raise ValueError("Unexpected inventory of attention GatedNorm and gate tensors")
-    experts = {name: spec for name, spec in layout.items() if EXPERT_NAME.fullmatch(name)}
-    if len(experts) != 3 * LAYERS or any(shape[0] != EXPERTS for shape, _ in experts.values()):
-        raise ValueError("Unexpected routed expert layout")
+    experts = routed_experts(layout)
 
     salient = {}
     if recipe.density < 1:
@@ -242,9 +247,7 @@ def run(variant: str) -> None:
         support, salient = activation_support(layout)
         support_cap, change_cap = 0.10, 0.10
     else:
-        support = tuple(
-            TensorSupport(name, None) for name in sorted(layout) if name in experts or EDITABLE.fullmatch(name)
-        )
+        support = dense_support(layout, experts)
         support_cap, change_cap = 1.0, 1.0
     if any(layout[item.name][1] != "BF16" or FROZEN_GATES.fullmatch(item.name) for item in support):
         raise ValueError("The eligible support must be BF16 and exclude all attention gates")
@@ -258,7 +261,7 @@ def run(variant: str) -> None:
         logger.info("Preserving %d frozen tensors with donor dtype differences at %s", len(different), source)
     logger.info("Verified parent checkpoint layouts, with %d supported tensors for %s", len(support), variant)
 
-    blocks = {}
+    blocks: dict[str, BlockAudit] = {}
     output = prefix_join(ROOT, variant)
     audit = export_constrained(
         base,
@@ -269,7 +272,7 @@ def run(variant: str) -> None:
         partial(transform, october, arm, recipe, salient, blocks),
         resume_incomplete=True,
     )
-    if sum(item["changed_scalars"] for item in blocks.values()) != audit["changed_elements"]:
+    if sum(item.changed_scalars for item in blocks.values()) != audit["changed_elements"]:
         raise ValueError("Per-block change counts disagree with independent checkpoint readback")
     components = {}
     for name, (shape, _) in layout.items():
@@ -279,10 +282,10 @@ def run(variant: str) -> None:
         counts["scalars"] += torch.Size(shape).numel()
     for block, item in blocks.items():
         key = ".".join(block.split(":")[0].split(".")[3:-1])
-        components[key]["changed_scalars"] += item["changed_scalars"]
+        components[key]["changed_scalars"] += item.changed_scalars
     audit.update(
         variant=variant,
-        blocks=blocks,
+        blocks={name: asdict(block) for name, block in blocks.items()},
         components=components,
         donor_path=OCT05.path,
         donor_revision=OCT05.revision,

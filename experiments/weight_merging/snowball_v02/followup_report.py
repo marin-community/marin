@@ -5,10 +5,7 @@
 
 import json
 import logging
-import math
-import time
 
-from evalrecords.records import RunStatus, read_record, record_path
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
@@ -17,7 +14,16 @@ from experiments.weight_merging.snowball_v02.lean_merge import DIVERGENCE
 from experiments.weight_merging.snowball_v02.lean_protocol import MODES, PROTOCOL_REVISION
 from experiments.weight_merging.snowball_v02.lean_protocol import RECORDS as LEAN_RECORDS
 from experiments.weight_merging.snowball_v02.merge import ROOT
-from experiments.weight_merging.snowball_v02.report import EXPECTED_TRIALS, archive_trials, bootstrap, cell
+from experiments.weight_merging.snowball_v02.report import (
+    EXPECTED_TRIALS,
+    RunIndex,
+    bootstrap,
+    cell,
+    december_index,
+    eligible_delta,
+    verified_score,
+    wait_for_run_indexes,
+)
 
 LEAN_TRIALS = {"minif2f-compiler-avg8": 244 * 8, "proofnet-verified-compiler-avg8": 365 * 8, "minif2f-avg8": 244 * 8}
 EXPECTED = {**EXPECTED_TRIALS, **LEAN_TRIALS}
@@ -30,50 +36,22 @@ HEADINGS = {
     "proofnet-verified-compiler-avg8": "ProofNet-Verified compiler",
     "minif2f-avg8": "miniF2F one reply",
 }
-logger = logging.getLogger(__name__)
 
 
-def load_launch(path: str) -> dict | list | None:
-    source = StoragePath(path)
-    return json.loads(source.read_text()) if source.exists() else None
-
-
-def run_index(variant: str) -> dict[str, tuple[str, str]]:
-    groups = load_launch(prefix_join(RECORDS, f"launch/{variant}.json")) or []
+def run_index(variant: str) -> RunIndex:
+    runs = december_index(variant)
     if variant == "control" or variant.startswith("lean-"):
         for mode in MODES:
-            group = load_launch(prefix_join(LEAN_RECORDS, f"launch/{variant}-{mode}.json"))
-            if group is not None:
+            path = StoragePath(prefix_join(LEAN_RECORDS, f"launch/{variant}-{mode}.json"))
+            if path.exists():
+                group = json.loads(path.read_text())
                 if group["protocol_revision"] != PROTOCOL_REVISION:
                     raise ValueError(f"Unexpected Lean protocol for {variant} {mode}")
-                groups.append(group)
-    return {name: (group["records_prefix"], run_id) for group in groups for name, run_id in group["runs"].items()}
+                runs.update({name: (group["records_prefix"], run_id) for name, run_id in group["runs"].items()})
+    return runs
 
 
-def wait_for_sealed() -> dict:
-    pending = {"control", *FOLLOWUP_VARIANTS}
-    sealed = {}
-    while pending:
-        for variant in sorted(pending):
-            runs = run_index(variant)
-            families = EXPECTED if variant == "control" or variant.startswith("lean-") else EXPECTED_TRIALS
-            if runs.keys() != families.keys():
-                continue
-            urls = {name: record_path(prefix, run_id) for name, (prefix, run_id) in runs.items()}
-            if not all(StoragePath(url).exists() for url in urls.values()):
-                continue
-            for name, url in urls.items():
-                if read_record(url).status != RunStatus.SUCCEEDED:
-                    raise ValueError(f"{variant} {name} has a failed terminal evaluation")
-            sealed[variant] = runs
-            pending.remove(variant)
-            logger.info("%s sealed %d benchmark records", variant, len(runs))
-        if pending:
-            time.sleep(60)
-    return sealed
-
-
-def table(index: dict, variants: tuple[str, ...], targets: tuple[str, ...]) -> list[str]:
+def table(index: dict[str, RunIndex], variants: tuple[str, ...], targets: tuple[str, ...]) -> list[str]:
     families = (*targets, *(family for family in EXPECTED_TRIALS if family not in targets))
     headings = ("Variant", "Changed fraction", *(HEADINGS[family] for family in families))
     rows = ["| " + " | ".join(headings) + " |", "|---|" + "---:|" * (len(headings) - 1)]
@@ -89,10 +67,7 @@ def table(index: dict, variants: tuple[str, ...], targets: tuple[str, ...]) -> l
         for family in families:
             prefix, run_id = index[variant][family]
             expected = EXPECTED[family]
-            trials, canonical = archive_trials(prefix, run_id, family, expected=expected)
-            score = bootstrap(trials, None)
-            if not math.isclose(score.value, canonical, abs_tol=1e-10):
-                raise ValueError(f"Policy metric mismatch for {run_id}")
+            trials, score = verified_score(prefix, run_id, family, expected)
             if variant == "control":
                 baseline[family] = trials
                 scores.append(cell(score, None, expected))
@@ -101,11 +76,7 @@ def table(index: dict, variants: tuple[str, ...], targets: tuple[str, ...]) -> l
                 deltas[family] = paired
                 scores.append(cell(score, paired, expected))
         rows.append("| " + " | ".join((variant, f"{changed:.4f}%", *scores)) + " |")
-        if (
-            deltas
-            and any(deltas[name].low > 0 for name in targets)
-            and all(delta.high >= 0 for delta in deltas.values())
-        ):
+        if eligible_delta(deltas, targets):
             eligible.append((tuple(deltas[name].value for name in targets), variant))
     recommendation = (
         f"Advance **{max(eligible)[1]}**." if eligible else "None beats noise while meeting the retention check."
@@ -116,7 +87,13 @@ def table(index: dict, variants: tuple[str, ...], targets: tuple[str, ...]) -> l
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     configure_coreweave_s3()
-    index = wait_for_sealed()
+    index = wait_for_run_indexes(
+        {
+            variant: set(EXPECTED if variant == "control" or variant.startswith("lean-") else EXPECTED_TRIALS)
+            for variant in ("control", *FOLLOWUP_VARIANTS)
+        },
+        run_index,
+    )
     divergence = json.loads(StoragePath(DIVERGENCE).read_text())
     knowledge = tuple(variant for variant in FOLLOWUP_VARIANTS if variant.startswith("m1-"))
     lean = tuple(variant for variant in FOLLOWUP_VARIANTS if variant.startswith("lean-"))

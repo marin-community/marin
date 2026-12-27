@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Replay the #152 evaluation harness from its original pinned source checkout."""
+"""Replay the Lean evaluation harness from marin-community/marin-logbooks issue 152."""
 
 import argparse
 import importlib
@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.provenance import Provenance
 
 PROTOCOL_REVISION = "04b4b3951d46d456e0d53ce276b7954e9266efc4"
 CHECKPOINTS = "s3://marin-rno2a/marin/checkpoints/snowball/v02-merge-20261226"
@@ -46,6 +47,9 @@ def checkpoint(variant: str) -> str:
 
 
 def run(variant: str, mode: str) -> None:
+    commit = Provenance.capture().base_commit
+    if len(commit) < 10 or not PROTOCOL_REVISION.startswith(commit):
+        raise ValueError("Lean evaluation requires the pinned harness checkout")
     launcher = importlib.import_module("experiments.lean_snowball.launch_evals")
     model_file, evaluation_file, eval_names = MODES[mode]
     model = yaml.safe_load((PROTOCOL_ROOT / model_file).read_text())
@@ -60,7 +64,13 @@ def run(variant: str, mode: str) -> None:
     settings = yaml.safe_load((PROTOCOL_ROOT / evaluation_file).read_text())
     # Two concurrent compiler suites share one H100x8 replica, whose proxy allows 64 requests.
     for name in eval_names:
-        settings["evaluations"][name]["run"]["concurrency"] = 24 if mode == "compiler" else 32
+        settings["evaluations"][name]["run"]["concurrency"] = 24 if mode == "compiler" else 8
+    if mode == "one-reply":
+        settings["evaluations"]["minif2f-avg8"]["run"]["task_machine"] = {
+            "backend": "local",
+            "cpus": 4,
+            "memory_mb": 8192,
+        }
     with tempfile.TemporaryDirectory(prefix="snowball-lean-config-") as directory:
         model_config = Path(directory) / "model.yaml"
         eval_config = Path(directory) / "evaluations.yaml"
@@ -70,13 +80,14 @@ def run(variant: str, mode: str) -> None:
             model_config=model_config,
             evaluation_config=eval_config,
             eval_names=eval_names,
-            run_id=f"sv02m-{variant}-{mode}",
+            run_id=f"sv02m-{variant}-{mode}" if mode == "compiler" else f"sv02m-{variant}-{mode}-local",
             records_prefix=RECORDS,
             instances=1,
         )
         batch = launcher.prepare_evaluation_batch(spec)
     manifest = {
         "protocol_revision": PROTOCOL_REVISION,
+        "grader_backend": "local",
         "records_prefix": batch.records_prefix,
         "runs": {
             name: evaluation.identity.run_id for name, evaluation in zip(eval_names, batch.evaluations, strict=True)

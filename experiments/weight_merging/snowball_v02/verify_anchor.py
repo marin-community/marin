@@ -16,7 +16,7 @@ from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from experiments.weight_merging.snowball_v02.merge import ROOT, V02, wait_for_artifact
+from experiments.weight_merging.snowball_v02.merge import CONTROL_AUDIT, V02, wait_for_artifact
 
 VERIFY_BUFFER = 32 * 1024 * 1024
 
@@ -60,7 +60,7 @@ def main() -> None:
     with ThreadPoolExecutor(8) as executor:
         verified = dict(executor.map(verify, entries))
     payload = {"model": config.location, "revision": V02.revision, "files": verified}
-    StoragePath(prefix_join(ROOT, "provenance/control.json")).write_text(json.dumps(payload, indent=2))
+    StoragePath(CONTROL_AUDIT).write_text(json.dumps(payload, indent=2))
     logging.info("Verified byte-identical control across %d Hub files", len(verified))
 
 

@@ -9,6 +9,7 @@ import logging
 import math
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -19,7 +20,14 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.weight_merging.snowball_v02.evaluate import EVALUATION_TRIALS, EVALUATIONS, RECORDS
-from experiments.weight_merging.snowball_v02.merge import ACTIVE_EXPERTS, RECIPES, ROOT, V02, wait_for_artifact
+from experiments.weight_merging.snowball_v02.merge import (
+    ACTIVE_EXPERTS,
+    CONTROL_AUDIT,
+    RECIPES,
+    ROOT,
+    V02,
+    wait_for_artifact,
+)
 
 EXPECTED_TRIALS = EVALUATION_TRIALS
 METHODS = {
@@ -38,6 +46,7 @@ BOOTSTRAPS = 10000
 BOOTSTRAP_BATCH = 100
 type Trial = tuple[str, str, int]
 type Trials = dict[Trial, tuple[float, float]]
+type RunIndex = dict[str, tuple[str, str]]
 logger = logging.getLogger(__name__)
 
 
@@ -51,6 +60,7 @@ class Estimate:
 
 
 def archive_trials(prefix: str, run_id: str, family: str, *, expected: int | None = None) -> tuple[Trials, float]:
+    """Load scored trials and the archive's published primary metric for comparison."""
     record = read_record(record_path(prefix, run_id))
     if record.status != RunStatus.SUCCEEDED or not record.results_path.startswith("s3://marin-rno2a/"):
         raise ValueError(f"{run_id} lacks a succeeded rno2a evaluation record")
@@ -114,34 +124,55 @@ def read_json(url: str) -> dict | list:
     return json.loads(StoragePath(url).read_text())
 
 
-def wait_for_records(variants: tuple[str, ...]) -> None:
-    wait_for_artifact(prefix_join(ROOT, "provenance/control.json"))
-    pending = set(variants)
+def december_index(variant: str) -> RunIndex:
+    url = prefix_join(RECORDS, f"launch/{variant}.json")
+    if not StoragePath(url).exists():
+        return {}
+    return {
+        name: (group["records_prefix"], run_id) for group in read_json(url) for name, run_id in group["runs"].items()
+    }
+
+
+def wait_for_run_indexes(expected: dict[str, set[str]], load_index: Callable[[str], RunIndex]) -> dict[str, RunIndex]:
+    pending = set(expected)
+    sealed = {}
     while pending:
         for variant in sorted(pending):
-            launch_url = prefix_join(RECORDS, f"launch/{variant}.json")
-            if not StoragePath(launch_url).exists():
+            index = load_index(variant)
+            if index.keys() != expected[variant]:
                 continue
-            records = {
-                name: record_path(group["records_prefix"], run_id)
-                for group in read_json(launch_url)
-                for name, run_id in group["runs"].items()
-            }
-            if records.keys() != set(EVALUATIONS):
-                continue
-            if not all(StoragePath(url).exists() for url in records.values()):
+            urls = {name: record_path(prefix, run_id) for name, (prefix, run_id) in index.items()}
+            if not all(StoragePath(url).exists() for url in urls.values()):
                 continue
             failed = {
                 name: record.status
-                for name, url in records.items()
+                for name, url in urls.items()
                 if (record := read_record(url)).status != RunStatus.SUCCEEDED
             }
             if failed:
                 raise ValueError(f"{variant} has failed evaluation records: {failed}")
+            sealed[variant] = index
             pending.remove(variant)
-            logger.info("%s has four succeeded evaluation records", variant)
+            logger.info("%s has %d succeeded evaluation records", variant, len(index))
         if pending:
             time.sleep(60)
+    return sealed
+
+
+def verified_score(prefix: str, run_id: str, family: str, expected: int) -> tuple[Trials, Estimate]:
+    trials, canonical = archive_trials(prefix, run_id, family, expected=expected)
+    score = bootstrap(trials, None)
+    if not math.isclose(score.value, canonical, abs_tol=1e-10):
+        raise ValueError(f"{run_id} does not reproduce the canonical metric")
+    return trials, score
+
+
+def eligible_delta(deltas: dict[str, Estimate], targets: tuple[str, ...]) -> bool:
+    return (
+        bool(deltas)
+        and any(deltas[name].low > 0 for name in targets)
+        and all(delta.high >= 0 for delta in deltas.values())
+    )
 
 
 def summarize(variants: tuple[str, ...]) -> str:
@@ -152,14 +183,11 @@ def summarize(variants: tuple[str, ...]) -> str:
     sources = []
     control = {}
     candidates = []
-    verified = read_json(prefix_join(ROOT, "provenance/control.json"))
+    verified = read_json(CONTROL_AUDIT)
     if verified["revision"] != V02.revision or len(verified["files"]) != 50:
         raise ValueError("The control byte verification does not match the pinned checkpoint")
     for variant in ("control", *variants):
-        launch = read_json(prefix_join(RECORDS, f"launch/{variant}.json"))
-        run_index = {
-            name: (group["records_prefix"], run_id) for group in launch for name, run_id in group["runs"].items()
-        }
+        run_index = december_index(variant)
         changed = (
             0.0
             if variant == "control"
@@ -169,10 +197,7 @@ def summarize(variants: tuple[str, ...]) -> str:
         deltas = {}
         for family in EVALUATIONS:
             prefix, run_id = run_index[family]
-            trials, canonical = archive_trials(prefix, run_id, family)
-            score = bootstrap(trials, None)
-            if not math.isclose(score.value, canonical, abs_tol=1e-10):
-                raise ValueError(f"{run_id} does not reproduce the canonical policy metric")
+            trials, score = verified_score(prefix, run_id, family, EXPECTED_TRIALS[family])
             delta = None
             if variant == "control":
                 control[family] = trials
@@ -180,11 +205,7 @@ def summarize(variants: tuple[str, ...]) -> str:
                 delta = bootstrap(trials, control[family])
                 deltas[family] = delta
             cells.append(cell(score, delta, EXPECTED_TRIALS[family]))
-        if (
-            deltas
-            and any(deltas[name].low > 0 for name in EVALUATIONS[:2])
-            and all(delta.high >= 0 for delta in deltas.values())
-        ):
+        if eligible_delta(deltas, EVALUATIONS[:2]):
             candidates.append((deltas["genomeqa"].value, deltas["gpqa-diamond"].value, variant))
         table.append(f"| {variant} | {METHODS[variant]} | {changed:.4f}% | " + " | ".join(cells) + " |")
         sources.append(f"- **{variant}** " + ", ".join(f"`{run_index[name][1]}`" for name in EVALUATIONS))
@@ -227,7 +248,8 @@ def main() -> None:
     configure_coreweave_s3()
     variants = tuple(args.variants or RECIPES)
     if args.wait:
-        wait_for_records(("control", *variants))
+        wait_for_artifact(CONTROL_AUDIT)
+        wait_for_run_indexes({variant: set(EVALUATIONS) for variant in ("control", *variants)}, december_index)
     report = summarize(variants)
     StoragePath(prefix_join(RECORDS, "RESULTS.md")).write_text(report)
     for line in report.splitlines():

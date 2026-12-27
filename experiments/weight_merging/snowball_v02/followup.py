@@ -11,7 +11,7 @@ from pathlib import Path
 
 import torch
 from huggingface_hub import hf_hub_download
-from marin.merging.checkpoint import CheckpointReader
+from marin.merging.checkpoint import CheckpointReader, checkpoint_headers
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
 
@@ -22,7 +22,6 @@ from experiments.weight_merging.snowball_v02.merge import (
     OCT05,
     ROOT,
     V02,
-    checkpoint_headers,
     tensor_layout,
     wait_for_artifact,
 )
@@ -32,12 +31,14 @@ ADAPTIVE_REPO = "open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-08-2026
 ADAPTIVE_REVISION = "2fb31748eed37435c7472e80f81f34e306b2fa7a"
 ADAPTIVE_PATH = "provenance/campaign4/adaptive-delta-08.json"
 SERIAL_SUPPORT = 0.095
+SERIAL_ISO_KEEP = 0.50
 ADAPTIVE_SCALE = {"adaptive-100": 0.50, "adaptive-125": 0.625, "adaptive-08": 1.0}
 FAMILIES = (*ADAPTIVE_SCALE, "serial-iso")
+TRACKS = ("m1", "lean")
 
 
 class RebasedDonor:
-    """Expose the anchor plus an exact task vector through the recipe's tensor interface."""
+    """Expose the recipient-relative donor in the dtype required by the published recipe."""
 
     def __init__(self, base: CheckpointReader, finish: CheckpointReader, start: CheckpointReader, dtype: torch.dtype):
         self.base = base
@@ -75,7 +76,7 @@ def serial_recipe(headers: dict, variant: str) -> dict:
         "support": [asdict(support) for support in routed_support(headers, cap=SERIAL_SUPPORT, seed=0)],
         "support_cap": SERIAL_SUPPORT,
         "change_cap": SERIAL_SUPPORT,
-        "parameters": {"method": "serial_iso", "keep": 0.50},
+        "parameters": {"method": "serial_iso", "keep": SERIAL_ISO_KEEP},
         "stages": [
             {
                 "output": prefix_join(ROOT, f"intermediate/{variant}"),
@@ -89,7 +90,7 @@ def serial_recipe(headers: dict, variant: str) -> dict:
                     "seed": 0,
                 },
             },
-            {"parameters": {"method": "iso", "keep": 0.50}},
+            {"parameters": {"method": "iso", "keep": SERIAL_ISO_KEEP}},
         ],
     }
 
@@ -132,7 +133,7 @@ def run(track: str, family: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("track", choices=("m1", "lean"))
+    parser.add_argument("track", choices=TRACKS)
     parser.add_argument("family", choices=FAMILIES)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
