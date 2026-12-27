@@ -81,7 +81,7 @@ def main() -> None:
         p = f"params/{stack}/stacked"
 
         # Run 3's norms use the linear gain function: the gain is the weight.
-        def gain(name):
+        def gain(name, p=p):
             return read_array(args.checkpoint, f"{p}/{name}/weight")
 
         g_mlp = gain("rms_mlp")
