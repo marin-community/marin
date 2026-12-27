@@ -38,6 +38,7 @@ try:
 except ModuleNotFoundError:
     from jax.experimental.shard_map import shard_map
 from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
+from levanter.grug._moe.common import MoeImplementation, resolve_moe_implementation
 from levanter.grug.attention import (
     AttentionMask,
     RotaryConfig,
@@ -55,7 +56,6 @@ from levanter.grug.grug_moe import (
     OverlapParamGather,
     moe_mlp,
 )
-from levanter.grug._moe.common import MoeImplementation, resolve_moe_implementation
 from levanter.grug.loss import BlockSizes, fused_linear_softmax_cross_entropy_loss
 from levanter.grug.mxfp8 import ExpertMxfp8, mx_dense
 from levanter.grug.sharding import unshard
@@ -135,6 +135,13 @@ _LAYER_KNOB_PREFIX = "attn_res_knob_"
 # most recent keys; at the one probe ``spot`` every layer reports its AttnRes inputs and sublayer outputs, the final
 # AttnRes its sources, gate and mix, and the head its input and the lm_head columns of ``spot_token_ids``.
 PROBE_STAT = f"{_LAYER_KNOB_PREFIX}probe_"
+ACTIVATION_PROBE = False
+"""Set by ``activation_probe``: every layer also reports its attention and MLP inputs, before and after the input
+norm, as full ``[B, S, D]`` tensors (the ``ACT_*`` stats, ``<name>_L<layer>`` in an AttnRes forward's metrics)."""
+ACT_ATTN_PRE = f"{_LAYER_KNOB_PREFIX}act_attn_pre"
+ACT_MLP_PRE = f"{_LAYER_KNOB_PREFIX}act_mlp_pre"
+ACT_ATTN_IN = f"{_LAYER_KNOB_PREFIX}act_attn_in"
+ACT_MLP_IN = f"{_LAYER_KNOB_PREFIX}act_mlp_in"
 ATTN_PROBE_STAT = f"{PROBE_STAT}attn"
 ATTN_PROBE_KEYS = 2048
 
@@ -3684,6 +3691,8 @@ class Block(eqx.Module):
             )
         if self.sconv_attn is not None:
             out = self.sconv_attn(out, _sconv_segment_ids(mask))
+        if ACTIVATION_PROBE:
+            stats = {**stats, ACT_ATTN_PRE: h, ACT_ATTN_IN: attn_in}
         return out, stats
 
     def mlp_branch(
@@ -3750,6 +3759,8 @@ class Block(eqx.Module):
             )
         if self.sconv_mlp is not None:
             out = self.sconv_mlp(out, _sconv_segment_ids(mask))
+        if ACTIVATION_PROBE:
+            stats = {**stats, ACT_MLP_PRE: h, ACT_MLP_IN: normed}
         return out, stats
 
     @named_call
