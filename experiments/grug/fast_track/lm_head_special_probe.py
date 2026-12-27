@@ -25,6 +25,7 @@ SPECIALS = list(range(128000, 128016))
 RESERVED = list(range(128050, 128256))
 ORDINARY = [220, 13, 198, 842, 1781, 4320, 5507, 27, 366]
 NEIGHBORS = 6
+VOCAB = 128256
 
 
 def unit(x: np.ndarray) -> np.ndarray:
@@ -67,7 +68,10 @@ def main() -> None:
     params = [k for k in relevant if k.startswith("params/")]
     for key in params:
         table = read_array(args.checkpoint, key).astype(np.float32)
-        vocab_axis = int(np.argmax([s == len(tok) or s >= 128256 for s in table.shape]))
+        if not any(s >= VOCAB for s in table.shape):
+            print(f"{key}: shape {table.shape}, no vocab axis; skipped", flush=True)
+            continue
+        vocab_axis = next(axis for axis, s in enumerate(table.shape) if s >= VOCAB)
         table = np.moveaxis(table, vocab_axis, 0).reshape(table.shape[vocab_axis], -1)
         leaf = key.split("/")[-1]
         nu_keys = [k for k in relevant if not k.startswith("params/") and k.endswith("/" + leaf) and "nu" in k]
