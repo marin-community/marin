@@ -11,6 +11,14 @@ reviewed SAMPLE/FULL campaigns and artifact outputs.
 from a FULL campaign's admitted corpus. The definition records selection policy,
 and the lock pins source manifests and the version used by the RL launcher.
 
+## Candidate queue
+
+[CANDIDATES.md](CANDIDATES.md) is the ingest queue: sources with a per-row data
+license verdict, a disposition (`train`, `decontamination`, `banned`) and the
+environment key that grades them. A row is not a declaration; a worker turns it
+into one following [Adding a dataset](datasets/README.md#adding-a-dataset). The
+suite re-derives every verdict from `finestore.rl.licenses`.
+
 ## EvalLite
 
 [EvalLite](../../../docs/references/task-curation.md#evallite) is a heldout panel

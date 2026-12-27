@@ -84,6 +84,13 @@ installed. A family vendors upstream scorers under `datasets/<family>/scorers/`,
 and its converter packages the files into each task. Bump the recipe version
 when converter or bundled scorer code changes.
 
+## Chip-design and simulator families
+
+[`CANDIDATES.md`](../CANDIDATES.md) queues the chip-design and scientific-simulator sources;
+their environments are declared in [`../datasets/environments.py`](../datasets/environments.py) and
+registered in `BUILDABLE_ENVIRONMENTS`, so `--identity` accepts their prefixes like any other
+buildable environment.
+
 ## Building
 
 ```bash
