@@ -130,7 +130,7 @@ def stop_marker(out_root: str, root: str) -> StoragePath:
 
 
 def stop_requested(arguments) -> bool:
-    """True when this root's control marker exists, so it stops claiming after the shard it holds."""
+    """Drain after the current shard when the claimant or route marker exists."""
     return stop_marker(arguments.out_root, str(iris_ctx().job_id)).exists() or (
         arguments.route_stop_marker is not None and StoragePath(arguments.route_stop_marker).exists()
     )

@@ -69,6 +69,7 @@ DISCARD_SPIKE = 6
 INVENTORY_ATTEMPTS = 3
 REGIONAL_RESERVATION_TTL = 15 * 60
 DISCARD_RUNNER = re.compile(r"Discarding offline Daytona sandbox=\S+ runner_id=(\S+)")
+CLAIMANT_ACCOUNT = re.compile(rf"/{re.escape(OWNER)}/feeder-[^/]+/feeder-[^/]+-(rl|data)-[0-9a-f]{{12}}/")
 AUTH_ERRORS = {Code.UNAUTHENTICATED, Code.PERMISSION_DENIED}
 ACTIVE_STATES = (JobState.PENDING, JobState.BUILDING, JobState.RUNNING)
 
@@ -230,7 +231,7 @@ def offline_discards(log: LogClient, now: int) -> tuple[dict[str, float], Counte
     for row in rows:
         if match := DISCARD_RUNNER.search(str(row["data"])):
             counts[match[1]] += 1
-            claimant = re.match(r"/benfeuer/feeder-[^/]+/feeder-[^/]+-(rl|data)-[0-9a-f]{12}/", row["key"])
+            claimant = CLAIMANT_ACCOUNT.match(row["key"])
             if claimant:
                 accounts[Account(claimant[1])] += 1
     return {runner: count * 3600 / DISCARD_WINDOW for runner, count in counts.items()}, accounts
@@ -305,53 +306,21 @@ def record(directory: StoragePath, kind: str, data: dict, *, dry_run: bool) -> N
     print(json.dumps({"kind": kind, "dry_run": dry_run, **payload}, sort_keys=True), flush=True)
 
 
-def run_pass(
-    client: IrisClient,
-    log: LogClient,
+def reconcile_queues(
     config: dict,
     routes: tuple[Route, ...],
+    handed_off: set[Route],
+    rates: dict[str, float],
     directory: StoragePath,
-    rate_window: list[RateSample],
-    saturation: dict[str, float],
     *,
     dry_run: bool,
-    cluster: str,
-    parent: JobName,
-    shared: StoragePath,
-    max_streams: int | None,
     pilot_sources: frozenset[str],
-    legacy_reserved: dict[Account, int],
     lease: DistributedLease | None,
-) -> None:
-    now = int(time.time())
-    sample = None
-    sample_path = shared / HUBLOT_SAMPLE_FILE
-    if cluster == "cw-rno2a":
-        try:
-            sample = hublot_sample()
-        except httpx.HTTPError:
-            logger.warning("Hublot overview is unavailable")
-        if sample is not None and not dry_run:
-            sample_path.write_text(json.dumps(asdict(sample)))
-    elif sample_path.exists():
-        sample = RateSample(**json.loads(sample_path.read_text()))
-    if sample is not None and (not rate_window or sample.refreshed_at > rate_window[-1].refreshed_at):
-        rate_window[:] = [*rate_window[-1:], sample]
-    rates = rate_between(*rate_window) if len(rate_window) == 2 else {}
-    headroom = asyncio.run(daytona_headroom())
-    available = headroom.copy()
-    discards, org_discards = offline_discards(log, now)
-    spiking = {account for account in ACCOUNTS if org_discards[account] >= DISCARD_SPIKE}
-    queue_root = config["queue_root"]
+) -> dict[str, QueueRunway]:
+    """Read approved queue runway and publish a pending manifest when work runs low."""
     feeder = config["feeder"]
-    out_root = feeder["out_root"]
-    coverage_uri = feeder["coverage_receipt"]
-    coverage = json.loads(StoragePath(coverage_uri).read_text())
-    active_jobs = [job for state in ACTIVE_STATES for job in client.list_jobs(prefix=f"{parent}/", state=state)]
-    all_routes = (Route(**entry) for entry in feeder["routes"])
-    jobs = {route: owned_jobs(active_jobs, route, parent) for route in all_routes}
-    handoff_marker = shared / HANDOFF_188_FILE
-    handed_off = {route for route in routes if route.handoff} if handoff_marker.exists() else set()
+    queue_root = config["queue_root"]
+    coverage = json.loads(StoragePath(feeder["coverage_receipt"]).read_text())
     queue_reports: dict[str, QueueRunway] = {}
     for teacher in dict.fromkeys(route.teacher for route in routes):
         entry = feeder["queues"][teacher]
@@ -406,6 +375,65 @@ def run_pass(
             rate,
             0.0 if queue_report.unclaimed_tasks == 0 else hours,
         )
+    return queue_reports
+
+
+def run_pass(
+    client: IrisClient,
+    log: LogClient,
+    config: dict,
+    routes: tuple[Route, ...],
+    directory: StoragePath,
+    rate_window: list[RateSample],
+    saturation: dict[str, float],
+    *,
+    dry_run: bool,
+    cluster: str,
+    parent: JobName,
+    shared: StoragePath,
+    max_streams: int | None,
+    pilot_sources: frozenset[str],
+    legacy_reserved: dict[Account, int],
+    lease: DistributedLease | None,
+) -> None:
+    now = int(time.time())
+    sample = None
+    sample_path = shared / HUBLOT_SAMPLE_FILE
+    if cluster == "cw-rno2a":
+        try:
+            sample = hublot_sample()
+        except httpx.HTTPError:
+            logger.warning("Hublot overview is unavailable")
+        if sample is not None and not dry_run:
+            sample_path.write_text(json.dumps(asdict(sample)))
+    elif sample_path.exists():
+        sample = RateSample(**json.loads(sample_path.read_text()))
+    if sample is not None and (not rate_window or sample.refreshed_at > rate_window[-1].refreshed_at):
+        rate_window[:] = [*rate_window[-1:], sample]
+    rates = rate_between(*rate_window) if len(rate_window) == 2 else {}
+    headroom = asyncio.run(daytona_headroom())
+    available = headroom.copy()
+    discards, org_discards = offline_discards(log, now)
+    spiking = {account for account in ACCOUNTS if org_discards[account] >= DISCARD_SPIKE}
+    queue_root = config["queue_root"]
+    feeder = config["feeder"]
+    out_root = feeder["out_root"]
+    coverage_uri = feeder["coverage_receipt"]
+    active_jobs = [job for state in ACTIVE_STATES for job in client.list_jobs(prefix=f"{parent}/", state=state)]
+    all_routes = (Route(**entry) for entry in feeder["routes"])
+    jobs = {route: owned_jobs(active_jobs, route, parent) for route in all_routes}
+    handoff_marker = shared / HANDOFF_188_FILE
+    handed_off = {route for route in routes if route.handoff} if handoff_marker.exists() else set()
+    queue_reports = reconcile_queues(
+        config,
+        routes,
+        handed_off,
+        rates,
+        directory,
+        dry_run=dry_run,
+        pilot_sources=pilot_sources,
+        lease=lease,
+    )
 
     # Count live streams' full allowances to cover starts and queued episodes.
     reserved = Counter[Account]()
@@ -541,6 +569,86 @@ def run_pass(
     )
 
 
+def run_controller(
+    args: argparse.Namespace, config: dict, routes: tuple[Route, ...], parent: JobName, shared: StoragePath
+) -> None:
+    """Run regional passes under the controller and shared admission leases."""
+    directory = shared / args.cluster
+    client = iris_ctx().client
+    log = LogClient.connect(_log_server_url(client))
+
+    def loop() -> None:
+        rate_window: list[RateSample] = []
+        if args.hublot_checkpoint:
+            checkpoint = json.loads(args.hublot_checkpoint.read_text())["end"]
+            rate_window.append(
+                RateSample(
+                    checkpoint["refresh"],
+                    {teacher: counts["indexed"] for teacher, counts in checkpoint["teachers"].items()},
+                )
+            )
+        saturation: dict[str, float] = {}
+        while True:
+            try:
+                admission = create_lock(str(shared / "admission.json"))
+                if args.dry_run or admission.try_acquire():
+                    try:
+                        with nullcontext() if args.dry_run else lease_refresh(admission):
+                            run_pass(
+                                client,
+                                log,
+                                config,
+                                routes,
+                                directory,
+                                rate_window,
+                                saturation,
+                                dry_run=args.dry_run,
+                                cluster=args.cluster,
+                                parent=parent,
+                                shared=shared,
+                                max_streams=args.max_streams_per_route,
+                                pilot_sources=frozenset(args.source or ()),
+                                legacy_reserved={Account.RL: args.legacy_rl_slots, Account.DATA: args.legacy_data_slots},
+                                lease=None if args.dry_run else admission,
+                            )
+                    finally:
+                        if not args.dry_run:
+                            admission.release()
+                else:
+                    logger.info("Another region is reading and reserving Daytona headroom")
+            except ConnectError as error:
+                if error.code in AUTH_ERRORS or args.once:
+                    raise
+                logger.warning("Feeder Iris/Finelog request failed (%s)", error.code)
+            except (InventoryChangedError, DaytonaConnectionError):
+                if args.once:
+                    raise
+                logger.warning("Daytona inventory unavailable this pass")
+            except httpx.TransportError:
+                if args.once:
+                    raise
+                logger.warning("Feeder could not reach Hublot")
+            if args.once:
+                return
+            time.sleep(args.interval)
+
+    try:
+        if args.dry_run:
+            loop()
+        else:
+            lease = create_lock(str(directory / "controller.json"))
+            if not lease.try_acquire():
+                raise RuntimeError("A feeder already owns the fleet")
+            try:
+                with lease_refresh(lease):
+                    loop()
+            finally:
+                lease.release()
+    finally:
+        log.close()
+        telemetry.shutdown()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -602,79 +710,7 @@ def main() -> None:
         parser.error("Unknown teacher or route selection for this cluster")
     if not str(job.job_id).startswith(f"/{OWNER}/feeder-") or not job.job_id.is_root:
         parser.error(f"Use a feeder-prefixed controller job in the {OWNER} namespace")
-    client = iris_ctx().client
-    log = LogClient.connect(_log_server_url(client))
-
-    def loop() -> None:
-        rate_window: list[RateSample] = []
-        if args.hublot_checkpoint:
-            checkpoint = json.loads(args.hublot_checkpoint.read_text())["end"]
-            rate_window.append(
-                RateSample(
-                    checkpoint["refresh"],
-                    {teacher: counts["indexed"] for teacher, counts in checkpoint["teachers"].items()},
-                )
-            )
-        saturation: dict[str, float] = {}
-        while True:
-            try:
-                admission = create_lock(str(shared / "admission.json"))
-                if args.dry_run or admission.try_acquire():
-                    try:
-                        with nullcontext() if args.dry_run else lease_refresh(admission):
-                            run_pass(
-                                client,
-                                log,
-                                config,
-                                routes,
-                                directory,
-                                rate_window,
-                                saturation,
-                                dry_run=args.dry_run,
-                                cluster=args.cluster,
-                                parent=job.job_id,
-                                shared=shared,
-                                max_streams=args.max_streams_per_route,
-                                pilot_sources=frozenset(args.source or ()),
-                                legacy_reserved={Account.RL: args.legacy_rl_slots, Account.DATA: args.legacy_data_slots},
-                                lease=None if args.dry_run else admission,
-                            )
-                    finally:
-                        if not args.dry_run:
-                            admission.release()
-                else:
-                    logger.info("Another region is reading and reserving Daytona headroom")
-            except ConnectError as error:
-                if error.code in AUTH_ERRORS or args.once:
-                    raise
-                logger.warning("Feeder Iris/Finelog request failed (%s)", error.code)
-            except (InventoryChangedError, DaytonaConnectionError):
-                if args.once:
-                    raise
-                logger.warning("Daytona inventory unavailable this pass")
-            except httpx.TransportError:
-                if args.once:
-                    raise
-                logger.warning("Feeder could not reach Hublot")
-            if args.once:
-                return
-            time.sleep(args.interval)
-
-    try:
-        if args.dry_run:
-            loop()
-        else:
-            lease = create_lock(str(directory / "controller.json"))
-            if not lease.try_acquire():
-                raise RuntimeError("A feeder already owns the fleet")
-            try:
-                with lease_refresh(lease):
-                    loop()
-            finally:
-                lease.release()
-    finally:
-        log.close()
-        telemetry.shutdown()
+    run_controller(args, config, routes, job.job_id, shared)
 
 
 if __name__ == "__main__":

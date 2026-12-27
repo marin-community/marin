@@ -88,8 +88,8 @@ admission across controllers that share the RL and DATA accounts. Shellbox inven
 the 20% reserve. Region-specific reservation records cover feeder streams that have yet to
 allocate their sandboxes. During migration, the pilot also reserves known legacy commitments.
 
-Agree on ownership with the #155 lead and start with read-only passes. This example selects
-the West Mistral pilot route and accounts for two active DATA claimants of eight slots each.
+Agree on ownership with the #155 lead and start with read-only passes. Use `--legacy-rl-slots`
+and `--legacy-data-slots` for outstanding commitments outside the feeder.
 
 ```bash
 uv run iris --cluster=marin job run --target-cluster cw-us-west-01a \
@@ -99,14 +99,14 @@ uv run iris --cluster=marin job run --target-cluster cw-us-west-01a \
   --description 'Inspect West Mistral claimant capacity' --no-wait --secret-behavior isolate \
   --secret-ref secret/tasks/users/me/daytona --secret-ref secret/tasks/users/me/rl \
   -- python -m experiments.seed_rollouts.autobalance.feeder --cluster cw-us-west-01a \
-     --route mistral-west-0830 --source math_tir --legacy-data-slots 16 \
+     --route mistral-west-0830 \
      --max-streams-per-route 1 --once --dry-run
 ```
 
 For live claimants, use a distinct controller job name, inherit the normal claimant workload
-secrets from the controller, and omit `--once --dry-run`. The East pilot uses
-`cw-us-east-02a` and `--route mistral-east-4`. The RNO2A controller updates shared Hublot
-samples. During the pilot, a separate RNO2A CPU task can collect a sample using
+secrets from the controller, and omit `--once --dry-run`. Select regional routes with repeated
+`--route` arguments or teachers with repeated `--teacher` arguments. The RNO2A controller
+updates shared Hublot samples. A standalone RNO2A CPU task can collect a sample using
 `--cluster cw-rno2a --hublot-only`. The feeder calculates throughput from distinct Hublot index
 refreshes. It records launch plans, actions, and pass summaries under `log_root/feeder/<cluster>/`.
 Each action also emits a Finelog event. The Daytona client exposes runner assignment after
