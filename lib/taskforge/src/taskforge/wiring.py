@@ -110,10 +110,13 @@ class RelayEndpoint(EndpointSource):
         client = iris_ctx().client
         if client is None:
             raise RuntimeError("Iris client is unavailable inside the task")
-        endpoints = client.resolver_for_job(JobName.from_string(self.job)).resolve(self.model).endpoints
-        if not endpoints:
-            raise RuntimeError(f"GLM relay {self.job} has no registered endpoint for {self.model}")
-        url = endpoints[0].url.rstrip("/")
+        if self.job.startswith("/serve/"):
+            url = client.resolve_endpoint(self.job).rstrip("/")
+        else:
+            endpoints = client.resolver_for_job(JobName.from_string(self.job)).resolve(self.model).endpoints
+            if not endpoints:
+                raise RuntimeError(f"GLM relay {self.job} has no registered endpoint for {self.model}")
+            url = endpoints[0].url.rstrip("/")
         return GlmEndpoint(url if url.endswith("/v1") else f"{url}/v1", self.token, self.pool)
 
 
@@ -242,7 +245,8 @@ def build_resources(
         RolloutResource(
             verifiers.rollouts,
             partial(solver_turn, clients["solver"], sampling),
-            digest((inference["solver"].fingerprint(), sampling, execution)),
+            digest((inference["solver"].fingerprint(), inference["adversary"].fingerprint(), sampling, execution)),
+            adversary_model=partial(solver_turn, clients["adversary"], sampling),
         ),
         GradingResource(verifiers.grades, execution, fresh_engine),
         Clock(),

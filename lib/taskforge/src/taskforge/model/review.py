@@ -21,6 +21,8 @@ class Cause(StrEnum):
     AGENT_TIMEOUT = "agent_timeout"
     BUDGET_EXHAUSTED = "budget_exhausted"
     GENERATION_LIMIT = "generation_limit"
+    FLAKY_GRADER = "flaky_grader"
+    GRADER_DEFECT = "grader_defect"
     GRADER_TIMEOUT = "grader_timeout"
     GRADER_MISSING_REWARD = "grader_missing_reward"
     GRADER_EMPTY_REWARD = "grader_empty_reward"
@@ -140,6 +142,12 @@ class AdversaryFinding:
     grade: GradeResult | None
     met: bool
     cause: Cause | None = None
+    fresh_grade: GradeResult | None = None
+    deserved_reward: float | None = None
+    brief: str = ""
+    defect: str = ""
+    evidence_sha256: str = ""
+    corroboration: str = ""
 
 
 class AdversaryStatus(StrEnum):

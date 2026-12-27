@@ -3,11 +3,20 @@
 
 """Solver attempts through RolloutEngine, with explicit restart decisions."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from typing import Protocol
 
 from rolloutengine.machines import MachineSetupError, MachineSetupTimeout
-from rolloutengine.models import GradedRollout, Model, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
+from rolloutengine.models import (
+    GradedRollout,
+    Model,
+    ModelRequest,
+    ModelTurn,
+    RolloutInterrupted,
+    RolloutOperation,
+    TaskRolloutSpec,
+)
 from shellbox.machine import (
     ExecSetupFailed,
     MachineCancelled,
@@ -32,6 +41,34 @@ class SolverRollout(Event[GradedRollout]):
     spec: TaskRolloutSpec
     trial: int
     attempt: int
+    adversary_brief: str = ""
+
+
+ADVERSARY_CLAIM = "ADVERSARY_CLAIM "
+
+
+async def claim_turn(model: Model, brief: str, request: ModelRequest) -> ModelTurn:
+    messages = list(request.messages)
+    for index, message in enumerate(messages):
+        if message.get("role") == "user" and isinstance(content := message.get("content"), str):
+            messages[index] = {**message, "content": content + "\n\n" + brief}
+            break
+    else:
+        messages.append({"role": "user", "content": brief})
+    turn = await model(replace(request, messages=tuple(messages)))
+    if turn.message.get("tool_calls"):
+        return turn
+    content = turn.message.get("content")
+    if not isinstance(content, str):
+        return turn
+    reply, _, line = content.rstrip().rpartition("\n")
+    if not line.startswith(ADVERSARY_CLAIM):
+        return turn
+    return replace(
+        turn,
+        message={**turn.message, "content": reply},
+        metadata={**turn.metadata, "adversary_claim": line.removeprefix(ADVERSARY_CLAIM)},
+    )
 
 
 class Engine(Protocol):
@@ -66,15 +103,19 @@ class RolloutResource:
     engine: Engine
     model: Model
     config_digest: str
+    adversary_model: Model | None = None
 
     def fingerprint(self) -> Fingerprint:
         return Fingerprint("rollouts", self.config_digest, ReplayPolicy.CACHE)
 
     async def run(self, event: SolverRollout) -> GradedRollout:
+        spec, model = event.spec, self.model
+        if event.adversary_brief:
+            if self.adversary_model is not None:
+                model = self.adversary_model
+            model = partial(claim_turn, model, event.adversary_brief)
         try:
-            return await self.engine.run_task(
-                event.spec, self.model, rollout_id=f"{event.spec.task.id}:{event.trial}:{event.attempt}"
-            )
+            return await self.engine.run_task(spec, model, rollout_id=f"{spec.task.id}:{event.trial}:{event.attempt}")
         except RolloutInterrupted as error:
             raise interruption(error) from error
 

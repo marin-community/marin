@@ -300,10 +300,16 @@ async def one(
         checkpoints = CheckpointSink(sink, destination, WORKPIECE.dump_json(wp))
         log = EventLog(sink=checkpoints, replay_from=previous, replayable=replayable_grade)
         async with checkpoints.running():
+            relay = os.environ.get("GLM_RELAY_JOB")
+            key = (
+                (get_secret("GLM_API_KEY") or "unused")
+                if relay and relay.startswith("/serve/")
+                else require_secret("GLM_API_KEY")
+            )
             source = endpoint_source(
                 os.environ.get("GLM_BASE_URL"),
-                os.environ.get("GLM_RELAY_JOB"),
-                require_secret("GLM_API_KEY"),
+                relay,
+                key,
                 policy.setting("author.model", str),
                 policy.setting("provider.pool", str),
             )

@@ -24,7 +24,7 @@ from taskforge.lowering import (
     lowering_settings,
     requirements,
 )
-from taskforge.model.controls import Control
+from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Control
 from taskforge.model.llm import Message, Role
 from taskforge.model.proposal import render
 from taskforge.model.review import (
@@ -43,6 +43,7 @@ from taskforge.resources.env import WriteFiles
 from taskforge.resources.execution import close_resource
 from taskforge.resources.grading import GradeCandidate
 from taskforge.resources.rollouts import SolverRollout
+from taskforge.stages.adversary import run_claim
 from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
@@ -96,7 +97,12 @@ async def adversary_result(
     for retry in range(2):
         result = None
         try:
-            result = await run_adversary(ctx, workpiece, config, resources, spec, name)
+            if config.policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
+                result = await run_adversary(ctx, workpiece, config, resources, spec, name)
+            else:
+                names = config.policy.setting("adversary.roster", tuple)
+                async with ctx.scope(f"adversary:{name}"):
+                    result = await run_claim(ctx, resources, spec, name, -1 - names.index(name))
         except* Hold as error:
             result = AdversaryResult(name, AdversaryStatus.FAILED, (), failure_reasons(error))
         except* EnvironmentSetupFailed as error:

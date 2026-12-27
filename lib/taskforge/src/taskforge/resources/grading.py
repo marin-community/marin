@@ -24,6 +24,7 @@ class GradeCandidate(Event[GradeResult]):
     spec: TaskRolloutSpec
     candidate: Candidate
     fresh_verifier: bool = False
+    replay_attempt: int = 0
 
 
 @dataclass(frozen=True, slots=True)

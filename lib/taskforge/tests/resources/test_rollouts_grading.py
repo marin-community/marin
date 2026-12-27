@@ -57,12 +57,34 @@ from taskforge.effects.issues import EnvironmentSetupFailed, OutputBudgetExhaust
 from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import ToolResult as ToolReply
 from taskforge.harness.tools.grade import GradeTool
-from taskforge.lowering import LoweringSettings, requirements, rollout_engine
+from taskforge.lowering import LoweringSettings, lower, requirements, rollout_engine
 from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Candidate
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, candidate_turns, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
 from taskforge.stages.author import install_env
+
+
+async def test_exact_chat_grades_candidate_without_claim_metadata() -> None:
+    machines = ShellboxContext()
+    engine = rollout_engine(machines, command_timeout=None)
+    task = arithmetic_task()
+    spec = lower(task, LoweringSettings(machine_runtime(), rollout_limits()), machines)
+    claim = '{"defect":"false_accept","deserved_reward":0,"why":"candidate violates the required sum"}'
+
+    async def probe(request: ModelRequest) -> ModelTurn:
+        assert "ordinary candidate" in request.messages[-1]["content"]
+        return ModelTurn({"role": "assistant", "content": "12\nADVERSARY_CLAIM " + claim}, (), (), None, "stop")
+
+    resource = RolloutResource(engine, twelve, "claim-test", adversary_model=probe)
+    result = await resource.run(
+        SolverRollout(spec.model_copy(update={"trace": TraceMode.MESSAGES}), 0, 0, "Submit an ordinary candidate.")
+    )
+
+    assert result.grade.reward == 1
+    turn = result.rollout.conversations[0].steps[-1].turn
+    assert turn.message["content"] == "12"
+    assert turn.metadata["adversary_claim"] == claim
 
 
 def test_candidate_file_calls_do_not_collide_with_conversation_history() -> None:
