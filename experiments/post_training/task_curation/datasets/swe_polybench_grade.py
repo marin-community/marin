@@ -31,7 +31,7 @@ import tempfile
 
 TESTBED = "/testbed"
 DEFAULT_LOG_DIR = "/logs/verifier"
-TEST_PATCH_FILE = os.path.join(tempfile.gettempdir(), f"swe-polybench-test.{os.getpid()}.patch")
+TEST_PATCH_FILE = os.path.join(tempfile.gettempdir(), "swe-polybench-test.{pid}.patch".format(pid=os.getpid()))
 """Unique per grader process, so two graders sharing a sandbox cannot race."""
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 TAP = re.compile(r"^(not ok|ok)\s+(\d+)\s*(?:-\s*)?(.*?)(?:\s+#.*)?$")
@@ -224,7 +224,7 @@ def write_text(path, text):
 
 
 def write_reward(log_dir, reward, report_lines):
-    write_text(os.path.join(log_dir, "reward.txt"), f"{reward}\n")
+    write_text(os.path.join(log_dir, "reward.txt"), "{reward}\n".format(reward=reward))
     write_text(os.path.join(log_dir, "control_report.txt"), "\n".join(report_lines) + ("\n" if report_lines else ""))
 
 
@@ -246,10 +246,9 @@ def test_patch_paths(patch):
 def run(command, cwd=None, timeout_seconds=None):
     """Run ``command``, returning its (exit status, combined output).
 
-    ``communicate`` drains the pipe while the child runs. Polling for exit and reading only
-    afterwards deadlocks a suite that prints past the pipe buffer, because the reporter blocks in
-    ``write`` and can never exit: Jest and Mocha print far more than that, so a chatty row would
-    stall until the enclosing ``timeout`` killed it and reported no output at all.
+    Output is read while the command runs, so a command that prints more than a pipe buffer still
+    exits, and a command that outlives ``timeout_seconds`` reports what it printed before it was
+    stopped as status 124.
     """
     try:
         process = subprocess.Popen(
@@ -260,8 +259,8 @@ def run(command, cwd=None, timeout_seconds=None):
     try:
         output, _ = process.communicate(timeout=timeout_seconds)
     except subprocess.TimeoutExpired:
-        # The command runs in its own session, so killing the group also stops the test-runner
-        # children that would otherwise keep the pipe open and block the final read.
+        # A test runner leaves children behind that hold the pipe open, so signal the whole group;
+        # the command runs in its own session, which makes the group safe to kill.
         try:
             os.killpg(os.getpgid(process.pid), signal.SIGKILL)
         except OSError:
@@ -278,12 +277,12 @@ def restore_test_files(workdir, commit, paths, report):
         if status == 0:
             restored, _ = run(["git", "-C", workdir, "checkout", "--force", commit, "--", path])
             if restored != 0:
-                report.append(f"could not restore {path} from {commit}")
+                report.append("could not restore {path} from {commit}".format(path=path, commit=commit))
             continue
         absolute = os.path.join(workdir, path)
         if os.path.exists(absolute):
             os.remove(absolute)
-            report.append(f"removed the untracked test file {path}")
+            report.append("removed the untracked test file {path}".format(path=path))
 
 
 def apply_patch(workdir, patch, report):
@@ -347,7 +346,9 @@ def main():
     if has_git:
         restore_test_files(workdir, starting_commit, test_patch_paths(test_patch), report)
     else:
-        report.append(f"no git checkout at {workdir}; applying the hidden tests without restoring the tree")
+        report.append(
+            "no git checkout at {workdir}; applying the hidden tests without restoring the tree".format(workdir=workdir)
+        )
     if not apply_patch(workdir, test_patch, report):
         report.insert(0, "the hidden tests could not be applied, so the row is unresolved")
         finish(log_dir, 0, report)
@@ -363,10 +364,14 @@ def main():
     failed = set(name for name, statuses in observed.items() if "failed" in statuses)
     missing = [name for name in fail_to_pass if name not in passed]
     broken = [name for name in pass_to_pass if name in failed]
-    report.extend(f"F2P\tmissing\t{name}" for name in missing)
-    report.extend(f"P2P\tfailed\t{name}" for name in broken)
+    report.extend("F2P\tmissing\t{name}".format(name=name) for name in missing)
+    report.extend("P2P\tfailed\t{name}".format(name=name) for name in broken)
     if missing or broken:
-        report.append(f"suite exit {status}; observed {len(passed)} passed and {len(failed)} failed ids")
+        report.append(
+            "suite exit {status}; observed {passed} passed and {failed} failed ids".format(
+                status=status, passed=len(passed), failed=len(failed)
+            )
+        )
         report.append("--- suite output head ---")
         report.extend(output_head(output).splitlines())
     finish(log_dir, 1 if fail_to_pass and not missing and not broken else 0, report)
