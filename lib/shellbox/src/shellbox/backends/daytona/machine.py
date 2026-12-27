@@ -720,7 +720,9 @@ class DaytonaMachine(ProcessMachine):
 
     async def _poll_command(self, pidfile: str, completed: str) -> tuple[int, str]:
         """Read a detached command's exit code with short control calls instead of one long request."""
-        backoff = ExponentialBackoff(initial=COMMAND_POLL_SECONDS, maximum=COMMAND_POLL_SECONDS * 1.2, factor=1, jitter=0)
+        backoff = ExponentialBackoff(
+            initial=COMMAND_POLL_SECONDS, maximum=COMMAND_POLL_SECONDS * 1.2, factor=1, jitter=0
+        )
         pidfile, completed = shlex.quote(pidfile), shlex.quote(completed)
         # The exit trap writes the exit code before it removes the pidfile. A pidfile that names a dead
         # process next to an empty exit code means the command shell was killed, so no exit code will come.

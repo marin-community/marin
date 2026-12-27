@@ -76,7 +76,9 @@ def test_default_eligibility_threshold_is_min_500_or_source_tasks(tmp_path: Path
     assert TEACHER_MATRIX_MIN_TASKS == 500
     store = _make_store(tmp_path)
     large_src = "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL"
-    _insert_shard(store, shard_id="s_500_ds", mode="chat", teacher="deepseek-v4.1-flash-1214", source=large_src, n_tasks=1000)
+    _insert_shard(
+        store, shard_id="s_500_ds", mode="chat", teacher="deepseek-v4.1-flash-1214", source=large_src, n_tasks=1000
+    )
     _insert_shard(store, shard_id="s_500_gm", mode="chat", teacher="glm-5.3-awq-int4", source=large_src, n_tasks=1000)
     rows: list[tuple[str, str, str, str, float | None]] = [
         (f"k:{i}", "deepseek-v4.1-flash-1214", "chat", large_src, 1.0 if i < 300 else 0.0) for i in range(500)
@@ -100,12 +102,18 @@ def test_eligibility_cap_and_distinct_task_counting(tmp_path: Path) -> None:
     small_src = "ByteDance-Seed/BeyondAIME (fuzzed)"
 
     # Large source: 5,000 planned tasks -> threshold capped at min(2000, 5000) = 2000.
-    _insert_shard(store, shard_id="s_l_ds", mode="chat", teacher="deepseek-v4.1-flash-1214", source=large_src, n_tasks=5000)
+    _insert_shard(
+        store, shard_id="s_l_ds", mode="chat", teacher="deepseek-v4.1-flash-1214", source=large_src, n_tasks=5000
+    )
     _insert_shard(store, shard_id="s_l_gm", mode="chat", teacher="glm-5.3-awq-int4", source=large_src, n_tasks=5000)
-    _insert_shard(store, shard_id="s_l_mi", mode="chat", teacher="mistral-5-flash-preview", source=large_src, n_tasks=5000)
+    _insert_shard(
+        store, shard_id="s_l_mi", mode="chat", teacher="mistral-5-flash-preview", source=large_src, n_tasks=5000
+    )
 
     # Small source: 10 planned tasks -> threshold = min(2000, 10) = 10.
-    _insert_shard(store, shard_id="s_s_ds", mode="agentic", teacher="deepseek-v4.1-flash-1214", source=small_src, n_tasks=10)
+    _insert_shard(
+        store, shard_id="s_s_ds", mode="agentic", teacher="deepseek-v4.1-flash-1214", source=small_src, n_tasks=10
+    )
     _insert_shard(store, shard_id="s_s_gm", mode="agentic", teacher="glm-5.3-awq-int4", source=small_src, n_tasks=10)
 
     # Use min_tasks=20 to keep test fast while exercising both capped (5000 -> 20) and uncapped (10 -> 10).
@@ -117,7 +125,7 @@ def test_eligibility_cap_and_distinct_task_counting(tmp_path: Path) -> None:
     for i in range(19):
         rows.append((f"l:{i}", "glm-5.3-awq-int4", "chat", large_src, 1.0))
     rows.append(("l:19", "glm-5.3-awq-int4", "chat", large_src, None))
-    # Mistral on large_src: 15 distinct keys duplicated across chat+agentic (30 rows, only 15 distinct tasks) -> INELIGIBLE
+    # Mistral has 15 distinct keys across 30 chat and agentic rows, below the eligibility threshold.
     for i in range(15):
         rows.append((f"l:{i}", "mistral-5-flash-preview", "chat", large_src, 1.0))
         rows.append((f"l:{i}", "mistral-5-flash-preview", "agentic", large_src, 1.0))
@@ -159,7 +167,7 @@ def test_continuous_reward_ci_area_spread_sort_and_retired_teacher(tmp_path: Pat
     store = _make_store(tmp_path)
     # Two sources in the same area ("Math & Formal Proofs") with different active spreads:
     # - Goedel v3: DeepSeek 0.90, GLM 0.30 -> spread 0.60
-    # - BeyondAIME: DeepSeek 0.50, GLM 0.40, Hy4 (retired) 1.00 -> active spread 0.10 (Hy4 excluded from active spread/best)
+    # - BeyondAIME: DeepSeek 0.50 and GLM 0.40 give an active spread of 0.10. Hy4 is retired.
     src_wide = "Goedel v3"
     src_narrow = "ByteDance-Seed/BeyondAIME (fuzzed)"
     src_science = "EnvCommons/ADME"
@@ -189,7 +197,7 @@ def test_continuous_reward_ci_area_spread_sort_and_retired_teacher(tmp_path: Pat
     _insert_rollouts(store, rows)
 
     mat = store.get_teacher_matrix(min_tasks=500)
-    # Math & Formal Proofs comes before Science & Medicine; within Math, Goedel (spread 0.6) precedes BeyondAIME (spread 0.1).
+    # Math & Formal Proofs comes first. Within Math, Goedel (spread 0.6) precedes BeyondAIME (spread 0.1).
     ordered_sources = [s["source"] for s in mat["sources"]]
     assert ordered_sources == [src_wide, src_narrow, src_science]
 

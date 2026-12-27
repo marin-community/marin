@@ -1314,7 +1314,9 @@ def test_daytona_reattach_names_the_status_and_request_age(tmp_path: Path, caplo
 
     with caplog.at_level("WARNING"):
         assert asyncio.run(scenario()) == 7
-    reattach = [record.getMessage() for record in caplog.records if "Reattaching to a Daytona command" in record.getMessage()]
+    reattach = [
+        record.getMessage() for record in caplog.records if "Reattaching to a Daytona command" in record.getMessage()
+    ]
     assert reattach, "the reattach was not logged"
     assert "status=504" in reattach[0]
     assert "age=" in reattach[0]

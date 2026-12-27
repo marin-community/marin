@@ -25,7 +25,9 @@ def main() -> None:
     parser.add_argument("--memory", default="64GB")
     parser.add_argument("--disk", default="24GB")
     parser.add_argument("--max-retries", type=int, default=4)
-    parser.add_argument("--seed-sqlite", default=None, help="Optional S3 URL of SQLite index snapshot to restore on boot")
+    parser.add_argument(
+        "--seed-sqlite", default=None, help="Optional S3 URL of SQLite index snapshot to restore on boot"
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     json.loads(args.shard_sources.read_text())

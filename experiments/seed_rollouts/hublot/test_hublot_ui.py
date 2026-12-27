@@ -97,15 +97,15 @@ def test_top_line_kpi_tiles_have_no_subtitles_or_captions() -> None:
     assert grid_match is not None, "Could not locate .kpi-grid in main.jsx"
     grid = grid_match.group(1)
 
-    cards = re.findall(r'<div[^>]*className="kpi-card"[^>]*>(.*?)</div>\s*(?=<div|$)', grid, re.DOTALL)
     # Match each kpi-card block cleanly by splitting on kpi-card occurrences.
     card_blocks = re.split(r'<div[^>]*className="kpi-card"[^>]*>', grid)[1:]
     assert len(card_blocks) == 5, f"Expected 5 top-line KPI tiles, found {len(card_blocks)}"
     for idx, block in enumerate(card_blocks):
         child_classes = re.findall(r'className="([^"]+)"', block)
-        assert child_classes == ["kpi-label", "kpi-value"], (
-            f"KPI tile #{idx + 1} must contain only kpi-label and kpi-value, got {child_classes}"
-        )
+        assert child_classes == [
+            "kpi-label",
+            "kpi-value",
+        ], f"KPI tile #{idx + 1} must contain only kpi-label and kpi-value, got {child_classes}"
 
 
 def test_card_headers_and_matrix_view_have_no_prose_subtitles() -> None:
@@ -158,12 +158,60 @@ def test_overview_headline_totals_reconcile_with_teacher_table(tmp_path: Path, m
             ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'p.parquet', ?, ?, ?, ?)
             """,
             [
-                ("adme:1", "deepseek-v4.1-flash-1214", "chat", "1", "EnvCommons/ADME", "chat", "c1", "stop", "graded", 1.0, 250),
-                ("adme:2", "deepseek-v4.1-flash-1214", "chat", "2", "EnvCommons/ADME", "chat", "c1", "length", "graded", 0.0, 250),
-                ("adme:1", "glm-5.3-awq-int4", "chat", "1", "EnvCommons/ADME", "chat", "c2", "stop", "ungraded", None, 200),
+                (
+                    "adme:1",
+                    "deepseek-v4.1-flash-1214",
+                    "chat",
+                    "1",
+                    "EnvCommons/ADME",
+                    "chat",
+                    "c1",
+                    "stop",
+                    "graded",
+                    1.0,
+                    250,
+                ),
+                (
+                    "adme:2",
+                    "deepseek-v4.1-flash-1214",
+                    "chat",
+                    "2",
+                    "EnvCommons/ADME",
+                    "chat",
+                    "c1",
+                    "length",
+                    "graded",
+                    0.0,
+                    250,
+                ),
+                (
+                    "adme:1",
+                    "glm-5.3-awq-int4",
+                    "chat",
+                    "1",
+                    "EnvCommons/ADME",
+                    "chat",
+                    "c2",
+                    "stop",
+                    "ungraded",
+                    None,
+                    200,
+                ),
                 ("g:1", "deepseek-v4.1-flash-1214", "agentic", "1", "Goedel v3", "pi", "a1", "stop", "graded", 1.0, 400),
                 ("g:2", "deepseek-v4.1-flash-1214", "agentic", "2", "Goedel v3", "pi", "a1", "stop", "graded", 0.0, 400),
-                ("g:1", "mistral-5-flash-preview", "agentic", "1", "Goedel v3", "pi", "a2", "length", "ungraded", None, 300),
+                (
+                    "g:1",
+                    "mistral-5-flash-preview",
+                    "agentic",
+                    "1",
+                    "Goedel v3",
+                    "pi",
+                    "a2",
+                    "length",
+                    "ungraded",
+                    None,
+                    300,
+                ),
             ],
         )
         conn.commit()
@@ -189,9 +237,9 @@ def test_overview_headline_totals_reconcile_with_teacher_table(tmp_path: Path, m
         "length_stops",
         "completion_tokens",
     ):
-        assert totals[field] == sum(t[field] for t in teachers), (
-            f"mode={mode}: headline totals[{field}]={totals[field]} != sum(teachers)={sum(t[field] for t in teachers)}"
-        )
+        assert totals[field] == sum(
+            t[field] for t in teachers
+        ), f"mode={mode}: headline totals[{field}]={totals[field]} != sum(teachers)={sum(t[field] for t in teachers)}"
 
     assert (
         totals["shards_complete"]
@@ -245,9 +293,9 @@ def test_table_tile_nav_badge_and_hover_contrast_both_themes() -> None:
             fg = pal[fg_var]
             bg = pal[bg_var]
             ratio = contrast_hex(fg, bg)
-            assert ratio >= WCAG_AA_TEXT, (
-                f"{mode} theme {label} ({fg_var}={fg} on {bg_var}={bg}): contrast {ratio:.2f}:1 < {WCAG_AA_TEXT}:1"
-            )
+            assert (
+                ratio >= WCAG_AA_TEXT
+            ), f"{mode} theme {label} ({fg_var}={fg} on {bg_var}={bg}): contrast {ratio:.2f}:1 < {WCAG_AA_TEXT}:1"
 
 
 def test_matrix_heatmap_cells_meet_wcag_aa_across_full_scale_both_themes() -> None:
@@ -282,5 +330,6 @@ def test_matrix_heatmap_cells_meet_wcag_aa_across_full_scale_both_themes() -> No
                 bg = f"#{c_rgb[0]:02x}{c_rgb[1]:02x}{c_rgb[2]:02x}"
                 ratio = contrast_hex(fg, bg)
                 assert ratio >= WCAG_AA_TEXT, (
-                    f"matrix ramp {name} ({variant}) at v={v:.2f} ({fg} on {bg}): contrast {ratio:.2f}:1 < {WCAG_AA_TEXT}:1"
+                    f"matrix ramp {name} ({variant}) at v={v:.2f} ({fg} on {bg}): "
+                    f"contrast {ratio:.2f}:1 < {WCAG_AA_TEXT}:1"
                 )
