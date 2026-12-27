@@ -4,17 +4,17 @@
 """How the SFT stores end assistant turns and documents, and which of those tokens the SFT loss scores.
 
 Pretraining documents end ``' ', <|end_of_text|>`` because the batch tokenizer appends ``" " + eos``. This reads
-documents from the largest SFT stores of ``sft_eos_audit_stores.json`` and reports, per store and pooled by
-packed-sequence weight: the token before each ``<|eot_id|>``, the last tokens of each document, and whether the
-serialized-chat mask (assistant bodies through the next header) scores the trailing space and end-of-text.
+documents from the highest-weight chat components of an SFT release manifest (``data.json``) and reports, per
+component and pooled by mixture weight: the token before each ``<|eot_id|>``, the last tokens of each document,
+and whether the serialized-chat mask (assistant bodies through the next header) scores the trailing space and
+end-of-text.
 
-    python -m experiments.grug.fast_track.sft_eos_audit --stores 24 --tokens-per-store 1000000
+    python -m experiments.grug.fast_track.sft_eos_audit --release <dir> --stores 24 --tokens-per-store 1000000
 """
 
 import argparse
 import collections
 import json
-from pathlib import Path
 
 import numpy as np
 from levanter.store.cache import TreeCache
@@ -23,7 +23,6 @@ from transformers import AutoTokenizer
 
 from experiments.marin_tokenizer import marin_tokenizer
 
-STORES = Path(__file__).with_name("sft_eos_audit_stores.json")
 HEADER_START = 128006
 EOT = 128009
 END_OF_TEXT = 128001
@@ -48,6 +47,7 @@ def assistant_scored(ids: np.ndarray) -> np.ndarray:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--release", required=True, help="Directory holding the release's data.json.")
     parser.add_argument("--stores", type=int, required=True)
     parser.add_argument("--tokens-per-store", type=int, required=True)
     args = parser.parse_args()
@@ -60,16 +60,27 @@ def main() -> None:
             if template:
                 print("chat_template tail:", repr(template[-600:]))
     tok = AutoTokenizer.from_pretrained(marin_tokenizer)
-    stores = json.loads(STORES.read_text())["stores"]
-    chosen = sorted(stores.items(), key=lambda kv: -kv[1]["packed_sequences"])[: args.stores]
-    total_weight = sum(v["packed_sequences"] for _, v in chosen)
+    manifest = json.loads((StoragePath(args.release) / "data.json").read_text())
+    print("manifest keys:", sorted(manifest), flush=True)
+    components = manifest["components"]
+    print("component example:", next(iter(components.items())), flush=True)
+    weights = next(v for k, v in manifest.items() if "weight" in k and isinstance(v, dict))
+    if isinstance(next(iter(weights.values())), list):
+        weights = {k: v[0][1] if isinstance(v[0], list) else v[0] for k, v in weights.items()}
+    chat = {k: float(weights.get(k, 0.0)) for k in components if k.startswith("sft/")}
+    chosen = sorted(chat.items(), key=lambda kv: -kv[1])[: args.stores]
+    print(f"chat weight share covered: {sum(w for _, w in chosen) / sum(weights.values()):.3f}", flush=True)
+    total_weight = sum(w for _, w in chosen)
     pooled = collections.Counter()
     before_eot = collections.Counter()
     endings = collections.Counter()
     rng = np.random.default_rng(0)
-    for name, store in chosen:
+    for name, mix_weight in chosen:
+        root = StoragePath(components[name]["cache_dir"])
+        if not (root / "shard_ledger.json").exists():
+            root = root / "train"
         try:
-            cache = TreeCache.load(store["cache_path"], {"input_ids": np.zeros(0, np.int32)}).as_sync_dataset()
+            cache = TreeCache.load(str(root), {"input_ids": np.zeros(0, np.int32)}).as_sync_dataset()
         except Exception as error:
             print(f"{name}: unreadable ({type(error).__name__}: {error})", flush=True)
             continue
@@ -92,20 +103,20 @@ def main() -> None:
                 counts["eot_after_lone_space"] += prev == LONE_SPACE
                 counts["eot_after_trailing_ws"] += tok.decode([prev])[-1:].isspace()
                 if scored[p]:
-                    before_eot[prev] += store["packed_sequences"]
+                    before_eot[prev] += mix_weight
             tail = tuple(int(t) for t in ids[-3:])
-            endings[tail] += store["packed_sequences"]
+            endings[tail] += mix_weight
             counts["end_space_eos"] += tail[-2:] == (LONE_SPACE, END_OF_TEXT)
             counts["end_space_eos_scored"] += tail[-2:] == (LONE_SPACE, END_OF_TEXT) and bool(scored[-1] and scored[-2])
             counts["end_eot_space_eos"] += tail == (EOT, LONE_SPACE, END_OF_TEXT)
             counts["lone_space_scored"] += int(np.sum(scored & (ids == LONE_SPACE)))
             counts["scored"] += int(scored.sum())
             counts["tokens"] += len(ids)
-        weight = store["packed_sequences"] / total_weight
+        weight = mix_weight / total_weight
         for key, value in counts.items():
             pooled[key] += weight * value / max(counts["docs"], 1)
         print(f"{name}: {dict(counts)}", flush=True)
-    print("POOLED per document (packed-sequence weighted):", {k: round(v, 4) for k, v in pooled.items()})
+    print("POOLED per document (mixture weighted):", {k: round(v, 4) for k, v in pooled.items()})
     top = before_eot.most_common(15)
     norm = sum(before_eot.values())
     print("TOKEN BEFORE SCORED EOT:", [(t, repr(tok.decode([t])), round(c / norm, 4)) for t, c in top])
