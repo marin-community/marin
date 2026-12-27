@@ -83,6 +83,8 @@ def export_constrained(
     support_cap: float,
     change_cap: float,
     transform: Callable[[str, int | None, torch.Tensor], torch.Tensor],
+    *,
+    resume_incomplete: bool = False,
 ) -> dict:
     """Export bounded edits and independently read back every object before returning an audit.
 
@@ -93,6 +95,9 @@ def export_constrained(
     ``support_cap`` bounds the scalars that the transform may inspect or edit.
     ``change_cap`` independently bounds stored scalars that differ from Base.
     This permits wider support when selected donor values equal Base.
+
+    With ``resume_incomplete``, an existing incomplete export can be continued.
+    Every existing object must match the newly computed payload byte-for-byte.
     """
     if not 0 <= support_cap <= 1:
         raise ValueError("Support cap must be within [0, 1]")
@@ -129,13 +134,16 @@ def export_constrained(
     if selected > math.floor(support_cap * total):
         raise ValueError(f"Support exceeds scalar budget: {selected}/{total}")
     fs, path = filesystem_for(output)
-    if fs.exists(path) and fs.ls(path):
+    marker = prefix_join(path, INCOMPLETE_NAME)
+    resuming = resume_incomplete and fs.exists(marker)
+    if fs.exists(path) and fs.ls(path) and not resuming:
         raise FileExistsError(output)
     if str(StoragePath.parse(output)).rstrip("/") == str(StoragePath.parse(base.source.path)).rstrip("/"):
         raise ValueError("Output cannot replace Base")
     source_paths = sorted(base.fs.find(base.path))
     fs.makedirs(path, exist_ok=True)
-    fs.pipe_file(prefix_join(path, INCOMPLETE_NAME), b"")
+    if not resuming:
+        fs.pipe_file(marker, b"")
     files = {}
     changes = 0
     shards = set(headers)
@@ -172,8 +180,9 @@ def export_constrained(
                 edited[offset + start : offset + end] = raw
             payload = bytes(edited)
         destination = prefix_join(path, relative)
-        fs.makedirs(str(StoragePath.parse(destination).parent), exist_ok=True)
-        fs.pipe_file(destination, payload)
+        if not resuming or not fs.exists(destination):
+            fs.makedirs(str(StoragePath.parse(destination).parent), exist_ok=True)
+            fs.pipe_file(destination, payload)
         stored = fs.cat_file(destination)
         if stored != payload:
             raise ValueError(f"Stored object differs from export: {relative}")

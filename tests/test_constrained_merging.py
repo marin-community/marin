@@ -82,6 +82,35 @@ def test_failed_transform_leaves_checkpoint_unreadable(tmp_path, base_checkpoint
         CheckpointReader(CheckpointSource(str(output), "failed"))
 
 
+def test_interrupted_export_verifies_existing_objects_before_resuming(tmp_path, base_checkpoint):
+    reader, _ = base_checkpoint
+    output = tmp_path / "out"
+    support = (TensorSupport("experts", (1, 3)),)
+
+    def interrupted_transform(name, row, value):
+        raise RuntimeError("Interrupted before the weight shard was uploaded")
+
+    def transform(name, row, value):
+        return value + 2
+
+    with pytest.raises(RuntimeError, match="Interrupted"):
+        export_constrained(reader, str(output), support, 0.25, 0.25, interrupted_transform)
+
+    config = output / "config.json"
+    original = config.read_bytes()
+    config.write_bytes(b"conflicting snapshot")
+    with pytest.raises(ValueError, match=r"Stored object differs from export: config\.json"):
+        export_constrained(reader, str(output), support, 0.25, 0.25, transform, resume_incomplete=True)
+    assert config.read_bytes() == b"conflicting snapshot"
+
+    config.write_bytes(original)
+    previous_mtime = config.stat().st_mtime_ns
+    audit = export_constrained(reader, str(output), support, 0.25, 0.25, transform, resume_incomplete=True)
+    finalize_constrained_export(audit, str(tmp_path / "audit.json"))
+    assert audit["changed_elements"] == 8
+    assert config.stat().st_mtime_ns == previous_mtime
+
+
 def test_export_rejects_stored_changes_above_change_cap(tmp_path, base_checkpoint):
     reader, _ = base_checkpoint
     output = tmp_path / "out"

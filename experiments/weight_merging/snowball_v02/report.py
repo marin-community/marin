@@ -1,0 +1,235 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Compute item-level paired confidence intervals from the December-policy archives in rno2a."""
+
+import argparse
+import json
+import logging
+import math
+import time
+from collections import defaultdict
+from dataclasses import dataclass
+
+import numpy as np
+from evalrecords.records import RunStatus, read_record, record_path
+from evalrecords.rollout_results import benchmark_scores
+from finestore.reader import ReadView
+from rigging.filesystem.buckets import filesystem_for
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+
+from experiments.weight_merging.snowball_v02.evaluate import EVALUATIONS, RECORDS
+from experiments.weight_merging.snowball_v02.merge import RECIPES, ROOT, V02, wait_for_artifact
+
+EXPECTED_TRIALS = dict(zip(EVALUATIONS, (5200, 594, 100, 200), strict=True))
+METHODS = {
+    "control": "Pinned v0.2 re-serve",
+    "m1-a": "Rewind at 0.15",
+    "m1-b": "Rewind at 0.30",
+    "m1-c": "Inverse Arm A at 0.25",
+    "m1-d": "Inverse Arm A at 0.50",
+    "m1-e": "DARE-linear inverse Arm A",
+    "m1-f": "Routing top 24, inverse Arm A at 1.0 / salient multiplier 1.5",
+    "m1-g": "Routing top 24, inverse Arm A at 1.5 / salient multiplier 2.0",
+    "m1-ties": "Two-delta DARE-TIES, scale 0.10",
+}
+BOOTSTRAPS = 10000
+type Trial = tuple[str, str, int]
+type Trials = dict[Trial, tuple[float, float]]
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Estimate:
+    value: float
+    low: float
+    high: float
+    items: int
+    trials: int
+
+
+def archive_trials(prefix: str, run_id: str, family: str) -> tuple[Trials, float]:
+    record = read_record(record_path(prefix, run_id))
+    if record.status != RunStatus.SUCCEEDED or not record.results_path.startswith("s3://marin-rno2a/"):
+        raise ValueError(f"{run_id} lacks a succeeded rno2a evaluation record")
+    (score,) = benchmark_scores(ReadView(record.results_path), include_trials=True).values()
+    trials = score.primary_trials
+    coverage = score.coverage
+    expected = EXPECTED_TRIALS[family]
+    if (
+        not trials
+        or coverage.n_benchmark != expected
+        or coverage.n_attempted != expected
+        or coverage.n_scored != len(trials)
+        or len(trials) < math.ceil(0.98 * expected)
+    ):
+        raise ValueError(f"{run_id} lacks December policy coverage: {coverage}")
+    return trials, score.metrics[score.protocol.primary_metric]
+
+
+def bootstrap(trials: Trials, control: Trials | None) -> Estimate:
+    names = sorted(trials.keys() if control is None else trials.keys() & control.keys())
+    if not names:
+        raise ValueError("No common scored trials for paired inference")
+    clusters = defaultdict(lambda: [0.0, 0.0])
+    for key in names:
+        value, weight = trials[key]
+        if control is not None:
+            baseline, baseline_weight = control[key]
+            if baseline_weight != weight:
+                raise ValueError(f"Policy metric weights differ for {key}")
+            value -= baseline
+        cluster = clusters[key[:2]]
+        cluster[0] += value * weight
+        cluster[1] += weight
+    observations = np.asarray(list(clusters.values()))
+    count = len(observations)
+    rng = np.random.default_rng(20261226)
+    samples = []
+    for start in range(0, BOOTSTRAPS, 100):
+        indices = rng.integers(0, count, size=(min(100, BOOTSTRAPS - start), count))
+        sums = observations[indices].sum(axis=1)
+        samples.extend(sums[:, 0] / sums[:, 1])
+    low, high = np.percentile(samples, [2.5, 97.5])
+    return Estimate(
+        float(observations[:, 0].sum() / observations[:, 1].sum()), float(low), float(high), count, len(names)
+    )
+
+
+def cell(score: Estimate, delta: Estimate | None, expected: int) -> str:
+    text = f"{100 * score.value:.2f} [{100 * score.low:.2f}, {100 * score.high:.2f}]"
+    if delta is not None:
+        text += f"<br>Δ {100 * delta.value:+.2f} [{100 * delta.low:+.2f}, {100 * delta.high:+.2f}] pp"
+        if delta.trials != expected:
+            text += f"<br>{delta.trials}/{expected} paired trials"
+    elif score.trials != expected:
+        text += f"<br>{score.trials}/{expected} scored trials"
+    return text
+
+
+def read_json(url: str) -> dict | list:
+    fs, path = filesystem_for(url)
+    return json.loads(fs.cat_file(path))
+
+
+def wait_for_records(variants: tuple[str, ...]) -> None:
+    wait_for_artifact(f"{ROOT}/provenance/control.json")
+    pending = set(variants)
+    while pending:
+        for variant in sorted(pending):
+            launch_url = f"{RECORDS}/launch/{variant}.json"
+            fs, path = filesystem_for(launch_url)
+            if not fs.exists(path):
+                continue
+            records = {
+                name: record_path(group["records_prefix"], run_id)
+                for group in read_json(launch_url)
+                for name, run_id in group["runs"].items()
+            }
+            if records.keys() != set(EVALUATIONS):
+                continue
+            urls = [filesystem_for(url) for url in records.values()]
+            if not all(record_fs.exists(record_key) for record_fs, record_key in urls):
+                continue
+            failed = {
+                name: record.status
+                for name, url in records.items()
+                if (record := read_record(url)).status != RunStatus.SUCCEEDED
+            }
+            if failed:
+                raise ValueError(f"{variant} has failed evaluation records: {failed}")
+            pending.remove(variant)
+            logger.info("%s has four succeeded evaluation records", variant)
+        if pending:
+            time.sleep(60)
+
+
+def summarize(variants: tuple[str, ...]) -> str:
+    table = [
+        "| Variant | Method | Changed fraction | GenomeQA | GPQA-Diamond | SWE-Bench Multilingual | DS-1000 |",
+        "|---|---|---:|---:|---:|---:|---:|",
+    ]
+    sources = []
+    control = {}
+    candidates = []
+    verified = read_json(f"{ROOT}/provenance/control.json")
+    if verified["revision"] != V02.revision or len(verified["files"]) != 50:
+        raise ValueError("The control byte verification does not match the pinned checkpoint")
+    for variant in ("control", *variants):
+        launch = read_json(f"{RECORDS}/launch/{variant}.json")
+        run_index = {
+            name: (group["records_prefix"], run_id) for group in launch for name, run_id in group["runs"].items()
+        }
+        changed = 0.0 if variant == "control" else read_json(f"{ROOT}/provenance/{variant}.json")["changed_percent"]
+        cells = []
+        deltas = {}
+        for family in EVALUATIONS:
+            prefix, run_id = run_index[family]
+            trials, canonical = archive_trials(prefix, run_id, family)
+            score = bootstrap(trials, None)
+            if not math.isclose(score.value, canonical, abs_tol=1e-10):
+                raise ValueError(f"{run_id} does not reproduce the canonical policy metric")
+            delta = None
+            if variant == "control":
+                control[family] = trials
+            else:
+                delta = bootstrap(trials, control[family])
+                deltas[family] = delta
+            cells.append(cell(score, delta, EXPECTED_TRIALS[family]))
+        if (
+            deltas
+            and any(deltas[name].low > 0 for name in EVALUATIONS[:2])
+            and all(delta.high >= 0 for delta in deltas.values())
+        ):
+            candidates.append((deltas["genomeqa"].value, deltas["gpqa-diamond"].value, variant))
+        table.append(f"| {variant} | {METHODS[variant]} | {changed:.4f}% | " + " | ".join(cells) + " |")
+        sources.append(f"- **{variant}** " + ", ".join(f"`{run_index[name][1]}`" for name in EVALUATIONS))
+
+    if candidates:
+        winner = max(candidates)[2]
+        recommendation = (
+            f"Advance **{winner}**. It shows a positive 95% interval on a knowledge target, and all four "
+            "intervals have nonnegative upper bounds. This was an exploratory comparison across the merge variants."
+        )
+    else:
+        recommendation = "None beats noise while meeting the retention check."
+    return "\n".join(
+        [
+            "# Snowball v0.2 knowledge merge results",
+            "",
+            recommendation,
+            "",
+            *table,
+            "",
+            "Scores are policy percentages with pointwise 95% bootstrap intervals. Deltas are percentage points "
+            "with paired item bootstrap intervals. GPQA-Diamond repeats stay together within each resampled "
+            "item. GenomeQA uses the policy's equal-cell weights. The selection rule ranks eligible candidates "
+            "by GenomeQA delta, then GPQA-Diamond delta.",
+            "",
+            "## December-policy run IDs",
+            "",
+            *sources,
+            "",
+        ]
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("variants", choices=tuple(RECIPES), nargs="*")
+    parser.add_argument("--wait", action="store_true", help="Wait for all expected evaluation records")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
+    configure_coreweave_s3()
+    variants = tuple(args.variants or RECIPES)
+    if args.wait:
+        wait_for_records(("control", *variants))
+    report = summarize(variants)
+    fs, path = filesystem_for(f"{RECORDS}/RESULTS.md")
+    fs.pipe_file(path, report.encode())
+    for line in report.splitlines():
+        print(f"RESULTS_MD {line}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
