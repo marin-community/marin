@@ -32,7 +32,7 @@ process exit after a verdict has been written.
 | `json-schema` | JSON, YAML, or TOML checked against JSON Schema |
 | `xml-elements` | required XML elements and attributes |
 | `csv-columns` | required CSV header columns |
-| `ifeval` | deterministic instruction-following constraints |
+| `ifeval` | deterministic instruction-following constraints, scored all-or-nothing or by the share met |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
 | `stdio` | program stdout over hidden cases |
 | `pytest` | pytest JSON report with required and protected tests |
