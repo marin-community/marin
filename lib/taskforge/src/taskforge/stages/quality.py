@@ -80,6 +80,7 @@ OUTPUT_PATH = re.compile(
 
 
 def checked(check: QualityCheck, findings: Sequence[QualityFinding]) -> QualityResult:
+    """Record the check result and up to twenty finding locations."""
     return QualityResult(check, QualityStatus.FAIL if findings else QualityStatus.PASS, tuple(findings[:MAX_FINDINGS]))
 
 
