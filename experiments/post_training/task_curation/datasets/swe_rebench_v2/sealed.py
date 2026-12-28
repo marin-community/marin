@@ -22,6 +22,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import tomlkit
+from finestore.rl.curation import source_identifier
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from taskcompendium.importers.harbor.config import parse_task_config
@@ -47,6 +48,19 @@ SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
 RECIPE_VERSION = "2026.12.26.1"
 COUNT = 7207
 """The published rows: the release holds 7,207 of the 7,484 sealed rows."""
+
+SOURCE_UPSTREAM = "ibragim-bad/SWE-rebench-V2.1"
+SOURCE_VARIANT = "sealed-20261124"
+SOURCE_ID = source_identifier(SourceOrigin.SWE_REBENCH, SOURCE_UPSTREAM, None, SOURCE_VARIANT)
+"""The sealed cohort's own catalog identity, which the declarations it supersedes name."""
+
+SUPERSESSION_NOTE = (
+    "Deprecated: the canonical executable cohort "
+    f"{SOURCE_ID} carries this SWE-rebench-V2 population "
+    "as task directories with base-only checkouts, Bash setup and per-task verifiers. "
+    "See https://github.com/marin-community/marin/issues/13933."
+)
+"""The note every SWE-rebench-V2 declaration this cohort supersedes carries."""
 
 
 def sealed_task(document: str) -> TaskSpec:
@@ -107,9 +121,9 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.SWE_REBENCH,
-                upstream_dataset="ibragim-bad/SWE-rebench-V2.1",
-                upstream_name="ibragim-bad/SWE-rebench-V2.1",
-                variant="sealed-20261124",
+                upstream_dataset=SOURCE_UPSTREAM,
+                upstream_name=SOURCE_UPSTREAM,
+                variant=SOURCE_VARIANT,
                 build_path="Repair Lane",
                 upstream_url=f"https://huggingface.co/datasets/{SOURCE_RELEASE_REPO}/tree/{SOURCE_RELEASE_REVISION}",
                 family="swe-repo",
