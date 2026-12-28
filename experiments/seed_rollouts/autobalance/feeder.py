@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -157,6 +157,7 @@ def decide_streams(
     measured_running_per_worker: float | None = None,
     closed_account_roots: tuple[str, ...] = (),
     allow_eval: bool = False,
+    account_priority: tuple[Account, ...] = (),
 ) -> StreamDecision:
     """Make at most one load adjustment between observations, or drain a handed-off route."""
     if handed_off:
@@ -175,11 +176,16 @@ def decide_streams(
     spare = load.workers * target - load.running
     if spare < route.concurrency / 2:
         return StreamDecision("near_saturation")
-    accounts = (Account(route.sandbox_account),) if route.sandbox_account else ACCOUNTS
-    account = max(accounts, key=headroom.__getitem__)
-    if allow_eval and not route.sandbox_account:
-        account = Account.DATA if headroom[Account.DATA] >= route.concurrency else Account.EVAL
-    if headroom[account] < route.concurrency:
+    if route.sandbox_account:
+        accounts = (Account(route.sandbox_account),)
+    elif account_priority:
+        accounts = account_priority
+    elif allow_eval:
+        accounts = (Account.DATA, Account.EVAL)
+    else:
+        accounts = tuple(sorted(ACCOUNTS, key=lambda account: headroom.get(account, 0), reverse=True))
+    account = next((candidate for candidate in accounts if headroom.get(candidate, 0) >= route.concurrency), None)
+    if account is None:
         return StreamDecision("daytona_reserve")
     return StreamDecision("spare_serving_capacity", start=account)
 
@@ -207,6 +213,21 @@ def next_refill(
     if tasks and (not rows_per_hour or tasks >= REFILL_HOURS * rows_per_hour):
         return None
     return next((entry for entry in backlog if entry.release not in published), None)
+
+
+def queue_candidates(config: dict, route: Route, sources: frozenset[str]) -> tuple[Route, ...]:
+    """Reuse existing lease namespaces when an approved pool was already published separately."""
+    pools = config["feeder"]["queues"][route.teacher].get("published_backlog", ())
+    approved = tuple(
+        replace(route, name=f"{route.teacher}:{pool['release']}", queue_receipt=pool["receipt"])
+        for pool in pools
+        if pool["cluster"] == route.cluster
+        and pool["receipt"] != route.queue_receipt
+        and (not sources or pool["source"] in sources)
+    )
+    if route.queue_receipt:
+        return route, *approved, replace(route, queue_receipt=None)
+    return (*approved, route)
 
 
 async def daytona_headroom(accounts: tuple[Account, ...]) -> dict[Account, int]:
@@ -533,9 +554,13 @@ def run_pass(
     if sample is not None and (not rate_window or sample.refreshed_at > rate_window[-1].refreshed_at):
         rate_window[:] = [*rate_window[-1:], sample]
     rates = rate_between(*rate_window) if len(rate_window) == 2 else {}
-    rl_closed = (shared / HANDOFF_RL_FILE).exists()
-    accounts = (Account.DATA,) if rl_closed else ACCOUNTS
-    if eval_routes:
+    feeder = config["feeder"]
+    account_priority = tuple(Account(account) for account in feeder.get("sandbox_accounts", ()))
+    rl_closed = Account.RL not in (account_priority or ACCOUNTS) or (shared / HANDOFF_RL_FILE).exists()
+    accounts = account_priority or ACCOUNTS
+    if rl_closed:
+        accounts = tuple(account for account in accounts if account != Account.RL)
+    if eval_routes and not account_priority:
         accounts = (*accounts, Account.EVAL)
     headroom = asyncio.run(daytona_headroom(accounts))
     if rl_closed:
@@ -543,17 +568,18 @@ def run_pass(
     available = headroom.copy()
     discards, org_discards = offline_discards(log, now)
     spiking = {account for account in accounts if org_discards[account] >= DISCARD_SPIKE}
-    feeder = config["feeder"]
     out_root = feeder["out_root"]
     active_jobs = [job for state in ACTIVE_STATES for job in client.list_jobs(prefix=f"{parent}/", state=state)]
     all_routes = (Route(**entry) for entry in feeder["routes"])
     jobs = {route: owned_jobs(active_jobs, route, parent) for route in all_routes}
     handoff_marker = shared / HANDOFF_188_FILE
     handed_off = {route for route in routes if route.handoff} if handoff_marker.exists() else set()
+    candidates = {route: queue_candidates(config, route, source_selection[route.teacher]) for route in routes}
     queue_reports = reconcile_queues(
         config,
-        routes,
-        handed_off,
+        tuple(candidate for route in routes for candidate in candidates[route]),
+        {candidate for route in handed_off for candidate in candidates[route]}
+        - {candidate for route in routes if route not in handed_off for candidate in candidates[route]},
         rates,
         directory,
         dry_run=dry_run,
@@ -590,7 +616,15 @@ def run_pass(
     eval_canary_routes = tuple(route for route in routes if eval_canary and route.name in eval_routes)
     eval_admitted = False
     for route in routes:
-        queue_state = queue_reports.get(route.queue_key)
+        queue_key = next(
+            (
+                candidate.queue_key
+                for candidate in candidates[route]
+                if (runway := queue_reports.get(candidate.queue_key)) is not None and runway.unclaimed_tasks > 0
+            ),
+            route.queue_key,
+        )
+        queue_state = queue_reports.get(queue_key)
         load = read_route_load(client, log, route, now)
         observed_saturation = measured_saturation(route, load)
         if observed_saturation is not None:
@@ -617,6 +651,7 @@ def run_pass(
             measured_running_per_worker=saturation.get(route.name),
             closed_account_roots=closed_roots,
             allow_eval=route.name in eval_routes,
+            account_priority=account_priority,
         )
         backing_off = next(
             (str(job.job_id) for job, org in reversed(active) if org in spiking and job in unfenced), None
@@ -700,7 +735,7 @@ def run_pass(
             {
                 "name": route.name,
                 "teacher": route.teacher,
-                "queue_report": route.queue_key,
+                "queue_report": queue_key,
                 "cluster": route.cluster,
                 "endpoint": route.endpoint,
                 "streams": len(unfenced),

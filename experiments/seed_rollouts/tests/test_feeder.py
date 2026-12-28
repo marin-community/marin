@@ -25,6 +25,7 @@ from experiments.seed_rollouts.autobalance.feeder import (
     measured_saturation,
     next_refill,
     owned_jobs,
+    queue_candidates,
     rate_between,
     reconcile_queues,
     start_stream,
@@ -58,6 +59,39 @@ def test_eval_overflow_keeps_data_first_and_requires_route_approval():
     headroom[Account.DATA] -= 1
     assert decide_streams(MISTRAL, WEST_LOAD, (), **options).start is None
     assert decide_streams(MISTRAL, WEST_LOAD, (), **options, allow_eval=True).start is Account.EVAL
+
+
+def test_fleet_account_order_uses_eval_when_data_is_short_and_never_admits_rl():
+    headroom = {Account.RL: 200, Account.DATA: 5, Account.EVAL: 6}
+    options = {
+        "starting": False,
+        "unclaimed_tasks": 400,
+        "headroom": headroom,
+        "handed_off": False,
+        "account_priority": (Account.DATA, Account.EVAL),
+    }
+    assert decide_streams(MISTRAL, WEST_LOAD, (), **options).start is Account.EVAL
+    headroom[Account.EVAL] -= 1
+    assert decide_streams(MISTRAL, WEST_LOAD, (), **options).reason == "daytona_reserve"
+
+
+def test_published_backlog_prefers_local_queues_in_approval_order():
+    def pool(release: str, cluster: str) -> dict[str, str]:
+        return {"release": release, "cluster": cluster, "source": "spreadsheet", "receipt": f"/{release}/receipt.json"}
+
+    backlog = [
+        pool("west-earlier", "cw-us-west-01a"),
+        pool("east", "cw-us-east-02a"),
+        pool("west-later", "cw-us-west-01a"),
+    ]
+    config = {"feeder": {"queues": {"mistral": {"published_backlog": backlog}}}}
+    candidates = queue_candidates(config, MISTRAL, frozenset())
+    assert [candidate.queue_receipt for candidate in candidates] == [
+        "/west-earlier/receipt.json",
+        "/west-later/receipt.json",
+        None,
+    ]
+    assert all(candidate.endpoint == MISTRAL.endpoint for candidate in candidates)
 
 
 def test_eval_canary_shares_one_admission_across_routes_while_data_continues():

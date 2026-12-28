@@ -103,15 +103,13 @@ uv run iris --cluster=marin job run --target-cluster cw-us-west-01a \
      --max-streams-per-route 1 --once --dry-run
 ```
 
-For live claimants, use a distinct controller job name, inherit the normal claimant workload
-secrets from the controller, and omit `--once --dry-run`. Select regional routes with repeated
-`--route` arguments or teachers with repeated `--teacher` arguments. Use `--canary` with one route
-or set `canary` on a fleet route to submit one claimant for one shard. For approved DATA-first
-EVAL overflow, use `--eval-route` and add `--eval-canary` to limit the regional controller to one
-EVAL claimant for one shard while continuing DATA admissions. Run the RNO2A controller
-with `--cluster cw-rno2a --hublot-only` while the lead owns RNO2A claimant slots. It updates
-shared Hublot samples. Add `--once` for a single sample. The feeder calculates throughput from distinct Hublot index
-refreshes. The fleet's `receipt_roots` set where each controller writes its launch plans, actions,
+For live claimants, start one Interactive controller per region with the normal claimant workload
+configuration for DATA and EVAL, and omit `--once --dry-run`. Each controller manages its regional
+routes. The fleet's `sandbox_accounts` order admits DATA first and then EVAL when a full stream
+fits under the 20% reserve. Use `--legacy-data-slots` or `--legacy-eval-slots` to account for
+manual allocations still starting during a handoff. The RNO2A controller updates the shared
+Hublot sample. The feeder calculates throughput from distinct Hublot index refreshes. The fleet's
+`receipt_roots` set where each controller writes its launch plans, actions,
 and pass summaries. East and RNO2A use their regional buckets. West-01a uses East-02a storage
 alongside its Iris controller state. Shared leases and reservations use `log_root/feeder/`.
 Each action also emits a Finelog event. The Daytona client exposes runner assignment after
@@ -120,7 +118,9 @@ six or more offline discards in 30 minutes.
 
 The lead lists already approved base-plan sources and ordered `backlog` entries in each feeder
 queue in `fleet.json`. Use `source_pins` when approval covers a specific pool revision and shard
-prefix. A route can also set `queue_receipt` to the lead's publication receipt for an already
+prefix. Put previously published standalone pools in `published_backlog` in priority order, with
+their cluster and publication receipt. The controller uses the first local pool with unclaimed tasks
+and shares its lease namespace with existing claimants. A route can also set `queue_receipt` to its publication receipt for an already
 filtered queue. That route claims from the receipt's existing queue after verifying its plan
 digest and uses the receipt's approved source. Each backlog entry names its `release`, the exact
 exclusion-checked parquet `manifest`, and its `source` label. Append manifests whose shards are
@@ -136,7 +136,3 @@ For a coordinator-directed Daytona RL closure, run `feeder --cluster cw-rno2a --
 Interactive RNO2A CPU task. Each controller stops taking RL claims and drains its own RL children at
 shard boundaries. Keep the RNO2A sampler running while earlier regional deployments use its shared
 reservation to enforce the closure. DATA admissions continue under the normal reserve.
-
-Use `--eval-route` for each approved route with the authorized EVAL workload configuration.
-The route uses DATA when a whole stream fits within its reserve, then checks EVAL under the same
-20% reserve. Record outstanding manual EVAL commitments with `--legacy-eval-slots`.
