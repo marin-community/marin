@@ -294,7 +294,11 @@ async def test_quality_evidence_round_trips_and_follows_existing_review_reroute(
 
     default = setup.review(restored, setup.band, setup.budget)
     assert (await review(ctx, restored, setup, bundle)).decision == default
-    revising = replace(setup, review=lambda *_: Modify(("fix the original defect",)))
+
+    def revise(workpiece: Workpiece, band: BandRules, budget: Budget) -> Modify:
+        return Modify(("fix the original defect",))
+
+    revising = replace(setup, review=revise)
     decision = (await review(ctx, restored, revising, bundle)).decision
     assert isinstance(decision, Modify)
     assert "fix the original defect" in decision.findings
