@@ -1,0 +1,329 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""How many bits a single MLP can memorize, as a function of its shape.
+
+Each point trains one MLP (no attention, no mixing between samples) to memorize N random input/label pairs and
+measures the information it stored: the label entropy minus the code length of the labels under the trained
+model, after fitting one temperature on the training set,
+
+    bits = N * log2(C) - sum_i -log2 p(y_i | x_i)          (classification, C classes)
+    bits = N * k       - sum_ij -log2 p(y_ij | x_i)        (k independent binary outputs)
+
+Capacity of an architecture is the maximum of ``bits`` over a grid of N. Every trained model is also re-scored
+with its weight matrices rounded to bf16, fp8 and int8..int2 (per-output-channel absmax), which shows how many
+physical bits per parameter the stored information needs.
+
+Each sweep varies one factor around a base shape (d_in 64, hidden 128, 16 classes, relu) and prints one
+``RESULT {json}`` line per (shape, N, seed, learning rate).
+
+    python -m experiments.grug.fast_track.mlp_capacity --sweep width
+"""
+
+import argparse
+import dataclasses
+import json
+import math
+import time
+from collections.abc import Callable
+
+import fsspec
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+ACTIVATIONS: dict[str, Callable[[jax.Array], jax.Array]] = {
+    "relu": jax.nn.relu,
+    "gelu": jax.nn.gelu,
+    "silu": jax.nn.silu,
+    "tanh": jnp.tanh,
+    "sigmoid": jax.nn.sigmoid,
+    "relu2": lambda x: jnp.square(jax.nn.relu(x)),
+    "abs": jnp.abs,
+    "sin": jnp.sin,
+    "identity": lambda x: x,
+}
+LEARNING_RATES = (1e-3, 3e-3, 1e-2, 3e-2, 1e-1)
+SEEDS = (0, 1)
+BITS_PER_PARAM_GRID = (0.5, 1.0, 2.0, 4.0, 8.0)
+LOG_TEMPERATURES = np.linspace(-3.0, 3.0, 61)
+QUANTIZATIONS = ("bf16", "fp8", "int8", "int6", "int4", "int3", "int2")
+CURVE_POINTS = 20
+WARMUP_FRACTION = 0.02
+ACTIVATION_BUDGET = 2.5e9
+OUTPUT_ROOT = "s3://marin-us-east-02a/marin/scratch/mlp_capacity"
+
+
+@dataclasses.dataclass(frozen=True)
+class Spec:
+    d_in: int = 64
+    hidden: int = 128
+    outputs: int = 16
+    task: str = "class"  # "class": softmax over `outputs` classes; "multilabel": `outputs` binary labels
+    act: str = "relu"
+    gated: bool = False
+    depth: int = 1
+    bias: bool = True
+    inputs: str = "gaussian"
+    weight_decay: float = 0.0
+    steps: int = 20000
+    precision: str = "highest"
+    tag: str = ""
+
+    def layer_dims(self) -> list[int]:
+        return [self.d_in] + [self.hidden] * self.depth + [self.outputs]
+
+    def param_count(self) -> int:
+        dims = self.layer_dims()
+        total = 0
+        for i, (fan_in, fan_out) in enumerate(zip(dims[:-1], dims[1:], strict=True)):
+            copies = 2 if self.gated and i < self.depth else 1
+            total += copies * (fan_in * fan_out + (fan_out if self.bias else 0))
+        return total
+
+    def label_bits(self) -> float:
+        return math.log2(self.outputs) if self.task == "class" else float(self.outputs)
+
+
+def init_params(spec: Spec, key: jax.Array) -> list[dict[str, jax.Array]]:
+    dims = spec.layer_dims()
+    layers = []
+    for i, (fan_in, fan_out) in enumerate(zip(dims[:-1], dims[1:], strict=True)):
+        key, k_w, k_g = jax.random.split(key, 3)
+        is_output = i == spec.depth
+        layer = {
+            "w": (
+                jnp.zeros((fan_in, fan_out))
+                if is_output
+                else jax.random.normal(k_w, (fan_in, fan_out)) / math.sqrt(fan_in)
+            )
+        }
+        if spec.gated and not is_output:
+            layer["wg"] = jax.random.normal(k_g, (fan_in, fan_out)) / math.sqrt(fan_in)
+        if spec.bias:
+            layer["b"] = jnp.zeros((fan_out,))
+            if "wg" in layer:
+                layer["bg"] = jnp.zeros((fan_out,))
+        layers.append(layer)
+    return layers
+
+
+def forward(spec: Spec, params: list[dict[str, jax.Array]], x: jax.Array) -> jax.Array:
+    act = ACTIVATIONS[spec.act]
+    h = x
+    for layer in params[:-1]:
+        z = h @ layer["w"] + layer.get("b", 0.0)
+        h = act(h @ layer["wg"] + layer.get("bg", 0.0)) * z if spec.gated else act(z)
+    return h @ params[-1]["w"] + params[-1].get("b", 0.0)
+
+
+def per_sample_nats(spec: Spec, logits: jax.Array, y: jax.Array) -> jax.Array:
+    if spec.task == "class":
+        return -jnp.take_along_axis(jax.nn.log_softmax(logits), y[:, None], axis=-1)[:, 0]
+    signed = jnp.where(y > 0, logits, -logits)
+    return jnp.sum(jax.nn.softplus(-signed), axis=-1)
+
+
+def make_data(spec: Spec, n: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(10_000 + seed)
+    if spec.inputs == "gaussian":
+        x = rng.standard_normal((n, spec.d_in))
+    elif spec.inputs == "binary":
+        x = rng.choice([-1.0, 1.0], size=(n, spec.d_in))
+    elif spec.inputs.startswith("lowrank"):
+        rank = int(spec.inputs.removeprefix("lowrank"))
+        x = rng.standard_normal((n, rank)) @ rng.standard_normal((rank, spec.d_in)) / math.sqrt(rank)
+    else:
+        raise ValueError(f"unknown inputs {spec.inputs}")
+    if spec.task == "class":
+        y = rng.integers(0, spec.outputs, size=(n,))
+    else:
+        y = rng.integers(0, 2, size=(n, spec.outputs))
+    return x.astype(np.float32), y.astype(np.int32)
+
+
+def lr_schedule(step: jax.Array, total: int) -> jax.Array:
+    warmup = max(1, int(WARMUP_FRACTION * total))
+    frac = jnp.clip((step - warmup) / max(1, total - warmup), 0.0, 1.0)
+    return jnp.minimum(1.0, (step + 1) / warmup) * 0.5 * (1.0 + jnp.cos(jnp.pi * frac))
+
+
+def train_one(spec: Spec, params, x, y, lr):
+    """Full-batch Adam with warmup and cosine decay; returns final params and the loss at CURVE_POINTS steps."""
+    b1, b2, eps = 0.9, 0.999, 1e-8
+
+    def loss_fn(p):
+        return jnp.mean(per_sample_nats(spec, forward(spec, p, x), y))
+
+    def step(t, carry):
+        p, m, v = carry
+        g = jax.grad(loss_fn)(p)
+        m = jax.tree.map(lambda a, b: b1 * a + (1 - b1) * b, m, g)
+        v = jax.tree.map(lambda a, b: b2 * a + (1 - b2) * b * b, v, g)
+        tt = t + 1
+        scale = lr * lr_schedule(t, spec.steps)
+        p = jax.tree.map(
+            lambda w, mm, vv: w
+            - scale * ((mm / (1 - b1**tt)) / (jnp.sqrt(vv / (1 - b2**tt)) + eps) + spec.weight_decay * w),
+            p,
+            m,
+            v,
+        )
+        return p, m, v
+
+    seg = spec.steps // CURVE_POINTS
+
+    def segment(carry, i):
+        carry = jax.lax.fori_loop(i * seg, (i + 1) * seg, step, carry)
+        return carry, loss_fn(carry[0])
+
+    zeros = jax.tree.map(jnp.zeros_like, params)
+    (params, _, _), curve = jax.lax.scan(segment, (params, zeros, zeros), jnp.arange(CURVE_POINTS))
+    return params, curve
+
+
+def quantize(w: jax.Array, scheme: str) -> jax.Array:
+    if scheme == "bf16":
+        return w.astype(jnp.bfloat16).astype(jnp.float32)
+    absmax = jnp.maximum(jnp.max(jnp.abs(w), axis=0, keepdims=True), 1e-30)
+    if scheme == "fp8":
+        scale = absmax / 448.0
+        return (w / scale).astype(jnp.float8_e4m3fn).astype(jnp.float32) * scale
+    qmax = 2 ** (int(scheme.removeprefix("int")) - 1) - 1
+    scale = absmax / qmax
+    return jnp.clip(jnp.round(w / scale), -qmax, qmax) * scale
+
+
+def stored_bits(spec: Spec, params, x, y) -> dict[str, jax.Array]:
+    """Information stored (bits) at the best single temperature, plus accuracy and uncalibrated bits."""
+    logits = forward(spec, params, x)
+    info = x.shape[0] * spec.label_bits()
+    nats = jax.lax.map(lambda lt: jnp.sum(per_sample_nats(spec, logits * jnp.exp(-lt), y)), LOG_TEMPERATURES)
+    if spec.task == "class":
+        acc = jnp.mean(jnp.argmax(logits, -1) == y)
+    else:
+        acc = jnp.mean((logits > 0) == (y > 0))
+    return {
+        # A zero temperature (uniform prediction) is always available, so stored bits are never negative.
+        "bits": jnp.maximum(info - jnp.min(nats) / math.log(2), 0.0),
+        "bits_uncal": info - jnp.sum(per_sample_nats(spec, logits, y)) / math.log(2),
+        "acc": acc,
+    }
+
+
+def quantized_params(params, scheme: str):
+    return [{k: quantize(v, scheme) if v.ndim == 2 else v for k, v in layer.items()} for layer in params]
+
+
+def run_chunk(spec: Spec, xs, ys, keys, lrs):
+    def one(x, y, key, lr):
+        params = init_params(spec, key)
+        params, curve = train_one(spec, params, x, y, lr)
+        scores = stored_bits(spec, params, x, y)
+        quant = {q: stored_bits(spec, quantized_params(params, q), x, y)["bits"] for q in QUANTIZATIONS}
+        weight_rms = jnp.sqrt(
+            sum(jnp.sum(v**2) for layer in params for v in layer.values() if v.ndim == 2)
+            / sum(v.size for layer in params for v in layer.values() if v.ndim == 2)
+        )
+        return scores, quant, curve, weight_rms
+
+    with jax.default_matmul_precision(spec.precision):
+        return jax.jit(jax.vmap(one))(xs, ys, keys, lrs)
+
+
+def run_point(spec: Spec, n: int) -> list[dict]:
+    runs = [(seed, lr) for seed in SEEDS for lr in LEARNING_RATES]
+    data = {seed: make_data(spec, n, seed) for seed in SEEDS}
+    width = max(spec.d_in, spec.hidden * (2 if spec.gated else 1), spec.outputs)
+    per_run = n * width * (spec.depth + 1) * 4
+    chunk = max(1, min(len(runs), int(ACTIVATION_BUDGET // per_run)))
+    records = []
+    for start in range(0, len(runs), chunk):
+        part = runs[start : start + chunk]
+        t0 = time.time()
+        xs = jnp.stack([data[s][0] for s, _ in part])
+        ys = jnp.stack([data[s][1] for s, _ in part])
+        keys = jnp.stack([jax.random.PRNGKey(s) for s, _ in part])
+        lrs = jnp.array([lr for _, lr in part], dtype=jnp.float32)
+        scores, quant, curve, weight_rms = jax.device_get(run_chunk(spec, xs, ys, keys, lrs))
+        wall = time.time() - t0
+        for i, (seed, lr) in enumerate(part):
+            records.append(
+                {
+                    **dataclasses.asdict(spec),
+                    "params": spec.param_count(),
+                    "n": n,
+                    "info": n * spec.label_bits(),
+                    "seed": seed,
+                    "lr": lr,
+                    "bits": float(scores["bits"][i]),
+                    "bits_uncal": float(scores["bits_uncal"][i]),
+                    "acc": float(scores["acc"][i]),
+                    "quant_bits": {q: float(quant[q][i]) for q in QUANTIZATIONS},
+                    "loss_curve": [float(c) for c in curve[i]],
+                    "weight_rms": float(weight_rms[i]),
+                    "wall": wall / len(part),
+                }
+            )
+    return records
+
+
+def n_grid(spec: Spec) -> list[int]:
+    return sorted({max(8, round(spec.param_count() * b / spec.label_bits())) for b in BITS_PER_PARAM_GRID})
+
+
+def sweep_specs(name: str) -> list[Spec]:
+    base = Spec()
+    if name == "width":
+        return [dataclasses.replace(base, hidden=h) for h in (8, 16, 32, 64, 128, 256, 512, 1024, 2048)]
+    if name == "d_in":
+        return [dataclasses.replace(base, d_in=d) for d in (1, 2, 4, 8, 16, 32, 128, 256, 1024)]
+    if name == "classes":
+        return [dataclasses.replace(base, outputs=c) for c in (2, 4, 64, 256, 1024)]
+    if name == "multilabel":
+        return [dataclasses.replace(base, task="multilabel", outputs=k) for k in (1, 4, 16, 64, 256)]
+    if name == "fixed_params":
+        # ~16k parameters split differently between the input and output side.
+        shapes = [(4, 16, 800), (16, 16, 500), (64, 16, 200), (256, 16, 60), (1024, 16, 15), (64, 256, 50), (8, 2, 1500)]
+        return [dataclasses.replace(base, d_in=d, outputs=c, hidden=h) for d, c, h in shapes]
+    if name == "act":
+        specs = [dataclasses.replace(base, act=a) for a in ACTIVATIONS if a != "relu"]
+        specs += [dataclasses.replace(base, act=a, gated=True, hidden=h) for a in ("silu", "relu") for h in (85, 128)]
+        specs += [dataclasses.replace(base, hidden=32, act=a) for a in ("gelu", "tanh", "identity", "relu2")]
+        return specs
+    if name == "inputs":
+        return [dataclasses.replace(base, inputs=i) for i in ("binary", "lowrank8", "lowrank32")]
+    if name == "depth":
+        return [
+            dataclasses.replace(base, depth=d, hidden=h, tag=f"depth{d}")
+            for d, h in ((2, 64), (2, 100), (3, 64), (4, 55))
+        ]
+    if name == "training":
+        specs = [dataclasses.replace(base, hidden=h, steps=s) for h in (32, 128, 512) for s in (5000, 80000)]
+        specs += [dataclasses.replace(base, bias=False), dataclasses.replace(base, weight_decay=0.1)]
+        specs += [dataclasses.replace(base, hidden=h, precision="tensorfloat32") for h in (128, 512)]
+        return specs
+    if name == "smoke":
+        return [dataclasses.replace(base, hidden=16, steps=2000)]
+    raise ValueError(f"unknown sweep {name}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--sweep", required=True)
+    args = parser.parse_args()
+    print(f"devices: {jax.devices()}", flush=True)
+    out_path = f"{OUTPUT_ROOT}/{args.sweep}.jsonl"
+    records: list[dict] = []
+    for spec in sweep_specs(args.sweep):
+        for n in n_grid(spec):
+            for record in run_point(spec, n):
+                print("RESULT " + json.dumps(record), flush=True)
+                records.append(record)
+            with fsspec.open(out_path, "w") as f:
+                f.write("\n".join(json.dumps(r) for r in records) + "\n")
+    print(f"wrote {len(records)} records to {out_path}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
