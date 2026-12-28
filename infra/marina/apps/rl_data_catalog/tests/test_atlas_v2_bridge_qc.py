@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from marina.db import UrlDatabase, engine_for
 from rl_data_catalog.migrate import apply_migrations
+from rl_data_catalog.server._qc_contract_compat import IncompleteQcRecord
 from rl_data_catalog.server.atlas_v2_bridge import (
     _canonical_qc_verdict_and_rate,
     _synthesize_usable_v2_source,
@@ -24,7 +25,6 @@ from rl_data_catalog.server.atlas_v2_bridge import (
 )
 from sqlalchemy import Engine, text
 from taskcompendium.pipeline.assessment_specs import ATLAS_QC_JUDGE, QC_JUDGE_SPECS
-from taskcompendium.pipeline.qc_record import IncompleteQcRecord
 
 APP = "atlas_v2_qc_projection"
 LOAD_ID = "load-qc-projection"

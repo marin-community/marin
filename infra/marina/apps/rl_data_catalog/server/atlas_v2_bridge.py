@@ -9,11 +9,15 @@ from typing import Any
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
-from taskcompendium.pipeline.assessment_specs import AssessmentJudgeSpec, require_qc_judge_spec
-from taskcompendium.pipeline.qc_record import qc_record_findings, require_complete_qc_record
 
 from ._finestore_compat.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT, SourceUse
 from ._finestore_compat.status_taxonomy import USABLE_SOURCE_STATUSES, SourceStatus
+from ._qc_contract_compat import (
+    AssessmentJudgeSpec,
+    qc_record_findings,
+    require_complete_qc_record,
+    require_qc_judge_spec,
+)
 from .quality import SAMPLE_MAX_MISSING_FRACTION
 
 ATLAS_V2_SCHEMA_SQL = """
