@@ -200,6 +200,8 @@ def read_reserved_task_keys(
     shard_ids: Collection[str] | None = None,
 ) -> set[str]:
     """Read the exact key reservation of a legacy manifest owner."""
+    if shard_ids is not None and not shard_ids:
+        return set()
     labels = [teacher, *(short for short, full in SHORT_LABELS.items() if full == teacher)]
     filters: list[tuple[str, str, object]] = [("teacher", "in", labels)]
     if shard_ids is not None:

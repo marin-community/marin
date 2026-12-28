@@ -661,6 +661,7 @@ def test_verified_legacy_slot_reserves_exact_region_and_stream_zero(tmp_path):
     )
     assert read_reserved_task_keys(str(manifest), "mistral", 0, region="cw-rno2a") == {"rno-zero"}
     assert read_reserved_task_keys(str(manifest), "mistral", 0) == {"rno-zero", "rno-one", "west-zero"}
+    assert read_reserved_task_keys(str(manifest), "mistral", 0, region="cw-rno2a", shard_ids=[]) == set()
 
 
 def test_source_priority_falls_back_when_the_earlier_pool_is_leased(tmp_path):
