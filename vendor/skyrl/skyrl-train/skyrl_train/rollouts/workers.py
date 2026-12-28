@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 from uuid import uuid4
@@ -30,6 +31,7 @@ from skyrl_train.utils.utils import configure_ray_worker_logging
 from skyrl_train.worker_setup import configure_worker_process
 
 _Result = TypeVar("_Result")
+_SANDBOX_CAPACITY_INTERVAL = 1.0
 
 
 class RolloutWorkers(Protocol):
@@ -162,8 +164,8 @@ class RolloutWorker:
 class RolloutWorkerPool:
     """Rollout worker actors that the trainer uses as its trajectory runner.
 
-    Each training task or ``run`` request goes whole to the least-loaded worker; training tasks write their groups
-    straight to the rollout buffer. Evaluation uses the same pool and blocks new training submissions.
+    Each training request goes whole to one worker. Sandbox groups use available machine permits,
+    and other groups use pending request counts. Evaluation uses the same pool and blocks new training submissions.
     Active training requests drain first unless the runner permits overlap. A request fails with
     ``RolloutWorkerStalledError`` when its worker completes nothing for the progress timeout.
 
@@ -180,6 +182,11 @@ class RolloutWorkerPool:
         self._last_progress: list[float | None] = [None] * resources.num_workers
         self._routing = asyncio.Condition()
         self._eval_session_active = False
+        self._has_machine_limit = (
+            OmegaConf.select(spec.config, "trajectory_runner.max_concurrent_training_machine_tasks") is not None
+        )
+        self._machine_free: list[int | None] = []
+        self._next_capacity_sample = 0.0
 
     def activity_readers(self) -> list[Callable[[], Awaitable[Snapshot]]]:
         return [actor.response_activity.remote for actor in self._actors]
@@ -244,12 +251,12 @@ class RolloutWorkerPool:
 
     async def run(self, input_batch: TaskRequestBatch) -> TrajectoryBatch:
         return await self._observed(
-            _training_phase(input_batch), lambda actor, observe: actor.run.remote(input_batch, observe)
+            input_batch, lambda actor, observe: actor.run.remote(input_batch, observe)
         )
 
     async def run_task(self, task: RolloutTask, writer: RolloutWriter) -> int:
         return await self._observed(
-            _training_phase(task.request), lambda actor, observe: actor.run_task.remote(task, writer, observe)
+            task.request, lambda actor, observe: actor.run_task.remote(task, writer, observe)
         )
 
     async def start_eval_session(
@@ -295,15 +302,45 @@ class RolloutWorkerPool:
             self._eval_session_active = False
             self._routing.notify_all()
 
-    def _training_worker(self) -> int | None:
-        """The least-loaded worker that may take training work now, if any."""
-        if self._eval_session_active:
-            return None
-        return min(range(len(self._actors)), key=self._pending.__getitem__, default=None)
+    async def _sample_machine_capacity(self) -> None:
+        async def free_slots(actor: ActorHandle) -> int | None:
+            try:
+                async with asyncio.timeout(_SANDBOX_CAPACITY_INTERVAL):
+                    return (await actor.response_activity.remote()).machine_free
+            except (TimeoutError, ray.exceptions.RayError):
+                return None
+
+        self._machine_free = await asyncio.gather(*(free_slots(actor) for actor in self._actors))
+        self._next_capacity_sample = asyncio.get_running_loop().time() + _SANDBOX_CAPACITY_INTERVAL
+
+    async def _training_worker(self, sandbox_rows: int) -> int:
+        """Choose a worker while holding the routing condition."""
+        while True:
+            await self._routing.wait_for(lambda: not self._eval_session_active and bool(self._actors))
+            if not sandbox_rows:
+                return min(range(len(self._actors)), key=self._pending.__getitem__)
+            if asyncio.get_running_loop().time() >= self._next_capacity_sample:
+                await self._sample_machine_capacity()
+            available = [index for index, free in enumerate(self._machine_free) if free is not None and free > 0]
+            if available:
+                index = max(available, key=lambda worker: (self._machine_free[worker] or 0, -self._pending[worker]))
+                free = self._machine_free[index]
+                assert free is not None
+                # Charge new groups to the snapshot while the worker starts their responses.
+                self._machine_free[index] = max(0, free - sandbox_rows)
+                return index
+            unobserved = [index for index, free in enumerate(self._machine_free) if free is None]
+            if unobserved:
+                return min(unobserved, key=self._pending.__getitem__)
+            # Keep the request in the pool until a worker can start it. The next snapshot
+            # can observe released permits even while all running groups are still open.
+            with suppress(TimeoutError):
+                async with asyncio.timeout_at(self._next_capacity_sample):
+                    await self._routing.wait()
 
     async def _observed(
         self,
-        phase: TrainingPhase,
+        request: TaskRequestBatch,
         submit: Callable[[ActorHandle, bool], Awaitable[tuple[_Result, RolloutTimings | None]]],
     ) -> _Result:
         """Run one request on a worker, adding the waits and phases it measured to the caller's rollout observation.
@@ -311,12 +348,20 @@ class RolloutWorkerPool:
         Rollout waits happen inside the worker, but the caller's observation publishes them with the call.
         """
         observation = current_rollout_observation()
-        result, timings = await self._dispatch(phase, lambda actor: submit(actor, observation is not None))
+        phase = _training_phase(request)
+        sandbox_rows = (
+            sum(row.spec.task_machine is not None for row in request.rows)
+            if phase == "train" and self._has_machine_limit
+            else 0
+        )
+        result, timings = await self._dispatch(phase, sandbox_rows, lambda actor: submit(actor, observation is not None))
         if observation is not None and timings is not None:
             observation.absorb(timings)
         return result
 
-    async def _dispatch(self, phase: TrainingPhase, submit: Callable[[ActorHandle], Awaitable[_Result]]) -> _Result:
+    async def _dispatch(
+        self, phase: TrainingPhase, sandbox_rows: int, submit: Callable[[ActorHandle], Awaitable[_Result]]
+    ) -> _Result:
         async with self._routing:
             if phase == "eval":
                 if not self._eval_session_active:
@@ -324,8 +369,7 @@ class RolloutWorkerPool:
                 index = min(range(len(self._actors)), key=self._pending.__getitem__)
                 self._eval_dispatch_counts[index] += 1
             else:
-                await self._routing.wait_for(lambda: self._training_worker() is not None)
-                index = self._training_worker()
+                index = await self._training_worker(sandbox_rows)
             loop = asyncio.get_running_loop()
             if self._pending[index] == 0:
                 self._last_progress[index] = loop.time()
