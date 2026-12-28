@@ -26,7 +26,7 @@ from rigging.cache import (
 )
 
 from levanter.kernels.pallas import autotune_utils
-from levanter.utils.jax_utils import multihost_allgather_sync
+from levanter.utils.multihost import multihost_allgather_sync
 
 from .config import BlockSizes
 from .tuned_block_sizes import (

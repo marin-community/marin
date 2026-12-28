@@ -34,6 +34,7 @@ classifiers = [
 ]
 
 dependencies = [
+    "aqtp>=0.8.2",
     "marin-finelog",
     "marin-finestore",
     "marin-haliax",

@@ -37,10 +37,9 @@ from levanter.data.dataset import AsyncDataset
 from levanter.data.loader import DataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample, grug_lm_example_from_named
+from levanter.data.text.examples import GrugLmExample
 from levanter.eval import TaggedEvaluator, cb_tagged_evaluate
 from levanter.grug.sharding import compact_grug_mesh
-from levanter.models.lm_model import LmExample
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.schedule import BatchSchedule
 from levanter.trainer import TrainerConfig
@@ -139,9 +138,9 @@ def build_tagged_evaluator(
     max_seq_len: int,
     mesh: Mesh,
     eval_cfg: GrugEvalConfig,
-) -> TaggedEvaluator[LmExample | GrugLmExample, Transformer] | None:
+) -> TaggedEvaluator[GrugLmExample, Transformer] | None:
     pos = Axis("position", max_seq_len)
-    tagged_eval_sets = data_config.tagged_eval_sets(pos)
+    tagged_eval_sets = data_config.raw_tagged_eval_sets(pos)
     if len(tagged_eval_sets) == 0:
         logger.warning("No evaluation datasets provided.")
         return None
@@ -156,9 +155,7 @@ def build_tagged_evaluator(
     eval_batch = Axis("batch", eval_cfg.eval_batch_size)
     eval_array_sharding = NamedSharding(mesh, P(batch_axis_resource, None))
 
-    def eval_loss_fn(model: Transformer, batch: LmExample | GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
-        if isinstance(batch, LmExample):
-            batch = grug_lm_example_from_named(batch)
+    def eval_loss_fn(model: Transformer, batch: GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
         per_pos_loss = model.next_token_loss(
             batch.tokens,
             loss_weight=None,

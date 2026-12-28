@@ -2,8 +2,9 @@
 
 `model.type: llama_native` selects the array-backed Llama implementation in
 `levanter.main.train_lm` and `levanter.main.eval_lm`. The default `llama` model
-continues to use named arrays. Native Llama keeps the `LmHeadModel` input and
-loss interface and stores parameters in output-first Hugging Face layouts.
+continues to use named arrays. Native Llama consumes raw token arrays, loss
+weights and attention masks in training and tagged evaluation. It also supports
+the named `LmHeadModel` interface. Parameters use output-first Hugging Face layouts.
 
 See [Native model sharding](Native-Model-Sharding.md) for the mesh and parameter layouts.
 Native Llama requires scanned layers, a replicated sequence dimension and

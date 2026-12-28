@@ -44,7 +44,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from haliax.nn.ragged_dot import ragged_dot
+from levanter.kernels.ragged_dot import ragged_dot
 
 # QuACK ships only with the CUDA 13 GPU extra, as does this benchmark's point.
 from levanter.grug._moe.quack_moe_cute import quack_grouped_wgrad
