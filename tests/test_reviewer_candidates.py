@@ -1,0 +1,68 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+import subprocess
+
+from scripts.ops import reviewer_candidates
+
+
+def person(login, kind="User"):
+    return {"login": login, "__typename": kind}
+
+
+def review(login, *, kind="User", body="", inline=None):
+    comments = [{"body": inline}] if inline else []
+    return {"state": "COMMENTED", "body": body, "author": person(login, kind), "comments": {"nodes": comments}}
+
+
+def prior_pull(number, author, *reviews):
+    return {"number": number, "author": author, "reviews": {"nodes": list(reviews)}}
+
+
+def test_candidates_are_eligible_humans_with_history_on_the_changed_code(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    run = subprocess.run
+
+    def git(*args):
+        run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True)
+
+    git("init", "-b", "main")
+    for number, path in [(1, "lib/a.py"), (2, "lib/a.py"), (3, "lib/new/b.py"), (4, "docs/other.md")]:
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(str(number))
+        git("add", ".")
+        git("commit", "-m", f"Change something (#{number})")
+
+    pulls = {
+        1: prior_pull(1, person("author"), review("expert"), review("weaverbot"), review("app", kind="Bot")),
+        2: prior_pull(2, person("expert"), review("outsider"), review("agent-user", inline="🤖 nit")),
+        3: prior_pull(3, None, review("neighbor", body="Looks right")),
+        4: prior_pull(4, person("unrelated")),
+    }
+
+    def fake_run(command, **kwargs):
+        if command[0] == "git":
+            return run(command, **kwargs)
+        endpoint = command[2]
+        if endpoint == "graphql":
+            query = command[-1]
+            found = {f"p{n}": pull for n, pull in pulls.items() if f"pullRequest(number: {n})" in query}
+            output = json.dumps({"data": {"repository": found}})
+        elif endpoint.endswith("/permission"):
+            output = "read" if "/outsider/" in endpoint else "write"
+        elif "/files" in endpoint:
+            output = '{"path": "lib/a.py"}\n{"path": "lib/new/created_here.py"}'
+        elif "state=open" in endpoint:
+            output = '["expert", "neighbor"]\n["expert"]\n[]'
+        else:
+            output = "Author"
+        return subprocess.CompletedProcess(command, 0, output)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert reviewer_candidates.reviewer_candidates(99, "main") == [
+        reviewer_candidates.Candidate("expert", authored=[2], reviewed=[1], open_requests=2),
+        reviewer_candidates.Candidate("neighbor", authored=[], reviewed=[3], open_requests=1),
+    ]
