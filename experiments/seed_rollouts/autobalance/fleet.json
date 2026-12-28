@@ -46,7 +46,7 @@
     "receipt_roots": {
       "cw-rno2a": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/autobalance/feeder",
       "cw-us-east-02a": "s3://marin-us-east-02a/marin/users/benfeuer/seedtasks/autobalance/feeder",
-      "cw-us-west-01a": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/autobalance/feeder"
+      "cw-us-west-01a": "s3://marin-us-east-02a/marin/users/benfeuer/seedtasks/autobalance/feeder"
     },
     "out_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic-v2",
     "coverage_receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/checkpoint-0905-deepseek-web-coverage.json",
@@ -57,7 +57,8 @@
           "TaskTrove:laion__toolscale-v4",
           "nvidia/Nemotron-RL-Finance-Tool-Calling-v1",
           "math_tir",
-          "birdsql/six-gym-sqlite"
+          "birdsql/six-gym-sqlite",
+          "Spreadsheet-RL/Spreadsheet-RL"
         ],
         "backlog": []
       },
@@ -179,7 +180,8 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-mistral-west-0830",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 8,
+        "canary": true
       },
       {
         "name": "mistral-west-188",
