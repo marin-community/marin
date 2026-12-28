@@ -227,3 +227,24 @@ def test_continuous_reward_ci_area_spread_sort_and_retired_teacher(tmp_path: Pat
     assert adme_cell["ci_half"] == expected_half
     assert adme_cell["ci_low"] == round(0.5 - expected_half, 4)
     assert adme_cell["ci_high"] == round(0.5 + expected_half, 4)
+
+
+def test_retired_glm_is_excluded_from_overview_plan(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    source = "Goedel v3"
+    glm = "glm-5.3-awq-int4"
+    mistral = "mistral-5-flash-preview"
+    _insert_shard(store, shard_id="glm", mode="agentic", teacher=glm, source=source, n_tasks=32)
+    _insert_shard(store, shard_id="mistral", mode="agentic", teacher=mistral, source=source, n_tasks=8)
+    _insert_rollouts(store, [("task", glm, "agentic", source, 1.0)])
+    with store._connect() as conn:
+        conn.execute("UPDATE shards SET state = 'running' WHERE shard_id = 'glm'")
+        conn.commit()
+
+    overview = store.get_overview()
+    teacher = next(row for row in overview["teachers"] if row["teacher"] == glm)
+    assert teacher["retired"]
+    assert teacher["indexed_rows"] == teacher["graded_rows"] == teacher["passed_rows"] == 1
+    assert teacher["shards_running"] == teacher["tasks_planned"] == 0
+    assert overview["totals"]["tasks_planned"] == 8
+    assert overview["totals"]["shards_total"] == 1
