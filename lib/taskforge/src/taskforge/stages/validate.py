@@ -287,7 +287,9 @@ async def assess_quality(
     semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
     async with asyncio.TaskGroup() as group:
         semantic = group.create_task(
-            semantic_cues(ctx, submission.task, policy, semantic_client, document_only=documents)
+            semantic_cues(
+                ctx, submission.task, policy.prompt("quality.cue_review"), semantic_client, document_only=documents
+            )
         )
         replay = (
             group.create_task(replay_grader(ctx, spec))

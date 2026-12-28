@@ -16,7 +16,7 @@ from taskforge.effects.issues import ContextExceeded, Hold, Restart, Transient
 from taskforge.llm.policy import LLMPolicy, ReasoningEffort
 from taskforge.model.llm import FinishReason, Message, Role
 from taskforge.model.quality import QualityCheck, QualityFinding, QualityResult, QualityStatus
-from taskforge.policy import Policy
+from taskforge.policy import Prompt
 from taskforge.resources.inference import InferenceClient, InferenceRequest, complete
 from taskforge.stages.quality import checked, visible_text
 
@@ -28,18 +28,19 @@ class CueFinding:
 
 
 CUE_FINDINGS = TypeAdapter(tuple[CueFinding, ...])
+QUALITY_JUDGE_SCOPE = "quality-judge"
 
 
 async def semantic_cues(
-    ctx: Context, task: TaskSpec, policy: Policy, client: InferenceClient | None, *, document_only: bool
+    ctx: Context, task: TaskSpec, prompt: Prompt, client: InferenceClient | None, *, document_only: bool
 ) -> QualityResult:
     if client is None:
         return unmeasured_cues("no_review_model")
     visible = visible_text(task)
-    prompt = policy.prompt("quality.cue_review").render(document_only=str(document_only).lower())
+    instructions = prompt.render(document_only=str(document_only).lower())
     request = InferenceRequest(
         (
-            Message(Role.SYSTEM, prompt),
+            Message(Role.SYSTEM, instructions),
             Message(
                 Role.USER, json.dumps([{"index": index, "content": text} for index, (_, text) in enumerate(visible)])
             ),
@@ -50,7 +51,7 @@ async def semantic_cues(
     completion = None
     reason = "incomplete_review"
     try:
-        async with ctx.scope("quality-judge"):
+        async with ctx.scope(QUALITY_JUDGE_SCOPE):
             ctx.resource(client, client.fingerprint)
             ctx.handle(InferenceRequest, partial(complete, notify=ctx.emit), uses=(client,))
             completion = await ctx.emit(request)

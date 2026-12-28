@@ -19,6 +19,7 @@ from taskforge.model.stage import Stage
 from taskforge.model.workpiece import WORKPIECE, Terminal, Workpiece
 from taskforge.resources.inference import InferenceRequest
 from taskforge.resources.rollouts import SolverRollout
+from taskforge.stages.quality_cues import QUALITY_JUDGE_SCOPE
 
 REPORT_CONCURRENCY = 32
 
@@ -89,7 +90,7 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
                         durations[f"event_gap={name}"].append(max(0, stamp - previous))
                     if isinstance(event.request, InferenceRequest):
                         adversary = any(v for k, v in scopes.items() if k.startswith("adversary:"))
-                        judge = scopes["judge"] or scopes["quality-judge"]
+                        judge = scopes["judge"] or scopes[QUALITY_JUDGE_SCOPE]
                         role = "judge" if judge else "adversary" if adversary else "author"
                         tokens[role].update(asdict(event.value.usage))
                     elif isinstance(event.request, SolverRollout):

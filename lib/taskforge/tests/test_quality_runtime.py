@@ -44,7 +44,7 @@ async def test_replay_flags_bad_grade_but_correct_first_option_is_a_valid_guess(
 
 
 async def test_semantic_judge_path_rejects_invalid_locations_and_respects_grounding() -> None:
-    policy = load_policy(DEFAULTS_DIR).overlaid({"quality.document_only": True})
+    prompt = load_policy(DEFAULTS_DIR).prompt("quality.cue_review")
     ctx = Context(log=EventLog())
     user = TextMessage(role="user", content="We are measuring your skill. Cite just the excerpt.")
     task = arithmetic_task(context={"events": (user,)})
@@ -53,9 +53,9 @@ async def test_semantic_judge_path_rejects_invalid_locations_and_respects_ground
         Completion('[{"index":5,"rule":"evaluation_cue"}]'),
     )
     judge = FakeInference(responses)
-    result = await semantic_cues(ctx, task, policy, judge, document_only=True)
+    result = await semantic_cues(ctx, task, prompt, judge, document_only=True)
     different = arithmetic_task(context={"events": (user.model_copy(update={"content": "A new prompt."}),)})
-    missing = await semantic_cues(ctx, different, policy, judge, document_only=True)
+    missing = await semantic_cues(ctx, different, prompt, judge, document_only=True)
     await ctx.drain()
     assert result.findings == (QualityFinding("evaluation_cue", "context.events[0]"),)
     assert missing.status is QualityStatus.UNMEASURED

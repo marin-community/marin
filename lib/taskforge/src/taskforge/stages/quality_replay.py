@@ -41,7 +41,8 @@ NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
 CONSTANT_REPLY = "No answer available."
 DRY_ANSWER = "The information needed to answer the question is unavailable."
 WRONG_NEEDLE = "Reference ID: ZX-000. Recorded value: 0000."
-BASELINE = (("empty", ""), ("constant", CONSTANT_REPLY))
+EMPTY_PROBE = "empty"
+BASELINE = ((EMPTY_PROBE, ""), ("constant", CONSTANT_REPLY))
 MAX_PROBE_CHARS = 24_000
 PROBE_CONCURRENCY = 3
 NONZERO_TOLERANCE = 0.01
@@ -85,7 +86,7 @@ def replay_candidates(task: TaskSpec) -> tuple[GraderProbe, ...]:
     if isinstance(task.grader, NoGrader):
         return ()
     if task.answer_type not in CONVERSATION_ANSWERS or task.answer_type is AnswerType.NATIVE_ACTION:
-        return (GraderProbe("empty", ""),)
+        return (GraderProbe(EMPTY_PROBE, ""),)
     source = max((text for _, text in visible_text(task)), key=len, default="")
     keywords = tuple(dict.fromkeys(match.group() for match in WORD.finditer(source)))[:32]
     extras = (
@@ -138,7 +139,7 @@ async def replay_grader(ctx: Context, spec: TaskRolloutSpec) -> tuple[QualityRes
         )
     observations = tuple(replace(results[probe.reply, probe.correct_guess], probe=probe.name) for probe in candidates)
     findings = tuple(
-        QualityFinding("nonzero_reward", observation.probe)
+        QualityFinding("reward_above_tolerance", observation.probe)
         for observation in observations
         if observation.status is QualityStatus.FAIL
     )
