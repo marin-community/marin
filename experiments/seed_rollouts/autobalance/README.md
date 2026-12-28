@@ -106,7 +106,9 @@ uv run iris --cluster=marin job run --target-cluster cw-us-west-01a \
 For live claimants, use a distinct controller job name, inherit the normal claimant workload
 secrets from the controller, and omit `--once --dry-run`. Select regional routes with repeated
 `--route` arguments or teachers with repeated `--teacher` arguments. Use `--canary` with one route
-or set `canary` on a fleet route to submit one claimant for one shard. Run the RNO2A controller
+or set `canary` on a fleet route to submit one claimant for one shard. For approved DATA-first
+EVAL overflow, use `--eval-route` and add `--eval-canary` to limit each selected route to one EVAL
+claimant for one shard while continuing DATA admissions. Run the RNO2A controller
 with `--cluster cw-rno2a --hublot-only` while the lead owns RNO2A claimant slots. It updates
 shared Hublot samples. Add `--once` for a single sample. The feeder calculates throughput from distinct Hublot index
 refreshes. It records launch plans, actions, and pass summaries under `log_root/feeder/<cluster>/`.

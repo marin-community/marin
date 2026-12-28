@@ -289,6 +289,17 @@ def owned_jobs(jobs: list[JobStatus], route: Route, parent: JobName) -> list[tup
     return sorted(result, key=lambda pair: pair[0].submitted_at.epoch_ms() if pair[0].submitted_at else 0)
 
 
+def canary_history_prefix(
+    parent: JobName, route: Route, account: Account, *, route_canary: bool, eval_canary: bool
+) -> str | None:
+    """Select the prior claimant history that can consume a one-shard admission."""
+    if route_canary:
+        return f"{parent}/{route.prefix}"
+    if eval_canary and account is Account.EVAL:
+        return f"{parent}/{route.prefix}{account}-"
+    return None
+
+
 def start_stream(
     client: IrisClient,
     route: Route,
@@ -451,6 +462,7 @@ def run_pass(
     max_streams: int | None,
     canary: bool,
     eval_routes: frozenset[str],
+    eval_canary: bool,
     source_selection: dict[str, frozenset[str]],
     legacy_reserved: dict[Account, int],
     lease: DistributedLease | None,
@@ -527,7 +539,6 @@ def run_pass(
     save_reservation()
     route_reports = []
     for route in routes:
-        route_canary = canary or route.canary
         queue_state = queue_reports.get(route.teacher)
         load = read_route_load(client, log, route, now)
         if load is not None and load.waiting > 0 and load.running > 0:
@@ -562,9 +573,12 @@ def run_pass(
             decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
         if decision.start is not None and max_streams is not None and len(active) >= max_streams:
             decision = StreamDecision("pilot_stream_limit")
-        if decision.start is not None and route_canary:
-            history = client.list_jobs(prefix=f"{parent}/{route.prefix}")
-            if owned_jobs(history, route, parent):
+        history_prefix = None
+        if decision.start is not None:
+            history_prefix = canary_history_prefix(
+                parent, route, decision.start, route_canary=canary or route.canary, eval_canary=eval_canary
+            )
+            if history_prefix and owned_jobs(client.list_jobs(prefix=history_prefix), route, parent):
                 decision = StreamDecision("canary_submitted")
         for root in decision.fence:
             if not dry_run:
@@ -591,7 +605,7 @@ def run_pass(
                 "source_pins": [asdict(pin) for pin in queue_state.source_pins],
                 "account": account,
                 "concurrency": route.concurrency,
-                "canary": route_canary,
+                "canary": history_prefix is not None,
                 "leased_before_submit": queue_state.all_leases,
                 "unclaimed_tasks": queue_state.unclaimed_tasks,
                 "reason": decision.reason,
@@ -617,7 +631,7 @@ def run_pass(
                     },
                     queue_state.sources,
                     str(handoff_marker) if route.handoff else None,
-                    canary=route_canary,
+                    canary=history_prefix is not None,
                 )
             record(directory, "actions", action, dry_run=dry_run)
         route_reports.append(
@@ -773,6 +787,7 @@ def run_controller(
                                 max_streams=args.max_streams_per_route,
                                 canary=args.canary,
                                 eval_routes=frozenset(args.eval_route),
+                                eval_canary=args.eval_canary,
                                 source_selection=source_selection,
                                 legacy_reserved={
                                     Account.RL: args.legacy_rl_slots,
@@ -836,6 +851,7 @@ def main() -> None:
     parser.add_argument(
         "--eval-route", action="append", default=[], help="Allow DATA-first EVAL overflow on this route."
     )
+    parser.add_argument("--eval-canary", action="store_true", help="Admit one EVAL claimant for one shard per route.")
     parser.add_argument("--hublot-only", action="store_true", help="Sample Hublot without taking claimant routes.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
@@ -875,6 +891,8 @@ def main() -> None:
         parser.error("Unknown teacher or route selection for this cluster")
     if args.canary and len(routes) != 1:
         parser.error("Select one route for a canary")
+    if args.eval_canary and (args.canary or not args.eval_route):
+        parser.error("Use --eval-canary with --eval-route for an account-specific canary")
     if set(args.eval_route) - {route.name for route in routes if route.sandbox_account is None}:
         parser.error("EVAL overflow requires a selected route without a fixed sandbox account")
     if not str(job.job_id).startswith(f"/{OWNER}/feeder-") or not job.job_id.is_root:
