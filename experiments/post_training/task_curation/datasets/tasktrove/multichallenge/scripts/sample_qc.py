@@ -101,12 +101,18 @@ def parse_audit(text: str, criteria_count: int) -> dict[str, Any]:
     for entry in entries:
         if not isinstance(entry, dict):
             raise ValueError("each QC criterion entry must be an object")
+        index = entry.get("index")
+        if not isinstance(index, int) or isinstance(index, bool):
+            raise ValueError(f"QC criterion index {index!r} must be an integer")
         pattern = str(entry.get("pattern", "")).strip().lower()
         if pattern not in PATTERNS | {"none"}:
             raise ValueError(f"unknown QC pattern {pattern!r}")
-        patterns.append(
-            {"index": int(entry["index"]), "pattern": pattern, "reason": str(entry.get("reason") or "").strip()}
-        )
+        patterns.append({"index": index, "pattern": pattern, "reason": str(entry.get("reason") or "").strip()})
+    patterns.sort(key=lambda entry: entry["index"])
+    indices = [entry["index"] for entry in patterns]
+    if indices != list(range(criteria_count)):
+        expected = list(range(criteria_count))
+        raise ValueError(f"QC criteria must cover each checklist index exactly once: expected {expected}, got {indices}")
     missing = document.get("missing_history") or {}
     flag = bool(missing.get("flag")) if isinstance(missing, dict) else False
     return {
@@ -154,9 +160,9 @@ def review(pool: TeacherPool, task: TaskSpec) -> dict[str, Any]:
     raise RuntimeError(f"QC did not return a parseable audit after {MAX_ATTEMPTS} attempts: {problem}")
 
 
-def raise_verdict(verdict: str, patterns: list[dict[str, Any]]) -> str:
-    """A flagged criterion is at least ``some_issues`` even when the reviewer wrote ``good``."""
-    flagged = any(entry["pattern"] != "none" for entry in patterns)
+def raise_verdict(verdict: str, patterns: list[dict[str, Any]], missing_history: bool) -> str:
+    """A flagged criterion or a reported missing history is at least ``some_issues``."""
+    flagged = missing_history or any(entry["pattern"] != "none" for entry in patterns)
     if flagged and VERDICT_ORDER.index(verdict) < VERDICT_ORDER.index("some_issues"):
         return "some_issues"
     return verdict
@@ -178,7 +184,7 @@ def run_config(pool: TeacherPool, config: str, revisions: dict[str, str], token:
                     "missing_history": {"flag": False, "reason": ""},
                     "summary": f"reviewer unavailable: {type(error).__name__}: {error}",
                 }
-            audit["verdict"] = raise_verdict(audit["verdict"], audit["criteria"])
+            audit["verdict"] = raise_verdict(audit["verdict"], audit["criteria"], audit["missing_history"]["flag"])
             results[task.id] = audit
             if done % 10 == 0 or done == len(tasks):
                 print(f"[qc] {config}: {done}/{len(tasks)} reviewed", flush=True)
