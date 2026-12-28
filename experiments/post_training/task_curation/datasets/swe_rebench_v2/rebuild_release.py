@@ -79,7 +79,7 @@ def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict]) -> di
     """Write the rebuilt release and its manifest, dropping the rows a wave did not pass."""
     parquet = pq.ParquetFile(source)
     schema = parquet.schema_arrow
-    kept = dropped = graded = 0
+    kept = dropped = graded = kept_graded = 0
     dropped_verdicts: Counter[str] = Counter()
     with pq.ParquetWriter(destination / TASKS_FILENAME, schema) as writer:
         for batch in parquet.iter_batches(batch_size=64):
@@ -95,6 +95,8 @@ def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict]) -> di
                     continue
                 rows.append(repaired_row(row))
                 kept += 1
+                if verdict is not None:
+                    kept_graded += 1
             if rows:
                 writer.write_table(pa.Table.from_pylist(rows, schema=schema))
     manifest = {
@@ -103,7 +105,7 @@ def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict]) -> di
         "dropped": dropped,
         "dropped_verdicts": dict(sorted(dropped_verdicts.items())),
         "graded": graded,
-        "ungraded": kept - graded,
+        "ungraded": kept - kept_graded,
         "grader": "maintained shared-source controller",
     }
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
