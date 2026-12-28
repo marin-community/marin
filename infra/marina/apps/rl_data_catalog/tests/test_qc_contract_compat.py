@@ -71,6 +71,7 @@ def test_every_reviewer_descriptor_matches_the_codebase_registry() -> None:
     for spec_id, entry in QC_JUDGE_SPECS.items():
         assert compat.QC_JUDGE_SPECS[spec_id].reviewer() == entry.reviewer(), spec_id
         assert compat.QC_JUDGE_SPECS[spec_id].spec.model == entry.spec.model
+        assert compat.QC_JUDGE_SPECS[spec_id].spec.system_prompt == entry.spec.system_prompt, spec_id
 
 
 def test_resolver_refuses_an_unknown_reviewer_with_the_same_message() -> None:
