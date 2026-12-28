@@ -22,13 +22,18 @@ from finestore.rl.curation import (
     source_identifier,
     source_title,
 )
-from finestore.rl.licenses import LicenseReceipt, require_license
+from finestore.rl.licenses import LicenseCheck, LicenseReceipt, require_license
+from finestore.rl.model_licenses import ModelUse, check_receipt_licenses
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
+
+# The model scope a source's generating models are judged under: training sources reuse the
+# outputs as SFT traces, while an eval source reuses them for measurement only.
+MODEL_USE_BY_SOURCE_USE = {SourceUse.TRAIN: ModelUse.SFT_TRACES, SourceUse.EVAL: ModelUse.EVALUATION}
 
 
 class PinnedReference(Protocol):
@@ -231,13 +236,18 @@ class RlDataSource[ConfigT: CatalogConfig]:
     def require_license(self) -> None:
         """Require stage-0 permission at the current pin before constructing any work."""
         dataset = self.dataset
+        receipt = self.info.license_receipt
+        license_check: LicenseCheck | None = None
+        if receipt is not None:
+            license_check = check_receipt_licenses(receipt, MODEL_USE_BY_SOURCE_USE[self.intended_use])
         require_license(
-            self.info.license_receipt,
+            receipt,
             self.info.id,
             dataset.name if dataset else None,
             dataset.revision if dataset else None,
             self.intended_use.value,
             ban=None,
+            license_check=license_check,
         )
 
     @property

@@ -56,10 +56,11 @@ DATA_LICENSES = frozenset(
     {f"cc-by{sa}-{v}" for sa in ("", "-sa") for v in ("1.0", "2.0", "2.5", "3.0", "4.0")}
     | {"odc-by", "odc-by-1.0", "pddl-1.0", "odc-pddl"}
 )
-ALLOWED_LICENSES = DATA_LICENSES | frozenset(
+BLUE_OAK_LICENSES = frozenset(
     spdx_id.lower() for spdx_ids in BLUE_OAK_LICENSES_BY_RATING.values() for spdx_id in spdx_ids.split()
 )
-# OpenMDW's card ids: openmdw-1.0, openmdw-1.1.
+ALLOWED_LICENSES = DATA_LICENSES | BLUE_OAK_LICENSES
+# OpenMDW's versioned card ids: openmdw-1.0, openmdw-1.1. is_openmdw_license also accepts the bare id.
 OPENMDW_LICENSE_PATTERN = "openmdw-[0-9].[0-9]"
 # Card ids that name a license a person must read: custom terms, or no stated terms.
 REVIEW_LICENSES = frozenset({"other", "unknown"})
@@ -75,6 +76,12 @@ class LicenseVerdict(StrEnum):
     ALLOWED = "allowed"
     NEEDS_REVIEW = "needs_review"
     REJECTED = "rejected"
+
+
+def is_openmdw_license(card_id: str) -> bool:
+    """Match OpenMDW's card ids, versioned or bare, after the same lowercasing every card id gets."""
+    card_id = card_id.strip().lower()
+    return card_id == "openmdw" or fnmatch.fnmatchcase(card_id, OPENMDW_LICENSE_PATTERN)
 
 
 def license_verdict(licenses: tuple[str, ...]) -> LicenseVerdict:
@@ -93,7 +100,7 @@ def _one_license_verdict(card_id: str) -> LicenseVerdict:
         return LicenseVerdict.REJECTED
     if card_id in REVIEW_LICENSES:
         return LicenseVerdict.NEEDS_REVIEW
-    if card_id in ALLOWED_LICENSES or fnmatch.fnmatchcase(card_id, OPENMDW_LICENSE_PATTERN):
+    if card_id in ALLOWED_LICENSES or is_openmdw_license(card_id):
         return LicenseVerdict.ALLOWED
     return LicenseVerdict.NEEDS_REVIEW
 
@@ -128,7 +135,7 @@ class LicenseDecisionKind(StrEnum):
     BAN = "ban"
 
 
-def _timestamp_with_timezone(value: str, what: str) -> str:
+def require_timezone_timestamp(value: str, what: str) -> str:
     """Require an ISO timestamp that names its timezone."""
     if datetime.fromisoformat(value).tzinfo is None:
         raise ValueError(f"{what} must include a timezone")
@@ -162,7 +169,7 @@ class LicenseDecision(BaseModel):
     @field_validator("when")
     @classmethod
     def validate_time(cls, value: str) -> str:
-        return _timestamp_with_timezone(value, "License decision time")
+        return require_timezone_timestamp(value, "License decision time")
 
     @field_validator("issue_url")
     @classmethod
@@ -182,7 +189,11 @@ class LicenseSourcePin(BaseModel):
 
 
 class LicenseReceipt(BaseModel):
-    """Primary evidence at an immutable pin; classification is derived, never asserted."""
+    """Primary evidence at an immutable pin; classification is derived, never asserted.
+
+    ``models`` names the models whose outputs built the source, so a source reuses their
+    recorded license judgments instead of carrying its own.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -194,6 +205,7 @@ class LicenseReceipt(BaseModel):
     evidence: list[LicenseEvidence]
     bundled_third_party: bool
     model_generated_outputs: bool
+    models: list[str] = Field(default_factory=list)
     decisions: list[LicenseDecision] = Field(default_factory=list)
     resolved_source: LicenseSourcePin | None = None
     wrapper_chain: list[LicenseSourcePin] = Field(default_factory=list)
@@ -201,7 +213,7 @@ class LicenseReceipt(BaseModel):
     @field_validator("resolved_at")
     @classmethod
     def validate_time(cls, value: str) -> str:
-        return _timestamp_with_timezone(value, "License resolution time")
+        return require_timezone_timestamp(value, "License resolution time")
 
     @model_validator(mode="after")
     def validate_decisions(self) -> "LicenseReceipt":
@@ -212,6 +224,8 @@ class LicenseReceipt(BaseModel):
                 self.revision,
             ):
                 raise ValueError("License decision belongs to another source revision")
+        if self.models and not self.model_generated_outputs:
+            raise ValueError("A source that names its generating models is model-generated")
         return self
 
     @property
@@ -256,40 +270,6 @@ class LicenseBan(BaseModel):
         return _registry_issue_url(value)
 
 
-def require_license(
-    receipt: LicenseReceipt | None,
-    source_id: str,
-    dataset_id: str | None,
-    revision: str | None,
-    use: str,
-    *,
-    ban: LicenseBan | None,
-) -> None:
-    """Fail closed before ingest or admission, including on stale evidence, bans and registry bans.
-
-    ``ban`` is the source's registry ban, or None after the caller checked the
-    registry; every caller states that it looked.
-    """
-    if ban is not None and ban.source_id != source_id:
-        raise ValueError(f"The registry ban names another source: {ban.source_id}")
-    if receipt is None or not receipt.evidence:
-        raise ValueError(f"License evidence is missing: {source_id}")
-    if (receipt.source_id, receipt.dataset_id, receipt.revision) != (source_id, dataset_id, revision):
-        raise ValueError(f"License evidence belongs to another source revision: {source_id}")
-    if receipt.resolver_version != LICENSE_RESOLVER_VERSION:
-        raise ValueError(f"License receipt needs resolution with the current resolver: {source_id}")
-    scoped = [item for item in receipt.decisions if use in item.scope]
-    decisions = {item.kind: item for item in scoped}
-    if any(not item.approved or item.kind is LicenseDecisionKind.BAN for item in scoped):
-        raise ValueError(f"License decision bans this source: {source_id}")
-    check = check_license(receipt, ban)
-    if check.verdict is not LicenseCheckVerdict.PASS and LicenseDecisionKind.EXCEPTION not in decisions:
-        raise ValueError(
-            f"License {receipt.classification.value} blocks ingest and admission: {source_id}; "
-            f"{check.verdict.value} {check.rule_id.value}: {check.quote} ({check.evidence_url})"
-        )
-
-
 class LicenseCheckVerdict(StrEnum):
     PASS = "PASS"
     FAIL = "FAIL"
@@ -298,13 +278,16 @@ class LicenseCheckVerdict(StrEnum):
 
 class LicenseCheckRule(StrEnum):
     PERMISSIVE = "P1"
+    MODELS_RESOLVED = "P2"
     RESTRICTED = "F1"
     MISSING = "F2"
     BANNED = "F3"
+    MODEL_DENIED = "F4"
     CUSTOM = "E1"
     CONFLICT = "E2"
     THIRD_PARTY = "E3"
     UNREACHABLE = "E4"
+    MODEL_UNRESOLVED = "E5"
 
 
 class LicenseCheck(BaseModel):
@@ -366,3 +349,58 @@ def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> Lic
         quote=selected.quoted_lines[0],
         evidence_url=selected.url,
     )
+
+
+def require_license(
+    receipt: LicenseReceipt | None,
+    source_id: str,
+    dataset_id: str | None,
+    revision: str | None,
+    use: str,
+    *,
+    ban: LicenseBan | None,
+    license_check: LicenseCheck | None = None,
+) -> None:
+    """Fail closed before ingest or admission, including on stale evidence, bans and registry bans.
+
+    ``ban`` is the source's registry ban, or None after the caller checked the
+    registry; every caller states that it looked. ``license_check`` is the
+    resolved check for this receipt, which for a source that names generating
+    models must come from ``finestore.rl.model_licenses.check_receipt_licenses``:
+    passing the dataset check alone cannot resolve the models' records.
+    """
+    if ban is not None and ban.source_id != source_id:
+        raise ValueError(f"The registry ban names another source: {ban.source_id}")
+    if receipt is None or not receipt.evidence:
+        raise ValueError(f"License evidence is missing: {source_id}")
+    if license_check is None:
+        raise ValueError(f"License check is missing: {source_id}")
+    if (receipt.source_id, receipt.dataset_id, receipt.revision) != (source_id, dataset_id, revision):
+        raise ValueError(f"License evidence belongs to another source revision: {source_id}")
+    if receipt.resolver_version != LICENSE_RESOLVER_VERSION:
+        raise ValueError(f"License receipt needs resolution with the current resolver: {source_id}")
+    if (license_check.source_id, license_check.dataset_id, license_check.revision) != (
+        source_id,
+        dataset_id,
+        revision,
+    ):
+        raise ValueError(f"License check belongs to another source revision: {source_id}")
+    banned = license_check.rule_id is LicenseCheckRule.BANNED
+    # The caller hands the same ban to the checker; refusing a disagreement means a caller
+    # cannot drop a registry ban by computing the check without it.
+    if (ban is not None) != banned:
+        raise ValueError(f"License check and the registry ban disagree: {source_id}")
+    if license_check.verdict is LicenseCheckVerdict.PASS:
+        resolved_models = license_check.rule_id is LicenseCheckRule.MODELS_RESOLVED
+        if bool(receipt.models) != resolved_models:
+            raise ValueError(f"License check and the receipt's generating models disagree: {source_id}")
+    scoped = [item for item in receipt.decisions if use in item.scope]
+    decisions = {item.kind: item for item in scoped}
+    if any(not item.approved or item.kind is LicenseDecisionKind.BAN for item in scoped):
+        raise ValueError(f"License decision bans this source: {source_id}")
+    if license_check.verdict is not LicenseCheckVerdict.PASS and LicenseDecisionKind.EXCEPTION not in decisions:
+        raise ValueError(
+            f"License check blocks ingest and admission: {source_id}; "
+            f"{license_check.verdict.value} {license_check.rule_id.value}: {license_check.quote} "
+            f"({license_check.evidence_url})"
+        )
