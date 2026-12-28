@@ -59,3 +59,35 @@ def test_a_complete_shard_is_never_offered_again(tmp_path):
     queue = publish(tmp_path, ["shard-a"])
     finish(queue, state="complete", rows_written=32)
     assert queue.claim_next(owner="root") is None
+
+
+def test_archive_resume_takes_precedence_over_a_partial_pack(tmp_path):
+    completed_root = tmp_path / "rollouts"
+    completed_root.mkdir()
+    (completed_root / "resume.parquet").touch()
+    queue = TeacherQueue(str(tmp_path), "teacher")
+    queue.publish(
+        [{"shard_id": shard, "task_keys": ["first", "second"]} for shard in ("fresh", "resume")],
+        release="release-v1",
+        source="base.parquet",
+        completed_root=str(completed_root),
+    )
+    assert queue.report().done == 1
+
+    queue.request_archive_resume("resume")
+    assert queue.report().unclaimed == 2
+    for attempt in range(MAX_SHARD_ATTEMPTS):
+        claim = queue.claim_next(owner="replacement", priority=lambda entry: int(entry.shard_id == "resume"))
+        assert claim is not None and claim.shard_id == "resume"
+        queue.complete(
+            claim,
+            rollout_parquet=str(completed_root / "resume.parquet"),
+            rows_written=1 if attempt < MAX_SHARD_ATTEMPTS - 1 else 2,
+            region="cw-rno2a",
+            state="partial" if attempt < MAX_SHARD_ATTEMPTS - 1 else "complete",
+        )
+
+    assert queue.report().done == 1
+    assert "resume" in queue.receipt_ids()
+    next_claim = queue.claim_next(owner="replacement")
+    assert next_claim is not None and next_claim.shard_id == "fresh"

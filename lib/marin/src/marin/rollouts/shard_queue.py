@@ -42,6 +42,7 @@ APPEND_ROWS_DIR = "appends"
 CLAIMS_DIR = "claims"
 DONE_DIR = "done"
 PARTIAL_DIR = "partial"
+ARCHIVE_RESUME_MARKER = "resume"
 CURSOR_FILE = "cursor.json"
 OWNER_SEPARATOR = "|"
 RECEIPT_SUFFIX = ".json"
@@ -140,6 +141,12 @@ class QueueReport:
     @property
     def complete(self) -> bool:
         return self.planned > 0 and self.done >= self.planned
+
+
+@dataclass(frozen=True)
+class _PartialState:
+    attempts: Counter[str]
+    archive_resumes: set[str]
 
 
 def _now() -> str:
@@ -325,21 +332,30 @@ class TeacherQueue:
         # A shard id may itself contain dots, so only the marker's final suffix is removed.
         return {path.name.rsplit(".", 1)[0] for path in directory.ls() if path.name.rsplit(".", 1)[0] in planned}
 
-    def _partial_attempts(self) -> Counter:
-        """Attempt count per shard from the append-only partial markers, read from file names alone."""
+    def request_archive_resume(self, shard_id: str) -> None:
+        """Keep a shard with restored rows claimable until it receives a completion receipt."""
+        if not any(entry.shard_id == shard_id for entry in self.entries()):
+            raise ValueError(f"Shard {shard_id} does not belong to teacher queue {self.teacher}")
+        marker = self._file(f"{PARTIAL_DIR}/{shard_id}.{ARCHIVE_RESUME_MARKER}{RECEIPT_SUFFIX}")
+        marker.parent.mkdirs()
+        marker.write_text(json.dumps({"shard_id": shard_id, "requested_at": _now()}) + "\n")
+
+    def _partial_state(self) -> _PartialState:
+        """Read attempted runs and archive resume requests from the partial marker names."""
         directory = self._file(PARTIAL_DIR)
-        if not directory.exists():
-            return Counter()
-        counts: Counter = Counter()
-        for path in directory.ls():
+        counts: Counter[str] = Counter()
+        resumes: set[str] = set()
+        for path in directory.ls() if directory.exists() else ():
             shard_id, _, attempt = path.name.removesuffix(RECEIPT_SUFFIX).rpartition(".")
             if attempt.isdigit():
                 counts[shard_id] += 1
-        return counts
+            elif attempt == ARCHIVE_RESUME_MARKER:
+                resumes.add(shard_id)
+        return _PartialState(counts, resumes)
 
-    def _done_ids(self) -> set[str]:
-        exhausted = {shard_id for shard_id, count in self._partial_attempts().items() if count >= MAX_SHARD_ATTEMPTS}
-        return self.receipt_ids() | self._completed_ids() | exhausted
+    def _done_ids(self, partial: _PartialState) -> set[str]:
+        exhausted = {shard_id for shard_id, count in partial.attempts.items() if count >= MAX_SHARD_ATTEMPTS}
+        return self.receipt_ids() | (self._completed_ids() - partial.archive_resumes) | exhausted
 
     def _finished_since_snapshot(self, shard_id: str) -> bool:
         """Whether one shard got a completion receipt after ``_done_ids`` was read.
@@ -389,11 +405,12 @@ class TeacherQueue:
         entries = self.entries()
         if not entries:
             return None
-        done = self._done_ids()
+        partial = self._partial_state()
+        done = self._done_ids(partial)
         if priority is None:
             start = self._cursor(len(entries))
         else:
-            entries = sorted(entries, key=priority)
+            entries = sorted(entries, key=lambda entry: (entry.shard_id not in partial.archive_resumes, priority(entry)))
             start = 0
         for offset in range(len(entries)):
             index = (start + offset) % len(entries)
@@ -469,7 +486,7 @@ class TeacherQueue:
         if state == "complete":
             self._receipt_file(claim.shard_id).write_text(json.dumps(receipt.__dict__, indent=1, sort_keys=True) + "\n")
         else:
-            attempt = self._partial_attempts()[claim.shard_id] + 1
+            attempt = self._partial_state().attempts[claim.shard_id] + 1
             marker = self.path / PARTIAL_DIR / f"{claim.shard_id}.{attempt}{RECEIPT_SUFFIX}"
             marker.write_text(json.dumps(receipt.__dict__, indent=1, sort_keys=True) + "\n")
             logger.warning(
@@ -501,7 +518,7 @@ class TeacherQueue:
         """Count planned, finished and still-claimed shards, optionally attributing them to owners."""
         entries = [entry for entry in self.entries() if eligible is None or eligible(entry)]
         planned = {entry.shard_id for entry in entries}
-        done_ids = self._done_ids() & planned
+        done_ids = self._done_ids(self._partial_state()) & planned
         live_claims = self.live_claims()
         claimed_ids = (set(live_claims) & planned) - done_ids
         done_by_owner: Counter[str] = Counter()

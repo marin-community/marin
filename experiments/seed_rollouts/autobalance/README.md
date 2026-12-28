@@ -138,6 +138,9 @@ admission ownership during its first pass. The outgoing controller stays alive w
 claimants finish their current shards. The replacement can claim unleased shards and counts the
 outgoing streams in the Daytona budget. Use `--wait-for-controller` when migrating a legacy
 controller that uses the regional lease and has no ownership record.
+When recovering saved archive rows into a partial rollout object during a migration, call
+`TeacherQueue.request_archive_resume` for that shard. The queue prioritizes the resumed shard
+among eligible work and the next claimant skips its already saved task keys.
 
 Run `feeder --cluster cw-rno2a --handoff-188` in an Interactive RNO2A CPU task to drain the two
 West-188 feeder routes at their next claim boundary.
