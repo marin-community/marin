@@ -31,8 +31,9 @@ from taskcompendium.pipeline.models import IntendedUse
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 
-# The model scope a source's generating models are judged under: training sources reuse the
-# outputs as SFT traces, while an eval source reuses them for measurement only.
+# The model scope a source's generating models are judged under, which is not the same field as
+# the source's own use: a training source reuses the outputs as SFT traces, while an eval source
+# reuses them for measurement only.
 MODEL_USE_BY_SOURCE_USE = {SourceUse.TRAIN: ModelUse.SFT_TRACES, SourceUse.EVAL: ModelUse.EVALUATION}
 
 

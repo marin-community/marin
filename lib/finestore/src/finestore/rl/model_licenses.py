@@ -41,7 +41,6 @@ from finestore.rl.licenses import (
     is_openmdw_license,
     require_timezone_timestamp,
 )
-from finestore.schema import SHA256_PATTERN
 
 # The issue that records model-license judgments; every decision links to it.
 MODEL_LICENSE_REGISTRY_ISSUE = "https://github.com/marin-community/marin/issues/13948"
@@ -72,6 +71,8 @@ APACHE_ATTRIBUTION_QUOTES = (APACHE_ATTRIBUTION, APACHE_NOTICES)
 OPENMDW_LICENSE_QUOTES = (OPENMDW_GRANT, OPENMDW_ATTRIBUTION)
 OPENMDW_ATTRIBUTION_QUOTES = (OPENMDW_ATTRIBUTION, OPENMDW_OUTPUTS)
 # The hosting platform's own rule, which leaves every model's terms in force.
+COMMONTRACES_TERMS_URL = "https://commontraces.org/terms"
+COMMONTRACES_TERMS_SHA256 = "d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4"
 COMMONTRACES_PROVIDER_TERMS = "it doesn't break the terms of the model provider or agent that produced it"
 
 
@@ -82,6 +83,17 @@ class ModelUse(StrEnum):
     SFT_TRACES = "sft_traces"
     DISTILLATION = "distillation"
     EVALUATION = "evaluation"
+
+
+class ModelEvidenceKind(StrEnum):
+    """What one pinned document is: a declaration, a license, or a provider's terms."""
+
+    WEIGHTS_LICENSE = "weights_license"
+    WEIGHTS_LICENSE_SCOPE = "weights_license_scope"
+    MODEL_CARD_LICENSE = "model_card_license"
+    PROVIDER_TERMS = "provider_terms"
+    OUTPUT_TERMS = "output_terms"
+    NO_MODEL_IDENTIFIED = "no_model_identified"
 
 
 class ModelOutputClause(StrEnum):
@@ -212,7 +224,7 @@ def _hf_license(
     revision: str,
     filename: str,
     sha256: str,
-    kind: str,
+    kind: ModelEvidenceKind,
     license_ids: list[str],
     quoted_lines: list[str],
 ) -> LicenseEvidence:
@@ -230,7 +242,7 @@ def _attribution(lines: list[str]) -> ModelOutputTerm:
 
 
 def _gate_quote(record: ModelLicenseRecord) -> tuple[str, str]:
-    """The most restrictive recorded output clause, with the document it comes from."""
+    """The clause a reviewer should read first, with the document it comes from."""
     terms = record.output_terms
     selected = next(
         (term for term in terms.terms if term.clause is ModelOutputClause.COMPETING_MODELS_OR_DISTILLATION),
@@ -251,15 +263,24 @@ def check_model_license_record(record: ModelLicenseRecord, use: ModelUse) -> Mod
         evidence_url = decision.evidence_urls[0]
         if use not in decision.scope:
             quote = _gate_quote(record)[0]
-            return _model_check(record, use, LicenseCheckVerdict.ESCALATE, ModelLicenseRule.USE_UNRECORDED, quote,
-                                evidence_url)
+            return _model_check(
+                record, use, LicenseCheckVerdict.ESCALATE, ModelLicenseRule.USE_UNRECORDED, quote, evidence_url
+            )
         if not decision.approved:
             return _model_check(
-                record, use, LicenseCheckVerdict.FAIL, ModelLicenseRule.RECORDED_DENIAL, decision.rationale,
+                record,
+                use,
+                LicenseCheckVerdict.FAIL,
+                ModelLicenseRule.RECORDED_DENIAL,
+                decision.rationale,
                 evidence_url,
             )
         return _model_check(
-            record, use, LicenseCheckVerdict.PASS, ModelLicenseRule.RECORDED_APPROVAL, decision.rationale,
+            record,
+            use,
+            LicenseCheckVerdict.PASS,
+            ModelLicenseRule.RECORDED_APPROVAL,
+            decision.rationale,
             evidence_url,
         )
     if record.weights_permissive:
@@ -289,10 +310,10 @@ def check_model_license(model_id: str, use: ModelUse) -> ModelLicenseCheck:
 def check_receipt_licenses(receipt: LicenseReceipt, use: ModelUse, ban: LicenseBan | None = None) -> LicenseCheck:
     """The dataset rules, then the records of the models that generated the source.
 
-    A model-generated source escalates when one of its models is unresolved, and inherits a
-    recorded denial as a failure. A permissive or already-judged model adds no escalation, so
-    the source is checked once per model instead of once per source. A receipt that names no
-    model is checked on its dataset evidence alone.
+    A model-generated source escalates when one of its models is unresolved, when a recorded
+    decision does not cover this use, and fails when a decision denied the model. A permissive
+    model, or one approved for this use, adds no escalation. A receipt that names no model is
+    checked on its dataset evidence alone.
     """
     check = check_license(receipt, ban)
     if check.verdict is LicenseCheckVerdict.FAIL:
@@ -332,11 +353,6 @@ def check_receipt_licenses(receipt: LicenseReceipt, use: ModelUse, ban: LicenseB
     return check
 
 
-def models_awaiting_decision() -> tuple[ModelLicenseRecord, ...]:
-    """The escalated models with no recorded judgment: the human review queue."""
-    return tuple(record for record in _MODEL_RECORDS if record.decision is None and not record.weights_permissive)
-
-
 def _model_check(
     record: ModelLicenseRecord,
     use: ModelUse,
@@ -368,9 +384,9 @@ def _receipt_check(
     )
 
 
-# The seven #155 seed teachers, pinned at the revisions their serving configs name, then the
-# teachers cataloged for CommonTraces ingestion in PR #13917. Nothing here pre-fills a judgment:
-# a person records one against MODEL_LICENSE_REGISTRY_ISSUE when a model is needed.
+# The seed teachers Marin serves for rollout generation, pinned at the revisions their serving
+# configs name, followed by the teachers the CommonTraces SFT ingestion catalogs. Nothing here
+# pre-fills a judgment: a person records one against MODEL_LICENSE_REGISTRY_ISSUE when needed.
 _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
     ModelLicenseRecord(
         model_id="amazon-ergo-1.0",
@@ -386,7 +402,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "6c3135eb42c8ef2ae46eb693e1a503f57432ff26",
                 "LICENSE.md",
                 "8d5d4e7df1df6709a71c014875ea1b773ca4f896ac485f1c82ea2a26f7354fb9",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "to use, run, deploy, copy, fine-tune or otherwise modify, merge, publish, distribute, sublicense, "
@@ -402,11 +418,11 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "6c3135eb42c8ef2ae46eb693e1a503f57432ff26",
                     "LICENSE.md",
                     "8d5d4e7df1df6709a71c014875ea1b773ca4f896ac485f1c82ea2a26f7354fb9",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
-                        "2. Licensee's use of the Model must comply with all applicable laws, rules, and regulations and "
-                        "adhere to the Acceptable Use Policy attached as Exhibit A.",
+                        "2. Licensee's use of the Model must comply with all applicable laws, rules, and regulations "
+                        "and adhere to the Acceptable Use Policy attached as Exhibit A.",
                         "Licensee may not use, or facilitate or allow others to use, Amazon Ergo:",
                     ],
                 ),
@@ -424,7 +440,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                         "sublicense, and/or sell",
                     ],
                 ),
-                _attribution(["1. Licensee shall include this license in all copies or substantial portions of the Model."]),
+                _attribution(
+                    ["1. Licensee shall include this license in all copies or substantial portions of the Model."]
+                ),
                 ModelOutputTerm(
                     clause=ModelOutputClause.USER_OR_REVENUE_CAP,
                     quoted_lines=[
@@ -456,7 +474,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "1589ebaad349c28fa53ee02584ff0b48c1728522",
                 "LICENSE",
                 "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["mit"],
                 MIT_LICENSE_QUOTES,
             ),
@@ -468,7 +486,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "1589ebaad349c28fa53ee02584ff0b48c1728522",
                     "LICENSE",
                     "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["mit"],
                     MIT_ATTRIBUTION_QUOTES,
                 ),
@@ -492,7 +510,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "d56665c74c8d6bf64e96197eb46318b62a38d184",
                 "LICENSE",
                 "96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "to run, deploy, fine-tune, or otherwise modify the Software and create derivative works from it",
@@ -508,7 +526,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "d56665c74c8d6bf64e96197eb46318b62a38d184",
                     "LICENSE",
                     "96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
                         "the Licensee must pass Z.AI's security review before using the Software or its derivative "
@@ -569,7 +587,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "885d78bfca61a7e9a498e33cfa7ad35850533b8c",
                 "README.md",
                 "1512f8d8ffe1a8622d0f487a9817e8f4c776bfb56a335fc4d6029670b5697723",
-                "model_card_license",
+                ModelEvidenceKind.MODEL_CARD_LICENSE,
                 ["apache-2.0"],
                 ["license: apache-2.0", "license_link: https://www.apache.org/licenses/LICENSE-2.0"],
             ),
@@ -578,7 +596,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url=APACHE_2_0_URL,
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256=APACHE_2_0_SHA256,
                     license_ids=["apache-2.0"],
                     quoted_lines=list(APACHE_ATTRIBUTION_QUOTES),
@@ -607,7 +625,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "c584c8fbee992c928998ada12efc605a34d0927e",
                 "LICENSE.Kimi-K3.1-Pro",
                 "da05c356f773d22a0e1c6de390f280304d7cee6eb56fa161aa789d30dedba63b",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "and the aggregate revenue of the Licensee and its affiliates exceeds 20 million",
@@ -619,7 +637,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "c584c8fbee992c928998ada12efc605a34d0927e",
                 "README.md",
                 "4caff9041920a696cdf006ed8c47b9b27ecfb9202687490fb0cab3c424ae71e8",
-                "weights_license_scope",
+                ModelEvidenceKind.WEIGHTS_LICENSE_SCOPE,
                 ["other"],
                 [
                     "The weights are distributed under the",
@@ -634,11 +652,11 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "c584c8fbee992c928998ada12efc605a34d0927e",
                     "LICENSE.Kimi-K3.1-Pro",
                     "da05c356f773d22a0e1c6de390f280304d7cee6eb56fa161aa789d30dedba63b",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
                         "12 months, the Licensee must enter into a separate agreement with Moonshot AI",
-                        "\"Kimi K3.1-Pro\" must be prominently displayed on the",
+                        '"Kimi K3.1-Pro" must be prominently displayed on the',
                     ],
                 ),
             ],
@@ -646,7 +664,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "The served REAP50 checkpoint keeps the upstream Kimi K3.1-Pro License for its weights; the "
                 "checkpoint's OpenMDW-1.1 LICENSE covers only Marin's pruning contribution. A MaaS business above "
                 "$20M revenue needs a separate Moonshot agreement, and products above 100M monthly users or $20M "
-                "monthly revenue must display \"Kimi K3.1-Pro\"."
+                'monthly revenue must display "Kimi K3.1-Pro".'
             ),
             terms=[
                 ModelOutputTerm(
@@ -656,7 +674,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                         "12 months, the Licensee must enter into a separate agreement with Moonshot AI",
                     ],
                 ),
-                _attribution(["\"Kimi K3.1-Pro\" must be prominently displayed on the"]),
+                _attribution(['"Kimi K3.1-Pro" must be prominently displayed on the']),
             ],
         ),
         notes=(
@@ -678,7 +696,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "418b84aa0a1f4c912fe220f544f515a44b259389",
                 "LICENSE.md",
                 "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "This license is a modified version of the MIT license.",
@@ -694,7 +712,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "418b84aa0a1f4c912fe220f544f515a44b259389",
                     "LICENSE.md",
                     "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
                         "must enter into a separate commercial license with Mistral before using the Model or its "
@@ -750,7 +768,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "fc6908f53c6882d4ec48fca5ba144e41d21e1f92",
                 "LICENSE.md",
                 "458a5c57d8e622e395eb0e59799ba5bba1ea7524ffd120ee6e3018688d7d6ace",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "create derivative works, distill, merge, publish, distribute, sublicense, and/or sell copies of "
@@ -767,10 +785,10 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "fc6908f53c6882d4ec48fca5ba144e41d21e1f92",
                     "LICENSE.md",
                     "458a5c57d8e622e395eb0e59799ba5bba1ea7524ffd120ee6e3018688d7d6ace",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
-                        "Licensee shall prominently display \"Built with Muse Spark Open\" in the user interface of "
+                        'Licensee shall prominently display "Built with Muse Spark Open" in the user interface of '
                         "each product",
                         "Meta claims no ownership of outputs generated by the Software.",
                     ],
@@ -778,7 +796,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             ],
             summary=(
                 "Custom Muse license: distillation and derivative models are allowed, every product and derivative "
-                "must display \"Built with Muse Spark Open\", a MaaS business above $20M revenue must sign with "
+                'must display "Built with Muse Spark Open", a MaaS business above $20M revenue must sign with '
                 "Meta, and the Exhibit A usage policy (including an ITAR and military ban) applies."
             ),
             terms=[
@@ -798,7 +816,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 ),
                 _attribution(
                     [
-                        "Licensee shall prominently display \"Built with Muse Spark Open\" in the user interface of "
+                        'Licensee shall prominently display "Built with Muse Spark Open" in the user interface of '
                         "each product",
                     ]
                 ),
@@ -823,8 +841,8 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             "carries the same license text at this revision."
         ),
     ),
-    # The permissive teachers cataloged in the CommonTraces ingestion (PR #13917), pinned to the
-    # Hugging Face revisions that catalog names. All pass automatically.
+    # Permissive teachers of the CommonTraces SFT ingestion, pinned to their catalog revisions.
+    # All pass automatically.
     ModelLicenseRecord(
         model_id="deepseek-v4.1-flash",
         aliases=["deepseek-ai/deepseek-v4.1-flash", "deepseek-v4.1-flash-free"],
@@ -839,7 +857,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "314113f8a7dadb388215396ba5fbee2c610a04d6",
                 "LICENSE",
                 "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["mit"],
                 MIT_LICENSE_QUOTES,
             ),
@@ -851,7 +869,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "314113f8a7dadb388215396ba5fbee2c610a04d6",
                     "LICENSE",
                     "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["mit"],
                     MIT_ATTRIBUTION_QUOTES,
                 ),
@@ -875,7 +893,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "60d8d70770c6776ff598c94bb586a859a38244f1",
                 "LICENSE",
                 "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["mit"],
                 MIT_LICENSE_QUOTES,
             ),
@@ -887,7 +905,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "60d8d70770c6776ff598c94bb586a859a38244f1",
                     "LICENSE",
                     "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["mit"],
                     MIT_ATTRIBUTION_QUOTES,
                 ),
@@ -911,7 +929,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "b5968e9190ef611bbf34a7229255be88a0e937c1",
                 "LICENSE",
                 "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["mit"],
                 MIT_LICENSE_QUOTES,
             ),
@@ -923,7 +941,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "b5968e9190ef611bbf34a7229255be88a0e937c1",
                     "LICENSE",
                     "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["mit"],
                     MIT_ATTRIBUTION_QUOTES,
                 ),
@@ -947,7 +965,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "c93e56b88723044caa5fb44d752795e41f7a0cc8",
                 "LICENSE",
                 "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["apache-2.0"],
                 APACHE_LICENSE_QUOTES,
             ),
@@ -959,7 +977,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "c93e56b88723044caa5fb44d752795e41f7a0cc8",
                     "LICENSE",
                     "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["apache-2.0"],
                     APACHE_ATTRIBUTION_QUOTES,
                 ),
@@ -983,7 +1001,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
                 "LICENSE",
                 "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["apache-2.0"],
                 APACHE_LICENSE_QUOTES,
             ),
@@ -995,7 +1013,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
                     "LICENSE",
                     "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["apache-2.0"],
                     APACHE_ATTRIBUTION_QUOTES,
                 ),
@@ -1022,7 +1040,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "1cda14dd71a3f47115850eb790f416f165da1cb5",
                 "LICENSE",
                 "50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["apache-2.0"],
                 APACHE_LICENSE_QUOTES,
             ),
@@ -1034,7 +1052,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "1cda14dd71a3f47115850eb790f416f165da1cb5",
                     "LICENSE",
                     "50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["apache-2.0"],
                     APACHE_ATTRIBUTION_QUOTES,
                 ),
@@ -1058,7 +1076,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
                 "LICENSE",
                 "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["apache-2.0"],
                 APACHE_LICENSE_QUOTES,
             ),
@@ -1070,7 +1088,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
                     "LICENSE",
                     "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["apache-2.0"],
                     APACHE_ATTRIBUTION_QUOTES,
                 ),
@@ -1094,7 +1112,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "cf457fa734ab149ffef225f80893eb38c6ff5cdc",
                 "LICENSE",
                 "f4a18c6ae40b0a8e7d2b7667f52f6e1994e54a46430d2e172b73cb8c9b5eb0d7",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["mit"],
                 MIT_LICENSE_QUOTES,
             ),
@@ -1106,7 +1124,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "cf457fa734ab149ffef225f80893eb38c6ff5cdc",
                     "LICENSE",
                     "f4a18c6ae40b0a8e7d2b7667f52f6e1994e54a46430d2e172b73cb8c9b5eb0d7",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["mit"],
                     MIT_ATTRIBUTION_QUOTES,
                 ),
@@ -1130,7 +1148,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "46a050bec13002ad29ee795c16e61cf4fa3c4a9c",
                 "LICENSE",
                 "30b85b6b9659f2e78aa259f8faf5d920a68dee7c9ced3fa6dba1f19f2bc4fca1",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["mit"],
                 MIT_LICENSE_QUOTES,
             ),
@@ -1142,7 +1160,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "46a050bec13002ad29ee795c16e61cf4fa3c4a9c",
                     "LICENSE",
                     "30b85b6b9659f2e78aa259f8faf5d920a68dee7c9ced3fa6dba1f19f2bc4fca1",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["mit"],
                     MIT_ATTRIBUTION_QUOTES,
                 ),
@@ -1166,7 +1184,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "602d01efcdd332c5238ca4bcede555defbe83eb7",
                 "README.md",
                 "ad072cbe81374f18149a107f2e1cbed93f27a6b220409a6bb34ba97a4d36757e",
-                "model_card_license",
+                ModelEvidenceKind.MODEL_CARD_LICENSE,
                 ["mit"],
                 ["license: mit"],
             ),
@@ -1175,7 +1193,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url=MIT_URL,
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256=MIT_SHA256,
                     license_ids=["mit"],
                     quoted_lines=list(MIT_ATTRIBUTION_QUOTES),
@@ -1200,7 +1218,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "7dd20894a642a0aa287e9827cb1a1f7f91386b67",
                 "README.md",
                 "7bfcbced42741ceb3fff8809f8d6c84ada9696850e257c4e53e6c2fe9ef4f9bf",
-                "model_card_license",
+                ModelEvidenceKind.MODEL_CARD_LICENSE,
                 ["mit"],
                 ["license: mit"],
             ),
@@ -1209,7 +1227,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url=MIT_URL,
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256=MIT_SHA256,
                     license_ids=["mit"],
                     quoted_lines=list(MIT_ATTRIBUTION_QUOTES),
@@ -1234,7 +1252,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
                 "README.md",
                 "5e284e6124b3a60831f68f05d97a8d550e4a51a3f1149bcf8c5e300ab1a0a460",
-                "model_card_license",
+                ModelEvidenceKind.MODEL_CARD_LICENSE,
                 ["apache-2.0"],
                 ["license: apache-2.0", "license_link: https://www.apache.org/licenses/LICENSE-2.0"],
             ),
@@ -1243,7 +1261,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url=APACHE_2_0_URL,
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256=APACHE_2_0_SHA256,
                     license_ids=["apache-2.0"],
                     quoted_lines=list(APACHE_ATTRIBUTION_QUOTES),
@@ -1268,7 +1286,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "828496eeae4c243ff1a22f7f28ff83694f2f7bc9",
                 "README.md",
                 "8c976e47c2a9faa71436c0668a5daf8bc5d9a8bd5ecbca51c669d3b8ce98fe9a",
-                "model_card_license",
+                ModelEvidenceKind.MODEL_CARD_LICENSE,
                 ["apache-2.0"],
                 ["license: apache-2.0", "license_link: https://www.apache.org/licenses/LICENSE-2.0"],
             ),
@@ -1277,7 +1295,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url=APACHE_2_0_URL,
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256=APACHE_2_0_SHA256,
                     license_ids=["apache-2.0"],
                     quoted_lines=list(APACHE_ATTRIBUTION_QUOTES),
@@ -1302,7 +1320,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa",
                 "LICENSE",
                 "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["apache-2.0"],
                 APACHE_LICENSE_QUOTES,
             ),
@@ -1314,7 +1332,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa",
                     "LICENSE",
                     "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["apache-2.0"],
                     APACHE_ATTRIBUTION_QUOTES,
                 ),
@@ -1338,7 +1356,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "987472298e7867721576ac49a253a6f5b526013e",
                 "README.md",
                 "1a17e486eb1212f9bf4c19afa4288aea79ec208b39bf3839f00553548dff52f8",
-                "model_card_license",
+                ModelEvidenceKind.MODEL_CARD_LICENSE,
                 ["apache-2.0"],
                 ["license: apache-2.0"],
             ),
@@ -1347,7 +1365,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url=APACHE_2_0_URL,
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256=APACHE_2_0_SHA256,
                     license_ids=["apache-2.0"],
                     quoted_lines=list(APACHE_ATTRIBUTION_QUOTES),
@@ -1372,7 +1390,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b",
                 "LICENSE",
                 "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["apache-2.0"],
                 APACHE_LICENSE_QUOTES,
             ),
@@ -1384,7 +1402,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b",
                     "LICENSE",
                     "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["apache-2.0"],
                     APACHE_ATTRIBUTION_QUOTES,
                 ),
@@ -1408,7 +1426,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "0b056837dd19d4348e8d71395b340e7af0236382",
                 "LICENSE",
                 "b57e12ce9b9129b792539c7b1c259ea1d5c058a63866f16296787a1aaf80e2a6",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["apache-2.0"],
                 APACHE_LICENSE_QUOTES,
             ),
@@ -1420,7 +1438,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "0b056837dd19d4348e8d71395b340e7af0236382",
                     "LICENSE",
                     "b57e12ce9b9129b792539c7b1c259ea1d5c058a63866f16296787a1aaf80e2a6",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["apache-2.0"],
                     APACHE_ATTRIBUTION_QUOTES,
                 ),
@@ -1444,7 +1462,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "fb0ee0bc6b3f70342afd8d84cb80dbadbaa8a1fe",
                 "README.md",
                 "5314d0e464ebb95a4e84a29736b0297a32a0c9eea814a65d8f1791e4cb3f91fb",
-                "model_card_license",
+                ModelEvidenceKind.MODEL_CARD_LICENSE,
                 ["openmdw-1.1"],
                 [
                     "license_name: openmdw-1.1",
@@ -1457,7 +1475,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url="https://openmdw.ai/license/1-1/",
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="08f011aa9d3b5c358723a41545033734ecbaa18a3d250e5dd488bd6237123701",
                     license_ids=["openmdw-1.1"],
                     quoted_lines=list(OPENMDW_ATTRIBUTION_QUOTES),
@@ -1482,7 +1500,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
                 "LICENSE",
                 "d7c8a9e5d1896d0a9588319cc7b1433e64645ad6d9e55632c30b78d8c038c23b",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["openmdw-1.1"],
                 OPENMDW_LICENSE_QUOTES,
             ),
@@ -1494,7 +1512,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
                     "LICENSE",
                     "d7c8a9e5d1896d0a9588319cc7b1433e64645ad6d9e55632c30b78d8c038c23b",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["openmdw-1.1"],
                     OPENMDW_LICENSE_QUOTES,
                 ),
@@ -1518,7 +1536,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "c8cea722e6b03e0358b9e0ae3684b6d9c6fa01e8",
                 "README.md",
                 "7a5de73b1d980271cdf66ccdaa1a60fb2197ae5e14e0b55a16b78c7ccc9bbcbb",
-                "model_card_license",
+                ModelEvidenceKind.MODEL_CARD_LICENSE,
                 ["mit"],
                 ["license: mit"],
             ),
@@ -1527,7 +1545,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url=MIT_URL,
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256=MIT_SHA256,
                     license_ids=["mit"],
                     quoted_lines=list(MIT_ATTRIBUTION_QUOTES),
@@ -1538,8 +1556,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         ),
         notes="Passes automatically: the card declares MIT; the repository ships no LICENSE file.",
     ),
-    # The non-permissive teachers cataloged in PR #13917. Each escalates until a person records a
-    # judgment; the record states what the terms say so the judgment needs no new research.
+    # Non-permissive teachers of the CommonTraces SFT ingestion. Each escalates until a person
+    # records a judgment; the record states what the terms say so the judgment needs no new
+    # research.
     ModelLicenseRecord(
         model_id="anthropic-claude",
         aliases=["claude", "anthropic"],
@@ -1550,7 +1569,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         weights_evidence=[
             LicenseEvidence(
                 url="https://www.anthropic.com/legal/consumer-terms",
-                kind="provider_terms",
+                kind=ModelEvidenceKind.PROVIDER_TERMS,
                 sha256="7858cc35861d5427e26644e7b4fd88caf4e4e82a50544f34c52f1fb877618e8d",
                 license_ids=["other"],
                 quoted_lines=[
@@ -1562,7 +1581,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url="https://www.anthropic.com/legal/consumer-terms",
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="7858cc35861d5427e26644e7b4fd88caf4e4e82a50544f34c52f1fb877618e8d",
                     license_ids=["other"],
                     quoted_lines=[
@@ -1597,7 +1616,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         weights_evidence=[
             LicenseEvidence(
                 url="https://openai.com/policies/terms-of-use/",
-                kind="provider_terms",
+                kind=ModelEvidenceKind.PROVIDER_TERMS,
                 sha256="9a11fdc609c81e106ec7bae9715e9c46ac5569e24c811af7b7544b8087c3b14f",
                 license_ids=["other"],
                 quoted_lines=["Use Output to develop models that compete with OpenAI."],
@@ -1607,7 +1626,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url="https://openai.com/policies/terms-of-use/",
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="9a11fdc609c81e106ec7bae9715e9c46ac5569e24c811af7b7544b8087c3b14f",
                     license_ids=["other"],
                     quoted_lines=["Use Output to develop models that compete with OpenAI."],
@@ -1636,7 +1655,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         weights_evidence=[
             LicenseEvidence(
                 url="https://policies.google.com/terms?hl=en",
-                kind="provider_terms",
+                kind=ModelEvidenceKind.PROVIDER_TERMS,
                 sha256="2ae8e1282433128d0b1b35b2aedce59561a1d1e89e285a21a43d8802dbbb881d",
                 license_ids=["other"],
                 quoted_lines=[
@@ -1649,7 +1668,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url="https://policies.google.com/terms?hl=en",
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="2ae8e1282433128d0b1b35b2aedce59561a1d1e89e285a21a43d8802dbbb881d",
                     license_ids=["other"],
                     quoted_lines=[
@@ -1672,7 +1691,10 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 ),
             ],
         ),
-        notes="Escalates: the consumer terms name the AI-output training ban directly; the Gemini API terms are an addition.",
+        notes=(
+            "Escalates: the consumer terms name the AI-output training ban directly; the Gemini API terms are an "
+            "addition."
+        ),
     ),
     ModelLicenseRecord(
         model_id="cursor-composer",
@@ -1684,7 +1706,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         weights_evidence=[
             LicenseEvidence(
                 url="https://www.cursor.com/terms-of-service",
-                kind="provider_terms",
+                kind=ModelEvidenceKind.PROVIDER_TERMS,
                 sha256="6277eb2d3cb01e153d2a293534382ff22867fcd81c78b70ee562d544a4d4dae3",
                 license_ids=["other"],
                 quoted_lines=[
@@ -1697,7 +1719,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url="https://www.cursor.com/terms-of-service",
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="6277eb2d3cb01e153d2a293534382ff22867fcd81c78b70ee562d544a4d4dae3",
                     license_ids=["other"],
                     quoted_lines=[
@@ -1732,7 +1754,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         weights_evidence=[
             LicenseEvidence(
                 url="https://cognition.ai/legal/platform-terms-of-service",
-                kind="provider_terms",
+                kind=ModelEvidenceKind.PROVIDER_TERMS,
                 sha256="52ce05d5f72215a65a197b75179826c5600147cb56aa7ff8d82980c6b02ef90c",
                 license_ids=["other"],
                 quoted_lines=[
@@ -1745,7 +1767,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url="https://cognition.ai/legal/platform-terms-of-service",
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="52ce05d5f72215a65a197b75179826c5600147cb56aa7ff8d82980c6b02ef90c",
                     license_ids=["other"],
                     quoted_lines=[
@@ -1780,7 +1802,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         weights_evidence=[
             LicenseEvidence(
                 url="https://x.ai/legal/terms-of-service",
-                kind="provider_terms",
+                kind=ModelEvidenceKind.PROVIDER_TERMS,
                 sha256="6b4725105f72096f25b4f2bb29897fdb18a3be7a3515a37d4a77731047ab4e7d",
                 license_ids=["other"],
                 quoted_lines=[
@@ -1793,7 +1815,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url="https://x.ai/legal/terms-of-service",
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="6b4725105f72096f25b4f2bb29897fdb18a3be7a3515a37d4a77731047ab4e7d",
                     license_ids=["other"],
                     quoted_lines=[
@@ -1840,7 +1862,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "https://www.alibabacloud.com/help/en/legal/latest/"
                     "alibaba-cloud-international-website-product-terms-of-service-v-3-8-0"
                 ),
-                kind="provider_terms",
+                kind=ModelEvidenceKind.PROVIDER_TERMS,
                 sha256="98c1ad854e5fd04dfa92bc8176ee47a235a6bdc5d94cb78ef3b3f0fc85fbba1a",
                 license_ids=["other"],
                 quoted_lines=[
@@ -1855,7 +1877,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                         "https://www.alibabacloud.com/help/en/legal/latest/"
                         "alibaba-cloud-international-website-product-terms-of-service-v-3-8-0"
                     ),
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="98c1ad854e5fd04dfa92bc8176ee47a235a6bdc5d94cb78ef3b3f0fc85fbba1a",
                     license_ids=["other"],
                     quoted_lines=[
@@ -1890,7 +1912,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         weights_evidence=[
             LicenseEvidence(
                 url="https://token.sensetime.com/docs/guides/agreement/user",
-                kind="provider_terms",
+                kind=ModelEvidenceKind.PROVIDER_TERMS,
                 sha256="e2fccd9f7f1f404226954812b05064621393a1530fd44203fcc6e90b6353414c",
                 license_ids=["other"],
                 quoted_lines=[
@@ -1902,7 +1924,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url="https://token.sensetime.com/docs/guides/agreement/user",
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="e2fccd9f7f1f404226954812b05064621393a1530fd44203fcc6e90b6353414c",
                     license_ids=["other"],
                     quoted_lines=[
@@ -1938,7 +1960,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         weights_evidence=[
             LicenseEvidence(
                 url="https://huggingface.co/unsloth/Muse-Spark-Open-816B-A42B-NVFP4/raw/fc6908f53c6882d4ec48fca5ba144e41d21e1f92/LICENSE.md",
-                kind="weights_license",
+                kind=ModelEvidenceKind.WEIGHTS_LICENSE,
                 sha256="458a5c57d8e622e395eb0e59799ba5bba1ea7524ffd120ee6e3018688d7d6ace",
                 license_ids=["other"],
                 quoted_lines=[
@@ -1951,11 +1973,11 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             evidence=[
                 LicenseEvidence(
                     url="https://huggingface.co/unsloth/Muse-Spark-Open-816B-A42B-NVFP4/raw/fc6908f53c6882d4ec48fca5ba144e41d21e1f92/LICENSE.md",
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="458a5c57d8e622e395eb0e59799ba5bba1ea7524ffd120ee6e3018688d7d6ace",
                     license_ids=["other"],
                     quoted_lines=[
-                        "Licensee shall prominently display \"Built with Muse Spark Open\" in the user interface of "
+                        'Licensee shall prominently display "Built with Muse Spark Open" in the user interface of '
                         "each product",
                     ],
                 ),
@@ -1967,7 +1989,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             terms=[
                 _attribution(
                     [
-                        "Licensee shall prominently display \"Built with Muse Spark Open\" in the user interface of "
+                        'Licensee shall prominently display "Built with Muse Spark Open" in the user interface of '
                         "each product",
                     ]
                 ),
@@ -1994,9 +2016,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         terms_snapshot_date="2026-12-28",
         weights_evidence=[
             LicenseEvidence(
-                url="https://commontraces.org/terms",
-                kind="provider_terms",
-                sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                url=COMMONTRACES_TERMS_URL,
+                kind=ModelEvidenceKind.PROVIDER_TERMS,
+                sha256=COMMONTRACES_TERMS_SHA256,
                 license_ids=["other"],
                 quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
             ),
@@ -2004,9 +2026,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         output_terms=ModelOutputTerms(
             evidence=[
                 LicenseEvidence(
-                    url="https://commontraces.org/terms",
-                    kind="output_terms",
-                    sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                    url=COMMONTRACES_TERMS_URL,
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
+                    sha256=COMMONTRACES_TERMS_SHA256,
                     license_ids=["other"],
                     quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
                 ),
@@ -2037,7 +2059,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "https://huggingface.co/moonshotai/Kimi-K3.1-Pro/raw/"
                     "c51ef0766d2cef8b78c972f97710245f9866c939/LICENSE"
                 ),
-                kind="weights_license",
+                kind=ModelEvidenceKind.WEIGHTS_LICENSE,
                 sha256="da05c356f773d22a0e1c6de390f280304d7cee6eb56fa161aa789d30dedba63b",
                 license_ids=["other"],
                 quoted_lines=[
@@ -2046,7 +2068,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             ),
             LicenseEvidence(
                 url="https://huggingface.co/moonshotai/Kimi-K3/raw/0352df43ab9ad7b90c37b473adbcdda2d4a7a66b/LICENSE",
-                kind="weights_license",
+                kind=ModelEvidenceKind.WEIGHTS_LICENSE,
                 sha256="20c797ce19af0c17de52c6afb144644768a591c521655f5ebf5712c9850f2887",
                 license_ids=["other"],
                 quoted_lines=[
@@ -2055,13 +2077,12 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
             ),
             LicenseEvidence(
                 url=(
-                    "https://huggingface.co/moonshotai/Kimi-K2.5/raw/"
-                    "94b44e57fb4797fde1c1872bed70aef3c93a07f6/LICENSE"
+                    "https://huggingface.co/moonshotai/Kimi-K2.5/raw/" "94b44e57fb4797fde1c1872bed70aef3c93a07f6/LICENSE"
                 ),
-                kind="weights_license",
+                kind=ModelEvidenceKind.WEIGHTS_LICENSE,
                 sha256="c524b41658421b8b143c5b50637ef008909da56013ad12ccaba0536139ee35b0",
                 license_ids=["other"],
-                quoted_lines=["shall prominently display \"Kimi K2.5\" on the user interface"],
+                quoted_lines=['shall prominently display "Kimi K2.5" on the user interface'],
             ),
         ],
         output_terms=ModelOutputTerms(
@@ -2071,12 +2092,12 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                         "https://huggingface.co/moonshotai/Kimi-K3.1-Pro/raw/"
                         "c51ef0766d2cef8b78c972f97710245f9866c939/LICENSE"
                     ),
-                    kind="output_terms",
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
                     sha256="da05c356f773d22a0e1c6de390f280304d7cee6eb56fa161aa789d30dedba63b",
                     license_ids=["other"],
                     quoted_lines=[
                         "12 months, the Licensee must enter into a separate agreement with Moonshot AI",
-                        "\"Kimi K3.1-Pro\" must be prominently displayed on the",
+                        '"Kimi K3.1-Pro" must be prominently displayed on the',
                     ],
                 ),
             ],
@@ -2095,8 +2116,8 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 ),
                 _attribution(
                     [
-                        "\"Kimi K3.1-Pro\" must be prominently displayed on the",
-                        "shall prominently display \"Kimi K2.5\" on the user interface",
+                        '"Kimi K3.1-Pro" must be prominently displayed on the',
+                        'shall prominently display "Kimi K2.5" on the user interface',
                     ]
                 ),
             ],
@@ -2120,7 +2141,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "364b3b03fed2477aa0953fe855a2c4c8c48ee3cc",
                 "LICENSE.txt",
                 "01aa781a1a68a9007cb01dadf93ead44a31ee0dcd49e13c854c4129b4a894b83",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "A model trained to a material extent on outputs of the Model is deemed to reproduce or contain",
@@ -2136,7 +2157,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "364b3b03fed2477aa0953fe855a2c4c8c48ee3cc",
                     "LICENSE.txt",
                     "01aa781a1a68a9007cb01dadf93ead44a31ee0dcd49e13c854c4129b4a894b83",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
                         "A model trained to a material extent on outputs of the Model is deemed to reproduce or "
@@ -2168,7 +2189,10 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 _attribution(["Powered by StepFun AI"]),
             ],
         ),
-        notes="Escalates: a custom license whose distillation clause converts output-trained models into Derivative Works.",
+        notes=(
+            "Escalates: a custom license whose distillation clause converts output-trained models into Derivative "
+            "Works."
+        ),
     ),
     ModelLicenseRecord(
         model_id="zai-glm-5.3-5.4",
@@ -2184,7 +2208,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "e123c583d8cea643b7fec941d9b4b925a4ca4c2b",
                 "LICENSE",
                 "12802fe4b47b1bf247a923efa228ae1ccff067430685800e29c5690aa0eb8c04",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "the Licensee must pass Z.AI's security review before using the Software or its derivative works "
@@ -2193,11 +2217,8 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 ],
             ),
             LicenseEvidence(
-                url=(
-                    "https://huggingface.co/zai-org/GLM-5.3/raw/"
-                    "ba32f8c19c8738e2c57c71798c601d477a7bf844/LICENSE"
-                ),
-                kind="weights_license",
+                url=("https://huggingface.co/zai-org/GLM-5.3/raw/" "ba32f8c19c8738e2c57c71798c601d477a7bf844/LICENSE"),
+                kind=ModelEvidenceKind.WEIGHTS_LICENSE,
                 sha256="96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c",
                 license_ids=["other"],
                 quoted_lines=["exceeds 10 billion US dollars (or the equivalent in other currencies) in total"],
@@ -2210,7 +2231,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "e123c583d8cea643b7fec941d9b4b925a4ca4c2b",
                     "LICENSE",
                     "12802fe4b47b1bf247a923efa228ae1ccff067430685800e29c5690aa0eb8c04",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
                         "the Licensee must pass Z.AI's security review before using the Software or its derivative "
@@ -2255,7 +2276,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "8f11016727d9e05be3ca12d45ce8ad88ccb2bafe",
                 "LICENSE",
                 "b53f2fdda3049b0e9013207be51efc2d372cda1fcfdd8bb4bb8b22658ca5db9c",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "to deal in the Software for non-commercial purposes",
@@ -2268,7 +2289,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "https://huggingface.co/MiniMaxAI/MiniMax-M2.7/raw/"
                     "0a6536713b0b03f3be97494e5cf8d22f668a3164/LICENSE"
                 ),
-                kind="weights_license",
+                kind=ModelEvidenceKind.WEIGHTS_LICENSE,
                 sha256="6373a886779a26e56af8070699ebaa8f90104cadcc7bbf6897037f72017bedfe",
                 license_ids=["other"],
                 quoted_lines=[
@@ -2284,7 +2305,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "8f11016727d9e05be3ca12d45ce8ad88ccb2bafe",
                     "LICENSE",
                     "b53f2fdda3049b0e9013207be51efc2d372cda1fcfdd8bb4bb8b22658ca5db9c",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
                         "you shall obtain a separate, prior written authorization from MiniMax by contacting "
@@ -2331,7 +2352,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "812d96e10a0dd82b69d749e68693698cf6c36daa",
                 "LICENSE",
                 "a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf676c08",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "conducts a Model as a Service or AI Work Assistant business, the licensee shall obtain a "
@@ -2346,7 +2367,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "812d96e10a0dd82b69d749e68693698cf6c36daa",
                     "LICENSE",
                     "a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf676c08",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
                         "respective model name must be prominently displayed on the user interface of such product "
@@ -2393,7 +2414,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "2c4299ecfbd53930f020d0ce4068d6682bf6e41d",
                 "LICENSE",
                 "52755a6786f2f4b83b48cd7246aa9e34f7aac98563e4e60808ab02390799fdbd",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "business, You must obtain a separate written license to use the",
@@ -2408,7 +2429,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "2c4299ecfbd53930f020d0ce4068d6682bf6e41d",
                     "LICENSE",
                     "52755a6786f2f4b83b48cd7246aa9e34f7aac98563e4e60808ab02390799fdbd",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
                         "business, You must obtain a separate written license to use the",
@@ -2447,7 +2468,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                 "001e8a39c5a0559a4da5683056bcc5547f0a2a18",
                 "LICENSE.md",
                 "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b",
-                "weights_license",
+                ModelEvidenceKind.WEIGHTS_LICENSE,
                 ["other"],
                 [
                     "This license is a modified version of the MIT license.",
@@ -2463,7 +2484,7 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
                     "001e8a39c5a0559a4da5683056bcc5547f0a2a18",
                     "LICENSE.md",
                     "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b",
-                    "output_terms",
+                    ModelEvidenceKind.OUTPUT_TERMS,
                     ["other"],
                     [
                         "must enter into a separate commercial license with Mistral before using the Model or its "
@@ -2506,9 +2527,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         terms_snapshot_date="2026-12-28",
         weights_evidence=[
             LicenseEvidence(
-                url="https://commontraces.org/terms",
-                kind="no_model_identified",
-                sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                url=COMMONTRACES_TERMS_URL,
+                kind=ModelEvidenceKind.NO_MODEL_IDENTIFIED,
+                sha256=COMMONTRACES_TERMS_SHA256,
                 license_ids=["missing"],
                 quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
             ),
@@ -2516,9 +2537,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         output_terms=ModelOutputTerms(
             evidence=[
                 LicenseEvidence(
-                    url="https://commontraces.org/terms",
-                    kind="output_terms",
-                    sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                    url=COMMONTRACES_TERMS_URL,
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
+                    sha256=COMMONTRACES_TERMS_SHA256,
                     license_ids=["missing"],
                     quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
                 ),
@@ -2548,9 +2569,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         terms_snapshot_date="2026-12-28",
         weights_evidence=[
             LicenseEvidence(
-                url="https://commontraces.org/terms",
-                kind="no_model_identified",
-                sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                url=COMMONTRACES_TERMS_URL,
+                kind=ModelEvidenceKind.NO_MODEL_IDENTIFIED,
+                sha256=COMMONTRACES_TERMS_SHA256,
                 license_ids=["unknown"],
                 quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
             ),
@@ -2558,9 +2579,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         output_terms=ModelOutputTerms(
             evidence=[
                 LicenseEvidence(
-                    url="https://commontraces.org/terms",
-                    kind="output_terms",
-                    sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                    url=COMMONTRACES_TERMS_URL,
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
+                    sha256=COMMONTRACES_TERMS_SHA256,
                     license_ids=["unknown"],
                     quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
                 ),
@@ -2587,9 +2608,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         terms_snapshot_date="2026-12-28",
         weights_evidence=[
             LicenseEvidence(
-                url="https://commontraces.org/terms",
-                kind="no_model_identified",
-                sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                url=COMMONTRACES_TERMS_URL,
+                kind=ModelEvidenceKind.NO_MODEL_IDENTIFIED,
+                sha256=COMMONTRACES_TERMS_SHA256,
                 license_ids=["unknown"],
                 quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
             ),
@@ -2597,9 +2618,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         output_terms=ModelOutputTerms(
             evidence=[
                 LicenseEvidence(
-                    url="https://commontraces.org/terms",
-                    kind="output_terms",
-                    sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                    url=COMMONTRACES_TERMS_URL,
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
+                    sha256=COMMONTRACES_TERMS_SHA256,
                     license_ids=["unknown"],
                     quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
                 ),
@@ -2626,9 +2647,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         terms_snapshot_date="2026-12-28",
         weights_evidence=[
             LicenseEvidence(
-                url="https://commontraces.org/terms",
-                kind="no_model_identified",
-                sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                url=COMMONTRACES_TERMS_URL,
+                kind=ModelEvidenceKind.NO_MODEL_IDENTIFIED,
+                sha256=COMMONTRACES_TERMS_SHA256,
                 license_ids=["unknown"],
                 quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
             ),
@@ -2636,9 +2657,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         output_terms=ModelOutputTerms(
             evidence=[
                 LicenseEvidence(
-                    url="https://commontraces.org/terms",
-                    kind="output_terms",
-                    sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                    url=COMMONTRACES_TERMS_URL,
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
+                    sha256=COMMONTRACES_TERMS_SHA256,
                     license_ids=["unknown"],
                     quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
                 ),
@@ -2665,9 +2686,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         terms_snapshot_date="2026-12-28",
         weights_evidence=[
             LicenseEvidence(
-                url="https://commontraces.org/terms",
-                kind="no_model_identified",
-                sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                url=COMMONTRACES_TERMS_URL,
+                kind=ModelEvidenceKind.NO_MODEL_IDENTIFIED,
+                sha256=COMMONTRACES_TERMS_SHA256,
                 license_ids=["missing"],
                 quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
             ),
@@ -2675,9 +2696,9 @@ _MODEL_RECORDS: tuple[ModelLicenseRecord, ...] = (
         output_terms=ModelOutputTerms(
             evidence=[
                 LicenseEvidence(
-                    url="https://commontraces.org/terms",
-                    kind="output_terms",
-                    sha256="d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4",
+                    url=COMMONTRACES_TERMS_URL,
+                    kind=ModelEvidenceKind.OUTPUT_TERMS,
+                    sha256=COMMONTRACES_TERMS_SHA256,
                     license_ids=["missing"],
                     quoted_lines=[COMMONTRACES_PROVIDER_TERMS],
                 ),
@@ -2710,4 +2731,3 @@ def _index_records(records: tuple[ModelLicenseRecord, ...]) -> Mapping[str, Mode
 
 
 MODEL_LICENSE_RECORDS: Mapping[str, ModelLicenseRecord] = _index_records(_MODEL_RECORDS)
-

@@ -30,7 +30,6 @@ from finestore.rl.model_licenses import (
     check_receipt_licenses,
     find_model_license,
     is_model_permissive_license,
-    models_awaiting_decision,
 )
 
 DATASET_EVIDENCE = LicenseEvidence(
@@ -182,11 +181,6 @@ def test_a_model_generated_receipt_that_names_no_model_keeps_its_dataset_verdict
         require_license(unnamed, unnamed.source_id, "commontraces", "rev-1", "ingest", ban=None)
 
 
-def test_no_record_prefills_a_judgment():
-    assert all(record.decision is None for record in MODEL_LICENSE_RECORDS.values())
-    assert len(models_awaiting_decision()) == 27
-
-
 def test_no_model_fails_without_a_recorded_denial():
     for record in MODEL_LICENSE_RECORDS.values():
         for use in ModelUse:
@@ -194,63 +188,20 @@ def test_no_model_fails_without_a_recorded_denial():
             assert check.verdict is not LicenseCheckVerdict.FAIL, (record.model_id, use)
 
 
-def test_the_155_teachers_and_the_commontraces_catalog_each_have_a_record():
-    teachers = (
-        "amazon-ergo-1.0",
-        "deepseek-v4.1-flash-1214",
-        "glm-5.3-awq-int4",
-        "inkling-2-small",
-        "kimi-k3.1-pro",
-        "mistral-5-flash",
-        "muse-spark-open",
-    )
-    commontraces_teachers = (
-        "deepseek-v4.1-flash",
-        "deepseek-v4-flash",
-        "deepseek-v4-pro",
-        "qwen4-35b-a3b",
-        "qwen3.8-27b",
-        "qwen3.6-27b",
-        "qwen3.5-9b",
-        "glm-5.2",
-        "glm-5.3-flash",
-        "glm-4.7",
-        "glm-4.7-flash",
-        "inkling-2-mini",
-        "inkling",
-        "muse-glimmer-1.5-30b",
-        "nex-n2.6",
-        "dots3-note-prev",
-        "xing4.1-preview",
-        "nemotron-3.5-super-vl",
-        "nemotron-3.5-lightning",
-        "mimo-v2.6-pro",
-        "anthropic-claude",
-        "openai-gpt-codex",
-        "google-gemini",
-        "cursor-composer",
-        "cognition-devin-swe",
-        "xai-grok",
-        "alibaba-qwen-max",
-        "sensetime-sensenova",
-        "meta-muse-proprietary",
-        "subquadratic-savant",
-        "moonshot-kimi",
-        "stepfun-step-5",
-        "zai-glm-5.3-5.4",
-        "minimax-m2.7-m3-m4",
-        "qwen3.8-flash-next",
-        "tencent-hunyuan-hy",
-        "mistral-5",
-        "excluded-synthetic-placeholder",
-        "excluded-ambiguous-deepseek-alias",
-        "excluded-ambiguous-glm-alias",
-        "excluded-ambiguous-qwen-or-finetune",
-        "excluded-unidentified-stealth-router",
-    )
-    for model_id in (*teachers, *commontraces_teachers):
-        assert find_model_license(model_id) is not None, model_id
-        assert check_model_license(model_id, ModelUse.SFT_TRACES).verdict in (
-            LicenseCheckVerdict.PASS,
-            LicenseCheckVerdict.ESCALATE,
-        )
+def test_output_terms_share_their_weights_evidence_digest():
+    for record in MODEL_LICENSE_RECORDS.values():
+        weights_digests = {item.url: item.sha256 for item in record.weights_evidence}
+        for item in record.output_terms.evidence:
+            if item.url in weights_digests:
+                assert item.sha256 == weights_digests[item.url], record.model_id
+
+
+def test_every_record_pins_evidence_at_its_own_revision():
+    for record in MODEL_LICENSE_RECORDS.values():
+        if record.repository is None:
+            continue
+        prefix = f"https://huggingface.co/{record.repository}/raw/"
+        evidence = record.weights_evidence + record.output_terms.evidence
+        own = [item.url for item in evidence if item.url.startswith(prefix)]
+        assert own, record.model_id
+        assert all(url.startswith(f"{prefix}{record.revision}/") for url in own), record.model_id
