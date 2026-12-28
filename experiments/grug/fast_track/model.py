@@ -482,6 +482,10 @@ class GrugModelConfig:
     """With ``lm_head_grad_probe``: clip each training token's gradient w.r.t. the lm_head input to this norm, in
     the probe's per-token units (the gradient of the token's own loss term), ``g * min(1, c / ||g||)``. The probe
     still reports the pre-clip norms. None: no clipping."""
+    lm_head_grad_clip_relative: float | None = None
+    """With ``lm_head_grad_probe``: clip each training token's gradient w.r.t. the lm_head input to this multiple of
+    the batch's mean per-token gradient norm (over tokens with a nonzero gradient). Scale-free, so the same
+    multiple carries across rungs; with ``lm_head_grad_clip`` the smaller threshold wins. None: off."""
     init_std_mult_gates: float = 1.0
     """Init-std multiplier of the MuonH-trained sigmoid gate matrices (KDA ``w_g`` / ``w_beta``, MoE gates)."""
     init_std_mult_beta: float | None = None
@@ -568,7 +572,13 @@ class GrugModelConfig:
             raise ValueError("lm_head_grad_dump_every needs lm_head_grad_probe")
         if self.lm_head_grad_clip is not None and (not self.lm_head_grad_probe or self.lm_head_grad_clip <= 0):
             raise ValueError("lm_head_grad_clip needs lm_head_grad_probe and a positive threshold")
-        if self.lm_head_grad_clip is not None and self.lm_head_grad_probe_site == GradProbeSite.PRE_NORM:
+        if self.lm_head_grad_clip_relative is not None and (
+            not self.lm_head_grad_probe or self.lm_head_grad_clip_relative <= 0
+        ):
+            raise ValueError("lm_head_grad_clip_relative needs lm_head_grad_probe and a positive multiple")
+        if (
+            self.lm_head_grad_clip is not None or self.lm_head_grad_clip_relative is not None
+        ) and self.lm_head_grad_probe_site == GradProbeSite.PRE_NORM:
             raise ValueError("lm_head_grad_clip clips at the post-norm probe site")
         if unknown := set(self.sconv_sites) - set(SCONV_SITES):
             raise ValueError(f"sconv_sites must be a subset of {SCONV_SITES}, got {sorted(unknown)}")
@@ -2467,7 +2477,8 @@ class Transformer(eqx.Module):
         if pre_norm_grad_probe is not None:
             rms = jnp.sqrt(jnp.mean(jnp.square(jax.lax.stop_gradient(hidden).astype(jnp.float32)), axis=-1))
             router_metrics[FINAL_NORM_INPUT_RMS_KEY] = rms
-            hidden = lm_head_grad_probe(hidden, pre_norm_grad_probe, jnp.asarray(jnp.inf, jnp.float32))
+            inf = jnp.asarray(jnp.inf, jnp.float32)
+            hidden = lm_head_grad_probe(hidden, pre_norm_grad_probe, inf, inf)
         hidden = self.final_norm(hidden)
         if self.final_gated_norm is not None:
             hidden = self.final_gated_norm(hidden)
@@ -2724,7 +2735,13 @@ class Transformer(eqx.Module):
             clip = self.config.lm_head_grad_clip
             # The loss is a mean over loss tokens, so the raw per-token gradient is the per-token one / N.
             raw_clip = jnp.inf if clip is None else clip / jnp.maximum(jnp.sum(loss_weight.astype(jnp.float32)), 1.0)
-            head_in = lm_head_grad_probe(hidden, head_grad_probe, jnp.asarray(raw_clip, jnp.float32))
+            relative = self.config.lm_head_grad_clip_relative
+            head_in = lm_head_grad_probe(
+                hidden,
+                head_grad_probe,
+                jnp.asarray(raw_clip, jnp.float32),
+                jnp.asarray(jnp.inf if relative is None else relative, jnp.float32),
+            )
         cross_entropy_loss = fused_linear_softmax_cross_entropy_loss(
             head_in,
             self.output_proj,
@@ -2799,25 +2816,32 @@ class Transformer(eqx.Module):
 
 @jax.custom_vjp
 def lm_head_grad_probe(
-    h: Float[Array, "B S D"], probe: Float[Array, "B S"], raw_clip: Float[Array, ""]
+    h: Float[Array, "B S D"], probe: Float[Array, "B S"], raw_clip: Float[Array, ""], relative_clip: Float[Array, ""]
 ) -> Float[Array, "B S D"]:
     """Identity on ``h``. Backward returns each token's cotangent L2 norm (float32, over the hidden dim, before
     clipping) as ``probe``'s cotangent, so differentiating w.r.t. a zeros ``probe`` reads the per-token gradient
     norms entering the lm_head with no host callback, and passes ``h``'s cotangent on clipped per token to norm
-    ``raw_clip`` (``g * min(1, raw_clip / ||g||)``; inf: unchanged)."""
-    del probe, raw_clip
+    ``raw_clip`` (``g * min(1, raw_clip / ||g||)``; inf: unchanged), or to ``relative_clip`` times the mean norm of
+    the tokens with a nonzero gradient, whichever is smaller."""
+    del probe, raw_clip, relative_clip
     return h
 
 
-def _lm_head_grad_probe_fwd(h, probe, raw_clip):
+def _lm_head_grad_probe_fwd(h, probe, raw_clip, relative_clip):
     del probe
-    return h, raw_clip
+    return h, (raw_clip, relative_clip)
 
 
-def _lm_head_grad_probe_bwd(raw_clip, g):
+def _lm_head_grad_probe_bwd(clips, g):
+    raw_clip, relative_clip = clips
     norm = jnp.sqrt(jnp.sum(jnp.square(g.astype(jnp.float32)), axis=-1))
-    scale = jnp.minimum(1.0, raw_clip / norm)  # inf / 0 and c / 0 are inf: zero-gradient tokens keep scale 1
-    return (g * scale[..., None]).astype(g.dtype), norm, jnp.zeros_like(raw_clip)
+    nonzero = norm > 0
+    mean_norm = jnp.sum(norm) / jnp.maximum(jnp.sum(nonzero), 1)
+    # An inf multiple leaves only the absolute clip (inf * 0 would be nan on an all-zero batch).
+    threshold = jnp.where(jnp.isinf(relative_clip), raw_clip, jnp.minimum(raw_clip, relative_clip * mean_norm))
+    # Zero-gradient tokens keep scale 1.
+    scale = jnp.where(nonzero, jnp.minimum(1.0, threshold / jnp.where(nonzero, norm, 1.0)), 1.0)
+    return (g * scale[..., None]).astype(g.dtype), norm, jnp.zeros_like(raw_clip), jnp.zeros_like(relative_clip)
 
 
 lm_head_grad_probe.defvjp(_lm_head_grad_probe_fwd, _lm_head_grad_probe_bwd)
