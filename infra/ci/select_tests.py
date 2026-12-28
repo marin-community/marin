@@ -177,6 +177,7 @@ TEST_DIRS: dict[str, tuple[str, ...]] = {
 # Files outside a scope's test directories that its tests read. The import graph cannot
 # see these reads, so a change to one runs the whole scope.
 EXTERNAL_TEST_INPUTS: dict[str, frozenset[str]] = {
+    "levanter": frozenset({"lib/levanter/scripts/check_native_llama.py"}),
     "iac": frozenset(
         {
             ".github/actions/launch-loom-run/action.yaml",
