@@ -7,12 +7,17 @@ from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
     acecode_89k,
     big_math,
+    binprey_x86_vectors,
     bixbench_instruction_following_fixes,
     campaign_releases,
     crosscode_python,
+    decompile_eval,
     dolci_precise_if,
     evalchemy_served,
     facet_terminal,
+    fineenvs_harbor,
+    fineenvs_repo2rlenv,
+    fineenvs_smoldata,
     fweindel,
     harbor_cohorts,
     ifbench,
@@ -30,14 +35,19 @@ from experiments.post_training.task_curation.datasets import (
     pdbthink_rl,
     retroenv_curated,
     rtl_single_rl_pool,
+    seed155_bioreason,
     seed155_c1,
+    seed155_c2_license_excluded,
+    seed155_dataworld,
     seed155_diagrams,
+    seed155_envcommons,
     seed155_lean_math,
     seed155_license_excluded,
     seed155_ready_pins,
     seed155_tools,
     seed155_vision,
     silicon_gym,
+    six_gym_pg,
     six_gym_sqlite,
     spreadsheet_rl,
     structeval,
@@ -52,12 +62,14 @@ from experiments.post_training.task_curation.datasets import (
     terminus_pivot_v2,
     thoughtcrime,
     ultracyber,
+    ultradata_rl_2609,
     unconverted,
     workplace,
 )
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
+from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
@@ -65,6 +77,7 @@ from experiments.post_training.task_curation.datasets.litmus import tasks as lit
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
+from experiments.post_training.task_curation.datasets.skyrl import hardmath as skyrl_hardmath
 from experiments.post_training.task_curation.datasets.skyrl import ifeval as skyrl_ifeval
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.datasets.skyrl import mcq as skyrl_mcq
@@ -102,6 +115,7 @@ def all_sources() -> dict[str, RlDataSource]:
         acecode_89k.source(),
         leetcode_dataset.source(),
         *skyrl_math.sources(),
+        *skyrl_hardmath.sources(),
         *big_math.sources(),
         *skyrl_code.sources(),
         *skyrl_ifeval.sources(),
@@ -113,6 +127,8 @@ def all_sources() -> dict[str, RlDataSource]:
         *tasktrove_structured_outputs.sources(),
         *tasktrove_repositories.sources(),
         *crosscode_python.sources(),
+        *decompile_eval.sources(),
+        *binprey_x86_vectors.sources(),
         *tasktrove_math.sources(),
         *tasktrove_judged.sources(),
         *tasktrove_qa.sources(),
@@ -133,9 +149,13 @@ def all_sources() -> dict[str, RlDataSource]:
         nemo_mcqa.source(),
         *litmus.sources(),
         *litmus_v03.sources(),
+        *lang_gap_multilingual.sources(),
         *workplace.sources(),
         *facet_terminal.sources(),
+        *fineenvs_repo2rlenv.sources(),
         *fweindel.sources(),
+        *fineenvs_harbor.sources(),
+        *fineenvs_smoldata.sources(),
         *harbor_cohorts.sources(),
         litecoder.source(),
         terminal_lego.source(),
@@ -158,13 +178,18 @@ def all_sources() -> dict[str, RlDataSource]:
         *bixbench_instruction_following_fixes.sources(),
         *pdbthink_rl.sources(),
         *retroenv_curated.sources(),
+        *seed155_bioreason.sources(),
         *seed155_c1.sources(),
+        *seed155_c2_license_excluded.sources(),
+        *seed155_dataworld.sources(),
         *seed155_diagrams.sources(),
+        *seed155_envcommons.sources(),
         *seed155_lean_math.sources(),
         *seed155_license_excluded.sources(),
         *seed155_ready_pins.sources(),
         *seed155_tools.sources(),
         *seed155_vision.sources(),
+        *six_gym_pg.sources(),
         *six_gym_sqlite.sources(),
         *spreadsheet_rl.sources(),
         *nemo_tool_calls.sources(),
@@ -174,6 +199,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *rtl_single_rl_pool.sources(),
         *nemotron_math_proofs.sources(),
         *silicon_gym.sources(),
+        *ultradata_rl_2609.sources(),
         *unconverted.sources(),
     ]
     identifiers = [source.info.id for source in sources]
