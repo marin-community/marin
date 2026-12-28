@@ -26,22 +26,33 @@ from experiments.evaluation.models import MODEL_CATALOG_DIR
 from experiments.marin_tokenizer import marin_tokenizer
 from experiments.post_training.snowball_sft import HF_MODEL, HF_REVISION, LCE_MIX_262K_16NODE, LCE_START_STEP
 
-REGIONAL_PREFIX = "s3://marin-us-east-02a/marin"
+REGIONAL_PREFIXES = {
+    "cw-rno2a": "s3://marin-rno2a/marin",
+    "cw-us-east-02a": "s3://marin-us-east-02a/marin",
+}
+DEFAULT_CLUSTER = "cw-rno2a"
 TOKENIZER_REVISION = "a5ca45f2feb6c959bd87b81689aa7279b5bdcaa2"
 ISSUE = "https://github.com/marin-community/marin-logbooks/issues/162"
 
 
-def evaluation_model(checkpoint: str) -> ModelConfig:
+def evaluation_model(
+    checkpoint: str,
+    *,
+    regional_prefix: str = REGIONAL_PREFIXES[DEFAULT_CLUSTER],
+    trained_steps: int | None = None,
+    model_location: str | None = None,
+) -> ModelConfig:
     """Use identical serving, tokenizer and chat formatting for the paired checkpoints."""
     recipe = LCE_MIX_262K_16NODE.recipe
     if checkpoint == "start":
         step = LCE_START_STEP
-        location = f"{REGIONAL_PREFIX}/models/{HF_MODEL.replace('/', '--')}--{HF_REVISION}"
+        location = model_location or f"{regional_prefix}/models/{HF_MODEL.replace('/', '--')}--{HF_REVISION}"
         identity = HF_REVISION
     else:
-        step = LCE_START_STEP + recipe.num_train_steps
-        export = recipe.model.hf_export_path(recipe.num_train_steps)
-        location = f"{REGIONAL_PREFIX}/{recipe.name}/{recipe.version}/{export}"
+        steps = trained_steps if trained_steps is not None else recipe.num_train_steps
+        step = LCE_START_STEP + steps
+        export = f"hf/step-{steps}" if trained_steps is not None else recipe.model.hf_export_path(recipe.num_train_steps)
+        location = model_location or f"{regional_prefix}/{recipe.name}/{recipe.version}/{export}"
         identity = f"{recipe.name}@{recipe.version}:{export}"
 
     model = load_model_config(MODEL_CATALOG_DIR / "open-athena/Marin-Snowball-67B-A2B-v0.1.yaml")
@@ -61,9 +72,24 @@ def evaluation_model(checkpoint: str) -> ModelConfig:
     )
 
 
-def evaluation_spec(checkpoint: str, secret_refs: tuple[str, ...], *, plan: bool) -> LaunchSpec:
+def evaluation_spec(
+    checkpoint: str,
+    secret_refs: tuple[str, ...],
+    *,
+    plan: bool,
+    cluster: str = DEFAULT_CLUSTER,
+    priority: str = "interactive",
+    trained_steps: int | None = None,
+    model_location: str | None = None,
+) -> LaunchSpec:
     """Select the same catalog protocols and seed for both checkpoints."""
-    model = evaluation_model(checkpoint)
+    regional_prefix = REGIONAL_PREFIXES[cluster]
+    model = evaluation_model(
+        checkpoint,
+        regional_prefix=regional_prefix,
+        trained_steps=trained_steps,
+        model_location=model_location,
+    )
     selected = (
         *(
             EvaluationSelection(label=f"mrcr-{window}", benchmark="mrcr", protocol=window)
@@ -82,10 +108,10 @@ def evaluation_spec(checkpoint: str, secret_refs: tuple[str, ...], *, plan: bool
         platform=Platform.GPU,
         accelerator="H100x8",
         limit=None,
-        records_prefix=f"{REGIONAL_PREFIX}/evals",
+        records_prefix=f"{regional_prefix}/evals",
         submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
-        federated_cluster="cw-us-east-02a",
-        priority_band=priority_band_value("batch"),
+        federated_cluster=cluster,
+        priority_band=priority_band_value(priority),
         max_concurrent=2,
         version="snowball-lce-r4-2026.12.23",
         run_id=None if plan else f"lcemix-r4-{model.name}",
@@ -99,9 +125,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint", choices=("start", "final"))
     parser.add_argument("--plan", action="store_true")
+    parser.add_argument("--cluster", default=DEFAULT_CLUSTER, choices=tuple(REGIONAL_PREFIXES))
+    parser.add_argument("--priority", default="interactive", choices=("batch", "interactive"))
+    parser.add_argument("--trained-steps", type=int, default=None)
+    parser.add_argument("--model-location", default=None)
     parser.add_argument("--secret-ref", action="append", default=[])
     args = parser.parse_args()
-    spec = evaluation_spec(args.checkpoint, tuple(args.secret_ref), plan=args.plan)
+    spec = evaluation_spec(
+        args.checkpoint,
+        tuple(args.secret_ref),
+        plan=args.plan,
+        cluster=args.cluster,
+        priority=args.priority,
+        trained_steps=args.trained_steps,
+        model_location=args.model_location,
+    )
     batch = prepare_evaluation_batch(spec)
     if args.plan:
         print(f"{spec.model.name}: {spec.model.location} ({spec.accelerator}, {spec.federated_cluster})")
