@@ -8,7 +8,9 @@ import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
+from typing import cast
 
+from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.models import ModelRequest, ModelTurn, RolloutInterrupted, TaskRolloutSpec, TraceMode
 from taskcompendium.grading_result import GradeResult, GradingFailure
 from taskcompendium.models import AssistantToolCalls, TaskSpec, TextMessage
@@ -17,6 +19,7 @@ from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, event_dig
 from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Candidate
 from taskforge.resources.execution import Notify, retry_effect
 from taskforge.resources.rollouts import Engine, interruption
+from taskforge.resources.workspace import RestoreWorkspace, WorkspaceEngine, WorkspaceReceipt
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +28,7 @@ class GradeCandidate(Event[GradeResult]):
     candidate: Candidate
     fresh_verifier: bool = False
     replay_attempt: int = 0
+    workspace: WorkspaceReceipt | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,9 +118,21 @@ class GradingResource:
             update={"trace": TraceMode.MESSAGES, "limits": spec.limits.model_copy(update={"max_turns": len(turns)})}
         )
         engine = self.fresh_engine if event.fresh_verifier and self.fresh_engine is not None else self.engine
+        hooks = None
+        if event.workspace is not None:
+            if not event.fresh_verifier or self.fresh_engine is None:
+                raise ValueError("Workspace replay requires a fresh task machine")
+            replay = RestoreWorkspace(event.workspace, spec.task.output_paths)
+            hooks = WorkspaceHooks(replay.prepared, replay.finished)
         for attempt in range(2):
             try:
-                result = await engine.run_task(spec, model, rollout_id=f"{event_digest(event)}:grade:{attempt}")
+                rollout_id = f"{event_digest(event)}:grade:{attempt}"
+                if hooks is None:
+                    result = await engine.run_task(spec, model, rollout_id=rollout_id)
+                else:
+                    result = await cast(WorkspaceEngine, engine).run_task(
+                        spec, model, rollout_id=rollout_id, workspace=hooks
+                    )
             except RolloutInterrupted as error:
                 raise interruption(error) from error
             if result.grade.failure not in (GradingFailure.TIMEOUT, GradingFailure.GRADER_TIMEOUT) or attempt == 1:

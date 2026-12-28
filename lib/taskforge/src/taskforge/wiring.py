@@ -201,6 +201,7 @@ def build_resources(
     *,
     tokenize: PromptTokenizer | None = None,
     fresh_machines: ShellboxContext | None = None,
+    workspace_root: str | None = None,
 ) -> Resources:
     settings = lowering_settings(policy)
     command_timeout = policy.setting("solver.command_timeout", float)
@@ -256,6 +257,8 @@ def build_resources(
             partial(solver_turn, clients["solver"], sampling),
             digest((inference["solver"].fingerprint(), inference["adversary"].fingerprint(), sampling, execution)),
             adversary_model=partial(solver_turn, clients["adversary"], sampling),
+            workspace_root=workspace_root,
+            archive_limit=policy.setting("sandbox.replay_archive_mb", int) * 1024 * 1024,
         ),
         GradingResource(verifiers.grades, execution, fresh_engine),
         Clock(),
@@ -408,6 +411,7 @@ async def runtime(
     *,
     admissions: Mapping[str, ModelAdmission] | None = None,
     shared_machines: ShellboxContext | None = None,
+    workspace_root: str | None = None,
 ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
     policy = provider_policy(policy)
     admissions = model_admissions(policy) if admissions is None else admissions
@@ -474,7 +478,13 @@ async def runtime(
         )
         fresh = await owned.enter_async_context(deployment.context()) if shared_machines is not None else None
         resources = build_resources(
-            policy, clients, machines, ParallelWeb(http), tokenize=tokenize, fresh_machines=fresh
+            policy,
+            clients,
+            machines,
+            ParallelWeb(http),
+            tokenize=tokenize,
+            fresh_machines=fresh,
+            workspace_root=workspace_root,
         )
         assert resources.verifiers is not None
         owned.push_async_callback(resources.verifiers.shutdown)

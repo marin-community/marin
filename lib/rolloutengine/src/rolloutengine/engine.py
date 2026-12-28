@@ -55,6 +55,14 @@ class _Interrupted(Exception):
         self.operation = operation
 
 
+@dataclass(frozen=True)
+class WorkspaceHooks:
+    """Inspect or restore the machine after setup and capture it before grading."""
+
+    prepared: Callable[[Machine], Awaitable[None]]
+    finished: Callable[[Machine], Awaitable[None]]
+
+
 async def _captured_outputs(spec: TaskRolloutSpec, machine: Machine | None) -> dict[str, bytes]:
     task = spec.task
     if machine is None or not task.output_paths:
@@ -80,6 +88,7 @@ class _Attempt:
     grade: GradeResult
     outputs: dict[str, bytes]
     verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None
+    workspace: WorkspaceHooks | None = None
     setup_seconds: float | None = None
     grading_seconds: float | None = None
     grade_source: TaskGradeSource | None = None
@@ -122,6 +131,7 @@ class RolloutEngine:
         rollout_id: str | None = None,
         verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None,
         observer: RolloutObserver | None = None,
+        workspace: WorkspaceHooks | None = None,
     ) -> GradedRollout:
         """Run and grade one attempt of ``spec`` with ``model``. Release its resources outside the attempt deadline.
 
@@ -133,6 +143,7 @@ class RolloutEngine:
         ``GradedRolloutInterrupted`` with the rollout so far and its grade.
         ``verify``, if supplied, runs the staged verifier using its own machine lifetime.
         ``observer``, if supplied, receives this attempt's events in place of the engine's observer.
+        ``workspace`` runs on the task machine at the boundaries before the agent and before grading.
         """
         self.check(spec)
         harness = self.harnesses[spec.harness]
@@ -148,6 +159,7 @@ class RolloutEngine:
             GradeResult(Outcome.UNAVAILABLE, None, "Execution has no final grade"),
             {},
             verify,
+            workspace,
         )
         started = time.monotonic()
         try:
@@ -219,6 +231,8 @@ class RolloutEngine:
                 required_capabilities=attempt.harness.required_machine_capabilities | agent_verifier_capabilities(task),
                 host_environment=self.host_environment,
             )
+            if machine is not None and attempt.workspace is not None:
+                await attempt.workspace.prepared(machine)
         except Exception as error:
             raise _Interrupted(RolloutOperation.START) from error
         if machine is not None:
@@ -247,6 +261,8 @@ class RolloutEngine:
             and not isinstance(failure[1], RolloutContractError)
         ):
             try:
+                if machine is not None and attempt.workspace is not None:
+                    await attempt.workspace.finished(machine)
                 await self._grade(attempt, machine, resources)
             except _Interrupted as interrupted:
                 if failure is None:

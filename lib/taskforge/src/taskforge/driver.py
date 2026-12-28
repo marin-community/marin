@@ -35,7 +35,7 @@ from taskforge.effects.issues import Hold, LogFailure, Restart, Transient
 from taskforge.effects.log import EventLog, JsonlSink, Status, fold
 from taskforge.lowering import check_candidates, grading_environment
 from taskforge.model.content_hash import digest
-from taskforge.model.controls import CONTROLS, Control
+from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, CONTROLS, Control
 from taskforge.model.proposal import PROPOSAL_SUFFIX, TASK_PROPOSAL, TaskProposal
 from taskforge.model.review import Incomplete
 from taskforge.model.workpiece import WORKPIECE, Generated, Repaired, Submission, Terminal, Workpiece
@@ -323,6 +323,8 @@ async def one(
             open_runtime = (
                 partial(runtime, shared_machines=machines, admissions=admissions) if machines is not None else runtime
             )
+            if policy.setting("sandbox.agent_harness", str) != CANDIDATE_REPLAY_HARNESS:
+                open_runtime = partial(open_runtime, workspace_root=prefix_join(destination, "workspace-evidence"))
             async with open_runtime(policy, args.arm, source, get_secret("PARALLEL_API_KEY") or "") as (
                 config,
                 resources,

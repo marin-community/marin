@@ -3,10 +3,14 @@
 
 """Solver attempts through RolloutEngine, with explicit restart decisions."""
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import partial
-from typing import Protocol
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Protocol, cast
 
+from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, WORKER_PI_VERSION
 from rolloutengine.machines import MachineSetupError, MachineSetupTimeout
 from rolloutengine.models import (
     GradedRollout,
@@ -24,6 +28,7 @@ from shellbox.machine import (
     MachineTerminated,
     MachineUnavailable,
 )
+from taskcompendium.models import ScriptGrader, VerifyitGrader, grader_environment, judge_spec
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy
 from taskforge.effects.issues import (
@@ -33,7 +38,9 @@ from taskforge.effects.issues import (
     Transient,
     describe_exception,
 )
+from taskforge.model.content_hash import digest
 from taskforge.resources.execution import Notify, has_cause, retry_effect
+from taskforge.resources.workspace import CaptureWorkspace, WorkspaceEngine
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,9 +112,14 @@ class RolloutResource:
     model: Model
     config_digest: str
     adversary_model: Model | None = None
+    workspace_root: str | None = None
+    archive_limit: int = 512 * 1024 * 1024
 
     def fingerprint(self) -> Fingerprint:
-        return Fingerprint("rollouts", self.config_digest, ReplayPolicy.CACHE)
+        config = self.config_digest
+        if self.workspace_root is not None:
+            config = digest((config, "workspace", self.archive_limit))
+        return Fingerprint("rollouts", config, ReplayPolicy.CACHE)
 
     async def run(self, event: SolverRollout) -> GradedRollout:
         spec, model = event.spec, self.model
@@ -116,7 +128,40 @@ class RolloutResource:
                 model = self.adversary_model
             model = partial(claim_turn, model, event.adversary_brief)
         try:
-            return await self.engine.run_task(spec, model, rollout_id=f"{spec.task.id}:{event.trial}:{event.attempt}")
+            rollout_id = f"{spec.task.id}:{event.trial}:{event.attempt}"
+            if self.workspace_root is None or spec.task_machine is None:
+                return await self.engine.run_task(spec, model, rollout_id=rollout_id)
+            with TemporaryDirectory() as folder:
+                capture = CaptureWorkspace(
+                    Path(folder), StoragePath(self.workspace_root), spec.task.output_paths, self.archive_limit
+                )
+                engine = cast(WorkspaceEngine, self.engine)
+                result = await engine.run_task(spec, model, rollout_id=rollout_id, workspace=capture.hooks)
+            evidence: dict[str, object] = (
+                {"archive": asdict(capture.receipt)}
+                if capture.receipt is not None
+                else {"unsupported": capture.reason or "No final workspace captured"}
+            )
+            evidence.update(task_spec_sha256=digest(spec), harness=spec.harness, rollout_id=rollout_id)
+            environment = spec.task.environment_requirements
+            grader = spec.task.grader
+            placement = grader.placement if isinstance(grader, ScriptGrader | VerifyitGrader) else None
+            verifier = grader_environment(grader)
+            evidence.update(
+                image=environment.docker_image,
+                setup_sha256=digest(environment.setup_commands),
+                verifier_placement=type(placement).__name__,
+                verifier_image=verifier.docker_image if verifier is not None else None,
+            )
+            if (judge := judge_spec(spec.task.grader)) is not None:
+                evidence["judge_spec_sha256"] = digest(judge)
+                connection = spec.judge_connection
+                evidence["judge_model"] = judge.model or (connection.default_model if connection is not None else None)
+            if spec.harness == WORKER_PI_HARNESS:
+                evidence["harness_version"] = WORKER_PI_VERSION
+            return replace(
+                result, grade=replace(result.grade, diagnostics={**result.grade.diagnostics, "workspace": evidence})
+            )
         except RolloutInterrupted as error:
             raise interruption(error) from error
 

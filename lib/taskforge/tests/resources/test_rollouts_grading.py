@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import stat
 from functools import partial
 from pathlib import Path, PurePosixPath
 
@@ -59,6 +60,7 @@ from taskforge.harness.protocol import ToolResult as ToolReply
 from taskforge.harness.tools.grade import GradeTool
 from taskforge.lowering import LoweringSettings, lower, requirements, rollout_engine
 from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Candidate
+from taskforge.resources import workspace_guest
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, candidate_turns, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
@@ -85,6 +87,62 @@ async def test_exact_chat_grades_candidate_without_claim_metadata() -> None:
     turn = result.rollout.conversations[0].steps[-1].turn
     assert turn.message["content"] == "12"
     assert turn.metadata["adversary_claim"] == claim
+
+
+def test_workspace_archive_restores_task_state_and_changes_outside_workdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp_path = tmp_path.resolve()
+    task_root = tmp_path / "work"
+    task_root.mkdir()
+    original = task_root / "old-answer"
+    original.write_text("setup file")
+    outside = tmp_path / "submission-state"
+    outside.write_text("setup state")
+
+    def inventory() -> tuple[dict[str, list[int]], set[str]]:
+        paths = (task_root, *task_root.iterdir(), outside)
+        entries = {}
+        for path in paths:
+            info = path.lstat()
+            entries[str(path)] = [
+                info.st_mode,
+                info.st_uid,
+                info.st_gid,
+                info.st_size,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+            ]
+        return entries, set()
+
+    monkeypatch.setattr(workspace_guest, "inventory", inventory)
+    monkeypatch.setattr(workspace_guest, "processes", dict)
+    monkeypatch.setattr(workspace_guest, "mounts", set)
+    staging = tmp_path / "archive"
+    staging.mkdir()
+    (staging / "baseline.json").write_text(json.dumps({"paths": inventory()[0], "processes": {}}))
+
+    original.unlink()
+    answer = task_root / "answer"
+    answer.write_text("12")
+    answer.chmod(0o750)
+    link = task_root / "latest"
+    link.symlink_to(answer.name)
+    outside.write_text("finished state")
+    roots = (str(task_root),)
+    workspace_guest.capture(staging, roots, 1_000_000)
+
+    answer.unlink()
+    link.unlink()
+    original.write_text("setup file")
+    outside.write_text("setup state")
+    workspace_guest.restore(staging, roots)
+
+    assert not original.exists()
+    assert answer.read_text() == "12"
+    assert stat.S_IMODE(answer.stat().st_mode) == 0o750
+    assert link.readlink() == Path("answer")
+    assert outside.read_text() == "finished state"
 
 
 def test_candidate_file_calls_do_not_collide_with_conversation_history() -> None:

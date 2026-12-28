@@ -92,7 +92,13 @@ async def solver_result(ctx: Context, spec: TaskRolloutSpec, trial: int, attempt
 
 
 async def adversary_result(
-    ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources, spec: TaskRolloutSpec, name: str
+    ctx: Context,
+    workpiece: Workpiece,
+    config: TaskforgeConfig,
+    resources: Resources,
+    spec: TaskRolloutSpec,
+    name: str,
+    trial: int,
 ) -> AdversaryResult:
     for retry in range(2):
         result = None
@@ -100,9 +106,8 @@ async def adversary_result(
             if config.policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
                 result = await run_adversary(ctx, workpiece, config, resources, spec, name)
             else:
-                names = config.policy.setting("adversary.roster", tuple)
-                async with ctx.scope(f"adversary:{name}"):
-                    result = await run_claim(ctx, resources, spec, name, -1 - names.index(name))
+                async with ctx.scope(f"adversary:{name}:{trial}"):
+                    result = await run_claim(ctx, resources, spec, name, trial)
         except* Hold as error:
             result = AdversaryResult(name, AdversaryStatus.FAILED, (), failure_reasons(error))
         except* EnvironmentSetupFailed as error:
@@ -267,6 +272,11 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     k = config.policy.setting("solver.k", int)
     if k < 1:
         raise ValueError("Validation needs at least one solver trial")
+    adversary_attempts = config.policy.setting("adversary.attempts", int)
+    if config.policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
+        adversary_attempts = 1
+    if adversary_attempts < 1:
+        raise ValueError("Adversary rollouts require at least one attempt per brief")
     async with ctx.scope("validate"):
         ctx.observe(Resolved, grader_infra_unavailable)
         serial = resources.serial_validation
@@ -281,8 +291,10 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
             if serial:
                 await asyncio.gather(*solver)
             adversary = [
-                group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name))
-                for name in config.policy.setting("adversary.roster", tuple)
+                group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name, -1 - index))
+                for index, name in enumerate(
+                    name for name in config.policy.setting("adversary.roster", tuple) for _ in range(adversary_attempts)
+                )
             ]
         return Validated(
             ValidationResult(

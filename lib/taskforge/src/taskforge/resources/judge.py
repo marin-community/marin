@@ -9,9 +9,11 @@ from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from functools import partial
+from typing import cast
 
 import httpx
 from pydantic import TypeAdapter
+from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 
 from taskforge.effects.context import Context
@@ -19,6 +21,7 @@ from taskforge.llm.policy import LLMPolicy
 from taskforge.model.llm import FinishReason, Message, Role
 from taskforge.resources.inference import InferenceClient, InferenceRequest, complete
 from taskforge.resources.rollouts import Engine
+from taskforge.resources.workspace import WorkspaceEngine
 
 
 class _EffectFailure(BaseException):
@@ -34,10 +37,24 @@ class JudgeEngine:
     ctx: Context
     client: InferenceClient
 
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
         connection = spec.judge_connection
+
+        async def execute(spec: TaskRolloutSpec) -> GradedRollout:
+            if workspace is None:
+                return await self.engine.run_task(spec, model, rollout_id=rollout_id)
+            engine = cast(WorkspaceEngine, self.engine)
+            return await engine.run_task(spec, model, rollout_id=rollout_id, workspace=workspace)
+
         if connection is None:
-            return await self.engine.run_task(spec, model, rollout_id=rollout_id)
+            return await execute(spec)
         loop = asyncio.get_running_loop()
         sample = 0
         pending: Future[dict] | None = None
@@ -122,7 +139,7 @@ class JudgeEngine:
             update={"judge_connection": replace(connection, transport=httpx.MockTransport(transport))}
         )
         try:
-            return await self.engine.run_task(spec, model, rollout_id=rollout_id)
+            return await execute(spec)
         except _EffectFailure as error:
             raise error.error from error.error.__cause__
         finally:
