@@ -112,7 +112,8 @@
         "sources": [
           "kyhe/spec-first-geometry-tikz",
           "alea-institute/alea-web-svg",
-          "crawlshark/text-to-svg"
+          "crawlshark/text-to-svg",
+          "ccore/ThreeJS-3D-Scenes-v2"
         ],
         "backlog": []
       }
@@ -370,7 +371,7 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-muse-west-0830",
         "running_per_worker": 16,
-        "concurrency": 10,
+        "concurrency": 8,
         "canary": true
       }
     ]
