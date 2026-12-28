@@ -103,8 +103,10 @@ fits under the 20% reserve. Use `--legacy-data-slots` or `--legacy-eval-slots` t
 manual allocations still starting during a handoff. The RNO2A controller updates the shared
 Hublot sample. The feeder calculates throughput from distinct Hublot index refreshes. The fleet's
 `receipt_roots` set where each controller writes its launch plans, actions,
-and pass summaries. East and RNO2A use their regional buckets. West-01a uses East-02a storage
-alongside its Iris controller state. Shared leases and reservations use `log_root/feeder/`.
+and pass summaries. East-02a, East-08a, and RNO2A use their regional buckets. West-01a uses
+East-02a storage alongside its Iris controller state. Shared leases and reservations use
+`log_root/feeder/`. When adding a reservation peer, roll the existing controllers forward
+before the new peer admits claims so every controller counts its reservations.
 The pass reports physical Daytona inventory and reservation credits. A credit covers only charged
 allocations with an exact claimant match. Untagged and starting reservations keep their full
 allowance under the same 20% reserve.
