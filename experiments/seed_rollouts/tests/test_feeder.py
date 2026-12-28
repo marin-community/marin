@@ -316,6 +316,35 @@ def test_refill_publishes_first_pending_manifest_into_the_shared_queue(tmp_path,
     assert records.call_args.args[2]["receipt"]["release"] == "approved-1"
 
 
+def test_controller_reads_the_new_backlog_and_keeps_its_deployed_routes(tmp_path):
+    path = tmp_path / "fleet.json"
+    shared = StoragePath(str(tmp_path))
+    deployed = {
+        "queue_root": "/queues",
+        "feeder": {
+            "out_root": "/rollouts",
+            "coverage_receipt": "/coverage.json",
+            "routes": ["existing-route"],
+            "queues": {"mistral": {"queue": "mistral", "backlog": [{"source": "base"}]}},
+        },
+    }
+    assert feeder.read_approved_fleet(deployed, shared) == deployed
+    updated = json.loads(json.dumps(deployed))
+    updated["feeder"]["routes"] = ["new-route"]
+    updated["feeder"]["queues"]["mistral"]["backlog"].append(
+        {"source": "spreadsheet", "release": "approved-1", "manifest": "/approved.parquet"}
+    )
+    path.write_text(json.dumps(updated))
+    active = feeder.read_approved_fleet(deployed, shared)["feeder"]
+    assert active["queues"] == updated["feeder"]["queues"]
+    assert active["routes"] == ["existing-route"]
+
+    updated["queue_root"] = "/different-queues"
+    path.write_text(json.dumps(updated))
+    with pytest.raises(ValueError, match="deployed queues and coverage receipt"):
+        feeder.read_approved_fleet(deployed, shared)
+
+
 def test_hublot_sample_follows_the_canonical_production_registration(monkeypatch):
     context = Mock()
     overlay = Mock(url="http://overlay", metadata={"job_id": "/benfeuer/hublot-155-main-overlay"})

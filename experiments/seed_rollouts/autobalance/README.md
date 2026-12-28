@@ -128,6 +128,10 @@ same shard lease namespace. Base-plan replacement is disabled after the first ap
 claimants can finish their base-plan work while the feeder's claimants pick up appends. Failed
 claimants leave their leases to expire and be reclaimed.
 
+Run `feeder --cluster cw-rno2a --publish-fleet` in an Interactive RNO2A CPU task after updating
+the approved backlog in `fleet.json`. Standing controllers read the published catalog in their
+next pass. Deploy route changes and queue or coverage-receipt migrations with a new controller.
+
 Run `feeder --cluster cw-rno2a --handoff-188` in an Interactive RNO2A CPU task to drain the two
 West-188 feeder routes at their next claim boundary.
 

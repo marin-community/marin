@@ -63,6 +63,7 @@ HUBLOT_CANONICAL_PREFIX = "/benfeuer/hublot-155-canonical-production-"
 HANDOFF_188_FILE = "handoff-188.json"
 HANDOFF_RL_FILE = "handoff-rl.json"
 HUBLOT_SAMPLE_FILE = "hublot.json"
+FLEET_FILE = "fleet.json"
 PROFILE = SandboxProfile(SANDBOX_CPUS, SANDBOX_MEMORY_MB // 1024, SANDBOX_DISK_MB // 1024)
 REFILL_HOURS = 3
 HIGH_KV = 0.90
@@ -219,6 +220,24 @@ def queue_candidates(config: dict, route: Route, sources: frozenset[str]) -> tup
     if route.queue_receipt:
         return route, *approved, replace(route, queue_receipt=None)
     return (*approved, route)
+
+
+def read_approved_fleet(config: dict, shared: StoragePath) -> dict:
+    """Read the approved queue catalog while retaining the deployed regional routes."""
+    current = read_shared_snapshot(shared / FLEET_FILE)
+    if current is None:
+        return config
+    feeder = config["feeder"]
+    updated = current["feeder"]
+    if (
+        current["queue_root"] != config["queue_root"]
+        or updated["coverage_receipt"] != feeder["coverage_receipt"]
+        or updated["out_root"] != feeder["out_root"]
+        or {teacher: entry["queue"] for teacher, entry in updated["queues"].items()}
+        != {teacher: entry["queue"] for teacher, entry in feeder["queues"].items()}
+    ):
+        raise ValueError("A fleet catalog update must use the deployed queues and coverage receipt")
+    return {**config, "feeder": {**feeder, "queues": updated["queues"]}}
 
 
 async def daytona_headroom(accounts: tuple[Account, ...]) -> dict[Account, int]:
@@ -813,6 +832,7 @@ def run_controller(
             )
         saturation: dict[str, float] = {}
         while True:
+            delay = args.interval
             try:
                 admission = create_lock(str(shared / "admission.json"))
                 if args.dry_run or admission.try_acquire():
@@ -821,7 +841,7 @@ def run_controller(
                             run_pass(
                                 client,
                                 log,
-                                config,
+                                read_approved_fleet(config, shared),
                                 routes,
                                 directory,
                                 rate_window,
@@ -843,6 +863,7 @@ def run_controller(
                             admission.release()
                 else:
                     logger.info("Another region is reading and reserving Daytona headroom")
+                    delay = CONTROLLER_LOCK_RETRY
             except ConnectError as error:
                 if error.code in AUTH_ERRORS or args.once:
                     raise
@@ -857,7 +878,7 @@ def run_controller(
                 logger.warning("Feeder could not reach Hublot")
             if args.once:
                 return
-            time.sleep(args.interval)
+            time.sleep(delay)
 
     try:
         with regional_lease(shared / args.cluster, dry_run=args.dry_run, wait=args.wait_for_controller):
@@ -876,6 +897,7 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--handoff-188", action="store_true", help="Record the coordinator's #188 handoff signal.")
     parser.add_argument("--handoff-rl", action="store_true", help="Close the Daytona RL account to feeder admissions.")
+    parser.add_argument("--publish-fleet", action="store_true", help="Publish fleet.json for running controllers.")
     parser.add_argument("--hublot-checkpoint", type=Path, help="Seed rates from a lead checkpoint's end snapshot.")
     parser.add_argument("--cluster", required=True, choices=CLUSTER_REGIONS)
     parser.add_argument("--route", action="append", help="Limit ownership to these fleet route names.")
@@ -909,6 +931,19 @@ def main() -> None:
         parser.error(f"Run this feeder inside an Iris task in {CLUSTER_REGIONS[args.cluster]}")
     configure_coreweave_s3()
     shared = StoragePath(config["log_root"]) / "feeder"
+    if args.publish_fleet:
+        if args.cluster != "cw-rno2a" or any(
+            (args.dry_run, args.route, args.teacher, args.source, args.handoff_188, args.handoff_rl, args.hublot_only)
+        ):
+            parser.error("Publish the full fleet from RNO2A")
+        iris_telemetry.configure("seed155-feeder")
+        try:
+            path = shared / FLEET_FILE
+            path.write_text(json.dumps(config) + "\n")
+            record(shared / args.cluster, "actions", {"action": "publish_fleet", "path": str(path)}, dry_run=False)
+        finally:
+            telemetry.shutdown()
+        return
     if args.hublot_only:
         if args.cluster != "cw-rno2a" or args.handoff_188 or args.handoff_rl or args.route or args.teacher:
             parser.error("Run the Hublot sampler in RNO2A without a route selection or handoff")

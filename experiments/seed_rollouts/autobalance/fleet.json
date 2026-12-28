@@ -158,6 +158,12 @@
             "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-officerl-0125/receipt.json"
           },
           {
+            "release": "ergo-spreadsheet-west-0450",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-spreadsheet-west-0450/receipt.json"
+          },
+          {
             "release": "ergo-sqlite-2057-rno-remainder-2355",
             "source": "birdsql/six-gym-sqlite",
             "cluster": "cw-rno2a",
@@ -260,6 +266,9 @@
           },
           {
             "source": "baidu-frontier-research/OfficeRL-500"
+          },
+          {
+            "source": "math_tir"
           }
         ]
       }
@@ -426,6 +435,14 @@
         "endpoint": "/serve/teacher-glm",
         "running_per_worker": 16,
         "concurrency": 8
+      },
+      {
+        "name": "inkling-rno",
+        "teacher": "inkling",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-inkling-rno-0205",
+        "running_per_worker": 16,
+        "concurrency": 12
       },
       {
         "name": "inkling-east",
