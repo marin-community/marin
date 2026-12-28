@@ -47,3 +47,5 @@ than a policy-wide window cap:
   intentionally overriding FrontierScience's default `high` judge effort) across all 8 judged benchmarks (SimpleQA
   Verified, FACTS Grounding v2, IMO-AnswerBench, IMO-ProofBench, PHYSICS-Verified, FrontierScience Olympiad & Research,
   and MultiChallenge), authenticating with `secret:OPENROUTER_API_KEY`.
+- **Infra-error cap**: Up to 2% residual `infra_error` attempts per benchmark (for both chat and agent evaluations)
+  after all retry passes are admitted with a coverage warning.

@@ -381,12 +381,36 @@ The loader retries its prompt up to `trainer.rollout_buffer.max_stale_retries` t
 After that the prompt waits for its next turn in the prompt order. A rejection frees capacity
 in the same family.
 
+With rolling quotas, `async/stale_count/<family>/<reason>` counts each attempt the buffer
+rejects as stale, including retries. If the family’s next opening falls after the last
+planned update, the buffer counts the attempt only under `beyond_run`, even if it arrived
+late. Otherwise, `on_arrival` means the group already exceeded the age limit at the latest
+published policy step. `at_next_slot` means the group was within the limit at that step
+but would be too old at its family’s next opening. If the trainer has already taken the
+last batch within the group’s age limit, raising the family quota cannot help.
+
+W&B and FineStore batch metrics omit stale rejections after the trainer takes the last
+batch. At shutdown, the trainer logs these counts under `rollout_drain` and sends them
+to training telemetry if enabled. For a run total, sum the batch counts from either
+W&B or FineStore. If the log has a final `rollout_drain` entry, add its counts once.
+
 For Mochi’s `train-long-agentic` preset, [pass a setting](../recipes/rl-experiments.md#change-one-input)
 with `--set trainer.rollout_buffer.batch_policy=rolling`. The runner derives the counts from
 the preset’s batch mix and batch size.
 
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.
+
+With `trainer.rollout_spans` and telemetry enabled, SkyRL records the buffer when the trainer
+starts waiting, when it takes a batch and every 15 seconds between reads. Each family has one
+outstanding lease count across all batches and policy steps. In `full_batch` mode this total
+includes reservations for later batches. In `rolling` mode the batch can change when the
+group finishes. Only completed groups are broken down by assigned batch and policy step at
+dispatch. Only those assigned to the current batch count toward its quota.
+
+The selection snapshot includes the batch being taken. Counts start fresh on restart.
+SkyRL omits the family breakdown when the window exceeds 4,096 groups or the breakdown exceeds
+4,096 bytes.
 
 ## Artifact and runtime boundaries
 

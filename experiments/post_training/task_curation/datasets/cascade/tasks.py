@@ -6,6 +6,7 @@
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.nemotron_ultra import contract_task, text_request
+from taskcompendium.models import StatedFormat
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
 from verifyit.modes.grade_cascade import MATH_AGENT, MCQA_AGENT, STRUCTURED_OUTPUTS_AGENT
@@ -17,8 +18,9 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REVISION = "05bbaf03bac608e804efc86c5f8bf99844f2d197"
 SCORER_REVISION = "39d2bde61e426f93e4bc00c0255fc1d839f859e6"
-# Atlas v49 tracks only these Cascade-2 subsets.
-ATLAS_V49_SUBSETS = ("IF-RL", "SWE-RL")
+# The Cascade-2 subsets the Atlas serves: the agentic pair, plus the two mixed
+# subsets whose supported components share this module's verifier contracts.
+ATLAS_V49_SUBSETS = ("IF-RL", "SWE-RL", "MOPD", "multi-domain-RL")
 SUPPORTED_AGENTS = (MCQA_AGENT, STRUCTURED_OUTPUTS_AGENT, MATH_AGENT)
 RUBRIC = """
 Assess the full public conversation against the original hidden scoring contract. Check missing inputs,
@@ -44,8 +46,14 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
         return unsupported(
             "workplace_live_provider_required", "The original task requires its 27 live workplace tools and state"
         )
+    # Each row's own text states its answer contract (boxed, JSON schema, or an option-letter
+    # marker), so StatedFormat appends no competing plain-text instruction.
     return contract_task(
-        row, text_request(row.data, SUPPORTED_AGENTS), CascadeSpec(), required_grader_environment(context)
+        row,
+        text_request(row.data, SUPPORTED_AGENTS),
+        CascadeSpec(),
+        required_grader_environment(context),
+        answer_format=StatedFormat(),
     )
 
 
@@ -74,7 +82,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "nvidia/Nemotron-Cascade-2-RL-data", REVISION, (f"{subset}/train.jsonl",), SourceFormat.JSONL
                 ),
                 convert=convert,
-                version="2026.11.15.1",
+                version="2026.12.08.1",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=Controls(),

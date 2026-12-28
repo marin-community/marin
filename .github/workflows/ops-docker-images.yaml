@@ -1,19 +1,23 @@
 name: "Ops - Docker Images"
 
 on:
-  # enable manual trigger 
+  # enable manual trigger
   workflow_dispatch:
   # Scheduled builds
   # Do not trigger too often because it can cause images that are still in use
   # to get evicted due to the "last N most recent images" retention policy.
   schedule:
-    - cron: '0 2 * * 0'  # Weekly: Sundays at 2 AM UTC for Iris and finelog images
-  # A merge that changes a Grafana image input builds only the Grafana image. The
-  # jobs for the other images run only on the manual and the scheduled triggers.
-  # Keep these paths equal to the COPY sources in infra/grafana/Dockerfile.
+    - cron: '0 2 * * 0'  # Weekly: Sundays at 2 AM UTC for Iris, finelog, and Marina images
+  # Build and push Grafana, Marina, or PostgreSQL + pgvector on main pushes that
+  # touch their Docker image inputs. Iris and finelog run only on manual and
+  # scheduled triggers.
+  # Keep the infra/grafana paths aligned with COPY sources in infra/grafana/Dockerfile;
+  # Marina application packages under infra/marina/apps/ are released separately via
+  # Postgres and are excluded here to match infra/marina/Dockerfile.dockerignore.
   push:
     branches: [main]
     paths:
+      # Grafana image inputs (infra/grafana/Dockerfile)
       - 'infra/grafana/Dockerfile'
       - 'infra/grafana/entrypoint.sh'
       - 'infra/grafana/nginx.conf'
@@ -23,6 +27,39 @@ on:
       - 'infra/grafana/provisioning/**'
       - 'infra/grafana/dashboards/**'
       - 'infra/grafana/marin-infra-panel/**'
+      # Marina image inputs (infra/marina/Dockerfile)
+      - 'infra/marina/Dockerfile'
+      - 'infra/marina/Dockerfile.dockerignore'
+      - 'infra/marina/pyproject.toml'
+      - 'infra/marina/runtime.toml'
+      - 'infra/marina/src/**'
+      - 'config/**'
+      - 'lib/iris/pyproject.toml'
+      - 'lib/iris/hatch_build.py'
+      - 'lib/iris/src/**'
+      - 'lib/iris/config/**'
+      - 'lib/rigging/pyproject.toml'
+      - 'lib/rigging/src/**'
+      - 'lib/finestore/pyproject.toml'
+      - 'lib/finestore/src/**'
+      - 'lib/finelog/pyproject.toml'
+      - 'lib/finelog/src/**'
+      - 'lib/finelog/config/**'
+      - 'lib/shellbox/pyproject.toml'
+      - 'lib/shellbox/README.md'
+      - 'lib/shellbox/src/**'
+      - 'lib/evalrecords/pyproject.toml'
+      - 'lib/evalrecords/src/**'
+      - 'lib/taskcompendium/pyproject.toml'
+      - 'lib/taskcompendium/src/**'
+      - 'lib/verifyit/pyproject.toml'
+      - 'lib/verifyit/README.md'
+      - 'lib/verifyit/src/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      # PostgreSQL + pgvector image inputs (infra/postgres/Dockerfile)
+      - 'infra/postgres/Dockerfile'
+      - '.github/workflows/ops-docker-images.yaml'
 
 permissions:
   contents: write
@@ -249,3 +286,169 @@ jobs:
             infra/grafana
           digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")"
           echo "Pinned image: \`${image}@${digest}\`" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Marina Image - Multi-app web kernel (infra/marina)
+  # Builds from the repository root context for CoreWeave amd64 control-plane nodes.
+  # Application packages under infra/marina/apps/ are released independently through
+  # Postgres and are excluded from both the image and the push path filter above.
+  marina-image:
+    if: |
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && github.event.schedule == '0 2 * * 0')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ops-docker-images-marina-${{ github.ref }}
+      cancel-in-progress: false
+    outputs:
+      digest: ${{ steps.build-push.outputs.digest }}
+      hash_tag: ${{ steps.set-tags.outputs.HASH_TAG }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Set tags
+        id: set-tags
+        run: |
+          echo "DATE_TAG=$(date -u +"%Y%m%d")" >> "$GITHUB_OUTPUT"
+          echo "HASH_TAG=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # GHCR images are public, so the image is built to a local OCI layout and
+      # secret-scanned first. The push rebuild reuses the builder's cached layers.
+      - name: Build, scan, and push marina (amd64)
+        id: build-push
+        env:
+          IMAGE: ghcr.io/marin-community/marina
+          CACHE_REF: ghcr.io/marin-community/marina-cache:amd64
+          DATE_TAG: ${{ steps.set-tags.outputs.DATE_TAG }}
+          HASH_TAG: ${{ steps.set-tags.outputs.HASH_TAG }}
+        run: |
+          build_args=(
+            --file infra/marina/Dockerfile
+            --platform linux/amd64
+            --cache-from "type=registry,ref=$CACHE_REF"
+            --provenance=false
+          )
+          docker buildx build "${build_args[@]}" \
+            --output "type=oci,tar=false,dest=$RUNNER_TEMP/image,compression=zstd,compression-level=3" \
+            .
+          uv run --frozen --package marin-rigging python -m rigging.image_scan "$RUNNER_TEMP/image"
+          rm -rf "$RUNNER_TEMP/image"
+          docker buildx build "${build_args[@]}" \
+            --cache-to "type=registry,ref=$CACHE_REF,mode=max,compression=zstd,compression-level=3,oci-mediatypes=true,image-manifest=true" \
+            --output type=image,compression=zstd,compression-level=3,push=true \
+            --metadata-file "$RUNNER_TEMP/marina-metadata.json" \
+            --tag "$IMAGE:latest" \
+            --tag "$IMAGE:$DATE_TAG" \
+            --tag "$IMAGE:$HASH_TAG" \
+            .
+          digest="$(jq -r '.["containerimage.digest"] // empty' "$RUNNER_TEMP/marina-metadata.json")"
+          if [[ -z "$digest" ]]; then
+            echo "::error::docker buildx did not write containerimage.digest" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Marina image pushed"
+            echo ""
+            echo "- Tags: \`$IMAGE:$HASH_TAG\`, \`$IMAGE:$DATE_TAG\`, \`$IMAGE:latest\`"
+            echo "- Pinned ref: \`$IMAGE:$HASH_TAG@$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # PostgreSQL 16 + pgvector Image - Minimal CloudNativePG image (infra/postgres).
+  # Builds for CoreWeave amd64 control-plane nodes into a local OCI layout, runs
+  # the secret scanner before pushing, and emits the pinned digest for
+  # infra/postgres/Pulumi.cw-us-east-02a.yaml.
+  postgres-pgvector-image:
+    if: |
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: ops-docker-images-postgres-pgvector-${{ github.ref }}
+      cancel-in-progress: false
+    outputs:
+      digest: ${{ steps.build-push.outputs.digest }}
+      hash_tag: ${{ steps.set-tags.outputs.HASH_TAG }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Set tags
+        id: set-tags
+        run: |
+          echo "DATE_TAG=$(date -u +"%Y%m%d")" >> "$GITHUB_OUTPUT"
+          echo "HASH_TAG=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # GHCR images are public, so the image is built to a local OCI layout and
+      # secret-scanned first. The push rebuild reuses the builder's cached layers.
+      - name: Build, scan, and push postgres-pgvector (amd64)
+        id: build-push
+        env:
+          IMAGE: ghcr.io/marin-community/postgres-pgvector
+          DATE_TAG: ${{ steps.set-tags.outputs.DATE_TAG }}
+          HASH_TAG: ${{ steps.set-tags.outputs.HASH_TAG }}
+        run: |
+          build_args=(
+            --file infra/postgres/Dockerfile
+            --platform linux/amd64
+            --provenance=false
+          )
+          docker buildx build "${build_args[@]}" \
+            --output "type=oci,tar=false,dest=$RUNNER_TEMP/image,compression=zstd,compression-level=3" \
+            infra/postgres
+          # The upstream CNPG Debian base layer includes Debian's auto-generated
+          # ssl-cert-snakeoil placeholder key (deleted from the final image in
+          # infra/postgres/Dockerfile and unused at runtime).
+          uv run --frozen --package marin-rigging python -m rigging.image_scan \
+            --allow-path '^etc/ssl/private/ssl-cert-snakeoil\.key$' \
+            "$RUNNER_TEMP/image"
+          rm -rf "$RUNNER_TEMP/image"
+          docker buildx build "${build_args[@]}" \
+            --output type=image,compression=zstd,compression-level=3,push=true \
+            --metadata-file "$RUNNER_TEMP/postgres-pgvector-metadata.json" \
+            --tag "$IMAGE:16" \
+            --tag "$IMAGE:16-$DATE_TAG" \
+            --tag "$IMAGE:16-$HASH_TAG" \
+            infra/postgres
+          digest="$(jq -r '.["containerimage.digest"] // empty' "$RUNNER_TEMP/postgres-pgvector-metadata.json")"
+          if [[ -z "$digest" ]]; then
+            echo "::error::docker buildx did not write containerimage.digest" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### PostgreSQL + pgvector image pushed"
+            echo ""
+            echo "- Tags: \`$IMAGE:16\`, \`$IMAGE:16-$DATE_TAG\`, \`$IMAGE:16-$HASH_TAG\`"
+            echo "- Pinned ref: \`$IMAGE:16@$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"

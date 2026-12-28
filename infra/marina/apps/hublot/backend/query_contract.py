@@ -51,6 +51,7 @@ COUNTER_MARGIN_MS = 15000
 MAX_SCRAPE_SKEW_MS = 50
 MIN_SUMMARY_BUCKET_MS = 30000
 RAW_METRIC_WINDOW_MS = 600000
+MAX_WINDOW_ROWS = 108000
 METRIC_POINTS = 360
 FLEET_CARD = "fleet"
 ROLLOUT_CARD = "rolloutMetrics"
@@ -102,6 +103,8 @@ OVERVIEW_SIGNALS = (
     " AND regexp_like(json_get(attributes_json, 'metric'), '^eval/([^/]+)/timing/grading/mean$'))"
     " OR (name = 'training_metric_value'"
     " AND json_get(attributes_json, 'metric') = 'generate/outcome/rollout_failure')"
+    " OR (name = 'training_metric_value'"
+    " AND json_get(attributes_json, 'metric') = 'generate/num_trials')"
     " OR (name = 'training_metric_value'"
     " AND json_get(attributes_json, 'metric') = 'generate/outcome/submission_failure')"
     " OR (name = 'training_metric_value'"

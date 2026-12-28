@@ -1170,7 +1170,8 @@ async def test_docker_builds_the_task_context_and_grades_in_the_built_machine():
         capabilities=("shell", "filesystem"),
         docker_build=DockerBuildContext(
             files=(
-                inline_resource("Dockerfile", b"FROM ubuntu:22.04\nWORKDIR /srv\nCOPY payload /srv/payload\n"),
+                # CI pre-pulls this base from mirror.gcr.io; an image it does not pre-pull is fetched from Docker Hub.
+                inline_resource("Dockerfile", b"FROM ubuntu:24.04\nWORKDIR /srv\nCOPY payload /srv/payload\n"),
                 inline_resource("payload", b"built"),
             )
         ),

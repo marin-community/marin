@@ -101,6 +101,14 @@ Postgres refresh is independent of model execution and Marina rollout.
 
 Save definitions in `experiments/post_training/task_sets/NAME.json`. The filename and lock supply the name and version.
 For `kind: "selection"`, declare `sources`, `family_limits`, `heldout`, `validation_per_family`, and `seed`.
+A `released` source is a pre-published task file used in place of a curation artifact. It names its
+canonical `source_id`, which keys it in `source_limits` and the selection summary like any curated
+source, and pins its file by URI, SHA-256, and row count. A release in the `lowered` format carries
+one `lowered_task_spec` envelope per row. Set a family's `family_limits` value to
+`null` to retain every eligible task after exclusions and deduplication — this mode does not
+combine with `source_limits`, and the summary's `training_family_counts` records every family in
+`family_limits` with the rows actually written for it (a family emptied by exclusions and skip
+lists appears with `0`).
 Use `held_out_sets` for named evaluation locks and `skip` for up to 50 failing task IDs with reasons.
 A task's `topic` and `difficulty` labels are copied into the set's columns.
 
@@ -219,6 +227,12 @@ through the [alias table][source-identity]. Record provenance separately from
 the exact `current_release` and its `license_receipt`. Keep `PRIVATE_ALWAYS`
 data in its private store. An entry with no pipeline appears in Atlas as
 inventory and cannot supply admitted tasks.
+
+SFT-only sources — datasets with no verifiable RL reward or grader — are not
+`grader-missing` exclusions in Atlas. Register them in Datakit through the SFT
+registration workflow in the [chat dataset guide][chat-dataset] and the
+[Datakit README](https://github.com/marin-community/marin/blob/main/experiments/datakit/README.md),
+which tracks them in `marin.datakit.sft_sources.all_sft_sources`.
 
 New runnable agentic sources must ingest TaskCompendium or Harbor task
 directories. Selection accepts MarinSkyRL's internal blend format only for the
@@ -433,7 +447,16 @@ Build the [registered environments][environment-guide] using the same
 Control machines deny network access. Shellbox tries ShellSim, an optional
 image backend, and Local in that order. Use `--image-backend iris` or
 `--image-backend daytona` for image-backed graders. Iris uses the enclosing
-job's controller or an explicit `--controller-url`. Daytona needs its API credential.
+job's controller or an explicit `--controller-url`. For Daytona, install
+`./lib/shellbox[daytona]` and provide `DAYTONA_API_KEY` where the controls run.
+
+Image-backed controls can request memory and disk space through
+`Controls.memory_mb` and `Controls.storage_mb`, both in MiB. Explicit resource
+requirements in the task or grader environment take precedence. Size the disk
+to accommodate the unpacked image and working files. Daytona rounds memory
+and disk up to whole GiB and uses a distinct snapshot for each image and
+machine size. Check your [snapshot quota][snapshot-quota] before launching.
+
 Package locks run in local bubblewrap. Iris workers default to
 `CONTAINER_PROFILE_PRIVILEGED` for in-pod grading. CPU and memory limits on
 Local depend on cgroup delegation.
@@ -541,9 +564,11 @@ that does not qualify both machine slots for Daytona. CalibForge declares an
 image for its grader.
 
 [catalog]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/curation.py
+[chat-dataset]: https://github.com/marin-community/marin/blob/main/docs/tutorials/add-chat-dataset.md
 [config]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/config.py
 [datasets]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/README.md
 [daytona]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe
+[snapshot-quota]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#snapshot-preflight-and-reclamation
 [driver]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/driver.py
 [embedding]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/embedding.py
 [environment-guide]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/images/README.md#building

@@ -7,6 +7,7 @@ import pytest
 import jax
 import jax.numpy as jnp
 from jax import random
+from levanter.layers.rotary_named import RotaryEmbeddings
 from levanter.testing.helpers import skip_if_no_torch
 from transformers import LlamaConfig
 
@@ -16,7 +17,7 @@ from levanter.layers.rotary import (
     YarnRotaryEmbeddingsConfig,
 )
 from levanter.layers.rotary_native import apply_rotary
-from levanter.layers.rotary import _rotate_half as levanter_rotate_half
+from levanter.layers.rotary_named import _rotate_half as levanter_rotate_half
 from levanter.testing.model_configs import llama_test_config
 
 
@@ -61,7 +62,7 @@ def test_apply_rotary_pos_emb(test_seq_len):
     assert_equal_out(levanter_out_rf_k, hf_out_rf_k)
 
     rot_config = _llama_config.rope
-    rot = rot_config.build(HeadSize)
+    rot = RotaryEmbeddings(HeadSize, rot_config)
     hf_rot = LlamaRotaryEmbedding(_llama_config.to_hf_config(1000))
 
     position_ids = hax.arange(Pos)
@@ -92,7 +93,7 @@ def test_yarn_rotary_embedding():
     )
 
     # Build the rotary embeddings
-    rope = yarn_config.build(HeadSize)
+    rope = RotaryEmbeddings(HeadSize, yarn_config)
 
     # Create test inputs
     q = hax.random.normal(random.PRNGKey(0), (Batch, Pos, Heads, HeadSize))
@@ -159,7 +160,7 @@ def test_yarn_rotary_embedding_vs_hf(factor):
     )
 
     # Build Levanter YARN
-    rope = yarn_config.build(HeadSize)
+    rope = RotaryEmbeddings(HeadSize, yarn_config)
 
     # Create test inputs
     q = hax.random.normal(random.PRNGKey(0), (Batch, Pos, Heads, HeadSize))
@@ -224,7 +225,7 @@ def test_native_rotary_matches_named_values_and_input_gradients(config, dtype):
     x = (jax.random.normal(random.PRNGKey(17), shape) * 0.5).astype(dtype)
     positions = jnp.broadcast_to(jnp.array([0, 1, 2, 17, 63, 128, 511, 1023]), (Batch.size, Pos.size))
     cotangent = jax.random.normal(random.PRNGKey(19), shape)
-    named_rope = config.build(HeadSize)
+    named_rope = RotaryEmbeddings(HeadSize, config)
 
     def named(value):
         result = named_rope(hax.named(value, (Batch, Pos, Heads, HeadSize)), hax.named(positions, (Batch, Pos)))

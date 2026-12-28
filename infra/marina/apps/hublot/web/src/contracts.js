@@ -13,8 +13,8 @@ export const nodes = {
     ports: {
       prompts: port('Prompt work', 'left', 24, 'dispatch'),
       lease: port('Lease grant', 'left', 76, 'dispatch'),
-      request: port('Model input', 'right', 25, 'workers'),
-      output: port('Model output', 'right', 66, 'workers'),
+      request: port('Prefill input', 'right', 25, 'workers'),
+      output: port('Decode output', 'right', 66, 'workers'),
       call: port('Task action', 'top', 18, 'workers'),
       observation: port('Observation / reward', 'top', 40, 'workers'),
       submission: port('Grading submission', 'top', 64, 'workers'),
@@ -37,8 +37,8 @@ export const nodes = {
   inference: {
     label: 'Inference', category: 'Stage', position: [798, 244], size: [183, 112],
     ports: {
-      request: port('Model input', 'left', 32.5),
-      output: port('Model output', 'left', 86),
+      request: port('Prefill input', 'left', 32.5),
+      output: port('Decode output', 'left', 86),
       weights: port('Policy weights', 'bottom', 50),
     },
   },
@@ -98,8 +98,8 @@ const edge = (from, to, label, payload, { kind = 'work', lane } = {}) => ({ from
 export const edges = {
   prompts: edge(['source', 'prompts'], ['rollouts', 'prompts'], 'Prompt work', 'Prompt work item'),
   dispatchTask: edge(['dispatch', 'task'], ['workers', 'task'], 'Leased task', 'Leased rollout task'),
-  promptTokens: edge(['rollouts', 'request'], ['inference', 'request'], 'Model input', 'Prompt and continuation tokens'),
-  generation: edge(['inference', 'output'], ['rollouts', 'output'], 'Model output', 'Generated tokens'),
+  promptTokens: edge(['rollouts', 'request'], ['inference', 'request'], 'Prefill input', 'Prompt and continuation tokens'),
+  generation: edge(['inference', 'output'], ['rollouts', 'output'], 'Decode output', 'Generated tokens'),
   toolCall: edge(['rollouts', 'call'], ['environment', 'call'], 'Task action', 'Tool call or task action', { lane: 214 }),
   observation: edge(['environment', 'observation'], ['rollouts', 'observation'], 'Observation / reward', 'Observation and any reward returned by the same task step', { lane: 164 }),
   gradeSubmit: edge(['rollouts', 'submission'], ['grading', 'submission'], 'Submission', 'Submission for a distinct grading call', { lane: 164 }),
@@ -146,8 +146,8 @@ const unrecorded = (subject, label, unit) =>
   metric(subject, null, label, unit, 'unavailable');
 
 export const signals = {
-  promptTokens: metric('promptTokens', 'prompt_tokens_total', 'Prompt tokens', 'tokens/s', 'cumulative', vllm('cumulative_snapshot')),
-  generation: metric('generation', 'generation_tokens_total', 'Generation tokens', 'tokens/s', 'cumulative', vllm('cumulative_snapshot')),
+  promptTokens: metric('promptTokens', 'prompt_tokens_total', 'Prefill input', 'tokens/s', 'cumulative', vllm('cumulative_snapshot')),
+  generation: metric('generation', 'generation_tokens_total', 'Decode output', 'tokens/s', 'cumulative', vllm('cumulative_snapshot')),
   running: metric('inference', 'num_requests_running', 'Running', 'requests', 'engineSnapshots', vllm('current_snapshot')),
   waiting: metric('inference', 'num_requests_waiting', 'Waiting', 'requests', 'engineSnapshots', vllm('current_snapshot')),
   waitingCapacity: metric('inference', 'num_requests_waiting_by_reason', 'Waiting for capacity', 'requests', 'engineSnapshots',
@@ -191,6 +191,7 @@ export const signals = {
   evalGradingP95: scalar('grading', 'eval/all/timing/grading/p95', 'P95 grading time · eval', 's'),
   evalGradingFamily: metric('grading', 'training_metric_value', 'Mean grading time by eval suite', 's', 'points', {}, { metricPattern: '^eval/([^/]+)/timing/grading/mean$', facet: 'eval_suite' }),
   rolloutFailure: scalar('workers', 'generate/outcome/rollout_failure', 'Rollout failures', 'rollouts/batch'),
+  trials: scalar('workers', 'generate/num_trials', 'Trials', 'rollouts/batch'),
   submissionFailure: scalar('workers', 'generate/outcome/submission_failure', 'Submission failures', 'rollouts/batch'),
   rolloutInfra: scalar('workers', 'generate/outcome/infra_error', 'Infrastructure failures', 'rollouts/batch'),
   queue: metric('buffer', 'rollout_queue_depth', 'Ready queue depth', 'groups', 'points', { queue: 'rollout_buffer' }),
@@ -226,14 +227,18 @@ const card = (title, series, help, extra = {}) => ({ title, series, help, ...ext
 const rejectionCard = (title) => card(title, ['rejected', 'rejectedByReason'],
   'Each point counts groups the Buffer rejected while filling one batch. Choose a reason to see its count.',
   { rejectionSummary: true, groupLabel: 'Rejection reason' });
-const batchFailures = ['rolloutFailure', 'submissionFailure', 'rolloutInfra'];
+const batchFailures = ['rolloutFailure', 'submissionFailure', 'rolloutInfra', 'submissionRate'];
+const batchFailureTabs = {
+  tabs: { 'rollouts/batch': 'Batch failures', '%': 'Submission failure %' },
+  helpByUnit: { '%': 'Submission failures divided by trials in the same training batch. Missing or ambiguous totals leave gaps.' },
+};
 export const cards = {
   source: card('Task source', ['quarantined'], 'Each point counts prompts the loader is holding back from dispatch.', {
     links: [{ id: 'prompts', label: 'View prompt work' }],
   }),
   rollouts: card('Rollouts', ['activeAttempts', 'attemptTime', 'slotWait', 'promptWait', 'attemptEnds', ...batchFailures],
     'An attempt runs one group of rollouts. Active counts use start and end times recorded when attempts finish. Batch failures count individual rollouts.', {
-      tabs: { 'rollouts/batch': 'Batch failures' },
+      ...batchFailureTabs,
       links: [{ id: 'dispatch', label: 'View Dispatch' }, { id: 'workers', label: 'View Workers' }],
     }),
   dispatch: card('Dispatch', ['slotWait', 'promptWait', 'slotWaitTime', 'promptWaitTime'],
@@ -244,17 +249,17 @@ export const cards = {
   workers: card('Workers', ['activeAttempts', 'attemptTime', 'modelAwait', 'rolloutsPerGroup', 'modelAwaitCount',
     'attemptEnds', ...batchFailures], 'An attempt runs one group of rollouts. Active counts use attempts with recorded start and end times. Model wait time adds the waits for calls within each attempt. Those waits can overlap.', {
       cancellationSummary: true,
-      tabs: { 'rollouts/batch': 'Batch failures' },
+      ...batchFailureTabs,
       summaries: { rolloutsPerGroup: 'generated group', modelAwaitCount: 'attempt' },
     }),
-  inference: card('Inference', ['running', 'waiting', 'prefillTime', 'decodeTime', 'kvCache'],
+  inference: card('Inference', ['running', 'waiting', 'runningPerGpu', 'prefillTime', 'decodeTime', 'kvCache'],
     'Running and waiting count requests inside vLLM. The fleet chart adds across engines. In long ranges it uses each engine’s mean count per interval.', {
-      engines: true, tabs: { s: 'Prefill and decode', '%': 'KV cache' },
+      engines: true, tabs: { 'requests/GPU': 'Running/GPU', s: 'Time per request', '%': 'KV cache' },
       helpByUnit: {
         s: 'Prefill processes the input. Decode generates new tokens. Each point estimates the mean time per finished request. Gaps mark intervals with no finishes or missing samples.',
         '%': 'The KV cache stores attention state. The fleet chart averages the percentage used across engines.',
       },
-      links: [{ id: 'promptTokens', label: 'View model input' }, { id: 'generation', label: 'View model output' }],
+      links: [{ id: 'promptTokens', label: 'View prefill input' }, { id: 'generation', label: 'View decode output' }],
     }),
   environment: card('Task Environment', ['toolTasks', 'callWait', 'environmentQueue', 'environmentExecution', 'environmentResume', 'callFailures'],
     'A batch point counts rollouts that made at least one tool call. Timing points show totals per attempt, including time spent in the queue and running calls.', {
@@ -283,10 +288,10 @@ export const cards = {
     links: [{ id: 'dispatch', label: 'View prompt waits in Dispatch' }],
   }),
   dispatchTask: card('Leased task', ['dispatched'], 'This chart counts attempts at their start times once they record an end.'),
-  promptTokens: card('Model input', ['promptTokens', 'promptTokensPerGpu'],
+  promptTokens: card('Prefill input', ['promptTokens', 'promptTokensPerGpu'],
     'vLLM counts prompt and continuation tokens it handles, including tokens served from its prefix cache. The fleet rate adds input across engines.',
     { engines: true, tabs: { 'tokens/s': 'Tokens/s', 'tokens/s/GPU': 'Per GPU' } }),
-  generation: card('Model output', ['generation', 'generationPerGpu'],
+  generation: card('Decode output', ['generation', 'generationPerGpu'],
     'vLLM counts new tokens generated during decode. The fleet rate adds output across engines.',
     { engines: true, tabs: { 'tokens/s': 'Tokens/s', 'tokens/s/GPU': 'Per GPU' } }),
   toolCall: card('Task action', ['calls'], 'This chart counts calls the worker waited for in the task environment. Choose a task family or backend when those labels are available.', {
@@ -363,7 +368,7 @@ const rolloutSignalIds = new Set(rolloutSignals.map(([id]) => id));
 export const rolloutCards = new Set(Object.entries(cards).filter(([, card]) =>
   [...card.series, ...(card.context ?? [])].some((id) => rolloutSignalIds.has(id))).map(([id]) => id));
 const fleetSignals = new Set(['promptTokens', 'generation', 'running', 'waiting']);
-export const inferenceMetricCards = { requests: 'inference', s: 'inferenceTiming', '%': 'inferenceCache' };
+export const inferenceMetricCards = { requests: 'inference', 'requests/GPU': 'inference', s: 'inferenceTiming', '%': 'inferenceCache' };
 export const metricCards = new Set([
   ...deferredCards, ...Object.values(inferenceMetricCards), ROLLOUT_CARD, DISPATCH_DETAIL_CARD,
 ]);
@@ -387,10 +392,12 @@ export const MAX_OVERVIEW_DAYS = 7;
 export const MIN_WINDOW_MS = 10_000;
 export const SPAN_LOOKAHEAD_MS = 30 * 60_000;
 export const RAW_METRIC_WINDOW_MS = 10 * 60_000;
+export const MAX_WINDOW_ROWS = 108_000;
 export const METRIC_POINTS = 360;
 export const SAMPLE_SLICE_MS = 30_000;
 export const FIRST_SAMPLE_BATCH_SIZE = 4;
 export const SAMPLE_BATCH_SIZE = 12;
+export const RUN_POLL_MS = 15_000;
 export const BACKGROUND_READ_PAUSE_MS = 2_000;
 export const GRAPH_SAMPLE_LIMIT = 12;
 export const OVERVIEW_SAMPLE_LIMIT = 72;

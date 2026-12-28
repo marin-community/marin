@@ -77,6 +77,7 @@
       "license": "other",
       "rows": 1347,
       "sha256": "66d65427ee699f449204539177ce6f3b84bb0792c335dfd0bbd28e807e2cfaa8",
+      "source_id": "TaskTrove:smartie-calibforge-rebuilt-v1",
       "uri": "hf://datasets/open-athena/calibforge-v3-agent-machine-repair-20261207-v1@473d244ce76980bdab0fedc5d467f411858bccc8/tasks.parquet",
       "version": "2026.12.07.1"
     },
@@ -87,6 +88,7 @@
       "license": "Apache-2.0",
       "rows": 48657,
       "sha256": "ccd65d02d2e023186a4695ab2f69844f4d4ba7290d7afe0e4d6a054a398b2a82",
+      "source_id": "POLARIS-Project:Polaris-Dataset-53K",
       "uri": "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-drops-20261207-v1@23fab1d4c64766868cf93022566d7f90c61e57d4/tasks.parquet",
       "version": "2026.12.07.1"
     },
@@ -97,6 +99,7 @@
       "license": "cc-by-4.0",
       "rows": 2064,
       "sha256": "3fdf6c3b050cf74a92913e54b2f39e9c1b35521627341f5e1701152479077e56",
+      "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym",
       "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1@e30b2811d1e6f0a3a1a83bce45476d485f802612/tasks.parquet",
       "version": "2026.12.09.1"
     }

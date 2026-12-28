@@ -75,10 +75,11 @@ Verify:
   temporary checkpoint plus the next one being written (the older is pruned only
   after the newer commits), and one spare. Require two checkpoints plus a day of
   recent growth in 02A for the handoff and the child's next permanent
-  checkpoint. Read usage and quota from the Finelog `storage.usage` namespace;
-  the collector runs every few hours, so if the newest `collected_at` is more
-  than an hour old, get current values with
-  `python -m scripts.ops.storage.coreweave_usage --dry-run`.
+  checkpoint. Read current usage and quota from the Grafana Storage dashboard,
+  or query `billing:object_storage_used_bytes:total` and `cwobject_quota_info`
+  on the CoreWeave Prometheus API as the
+  [storage runbook](../../../../scripts/ops/storage/README.md#coreweave-storage-telemetry)
+  describes.
 
 Distinguish a successful query with no matching jobs from a failed query. Parse
 Iris CSV headers and CRLF correctly; do not interpret `grep -c` exit status as a

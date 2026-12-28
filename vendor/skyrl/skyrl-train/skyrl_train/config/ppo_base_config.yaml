@@ -309,6 +309,8 @@ trainer:
   # Deterministically sample this many validation prompts. Null evaluates the
   # complete validation dataset.
   eval_num_prompts: null
+  # Let active training requests finish alongside evaluation while new dispatch stays paused.
+  overlap_eval_with_rollouts: false
   eval_before_train: true
   eval_interval: 5
   preflight_gate:
@@ -456,6 +458,8 @@ generator:
     # Terminal-reward floor for judged failed rows; 0 disables the floor.
     reward_floor: -2.0
     max_concurrent: 4
+    # Judge a masked wall-clock timeout and un-mask it when the verdict flags a loop; requires whole-trajectory projection.
+    judge_masked_timeouts: false
     trace_root: ""
   trajectory_reward_shaping:
     schema_version: 3
@@ -502,6 +506,14 @@ generator:
       # `rollout` subtracts it once from the reward. `marker` subtracts it from the loop credit at the token
       # where each span goes wrong, or charges the reward when a violation has no such token.
       target: rollout
+    closure_compiler:
+      # Failed-only token penalties; max_penalty=0 collects diagnostics without charging them.
+      enabled: false
+      markup_weight: 0.25
+      json_weight: 0.25
+      schema_weight: 0.15
+      stray_weight: 0.1
+      max_penalty: 1.0
 
   apply_overlong_filtering: false
 
@@ -521,8 +533,10 @@ trajectory_runner:
   max_concurrent_tasks: 1024
   # Training machine trajectories across the rollout worker pool, with at least one slot per worker.
   max_concurrent_training_machine_tasks: null
-  # One worker pool executes all task families on the trainer's node.
+  # One worker pool executes all task families.
   rollout_workers:
+    # Pin workers to the driver or spread them across Ray nodes with a shared trainer.export_path.
+    placement: driver
     num_workers: 4
     cpus_per_worker: 8
     executor_threads: 256 # Default thread pool for blocking task operations.

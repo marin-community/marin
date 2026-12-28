@@ -18,14 +18,17 @@ from taskcompendium.models import (
     GradingAttempt,
     JsonSubmission,
     ScriptGrader,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
     grader_environment,
     verifyit_spec,
 )
+from taskcompendium.pipeline.answer_contract import answer_contract_check
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.models import (
+    CheckStatus,
     ImportFailureKind,
     ImportRejection,
     NormalizedTask,
@@ -472,6 +475,63 @@ def test_openqa_rejects_unusable_references(answers, reason):
     assert rejection_of("knowledge-openqa", openqa_row(answers)).reason == reason
 
 
+def test_openqa_drops_the_boxed_demand_so_the_judge_sees_plain_prose():
+    """The source's boxed-answer lines are removed; plain text is the only format rule."""
+    question = "Which planet is known as the red planet?"
+    instruction = (
+        "You are answering an open-ended question. Return your concise final answer in the assistant response."
+        " An LLM judge will compare your response to the reference answer(s).\n\n"
+        "---\n\n"
+        "Solve the following problem step by step. Put your answer inside \\boxed{}.\n\n"
+        f"{question}\n"
+        "Remember to put your answer inside \\boxed{}."
+    )
+    data = {"expected_answers": ["Mars"], "instruction": question}
+    row = tasktrove_row(
+        {
+            "instruction.md": instruction.encode(),
+            "tests/test.sh": b"#!/bin/bash\n",
+            "tests/verifier_data.json": json.dumps(data).encode(),
+        }
+    )
+    task = task_of("knowledge-openqa", row)
+    prompt = prompt_of(task)
+    assert "\\boxed" not in prompt
+    assert "Solve the following problem step by step." in prompt
+    assert question in prompt
+
+
+def test_openqa_declares_the_stated_format_when_the_row_keeps_its_own_contract():
+    """A row that states boxed, letter-marker, or tag demands keeps its text and declares it.
+
+    The science rows restate their answer contract in one-off phrasings no phrase table can
+    cover, so conversion must not append a plain-text instruction beside the row's own rule.
+    """
+    question = "Determine the net force on a hemisphere of a uniformly charged conducting sphere."
+    instruction = (
+        "You are answering an open-ended science question. Work through it and return your full answer in the "
+        "assistant response. Put your FINAL answer at the end of the response, enclosed in `\\boxed{...}` exactly "
+        "as the question instructs — a grader will extract the boxed answer and compare it for scientific "
+        "equivalence against a reference answer.\n\n"
+        "---\n\n"
+        "Solve the following problem step by step.\n\n"
+        f"{question}\n\n"
+        "Put your final answer in \\boxed{}."
+    )
+    data = {"reference_answer": "3Q²/64πε₀R²", "instruction": question}
+    row = tasktrove_row(
+        {
+            "instruction.md": instruction.encode(),
+            "tests/test.sh": b"#!/bin/bash\n",
+            "tests/verifier_data.json": json.dumps(data).encode(),
+        }
+    )
+    task = task_of("science-openqa", row)
+    assert isinstance(task.answer_format, StatedFormat)
+    assert answer_contract_check(task).status is CheckStatus.PASS
+    assert "Put your final answer in \\boxed{}." in prompt_of(task)
+
+
 @pytest.mark.parametrize(
     "wrapper,output_regex",
     [("{}", qa.MCQA_REGEX), ("\\boxed{{{}}}", qa.MCQA_BOXED_REGEX.replace("\\", "\\\\"))],
@@ -691,6 +751,54 @@ def test_puzzles_grade_by_answer_type_and_pass_their_reference(gold, expected):
 @pytest.mark.parametrize("gold", [{"gold": "", "answer_type": "exact"}, {"gold": "x", "answer_type": "regex"}])
 def test_puzzles_reject_unusable_keys(gold):
     assert rejection_of("tasktrove-puzzles", puzzle_row(gold)).reason == "invalid_puzzle_key"
+
+
+def test_math_gym_replaces_a_hand_verified_wrong_reference():
+    instruction = (
+        b"You are a careful mathematical reasoner.\n\n---\n\nSolve the following math problem. Make sure to put "
+        b"the answer (and only answer) inside \\boxed{}.\n\nLast Sunday at noon the date on the calendar was 15 "
+        b"(April 15, 2007).  What will be the date on the calendar one million minutes after that time?\n\n"
+        b"## Submitting the answer\nWrite your final answer at the path `/app/answer.txt`."
+    )
+    row = tasktrove_row({**MATH_GYM, "instruction.md": instruction}, path="Nemotron-RL-Math-v2-0332aa73dacb.tar.gz")
+    task = task_of("tasktrove-math_gym", row)
+    spec = verifyit_spec(task.grader)
+    assert spec.expected == "March 9, 2009"
+    resources = verifier_files(task)
+    shipped = json.loads(MATH_GYM["tests/verifier_data.json"])["expected_answer"]
+    patched = json.loads(resources["verifier_data.json"])
+    assert patched["shipped_expected_answer"] == shipped != patched["expected_answer"]
+    assert grade_candidate(spec, r"\boxed{March 9, 2009}", resources).reward == 1.0
+    assert grade_candidate(spec, r"\boxed{8}", resources).reward == 0.0
+
+
+def test_puzzles_regenerate_a_descending_sort_gold_the_archive_wrote_ascending():
+    row = tasktrove_row(
+        {
+            "instruction.md": (
+                b"# Alphabetical Sorting Puzzle\n\nSort these words in descending order "
+                b"(using ASCII/Unicode ordering) and return them as a comma-separated list: Salt, chair, Defect"
+            ),
+            "tests/gold.json": json.dumps({"gold": "Defect, Salt, chair", "answer_type": "ordered_list"}).encode(),
+        }
+    )
+    task = task_of("tasktrove-puzzles", row)
+    assert grade_reply(task, answer_reply(task, "chair, Salt, Defect")) == 1.0
+    assert grade_reply(task, answer_reply(task, "Defect, Salt, chair")) == 0.0
+
+
+def test_puzzles_keep_a_sort_gold_whose_words_do_not_match_the_instruction():
+    row = tasktrove_row(
+        {
+            "instruction.md": (
+                b"Sort these words in descending order (using ASCII/Unicode ordering) and return them as a "
+                b"comma-separated list: chair, Defect, river"
+            ),
+            "tests/gold.json": json.dumps({"gold": "chair, Defect, Salt", "answer_type": "ordered_list"}).encode(),
+        }
+    )
+    spec = verifyit_spec(task_of("tasktrove-puzzles", row).grader)
+    assert spec.expected == ("chair", "Defect", "Salt")
 
 
 def test_multichallenge_judges_each_source_requirement_against_the_conversation():

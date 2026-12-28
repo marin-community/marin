@@ -23,7 +23,7 @@ from ray.util.placement_group import PlacementGroup, placement_group
 from skyrl_train.utils.progress import tqdm
 from transformers import AutoTokenizer
 from skyrl_train.config.utils import model_expert_count
-from collections import defaultdict, deque
+from collections import deque
 
 import numpy as np
 from skyrl_train.dataset import PromptDataset
@@ -74,7 +74,7 @@ from skyrl_train.closure_training import (
     mixed_boundary_modes,
 )
 from skyrl_train.ftpo import select_ftpo_candidates
-from skyrl_train.distillation_adapters import collate_student_selected_rollout
+from skyrl_train.trajectory_runners.selected_topk import collate_response_topk
 from skyrl_train.config.reward_shaping import parse_trajectory_reward_shaping_config
 from skyrl_train.distributed.dispatch import (
     ActorInfo,
@@ -168,6 +168,7 @@ from skyrl_train.batch_assembly import BatchPlan, assemble_slice, forward_input,
 from skyrl_train.batch_metrics import (
     install_correction,
     advantage_metrics,
+    final_advantage_metrics,
     forward_metrics,
     reward_metrics,
     rollout_metrics,
@@ -623,6 +624,10 @@ class RayPPOTrainer:
         if trainer_reaps_model_workers:
             self._guarded_sync(self._kill_ray_actors, label="Ray actor cleanup")
 
+    async def _close_rollout_context(self) -> None:
+        if metrics := await self.context.close():
+            self._log_metrics_stdout(metrics, step=self.global_step, kind="rollout_drain")
+
     async def shutdown(self) -> None:
         """Run trainer teardown once, including after partial startup."""
         if self._shutdown_started:
@@ -635,7 +640,7 @@ class RayPPOTrainer:
         finally:
             try:
                 await self._guarded_async(
-                    self.context.close(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Rollout context shutdown"
+                    self._close_rollout_context(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Rollout context shutdown"
                 )
             finally:
                 await self._teardown()
@@ -1499,7 +1504,7 @@ class RayPPOTrainer:
     async def _publish(self, step: int) -> None:
         """Open rollout leases for training step ``step``, whose policy weights the engines now hold."""
         await self._begin_draft_capture(step)
-        await self.context.publish(step)
+        await self.context.publish(step, last_step=self.total_training_steps)
 
     @asynccontextmanager
     async def _admission_window(self, step_wall: StepWallTime):
@@ -1714,11 +1719,15 @@ class RayPPOTrainer:
         started = time.perf_counter()
         try:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
-                await self.context.pause_and_drain()
+                active = await self.context.pause_for_evaluation(overlap=self.cfg.trainer.overlap_eval_with_rollouts)
+                if self.global_step:
+                    self.all_metrics["rollout/in_flight_groups_at_eval"] = active
+            self.context.raise_if_failed()
             async with evaluation_session(self.trajectory_runner, self.cfg, self.global_step) as pool:
                 if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
                     await self._sync_policy_for_rollouts(reason="evaluation")
                 yield pool
+            self.context.raise_if_failed()
         finally:
             self.context.resume()
         if self.cfg.trainer.get("dump_grader_report", False):
@@ -2212,12 +2221,10 @@ class RayPPOTrainer:
         rewards = trajectory_batch["rewards"]
         logprobs = trajectory_batch.get("rollout_logprobs")
         if ftpo is not None:
-            candidates, scores, _ = collate_student_selected_rollout(
-                trajectory_batch,
-                response_ids,
-                response_masks_tensor.bool(),
-                self.cfg.generator.sampling_params.logprobs,
+            selected = collate_response_topk(
+                trajectory_batch, response_masks_tensor.shape, self.cfg.generator.sampling_params.logprobs
             )
+            candidates, scores = selected.indices, selected.logprobs
             excluded = trajectory_batch.get("exclude_from_baseline")
             final = trajectory_batch.get("is_last_step")
             if excluded is None:
@@ -2417,35 +2424,18 @@ class RayPPOTrainer:
 
         In the future algorithm specific reward or loss mask post processing should be done here.
         """
-        trajectory_batch_for_metrics = trajectory_batch
-        uids_for_metrics = uids
-        if self.cfg.trainer.step_wise_training:
-            trajectory_batch_for_metrics = defaultdict(list)
-            for key in trajectory_batch:
-                if isinstance(trajectory_batch[key], list):
-                    trajectory_batch_for_metrics[key] = [
-                        trajectory_batch[key][i]
-                        for i in range(len(trajectory_batch[key]))
-                        if trajectory_batch["is_last_step"][i]
-                    ]
-            uids_for_metrics = [
-                uid for uid, is_last_step in zip(uids, trajectory_batch["is_last_step"]) if is_last_step
-            ]
-
-        # only use `trajectory_batch_for_metrics` for metrics calculation
-        # For step-wise training, we only calculate metrics for the last step of each trajectory
-        self._record_reward_metrics(
-            trajectory_batch_for_metrics,
-            uids_for_metrics,
-            facts=facts if not self.cfg.trainer.step_wise_training else None,
-        )
+        self._record_reward_metrics(trajectory_batch, uids, facts=facts)
 
         # Per-sample scalar rewards for this step, kept for callbacks that need the
         # distribution rather than its mean (PreflightGateCallback reads this). Captured
         # here because rewards are converted to per-token form a few lines below and the
         # scalar form is not recoverable afterwards. Token-level rewards are skipped: the
         # gate is defined on a per-sample scalar.
-        step_rewards = trajectory_batch_for_metrics["rewards"]
+        step_rewards = trajectory_batch["rewards"]
+        if self.cfg.trainer.step_wise_training:
+            step_rewards = [
+                reward for reward, last in zip(step_rewards, trajectory_batch["is_last_step"], strict=True) if last
+            ]
         self._current_step_rewards = (
             [float(r) for r in step_rewards] if step_rewards and not isinstance(step_rewards[0], list) else []
         )
@@ -2461,6 +2451,7 @@ class RayPPOTrainer:
             (facts if facts is not None else (RowFacts.from_batch(trajectory_batch),)),
             uids,
             n_samples_per_prompt=self.cfg.generator.n_samples_per_prompt,
+            step_wise=self.cfg.trainer.step_wise_training,
         )
         self.all_metrics.update(metrics)
         if metrics:
@@ -2512,10 +2503,11 @@ class RayPPOTrainer:
                 if unshaped_outcomes is not None
                 else None
             )
-            # compatible with any advantage estimator
+            # The estimator sees an all-ones mask, so it returns each trajectory's advantage at every position.
+            # Each step's own response mask is applied after the broadcast below.
             last_step_advantages, _ = compute_advantages_and_returns(
                 token_level_rewards=last_step_rewards,
-                response_mask=response_mask[is_last_step],
+                response_mask=torch.ones_like(last_step_rewards),
                 index=index[is_last_step.cpu().numpy()],
                 adv_estimator=adv_estimator,
                 config=config,
@@ -2531,7 +2523,7 @@ class RayPPOTrainer:
             assert num_groups == len(last_step_advantages), (
                 f"number of groups {num_groups} doesn't match the number of trajectories as given by `is_last_step` {len(last_step_advantages)}. The `is_last_step` tensor is likely malformed"
             )
-            advantages = last_step_advantages[traj_ids]
+            advantages = last_step_advantages[traj_ids] * response_mask.to(last_step_advantages.dtype)
         else:
             advantages, _ = batch_advantages(
                 data, self.cfg.trainer.algorithm, invariant=self.group_advantage_invariant
@@ -2553,9 +2545,7 @@ class RayPPOTrainer:
             data = normalize_advantages_dict(data)
         data = self.apply_loop_credit_and_drop_advantage_inputs(data)
         plan = self.distillation_plan
-        if plan is None:
-            return data
-        if plan.objective is DistillationObjectiveKind.SAMPLED_REVERSE_KL:
+        if plan is not None and plan.objective is DistillationObjectiveKind.SAMPLED_REVERSE_KL:
             teacher = data.pop("teacher_action_log_probs")
             valid = data.pop("teacher_valid_mask") & data["loss_mask"].bool()
             weights = data.pop("distillation_loss_weights")
@@ -2568,8 +2558,9 @@ class RayPPOTrainer:
                 else data["advantages"] + teacher_credit
             )
             self.all_metrics.update(metrics)
-        elif plan.reward_mode is DistillationRewardMode.REPLACE:
+        elif plan is not None and plan.reward_mode is DistillationRewardMode.REPLACE:
             data["advantages"] = torch.zeros_like(data["advantages"])
+        self.all_metrics.update(final_advantage_metrics(data))
         return data
 
     def apply_loop_credit_and_drop_advantage_inputs(self, data: TrainingInputBatch) -> TrainingInputBatch:
