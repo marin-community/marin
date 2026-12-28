@@ -581,13 +581,16 @@ unavailable grade instead, and its record has empty `outputs`.
 
 When the grader has a `GraderMachine` placement, and it is not a judge, the engine stages grading inputs on the verifier machine after the harness ends.
 The verifier machine receives verifier resources under `/tests`, `resources.all`, `resources.worker`, captured `output_paths`, and the extracted answer.
+A `ScriptGrader` reads the file the attempt captured at its `answer_path` when the task declares that path in
+`output_paths`; the extracted conversation answer is staged there only when the attempt captured no such file.
 The placement's collect commands run as root on the task machine, then its artifacts are copied from the task machine.
 Collect commands and artifacts require a task machine.
 
 When the grader has an `AgentMachine` placement, the engine grades in the task machine after the harness returns,
 as Harbor's shared verifier does. As root, it empties `/logs/verifier` and installs the verifier resources under
-`/tests`, the verifyit specification, the conversation and the extracted answer. The grader then runs with the task
-machine's default user and network policy, and reads every file and change the agent left, not only `output_paths`.
+`/tests`, the verifyit specification, the conversation and the answer file, with the same captured-file rule.
+The grader then runs with the task machine's default user and network policy, and reads every file and change the
+agent left, not only `output_paths`.
 Resources the harness pushed for cleanup, such as tool sessions and the agent itself, close before grading;
 those pushed with `push_after_grading`, such as the agent's terminal, close after it.
 Artifacts specify a source, target, kind, exclusions, and missing-file policy.
