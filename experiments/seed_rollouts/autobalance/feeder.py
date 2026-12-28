@@ -26,7 +26,7 @@ from iris.client.client import IrisClient, iris_ctx
 from iris.client.workload import JobStatus
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import Entrypoint, JobName, ResourceSpec
-from iris.resources.state import JobState
+from iris.resources.state import JobState, is_job_finished
 from iris.rpc import job_pb2
 from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
@@ -551,6 +551,8 @@ def start_stream(
     common: dict,
     sources: tuple[str, ...],
     handoff: str | None,
+    *,
+    shard_limit: int | None = None,
 ) -> str:
     command = queue_entrypoint(
         {
@@ -564,8 +566,8 @@ def start_stream(
             "pi_bundle": route.pi_bundle,
             "prioritize_sources": True,
             "route_stop_marker": handoff,
-            "max_shards": None,
-            "shards_in_flight": 2,
+            "max_shards": shard_limit,
+            "shards_in_flight": 1 if shard_limit is not None else 2,
         },
     )
     child = client.submit(
@@ -792,7 +794,8 @@ def run_pass(
     source_selection: dict[str, frozenset[str]],
     legacy_reserved: dict[Account, int],
     lease: DistributedLease | None,
-) -> None:
+    shard_limit: int | None = None,
+) -> list[str]:
     now = int(time.time())
     rates = update_throughput(shared, cluster, rate_window, dry_run=dry_run)
     feeder = config["feeder"]
@@ -871,6 +874,7 @@ def run_pass(
 
     save_reservation()
     route_reports = []
+    launched: list[str] = []
     for route in sorted(routes, key=lambda route: route_queues[route] not in resume_queues):
         queue_key = route_queues[route]
         queue_state = queue_reports.get(queue_key)
@@ -919,6 +923,7 @@ def run_pass(
                 "account": account,
                 "concurrency": route.concurrency,
                 "pi_bundle": route.pi_bundle,
+                "shard_limit": shard_limit,
                 "leased_before_submit": queue_state.all_leases,
                 "unclaimed_tasks": queue_state.unclaimed_tasks,
                 "reason": decision.reason,
@@ -930,7 +935,7 @@ def run_pass(
                 claimants[account][sandbox_claimant_id(str(parent.child(name)))] = route.concurrency
                 save_reservation()
                 check_admission(lease)
-                action["root"] = start_stream(
+                root = start_stream(
                     client,
                     name,
                     route,
@@ -946,7 +951,10 @@ def run_pass(
                     },
                     queue_state.sources,
                     str(handoff_marker) if route.handoff else None,
+                    shard_limit=shard_limit,
                 )
+                action["root"] = root
+                launched.append(root)
             record(directory, "actions", action, dry_run=dry_run)
         route_reports.append(
             {
@@ -983,6 +991,7 @@ def run_pass(
         },
         dry_run=dry_run,
     )
+    return launched
 
 
 @contextmanager
@@ -1076,6 +1085,12 @@ def run_controller(
 
     def should_drain_after_admission() -> bool:
         """Run until this parent retires or completes a one-shot pass."""
+        canary_root = None
+        if args.canary:
+            route = routes[0]
+            prior = owned_jobs(client.list_jobs(prefix=f"{parent}/{route.prefix}"), route, parent)
+            if prior:
+                canary_root = prior[-1][0].job_id
         rate_window: list[RateSample] = []
         if args.hublot_checkpoint:
             checkpoint = json.loads(args.hublot_checkpoint.read_text())["end"]
@@ -1089,6 +1104,12 @@ def run_controller(
         while True:
             delay = args.interval
             try:
+                if canary_root is not None:
+                    state = client.job_status(canary_root).state
+                    if is_job_finished(state):
+                        if state is not JobState.SUCCEEDED:
+                            raise RuntimeError(f"Canary {canary_root} ended in state {state.value}")
+                        return False
                 admission = create_lock(str(shared / ADMISSION_LOCK_FILE))
                 if args.dry_run or admission.try_acquire():
                     try:
@@ -1108,11 +1129,11 @@ def run_controller(
                                 logger.info("Waiting for regional controller ownership")
                                 delay = CONTROLLER_LOCK_RETRY
                             else:
-                                run_pass(
+                                launched = run_pass(
                                     client,
                                     log,
                                     read_approved_fleet(config, shared),
-                                    routes,
+                                    () if canary_root is not None else routes,
                                     directory,
                                     rate_window,
                                     saturation,
@@ -1128,7 +1149,10 @@ def run_controller(
                                         Account.EVAL: args.legacy_eval_slots,
                                     },
                                     lease=None if args.dry_run else admission,
+                                    shard_limit=1 if args.canary else None,
                                 )
+                                if args.canary and launched:
+                                    canary_root = JobName.from_string(launched[0])
                     finally:
                         if not args.dry_run:
                             admission.release()
@@ -1171,6 +1195,7 @@ def main() -> None:
     parser.add_argument("--interval", type=float, default=180)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--canary", action="store_true", help="Run one claimant on one shard and exit.")
     parser.add_argument("--handoff-188", action="store_true", help="Record the coordinator's #188 handoff signal.")
     parser.add_argument("--handoff-rl", action="store_true", help="Close the Daytona RL account to feeder admissions.")
     parser.add_argument("--publish-fleet", action="store_true", help="Publish fleet.json for running controllers.")
@@ -1209,6 +1234,11 @@ def main() -> None:
         and (not args.teacher or route.teacher in args.teacher)
         and (not args.route or route.name in args.route)
     )
+    if args.canary and (
+        len(routes) != 1
+        or any((args.dry_run, args.once, args.hublot_only, args.publish_fleet, args.handoff_188, args.handoff_rl))
+    ):
+        parser.error("Use --canary with exactly one live claimant route")
     job = get_job_info()
     if job is None or job.worker_region != CLUSTER_REGIONS[args.cluster]:
         parser.error(f"Run this feeder inside an Iris task in {CLUSTER_REGIONS[args.cluster]}")

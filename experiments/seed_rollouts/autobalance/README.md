@@ -118,6 +118,8 @@ creation. The feeder reports discards per runner and drains its streams on an ac
 six or more offline discards in 30 minutes.
 Set `pi_bundle` on a route when its claimant and Daytona sandbox use different CPU
 architectures. The claimant verifies the regional bundle's SHA-256 before claiming work.
+For a live route canary, pass `--canary` with one `--route`. The controller reserves capacity
+for one claimant and keeps the reservation current while the claimant processes one shard.
 
 The lead maintains each teacher's ordered `backlog` in `fleet.json`. An entry with a `source`
 alone approves that source in the shared base plan. Claimants try those sources in backlog order

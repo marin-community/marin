@@ -163,6 +163,19 @@ def test_claimant_uses_route_pi_bundle_when_configured():
     assert command[command.index("--pi-bundle") + 1] == bundle
 
 
+def test_canary_claimant_runs_one_shard():
+    client = Mock()
+    common = {"queue_root": "/queue", "teacher": "mistral", "out_root": "/rollouts"}
+
+    feeder.start_stream(
+        client, "feeder-mistral-data-aabbccddeeff", MISTRAL, Account.DATA, common, (), None, shard_limit=1
+    )
+
+    command = client.submit.call_args.args[0].command
+    assert command[command.index("--max-shards") + 1] == "1"
+    assert command[command.index("--shards-in-flight") + 1] == "1"
+
+
 def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
     root = MISTRAL.prefix + "rl-123456789abc"
     parameters = {"starting": True, "unclaimed_tasks": 400, "headroom": {Account.RL: 100, Account.DATA: 0}}
