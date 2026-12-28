@@ -40,7 +40,14 @@ from shellbox.backends.local.cgroup import (
 from shellbox.backends.local.images import ROOT_IMAGE_USERS, PreparedLocalImage, prepare_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
-from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
+from shellbox.image import (
+    SUPPORTED_LOCAL_ARCHITECTURES,
+    PreparedImage,
+    RegistryImage,
+    UnsupportedImagePlatform,
+    host_oci_architecture,
+    process_image_cache,
+)
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     LINUX_PROCESS_CAPABILITIES,
@@ -1202,8 +1209,10 @@ def _check_spec(spec: MachineSpec) -> HostImage | PackageSpec | PreparedImage | 
         raise UnsupportedMachineSpec("The local backend does not provide disk quotas or GPU allocations")
     if spec.memory_mb is not None and spec.memory_mb <= 0:
         raise ValueError("Local memory_mb must be positive")
-    if isinstance(spec.source, PreparedImage | RegistryImage) and platform.machine().lower() not in {"amd64", "x86_64"}:
-        raise UnsupportedMachineSpec("The local backend currently runs OCI images on amd64 hosts")
+    if isinstance(spec.source, PreparedImage | RegistryImage) and (
+        platform.machine().lower() not in SUPPORTED_LOCAL_ARCHITECTURES
+    ):
+        raise UnsupportedMachineSpec("The local backend currently runs OCI images on amd64 and arm64 hosts")
     if (
         isinstance(spec.source, RegistryImage)
         and re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", spec.source.reference) is None
@@ -1548,12 +1557,15 @@ class LocalMachineFactory(MachineFactory):
 
         async def prepare() -> PreparedLocalImage:
             try:
+                architecture = host_oci_architecture()
                 prepared = (
                     source
                     if isinstance(source, PreparedImage)
-                    else await asyncio.to_thread(self.image_cache.prepare, source)
+                    else await asyncio.to_thread(self.image_cache.prepare, source, architecture=architecture)
                 )
-                return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
+                return await asyncio.to_thread(
+                    prepare_local_image, prepared, bundle, umoci=self.umoci, architecture=architecture
+                )
             except UnsupportedImagePlatform as error:
                 raise UnsupportedMachineSpec(str(error)) from error
             except FileNotFoundError as error:
