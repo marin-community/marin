@@ -43,6 +43,18 @@ ACTIVATIONS: dict[str, Callable[[jax.Array], jax.Array]] = {
     "abs": jnp.abs,
     "sin": jnp.sin,
     "identity": lambda x: x,
+    "tanh2": lambda x: jnp.tanh(2 * x),
+    "tanh_half": lambda x: jnp.tanh(0.5 * x),
+    "sin2": lambda x: jnp.sin(2 * x),
+    "sin4": lambda x: jnp.sin(4 * x),
+    "erf": jax.scipy.special.erf,
+    "gauss": lambda x: jnp.exp(-jnp.square(x)),
+    "softsign": jax.nn.soft_sign,
+    "hardtanh": lambda x: jnp.clip(x, -1.0, 1.0),
+    "hardsigmoid01": lambda x: jnp.clip(x, 0.0, 1.0),
+    "snake": lambda x: x + jnp.square(jnp.sin(x)),
+    "softmax": lambda x: jax.nn.softmax(x, axis=-1) * x.shape[-1],
+    "topk8": lambda x: jnp.where(x >= jax.lax.top_k(x, max(1, x.shape[-1] // 8))[0][..., -1:], jax.nn.relu(x), 0.0),
 }
 LEARNING_RATES = (1e-3, 3e-3, 1e-2, 3e-2, 1e-1)
 SEEDS = (0, 1)
@@ -305,6 +317,28 @@ def sweep_specs(name: str) -> list[Spec]:
         specs = [dataclasses.replace(base, bias=False), dataclasses.replace(base, weight_decay=0.1)]
         specs += [dataclasses.replace(base, hidden=h, precision="tensorfloat32") for h in (128, 512)]
         return specs
+    if name == "forms_act":
+        return [
+            dataclasses.replace(base, act=a)
+            for a in ("tanh2", "tanh_half", "sin2", "sin4", "erf", "gauss", "softsign", "hardtanh", "hardsigmoid01")
+        ] + [dataclasses.replace(base, act=a) for a in ("snake", "softmax", "topk8", "sigmoid", "tanh", "silu")]
+    if name == "forms_gated":
+        return [
+            dataclasses.replace(base, act=a, gated=True, hidden=85)
+            for a in ("sigmoid", "tanh", "identity", "gelu", "gauss", "sin")
+        ]
+    if name == "forms_deep":
+        return [
+            dataclasses.replace(base, act=a, depth=d, hidden=h)
+            for a in ("tanh", "sigmoid", "sin")
+            for d, h in ((2, 64), (3, 64), (4, 55))
+        ]
+    if name == "forms_shapes":
+        return [
+            dataclasses.replace(base, act=a, d_in=d, hidden=h, outputs=c)
+            for a in ("relu", "tanh", "sigmoid", "sin", "gauss")
+            for d, h, c in ((16, 256, 16), (64, 512, 16), (64, 128, 2), (256, 32, 16))
+        ]
     if name == "smoke":
         return [dataclasses.replace(base, hidden=16, steps=2000)]
     raise ValueError(f"unknown sweep {name}")
