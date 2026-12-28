@@ -25,12 +25,13 @@ RUN git init -q /tmp/magic \
     && cd / \
     && rm -rf /tmp/magic \
     && magic --version
-#
-# ORFS builds OpenROAD from tools/OpenROAD and Yosys and kepler-formal from the pins in etc/, and its
-# installer puts bazelisk and the flow's Python packages (including the KLayout module that writes the
-# GDS) in the virtual environment VIRTUAL_ENV names. The clone records origin, because ORFS' submodule
-# URLs are relative to it, and only the OpenROAD and sky130hd ibex sources are initialized: the other
-# design submodules are licenses and gigabytes this family never grades.
+# The OpenROAD and ibex sources are initialized below and built into tools/install; the source
+# checkouts are removed with the build trees, because the flow runs the installed binaries and the
+# image has to stay inside one Daytona sandbox's disk. ORFS' installer puts bazelisk and the flow's
+# Python packages (including the KLayout module that writes the GDS) in the virtual environment
+# VIRTUAL_ENV names. The clone records origin, because ORFS' submodule URLs are relative to it, and
+# only the OpenROAD and sky130hd ibex sources are initialized: the other design submodules are
+# licenses and gigabytes this family never grades.
 ENV VIRTUAL_ENV=/opt/orfs/.venv
 ENV PATH=/opt/orfs/flow:/opt/orfs/tools/install/OpenROAD/bin:/opt/orfs/.venv/bin:$PATH
 RUN git init -q /opt/orfs \
@@ -41,7 +42,7 @@ RUN git init -q /opt/orfs \
     && git submodule update -q --init --recursive --depth 1 -- tools/OpenROAD flow/designs/src/ibex_sv \
     && ./etc/DependencyInstaller.sh -common \
     && ./build_openroad.sh --local --no_init \
-    && rm -rf /opt/orfs/.git /opt/orfs/tools/build /opt/orfs/tools/src \
+    && rm -rf /opt/orfs/.git /opt/orfs/tools/build /opt/orfs/tools/src /opt/orfs/tools/OpenROAD \
     && chmod -R a+rX /opt/orfs
 RUN git init -q /tmp/open-pdks \
     && cd /tmp/open-pdks \
