@@ -208,12 +208,11 @@ def registry() -> tuple[tuple[str, dict[str, Any]], ...]:
 def prompt(contract_data: dict[str, Any]) -> str:
     """The public task text: the whole contract, and the reply format the grader reads."""
     geometry = "\n".join(
-        f"{symbol} {position[0]:.6f} {position[1]:.6f} {position[2]:.6f}"
-        for symbol, *position in contract_data["atoms"]
+        f"{symbol} {position[0]:.6f} {position[1]:.6f} {position[2]:.6f}" for symbol, *position in contract_data["atoms"]
     )
     if contract_data["observable"] == "dipole_moment":
         measurement = (
-            "`mf.dip_moment(mol, unit=\"Debye\")`, whose magnitude in Debye is the observable; the answer is"
+            '`mf.dip_moment(mol, unit="Debye")`, whose magnitude in Debye is the observable; the answer is'
             " independent of molecular orientation"
         )
     elif contract_data["observable"] == "homo_lumo_gap":

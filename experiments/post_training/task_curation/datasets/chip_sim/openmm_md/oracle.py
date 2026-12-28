@@ -14,8 +14,7 @@ import json
 import sys
 from pathlib import Path
 
-from openmm import LocalEnergyMinimizer, NonbondedForce, Platform, System, Vec3, VerletIntegrator, Context
-from openmm import unit
+from openmm import Context, LocalEnergyMinimizer, NonbondedForce, Platform, System, Vec3, VerletIntegrator, unit
 
 PARTICLE_MASS_AMU = 12.0
 MINIMIZER_TOLERANCE = 10.0
@@ -33,7 +32,9 @@ def solve(contract: dict) -> float:
     protocol = contract["protocol"]
     integrator = VerletIntegrator(protocol["dt_ps"])
     context = Context(system, integrator, Platform.getPlatformByName("Reference"))
-    context.setPositions(unit.Quantity([Vec3(*particle["position"]) for particle in contract["particles"]], unit.nanometer))
+    context.setPositions(
+        unit.Quantity([Vec3(*particle["position"]) for particle in contract["particles"]], unit.nanometer)
+    )
     if "velocities" in protocol:
         context.setVelocities(
             unit.Quantity([Vec3(*velocity) for velocity in protocol["velocities"]], unit.nanometer / unit.picosecond)

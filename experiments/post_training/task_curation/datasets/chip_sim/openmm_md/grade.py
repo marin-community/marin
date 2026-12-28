@@ -57,7 +57,9 @@ def observable(contract: dict) -> float:
     )
     if "velocities" in protocol:
         context.setVelocities(
-            unit.Quantity([openmm.Vec3(*velocity) for velocity in protocol["velocities"]], unit.nanometer / unit.picosecond)
+            unit.Quantity(
+                [openmm.Vec3(*velocity) for velocity in protocol["velocities"]], unit.nanometer / unit.picosecond
+            )
         )
     kind = protocol["kind"]
     if kind == "minimized_energy":

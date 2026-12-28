@@ -172,20 +172,36 @@ TASKS = (
     ("openmm-tetrahedron-potential", TETRAHEDRON, 0.4, 1.0, 0.34, 0.6, None, "potential_energy"),
     ("openmm-tetrahedron-compressed-potential", TETRAHEDRON, 0.4, 0.9, 0.34, 0.6, None, "potential_energy"),
     ("openmm-tetrahedron-minimized", TETRAHEDRON, 0.4, 1.0, 0.34, 0.6, None, "minimized_energy"),
-    ("openmm-tetrahedron-charged-minimized", TETRAHEDRON, 0.4, 1.0, 0.34, 0.6, (0.3, -0.3, 0.3, -0.3), "minimized_energy"),
+    (
+        "openmm-tetrahedron-charged-minimized",
+        TETRAHEDRON,
+        0.4,
+        1.0,
+        0.34,
+        0.6,
+        (0.3, -0.3, 0.3, -0.3),
+        "minimized_energy",
+    ),
     ("openmm-cube-potential", CUBE, 0.4, 1.0, 0.34, 0.6, None, "potential_energy"),
     ("openmm-cube-minimized", CUBE, 0.4, 1.0, 0.34, 0.6, None, "minimized_energy"),
     ("openmm-cube-nve", CUBE, 0.4, 1.0, 0.34, 0.6, None, "nve_energy"),
-    ("openmm-cube-charged-potential", CUBE, 0.4, 1.0, 0.34, 0.6, (0.3, -0.3, 0.3, -0.3, -0.3, 0.3, -0.3, 0.3),
-     "potential_energy"),
+    (
+        "openmm-cube-charged-potential",
+        CUBE,
+        0.4,
+        1.0,
+        0.34,
+        0.6,
+        (0.3, -0.3, 0.3, -0.3, -0.3, 0.3, -0.3, 0.3),
+        "potential_energy",
+    ),
     ("openmm-chain-potential", CHAIN, 0.4, 1.0, 0.34, 0.6, None, "potential_energy"),
     ("openmm-chain-stretched-potential", CHAIN, 0.4, 1.1, 0.34, 0.6, None, "potential_energy"),
     ("openmm-chain-minimized", CHAIN, 0.4, 1.0, 0.34, 0.6, None, "minimized_energy"),
     ("openmm-chain-nve", CHAIN, 0.4, 1.0, 0.34, 0.6, None, "nve_energy"),
     ("openmm-ring-minimized", RING, 0.4, 1.0, 0.34, 0.6, None, "minimized_energy"),
     ("openmm-ring-nve", RING, 0.4, 1.0, 0.34, 0.6, None, "nve_energy"),
-    ("openmm-ring-charged-minimized", RING, 0.4, 1.0, 0.34, 0.6, (0.3, -0.3, 0.3, -0.3, 0.3, -0.3),
-     "minimized_energy"),
+    ("openmm-ring-charged-minimized", RING, 0.4, 1.0, 0.34, 0.6, (0.3, -0.3, 0.3, -0.3, 0.3, -0.3), "minimized_energy"),
     ("openmm-tetrahedron-soft-minimized", TETRAHEDRON, 0.4, 1.05, 0.4, 0.9, None, "minimized_energy"),
     ("openmm-cube-soft-nve", CUBE, 0.4, 1.0, 0.4, 0.9, None, "nve_energy"),
 )
@@ -198,7 +214,9 @@ def registry() -> tuple[tuple[str, dict[str, Any]], ...]:
         (
             task_id,
             contract(
-                particles=_particles(offsets, spacing=spacing, scale=scale, sigma=sigma, epsilon=epsilon, charges=charges),
+                particles=_particles(
+                    offsets, spacing=spacing, scale=scale, sigma=sigma, epsilon=epsilon, charges=charges
+                ),
                 observable=observable,
             ),
         )
