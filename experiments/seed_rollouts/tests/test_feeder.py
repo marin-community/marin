@@ -337,7 +337,7 @@ def test_source_priority_falls_back_when_the_earlier_pool_is_leased(tmp_path):
     assert fallback is not None and fallback.shard_id == "spreadsheet"
 
 
-def test_controller_reads_the_new_backlog_and_keeps_its_deployed_routes(tmp_path):
+def test_controller_reads_the_new_backlog_and_keeps_its_deployed_routes(tmp_path, monkeypatch):
     path = tmp_path / "fleet.json"
     shared = StoragePath(str(tmp_path))
     deployed = {
@@ -355,7 +355,11 @@ def test_controller_reads_the_new_backlog_and_keeps_its_deployed_routes(tmp_path
     updated["feeder"]["queues"]["mistral"]["backlog"].append(
         {"source": "spreadsheet", "release": "approved-1", "manifest": "/approved.parquet"}
     )
-    path.write_text(json.dumps(updated))
+    receipts = Mock()
+    monkeypatch.setattr(feeder, "record", receipts)
+    feeder.publish_approved_fleet(updated, shared, "cw-rno2a")
+    feeder.publish_approved_fleet(updated, shared, "cw-rno2a")
+    receipts.assert_called_once()
     active = feeder.read_approved_fleet(deployed, shared)["feeder"]
     assert active["queues"] == updated["feeder"]["queues"]
     assert active["routes"] == ["existing-route"]

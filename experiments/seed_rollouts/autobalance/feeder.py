@@ -31,6 +31,7 @@ from iris.rpc import job_pb2
 from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
 from rigging import telemetry
+from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
 from rigging.filesystem.distributed_lock import DistributedLease, create_lock, lease_refresh
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -238,6 +239,24 @@ def read_approved_fleet(config: dict, shared: StoragePath) -> dict:
     ):
         raise ValueError("A fleet catalog update must use the deployed queues and coverage receipt")
     return {**config, "feeder": {**feeder, "queues": updated["queues"]}}
+
+
+def publish_approved_fleet(config: dict, shared: StoragePath, cluster: str) -> None:
+    """Replace the shared catalog once per change and preserve concurrent approvals."""
+    path = shared / FLEET_FILE
+    catalog = conditional_object(str(path))
+    previous = catalog.read()
+    if previous is not None and json.loads(previous.data) == config:
+        logger.info("Fleet catalog is already published")
+        return
+    try:
+        catalog.write((json.dumps(config) + "\n").encode(), expected_version=previous.version if previous else None)
+    except ConditionalWriteError:
+        current = catalog.read()
+        if current is None or json.loads(current.data) != config:
+            raise
+        return
+    record(shared / cluster, "actions", {"action": "publish_fleet", "path": str(path)}, dry_run=False)
 
 
 async def daytona_headroom(accounts: tuple[Account, ...]) -> dict[Account, int]:
@@ -939,9 +958,7 @@ def main() -> None:
             parser.error("Publish the full fleet from RNO2A")
         iris_telemetry.configure("seed155-feeder")
         try:
-            path = shared / FLEET_FILE
-            path.write_text(json.dumps(config) + "\n")
-            record(shared / args.cluster, "actions", {"action": "publish_fleet", "path": str(path)}, dry_run=False)
+            publish_approved_fleet(config, shared, args.cluster)
         finally:
             telemetry.shutdown()
         return
