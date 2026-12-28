@@ -72,6 +72,7 @@ from experiments.grug.fast_track.train import (
 from experiments.grug.moe.launch_datakit_moe_mix import _val_component
 from experiments.grug.moe_hero_ep.harrier_mix_2026_08_18 import (
     HARRIER_2026_08_16_STORE_US_EAST_06A,
+    HarrierMix,
     harrier_mix_2026_08_18_data_config,
 )
 from experiments.grug.moe_hero_ep.hero_recipe import validation_datasets
@@ -477,6 +478,7 @@ def build_h100_ladder_run(
     checkpoint_keep: tuple[tuple[int, int | None], ...] = (),
     stop_after_steps: int | None = None,
     train_data: TrainData = TrainData.V16384,
+    harrier_mix: HarrierMix = HarrierMix.SELECTED,
     steps_per_eval: int | None = None,
     resume_save_interval: timedelta = RESUME_SAVE_INTERVAL,
     output_path: str | None = None,
@@ -692,6 +694,7 @@ def build_h100_ladder_run(
                 store=HARRIER_2026_08_16_STORE_US_EAST_06A,
                 shuffle=True,
                 skip_initial_phase=True,
+                mix=harrier_mix,
             )
         else:
             data = _flat_cache_data_config(
@@ -1108,6 +1111,13 @@ def _layer_skip_rule(
     show_default=True,
     help="Training data (TrainData).",
 )
+@click.option(
+    "--harrier-mix",
+    type=click.Choice([m.value for m in HarrierMix]),
+    default=HarrierMix.SELECTED.value,
+    show_default=True,
+    help="Main and cooldown weights with --train-data harrier-main-cooldown (HarrierMix).",
+)
 @click.option("--output-path", default=None, help="Pin the run's output root (default: derived from name/version).")
 @click.option("--eval-every", type=int, default=None, help="Eval every N steps (default: the final step only).")
 @click.option(
@@ -1172,6 +1182,7 @@ def main(
     job_env: tuple[str, ...],
     submit: bool,
     train_data: str,
+    harrier_mix: str,
     eval_every: int | None,
     resume_save_minutes: int,
     output_path: str | None,
@@ -1226,6 +1237,7 @@ def main(
         checkpoint_keep=tuple(_keep_policy(entry) for entry in checkpoint_keep.split(",") if entry),
         stop_after_steps=stop_after_steps,
         train_data=TrainData(train_data),
+        harrier_mix=HarrierMix(harrier_mix),
         steps_per_eval=eval_every,
         resume_save_interval=timedelta(minutes=resume_save_minutes),
         output_path=output_path,

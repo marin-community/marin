@@ -17,6 +17,7 @@ import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig
@@ -109,6 +110,112 @@ def _validate_spec(spec: _HarrierMixSpec) -> None:
 _validate_spec(_SPEC)
 
 
+class HarrierMix(StrEnum):
+    """Main and cooldown weights of a Harrier run; the initial phase is unchanged."""
+
+    SELECTED = "selected"
+    """The selected September main and cooldown weights."""
+    ISOTONIC = "isotonic"
+    """Selected, with each cluster's sampling rate made non-decreasing in quality (pool-adjacent-violators over
+    q0-q4, weighted by availability), keeping every cluster's total."""
+    REVISED = "revised"
+    """Isotonic, plus the mixture audit's fixes: c13q0 and c27q0 dropped, c28q4 and c13q3 capped, c26 and c33
+    (European-language PDFs, Japanese) raised to half their store share."""
+    PROPORTIONAL = "proportional"
+    """Every cell at its share of the store in both phases."""
+
+
+# Mixture-audit fixes for HarrierMix.REVISED: cells dropped, (cell, cap on its phase share, cells taking the excess
+# equally), and the clusters raised to a fraction of their store share (added to q3/q4 by availability).
+_REVISED_DROPPED = ("c13q0", "c27q0")
+_REVISED_CAPS = (
+    ("c28q4", 0.042, ("c28q3", "c32q4")),
+    ("c13q3", 0.033, ("c13q4", "c14q3", "c14q4")),
+)
+_REVISED_RAISED_CLUSTERS = ("c26", "c33")
+_REVISED_RAISED_STORE_FRACTION = 0.5
+
+
+def _quality_cells(cluster: str) -> list[str]:
+    return [f"{cluster}q{quality}" for quality in range(5)]
+
+
+def _isotonic_rates(rates: list[float], weights: list[float]) -> list[float]:
+    """Weighted pool-adjacent-violators fit of a non-decreasing sequence."""
+    blocks = [[rate, weight, 1] for rate, weight in zip(rates, weights, strict=True)]
+    i = 0
+    while i < len(blocks) - 1:
+        if blocks[i][0] > blocks[i + 1][0]:
+            (r0, w0, n0), (r1, w1, n1) = blocks[i], blocks[i + 1]
+            blocks[i : i + 2] = [[(r0 * w0 + r1 * w1) / (w0 + w1), w0 + w1, n0 + n1]]
+            i = max(i - 1, 0)
+        else:
+            i += 1
+    return [rate for rate, _, count in blocks for _ in range(count)]
+
+
+def _normalized(weights: dict[str, float]) -> dict[str, float]:
+    total = sum(weights.values())
+    return {cell: weight / total for cell, weight in weights.items()}
+
+
+def _isotonic_weights(weights: dict[str, float], available: dict[str, int]) -> dict[str, float]:
+    clusters = sorted({cell[:3] for cell in available})
+    out = {}
+    for cluster in clusters:
+        cells = _quality_cells(cluster)
+        rates = _isotonic_rates([weights[c] / available[c] for c in cells], [float(available[c]) for c in cells])
+        out.update({cell: rate * available[cell] for cell, rate in zip(cells, rates, strict=True)})
+    return _normalized(out)
+
+
+def _revised_weights(weights: dict[str, float], available: dict[str, int]) -> dict[str, float]:
+    out = dict(_isotonic_weights(weights, available))
+    for cell in _REVISED_DROPPED:
+        out[cell] = 0.0
+    out = _normalized(out)
+    for cell, cap, sinks in _REVISED_CAPS:
+        excess = max(out[cell] - cap, 0.0)
+        out[cell] -= excess
+        for sink in sinks:
+            out[sink] += excess / len(sinks)
+    total_available = sum(available.values())
+    for cluster in _REVISED_RAISED_CLUSTERS:
+        cells = _quality_cells(cluster)
+        target = _REVISED_RAISED_STORE_FRACTION * sum(available[c] for c in cells) / total_available
+        added = max(target - sum(out[c] for c in cells), 0.0)
+        top = cells[3:]
+        top_available = sum(available[c] for c in top)
+        for cell in top:
+            out[cell] += added * available[cell] / top_available
+    return _normalized(out)
+
+
+def harrier_mix_phase_weights(mix: HarrierMix) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
+    """Initial, main and cooldown weights of ``mix``."""
+    available = dict(_SPEC.available_tokens)
+    initial, main, cooldown = (dict(weights) for weights in _SPEC.phase_weights)
+    if mix is HarrierMix.SELECTED:
+        return initial, main, cooldown
+    if mix is HarrierMix.ISOTONIC:
+        return initial, _isotonic_weights(main, available), _isotonic_weights(cooldown, available)
+    if mix is HarrierMix.REVISED:
+        return initial, _revised_weights(main, available), _revised_weights(cooldown, available)
+    if mix is HarrierMix.PROPORTIONAL:
+        proportional = _normalized({cell: float(tokens) for cell, tokens in available.items()})
+        return initial, proportional, dict(proportional)
+    raise ValueError(f"unknown Harrier mix {mix}")
+
+
+def max_cell_epochs(mix: HarrierMix, *, skip_initial_phase: bool) -> float:
+    """Largest per-cell epoch count of ``mix`` over the full 18.75T-token Harrier schedule."""
+    available = dict(_SPEC.available_tokens)
+    initial, main, cooldown = harrier_mix_phase_weights(mix)
+    initial_tokens = 0.0 if skip_initial_phase else TOTAL_TOKENS * _MIXTURE_SWITCH_FRACTION
+    budgets = ((initial_tokens, initial), (PRETRAIN_TOKENS - initial_tokens, main), (COOLDOWN_TOKENS, cooldown))
+    return max(sum(tokens * weights[cell] for tokens, weights in budgets) / available[cell] for cell in available)
+
+
 def harrier_mix_2026_08_18_data_config(
     *,
     ctx: StepContext,
@@ -120,6 +227,7 @@ def harrier_mix_2026_08_18_data_config(
     store: ArtifactStep = HARRIER_MIX_2026_08_18_STORE,
     shuffle: bool | None = None,
     skip_initial_phase: bool = False,
+    mix: HarrierMix = HarrierMix.SELECTED,
 ) -> LmDataConfig:
     """Start on Harrier, switch to the selected September mixture at 108000/390251 of training.
 
@@ -131,10 +239,10 @@ def harrier_mix_2026_08_18_data_config(
 
     ``store`` is the cell store to read. ``shuffle`` overrides the loader's default per-cell shuffle (True: a full
     permutation of each cell). ``skip_initial_phase`` drops the Harrier phase: the main mixture runs from step 0 to the
-    cooldown.
+    cooldown. ``mix`` picks the main and cooldown weights (``HarrierMix``).
     """
     available_tokens = dict(_SPEC.available_tokens)
-    phase_weights = tuple(dict(weights) for weights in _SPEC.phase_weights)
+    phase_weights = harrier_mix_phase_weights(mix)
     components = {
         cell: DatasetComponent(
             source=None,

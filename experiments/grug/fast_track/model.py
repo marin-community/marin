@@ -38,6 +38,7 @@ try:
 except ModuleNotFoundError:
     from jax.experimental.shard_map import shard_map
 from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
+from levanter.grug._moe.common import MoeImplementation, resolve_moe_implementation
 from levanter.grug.attention import (
     AttentionMask,
     RotaryConfig,
@@ -55,7 +56,6 @@ from levanter.grug.grug_moe import (
     OverlapParamGather,
     moe_mlp,
 )
-from levanter.grug._moe.common import MoeImplementation, resolve_moe_implementation
 from levanter.grug.loss import BlockSizes, fused_linear_softmax_cross_entropy_loss
 from levanter.grug.mxfp8 import ExpertMxfp8, mx_dense
 from levanter.grug.sharding import unshard
