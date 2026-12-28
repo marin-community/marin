@@ -462,7 +462,7 @@
         "cluster": "cw-us-east-08a",
         "endpoint": "/serve/teacher-glm-08a",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 4
       },
       {
         "name": "glm-west",

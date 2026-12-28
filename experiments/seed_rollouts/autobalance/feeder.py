@@ -9,7 +9,7 @@ import json
 import logging
 import re
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
@@ -466,6 +466,20 @@ def active_streams(
     return {route: owned_jobs(jobs, route, parent) for route in routes}
 
 
+def claimant_reservations(
+    regional_streams: list[dict[Route, list[tuple[JobStatus, Account]]]],
+    previous: Mapping[Account, Mapping[str, int]],
+) -> dict[Account, dict[str, int]]:
+    """Carry over live claimants' launch allowances when the route concurrency changes."""
+    reservations: dict[Account, dict[str, int]] = defaultdict(dict)
+    for streams in regional_streams:
+        for route, active in streams.items():
+            for job, account in active:
+                claimant = sandbox_claimant_id(str(job.job_id))
+                reservations[account][claimant] = previous.get(account, {}).get(claimant, route.concurrency)
+    return reservations
+
+
 def check_admission(lease: DistributedLease | None) -> None:
     """Check the holder without racing the background heartbeat's conditional writes."""
     if lease is not None and create_lock(lease.lock_path).active_holder_id() != lease.worker_id:
@@ -789,16 +803,12 @@ def run_pass(
         route_queues[route] = next((key for key in unclaimed if key in resume_queues), fallback)
 
     # Count live streams' full allowances to cover starts and queued episodes.
-    reserved = Counter[Account]()
-    claimants: dict[Account, dict[str, int]] = {account: {} for account in accounts}
-    regional_streams = [jobs, *(active_streams(client, all_routes, JobName.from_string(root)) for root in retiring)]
-    for streams in regional_streams:
-        for route, active in streams.items():
-            for job, account in active:
-                reserved[account] += route.concurrency
-                if account in claimants:
-                    claimants[account][sandbox_claimant_id(str(job.job_id))] = route.concurrency
     reservation_path = shared / "reservations" / f"{cluster}.json"
+    previous_reservation = read_shared_snapshot(reservation_path) or {}
+    regional_streams = [jobs, *(active_streams(client, all_routes, JobName.from_string(root)) for root in retiring)]
+    regional_claimants = claimant_reservations(regional_streams, previous_reservation.get("claimants", {}))
+    reserved = Counter({account: sum(slots.values()) for account, slots in regional_claimants.items()})
+    claimants = {account: regional_claimants.get(account, {}) for account in accounts}
     peers = CLUSTER_REGIONS.keys() if dry_run else CLUSTER_REGIONS.keys() - {cluster}
     all_claimants = {account: slots.copy() for account, slots in claimants.items()}
     for peer in peers:

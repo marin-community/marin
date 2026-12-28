@@ -17,12 +17,14 @@ from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import Account
 from shellbox.backends.daytona.usage import SandboxProfile
 
+from experiments.seed_rollouts.agentic.runner import sandbox_claimant_id
 from experiments.seed_rollouts.autobalance import feeder
 from experiments.seed_rollouts.autobalance.autoscaler import AliasLoad, TelemetrySnapshot
 from experiments.seed_rollouts.autobalance.feeder import (
     ApprovedManifest,
     RateSample,
     Route,
+    claimant_reservations,
     decide_streams,
     measured_saturation,
     next_refill,
@@ -49,6 +51,29 @@ def test_reservation_credit_matches_claimant_and_all_quota_dimensions():
         "outside_reservation": SandboxProfile(16, 32, 40),
     }
     assert reservation_credit(reserved, charged) == 3
+
+
+def test_concurrency_reduction_preserves_retiring_claimants_allowance():
+    route = replace(MISTRAL, concurrency=4)
+    retiring = "/benfeuer/feeder-retiring/feeder-mistral-west-data-aabbccddeeff"
+    finished = "/benfeuer/feeder-retiring/feeder-mistral-west-data-001122334455"
+    previous = {Account.DATA: {sandbox_claimant_id(retiring): 8, sandbox_claimant_id(finished): 8}}
+    job = Mock(job_id=JobName.from_string(retiring))
+    reservations = claimant_reservations([{route: [(job, Account.DATA)]}], previous)
+    capacity = 10
+
+    decision = decide_streams(
+        route,
+        WEST_LOAD,
+        (),
+        starting=False,
+        unclaimed_tasks=400,
+        headroom={Account.DATA: capacity - sum(reservations[Account.DATA].values())},
+        handed_off=False,
+    )
+
+    assert reservations == {Account.DATA: {sandbox_claimant_id(retiring): 8}}
+    assert decision.reason == "daytona_reserve"
 
 
 def test_idle_route_uses_org_with_room_for_a_whole_stream():
