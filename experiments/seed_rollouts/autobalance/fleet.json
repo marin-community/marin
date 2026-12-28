@@ -261,15 +261,36 @@
         "queue": "inkling-2-small-h100",
         "backlog": [
           {
-            "source": "piyushgupta53/english-to-latex-notation-sft"
+            "source": "baidu-frontier-research/OfficeRL-500"
           },
           {
-            "source": "kyhe/spec-first-geometry-tikz"
+            "source": "math_tir"
           },
           {
-            "source": "alea-institute/alea-web-svg"
+            "source": "ccore/ThreeJS-3D-Scenes-v2"
+          },
+          {
+            "source": "Spreadsheet-RL/Spreadsheet-RL"
           }
-        ]
+        ],
+        "source_pins": {
+          "baidu-frontier-research/OfficeRL-500": {
+            "pool_revision": "17b137c98951508f3b4f82d68b4f3a8e84f8b50f201d17724850d24582758bb3",
+            "shard_prefix": "v4-baidu_frontier_research_officerl_500__inkling-2-small-h100__pi__"
+          },
+          "math_tir": {
+            "pool_revision": "17b137c98951508f3b4f82d68b4f3a8e84f8b50f201d17724850d24582758bb3",
+            "shard_prefix": "p"
+          },
+          "ccore/ThreeJS-3D-Scenes-v2": {
+            "pool_revision": "862c6369be3a809435cfdb2d349d0ad9ed8718bbb2bbd5fab519321468d73318",
+            "shard_prefix": "v18-ccore_threejs_3d_scenes_v2__inkling-2-small-h100__"
+          },
+          "Spreadsheet-RL/Spreadsheet-RL": {
+            "pool_revision": "17b137c98951508f3b4f82d68b4f3a8e84f8b50f201d17724850d24582758bb3",
+            "shard_prefix": "v4-spreadsheet_rl_spreadsheet_rl__inkling-2-small-h100__pi__"
+          }
+        }
       },
       "kimi": {
         "queue": "kimi-k3.1-pro-reap50-h100",
