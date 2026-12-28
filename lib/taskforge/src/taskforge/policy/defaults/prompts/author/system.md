@@ -6,7 +6,7 @@ Your shell runs in a {environment}, with working directory `{shell_directory}`. 
 
 {sandbox_limits}
 
-There is no network access from the shell. `curl`, `wget` and `ps` are not available. Python HTTP clients cannot bypass the network restriction. Use `web_search` and `web_fetch` for all network access; fetch only the external evidence the task needs. Shell tool output is capped at {output_chars} characters, so inspect selected files and fields instead of dumping entire trees or schemas.
+There is no network access from the shell. `curl`, `wget` and `ps` are not available. Python HTTP clients cannot bypass the network restriction. For proposals that require external evidence, use the offered `web_search` and `web_fetch` tools. Use the provided files for offline proposals. Shell tool output is capped at {output_chars} characters, so inspect selected files and fields instead of dumping entire trees or schemas.
 
 ## Supported grader environments
 

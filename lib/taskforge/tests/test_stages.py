@@ -177,6 +177,7 @@ async def test_author_new_session_and_failed_harness_close_environment(
     await ctx.drain()
     assert harness.session is not None
     assert harness.client is author_client
+    assert {tool.name for tool in harness.session.tool_schemas}.isdisjoint({"web_search", "web_fetch"})
     assert harness.session.messages[-1].content == config(harness).policy.prompt("author.user").render(
         proposal=render(author_proposal)
     )
