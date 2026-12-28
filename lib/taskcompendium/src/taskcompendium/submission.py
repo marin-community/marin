@@ -48,6 +48,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
     TextSubmission,
+    ToolCallArgument,
     VerifyitGrader,
     conversation_messages,
     format_conversation,
@@ -227,6 +228,8 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
             return "Give your final answer as one JSON value, without Markdown fences."
         case AnswerCall():
             return f'Call {ANSWER_CALL_NAME} with your final answer as the "{ANSWER_FIELD}" string.'
+        case ToolCallArgument():
+            return ""
         case FinalAction():
             return ""
         case _:
