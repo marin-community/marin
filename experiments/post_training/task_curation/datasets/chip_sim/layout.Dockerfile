@@ -1,4 +1,4 @@
-# Physical design and analog sizing for the chip-design candidates (CANDIDATES.md tiers c and d).
+# Physical design and analog sizing for chip-design RL tasks (PPA / analog).
 # The netlist tools, ngspice and the layout tools come from the apt declaration; this fragment adds
 # the OpenROAD flow scripts and the sky130 process kit, both at pinned commits, so a placed netlist
 # can be checked for equivalence and an analog netlist simulated against one kit version.

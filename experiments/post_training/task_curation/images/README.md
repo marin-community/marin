@@ -86,8 +86,8 @@ when converter or bundled scorer code changes.
 
 ## Chip-design and simulator families
 
-[`CANDIDATES.md`](../CANDIDATES.md) queues the chip-design and scientific-simulator sources;
-their environments are declared in [`../datasets/environments.py`](../datasets/environments.py) and
+The chip-design and scientific-simulator environments are declared in
+[`../datasets/environments.py`](../datasets/environments.py) and
 registered in `BUILDABLE_ENVIRONMENTS`, so `--identity` accepts their prefixes like any other
 buildable environment.
 

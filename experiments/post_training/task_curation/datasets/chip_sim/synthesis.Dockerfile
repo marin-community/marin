@@ -1,6 +1,6 @@
-# Formal verification and logic synthesis for the chip-design candidates (CANDIDATES.md tiers a and
-# b). Icarus Verilog, Yosys, Verilator and the SMT solvers come from the apt declaration; this
-# fragment adds the SBY front end (ISC), which no Debian release packages, at a pinned commit.
+# Formal verification and logic synthesis for chip-design RL tasks. Icarus Verilog, Yosys,
+# Verilator and the SMT solvers come from the apt declaration; this fragment adds the SBY front
+# end (ISC), which no Debian release packages, at a pinned commit.
 #
 # No netlist corpus ships in the image: each grader places its own pinned design. Only SBY is added,
 # a few hundred kilobytes of Python, so the image stays far inside the disk of one Daytona sandbox

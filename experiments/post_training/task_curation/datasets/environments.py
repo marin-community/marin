@@ -243,7 +243,7 @@ CHIP_SIM_ENVIRONMENTS = {
     "sim-physics": PHYSICS_SIMULATOR_ENVIRONMENT,
     "sim-quantum": QUANTUM_SIMULATOR_ENVIRONMENT,
 }
-"""The environment key each CANDIDATES.md row names."""
+"""Chip-design and scientific-simulator environments keyed by family name."""
 
 BUILDABLE_ENVIRONMENTS = (
     GRADER_PACKAGES,
