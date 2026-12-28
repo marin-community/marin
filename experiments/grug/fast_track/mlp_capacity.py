@@ -22,6 +22,7 @@ Each sweep varies one factor around a base shape (d_in 64, hidden 128, 16 classe
 
 import argparse
 import dataclasses
+import itertools
 import json
 import math
 import time
@@ -76,7 +77,7 @@ class Spec:
     def param_count(self) -> int:
         dims = self.layer_dims()
         total = 0
-        for i, (fan_in, fan_out) in enumerate(zip(dims[:-1], dims[1:], strict=True)):
+        for i, (fan_in, fan_out) in enumerate(itertools.pairwise(dims)):
             copies = 2 if self.gated and i < self.depth else 1
             total += copies * (fan_in * fan_out + (fan_out if self.bias else 0))
         return total
@@ -88,7 +89,7 @@ class Spec:
 def init_params(spec: Spec, key: jax.Array) -> list[dict[str, jax.Array]]:
     dims = spec.layer_dims()
     layers = []
-    for i, (fan_in, fan_out) in enumerate(zip(dims[:-1], dims[1:], strict=True)):
+    for i, (fan_in, fan_out) in enumerate(itertools.pairwise(dims)):
         key, k_w, k_g = jax.random.split(key, 3)
         is_output = i == spec.depth
         layer = {
