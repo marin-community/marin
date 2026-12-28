@@ -232,8 +232,8 @@ def run_chunk(spec: Spec, xs, ys, keys, lrs):
         return jax.jit(jax.vmap(one))(xs, ys, keys, lrs)
 
 
-def run_point(spec: Spec, n: int) -> list[dict]:
-    runs = [(seed, lr) for seed in SEEDS for lr in LEARNING_RATES]
+def run_point(spec: Spec, n: int, learning_rates: tuple[float, ...]) -> list[dict]:
+    runs = [(seed, lr) for seed in SEEDS for lr in learning_rates]
     data = {seed: make_data(spec, n, seed) for seed in SEEDS}
     width = max(spec.d_in, spec.hidden * (2 if spec.gated else 1), spec.outputs)
     per_run = n * width * (spec.depth + 1) * 4
@@ -269,8 +269,8 @@ def run_point(spec: Spec, n: int) -> list[dict]:
     return records
 
 
-def n_grid(spec: Spec) -> list[int]:
-    return sorted({max(8, round(spec.param_count() * b / spec.label_bits())) for b in BITS_PER_PARAM_GRID})
+def n_grid(spec: Spec, bits_per_param: tuple[float, ...]) -> list[int]:
+    return sorted({max(8, round(spec.param_count() * b / spec.label_bits())) for b in bits_per_param})
 
 
 def sweep_specs(name: str) -> list[Spec]:
@@ -299,9 +299,10 @@ def sweep_specs(name: str) -> list[Spec]:
             dataclasses.replace(base, depth=d, hidden=h, tag=f"depth{d}")
             for d, h in ((2, 64), (2, 100), (3, 64), (4, 55))
         ]
+    if name == "convergence":
+        return [dataclasses.replace(base, hidden=h, steps=s) for h in (32, 128) for s in (5000, 20000, 80000, 320000)]
     if name == "training":
-        specs = [dataclasses.replace(base, hidden=h, steps=s) for h in (32, 128, 512) for s in (5000, 80000)]
-        specs += [dataclasses.replace(base, bias=False), dataclasses.replace(base, weight_decay=0.1)]
+        specs = [dataclasses.replace(base, bias=False), dataclasses.replace(base, weight_decay=0.1)]
         specs += [dataclasses.replace(base, hidden=h, precision="tensorfloat32") for h in (128, 512)]
         return specs
     if name == "smoke":
@@ -312,13 +313,20 @@ def sweep_specs(name: str) -> list[Spec]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sweep", required=True)
+    parser.add_argument("--steps", type=int, help="Override training steps (sweeps that vary steps keep theirs).")
+    parser.add_argument("--lrs", type=float, nargs="+", default=list(LEARNING_RATES))
+    parser.add_argument("--bits-per-param", type=float, nargs="+", default=list(BITS_PER_PARAM_GRID))
+    parser.add_argument("--tag", default="v1")
     args = parser.parse_args()
     print(f"devices: {jax.devices()}", flush=True)
-    out_path = f"{OUTPUT_ROOT}/{args.sweep}.jsonl"
+    out_path = f"{OUTPUT_ROOT}/{args.tag}/{args.sweep}.jsonl"
+    specs = sweep_specs(args.sweep)
+    if args.steps and len({s.steps for s in specs}) == 1:
+        specs = [dataclasses.replace(s, steps=args.steps) for s in specs]
     records: list[dict] = []
-    for spec in sweep_specs(args.sweep):
-        for n in n_grid(spec):
-            for record in run_point(spec, n):
+    for spec in specs:
+        for n in n_grid(spec, tuple(args.bits_per_param)):
+            for record in run_point(spec, n, tuple(args.lrs)):
                 print("RESULT " + json.dumps(record), flush=True)
                 records.append(record)
             with fsspec.open(out_path, "w") as f:
