@@ -39,7 +39,8 @@ from taskforge.model.review import (
     TrialResult,
     ValidationResult,
 )
-from taskforge.model.workpiece import Conversation, Generated, Repaired, Workpiece
+from taskforge.model.workpiece import Conversation, Generated, Repaired, Submission, Workpiece
+from taskforge.policy import Policy
 from taskforge.resources.bundle import Resources
 from taskforge.resources.env import WriteFiles
 from taskforge.resources.execution import close_resource
@@ -243,43 +244,54 @@ async def run_adversary(
         await close_resource(env.close, ctx.emit)
 
 
+async def assess_quality(
+    ctx: Context,
+    submission: Submission,
+    evidence: ValidationResult,
+    policy: Policy,
+    resources: Resources,
+    spec: TaskRolloutSpec | None = None,
+) -> Validated:
+    floor = policy.setting("quality.context_min_tokens", int)
+    if floor < 0:
+        raise ValueError("The quality context token floor cannot be negative")
+    documents = policy.setting("quality.document_only", bool)
+    basic = task_quality(submission, evidence.controls, document_only=documents)
+    measured = tuple(trial.first_prompt_tokens for trial in evidence.solver if trial.first_prompt_tokens is not None)
+    semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
+    async with asyncio.TaskGroup() as group:
+        semantic = group.create_task(semantic_cues(ctx, submission.task, policy, semantic_client))
+        replay = (
+            group.create_task(replay_grader(ctx, spec))
+            if spec is not None and policy.setting("quality.replay_grader", bool)
+            else None
+        )
+    replay_check, grades = (
+        replay.result()
+        if replay is not None
+        else (QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.UNMEASURED), ())
+    )
+    checks = (*basic.checks, semantic.result(), context_check(measured, floor), replay_check)
+    return Validated(replace(evidence, quality=replace(basic, checks=checks, replay=grades)))
+
+
 async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:
     submission = workpiece.submission
     if submission is None:
         raise ValueError("Validation requires a submission")
     settings = lowering_settings(config.policy)
-    task = submission.task
-    policy = config.policy
-    document_only = policy.setting("quality.document_only", bool)
-    floor = policy.setting("quality.context_min_tokens", int)
-    if floor < 0:
-        raise ValueError("The quality context token floor cannot be negative")
-    semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
     try:
-        spec = lower(task, settings, resources.machines).model_copy(update={"trace": TraceMode.MESSAGES})
+        spec = lower(submission.task, settings, resources.machines).model_copy(update={"trace": TraceMode.MESSAGES})
     except (ValueError, NotImplementedError) as error:
-        basic = task_quality(submission, (), document_only=document_only)
-        cues = await semantic_cues(ctx, task, policy, semantic_client)
-        quality = replace(
-            basic,
-            checks=(
-                *basic.checks,
-                cues,
-                context_check((), floor),
-                QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.UNMEASURED),
-            ),
+        evidence = ValidationResult(
+            submission.digest,
+            (),
+            (),
+            (),
+            lowering_error=str(error),
+            lowering_cause=Cause.INVALID_TASK if isinstance(error, InvalidTaskSpec) else Cause.GRADER_INFRA,
         )
-        return Validated(
-            ValidationResult(
-                submission.digest,
-                (),
-                (),
-                (),
-                lowering_error=str(error),
-                lowering_cause=Cause.INVALID_TASK if isinstance(error, InvalidTaskSpec) else Cause.GRADER_INFRA,
-                quality=quality,
-            )
-        )
+        return await assess_quality(ctx, submission, evidence, config.policy, resources)
     k = config.policy.setting("solver.k", int)
     if k < 1:
         raise ValueError("Validation needs at least one solver trial")
@@ -295,29 +307,10 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name))
                 for name in config.policy.setting("adversary.roster", tuple)
             ]
-    control_results = tuple(control.result() for control in controls)
-    solver_results = tuple(trial.result() for trial in solver)
-    base_quality = task_quality(submission, control_results, document_only=document_only)
-    observations = tuple(
-        result.first_prompt_tokens for result in solver_results if result.first_prompt_tokens is not None
+    evidence = ValidationResult(
+        submission.digest,
+        tuple(trial.result() for trial in solver),
+        tuple(control.result() for control in controls),
+        tuple(result.result() for result in adversary),
     )
-    async with asyncio.TaskGroup() as group:
-        semantic = group.create_task(semantic_cues(ctx, task, policy, semantic_client))
-        replay = group.create_task(replay_grader(ctx, spec)) if policy.setting("quality.replay_grader", bool) else None
-    replay_check, probe_grades = (
-        replay.result() if replay else (QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.UNMEASURED), ())
-    )
-    return Validated(
-        ValidationResult(
-            submission.digest,
-            solver_results,
-            control_results,
-            tuple(result.result() for result in adversary),
-            quality=replace(
-                base_quality,
-                checks=(*base_quality.checks, semantic.result(), context_check(observations, floor), replay_check),
-                replay=probe_grades,
-                first_prompt_tokens=observations,
-            ),
-        )
-    )
+    return await assess_quality(ctx, submission, evidence, config.policy, resources, spec)

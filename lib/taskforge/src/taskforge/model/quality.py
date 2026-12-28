@@ -54,6 +54,7 @@ class ReplayObservation:
     probe: str
     status: QualityStatus
     reward: float | None
+    reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,4 +62,3 @@ class TaskQuality:
     checks: tuple[QualityResult, ...]
     choice: ChoiceObservation | None = None
     replay: tuple[ReplayObservation, ...] = ()
-    first_prompt_tokens: tuple[int, ...] = ()

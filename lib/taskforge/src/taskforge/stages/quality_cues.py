@@ -32,7 +32,7 @@ CUE_FINDINGS = TypeAdapter(tuple[CueFinding, ...])
 
 async def semantic_cues(ctx: Context, task: TaskSpec, policy: Policy, client: InferenceClient | None) -> QualityResult:
     if client is None:
-        return QualityResult(QualityCheck.SEMANTIC_CUES, QualityStatus.UNMEASURED)
+        return unmeasured_cues("no_review_model")
     visible = visible_text(task)
     document_only = policy.setting("quality.document_only", bool)
     prompt = policy.prompt("quality.cue_review").render(document_only=str(document_only).lower())
@@ -47,21 +47,24 @@ async def semantic_cues(ctx: Context, task: TaskSpec, policy: Policy, client: In
         LLMPolicy(max_tokens=2048, reasoning_effort=ReasoningEffort.LOW, temperature=0.0, max_continuations=0),
     )
     completion = None
+    reason = "incomplete_review"
     try:
         async with ctx.scope("quality-judge"):
             ctx.resource(client, client.fingerprint)
             ctx.handle(InferenceRequest, partial(complete, notify=ctx.emit), uses=(client,))
             completion = await ctx.emit(request)
-    except* (ContextExceeded, Hold, Restart, Transient):
-        pass  # The semantic check has no usable verdict after an unavailable review.
+    except* ContextExceeded:
+        reason = "review_context_limit"
+    except* (Hold, Restart, Transient):
+        reason = "review_model_unavailable"
     if completion is None or completion.finish_reason is not FinishReason.STOP:
-        return QualityResult(QualityCheck.SEMANTIC_CUES, QualityStatus.UNMEASURED)
+        return unmeasured_cues(reason)
     try:
         findings = CUE_FINDINGS.validate_json(completion.content)
     except ValidationError:
-        return QualityResult(QualityCheck.SEMANTIC_CUES, QualityStatus.UNMEASURED)
+        return unmeasured_cues("invalid_review_json")
     if any(not 0 <= finding.index < len(visible) for finding in findings):
-        return QualityResult(QualityCheck.SEMANTIC_CUES, QualityStatus.UNMEASURED)
+        return unmeasured_cues("invalid_review_location")
     return checked(
         QualityCheck.SEMANTIC_CUES,
         tuple(
@@ -70,3 +73,7 @@ async def semantic_cues(ctx: Context, task: TaskSpec, policy: Policy, client: In
             if not document_only or finding.rule != "knowledge_scope"
         ),
     )
+
+
+def unmeasured_cues(reason: str) -> QualityResult:
+    return QualityResult(QualityCheck.SEMANTIC_CUES, QualityStatus.UNMEASURED, (QualityFinding(reason, "cue review"),))

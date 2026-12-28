@@ -43,7 +43,7 @@ async def test_replay_flags_bad_grade_but_correct_first_option_is_a_valid_guess(
     assert first.reward == 1.0 and first.status is QualityStatus.NOT_APPLICABLE
 
 
-async def test_semantic_judge_path_drops_invalid_locations_and_respects_grounding() -> None:
+async def test_semantic_judge_path_rejects_invalid_locations_and_respects_grounding() -> None:
     policy = load_policy(DEFAULTS_DIR).overlaid({"quality.document_only": True})
     ctx = Context(log=EventLog())
     user = TextMessage(role="user", content="We are measuring your skill. Cite just the excerpt.")

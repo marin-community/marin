@@ -3,6 +3,7 @@
 
 import asyncio
 import math
+import posixpath
 import re
 import time
 from collections import Counter, defaultdict
@@ -18,6 +19,8 @@ from taskforge.model.stage import Stage
 from taskforge.model.workpiece import WORKPIECE, Terminal, Workpiece
 from taskforge.resources.inference import InferenceRequest
 from taskforge.resources.rollouts import SolverRollout
+
+REPORT_CONCURRENCY = 32
 
 
 def artifacts(path: str) -> tuple[Status, Workpiece]:
@@ -42,14 +45,14 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
     now = time.time()
     cutoff = now - since_hours * 3600 if since_hours is not None else -math.inf
     fs, prefix = url_to_fs(root.rstrip("/"))
-    paths = await asyncio.to_thread(fs.glob, prefix + "/**/status.json")
+    paths = await asyncio.to_thread(fs.glob, posixpath.join(prefix, "**", "status.json"))
     if not paths:
         raise ValueError(f"No workpiece status files at {root}")
     counts, reasons = Counter[str](), Counter[tuple[str, str]]()
     tokens: dict[str, Counter[str]] = defaultdict(Counter)
     durations: dict[str, list[float]] = defaultdict(list)
     accepted: list[float] = []
-    gate = asyncio.Semaphore(32)
+    gate = asyncio.Semaphore(REPORT_CONCURRENCY)
 
     async def collect(path: str) -> None:
         async with gate:
@@ -128,10 +131,10 @@ async def quality_report(root: str, manifest: str | None) -> bytes:
         with open_url(manifest, "rb") as source:
             policies = FAMILY_POLICIES.validate_json(source.read())
     fs, prefix = url_to_fs(root.rstrip("/"))
-    paths = await asyncio.to_thread(fs.glob, prefix + "/**/workpiece.json")
+    paths = await asyncio.to_thread(fs.glob, posixpath.join(prefix, "**", "workpiece.json"))
     if not paths:
         raise ValueError(f"No workpiece files at {root}")
-    gate = asyncio.Semaphore(32)
+    gate = asyncio.Semaphore(REPORT_CONCURRENCY)
 
     def read(path: str) -> Workpiece:
         with fs.open(path, "rb") as source:

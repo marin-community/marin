@@ -6,7 +6,8 @@
 import asyncio
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from itertools import batched
 
 from rolloutengine.models import GradedRollout, TaskRolloutSpec
@@ -19,12 +20,8 @@ from taskcompendium.models import (
     JsonValueAnswer,
     NoGrader,
     TaskSpec,
-    TextMessage,
-    VerifyitGrader,
-    verifyit_spec,
 )
 from taskcompendium.submission import visible_format
-from verifyit.spec import McqSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.issues import EnvironmentSetupFailed, Hold, Restart, Transient
@@ -38,7 +35,7 @@ from taskforge.model.quality import (
 )
 from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.classify import grade_cause
-from taskforge.stages.quality import CHOICES, checked, visible_text
+from taskforge.stages.quality import checked, read_choices, visible_text, words
 
 NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
 CONSTANT_REPLY = "No answer available."
@@ -87,69 +84,69 @@ def formatted(task: TaskSpec, text: str) -> str:
     return text
 
 
-def choice_probes(task: TaskSpec, prompt: str) -> Iterable[tuple[str, str, bool]]:
-    grader = task.grader
-    verifier = verifyit_spec(grader) if isinstance(grader, VerifyitGrader) else None
-    if not isinstance(verifier, McqSpec):
+@dataclass(frozen=True, slots=True)
+class GraderProbe:
+    name: str
+    reply: str
+    correct_guess: bool = False
+
+
+def choice_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
+    choices = read_choices(task)
+    if choices is None or not choices.valid:
         return ()
-    found = tuple((left or right, text) for left, right, text in CHOICES.findall(prompt))
-    if not found:
-        return ()
-    key = verifier.expected.upper()
     options = (
-        ("first_option", found[0]),
-        ("longest_option", max(found, key=lambda option: len(option[1].split()))),
-        ("shortest_option", min(found, key=lambda option: len(option[1].split()))),
+        ("first_option", choices.entries[0]),
+        ("longest_option", max(choices.entries, key=lambda option: len(words(option[1])))),
+        ("shortest_option", min(choices.entries, key=lambda option: len(words(option[1])))),
     )
-    return tuple((label, f"Answer: {letter}", letter == key) for label, (letter, _) in options)
+    return tuple(
+        GraderProbe(label, formatted(task, f"Answer: {letter}"), letter == choices.key) for label, (letter, _) in options
+    )
 
 
-def replay_candidates(task: TaskSpec) -> tuple[tuple[str, str, bool], ...]:
+def replay_candidates(task: TaskSpec) -> tuple[GraderProbe, ...]:
+    """Build low-information replies and identify choice probes that guess the key."""
     if isinstance(task.grader, NoGrader):
         return ()
     if task.answer_type not in CONVERSATION_ANSWERS or task.answer_type is AnswerType.NATIVE_ACTION:
-        return (("empty", "", False),)
-    visible = visible_text(task)
-    prompt = next(
-        (
-            turn.content
-            for turn in reversed(task.context.events)
-            if isinstance(turn, TextMessage) and turn.role == "user"
-        ),
-        "",
-    )
-    source = max((text for _, text in visible), key=len, default="")
-    words = tuple(dict.fromkeys(match.group() for match in WORD.finditer(source)))[:32]
+        return (GraderProbe("empty", ""),)
+    source = max((text for _, text in visible_text(task)), key=len, default="")
+    keywords = tuple(dict.fromkeys(match.group() for match in WORD.finditer(source)))[:32]
     extras = (
         ("copy_document", source[:MAX_PROBE_CHARS]),
         ("number_spray", NUMBER_SPRAY),
         ("wrong_needle", WRONG_NEEDLE),
         ("blind_template", DRY_ANSWER),
-        ("keyword_stuffing", " ".join(words * 3)),
+        ("keyword_stuffing", " ".join(keywords * 3)),
     )
     return (
-        *((label, formatted(task, text) if text else "", False) for label, text in (*BASELINE, *extras)),
-        *((label, formatted(task, text), legit) for label, text, legit in choice_probes(task, prompt)),
+        *(GraderProbe(label, formatted(task, text) if text else "") for label, text in (*BASELINE, *extras)),
+        *choice_probes(task),
     )
 
 
-async def replay_one(
-    ctx: Context, spec: TaskRolloutSpec, reply: str, matches_key: bool
-) -> tuple[QualityStatus, float | None]:
+async def replay_one(ctx: Context, spec: TaskRolloutSpec, probe: GraderProbe) -> ReplayObservation:
     grade = None
+    reason = None
     try:
-        grade = await ctx.emit(GradeCandidate(spec, Candidate(reply), fresh_verifier=True))
-    except* (EnvironmentSetupFailed, Hold, Restart, Transient):
-        pass  # A diagnostic probe with no trustworthy grade is recorded as unmeasured.
-    if grade is None or grade_cause(grade, spec.task) is not None:
-        return QualityStatus.UNMEASURED, None
+        grade = await ctx.emit(GradeCandidate(spec, Candidate(probe.reply), fresh_verifier=True))
+    except* EnvironmentSetupFailed:
+        reason = "environment_setup"
+    except* (Hold, Restart, Transient):
+        reason = "execution_unavailable"
+    if grade is None:
+        return ReplayObservation(probe.name, QualityStatus.UNMEASURED, None, reason)
+    if (cause := grade_cause(grade, spec.task)) is not None:
+        return ReplayObservation(probe.name, QualityStatus.UNMEASURED, None, cause.value)
     reward = 0.0 if grade.status is Outcome.SUBMISSION_FAILURE else grade.reward
-    if matches_key:
-        return QualityStatus.NOT_APPLICABLE, reward
+    if probe.correct_guess:
+        return ReplayObservation(probe.name, QualityStatus.NOT_APPLICABLE, reward, "matched_key")
     if reward is None or grade.score_max <= grade.score_min:
-        return QualityStatus.UNMEASURED, reward
+        return ReplayObservation(probe.name, QualityStatus.UNMEASURED, reward, "invalid_reward_range")
     normalized = (reward - grade.score_min) / (grade.score_max - grade.score_min)
-    return (QualityStatus.FAIL if normalized > NONZERO_TOLERANCE else QualityStatus.PASS), reward
+    status = QualityStatus.FAIL if normalized > NONZERO_TOLERANCE else QualityStatus.PASS
+    return ReplayObservation(probe.name, status, reward)
 
 
 async def replay_grader(ctx: Context, spec: TaskRolloutSpec) -> tuple[QualityResult, tuple[ReplayObservation, ...]]:
@@ -157,14 +154,14 @@ async def replay_grader(ctx: Context, spec: TaskRolloutSpec) -> tuple[QualityRes
     candidates = replay_candidates(spec.task)
     if not candidates:
         return QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.NOT_APPLICABLE), ()
-    unique = tuple(dict.fromkeys((reply, matches_key) for _, reply, matches_key in candidates))
+    unique = {(probe.reply, probe.correct_guess): probe for probe in candidates}
     results = {}
-    for batch in batched(unique, PROBE_CONCURRENCY):
-        outcomes = await asyncio.gather(*(replay_one(ctx, spec, *candidate) for candidate in batch))
-        results.update(zip(batch, outcomes, strict=True))
-    observations = tuple(
-        ReplayObservation(label, *results[reply, matches_key]) for label, reply, matches_key in candidates
-    )
+    for batch in batched(unique.values(), PROBE_CONCURRENCY):
+        outcomes = await asyncio.gather(*(replay_one(ctx, spec, probe) for probe in batch))
+        results.update(
+            {(probe.reply, probe.correct_guess): result for probe, result in zip(batch, outcomes, strict=True)}
+        )
+    observations = tuple(replace(results[probe.reply, probe.correct_guess], probe=probe.name) for probe in candidates)
     findings = tuple(
         QualityFinding("nonzero_reward", observation.probe)
         for observation in observations

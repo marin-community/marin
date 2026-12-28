@@ -6,6 +6,7 @@
 import re
 import unicodedata
 from collections.abc import Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import PurePosixPath
 
@@ -230,11 +231,22 @@ def option_findings(
     return findings
 
 
-def choice_check(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> tuple[QualityResult, ChoiceObservation | None]:
-    """Inspect visible options, reporting key properties once the option set parses."""
+@dataclass(frozen=True, slots=True)
+class VisibleChoices:
+    location: str
+    entries: tuple[tuple[str, str], ...]
+    expected: tuple[str, ...]
+    key: str
+
+    @property
+    def valid(self) -> bool:
+        return tuple(letter for letter, _ in self.entries) == self.expected and self.key in self.expected
+
+
+def read_choices(task: TaskSpec) -> VisibleChoices | None:
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
     if not isinstance(spec, McqSpec):
-        return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.NOT_APPLICABLE), None
+        return None
     location, prompt = next(
         (
             (TURN_LOCATION.format(index), event.content)
@@ -244,15 +256,22 @@ def choice_check(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> tuple[Qu
         ("context", ""),
     )
     entries = tuple((first or second, text.strip()) for first, second, text in CHOICES.findall(prompt))
-    key = spec.expected.strip().upper()
     expected = tuple(chr(ord("A") + index) for index in range(spec.options))
-    if not entries:
-        return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.UNMEASURED), None
-    if tuple(letter for letter, _ in entries) != expected or key not in expected:
-        return checked(QualityCheck.MULTIPLE_CHOICE, (QualityFinding("choice_set_mismatch", location),)), None
+    return VisibleChoices(location, entries, expected, spec.expected.strip().upper())
 
-    key_index = expected.index(key)
-    options = tuple(text for _, text in entries)
+
+def choice_check(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> tuple[QualityResult, ChoiceObservation | None]:
+    """Inspect visible options, reporting key properties once the option set parses."""
+    choices = read_choices(task)
+    if choices is None:
+        return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.NOT_APPLICABLE), None
+    if not choices.entries:
+        return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.UNMEASURED), None
+    if not choices.valid:
+        return checked(QualityCheck.MULTIPLE_CHOICE, (QualityFinding("choice_set_mismatch", choices.location),)), None
+    key_index = choices.expected.index(choices.key)
+    location = choices.location
+    options = tuple(text for _, text in choices.entries)
     normalized = tuple(words(text) for text in options)
     counts = tuple(map(len, normalized))
     findings = option_findings(normalized, counts, key_index, location, visible)
