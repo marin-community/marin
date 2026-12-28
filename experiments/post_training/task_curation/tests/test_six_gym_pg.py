@@ -64,6 +64,15 @@ def test_unknown_database_and_dialect_are_rejected():
     assert isinstance(dialect_rejected, ImportRejection) and dialect_rejected.reason == "unsupported_dialect"
 
 
+def test_setup_creates_the_task_database_its_role_owns():
+    setup = convert(_row(), ConversionContext({}, None)).environment_requirements.setup_commands[0]
+    assert "ALTER ROLE root WITH LOGIN CREATEDB PASSWORD '123123'" in setup
+    assert "ALTER DATABASE public_review_platform_template OWNER TO root" in setup
+    assert setup.index("ALTER DATABASE public_review_platform_template OWNER TO root") < setup.index(
+        "createdb -h 127.0.0.1 -U root public_review_platform --template=public_review_platform_template"
+    )
+
+
 class FakeCursor:
     def __init__(self, connection: "FakeConnection") -> None:
         self._connection = connection

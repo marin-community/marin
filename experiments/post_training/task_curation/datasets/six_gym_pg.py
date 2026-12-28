@@ -116,7 +116,10 @@ SETUP_ROLE_STATEMENTS = (
     # The role every submission runs as: it owns the task's databases, and it holds no server-file,
     # server-program, or role administration privilege, so submitted SQL cannot read the grader's staged
     # oracle or run programs. pg_signal_backend lets the evaluator's own reset terminate its connections.
+    # The ALTER runs after the CREATE because images that already carry the role reject a second CREATE,
+    # and the evaluator's reset copies the template as this role, which needs CREATEDB every time.
     "CREATE ROLE root WITH LOGIN CREATEDB PASSWORD '123123'",
+    "ALTER ROLE root WITH LOGIN CREATEDB PASSWORD '123123'",
     "GRANT pg_signal_backend TO root",
 )
 
@@ -147,6 +150,10 @@ def _setup_command(db_id: str) -> str:
         f'-d {db_id}_template -f "$f" -q >/dev/null 2>&1 || true; done; '
         "psql -h 127.0.0.1 -U postgres "
         f"-d {db_id}_template -c 'REASSIGN OWNED BY postgres TO root' >/dev/null 2>&1 || true; "
+        # CREATE DATABASE ... TEMPLATE copies a database only for its owner, so the task's role must own
+        # the template before it creates its own copy; without this the copy fails and no database exists.
+        f"psql -h 127.0.0.1 -U postgres -d postgres -c 'ALTER DATABASE {db_id}_template OWNER TO root' "
+        ">/dev/null 2>&1 || true; "
         f"createdb -h 127.0.0.1 -U root {db_id} --template={db_id}_template >/dev/null 2>&1 || true"
     )
 
