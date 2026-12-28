@@ -527,6 +527,30 @@
         "concurrency": 8
       },
       {
+        "name": "kimi-east02a-glmret-1045-1",
+        "teacher": "kimi",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-kimi-east02a-glmret-1045-1",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "kimi-east02a-glmret-1045-2",
+        "teacher": "kimi",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-kimi-east02a-glmret-1045-2",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "kimi-east08a-glmret-1045",
+        "teacher": "kimi",
+        "cluster": "cw-us-east-08a",
+        "endpoint": "/serve/teacher-kimi-east08a-glmret-1045",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
         "name": "muse-east",
         "teacher": "muse",
         "cluster": "cw-us-east-02a",
