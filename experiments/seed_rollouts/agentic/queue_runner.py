@@ -149,6 +149,24 @@ def stop_requested(arguments) -> bool:
     )
 
 
+def covered_queue_shards(queue: TeacherQueue, receipt: dict, region: str) -> frozenset[str]:
+    """Verify a coverage receipt or the publication receipt of a prefiltered queue."""
+    if "queue_digest" in receipt:
+        if (
+            receipt["queue"] != queue.root
+            or receipt["teacher"] != queue.teacher
+            or receipt["region"] != region
+            or receipt["queue_digest"] != queue.plan.digest
+            or receipt["staged_manifest"] != queue.plan.source
+        ):
+            raise ValueError(f"Publication receipt does not match the active queue for {queue.teacher}")
+        return frozenset()
+    coverage = receipt[queue.teacher]
+    if coverage["digest"] != queue.plan.digest:
+        raise ValueError(f"Coverage receipt for {queue.teacher} was built from a different queue plan")
+    return frozenset(coverage["covered_shards"])
+
+
 def run_worker(
     arguments,
     teacher,
@@ -286,10 +304,8 @@ def main() -> None:
     plan = queue.plan
     covered_shards: frozenset[str] = frozenset()
     if arguments.coverage_receipt:
-        receipt = json.loads(StoragePath(arguments.coverage_receipt).read_text())[arguments.teacher]
-        if receipt["digest"] != plan.digest:
-            raise ValueError(f"Coverage receipt for {arguments.teacher} was built from a different queue plan")
-        covered_shards = frozenset(receipt["covered_shards"])
+        receipt = json.loads(StoragePath(arguments.coverage_receipt).read_text())
+        covered_shards = covered_queue_shards(queue, receipt, arguments.region)
     logger.info(
         "%s: queue plan release=%s source=%s shards=%d, %d shards in flight",
         arguments.teacher,

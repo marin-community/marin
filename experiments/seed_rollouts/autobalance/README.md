@@ -118,8 +118,10 @@ six or more offline discards in 30 minutes.
 
 The lead lists already approved base-plan sources and ordered `backlog` entries in each feeder
 queue in `fleet.json`. Use `source_pins` when approval covers a specific pool revision and shard
-prefix. Each backlog entry names its `release`, the exact exclusion-checked
-parquet `manifest`, and its `source` label. Append only manifests whose shards are clear of
+prefix. A route can also set `queue_receipt` to the lead's publication receipt for an already
+filtered queue. That route claims from the receipt's existing queue after verifying its plan
+digest and uses the receipt's approved source. Each backlog entry names its `release`, the exact
+exclusion-checked parquet `manifest`, and its `source` label. Append only manifests whose shards are clear of
 existing owners. The append keeps the base digest used by the coverage receipt and uses the
 same shard lease namespace. Base-plan replacement is disabled after the first append. Older
 claimants can finish their base-plan work while the feeder's claimants pick up appends. Failed

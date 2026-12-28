@@ -42,7 +42,7 @@ from shellbox.backends.daytona.inventory import InventoryChangedError
 from shellbox.backends.daytona.usage import SandboxProfile, account_usage, usage_report
 from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 
-from experiments.seed_rollouts.agentic.queue_runner import SourcePin, should_skip, stop_marker
+from experiments.seed_rollouts.agentic.queue_runner import SourcePin, covered_queue_shards, should_skip, stop_marker
 from experiments.seed_rollouts.agentic.runner import SANDBOX_CPUS, SANDBOX_DISK_MB, SANDBOX_MEMORY_MB
 from experiments.seed_rollouts.autobalance.autoscaler import (
     DEFAULT_CONFIG,
@@ -97,10 +97,15 @@ class Route:
     handoff: bool = False
     sandbox_account: str | None = None
     canary: bool = False
+    queue_receipt: str | None = None
 
     @property
     def prefix(self) -> str:
         return f"feeder-{self.name}-"
+
+    @property
+    def queue_key(self) -> str:
+        return self.name if self.queue_receipt else self.teacher
 
 
 @dataclass(frozen=True)
@@ -120,6 +125,8 @@ class StreamDecision:
 @dataclass(frozen=True)
 class QueueRunway:
     queue: str
+    root: str
+    coverage_receipt: str
     sources: tuple[str, ...]
     source_pins: tuple[SourcePin, ...]
     unclaimed: int
@@ -395,22 +402,37 @@ def reconcile_queues(
 ) -> dict[str, QueueRunway]:
     """Read approved queue runway and publish a pending manifest when work runs low."""
     feeder = config["feeder"]
-    queue_root = config["queue_root"]
-    coverage = json.loads(StoragePath(feeder["coverage_receipt"]).read_text())
+    shared_receipt = feeder["coverage_receipt"]
+    shared_coverage = (
+        json.loads(StoragePath(shared_receipt).read_text()) if any(not r.queue_receipt for r in routes) else {}
+    )
+    queue_routes: dict[str, list[Route]] = {}
+    for route in routes:
+        queue_routes.setdefault(route.queue_key, []).append(route)
     queue_reports: dict[str, QueueRunway] = {}
-    for teacher in dict.fromkeys(route.teacher for route in routes):
+    for queue_key, assignments in queue_routes.items():
+        route = assignments[0]
+        teacher = route.teacher
         entry = feeder["queues"][teacher]
+        coverage_receipt = route.queue_receipt or shared_receipt
+        coverage = json.loads(StoragePath(coverage_receipt).read_text()) if route.queue_receipt else shared_coverage
+        queue_root = coverage["queue"] if route.queue_receipt else config["queue_root"]
         queue = TeacherQueue(queue_root, entry["queue"])
         if not queue.has_plan():
             logger.warning("Teacher %s has no published queue", teacher)
             continue
-        proof = coverage[queue.teacher]
-        if queue.plan.digest != proof["digest"]:
-            raise ValueError(f"Coverage receipt does not match the active base queue for {teacher}")
-        covered = frozenset(proof["covered_shards"])
-        backlog = tuple(ApprovedManifest(**item) for item in entry["backlog"])
-        published = {plan.release: plan.source for plan in queue.appended_plans()}
-        sources = (*entry["sources"], *(item.source for item in backlog if published.get(item.release) == item.manifest))
+        covered = covered_queue_shards(queue, coverage, route.cluster)
+        if route.queue_receipt:
+            sources = (coverage["source"],)
+            backlog = ()
+            published = {}
+        else:
+            backlog = tuple(ApprovedManifest(**item) for item in entry["backlog"])
+            published = {plan.release: plan.source for plan in queue.appended_plans()}
+            sources = (
+                *entry["sources"],
+                *(item.source for item in backlog if published.get(item.release) == item.manifest),
+            )
 
         if selected := source_selection[teacher]:
             if missing := selected - set(sources):
@@ -434,7 +456,7 @@ def reconcile_queues(
         queue_report = queue.report(eligible=eligible)
         rate = rates.get(queue.teacher)
         refill = next_refill(backlog, set(published), queue_report.unclaimed_tasks, rate)
-        if refill is not None and any(route.teacher == teacher and route not in handed_off for route in routes):
+        if refill is not None and any(candidate not in handed_off for candidate in assignments):
             publish = {"action": "publish", "teacher": teacher, **asdict(refill)}
             if not dry_run:
                 rows, _ = select_rows(
@@ -452,8 +474,10 @@ def reconcile_queues(
                 publish["receipt"] = asdict(queue.append(rows, release=refill.release, source=refill.manifest))
             record(directory, "actions", publish, dry_run=dry_run)
         hours = queue_report.unclaimed_tasks / rate if rate else None
-        queue_reports[teacher] = QueueRunway(
+        queue_reports[queue_key] = QueueRunway(
             queue.teacher,
+            queue_root,
+            coverage_receipt,
             sources,
             tuple(pins.values()),
             queue_report.unclaimed,
@@ -509,10 +533,8 @@ def run_pass(
     available = headroom.copy()
     discards, org_discards = offline_discards(log, now)
     spiking = {account for account in accounts if org_discards[account] >= DISCARD_SPIKE}
-    queue_root = config["queue_root"]
     feeder = config["feeder"]
     out_root = feeder["out_root"]
-    coverage_uri = feeder["coverage_receipt"]
     active_jobs = [job for state in ACTIVE_STATES for job in client.list_jobs(prefix=f"{parent}/", state=state)]
     all_routes = (Route(**entry) for entry in feeder["routes"])
     jobs = {route: owned_jobs(active_jobs, route, parent) for route in all_routes}
@@ -558,7 +580,7 @@ def run_pass(
     eval_canary_routes = tuple(route for route in routes if eval_canary and route.name in eval_routes)
     eval_admitted = False
     for route in routes:
-        queue_state = queue_reports.get(route.teacher)
+        queue_state = queue_reports.get(route.queue_key)
         load = read_route_load(client, log, route, now)
         observed_saturation = measured_saturation(route, load)
         if observed_saturation is not None:
@@ -651,10 +673,10 @@ def run_pass(
                     route,
                     account,
                     {
-                        "queue_root": queue_root,
+                        "queue_root": queue_state.root,
                         "teacher": queue_state.queue,
                         "out_root": out_root,
-                        "coverage_receipt": coverage_uri,
+                        "coverage_receipt": queue_state.coverage_receipt,
                         "source_pins": [
                             (pin.source, pin.pool_revision, pin.shard_prefix) for pin in queue_state.source_pins
                         ],
@@ -668,6 +690,7 @@ def run_pass(
             {
                 "name": route.name,
                 "teacher": route.teacher,
+                "queue_report": route.queue_key,
                 "cluster": route.cluster,
                 "endpoint": route.endpoint,
                 "streams": len(unfenced),

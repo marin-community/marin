@@ -207,8 +207,10 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-deepseek-west-0830-1",
         "running_per_worker": 16,
-        "concurrency": 6,
-        "sandbox_account": "data"
+        "concurrency": 8,
+        "sandbox_account": "data",
+        "canary": true,
+        "queue_receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-spreadsheet-0032-followup-0100/receipt.json"
       },
       {
         "name": "deepseek-west-0830-2",

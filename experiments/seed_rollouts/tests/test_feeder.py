@@ -205,6 +205,48 @@ def test_source_runway_excludes_old_shard_family_and_pool_revision(tmp_path):
     assert reports["mistral"].unclaimed_tasks == 1
 
 
+def test_dedicated_queue_uses_its_published_plan_and_existing_claims(tmp_path):
+    shared = TeacherQueue(str(tmp_path / "shared"), "mistral")
+    shared.publish([{"shard_id": "base", "source": "base", "task_keys": ["a"]}], release="base", source="base.parquet")
+    base_receipt = tmp_path / "coverage.json"
+    base_receipt.write_text(json.dumps({"mistral": {"digest": shared.plan.digest, "covered_shards": []}}))
+    dedicated = TeacherQueue(str(tmp_path / "dedicated"), "mistral")
+    dedicated.publish(
+        [{"shard_id": "followup", "source": "approved", "task_keys": ["b", "c"]}],
+        release="approved",
+        source="approved.parquet",
+    )
+    receipt_path = tmp_path / "published.json"
+    receipt = {
+        "queue": dedicated.root,
+        "teacher": dedicated.teacher,
+        "region": MISTRAL.cluster,
+        "queue_digest": dedicated.plan.digest,
+        "staged_manifest": "approved.parquet",
+        "source": "approved",
+    }
+    receipt_path.write_text(json.dumps(receipt))
+    assigned = replace(MISTRAL, name="mistral-followup", queue_receipt=str(receipt_path))
+    config = {
+        "queue_root": shared.root,
+        "feeder": {
+            "coverage_receipt": str(base_receipt),
+            "queues": {"mistral": {"queue": "mistral", "sources": ["base"], "backlog": []}},
+        },
+    }
+    held = dedicated.claim_next(owner="/manual/claimant")
+    assert held is not None
+    options = {"dry_run": True, "source_selection": {"mistral": frozenset()}, "lease": None}
+    reports = reconcile_queues(config, (MISTRAL, assigned), set(), {}, StoragePath(str(tmp_path)), **options)
+    assert reports["mistral"].unclaimed_tasks == 1
+    assert reports[assigned.name].leased == 1
+    assert reports[assigned.name].unclaimed_tasks == 0
+
+    receipt_path.write_text(json.dumps({**receipt, "queue_digest": shared.plan.digest}))
+    with pytest.raises(ValueError, match="Publication receipt does not match"):
+        reconcile_queues(config, (MISTRAL, assigned), set(), {}, StoragePath(str(tmp_path)), **options)
+
+
 def test_refill_uses_index_refresh_interval_and_approval_order():
     start = RateSample("2026-12-27T13:30:00+00:00", {"mistral": 2000})
     end = RateSample("2026-12-27T14:00:00+00:00", {"mistral": 2240})
