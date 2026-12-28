@@ -306,15 +306,18 @@ def owned_jobs(jobs: list[JobStatus], route: Route, parent: JobName) -> list[tup
     return sorted(result, key=lambda pair: pair[0].submitted_at.epoch_ms() if pair[0].submitted_at else 0)
 
 
-def canary_history_prefix(
-    parent: JobName, route: Route, account: Account, *, route_canary: bool, eval_canary: bool
-) -> str | None:
-    """Select the prior claimant history that can consume a one-shard admission."""
+def canary_history_prefixes(
+    parent: JobName, route: Route, account: Account, *, route_canary: bool, eval_canary_routes: tuple[Route, ...]
+) -> dict[Route, str]:
+    """Select claimant histories that count against a route or regional EVAL canary."""
+    prefixes = {
+        candidate: f"{parent}/{candidate.prefix}{Account.EVAL}-"
+        for candidate in eval_canary_routes
+        if account is Account.EVAL
+    }
     if route_canary:
-        return f"{parent}/{route.prefix}"
-    if eval_canary and account is Account.EVAL:
-        return f"{parent}/{route.prefix}{account}-"
-    return None
+        prefixes[route] = f"{parent}/{route.prefix}"
+    return prefixes
 
 
 def start_stream(
@@ -552,6 +555,8 @@ def run_pass(
 
     save_reservation()
     route_reports = []
+    eval_canary_routes = tuple(route for route in routes if eval_canary and route.name in eval_routes)
+    eval_admitted = False
     for route in routes:
         queue_state = queue_reports.get(route.teacher)
         load = read_route_load(client, log, route, now)
@@ -588,12 +593,20 @@ def run_pass(
             decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
         if decision.start is not None and max_streams is not None and len(active) >= max_streams:
             decision = StreamDecision("pilot_stream_limit")
-        history_prefix = None
+        claimant_canary = False
         if decision.start is not None:
-            history_prefix = canary_history_prefix(
-                parent, route, decision.start, route_canary=canary or route.canary, eval_canary=eval_canary
+            history = canary_history_prefixes(
+                parent,
+                route,
+                decision.start,
+                route_canary=canary or route.canary,
+                eval_canary_routes=eval_canary_routes,
             )
-            if history_prefix and owned_jobs(client.list_jobs(prefix=history_prefix), route, parent):
+            claimant_canary = bool(history)
+            if (eval_admitted and decision.start is Account.EVAL) or any(
+                owned_jobs(client.list_jobs(prefix=prefix), prior_route, parent)
+                for prior_route, prefix in history.items()
+            ):
                 decision = StreamDecision("canary_submitted")
         for root in decision.fence:
             if not dry_run:
@@ -610,6 +623,8 @@ def run_pass(
             )
         if decision.start is not None and queue_state is not None:
             account = decision.start
+            if eval_canary and account is Account.EVAL:
+                eval_admitted = True
             available[account] -= route.concurrency
             action = {
                 "action": "launch",
@@ -620,7 +635,7 @@ def run_pass(
                 "source_pins": [asdict(pin) for pin in queue_state.source_pins],
                 "account": account,
                 "concurrency": route.concurrency,
-                "canary": history_prefix is not None,
+                "canary": claimant_canary,
                 "leased_before_submit": queue_state.all_leases,
                 "unclaimed_tasks": queue_state.unclaimed_tasks,
                 "reason": decision.reason,
@@ -646,7 +661,7 @@ def run_pass(
                     },
                     queue_state.sources,
                     str(handoff_marker) if route.handoff else None,
-                    canary=history_prefix is not None,
+                    canary=claimant_canary,
                 )
             record(directory, "actions", action, dry_run=dry_run)
         route_reports.append(
@@ -866,7 +881,9 @@ def main() -> None:
     parser.add_argument(
         "--eval-route", action="append", default=[], help="Allow DATA-first EVAL overflow on this route."
     )
-    parser.add_argument("--eval-canary", action="store_true", help="Admit one EVAL claimant for one shard per route.")
+    parser.add_argument(
+        "--eval-canary", action="store_true", help="Admit one EVAL claimant for one shard in this region."
+    )
     parser.add_argument("--hublot-only", action="store_true", help="Sample Hublot without taking claimant routes.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)

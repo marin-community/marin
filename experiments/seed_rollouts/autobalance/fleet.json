@@ -371,8 +371,7 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-muse-west-0830",
         "running_per_worker": 16,
-        "concurrency": 8,
-        "canary": true
+        "concurrency": 8
       }
     ]
   }

@@ -18,7 +18,7 @@ from experiments.seed_rollouts.autobalance.feeder import (
     ApprovedManifest,
     RateSample,
     Route,
-    canary_history_prefix,
+    canary_history_prefixes,
     decide_streams,
     measured_saturation,
     next_refill,
@@ -58,16 +58,22 @@ def test_eval_overflow_keeps_data_first_and_requires_route_approval():
     assert decide_streams(MISTRAL, WEST_LOAD, (), **options, allow_eval=True).start is Account.EVAL
 
 
-def test_eval_canary_keeps_data_admissions_and_ignores_prior_data_claimants():
-    parent = JobName.from_string("/benfeuer/feeder-mistral-west")
+def test_eval_canary_shares_one_admission_across_routes_while_data_continues():
+    parent = JobName.from_string("/benfeuer/feeder-west")
+    muse = replace(MISTRAL, name="muse-west", teacher="muse")
     data = Mock(job_id=parent.child(f"{MISTRAL.prefix}data-123456789abc"), submitted_at=None)
-    eval_job = Mock(job_id=parent.child(f"{MISTRAL.prefix}eval-23456789abcd"), submitted_at=None)
+    eval_job = Mock(job_id=parent.child(f"{muse.prefix}eval-23456789abcd"), submitted_at=None)
+    routes = (MISTRAL, muse)
 
-    assert canary_history_prefix(parent, MISTRAL, Account.DATA, route_canary=False, eval_canary=True) is None
-    prefix = canary_history_prefix(parent, MISTRAL, Account.EVAL, route_canary=False, eval_canary=True)
-    assert prefix is not None
-    history = [job for job in (data, eval_job) if str(job.job_id).startswith(prefix)]
-    assert owned_jobs(history, MISTRAL, parent) == [(eval_job, Account.EVAL)]
+    assert not canary_history_prefixes(parent, MISTRAL, Account.DATA, route_canary=False, eval_canary_routes=routes)
+    prefixes = canary_history_prefixes(parent, MISTRAL, Account.EVAL, route_canary=False, eval_canary_routes=routes)
+    jobs = (data, eval_job)
+    history = [
+        owned
+        for route, prefix in prefixes.items()
+        for owned in owned_jobs([job for job in jobs if str(job.job_id).startswith(prefix)], route, parent)
+    ]
+    assert history == [(eval_job, Account.EVAL)]
 
 
 def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
