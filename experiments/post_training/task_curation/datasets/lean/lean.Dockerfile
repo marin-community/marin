@@ -9,7 +9,7 @@
 # that are already equal, so each one is compared through its own module's matchers, which
 # `unchangedDeps` relies on. Grading runs `lean` directly with the LEAN_PATH recorded here, so it needs
 # neither the network nor Lake.
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 ARG ELAN_VERSION=4.2.4
 ARG ELAN_SHA256_AMD64=42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
 ARG ELAN_SHA256_ARM64=05febd124d84ebf994b2e7479922a5650b1e950c17ae3bd1ddd776b65bb72bf9
@@ -18,7 +18,7 @@ ARG LEAN_TOOLCHAIN=leanprover/lean4:v4.34.1
 ARG PRIME_ENVS_COMMIT=15e4e9d2f7d52d8d725a2668e483cf51a067e5ba
 ENV ELAN_HOME=/opt/elan
 ENV PATH=/opt/elan/bin:$PATH
-RUN case "${TARGETARCH}" in \
+RUN case "${TARGETARCH:-amd64}" in \
       amd64) elan_triple="x86_64-unknown-linux-gnu"; elan_sha256="${ELAN_SHA256_AMD64}" ;; \
       arm64) elan_triple="aarch64-unknown-linux-gnu"; elan_sha256="${ELAN_SHA256_ARM64}" ;; \
       *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
