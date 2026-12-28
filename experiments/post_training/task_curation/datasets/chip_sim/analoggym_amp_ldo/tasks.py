@@ -140,7 +140,7 @@ def license_receipt() -> LicenseReceipt:
 
 def _files(archive: StoragePath, names: tuple[str, ...]) -> dict[str, str]:
     found: dict[str, str] = {}
-    with TemporaryDirectory(prefix="analoggym-") as root:
+    with TemporaryDirectory(prefix="analoggym-") as _root:
         with archive.open("rb") as handle, tarfile.open(fileobj=handle, mode="r|gz") as tar:
             for member in tar:
                 if not member.isfile():

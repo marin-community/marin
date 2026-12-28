@@ -216,12 +216,8 @@ def _canvas(text: str, nodes: list[dict[str, list[object]]]) -> tuple[float, flo
             corners = [tuple(float(value) for value in pair[:2]) for pair in pairs if len(pair) >= 2]
             if len(corners) >= 2:
                 return corners[1][0] - corners[0][0], corners[1][1] - corners[0][1]
-    edges = [
-        _float(_attributes(node), "x", 0.0) + _float(_attributes(node), "width", 0.0) for node in nodes
-    ]
-    tops = [
-        _float(_attributes(node), "y", 0.0) + _float(_attributes(node), "height", 0.0) for node in nodes
-    ]
+    edges = [_float(_attributes(node), "x", 0.0) + _float(_attributes(node), "width", 0.0) for node in nodes]
+    tops = [_float(_attributes(node), "y", 0.0) + _float(_attributes(node), "height", 0.0) for node in nodes]
     width, height = max(edges, default=0.0), max(tops, default=0.0)
     if width <= 0 or height <= 0:
         raise NetlistError("The netlist declares no floorplan bounding box")
@@ -238,12 +234,10 @@ def read_netlist(text: str, design: str) -> Netlist:
     macros: list[Macro] = []
     ports: list[Port] = []
     pins: list[Pin] = []
-    kinds: dict[str, str] = {}
     for index, node in enumerate(nodes):
         name = str(_one(node, "name") or f"node{index}")
         attributes = _attributes(node)
         kind = str(attributes.get("type", "")).upper()
-        kinds[name] = kind
         if kind in MACRO_KINDS:
             macros.append(Macro(name, _float(attributes, "width"), _float(attributes, "height")))
         elif kind in PORT_KINDS:
@@ -408,7 +402,6 @@ def shelf_placement(netlist: Netlist) -> dict[str, Placed]:
 
 def _incident(netlist: Netlist) -> dict[str, list[tuple[str, float, float, float]]]:
     """Each macro's incident net endpoints: the other endpoint, the pin offset, and the weight."""
-    macros = _macro_index(netlist)
     owner = {pin.name: pin for pin in netlist.pins}
     incident: dict[str, list[tuple[str, float, float, float]]] = {macro.name: [] for macro in netlist.macros}
     for source, target, weight in netlist.nets:
@@ -421,9 +414,9 @@ def _incident(netlist: Netlist) -> dict[str, list[tuple[str, float, float, float
 
 
 def reference_placement(netlist: Netlist) -> dict[str, Placed]:
-    """The reference answer: the cheapest of a connectivity-ordered placement and a swapped shelf.
+    """The cheapest of the shelf packing, a connectivity-ordered placement and a swapped shelf.
 
-    Both candidates are legal by construction and neither is scored against the released starting
+    Every candidate is legal by construction and none is scored against the released starting
     coordinates, so the target the converter records compares like with like: a submission has to
     beat a placement that already orders macros by connectivity or swaps equal-sized macros toward
     shorter nets.
@@ -463,7 +456,6 @@ def _greedy_placement(netlist: Netlist) -> dict[str, Placed]:
 def _swapped_placement(netlist: Netlist) -> dict[str, Placed]:
     """Swap equal-sized macros of the shelf packing while the swaps shorten the nets."""
     placement = shelf_placement(netlist)
-    macros = _macro_index(netlist)
     pairs = [
         (first.name, second.name)
         for index, first in enumerate(netlist.macros)

@@ -21,7 +21,6 @@ MIN_DIMENSION = 0.15
 """Microns; the smallest width or length any sky130 device accepts in these tests."""
 MAX_DIMENSION = 100.0
 MAX_MULTIPLIER = 2000
-SUPPLY_VOLTAGE = 1.8
 
 
 class SizingError(ValueError):

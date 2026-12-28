@@ -23,12 +23,11 @@ from pathlib import Path
 
 sys.path.insert(0, "/tests")
 
-from sizing import (  # noqa: E402
+from sizing import (
     SIZES_FILE,
     SizingError,
     Spec,
     Variable,
-    parse_variables,
     read_measurements,
     render_variables,
     rewrite_testbench,
@@ -96,10 +95,10 @@ def grade(config: dict) -> tuple[float, dict]:
             if (simulations / name).is_file()
         }
         measurements = read_measurements(config["topology"], files)
-    except (SizingError, subprocess.TimeoutExpired) as error:
+    except SizingError as error:
         return 0.0, {"reason": str(error)}
-    except (OSError, ValueError) as error:
-        return 0.0, {"reason": f"{type(error).__name__}: {error}"}
+    except subprocess.TimeoutExpired:
+        return 0.0, {"reason": f"ngspice did not finish within {NGSPICE_TIMEOUT} s"}
     reward, ratios = score(measurements, specs)
     return reward, {"measurements": measurements, "ratios": ratios, "ngspice_tail": log.splitlines()[-5:]}
 

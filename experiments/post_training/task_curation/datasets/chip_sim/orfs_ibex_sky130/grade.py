@@ -24,13 +24,13 @@ from pathlib import Path
 
 sys.path.insert(0, "/tests")
 
-from flow import FlowError, drc_violations, final_metrics, lvs_matches, score  # noqa: E402
+from flow import DESIGN_DIRECTORY, FlowError, drc_violations, final_metrics, lvs_matches, score
 
 CONFIG = Path("/tests/config.json")
 SUBMISSION = Path("/app/design")
 WORK = Path("/tmp/orfs-work")
 ORFS = Path(os.environ.get("ORFS_ROOT", "/opt/orfs"))
-NICKNAME = "chip_layout_task"
+NICKNAME = DESIGN_DIRECTORY
 VARIANT = "task"
 FLOW_TIMEOUT = 7200
 
@@ -55,9 +55,7 @@ def _overlay(config: dict) -> tuple[Path, Path]:
 
 def _run(flow: Path, design_config: Path) -> subprocess.CompletedProcess:
     environment = dict(os.environ)
-    environment["PATH"] = (
-        f"{ORFS}/flow:{ORFS}/tools/install/OpenROAD/bin:{ORFS}/.venv/bin:{environment.get('PATH', '')}"
-    )
+    environment["PATH"] = f"{ORFS}/flow:{ORFS}/tools/install/OpenROAD/bin:{ORFS}/.venv/bin:{environment.get('PATH', '')}"
     return subprocess.run(
         [
             "make",
@@ -98,8 +96,8 @@ def grade(config: dict) -> tuple[float, dict]:
     try:
         flow, design_config = _overlay(config)
         completed = _run(flow, design_config)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return 0.0, {"reason": f"{type(error).__name__}: {error}"}
+    except subprocess.TimeoutExpired:
+        return 0.0, {"reason": f"the flow did not finish within {FLOW_TIMEOUT} s"}
     platform = config["platform"]
     reports = _reports(flow, platform)
     report = {

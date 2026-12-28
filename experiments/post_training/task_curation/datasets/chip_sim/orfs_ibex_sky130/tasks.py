@@ -10,6 +10,7 @@ change, and scores the run's worst slack, cell area and total power against the 
 design sources come from the ORFS pin the grader image builds.
 """
 
+import json
 import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -37,6 +38,7 @@ from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, requ
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.datasets.chip_sim.orfs_ibex_sky130 import flow
 from experiments.post_training.task_curation.datasets.environments import CHIP_LAYOUT_ENVIRONMENT
 from experiments.post_training.task_curation.pipeline import CurationRecipe, UrlSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -58,8 +60,11 @@ PLATFORM = "sky130hd"
 SOURCE_TREE = "flow/designs/src/ibex_sv"
 GRADE_SCRIPT = grade_script(HERE / "grade.py", *shipped_files(HERE, "flow.py"))
 GRADER_TIMEOUT = 7200.0
-DESIGN_DIRECTORY = "chip_layout_task"
-REWARD = "0.6 x timing + 0.25 x area + 0.15 x power, 0 unless the flow finishes with clean DRC and LVS"
+DESIGN_DIRECTORY = flow.DESIGN_DIRECTORY
+REWARD = (
+    f"{flow.TIMING_WEIGHT} x timing + {flow.AREA_WEIGHT} x area + {flow.POWER_WEIGHT} x power, "
+    "0 unless the flow finishes with clean DRC and LVS"
+)
 
 CONFIG_MK = """export DESIGN_NAME = {design_name}
 export DESIGN_NICKNAME = {directory}
@@ -168,9 +173,7 @@ def read_archive(path: StoragePath, _context: ConversionContext) -> Iterator[dic
             "design_name": block.design_name,
             "period_ns": block.period_ns,
             "platform": PLATFORM,
-            "config_mk": CONFIG_MK.format(
-                design_name=block.design_name, platform=PLATFORM, directory=DESIGN_DIRECTORY
-            ),
+            "config_mk": CONFIG_MK.format(design_name=block.design_name, platform=PLATFORM, directory=DESIGN_DIRECTORY),
             "constraint_sdc": CONSTRAINT_SDC.format(period=block.period_ns),
             "targets": block.targets,
             "notes": block.notes,
@@ -210,6 +213,10 @@ A finished run is scored on:
 """
 
 
+def _json(value: Any) -> bytes:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
 def convert(row: RawRow, context: ConversionContext) -> TaskCompendiumSpec | ImportRejection:
     payload = dict(row.data)
     block = str(payload.get("block") or "")
@@ -239,12 +246,6 @@ def convert(row: RawRow, context: ConversionContext) -> TaskCompendiumSpec | Imp
         ),
         tags=("rlvr", "single-turn", "chip-layout", "physical-design", "openroad", block),
     )
-
-
-def _json(value: Any) -> bytes:
-    import json
-
-    return json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:

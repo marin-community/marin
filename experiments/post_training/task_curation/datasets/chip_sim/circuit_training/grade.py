@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, "/tests")
 
-from placement import Macro, Netlist, NetlistError, Pin, Port, cost, parse_placement, reward  # noqa: E402
+from placement import Macro, Netlist, NetlistError, Pin, Port, cost, parse_placement, reward
 
 CONFIG = Path("/tests/config.json")
 PLACEMENT = Path("/app/placement.csv")
@@ -33,9 +33,7 @@ def _netlist(config: dict) -> Netlist:
         height=float(config["canvas"][1]),
         macros=tuple(Macro(item["name"], float(item["width"]), float(item["height"])) for item in config["macros"]),
         ports=tuple(Port(item["name"], float(item["x"]), float(item["y"])) for item in config["ports"]),
-        pins=tuple(
-            Pin(item["name"], item["macro"], float(item["dx"]), float(item["dy"])) for item in config["pins"]
-        ),
+        pins=tuple(Pin(item["name"], item["macro"], float(item["dx"]), float(item["dy"])) for item in config["pins"]),
         nets=tuple((source, target, float(weight)) for source, target, weight in config["nets"]),
     )
 

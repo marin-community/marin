@@ -14,6 +14,11 @@ from __future__ import annotations
 
 import re
 
+DESIGN_DIRECTORY = "chip_layout_task"
+"""The design directory the grader writes the task's configuration into, below the platform."""
+TIMING_WEIGHT = 0.6
+AREA_WEIGHT = 0.25
+POWER_WEIGHT = 0.15
 WNS = re.compile(r"worst slack max\s+(-?[0-9.]+)")
 TNS = re.compile(r"tns max\s+(-?[0-9.eE+]+)")
 AREA = re.compile(r"Design area\s+([0-9.]+)\s+u\^2")
@@ -62,8 +67,3 @@ def score(metrics: dict[str, float], targets: dict[str, float], period_ns: float
     ratios = {"timing": timing, "area": area, "power": power}
     total = TIMING_WEIGHT * timing + AREA_WEIGHT * area + POWER_WEIGHT * power
     return total, ratios
-
-
-TIMING_WEIGHT = 0.6
-AREA_WEIGHT = 0.25
-POWER_WEIGHT = 0.15

@@ -57,7 +57,6 @@ SOURCE_ID = source_identifier(SourceOrigin.GOOGLE_RESEARCH, DATASET, "macro-plac
 VERSION = "2026.12.28.1"
 DESIGN = "macro_tiles_10x10"
 NETLIST = f"circuit_training/environment/test_data/{DESIGN}/netlist.pb.txt"
-TASK_FILE = placement.PLACEMENT_FILE
 GRADE_SCRIPT = grade_script(HERE / "grade.py", *shipped_files(HERE, "placement.py"))
 GRADER_TIMEOUT = 300.0
 
@@ -100,7 +99,7 @@ def license_receipt() -> LicenseReceipt:
 
 
 def _netlist_text(archive: StoragePath) -> str:
-    with TemporaryDirectory(prefix="circuit-training-") as root:
+    with TemporaryDirectory(prefix="circuit-training-") as _root:
         with archive.open("rb") as handle, tarfile.open(fileobj=handle, mode="r|gz") as tar:
             for member in tar:
                 if member.isfile() and member.name.endswith(NETLIST):
@@ -121,9 +120,7 @@ def _payload(netlist: placement.Netlist, objective: Objective) -> dict[str, Any]
         "canvas": [netlist.width, netlist.height],
         "macros": [{"name": macro.name, "width": macro.width, "height": macro.height} for macro in netlist.macros],
         "ports": [{"name": port.name, "x": port.x, "y": port.y} for port in netlist.ports],
-        "pins": [
-            {"name": pin.name, "macro": pin.macro, "dx": pin.dx, "dy": pin.dy} for pin in netlist.pins
-        ],
+        "pins": [{"name": pin.name, "macro": pin.macro, "dx": pin.dx, "dy": pin.dy} for pin in netlist.pins],
         "nets": [[source, target_name, weight] for source, target_name, weight in netlist.nets],
         "weights": list(objective.weights),
         "baseline": baseline.total,
@@ -142,18 +139,17 @@ def read_archive(path: StoragePath, _context: ConversionContext) -> Iterator[dic
 
 
 def _prompt(payload: dict[str, Any]) -> str:
-    macros = "\n".join(
-        f"- `{macro['name']}`: {macro['width']} x {macro['height']} um" for macro in payload["macros"]
-    )
+    netlist_file, placement_file = placement.NETLIST_FILE, placement.PLACEMENT_FILE
+    macros = "\n".join(f"- `{macro['name']}`: {macro['width']} x {macro['height']} um" for macro in payload["macros"])
     ports = ", ".join(f"`{port['name']}` at ({port['x']}, {port['y']})" for port in payload["ports"])
     return f"""Place the {len(payload["macros"])} macros of the `{payload["design"]}` floorplan.
 
 The canvas is {payload["canvas"][0]:.1f} x {payload["canvas"][1]:.1f} um. Every coordinate is the
 macro's lower-left corner in microns. Macros must stay inside the canvas and must not overlap each
 other or the fixed ports ({ports}). The nets between macros and ports are given in
-`/app/netlist.json` as `[source, target, weight]` rows.
+`{netlist_file}` as `[source, target, weight]` rows.
 
-Write `/app/placement.csv` with the header `name,x,y` and one row per macro:
+Write `{placement_file}` with the header `name,x,y` and one row per macro:
 
 {macros}
 

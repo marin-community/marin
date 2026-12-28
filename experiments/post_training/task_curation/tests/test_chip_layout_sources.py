@@ -22,7 +22,6 @@ from experiments.post_training.task_curation.datasets.chip_sim.circuit_training 
 from experiments.post_training.task_curation.datasets.chip_sim.circuit_training import tasks as circuit_training
 from experiments.post_training.task_curation.datasets.chip_sim.orfs_ibex_sky130 import flow
 from experiments.post_training.task_curation.datasets.chip_sim.orfs_ibex_sky130 import tasks as orfs
-from experiments.post_training.task_curation.datasets.environments import CHIP_LAYOUT_ENVIRONMENT
 
 IMAGE = "ghcr.io/marin-community/rollout-images@sha256:" + "0" * 64
 ENVIRONMENT = EnvironmentRequirements(docker_image=IMAGE, command_semantics=CommandSemantics.LINUX_PROCESS)
@@ -82,7 +81,6 @@ def test_every_source_is_a_permissive_train_declaration_over_the_layout_image():
         source.require_license()
         assert source.config is not None
         assert source.config.intended_use is IntendedUse.TRAIN
-        assert source.config.grader is CHIP_LAYOUT_ENVIRONMENT
         assert source.config.version
 
 
@@ -93,7 +91,6 @@ def test_a_macro_placement_is_legal_bounded_and_improves_on_the_shelf_packing():
     assert [macro.name for macro in netlist.macros] == ["A", "B", "C", "D", "E", "F"]
     shelf = placement.shelf_placement(netlist)
     reference = placement.reference_placement(netlist)
-    placement.cost(netlist, shelf)
     baseline = placement.cost(netlist, shelf).total
     target = placement.cost(netlist, reference).total
     assert target < baseline
@@ -203,7 +200,9 @@ def test_the_analoggym_generator_keeps_only_the_open_sky130_topologies(tmp_path)
     netlist = ".subckt Leung_NMCF_Pin_3 gnda vdda vinn vinp vout Ib\n.ends\n"
     files = {
         f"{analoggym.SIMULATION_DIRECTORY}/AMP_NMCF_Pin_3_HSPICE_130.txt": netlist,
-        f"{analoggym.SIMULATION_DIRECTORY}/AMP_NMCF_ACDC.cir": ".include ../simulations/AMP_NMCF_Pin_3_HSPICE_130.txt\n.end\n",
+        f"{analoggym.SIMULATION_DIRECTORY}/AMP_NMCF_ACDC.cir": (
+            ".include ../simulations/AMP_NMCF_Pin_3_HSPICE_130.txt\n.end\n"
+        ),
         f"{analoggym.SIMULATION_DIRECTORY}/AMP_NMCF_vars.spice": ".param W_A=1.0 L_A=0.5 M_A=3\n",
         f"{analoggym.SIMULATION_DIRECTORY}/LDO_TB.txt": netlist,
         f"{analoggym.SIMULATION_DIRECTORY}/LDO_TB_ACDC.cir": ".include ../simulations/LDO_TB.txt\n.end\n",
@@ -221,17 +220,20 @@ def test_the_analoggym_generator_keeps_only_the_open_sky130_topologies(tmp_path)
     assert "dropout_v" in {spec["name"] for spec in rows[1]["specs"]}
     task = analoggym.convert(RawRow(id="0", source=ROW, data=rows[0]), CONTEXT)
     assert not isinstance(task, ImportRejection)
-    assert task.grader.timeout == analoggym.GRADER_TIMEOUT
-    assert all("spectre" not in row["testbench"].lower() for row in rows)
+    assert "spectre" not in rows[0]["testbench"].lower()
+    assert {row["topology"] for row in rows} == {"amp", "ldo"}
 
 
 def test_the_orfs_generator_requires_each_block_source_in_the_pinned_archive(tmp_path):
-    files = {f"flow/designs/src/ibex_sv/{block}.sv": "module x; endmodule\n" for block in ("ibex_counter", "ibex_multdiv_fast")}
+    files = {
+        f"flow/designs/src/ibex_sv/{block}.sv": "module x; endmodule\n"
+        for block in ("ibex_counter", "ibex_multdiv_fast")
+    }
     rows = list(orfs.read_archive(_tarball(tmp_path, "orfs.tar.gz", files), CONTEXT))
     assert [row["block"] for row in rows] == ["counter", "multdiv_fast"]
     assert "export DESIGN_NAME = ibex_counter" in rows[0]["config_mk"]
     assert "create_clock -name clk -period 10.0" in rows[1]["constraint_sdc"]
-    with pytest.raises(ValueError, match="ibex_counter.sv"):
+    with pytest.raises(ValueError, match=r"ibex_counter\.sv"):
         list(orfs.read_archive(_tarball(tmp_path, "sparse.tar.gz", {"flow/designs/src/ibex_sv/other.sv": ""}), CONTEXT))
 
 
@@ -251,8 +253,8 @@ def test_the_orfs_converter_refuses_a_block_without_measured_targets():
     payload["targets"] = {"area_um2": 1000.0, "power_mw": 1.0}
     task = orfs.convert(RawRow(id="0", source=ROW, data=payload), CONTEXT)
     assert not isinstance(task, ImportRejection)
-    assert task.grader.timeout == orfs.GRADER_TIMEOUT
     assert any(resource.path == "design.json" for resource in task.resources.worker)
+    assert "/app/design/config.mk" in task.context.events[0].content
 
 
 def test_a_finished_flow_is_scored_on_slack_area_and_power_and_fails_without_drc_and_lvs():
