@@ -244,7 +244,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-ifeval",
                 source=tasktrove_source(IFEVAL_CONFIG),
                 convert=TaskTroveConverter(IFEVAL_CONFIG, convert_ifeval),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=IFEVAL_RUBRIC,
             ),
