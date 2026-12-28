@@ -206,14 +206,8 @@ def print_report(results: list[dict]) -> None:
         (entry.get("replay") or {}).get("reason") or ("no_answer" if not entry["has_answer"] else "no_reason")
         for entry in crawlshark
     )
-    replay_reason = collections.Counter((entry.get("replay") or {}).get("reason") or "none" for entry in crawlshark)
     oracle = [entry for entry in crawlshark if entry.get("oracle", {}).get("reward") is not None]
     oracle_reasons = collections.Counter(entry["oracle"].get("reason") for entry in oracle)
-    similarities = [
-        (entry.get("replay") or {}).get("detail", {}).get("similarity")
-        for entry in crawlshark
-        if ((entry.get("replay") or {}).get("detail") or {}).get("similarity") is not None
-    ]
     failures = [
         (entry.get("replay") or {}).get("detail", {}).get("similarity")
         for entry in crawlshark

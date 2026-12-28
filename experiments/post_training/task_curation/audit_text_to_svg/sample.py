@@ -20,6 +20,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 import fsspec
+import pyarrow.parquet as pq
 from finestore.reader import ReadView
 from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, RolloutAttempt
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -277,8 +278,6 @@ def describe_task(task: dict) -> dict:
 
 def corpus_specs(filesystem, task_ids: set[str]) -> dict[str, dict]:
     """TaskSpecs from the graded corpus parquet, for rows whose archive carries no TaskSpec."""
-    from pyarrow import parquet as pq
-
     specs: dict[str, dict] = {}
     with filesystem.open(CORPUS_PARQUET.removeprefix("s3://"), "rb") as handle:
         parquet = pq.ParquetFile(handle)
@@ -391,11 +390,9 @@ def main() -> None:
     pool = scan_campaign(archives)
     print(f"dropped_without_sample={dict(DROPPED)}", flush=True)
     chosen = select(pool)
-    print(
-        f"selected={len(chosen)} by_source={dict(collections.Counter(source_of(row['task_id']) for row in chosen))}"
-        f" teachers={dict(collections.Counter(row['teacher'] for row in chosen if source_of(row['task_id']) == CRAWLSHARK))}",
-        flush=True,
-    )
+    by_source = collections.Counter(source_of(row["task_id"]) for row in chosen)
+    by_teacher = collections.Counter(row["teacher"] for row in chosen if source_of(row["task_id"]) == CRAWLSHARK)
+    print(f"selected={len(chosen)} by_source={dict(by_source)} teachers={dict(by_teacher)}", flush=True)
     by_archive: dict[str, list[dict]] = collections.defaultdict(list)
     for row in chosen:
         by_archive[row["archive"]].append(row)
@@ -422,7 +419,11 @@ def main() -> None:
     with filesystem.open(OUTPUT.removeprefix("s3://"), "wb") as handle:
         handle.write(("\n".join(lines) + "\n").encode())
     summary = collections.Counter(
-        f"{source_of(record['task_id'])}|{record['teacher']}|{'pass' if record['pass'] else ('fail' if record['graded'] else 'ungraded')}"
+        "{}|{}|{}".format(
+            source_of(record["task_id"]),
+            record["teacher"],
+            "pass" if record["pass"] else ("fail" if record["graded"] else "ungraded"),
+        )
         for record in records
     )
     print("SAMPLE_SUMMARY " + json.dumps(dict(sorted(summary.items())), indent=1))
