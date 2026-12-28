@@ -417,6 +417,12 @@ def test_loom_workflow_change_runs_the_iac_suite(tmp_path: Path, path: str) -> N
     assert scopes_in(select_matrix([path], tmp_path)) == {"iac"}
 
 
+def test_native_llama_script_change_selects_levanter(tmp_path: Path) -> None:
+    write(tmp_path, "lib/levanter/tests/test_native_llama_core.py", "def test_forward(): pass\n")
+    matrix = select_matrix(["lib/levanter/scripts/check_native_llama.py"], tmp_path)
+    assert scopes_in(matrix) == {"levanter"}
+
+
 def test_every_github_file_read_by_loom_tests_selects_the_iac_suite() -> None:
     loom_tests = Path(__file__).resolve().parents[3] / "infra/loom/tests"
     read_paths = {match for test_file in loom_tests.glob("*.py") for match in GITHUB_FILE.findall(test_file.read_text())}
@@ -645,6 +651,22 @@ def test_verifier_change_selects_library_and_dependent_marin_tests(tmp_path: Pat
     assert leg_paths(matrix, "marin") == ["tests/test_verifier.py"]
     verifier_leg = next(leg for leg in matrix if leg.package == "marin-verifyit")
     assert verifier_leg.extras == "--extra all"
+
+
+def test_verifier_source_change_selects_the_grader_interpreter_sweep(tmp_path: Path) -> None:
+    # The sweep imports every verifyit module at run time; no import edge reaches it from a grading mode.
+    write(tmp_path, "lib/verifyit/src/verifyit/__init__.py")
+    write(tmp_path, "lib/verifyit/src/verifyit/modes/__init__.py")
+    write(tmp_path, "lib/verifyit/src/verifyit/modes/ifeval.py", "PATTERN = 'x'\n")
+    write(tmp_path, "lib/verifyit/tests/test_grader_interpreters.py", "import verifyit\n\ndef test_sweep(): ...\n")
+    write(tmp_path, "lib/verifyit/tests/test_grade.py", "import verifyit.modes.ifeval\n\ndef test_grade(): ...\n")
+
+    matrix = select_matrix(["lib/verifyit/src/verifyit/modes/ifeval.py"], tmp_path)
+
+    assert leg_paths(matrix, "verifyit") == [
+        "lib/verifyit/tests/test_grade.py",
+        "lib/verifyit/tests/test_grader_interpreters.py",
+    ]
 
 
 @pytest.mark.parametrize("run_all_tests", [False, True])

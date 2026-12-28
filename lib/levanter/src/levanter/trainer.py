@@ -41,8 +41,6 @@ import numpy as np
 from draccus import field
 from haliax import Axis
 from haliax.partitioning import ResourceMapping, named_jit
-from haliax.quantization import QuantizationConfig
-from haliax.types import Scalar
 from jax.experimental import multihost_utils
 from jax.sharding import AxisType, Mesh, PartitionSpec
 from jax.tree_util import register_dataclass
@@ -84,7 +82,9 @@ from levanter.data.dataset import AsyncDataset
 from levanter.data.loader import DataLoader
 from levanter.data.loader import _round_to_nearest_multiple
 from levanter.distributed import DistributedConfig
-from levanter.grad_accum import microbatched, microbatched_arrays
+from levanter.grad_accum import microbatched_arrays
+from levanter.named_grad_accum import microbatched
+from levanter.quantization import QuantizationConfig, quantize_linear_layers
 from levanter.metrics import Metric, auto_metric_from_name, unwrap_metrics
 from levanter.optim.model_averaging import ModelAveragingConfig
 from levanter.schedule import BatchSchedule, IntSchedule, ScheduleStep, distinct_values, value_at_step
@@ -97,13 +97,27 @@ from levanter.utils.hardware_topology import hardware_topology_summary
 from levanter.utils.jax_utils import zeros_like_tree
 from levanter.utils.mesh import MeshConfig, create_mesh_from_axis_specs
 from levanter.utils.tree_utils import inference_mode
-from levanter.utils.types import ComputeLossFunction, FilterSpec, LossAux, loss_aux
+from levanter.utils.types import FilterSpec, LossAux, LossMetrics, Scalar, loss_aux
 
 logger = pylogging.getLogger(__name__)
 
 X = TypeVar("X")  # Input
 M = TypeVar("M")  # Model
 S = TypeVar("S", bound=TrainerState)  # State
+
+
+class ComputeLossFunction[Model, Input](Protocol):
+    """Loss function accepted by the Trainer for named and raw models."""
+
+    def __call__(
+        self,
+        model: Model,
+        *inputs: Input,
+        reduction: hax.ReductionFunction | None = ...,
+        reduction_axis: hax.AxisSelection | None = None,
+        **kwargs,
+    ) -> Scalar | hax.NamedArray | tuple[Scalar | hax.NamedArray, LossMetrics | LossAux[LossMetrics]]: ...
+
 
 DEFAULT_JAX_CONFIG: Dict[str, JsonAtom] = {
     "jax_threefry_partitionable": True,
@@ -638,7 +652,11 @@ class Trainer:
                 key=training_key,
                 is_trainable=is_trainable,
                 mp=self.mp,
-                quantization=self.config.quantization,
+                quantize=(
+                    partial(quantize_linear_layers, config=self.config.quantization)
+                    if self.config.quantization is not None
+                    else None
+                ),
                 model_averaging=self.config.model_averaging,
             )
             return state

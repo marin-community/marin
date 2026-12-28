@@ -137,10 +137,22 @@ def grant_read_on_connection(connection: Connection, schema: str, role: str) -> 
     connection.execute(text(f'ALTER DEFAULT PRIVILEGES IN SCHEMA "{schema}" GRANT SELECT ON SEQUENCES TO "{role}"'))
 
 
-def engine_for(spec: DatabaseSpec, app: str) -> Engine:
+def revoke_read_on_connection(connection: Connection, schema: str, role: str) -> None:
+    """Revoke existing and future read privileges for ``role`` in ``schema`` within a caller transaction."""
+    connection.execute(text(f"SET LOCAL lock_timeout = '{GRANT_LOCK_TIMEOUT}'"))
+    connection.execute(text(f'ALTER DEFAULT PRIVILEGES IN SCHEMA "{schema}" REVOKE SELECT ON TABLES FROM "{role}"'))
+    connection.execute(text(f'ALTER DEFAULT PRIVILEGES IN SCHEMA "{schema}" REVOKE SELECT ON SEQUENCES FROM "{role}"'))
+    connection.execute(text(f'REVOKE SELECT ON ALL TABLES IN SCHEMA "{schema}" FROM "{role}"'))
+    connection.execute(text(f'REVOKE SELECT ON ALL SEQUENCES IN SCHEMA "{schema}" FROM "{role}"'))
+    connection.execute(text(f'REVOKE USAGE ON SCHEMA "{schema}" FROM "{role}"'))
+
+
+def engine_for(spec: DatabaseSpec, app: str, *, create_schema: bool = True) -> Engine:
     """An engine with its own pool whose connections search the app's schema first.
 
-    The schema is created if it does not exist, so the first app to run owns no setup step.
+    When ``create_schema`` is True (the default), the schema is created if it does not exist,
+    so standalone test services own no setup step. Pass ``create_schema=False`` when callers
+    defer schema creation to migration or connect to a read-only replica without DDL access.
     """
     schema = schema_name(app)
     engine = _bare_engine(spec)
@@ -155,8 +167,9 @@ def engine_for(spec: DatabaseSpec, app: str) -> Engine:
         # rollback undoes the SET and the connection falls back to public.
         dbapi_connection.commit()
 
-    with engine.begin() as conn:
-        conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
+    if create_schema:
+        with engine.begin() as conn:
+            conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
     return engine
 
 

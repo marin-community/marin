@@ -43,11 +43,13 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from taskcompendium.grading_result import GradeResult, Outcome
     from tests.cpu.task_specs import lowered_task, task_input, text_task
 
+    from experiments.post_training.mochi_assets import MOCHI_STEP_400407_EXPORT
     from experiments.post_training.mochi_levanter.learner_process import native_environment
     from experiments.post_training.mochi_levanter.monitoring import policy_metrics
     from experiments.post_training.mochi_levanter.optimizer import learner_optimizer
     from experiments.post_training.mochi_levanter.training_driver import MochiExperiment, MochiTrainer, _identity
     from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup, ordered_actions
+    from experiments.post_training.mochi_levanter.validation import validate_learner
 else:
     pytest.skip("Requires the SkyRL CPU environment", allow_module_level=True)
 
@@ -88,8 +90,8 @@ def test_native_optimizer_preserves_nondefault_recipe_and_rejects_schedule_drift
 
 
 def test_learner_scores_follow_admission_order_across_expert_and_context_shards():
-    # Two short documents fit together, two more packs cross CP boundaries,
-    # and the final EP rank is idle. The middle action is a tool observation.
+    # Two short documents fit together and two more packs cross CP boundaries.
+    # The middle action is a tool observation.
     rows = tuple(
         ReplayRow(np.arange(length), np.array([1, 0, 1]), rollout_logprobs=np.arange(3 * index, 3 * index + 3))
         for index, length in enumerate((4, 4, 6, 8))
@@ -125,6 +127,7 @@ def test_separate_old_scores_keep_learner_drift_distinct_from_rollout_mismatch()
     data = TrainingInputBatch(
         {
             "loss_mask": torch.tensor([[1, 0, 1]]),
+            "response_mask": torch.tensor([[1, 1, 1]]),
             "action_log_probs": torch.tensor([[-2.0, torch.nan, -3.0]]),
             "rollout_logprobs": torch.tensor([[-2.0, torch.nan, -2.0]]),
             "rollout_staleness": torch.tensor([[0, 0, 1]]),
@@ -224,6 +227,41 @@ def driver(tmp_path):
     return trainer
 
 
+def test_mochi_preflight_requires_a_dedicated_group_before_inference(driver, optimizer_config):
+    cfg = driver.cfg
+    placement = cfg.trainer.placement
+    with open_dict(cfg):
+        cfg.trainer.policy.model.source_uri = MOCHI_STEP_400407_EXPORT
+        cfg.trainer.policy.optimizer_config = optimizer_config
+        cfg.trainer.algorithm.use_kl_loss = False
+        placement.colocate_all = False
+        placement.policy_num_nodes = 12
+        placement.policy_num_gpus_per_node = 4
+        cfg.generator.num_inference_engines = 1
+        cfg.generator.inference_engine_tensor_parallel_size = 1
+        cfg.generator.inference_engine_data_parallel_size = cfg.generator.inference_engine_expert_parallel_size = 16
+        cfg.generator.engine_init_kwargs.max_model_len = 262144
+        cfg.generator.engine_init_kwargs.enable_return_routed_experts = True
+        cfg.generator.weight_sync_transport = "expert_block"
+        cfg.generator.expert_block_sync.verify = True
+        cfg.runtime = {"placement": {"policy": {}}}
+
+    with pytest.raises(ValueError, match="whole-host policy bundles"):
+        validate_learner(cfg)
+    placement.policy_strict_spread_pg = True
+    validate_learner(cfg)
+    placement.policy_strict_spread_pg = False
+    cfg.runtime.placement.policy = {"pool": "training"}
+    validate_learner(cfg)
+    cfg.trainer.algorithm.use_entropy_loss = True
+    with pytest.raises(ValueError, match="entropy penalty"):
+        validate_learner(cfg)
+    cfg.trainer.algorithm.use_entropy_loss = False
+    placement.policy_per_gpu_bundles = True
+    with pytest.raises(ValueError, match="whole-host policy bundles"):
+        validate_learner(cfg)
+
+
 @pytest.mark.parametrize("max_steps,expected", [(None, 4), (0, 4), (3, 3), (10, 4)])
 def test_native_policy_uses_resolved_training_schedule(driver, optimizer_config, monkeypatch, max_steps, expected):
     cfg = driver.cfg
@@ -235,7 +273,7 @@ def test_native_policy_uses_resolved_training_schedule(driver, optimizer_config,
         cfg.generator.engine_init_kwargs.max_model_len = 262144
     driver._configure_training_schedule()
     experiment = SimpleNamespace(cfg=cfg, policy_pg=SimpleNamespace(bundle_specs=[{"GPU": 4, "CPU": 4}]))
-    monkeypatch.setattr(LevanterPolicyGroup, "initialize", lambda self: 0)
+    monkeypatch.setattr(LevanterPolicyGroup, "initialize", lambda self: None)
     MochiExperiment.start_policy(experiment, driver)
     assert driver.policy_model.options.total_steps == expected
 
