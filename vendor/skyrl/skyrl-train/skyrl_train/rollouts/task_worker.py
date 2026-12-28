@@ -75,7 +75,7 @@ from skyrl_train.rollouts.activity import ResponseActivity
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
-from skyrl_train.rollouts.workers import WorkerShard, detached_config
+from skyrl_train.rollouts.workers import WorkerShard, detached_config, training_machine_slots_per_worker
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch, propagate_data_sources
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
@@ -933,9 +933,7 @@ class TaskRolloutWorkerSpec:
             concurrent_tasks=int(self.config.trajectory_runner.max_concurrent_tasks),
             sessions=self.sessions,
             shutdown_timeout=float(self.config.trajectory_runner.shutdown_timeout),
-            concurrent_training_machine_tasks=None
-            if machine_task_limit is None
-            else max(1, machine_task_limit // shard.count),
+            concurrent_training_machine_tasks=training_machine_slots_per_worker(machine_task_limit, shard.count),
             agents=agents,
             judge_connection=judge,
             task_health_export=export_path if agents is not None else None,

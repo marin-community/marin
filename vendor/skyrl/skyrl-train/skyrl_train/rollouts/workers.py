@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 from uuid import uuid4
@@ -31,7 +30,6 @@ from skyrl_train.utils.utils import configure_ray_worker_logging
 from skyrl_train.worker_setup import configure_worker_process
 
 _Result = TypeVar("_Result")
-_SANDBOX_CAPACITY_INTERVAL = 1.0
 
 
 class RolloutWorkers(Protocol):
@@ -53,6 +51,11 @@ class WorkerShard:
 
     index: int
     count: int
+
+
+def training_machine_slots_per_worker(total: int | None, worker_count: int) -> int | None:
+    """Divide the sandbox limit using the same capacity in each worker and the dispatcher."""
+    return None if total is None else max(1, total // worker_count)
 
 
 class WorkerRunner(TrajectoryRunner, Protocol):
@@ -164,7 +167,7 @@ class RolloutWorker:
 class RolloutWorkerPool:
     """Rollout worker actors that the trainer uses as its trajectory runner.
 
-    Each training request goes whole to one worker. Sandbox groups use available machine permits,
+    Each training request goes whole to one worker. Sandbox groups reserve their worker's machine permits,
     and other groups use pending request counts. Evaluation uses the same pool and blocks new training submissions.
     Active training requests drain first unless the runner permits overlap. A request fails with
     ``RolloutWorkerStalledError`` when its worker completes nothing for the progress timeout.
@@ -182,11 +185,11 @@ class RolloutWorkerPool:
         self._last_progress: list[float | None] = [None] * resources.num_workers
         self._routing = asyncio.Condition()
         self._eval_session_active = False
-        self._has_machine_limit = (
-            OmegaConf.select(spec.config, "trajectory_runner.max_concurrent_training_machine_tasks") is not None
+        self._machine_slots = training_machine_slots_per_worker(
+            OmegaConf.select(spec.config, "trajectory_runner.max_concurrent_training_machine_tasks"),
+            resources.num_workers,
         )
-        self._machine_free: list[int | None] = []
-        self._next_capacity_sample = 0.0
+        self._reserved_machine_slots = [0] * resources.num_workers
 
     def activity_readers(self) -> list[Callable[[], Awaitable[Snapshot]]]:
         return [actor.response_activity.remote for actor in self._actors]
@@ -302,41 +305,16 @@ class RolloutWorkerPool:
             self._eval_session_active = False
             self._routing.notify_all()
 
-    async def _sample_machine_capacity(self) -> None:
-        async def free_slots(actor: ActorHandle) -> int | None:
-            try:
-                async with asyncio.timeout(_SANDBOX_CAPACITY_INTERVAL):
-                    return (await actor.response_activity.remote()).machine_free
-            except (TimeoutError, ray.exceptions.RayError):
-                return None
-
-        self._machine_free = await asyncio.gather(*(free_slots(actor) for actor in self._actors))
-        self._next_capacity_sample = asyncio.get_running_loop().time() + _SANDBOX_CAPACITY_INTERVAL
-
-    async def _training_worker(self, sandbox_rows: int) -> int:
-        """Choose a worker while holding the routing condition."""
-        while True:
-            await self._routing.wait_for(lambda: not self._eval_session_active and bool(self._actors))
-            if not sandbox_rows:
-                return min(range(len(self._actors)), key=self._pending.__getitem__)
-            if asyncio.get_running_loop().time() >= self._next_capacity_sample:
-                await self._sample_machine_capacity()
-            available = [index for index, free in enumerate(self._machine_free) if free is not None and free > 0]
-            if available:
-                index = max(available, key=lambda worker: (self._machine_free[worker] or 0, -self._pending[worker]))
-                free = self._machine_free[index]
-                assert free is not None
-                # Charge new groups to the snapshot while the worker starts their responses.
-                self._machine_free[index] = max(0, free - sandbox_rows)
-                return index
-            unobserved = [index for index, free in enumerate(self._machine_free) if free is None]
-            if unobserved:
-                return min(unobserved, key=self._pending.__getitem__)
-            # Keep the request in the pool until a worker can start it. The next snapshot
-            # can observe released permits even while all running groups are still open.
-            with suppress(TimeoutError):
-                async with asyncio.timeout_at(self._next_capacity_sample):
-                    await self._routing.wait()
+    def _training_worker(self, machine_slots: int) -> int | None:
+        """Choose an eligible worker while holding the routing condition."""
+        if self._eval_session_active:
+            return None
+        candidates = range(len(self._actors))
+        if not machine_slots:
+            return min(candidates, key=self._pending.__getitem__, default=None)
+        assert self._machine_slots is not None
+        eligible = (index for index in candidates if self._reserved_machine_slots[index] + machine_slots <= self._machine_slots)
+        return min(eligible, key=lambda index: (self._reserved_machine_slots[index], self._pending[index]), default=None)
 
     async def _observed(
         self,
@@ -349,18 +327,18 @@ class RolloutWorkerPool:
         """
         observation = current_rollout_observation()
         phase = _training_phase(request)
-        sandbox_rows = (
-            sum(row.spec.task_machine is not None for row in request.rows)
-            if phase == "train" and self._has_machine_limit
-            else 0
-        )
-        result, timings = await self._dispatch(phase, sandbox_rows, lambda actor: submit(actor, observation is not None))
+        machine_slots = 0
+        if phase == "train" and self._machine_slots is not None:
+            sandbox_rows = sum(row.spec.task_machine is not None for row in request.rows)
+            # A group larger than a worker's capacity runs there in waves.
+            machine_slots = min(sandbox_rows, self._machine_slots)
+        result, timings = await self._dispatch(phase, machine_slots, lambda actor: submit(actor, observation is not None))
         if observation is not None and timings is not None:
             observation.absorb(timings)
         return result
 
     async def _dispatch(
-        self, phase: TrainingPhase, sandbox_rows: int, submit: Callable[[ActorHandle], Awaitable[_Result]]
+        self, phase: TrainingPhase, machine_slots: int, submit: Callable[[ActorHandle], Awaitable[_Result]]
     ) -> _Result:
         async with self._routing:
             if phase == "eval":
@@ -369,16 +347,20 @@ class RolloutWorkerPool:
                 index = min(range(len(self._actors)), key=self._pending.__getitem__)
                 self._eval_dispatch_counts[index] += 1
             else:
-                index = await self._training_worker(sandbox_rows)
+                await self._routing.wait_for(lambda: self._training_worker(machine_slots) is not None)
+                index = self._training_worker(machine_slots)
+                assert index is not None
             loop = asyncio.get_running_loop()
             if self._pending[index] == 0:
                 self._last_progress[index] = loop.time()
             self._pending[index] += 1
+            self._reserved_machine_slots[index] += machine_slots
         try:
             return await self._await_progress(index, submit(self._actors[index]))
         finally:
             async with self._routing:
                 self._pending[index] -= 1
+                self._reserved_machine_slots[index] -= machine_slots
                 if self._pending[index] == 0:
                     self._last_progress[index] = None
                 self._routing.notify_all()
