@@ -396,7 +396,8 @@ VERIFIER_RECEIPT_PATH = f"{VERIFIER_LOG_DIR}/reward.json"
 VERIFIER_REWARD_PATH = f"{VERIFIER_LOG_DIR}/reward.txt"
 VERIFIER_CTRF_PATH = f"{VERIFIER_LOG_DIR}/ctrf.json"
 VERIFIER_UNVERIFIED_REWARD_PATH = f"{VERIFIER_LOG_DIR}/reward.unverified.txt"
-UNVERIFIED_REWARD_MESSAGE = "calibforge: positive reward withheld because the CTRF report executed no tests"
+VERIFIER_UNVERIFIED_RECEIPT_PATH = f"{VERIFIER_LOG_DIR}/reward.unverified.json"
+UNVERIFIED_REWARD_MESSAGE = "calibforge: reward withheld because the CTRF report executed no tests"
 VERIFIER_STDOUT_LOG = f"{VERIFIER_LOG_DIR}/test-stdout.txt"
 VERIFIER_STDOUT_TAIL_BYTES = 12288
 _UNSUPPORTED_BAKE = "requires_offline_bake_support:"
@@ -1066,21 +1067,29 @@ def agent_machine_test_wrapper(
         "  *) printf '%s\\n' \"$reward\" | grep -Eq '^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$'"
         " || receipt=0 ;;\n"
         "esac\n"
-        'if [ "$receipt" -eq 1 ]; then\n'
-        "  total=$(sed -n 's/.*\"tests\": *\\([0-9][0-9]*\\).*/\\1/p'"
-        f" {VERIFIER_CTRF_PATH} 2>/dev/null | head -n 1)\n"
-        '  case "$total" in\n'
-        "    ''|*[!0-9]*) total=0; report=0 ;;\n"
-        "    *) report=1 ;;\n"
-        "  esac\n"
-        # A CTRF report that executed no tests cannot back a positive reward: withhold the
-        # reward so the grade becomes a missing-reward infrastructure error.
-        '  if [ "$report" -eq 1 ] && [ "$total" -eq 0 ] && ! printf \'%s\\n\' "$reward"'
-        " | grep -Eq '^(-.*|0*(\\.0*)?([eE][+-]?[0-9]+)?)$'; then\n"
-        "    receipt=0\n"
-        f"    mv {VERIFIER_REWARD_PATH} {VERIFIER_UNVERIFIED_REWARD_PATH}\n"
+        "ctrf_count() {\n"
+        "  sed -n 's/.*\"'\"$1\"'\": *\\([0-9][0-9]*\\).*/\\1/p'"
+        f" {VERIFIER_CTRF_PATH} 2>/dev/null | head -n 1\n"
+        "}\n"
+        "total=$(ctrf_count tests)\n"
+        'case "$total" in\n'
+        "  ''|*[!0-9]*) total=0; report=0 ;;\n"
+        "  *) report=1 ;;\n"
+        "esac\n"
+        "skipped=$(ctrf_count skipped)\n"
+        "pending=$(ctrf_count pending)\n"
+        "executed=$((total - ${skipped:-0} - ${pending:-0}))\n"
+        # CTRF counts skipped and pending tests in its total. A report that executed no tests backs only a
+        # numeric zero or negative reward.txt. Otherwise both files the grader reads are set aside, because the
+        # verifier may write reward.json itself, and the grade becomes a missing-reward infrastructure error.
+        'if [ "$report" -eq 1 ] && [ "$executed" -le 0 ] && ! { [ "$receipt" -eq 1 ] && printf \'%s\\n\' "$reward"'
+        " | grep -Eq '^(-.*|0*(\\.0*)?([eE][+-]?[0-9]+)?)$'; }; then\n"
+        "  receipt=0\n"
+        f"  if [ -e {VERIFIER_REWARD_PATH} ] || [ -e {VERIFIER_RECEIPT_PATH} ]; then\n"
         f"    echo '{UNVERIFIED_REWARD_MESSAGE}' >> {VERIFIER_STDOUT_LOG}\n"
         "  fi\n"
+        f"  if [ -e {VERIFIER_REWARD_PATH} ]; then mv {VERIFIER_REWARD_PATH} {VERIFIER_UNVERIFIED_REWARD_PATH}; fi\n"
+        f"  if [ -e {VERIFIER_RECEIPT_PATH} ]; then mv {VERIFIER_RECEIPT_PATH} {VERIFIER_UNVERIFIED_RECEIPT_PATH}; fi\n"
         "fi\n"
         'if [ "$receipt" -eq 1 ]; then\n'
         '  printf \'{"reward": %s, "total": %s, "report": %s}\\n\' "$reward" "$total" "$report"'

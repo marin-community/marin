@@ -270,13 +270,19 @@ def test_the_wrapper_reads_ctrf_without_python3_and_handles_missing_ctrf(tmp_pat
     assert json.loads((logs / "reward.json").read_text()) == {"reward": 0, "total": 0, "report": 0}
 
 
+def ctrf_summary(**counts: int) -> str:
+    return json.dumps({"results": {"summary": counts, "tests": [{"name": "t", "status": "skipped"}]}})
+
+
 @pytest.mark.parametrize(
     ("reward", "ctrf", "receipt"),
     [
-        ("1.0", '{"results":{"summary":{"tests":0}}}', None),
-        ("0.5", '{"results":{"summary":{"tests":0}}}', None),
-        ("0", '{"results":{"summary":{"tests":0}}}', {"reward": 0, "total": 0, "report": 1}),
-        ("0.0", '{"results":{"summary":{"tests":0}}}', {"reward": 0.0, "total": 0, "report": 1}),
+        ("1.0", ctrf_summary(tests=0), None),
+        ("0.5", ctrf_summary(tests=0), None),
+        ("1", ctrf_summary(tests=3, passed=0, failed=0, skipped=2, pending=1), None),
+        ("1", ctrf_summary(tests=3, passed=1, failed=0, skipped=2, pending=0), {"reward": 1, "total": 3, "report": 1}),
+        ("0", ctrf_summary(tests=0), {"reward": 0, "total": 0, "report": 1}),
+        ("0.0", ctrf_summary(tests=2, skipped=2), {"reward": 0.0, "total": 2, "report": 1}),
         ("1", None, {"reward": 1, "total": 0, "report": 0}),
     ],
 )
@@ -294,6 +300,24 @@ def test_the_wrapper_withholds_a_positive_reward_backed_by_zero_executed_tests(t
     else:
         assert json.loads((logs / "reward.json").read_text()) == receipt
         assert (logs / "reward.txt").read_text().strip() == reward
+        assert UNVERIFIED_REWARD_MESSAGE not in stdout
+
+
+@pytest.mark.parametrize("write_text_reward", [True, False])
+def test_the_wrapper_withholds_a_reward_json_the_verifier_wrote_without_executing_tests(tmp_path, write_text_reward):
+    logs = tmp_path / "logs"
+    source_receipt = '{"reward": 1.0}'
+    stub = (
+        "#!/bin/bash\n"
+        f"printf '%s' '{source_receipt}' > {logs}/reward.json\n"
+        f"{f'echo 1 > {logs}/reward.txt' if write_text_reward else ''}\n"
+        f"printf '%s' '{ctrf_summary(tests=0)}' > {logs}/ctrf.json\n"
+    )
+    _, _, stdout = run_wrapper(staged_fixture(), stub, tmp_path)
+    assert not (logs / "reward.json").exists()
+    assert not (logs / "reward.txt").exists()
+    assert (logs / "reward.unverified.json").read_text() == source_receipt
+    assert UNVERIFIED_REWARD_MESSAGE in stdout
 
 
 def test_the_wrapper_emits_the_verifier_tail_inside_the_capture(tmp_path):
