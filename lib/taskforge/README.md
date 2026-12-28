@@ -62,7 +62,8 @@ or author inference route is available, and the measured first solver prompt len
 
 Run `python -m taskforge.driver quality-report OUTPUT_ROOT --seed-manifest MANIFEST --output REPORT`
 in the artifact region. The optional seed manifest provides the eligible distinct seed census,
-duplicate sample counts, seed assignments, category quotas and any per-axis concentration limits.
+duplicate sample counts, seed assignments keyed by proposal or source-task ID, category quotas
+and any per-axis concentration limits.
 The JSON report ties findings to task IDs and reads quality evidence for each final submission.
 
 ## Repairing tasks from another source

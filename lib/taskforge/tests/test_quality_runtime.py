@@ -62,15 +62,16 @@ async def test_semantic_judge_path_rejects_invalid_locations_and_respects_ground
 
 
 def test_cohort_reducer_uses_final_digest_and_reports_excess_modes() -> None:
-    submission = Submission(arithmetic_task(), (), "")
+    submission = Submission(arithmetic_task(id="first-input"), (), "")
     problem = QualityResult(QualityCheck.EVAL_AWARENESS, QualityStatus.FAIL, (QualityFinding("cue", "turn"),))
     old = ValidationResult("superseded", (), (), (), quality=TaskQuality((problem,)))
     final = replace(old, task_digest=submission.digest)
     first = Workpiece("first", Repaired(submission), submission=submission, evidence=(old, final))
-    second = Workpiece("second", Repaired(submission), submission=submission, evidence=(old,))
+    second_task = Submission(arithmetic_task(id="second-input"), (), "")
+    second = Workpiece("second", Repaired(second_task), submission=second_task, evidence=(old,))
     policy = FamilyPolicy(
         "logic",
-        (SeedAssignment("first", "a", "algebra", "sort"), SeedAssignment("second", "b", "algebra", "sort")),
+        (SeedAssignment("first-input", "a", "algebra", "sort"), SeedAssignment("second-input", "b", "algebra", "sort")),
         {"algebra": 2, "geometry": 1},
         SeedPoolEvidence(50_001, {"algebra": 50_000, "geometry": 1}, 1_000, 5, "minhash", "s3://fixture/receipt"),
         {Axis.RULE: 0.25},

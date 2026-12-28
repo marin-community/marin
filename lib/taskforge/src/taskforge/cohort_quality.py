@@ -14,7 +14,7 @@ from taskcompendium.models import TextMessage
 
 from taskforge.model.content_hash import digest
 from taskforge.model.quality import QualityStatus, TaskQuality
-from taskforge.model.workpiece import Workpiece
+from taskforge.model.workpiece import Generated, Workpiece
 from taskforge.stages.quality import words
 
 MIN_SEED_CAPACITY = 50_000
@@ -35,7 +35,7 @@ class Axis(StrEnum):
 class SeedAssignment:
     """Immutable selection recorded by the program's proposal driver."""
 
-    task_id: str
+    input_id: str
     seed_id: str
     category: str
     rule: str = ""
@@ -65,8 +65,8 @@ class FamilyPolicy:
     def __post_init__(self) -> None:
         if not self.family or any(not assignment.seed_id for assignment in self.assignments):
             raise ValueError("A family manifest requires its family and seed identifiers")
-        if len({assignment.task_id for assignment in self.assignments}) != len(self.assignments):
-            raise ValueError(f"Repeated task ID in {self.family}")
+        if len({assignment.input_id for assignment in self.assignments}) != len(self.assignments):
+            raise ValueError(f"Repeated input ID in {self.family}")
         if any(category not in self.category_quota for category in self.seed_pool.eligible_by_category):
             raise ValueError(f"Seed census for {self.family} includes an undeclared category")
         if any(needed < 0 for needed in self.category_quota.values()):
@@ -227,19 +227,27 @@ def pool_findings(policy: FamilyPolicy, category: Mapping[str, Sequence[str]]) -
     )
 
 
+def source_id(workpiece: Workpiece) -> str:
+    """Return the proposal or source-task identity that exists before execution."""
+    origin = workpiece.origin
+    if isinstance(origin, Generated):
+        return origin.proposal.header.id
+    return origin.source.task.id
+
+
 def summarize_family(family: str, workpieces: Sequence[Workpiece], policy: FamilyPolicy | None) -> FamilyQuality:
-    assignments = {assignment.task_id: assignment for assignment in policy.assignments} if policy else {}
+    assignments = {assignment.input_id: assignment for assignment in policy.assignments} if policy else {}
     measures: dict[Axis, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
     categories: dict[str, list[str]] = defaultdict(list)
     for workpiece in workpieces:
-        assignment = assignments.get(workpiece.id)
+        assignment = assignments.get(source_id(workpiece))
         if assignment is not None and workpiece.submission is not None:
             categories[assignment.category].append(workpiece.id)
         for axis, value in modes(workpiece, assignment):
             measures[axis][value].append(workpiece.id)
     findings = (CohortFinding("seed_pool", QualityStatus.UNMEASURED, "no seed manifest", ()),)
     if policy is not None:
-        missing = set(assignments) - {workpiece.id for workpiece in workpieces}
+        missing = set(assignments) - {source_id(workpiece) for workpiece in workpieces}
         concentration = []
         for axis, limit in sorted(policy.max_mode_share.items()):
             values = measures.get(axis, {})
@@ -276,9 +284,9 @@ def summarize_family(family: str, workpieces: Sequence[Workpiece], policy: Famil
 
 def summarize_quality(workpieces: Iterable[Workpiece], policies: Sequence[FamilyPolicy]) -> tuple[FamilyQuality, ...]:
     by_family = {policy.family: policy for policy in policies}
-    by_id = {assignment.task_id: policy.family for policy in policies for assignment in policy.assignments}
+    by_id = {assignment.input_id: policy.family for policy in policies for assignment in policy.assignments}
     if len(by_family) != len(policies) or len(by_id) != sum(len(policy.assignments) for policy in policies):
-        raise ValueError("A quality manifest must cover each family and workpiece at most once")
+        raise ValueError("A quality manifest must cover each family and input at most once")
     grouped: dict[str, list[Workpiece]] = {family: [] for family in by_family}
     seen = set()
     for workpiece in workpieces:
@@ -286,5 +294,5 @@ def summarize_quality(workpieces: Iterable[Workpiece], policies: Sequence[Family
             raise ValueError(f"Duplicate workpiece receipt: {workpiece.id}")
         seen.add(workpiece.id)
         source = workpiece.submission.task.source.dataset if workpiece.submission is not None else "unsubmitted"
-        grouped.setdefault(by_id.get(workpiece.id, source), []).append(workpiece)
+        grouped.setdefault(by_id.get(source_id(workpiece), source), []).append(workpiece)
     return tuple(summarize_family(family, items, by_family.get(family)) for family, items in sorted(grouped.items()))
