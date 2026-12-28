@@ -126,7 +126,7 @@ async def replay_one(ctx: Context, spec: TaskRolloutSpec, probe: GraderProbe) ->
 
 
 async def replay_grader(ctx: Context, spec: TaskRolloutSpec) -> tuple[QualityResult, tuple[ReplayObservation, ...]]:
-    """Grade each distinct reply, keeping separate observations for each named probe."""
+    """Grade each reply per key-match case and retain an observation for each named probe."""
     candidates = replay_candidates(spec.task)
     if not candidates:
         return QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.NOT_APPLICABLE), ()
