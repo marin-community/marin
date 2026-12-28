@@ -1,17 +1,21 @@
 # Formal verification and logic synthesis for chip-design RL tasks. Icarus Verilog, Yosys,
-# Verilator and the SMT solvers come from the apt declaration; this fragment adds the SBY front
-# end (ISC), which no Debian release packages, at a pinned commit.
+# Verilator and the SMT solvers come from the apt declaration; this fragment installs the SBY front
+# end (ISC), which no Debian release packages, at a pinned commit. SBY's repository has no launcher
+# at its root, so it is installed with its own Makefile under /opt/sby (bin/sby and share/yosys).
 #
 # No netlist corpus ships in the image: each grader places its own pinned design. Only SBY is added,
 # a few hundred kilobytes of Python, so the image stays far inside the disk of one Daytona sandbox
 # (PER_SANDBOX_MAXIMUM in lib/shellbox/src/shellbox/backends/daytona/usage_cli.py).
 ARG SBY_COMMIT=b21f778333efc1e7c33fe22b56d43f87e4f759d4
-ENV PATH=/opt/sby:$PATH
-RUN git init -q /opt/sby \
-    && cd /opt/sby \
+ENV PATH=/opt/sby/bin:$PATH
+RUN git init -q /opt/sby/src \
+    && cd /opt/sby/src \
     && git fetch -q --depth 1 https://github.com/YosysHQ/sby.git "${SBY_COMMIT}" \
     && git checkout -q FETCH_HEAD \
     && rm -rf .git \
+    && make install PREFIX=/opt/sby \
+    && cd / \
+    && rm -rf /opt/sby/src \
     && chmod -R a+rX /opt/sby
 # One proof keeps a Yosys install without yosys-smtbmc, a missing solver, or a broken SBY checkout
 # out of the image instead of out of a grading run. The property is a tautology, so a solver that
