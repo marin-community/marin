@@ -3,7 +3,7 @@
 
 """Repaired TaskTrove MultiChallenge releases, pinned to their private open-athena datasets.
 
-Both sources are published once by ``scripts/multichallenge_release`` and read back as canonical task
+Both sources are published once by ``multichallenge.scripts.release`` and read back as canonical task
 specs, so the Atlas and a run consume the exact artifact the repair produced. The conversion drops the
 criteria the final user turn contradicts or that cannot be graded consistently, and discards a task that
 depends on absent history or keeps too few criteria; the repair model, checkpoint, per-task decisions and
@@ -15,12 +15,12 @@ from dataclasses import replace
 from finestore.rl.curation import IndependentQC, Verdict
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge import CONFIG, VANILLA_CONFIG
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge_qc import (
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.qc import (
     QC_JUDGE_SPEC_ID,
     QC_MODEL,
     QC_REVISION,
 )
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.sources import CONFIG, VANILLA_CONFIG
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import (
     RlDataSource,

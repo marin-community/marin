@@ -5,7 +5,7 @@
 
 Run inside an in-region Iris CPU task so the private S3 artifacts are read from their own region:
 
-    python -m experiments.post_training.task_curation.scripts.multichallenge_report
+    python -m experiments.post_training.task_curation.datasets.tasktrove.multichallenge.scripts.report
 """
 
 import argparse

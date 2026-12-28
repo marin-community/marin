@@ -14,9 +14,13 @@ The ``vanilla-v3`` archive ships no ``conversation.txt``: its transcript and its
 requirements live inside ``tests/verifier_data.json``, and the reply context is the conversation
 embedded in ``instruction.md``.
 
-Ingestion applies one machine-generated repair per task (``multichallenge_repair``): criteria the
+Ingestion applies one machine-generated repair per task (``multichallenge.repair``): criteria the
 final user turn contradicts, or that cannot be graded consistently, are dropped; a task that depends
 on absent history, or that keeps too few criteria, is rejected as a source defect.
+
+Both upstream pins are declared here. The converted ``advanced-v4`` pin keeps a recipe so the
+repaired release can be rebuilt; the ``vanilla-v3`` pin is inventory only, and both are deprecated
+because the repaired 2026-12-27 releases supersede them.
 """
 
 import json
@@ -37,24 +41,34 @@ from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
-from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
+from experiments.post_training.task_curation.datasets.tasktrove.archives import (
+    TASKTROVE_REPO,
+    TASKTROVE_REVISION,
+    TaskTroveConverter,
+    tasktrove_source,
+)
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import VERIFIER_DATA, archive_file
 from experiments.post_training.task_curation.datasets.tasktrove.judged import REWRITE_REASON, response_instruction
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge_repair import (
-    TaskRepair,
-    apply_repair,
-)
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.repair import TaskRepair, apply_repair
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
 from experiments.post_training.task_curation.source import (
     DEPRECATED_TAG,
     RlDataSource,
     SourceInfo,
     SourceOrigin,
+    SourceReference,
     TaskFormat,
 )
 
 CONFIG = "laion__nemotron-gym-multichallenge-advanced-v4"
 VANILLA_CONFIG = "laion__nemotron-gym-multichallenge-vanilla-v3"
+TASKTROVE_INPUT = SourceReference(
+    TASKTROVE_REPO,
+    TASKTROVE_REVISION,
+    f"https://huggingface.co/datasets/{TASKTROVE_REPO}/tree/{TASKTROVE_REVISION}",
+)
+"""The pinned TaskTrove archive payload the vanilla pin declares as its dataset."""
+
 CONTEXT_FILE = "conversation.txt"
 CONVERSATION_FILE = "tests/conversation.txt"
 """The archive path of the advanced-v4 conversation the solver-visible prompt and the judge share."""
@@ -259,7 +273,7 @@ def converter(config: str, repairs: Mapping[str, TaskRepair] | None = None) -> T
     return TaskTroveConverter(config, partial(convert_multichallenge, config=config, repairs=repairs))
 
 
-def sources() -> list[RlDataSource[CurationRecipe]]:
+def sources() -> list[RlDataSource]:
     return [
         RlDataSource(
             pipeline=process_rows,
@@ -288,5 +302,28 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 rubric=RUBRIC,
                 grader=GRADER_PACKAGES,
             ),
+        ),
+        RlDataSource(
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset=VANILLA_CONFIG,
+                upstream_name="laion/nemotron-gym-multichallenge-vanilla-v3",
+                subset=None,
+                build_path="Task Trove",
+                origin=SourceOrigin.TASKTROVE,
+                family="llm-judge-freeform",
+                tags=("agentic", "multi-turn", DEPRECATED_TAG),
+                notes=(
+                    "Superseded by the repaired 2026-12-27 release, which drops the criterion the final user "
+                    "turn contradicts or cannot grade. The single subjective criterion embedded "
+                    "'Expected answer: YES' in the judge prompt. Declared as inventory: converting the "
+                    "release runs through the repaired cohort, so the upstream pin has no separate recipe."
+                ),
+                dataset=TASKTROVE_INPUT,
+                daytona_snapshot_count=1,
+                daytona_count_basis=(
+                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
+                ),
+            )
         ),
     ]

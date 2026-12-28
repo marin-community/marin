@@ -4,7 +4,7 @@
 """Run the pinned SAMPLE QC over the published repaired MultiChallenge releases.
 
 Runs as an in-region Iris CPU task. It reads each private release back, draws a deterministic
-100-task panel per source, asks the pinned ``multichallenge_qc.QC_JUDGE`` contract
+100-task panel per source, asks the pinned ``multichallenge.qc.QC_JUDGE`` contract
 (``deepseek-v4.1-flash-1214`` on the #155 teacher endpoint) whether any of the three defects remains,
 and writes both the summary counts and one finding per non-good task.
 
@@ -28,8 +28,7 @@ from rigging.secrets import get_secret
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge import CONTEXT_FILE
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge_qc import (
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.qc import (
     QC_ENDPOINT,
     QC_JUDGE,
     QC_JUDGE_SPEC_ID,
@@ -37,9 +36,15 @@ from experiments.post_training.task_curation.datasets.tasktrove.multichallenge_q
     QC_REVISION,
     judge_reference,
 )
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge_repair import RepairPattern, json_object
-from experiments.post_training.task_curation.scripts.multichallenge_release import RELEASE_REPOS
-from experiments.post_training.task_curation.scripts.multichallenge_teacher import TeacherPool
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.repair import (
+    RepairPattern,
+    json_object,
+)
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.scripts.release import (
+    RELEASE_REPOS,
+)
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.sources import CONTEXT_FILE
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.teacher import TeacherPool
 
 SAMPLE_SIZE = 100
 CONCURRENCY = 6

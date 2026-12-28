@@ -13,8 +13,10 @@ from taskcompendium.models import verifyit_spec
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
 from verifyit.spec import JudgeSpec
 
-from experiments.post_training.task_curation.datasets.tasktrove import multichallenge
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge_repair import (
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge import (
+    sources as multichallenge_sources,
+)
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.repair import (
     CriterionFinding,
     CriterionVerdict,
     RepairAction,
@@ -88,7 +90,7 @@ VANILLA_REQUIREMENT = "Does the response use the name Ava?"
 
 
 def recipe(config: str, repairs: dict[str, TaskRepair] | None = None):
-    return replace(multichallenge.sources()[0].config, convert=multichallenge.converter(config, repairs))
+    return replace(multichallenge_sources.sources()[0].config, convert=multichallenge_sources.converter(config, repairs))
 
 
 def test_parse_classification_requires_every_criterion_once():
@@ -201,7 +203,7 @@ def test_a_repair_round_trips_through_its_receipt_document():
 
 def test_the_advanced_converter_applies_a_dropped_criterion():
     data = tasktrove_row(advanced_files())
-    recipe_unrepaired = recipe(multichallenge.CONFIG)
+    recipe_unrepaired = recipe(multichallenge_sources.CONFIG)
     task = converted_task(recipe_unrepaired, data)
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
@@ -215,7 +217,7 @@ def test_the_advanced_converter_applies_a_dropped_criterion():
         findings=(),
         reason="final turn forbids it",
     )
-    repaired = recipe(multichallenge.CONFIG, {"fixture-task": decision})
+    repaired = recipe(multichallenge_sources.CONFIG, {"fixture-task": decision})
     repaired_task = converted_task(repaired, data)
     repaired_spec = verifyit_spec(repaired_task.grader)
     assert repaired_spec.criteria == decision.after
@@ -233,18 +235,20 @@ def test_the_advanced_converter_rejects_a_discarded_task():
         findings=(),
         reason="asks for a first turn that is absent",
     )
-    rejection = convert_row(recipe(multichallenge.CONFIG, {"fixture-task": decision}), data)
+    rejection = convert_row(recipe(multichallenge_sources.CONFIG, {"fixture-task": decision}), data)
     assert isinstance(rejection, ImportRejection)
     assert rejection.kind is ImportFailureKind.SOURCE_DEFECT
     assert rejection.reason == "discard_missing_history"
 
 
 def test_the_vanilla_converter_reads_the_transcript_and_requirement_from_verifier_data():
-    task = converted_task(recipe(multichallenge.VANILLA_CONFIG), vanilla_row(VANILLA_REQUIREMENT, VANILLA_CONVERSATION))
+    task = converted_task(
+        recipe(multichallenge_sources.VANILLA_CONFIG), vanilla_row(VANILLA_REQUIREMENT, VANILLA_CONVERSATION)
+    )
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
     assert spec.criteria == (VANILLA_REQUIREMENT,)
-    assert spec.context == multichallenge.CONTEXT_FILE
+    assert spec.context == multichallenge_sources.CONTEXT_FILE
     assert "vanilla" in task.tags
     assert "Ava" in task.context.events[0].content
 
@@ -260,6 +264,6 @@ def test_the_vanilla_converter_discards_its_only_criterion_when_flagged():
         findings=(),
         reason="the final turn overrides it",
     )
-    rejection = convert_row(recipe(multichallenge.VANILLA_CONFIG, {"fixture-task": decision}), data)
+    rejection = convert_row(recipe(multichallenge_sources.VANILLA_CONFIG, {"fixture-task": decision}), data)
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "discard_too_few_criteria"

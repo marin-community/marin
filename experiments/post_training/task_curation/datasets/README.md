@@ -88,7 +88,7 @@ ones stay out of `final/`.
 | [tasktrove/structured_outputs.py](tasktrove/structured_outputs.py), [tasktrove/instruction_following.py](tasktrove/instruction_following.py) | Structured format and grounding checks; instruction-following constraints. |
 | [tasktrove/math.py](tasktrove/math.py) | TaskTrove math, graded by verifyit's `math` mode in the grader sandbox; source scorer parity is not guaranteed. |
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
-| [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge.py](tasktrove/multichallenge.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
+| [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge/sources.py](tasktrove/multichallenge/sources.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
 
 ## Judge-graded sources
 
@@ -105,6 +105,8 @@ declares externally published campaign releases kept as data pointers: their adm
 split and qualification evidence lives in the pinned release itself, so a conversion
 recipe would invent a second provenance. Set `SourceInfo.independent_qc` so the
 Atlas presents the release's own verdict, method, counts and pinned evidence URL.
+A superseded upstream pin stays beside the family that owns its replacement release,
+as [tasktrove/multichallenge/sources.py](tasktrove/multichallenge/sources.py) does.
 These entries remain visible in the
 Atlas and are omitted from campaign execution. Add a recipe when a source's
 conversion is implemented, retaining its stable source ID.

@@ -4,7 +4,7 @@
 """Build and publish the repaired TaskTrove MultiChallenge releases.
 
 Runs as an in-region Iris CPU task. It reads the classification artifact written by
-``multichallenge_classify``, re-converts every pinned archive row with the repaired converter, dedups
+``multichallenge.scripts.classify``, re-converts every pinned archive row with the repaired converter, dedups
 exact duplicates by public key, publishes one private ``open-athena`` dataset per config, reads the
 artifact back and records a receipt beside the counts and the model checkpoint that produced them.
 
@@ -38,14 +38,14 @@ from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawR
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import unpack_task_binary
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge import (
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.repair import TaskRepair
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.sources import (
     CONFIG,
     PIPELINE_NAMES,
     VANILLA_CONFIG,
     converter,
     task_material,
 )
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge_repair import TaskRepair
 from experiments.post_training.task_curation.pipeline import planned_lock_url
 
 CONFIGS = (CONFIG, VANILLA_CONFIG)

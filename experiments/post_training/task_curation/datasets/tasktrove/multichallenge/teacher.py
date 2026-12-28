@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from iris.client.client import iris_ctx
 from openai import OpenAI
 
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge_qc import QC_ENDPOINT
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.qc import QC_ENDPOINT
 
 
 @dataclass

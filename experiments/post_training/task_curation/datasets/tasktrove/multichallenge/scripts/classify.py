@@ -29,26 +29,26 @@ from taskcompendium.pipeline.models import ImportRejection
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import unpack_task_binary
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge import (
-    CONFIG,
-    VANILLA_CONFIG,
-    TaskMaterial,
-    task_material,
-)
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge_qc import (
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.qc import (
     QC_ENDPOINT,
     QC_JUDGE_SPEC_ID,
     QC_MODEL,
     QC_REVISION,
 )
-from experiments.post_training.task_curation.datasets.tasktrove.multichallenge_repair import (
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.repair import (
     TaskClassification,
     classification_prompt,
     decide_repair,
     parse_classification,
     unclassified,
 )
-from experiments.post_training.task_curation.scripts.multichallenge_teacher import TeacherPool
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.sources import (
+    CONFIG,
+    VANILLA_CONFIG,
+    TaskMaterial,
+    task_material,
+)
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.teacher import TeacherPool
 
 CONFIGS = (CONFIG, VANILLA_CONFIG)
 CONCURRENCY = 14
