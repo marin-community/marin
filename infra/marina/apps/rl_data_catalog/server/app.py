@@ -27,6 +27,7 @@ from .atlas_v2_bridge import (
     overlay_v2_source_statuses,
     overlay_v2_sources_payload,
     overlay_v2_taxonomy,
+    qc_projection_for_source,
     v2_assessment_response,
     v2_source_response,
     v2_status_counts,
@@ -1357,6 +1358,16 @@ def create_api(services: AppletServices) -> FastAPI:
                         if v2_source is not None:
                             return v2_source
                 raise
+            v2_load = active_v2_load(connection)
+            if v2_load is not None:
+                frozen = qc_projection_for_source(connection, v2_load, source_id)
+                if frozen is not None:
+                    # The catalogue record's own QC fields predate the frozen receipt it serves.
+                    source["declaration"] = {
+                        **source["declaration"],
+                        "quality_result": frozen["quality_result"],
+                        "independent_qc": frozen["independent_qc"],
+                    }
             counts = selected_count_evidence(connection, source["load_id"])
             withheld = content_is_withheld(source["declaration"])
             assessment = None

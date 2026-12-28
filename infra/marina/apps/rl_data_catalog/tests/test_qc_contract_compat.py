@@ -13,14 +13,14 @@ from typing import Any
 
 import pytest
 from rl_data_catalog.server import _qc_contract_compat as compat
-from taskcompendium.pipeline.assessment_specs import QC_JUDGE_SPECS
-from taskcompendium.pipeline.qc_record import qc_record_findings as library_findings
+from taskcompendium.pipeline.assessment_specs import QC_JUDGE_SPECS, UnknownJudgeSpecError, require_qc_judge_spec
 from taskcompendium.pipeline.qc_record import (
     IncompleteQcRecord as LibraryIncompleteQcRecord,
 )
 from taskcompendium.pipeline.qc_record import (
     qc_findings as library_qc_findings,
 )
+from taskcompendium.pipeline.qc_record import qc_record_findings as library_findings
 from taskcompendium.pipeline.qc_record import (
     require_complete_qc_record as library_require,
 )
@@ -66,9 +66,7 @@ def _records() -> list[dict[str, Any]]:
 
 
 def test_every_reviewer_descriptor_matches_the_codebase_registry() -> None:
-    assert {entry.name for entry in compat.QC_JUDGE_SPECS.values()} == {
-        entry.name for entry in QC_JUDGE_SPECS.values()
-    }
+    assert {entry.name for entry in compat.QC_JUDGE_SPECS.values()} == {entry.name for entry in QC_JUDGE_SPECS.values()}
     assert set(compat.QC_JUDGE_SPECS) == set(QC_JUDGE_SPECS)
     for spec_id, entry in QC_JUDGE_SPECS.items():
         assert compat.QC_JUDGE_SPECS[spec_id].reviewer() == entry.reviewer(), spec_id
@@ -78,8 +76,6 @@ def test_every_reviewer_descriptor_matches_the_codebase_registry() -> None:
 def test_resolver_refuses_an_unknown_reviewer_with_the_same_message() -> None:
     with pytest.raises(compat.UnknownJudgeSpecError) as compat_error:
         compat.require_qc_judge_spec("some model", source_id="Org:x")
-    from taskcompendium.pipeline.assessment_specs import UnknownJudgeSpecError, require_qc_judge_spec
-
     with pytest.raises(UnknownJudgeSpecError) as library_error:
         require_qc_judge_spec("some model", source_id="Org:x")
     assert str(compat_error.value) == str(library_error.value)
@@ -98,7 +94,9 @@ def test_the_rule_accepts_and_refuses_exactly_what_the_codebase_rule_does(record
         assert compat.qc_record_findings(record) == library_findings(record)
 
 
-@pytest.mark.parametrize("reviewed,issue_count", [(0, 0), (10, 0), (10, 1), (10, 5), (10, 6), (100, 9), (100, 11), (3, 4)])
+@pytest.mark.parametrize(
+    "reviewed,issue_count", [(0, 0), (10, 0), (10, 1), (10, 5), (10, 6), (100, 9), (100, 11), (3, 4)]
+)
 def test_verdict_boundaries_match_source_quality_result(reviewed: int, issue_count: int) -> None:
     assert compat.verdict_for_counts(reviewed, issue_count) == str(library_verdict(reviewed, issue_count))
 
