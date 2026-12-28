@@ -370,7 +370,7 @@ def sweep_specs(name: str) -> list[Spec]:
         specs = [
             dataclasses.replace(base, act=a, init_gain=g) for a in ("relu", "tanh", "sigmoid") for g in (0.25, 0.5, 2.0)
         ]
-        return specs + [dataclasses.replace(base, act="tanh_half", init_gain=0.5)]
+        return [*specs, dataclasses.replace(base, act="tanh_half", init_gain=0.5)]
     if name == "lbfgs":
         return [
             dataclasses.replace(base, act=a, optimizer="lbfgs", **shape)
