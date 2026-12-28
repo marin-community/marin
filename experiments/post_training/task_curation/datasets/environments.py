@@ -215,7 +215,13 @@ analog topology until ngspice meets its simulated specs on the same kit."""
 
 QUANTUM_SIMULATOR_ENVIRONMENT = Environment(
     requirements=(
-        *SCIENTIFIC_STACK,
+        # Cirq 1.4.1 caps NumPy below 2.0 and PennyLane 0.39 caps it below 2.1, so this tier cannot
+        # share SCIENTIFIC_STACK's NumPy 2.3 pin; SciPy and pandas keep the shared versions.
+        "numpy==1.26.4",
+        "pandas==2.2.2",
+        "scipy==1.17.0",
+        # PennyLane 0.39 reaches for autoray's NumpyMimic, which autoray 0.8 removed.
+        "autoray==0.6.12",
         # Three circuit front ends, their simulators, and a density-matrix/steady-state stack.
         "cirq==1.4.1",
         "pennylane==0.39.0",
