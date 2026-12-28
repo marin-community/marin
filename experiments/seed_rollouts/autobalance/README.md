@@ -111,7 +111,9 @@ EVAL overflow, use `--eval-route` and add `--eval-canary` to limit the regional 
 EVAL claimant for one shard while continuing DATA admissions. Run the RNO2A controller
 with `--cluster cw-rno2a --hublot-only` while the lead owns RNO2A claimant slots. It updates
 shared Hublot samples. Add `--once` for a single sample. The feeder calculates throughput from distinct Hublot index
-refreshes. It records launch plans, actions, and pass summaries under `log_root/feeder/<cluster>/`.
+refreshes. The fleet's `receipt_roots` set where each controller writes its launch plans, actions,
+and pass summaries. East and RNO2A use their regional buckets. West-01a uses the configured RNO2A
+bucket while West-01a lacks a regional bucket. Shared leases and reservations use `log_root/feeder/`.
 Each action also emits a Finelog event. The Daytona client exposes runner assignment after
 creation. The feeder reports discards per runner and drains its streams on an account with
 six or more offline discards in 30 minutes.

@@ -380,6 +380,7 @@ def record(directory: StoragePath, kind: str, data: dict, *, dry_run: bool) -> N
         if kind == "actions":
             fields = {key: value for key, value in payload.items() if isinstance(value, str | int | float | bool)}
             telemetry.event("seed155_feeder_action", EventBody({**fields, "receipt_uri": str(path)}))
+        payload["receipt_uri"] = str(path)
     print(json.dumps({"kind": kind, "dry_run": dry_run, **payload}, sort_keys=True), flush=True)
 
 
@@ -812,7 +813,7 @@ def run_controller(
     args: argparse.Namespace, config: dict, routes: tuple[Route, ...], parent: JobName, shared: StoragePath
 ) -> None:
     """Run regional passes under the controller and shared admission leases."""
-    directory = shared / args.cluster
+    directory = StoragePath(config["feeder"]["receipt_roots"][args.cluster]) / args.cluster
     client = iris_ctx().client
     log = LogClient.connect(_log_server_url(client))
     source_selection = teacher_sources(args.source or [], {route.teacher for route in routes})
@@ -880,7 +881,7 @@ def run_controller(
             time.sleep(args.interval)
 
     try:
-        with regional_lease(directory, dry_run=args.dry_run, wait=args.wait_for_controller):
+        with regional_lease(shared / args.cluster, dry_run=args.dry_run, wait=args.wait_for_controller):
             loop()
     finally:
         log.close()
