@@ -48,6 +48,7 @@ def test_r9_canonical_trial_has_one_fail_closed_deadline(preset, family, dataset
     )
     spec = TaskRolloutSpec.from_artifact(stored[TASK_ROLLOUT_COLUMN])
     worker_overrides = dict(sessions["task_spec"]["by_dataset"].get(dataset, {}))
+    assert worker_overrides.keys() <= {"max_turns", "max_tokens"}
     worker_overrides.pop("max_tokens", None)
     limits = spec.limits.model_copy(update=worker_overrides)
 

@@ -427,6 +427,7 @@ _BIG_MOCHI = _mochi_agentic_preset(
 )
 
 _SFT2_R9_NAME = "mochi-sft2-rl-r9"
+_SFT2_R9_BASE = _mochi_agentic_preset(_BIG_MOCHI_CORE, name=_SFT2_R9_NAME, limits=_AGENTIC_LIMITS)
 _SFT2_POLICY_URI = "s3://marin-us-east-08a/marin/models/mochi-sft2/ricardo-lean-repair-books/step-404731/hf"
 _SFT2_SYSTEMVERILOG_DATASETS = (
     "AI-Institute-BSC/SystemVerilog-RL-12k",
@@ -519,8 +520,7 @@ _SFT2_155_SETTINGS = sections.Environment(
             "by_dataset": {
                 **{dataset: {"max_tokens": 32768} for dataset in _SFT2_155_DATASETS},
                 "smartie-calibforge-rebuilt": {
-                    "total_turn_timeout": None,
-                    "attempt_timeout": _SFT2_R9_TRIAL_TIMEOUT,
+                    "max_turns": _SFT2_R9_BASE.recipe.config.context_budget.max_turns,
                 },
             },
             "by_family": {
@@ -535,15 +535,15 @@ _SFT2_155_SETTINGS = sections.Environment(
     }
 )
 _SFT2_R9_RECIPE = replace(
-    _BIG_MOCHI.recipe,
+    _SFT2_R9_BASE.recipe,
     layout=replace(
-        _BIG_MOCHI.recipe.layout,
+        _SFT2_R9_BASE.recipe.layout,
         priority="batch",
-        workload=_BIG_MOCHI.recipe.layout.workload.with_batches(
+        workload=_SFT2_R9_BASE.recipe.layout.workload.with_batches(
             {"train_batch_size": _SFT2_R9_BATCH_SIZE, "policy_mini_batch_size": _SFT2_R9_BATCH_SIZE}
         ),
     ),
-    config=_BIG_MOCHI.recipe.config.merge(
+    config=_SFT2_R9_BASE.recipe.config.merge(
         RecipePatch(
             environment=_SFT2_155_SETTINGS,
             trainer=sections.Trainer(
@@ -579,7 +579,7 @@ _SFT2_R9_RECIPE = replace(
     ),
 )
 _SFT2_R9 = replace(
-    _BIG_MOCHI.with_updates(50),
+    _SFT2_R9_BASE.with_updates(50),
     name=_SFT2_R9_NAME,
     model=replace(
         _MODEL,
