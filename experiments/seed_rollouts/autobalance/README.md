@@ -147,6 +147,18 @@ Use the action receipt to verify the catalog was published. Run a dry pass in th
 region to check that the new pool appears in the queue runway and that older pools retain their
 existing leases and priority.
 
+For Hublot-driven refill, set `canonical_refill` in the shared fleet configuration for the
+teachers being cut over. Provide the pinned production agentic manifest and matching revision,
+the #155 assignments parquet, the current legacy ownership inventory in the queue builder's
+active-slots format, and the defect holds. The canonical Hublot instance must serve its agentic
+work list and key-coverage endpoints. RNO2A refreshes the shared selection once a teacher has
+less than two hours of work. Other regions read that selection and use the existing queue
+leases. Hublot partials take priority, with previously indexed keys removed across both modes.
+An existing queue shard keeps its ID and lease when selected. The feeder appends only remaining
+keys outside existing plans and live legacy assignments. Apply the setting after a dry pass
+with the same canonical revision and verified owner inventory, then check the action receipt and
+the first claimant's shard ID.
+
 To replace a controller that has registered regional ownership, launch the replacement in the same
 cluster with `--takeover-from /benfeuer/feeder-<outgoing-controller>`. The replacement takes
 admission ownership during its first pass. The outgoing controller stays alive while its own

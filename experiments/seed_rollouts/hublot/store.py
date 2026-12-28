@@ -1328,6 +1328,39 @@ class SeedRolloutStore:
         conn.row_factory = sqlite3.Row
         return conn
 
+    def indexed_task_keys(self, teacher: str, keys: list[str]) -> list[str]:
+        """Return requested keys with any indexed result for this teacher across modes."""
+        restricted = ", ".join("?" for _ in AGGREGATE_ONLY_SOURCES)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT DISTINCT rollouts.pool_task_key
+                FROM json_each(?) AS requested
+                JOIN rollout_rows AS rollouts ON rollouts.pool_task_key = requested.value
+                WHERE rollouts.teacher = ? AND rollouts.source NOT IN ({restricted})
+                ORDER BY rollouts.pool_task_key
+                """,
+                [json.dumps(keys), teacher, *AGGREGATE_ONLY_SOURCES],
+            ).fetchall()
+        return [row["pool_task_key"] for row in rows]
+
+    def claimable_agentic_shards(self, teacher: str, manifest_version: int) -> list[dict[str, Any]]:
+        """Read the canonical agentic work list in resume and assignment order."""
+        restricted = ", ".join("?" for _ in AGGREGATE_ONLY_SOURCES)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT shard_id, source, state, root, n_tasks, rows_written, pass_num, queue_position
+                FROM shards
+                WHERE teacher = ? AND manifest_version = ? AND mode = 'agentic' AND in_manifest = 1
+                  AND state IN ('partial', 'not_started') AND source NOT IN ({restricted})
+                ORDER BY CASE WHEN state = 'partial' THEN 0 ELSE 1 END,
+                         pass_num, queue_position NULLS LAST, shard_id
+                """,
+                [teacher, manifest_version, *AGGREGATE_ONLY_SOURCES],
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def status_dict(self) -> dict[str, Any]:
         return {
             "indexing": self._status.indexing,

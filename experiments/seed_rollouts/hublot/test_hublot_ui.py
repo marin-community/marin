@@ -123,6 +123,33 @@ def test_card_headers_and_matrix_view_have_no_prose_subtitles() -> None:
 # ── 2. Totals reconciliation (headline totals == per-teacher table sums) ──────
 
 
+def test_canonical_work_list_and_indexed_keys(tmp_path: Path) -> None:
+    store = SeedRolloutStore(db_path=tmp_path / "canonical.sqlite3", configure_s3=False)
+    with store._connect() as conn:
+        conn.executemany(
+            "INSERT INTO shards (shard_id, mode, teacher, source, state, in_manifest, manifest_version, queue_position) "
+            "VALUES (?, ?, 'mistral', 'office', ?, ?, ?, ?)",
+            [
+                ("pending", "agentic", "not_started", 1, 96, 1),
+                ("resume", "agentic", "partial", 1, 96, 9),
+                ("running", "agentic", "running", 1, 96, 2),
+                ("retired", "agentic", "partial", 0, 96, 3),
+                ("older", "agentic", "partial", 1, 95, 4),
+                ("chat", "chat", "partial", 1, 96, 5),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO rollout_rows (parquet_path, row_index, pool_task_key, teacher, mode, task_id, source, "
+            "harness, shard_id) VALUES ('rollouts', ?, ?, ?, ?, 'task', 'office', 'pi', 'resume')",
+            [(0, "chat-key", "mistral", "chat"), (1, "agentic-key", "mistral", "agentic"), (2, "other", "kimi", "chat")],
+        )
+    assert [row["shard_id"] for row in store.claimable_agentic_shards("mistral", 96)] == ["resume", "pending"]
+    assert store.indexed_task_keys("mistral", ["chat-key", "agentic-key", "missing", "other"]) == [
+        "agentic-key",
+        "chat-key",
+    ]
+
+
 @pytest.mark.parametrize("mode", ["all", "chat", "agentic"])
 def test_overview_headline_totals_reconcile_with_teacher_table(tmp_path: Path, mode: str) -> None:
     store = SeedRolloutStore(

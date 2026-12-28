@@ -138,6 +138,8 @@ def queue_entrypoint(entry: dict) -> list[str]:
         *(["--pi-bundle", entry["pi_bundle"]] if entry.get("pi_bundle") else []),
         *(["--prioritize-sources"] if entry.get("prioritize_sources") else []),
         *(arg for pin in entry.get("source_pins", ()) for arg in ("--source-pin", *pin)),
+        *(["--release-prefix", entry["release_prefix"]] if entry.get("release_prefix") else []),
+        *(["--canonical-shards", entry["canonical_shards"]] if entry.get("canonical_shards") else []),
         *(["--coverage-receipt", entry["coverage_receipt"]] if entry.get("coverage_receipt") else []),
         *(["--sandbox-org", entry["sandbox_org"]] if entry.get("sandbox_org") else []),
         *(["--route-stop-marker", entry["route_stop_marker"]] if entry.get("route_stop_marker") else []),

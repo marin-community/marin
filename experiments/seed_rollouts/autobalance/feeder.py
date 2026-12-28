@@ -5,6 +5,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -18,6 +19,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+import pyarrow.parquet as pq
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from daytona import DaytonaConnectionError, DaytonaTimeoutError
@@ -30,6 +32,7 @@ from iris.resources.state import JobState, is_job_finished
 from iris.rpc import job_pb2
 from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
+from marin.rollouts.shard_sizing import TARGET_TASKS_PER_SHARD
 from rigging import telemetry
 from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
 from rigging.filesystem.distributed_lock import DistributedLease, LeaseLostError, create_lock, lease_refresh
@@ -65,7 +68,15 @@ from experiments.seed_rollouts.autobalance.autoscaler import (
     _log_server_url,
     probe_vllm,
 )
-from experiments.seed_rollouts.autobalance.queue_build import read_pool, root_running, select_rows
+from experiments.seed_rollouts.autobalance.queue_build import (
+    FACET_SOURCE,
+    hublot_remainder_rows,
+    read_active_slots,
+    read_pool,
+    read_reserved_task_keys,
+    root_running,
+    select_rows,
+)
 from experiments.seed_rollouts.launch_streams import queue_entrypoint
 
 logger = logging.getLogger(__name__)
@@ -89,6 +100,11 @@ CONTROLLER_LOCK_FILE = "controller.json"
 ADMISSION_LOCK_FILE = "admission.json"
 PROFILE = SandboxProfile(SANDBOX_CPUS, SANDBOX_MEMORY_MB // 1024, SANDBOX_DISK_MB // 1024)
 REFILL_HOURS = 3
+HUBLOT_REFILL_HOURS = 2
+HUBLOT_REFILL_BATCH_KEYS = 4096
+HUBLOT_RELEASE_PREFIX = "hublot-v"
+POSTGRES_HOLD_SOURCE = "birdsql/six-gym-pg-1.5"
+HUBLOT_STOCK_DIR = "canonical-shards"
 HIGH_KV = 0.90
 RECOVERY_KV_LIMIT = 0.50
 SATURATION_RECOVERY_PASSES = 3
@@ -222,6 +238,8 @@ class QueueRunway:
     rows_per_hour: float | None
     unclaimed_hours: float | None
     unclaimed_archive_resumes: int = 0
+    release_prefix: str | None = None
+    canonical_shards: str | None = None
 
 
 def measured_saturation(route: Route, load: AliasLoad | None) -> float | None:
@@ -350,6 +368,8 @@ def next_refill(
 
 def queue_candidates(config: dict, route: Route, sources: frozenset[str]) -> tuple[Route, ...]:
     """Reuse existing lease namespaces when an approved pool was already published separately."""
+    if route.teacher in (config["feeder"].get("canonical_refill") or {}).get("teachers", ()):
+        return (replace(route, queue_receipt=None),)
     backlog = config["feeder"]["queues"][route.teacher]["backlog"]
     approved = tuple(
         replace(route, name=f"{route.teacher}:{pool['release']}", queue_receipt=pool["receipt"])
@@ -379,7 +399,10 @@ def read_approved_fleet(config: dict, shared: StoragePath) -> dict:
         != {teacher: entry["queue"] for teacher, entry in feeder["queues"].items()}
     ):
         raise ValueError("A fleet catalog update must use the deployed queues and coverage receipt")
-    return {**config, "feeder": {**feeder, "queues": updated["queues"]}}
+    catalog = {**feeder, "queues": updated["queues"]}
+    if "canonical_refill" in updated:
+        catalog["canonical_refill"] = updated["canonical_refill"]
+    return {**config, "feeder": catalog}
 
 
 def publish_approved_fleet(config: dict, shared: StoragePath, cluster: str) -> None:
@@ -727,6 +750,224 @@ def teacher_sources(sources: list[str], teachers: set[str]) -> dict[str, frozens
     return {teacher: frozenset(qualified.get(teacher, common)) for teacher in teachers}
 
 
+def hublot_reserved_keys(config: dict, route: Route, queue: TeacherQueue, client: IrisClient) -> set[str] | None:
+    """Read standing ownership before deriving fresh stock from the index."""
+    settings = config["feeder"]["canonical_refill"]
+    unavailable = set()
+    if not StoragePath(settings["active_slots"]).exists():
+        logger.warning("No current legacy ownership inventory for canonical refill of %s", queue.teacher)
+        return None
+    for slot, teacher, stream, owner in read_active_slots(settings["active_slots"], None, only_live_roots=False):
+        if teacher not in (route.teacher, queue.teacher):
+            continue
+        protected_shards = None
+        retirement_path = settings.get("retirement_receipts", {}).get(owner)
+        if owner and retirement_path:
+            retirement = json.loads(StoragePath(retirement_path).read_text())
+            if retirement["owner"] != owner or retirement["manifest"] != slot:
+                raise ValueError("Legacy handoff receipt does not match its owner and manifest")
+            try:
+                terminal = is_job_finished(client.job_state(JobName.from_string(owner)))
+            except ConnectError as error:
+                if error.code is not Code.NOT_FOUND:
+                    raise
+                terminal = False
+            if terminal and retirement["task_terminal"]:
+                protected_shards = retirement["protected_shards"]
+                unavailable.update(retirement.get("packed_task_keys", ()))
+        unavailable.update(read_reserved_task_keys(slot, queue.teacher, stream, shard_ids=protected_shards))
+
+    # Every existing plan is a reservation, including standalone releases in other regions.
+    queue_roots = {queue.root}
+    teacher_config = config["feeder"]["queues"][route.teacher]
+    receipts = [row["receipt"] for row in teacher_config["backlog"] if "receipt" in row]
+    receipts.extend(
+        row["queue_receipt"]
+        for row in config["feeder"]["routes"]
+        if row["teacher"] == route.teacher and row.get("queue_receipt")
+    )
+    queue_roots.update(json.loads(StoragePath(receipt).read_text())["queue"] for receipt in receipts)
+    for root in queue_roots - {queue.root}:
+        queue_plan = TeacherQueue(root, queue.teacher)
+        unavailable.update(key for entry in queue_plan.entries() for key in entry.row.get("task_keys", ()))
+
+    if excluded := settings.get("excluded_key_parquets", ()):
+        for uri in excluded:
+            with StoragePath(uri).open("rb") as handle:
+                unavailable.update(pq.read_table(handle, columns=["POOL_TASK_KEY"]).column(0).to_pylist())
+    return unavailable
+
+
+def hublot_pending_work(
+    url: str, teacher: str, version: int, rows: list[dict], available_keys: set[str]
+) -> tuple[dict, set[str]] | None:
+    """Read work and its key coverage from one completed Hublot refresh."""
+    indexed: set[str] = set()
+    try:
+        with httpx.Client(timeout=30) as client:
+            response = client.get(
+                f"{url}/api/claimable-agentic-shards",
+                params={"teacher": teacher, "manifest_version": version},
+            )
+            response.raise_for_status()
+            work = response.json()
+            ready = {shard["shard_id"] for shard in work["shards"]}
+            candidates = sorted(
+                {key for row in rows if row["shard_id"] in ready for key in row["task_keys"]} & available_keys
+            )
+            for start in range(0, len(candidates), HUBLOT_REFILL_BATCH_KEYS):
+                response = client.post(
+                    f"{url}/api/task-coverage",
+                    json={"teacher": teacher, "keys": candidates[start : start + HUBLOT_REFILL_BATCH_KEYS]},
+                )
+                response.raise_for_status()
+                coverage = response.json()
+                if coverage["refreshed_at"] != work["refreshed_at"]:
+                    logger.info("Hublot refreshed during %s stock reconciliation", teacher)
+                    return None
+                indexed.update(coverage["indexed_keys"])
+    except httpx.HTTPError as error:
+        logger.warning("Could not read the canonical Hublot work list for %s: %s", teacher, error)
+        return None
+
+    return work, indexed
+
+
+def publish_hublot_stock(
+    config: dict,
+    route: Route,
+    queue: TeacherQueue,
+    selection: frozenset[str],
+    directory: StoragePath,
+    *,
+    dry_run: bool,
+    lease: DistributedLease | None,
+) -> tuple[str, ...]:
+    """Reconcile v96 rows against Hublot and current queue and legacy ownership."""
+    settings = config["feeder"]["canonical_refill"]
+    manifest = settings["manifest"]
+    version = settings["manifest_version"]
+    context = iris_ctx()
+    endpoints = context.resolver.resolve(HUBLOT_ROUTE).endpoints
+    canonical = next((ep for ep in endpoints if ep.metadata.get("job_id", "").startswith(HUBLOT_CANONICAL_PREFIX)), None)
+    if canonical is None:
+        logger.warning("Canonical Hublot has no registered endpoint for %s", queue.teacher)
+        return ()
+    url = canonical.url.rstrip("/")
+    holds = set(settings["held_sources"]) | {FACET_SOURCE, POSTGRES_HOLD_SOURCE}
+    holds.update(settings["teacher_holds"].get(route.teacher, ()))
+    unavailable = hublot_reserved_keys(config, route, queue, context.client)
+    if unavailable is None:
+        return ()
+    with StoragePath(settings["assignments"]).open("rb") as handle:
+        assigned = set(
+            pq.read_table(handle, columns=["pool_task_key"], filters=[("teacher", "=", queue.teacher)])
+            .column(0)
+            .to_pylist()
+        )
+    rows = [
+        row
+        for row in read_pool(manifest, queue.teacher)
+        if not should_skip(row) and row["source"] not in holds and (not selection or row["source"] in selection)
+    ]
+    pending = hublot_pending_work(url, queue.teacher, version, rows, assigned - unavailable)
+    if pending is None:
+        return ()
+    work, indexed = pending
+
+    existing = queue.entries()
+    blocked = unavailable | indexed
+    canonical_rows = {row["shard_id"]: row for row in rows}
+    key_order = {
+        (row["source"], row["pool_revision"], key): order
+        for order, shard in enumerate(work["shards"])
+        if (row := canonical_rows.get(shard["shard_id"])) is not None and row["source"] == shard["source"]
+        for key in row["task_keys"]
+        if key in assigned and key not in blocked
+    }
+    owned = queue.receipt_ids() | set(queue.live_claims())
+    allowed = []
+    for entry in existing:
+        row = entry.row
+        keys = [(row["source"], row.get("pool_revision"), key) for key in row.get("task_keys", ())]
+        if keys and entry.shard_id not in owned and all(key in key_order for key in keys):
+            allowed.append((min(key_order[key] for key in keys), entry.shard_id, row["source"]))
+    allowed.sort()
+    chosen = allowed[: HUBLOT_REFILL_BATCH_KEYS // TARGET_TASKS_PER_SHARD]
+    if not dry_run:
+        check_admission(lease)
+        stock = StoragePath(config["log_root"]) / "feeder" / HUBLOT_STOCK_DIR / queue.teacher
+        snapshot = {
+            "queue": queue.root,
+            "teacher": queue.teacher,
+            "digest": queue.plan.digest,
+            "shards": [shard for _, shard, _ in chosen],
+            "partial_shards": [shard for order, shard, _ in chosen if work["shards"][order]["state"] == "partial"],
+            "sources": list(dict.fromkeys(source for _, _, source in chosen)),
+        }
+        payload = json.dumps(snapshot, sort_keys=True)
+        path = stock / f"{hashlib.sha256(payload.encode()).hexdigest()}.json"
+        latest = stock / "latest.json"
+        pointer = {"snapshot": str(path)}
+        if read_shared_snapshot(latest) != pointer:
+            path.parent.mkdirs()
+            path.write_text(payload)
+            latest.write_text(json.dumps(pointer))
+            record(
+                directory,
+                "actions",
+                {"action": "select_canonical_shards", "teacher": route.teacher, **snapshot, "path": str(path)},
+                dry_run=False,
+            )
+
+    planned = {key for entry in existing for key in entry.row.get("task_keys", ())}
+    remaining = hublot_remainder_rows(
+        rows,
+        work["shards"],
+        assigned_keys=assigned,
+        unavailable_keys=blocked | planned,
+        held_sources=holds,
+    )
+    if not remaining:
+        return ()
+    # Queue a bounded slab. The next pass can reconsider the remaining canonical rows.
+    remaining = remaining[: HUBLOT_REFILL_BATCH_KEYS // TARGET_TASKS_PER_SHARD]
+    release_id = hashlib.sha256("\n".join(row["shard_id"] for row in remaining).encode()).hexdigest()[:12]
+    release = f"{HUBLOT_RELEASE_PREFIX}{version}-{release_id}"
+    sources = tuple(dict.fromkeys(row["source"] for row in remaining))
+    action = {
+        "action": "publish",
+        "teacher": route.teacher,
+        "release": release,
+        "manifest": manifest,
+        "hublot_refreshed_at": work["refreshed_at"],
+        "sources": sources,
+        "tasks": sum(len(row["task_keys"]) for row in remaining),
+    }
+    if not dry_run:
+        check_admission(lease)
+        action["receipt"] = asdict(queue.append(remaining, release=release, source=manifest))
+    record(directory, "actions", action, dry_run=dry_run)
+    return sources
+
+
+def read_hublot_shard_snapshot(config: dict, queue: TeacherQueue) -> tuple[str | None, dict]:
+    """Load the latest canonical selection that belongs to this queue plan."""
+    stock = StoragePath(config["log_root"]) / "feeder" / HUBLOT_STOCK_DIR / queue.teacher
+    pointer = read_shared_snapshot(stock / "latest.json")
+    if pointer is None:
+        return None, {}
+    path = pointer["snapshot"]
+    snapshot = json.loads(StoragePath(path).read_text())
+    if (
+        snapshot["queue"] != queue.root
+        or snapshot["teacher"] != queue.teacher
+        or snapshot["digest"] != queue.plan.digest
+    ):
+        raise ValueError("Hublot snapshot and controller queue differ")
+    return path, snapshot
+
+
 def reconcile_queues(
     config: dict,
     routes: tuple[Route, ...],
@@ -752,6 +993,10 @@ def reconcile_queues(
         route = assignments[0]
         teacher = route.teacher
         entry = feeder["queues"][teacher]
+        canonical_base = (
+            teacher in (feeder.get("canonical_refill") or {}).get("teachers", ()) and not route.queue_receipt
+        )
+        release_prefix = HUBLOT_RELEASE_PREFIX if canonical_base else None
         coverage_receipt = route.queue_receipt or shared_receipt
         coverage = json.loads(StoragePath(coverage_receipt).read_text()) if route.queue_receipt else shared_coverage
         queue_root = coverage["queue"] if route.queue_receipt else config["queue_root"]
@@ -760,7 +1005,26 @@ def reconcile_queues(
             logger.warning("Teacher %s has no published queue", teacher)
             continue
         covered = covered_queue_shards(queue, coverage, route.cluster)
-        if route.queue_receipt:
+        snapshot_path = None
+        canonical_shards: set[str] = set()
+        if canonical_base:
+            snapshot_path, snapshot = read_hublot_shard_snapshot(config, queue)
+            canonical_shards.update(snapshot.get("shards", ()))
+            sources = tuple(
+                dict.fromkeys(
+                    (
+                        *snapshot.get("sources", ()),
+                        *(
+                            str(item.row["source"])
+                            for item in queue.entries()
+                            if (item.plan_release or "").startswith(HUBLOT_RELEASE_PREFIX)
+                        ),
+                    )
+                )
+            )
+            backlog = ()
+            published = {}
+        elif route.queue_receipt:
             sources = (coverage["source"],)
             backlog = ()
             published = {}
@@ -776,15 +1040,27 @@ def reconcile_queues(
             sources = tuple(source for source in sources if source in selected)
             backlog = tuple(item for item in backlog if item.source in selected)
 
-        pins = {source: SourcePin(source, **pin) for source, pin in entry.get("source_pins", {}).items()}
+        pins = (
+            {}
+            if canonical_base
+            else {source: SourcePin(source, **pin) for source, pin in entry.get("source_pins", {}).items()}
+        )
         accepted = set(sources)
 
-        def eligible(row: QueueEntry, valid_sources=accepted, fully_covered=covered, source_pins=pins) -> bool:
+        def eligible(
+            row: QueueEntry,
+            valid_sources=accepted,
+            fully_covered=covered,
+            source_pins=pins,
+            prefix=release_prefix,
+            allowed_shards=canonical_shards,
+        ) -> bool:
             source = str(row.row.get("source") or "")
             pin = source_pins.get(source)
             return (
                 row.shard_id not in fully_covered
                 and source in valid_sources
+                and (prefix is None or row.shard_id in allowed_shards or (row.plan_release or "").startswith(prefix))
                 and (pin is None or pin.matches(row))
                 and not should_skip(row.row)
             )
@@ -794,8 +1070,25 @@ def reconcile_queues(
         total_unclaimed = queue_report.unclaimed_tasks + sum(
             report.unclaimed_tasks for report in queue_reports.values() if report.queue == queue.teacher
         )
+        can_publish = any(candidate not in handed_off for candidate in assignments)
+        if (
+            canonical_base
+            and route.cluster == RNO_CLUSTER
+            and can_publish
+            and total_unclaimed < max(1, (rate or 0) * HUBLOT_REFILL_HOURS)
+        ):
+            next_sources = publish_hublot_stock(
+                config, route, queue, source_selection[teacher], directory, dry_run=dry_run, lease=lease
+            )
+            if not dry_run:
+                snapshot_path, snapshot = read_hublot_shard_snapshot(config, queue)
+                canonical_shards.clear()
+                canonical_shards.update(snapshot.get("shards", ()))
+                sources = tuple(dict.fromkeys((*snapshot.get("sources", ()), *sources, *next_sources)))
+                accepted.update(sources)
+                queue_report = queue.report(eligible=eligible)
         refill = next_refill(backlog, set(published), total_unclaimed, rate)
-        if refill is not None and any(candidate not in handed_off for candidate in assignments):
+        if refill is not None and can_publish:
             publish = {"action": "publish", "teacher": teacher, **asdict(refill)}
             if not dry_run:
                 rows, _ = select_rows(
@@ -828,6 +1121,8 @@ def reconcile_queues(
             rate,
             0.0 if queue_report.unclaimed_tasks == 0 else hours,
             queue_report.unclaimed_archive_resumes,
+            release_prefix,
+            snapshot_path,
         )
     return queue_reports
 
@@ -871,15 +1166,23 @@ def run_pass(
     handoff_marker = shared / HANDOFF_188_FILE
     handed_off = {route for route in routes if route.handoff} if handoff_marker.exists() else set()
     candidates = {route: queue_candidates(config, route, source_selection[route.teacher]) for route in routes}
+    reconciliation_routes = tuple(candidate for route in routes for candidate in candidates[route])
+    reconciliation_sources = source_selection.copy()
+    if cluster == RNO_CLUSTER and routes and shard_limit is None:
+        configured = set((feeder.get("canonical_refill") or {}).get("teachers", ()))
+        for route in all_routes:
+            if route.teacher in configured and route.teacher not in reconciliation_sources and not route.handoff:
+                reconciliation_sources[route.teacher] = frozenset()
+                reconciliation_routes += (replace(route, cluster=RNO_CLUSTER, queue_receipt=None),)
     queue_reports = reconcile_queues(
         config,
-        tuple(candidate for route in routes for candidate in candidates[route]),
+        reconciliation_routes,
         {candidate for route in handed_off for candidate in candidates[route]}
         - {candidate for route in routes if route not in handed_off for candidate in candidates[route]},
         rates,
         directory,
         dry_run=dry_run,
-        source_selection=source_selection,
+        source_selection=reconciliation_sources,
         lease=lease,
     )
     resume_queues = {key for key, runway in queue_reports.items() if runway.unclaimed_archive_resumes}
@@ -970,6 +1273,8 @@ def run_pass(
                     "out_root": out_root,
                     "coverage_receipt": runway.coverage_receipt,
                     "source_pins": [(pin.source, pin.pool_revision, pin.shard_prefix) for pin in runway.source_pins],
+                    "release_prefix": runway.release_prefix,
+                    "canonical_shards": runway.canonical_shards,
                 },
                 runway.sources,
                 str(handoff_marker) if route.handoff else None,

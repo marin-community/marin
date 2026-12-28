@@ -187,6 +187,7 @@ def run_worker(
     state: dict,
     covered_shards: frozenset[str],
     source_pins: dict[str, SourcePin],
+    canonical_shards: dict[str, int],
 ) -> int:
     """Keep claiming until the queue is empty, a stop marker appears, or this worker has had its rounds."""
     finished = 0
@@ -200,13 +201,22 @@ def run_worker(
         return (
             entry.shard_id not in covered_shards
             and (not sources or source in sources)
+            and (
+                not arguments.release_prefix
+                or entry.shard_id in canonical_shards
+                or (entry.plan_release or "").startswith(arguments.release_prefix)
+            )
             and (pin is None or pin.matches(entry))
             and not should_skip(entry.row, allow_blocked=arguments.allow_blocked_source)
         )
 
-    source_filter = eligible if sources or covered_shards or source_pins else None
+    source_filter = eligible if sources or covered_shards or source_pins or arguments.release_prefix else None
 
     def priority(entry: QueueEntry) -> int:
+        if arguments.release_prefix:
+            if entry.shard_id in canonical_shards:
+                return canonical_shards[entry.shard_id]
+            return int(entry.row.get("hublot_state") != "partial")
         return source_order.get(str(entry.row.get("source")), len(source_order))
 
     skipped_shards = set()
@@ -217,7 +227,7 @@ def run_worker(
         claim = queue.claim_next(
             owner=claimant,
             eligible=source_filter,
-            priority=priority if arguments.prioritize_sources else None,
+            priority=priority if arguments.prioritize_sources or arguments.release_prefix else None,
         )
         if claim is None:
             break
@@ -325,6 +335,8 @@ def main() -> None:
         help="Run a source this deployment could not serve before its schema fix was confirmed.",
     )
     parser.add_argument("--max-shards", type=int, default=None, help="Stop after this many announced shards per worker.")
+    parser.add_argument("--release-prefix", help="Claim entries committed by this family of queue releases.")
+    parser.add_argument("--canonical-shards", help="Snapshot of existing queue shard IDs selected by Hublot.")
     parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
 
     arguments = parser.parse_args()
@@ -339,6 +351,13 @@ def main() -> None:
     if arguments.coverage_receipt:
         receipt = json.loads(StoragePath(arguments.coverage_receipt).read_text())
         covered_shards = covered_queue_shards(queue, receipt, arguments.region)
+    canonical_shards = {}
+    if arguments.canonical_shards:
+        snapshot = json.loads(StoragePath(arguments.canonical_shards).read_text())
+        if snapshot["queue"] != queue.root or snapshot["teacher"] != queue.teacher or snapshot["digest"] != plan.digest:
+            raise ValueError("Hublot snapshot and claimant queue differ")
+        partial_shards = set(snapshot["partial_shards"])
+        canonical_shards = {shard: int(shard not in partial_shards) for shard in snapshot["shards"]}
     logger.info(
         "%s: queue plan release=%s source=%s shards=%d, %d shards in flight",
         arguments.teacher,
@@ -379,6 +398,7 @@ def main() -> None:
                 diagnostics,
                 covered_shards,
                 source_pins,
+                canonical_shards,
             )
             for worker in range(shards_in_flight)
         ]

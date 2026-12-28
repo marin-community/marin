@@ -28,8 +28,10 @@ their id), so a rollout object lands as soon as a small piece of work finishes.
 
 import argparse
 import base64
+import hashlib
 import json
 from collections import Counter
+from collections.abc import Collection, Iterable
 
 import pyarrow.parquet as pq
 from connectrpc.code import Code
@@ -189,6 +191,22 @@ def read_slice(manifest: str, labels: tuple[str, ...], stream: int) -> set[str]:
     return set(table.column("shard_id").to_pylist())
 
 
+def read_reserved_task_keys(
+    manifest: str, teacher: str, stream: int, *, shard_ids: Collection[str] | None = None
+) -> set[str]:
+    """Read the exact key reservation of a legacy manifest owner."""
+    labels = [teacher, *(short for short, full in SHORT_LABELS.items() if full == teacher)]
+    filters: list[tuple[str, str, object]] = [("teacher", "in", labels)]
+    if shard_ids is not None:
+        filters.append(("shard_id", "in", list(shard_ids)))
+    with StoragePath(manifest).open("rb") as handle:
+        schema = pq.read_schema(handle)
+        if stream and "runner_stream" in schema.names:
+            filters.append(("runner_stream", "=", stream))
+        rows = pq.read_table(handle, columns=["task_keys"], filters=filters).column("task_keys")
+    return {key for keys in rows.to_pylist() for key in keys}
+
+
 def read_live_roots(path: str | None, inline_b64: str | None) -> set[str]:
     """Roots the active-slots map records that are still running."""
     client = iris_ctx().client
@@ -252,6 +270,48 @@ def select_rows(
         "queued": len(kept),
     }
     return kept, counts
+
+
+def hublot_remainder_rows(
+    manifest_rows: Iterable[dict],
+    canonical_shards: Iterable[dict],
+    *,
+    assigned_keys: Collection[str],
+    unavailable_keys: Collection[str],
+    held_sources: Collection[str],
+) -> list[dict]:
+    """Keep the unowned, unindexed assignment keys from canonical Hublot shards."""
+    manifest = {row["shard_id"]: row for row in manifest_rows}
+    taken = set(unavailable_keys)
+    withheld = set(held_sources) | set(AGGREGATE_ONLY_SOURCES)
+    parents = []
+    for shard in canonical_shards:
+        row = manifest.get(shard["shard_id"])
+        if row is None or row["source"] != shard["source"] or row["source"] in withheld:
+            continue
+        pairs = []
+        for task_id, key in zip(row["task_ids"], row["task_keys"], strict=True):
+            if key in assigned_keys and key not in taken:
+                taken.add(key)
+                pairs.append((task_id, key))
+        if not pairs:
+            continue
+        ids, keys = zip(*pairs, strict=True)
+        digest = hashlib.sha256(json.dumps(keys, separators=(",", ":")).encode()).hexdigest()[:12]
+        parents.append(
+            {
+                **row,
+                "shard_id": f"{row['shard_id']}--hublot-{digest}",
+                "task_ids": list(ids),
+                "task_keys": list(keys),
+                "hublot_state": shard.get("state"),
+                "hublot_parent_shard": shard["shard_id"],
+            }
+        )
+    rows, children, _ = split_shard_rows(parents)
+    check_split_coverage(parents, children)
+    check_shard_sizes(rows)
+    return rows
 
 
 def size_summary(rows: list[dict]) -> dict:

@@ -3,6 +3,7 @@
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
@@ -37,12 +38,34 @@ from experiments.seed_rollouts.autobalance.feeder import (
     teacher_sources,
     update_saturation,
 )
-from experiments.seed_rollouts.autobalance.queue_build import PLAN_COLUMNS
+from experiments.seed_rollouts.autobalance.queue_build import PLAN_COLUMNS, hublot_remainder_rows
 
 MISTRAL = Route("mistral-west", "mistral", "cw-us-west-01a", "/serve/teacher-mistral-west", 16, 6)
 WEST_LOAD = AliasLoad(
     workers=2, running=6, waiting=0, kv_cache_usage=0.056, broker_queue=0, queue_time_share=0, generated_tokens=0
 )
+
+
+def test_hublot_refill_preserves_partial_order_and_excludes_owned_or_indexed_keys(tmp_path):
+    rows = [
+        {"shard_id": "later", "source": "office", "task_ids": ["4", "5"], "task_keys": ["k4", "k5"]},
+        {"shard_id": "partial", "source": "office", "task_ids": ["1", "2", "3"], "task_keys": ["k1", "k2", "k3"]},
+        {"shard_id": "held", "source": "postgres", "task_ids": ["6"], "task_keys": ["k6"]},
+    ]
+    canonical = [rows[1], rows[0], rows[2]]
+    remaining = hublot_remainder_rows(
+        rows,
+        canonical,
+        assigned_keys={"k1", "k2", "k3", "k4", "k6"},
+        unavailable_keys={"k1", "k2"},
+        held_sources={"postgres"},
+    )
+    queue = TeacherQueue(str(tmp_path), "mistral")
+    queue.publish(remaining, release="hublot-v96", source="manifest.v96.parquet")
+    assert [(entry.row["task_ids"], entry.row["task_keys"]) for entry in queue.entries()] == [
+        (["3"], ["k3"]),
+        (["4"], ["k4"]),
+    ]
 
 
 @pytest.mark.asyncio
@@ -485,6 +508,138 @@ def test_refill_publishes_first_pending_manifest_into_the_shared_queue(tmp_path,
     reconcile_queues(*arguments, **options, dry_run=False)
     records.assert_called_once()
     assert records.call_args.args[2]["receipt"]["release"] == "approved-1"
+
+
+def test_canonical_refill_publishes_new_work_and_reuses_existing_shard(tmp_path, monkeypatch):
+    def manifest_row(shard, source, keys):
+        return dict.fromkeys(PLAN_COLUMNS) | {
+            "shard_id": shard,
+            "source": source,
+            "teacher": "mistral",
+            "pool_revision": "sample-pin",
+            "task_ids": keys,
+            "task_keys": keys,
+        }
+
+    base = manifest_row("existing", "spreadsheet", ["existing-key"])
+    discarded = manifest_row("obsolete", "spreadsheet", ["obsolete-key"])
+    partial = manifest_row("partial-parent", "spreadsheet", ["indexed-key", "legacy-key", "remaining-key"])
+    postgres = manifest_row("held-parent", feeder.POSTGRES_HOLD_SOURCE, ["held-key"])
+    queue = TeacherQueue(str(tmp_path / "queue"), "mistral")
+    queue.publish([base, discarded], release="base", source="original.parquet")
+    coverage = tmp_path / "coverage.json"
+    coverage.write_text(json.dumps({"mistral": {"digest": queue.plan.digest, "covered_shards": []}}))
+    manifest = tmp_path / "manifest.v96.parquet"
+    pq.write_table(pa.Table.from_pylist([base, partial, postgres]), manifest)
+    assignments = tmp_path / "assignments.parquet"
+    keys = [*base["task_keys"], *partial["task_keys"], *postgres["task_keys"]]
+    pq.write_table(pa.table({"teacher": ["mistral"] * len(keys), "pool_task_key": keys}), assignments)
+    owners = tmp_path / "owners.json"
+    legacy_manifest = tmp_path / "legacy.parquet"
+    pq.write_table(pa.Table.from_pylist([manifest_row("legacy", "spreadsheet", ["legacy-key"])]), legacy_manifest)
+    owners.write_text(json.dumps([[str(legacy_manifest), "mistral", 0, "/benfeuer/legacy"]]))
+    config = {
+        "queue_root": queue.root,
+        "log_root": str(tmp_path),
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "routes": [],
+            "queues": {"mistral": {"queue": "mistral", "backlog": []}},
+            "canonical_refill": {
+                "teachers": ["mistral"],
+                "manifest": str(manifest),
+                "manifest_version": 96,
+                "assignments": str(assignments),
+                "active_slots": str(owners),
+                "held_sources": [],
+                "teacher_holds": {},
+            },
+        },
+    }
+
+    def canonical_lookup(request):
+        refresh = "2026-12-28T22:00:00Z"
+        if request.method == "POST":
+            assert json.loads(request.content)["keys"] == ["existing-key", "indexed-key", "remaining-key"]
+            return httpx.Response(200, json={"refreshed_at": refresh, "indexed_keys": ["indexed-key"]})
+        return httpx.Response(
+            200,
+            json={
+                "refreshed_at": refresh,
+                "shards": [
+                    {"shard_id": "partial-parent", "source": "spreadsheet", "state": "partial"},
+                    {"shard_id": "existing", "source": "spreadsheet", "state": "not_started"},
+                    {"shard_id": "held-parent", "source": feeder.POSTGRES_HOLD_SOURCE, "state": "not_started"},
+                ],
+            },
+        )
+
+    endpoint = SimpleNamespace(url="http://hublot.local", metadata={"job_id": feeder.HUBLOT_CANONICAL_PREFIX + "test"})
+    resolver = SimpleNamespace(resolve=lambda _: SimpleNamespace(endpoints=[endpoint]))
+    iris_client = SimpleNamespace(job_state=lambda _: JobState.RUNNING)
+    monkeypatch.setattr(feeder, "iris_ctx", lambda: SimpleNamespace(resolver=resolver, client=iris_client))
+    client = httpx.Client(transport=httpx.MockTransport(canonical_lookup))
+    monkeypatch.setattr(feeder.httpx, "Client", lambda **_: client)
+    route = replace(MISTRAL, cluster=feeder.RNO_CLUSTER)
+    report = reconcile_queues(
+        config,
+        (route,),
+        set(),
+        {},
+        StoragePath(str(tmp_path / "receipts")),
+        dry_run=False,
+        source_selection={"mistral": frozenset()},
+        lease=None,
+    )["mistral"]
+    assert report.unclaimed_tasks == 2
+    snapshot = json.loads(StoragePath(report.canonical_shards).read_text())
+    assert snapshot["shards"] == ["existing"]
+    assert snapshot["partial_shards"] == []
+    appended = [entry for entry in queue.entries() if entry.plan_release]
+    assert len(appended) == 1
+    assert appended[0].row["task_keys"] == ["remaining-key"]
+    assert appended[0].row["hublot_parent_shard"] == "partial-parent"
+
+
+@pytest.mark.parametrize("task_terminal", [False, True])
+def test_legacy_handoff_keeps_interrupted_parent_reserved(tmp_path, task_terminal):
+    queue = TeacherQueue(str(tmp_path / "queue"), "mistral")
+    manifest = tmp_path / "legacy.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {"shard_id": "interrupted", "teacher": "mistral", "task_keys": ["pending"]},
+                {"shard_id": "untouched", "teacher": "mistral", "task_keys": ["ready"]},
+            ]
+        ),
+        manifest,
+    )
+    owner = "/benfeuer/legacy"
+    slots = tmp_path / "active.json"
+    slots.write_text(json.dumps([[str(manifest), "mistral", 0, owner]]))
+    receipt = tmp_path / "retirement.json"
+    receipt.write_text(
+        json.dumps(
+            {
+                "owner": owner,
+                "manifest": str(manifest),
+                "task_terminal": task_terminal,
+                "protected_shards": ["interrupted"],
+                "packed_task_keys": ["archived"],
+            }
+        )
+    )
+    config = {
+        "feeder": {
+            "canonical_refill": {"active_slots": str(slots), "retirement_receipts": {owner: str(receipt)}},
+            "queues": {"mistral": {"backlog": []}},
+            "routes": [],
+        }
+    }
+    client = Mock()
+    client.job_state.return_value = JobState.KILLED
+    expected = {"pending", "archived"} if task_terminal else {"pending", "ready"}
+    assert feeder.hublot_reserved_keys(config, MISTRAL, queue, client) == expected
 
 
 def test_source_priority_falls_back_when_the_earlier_pool_is_leased(tmp_path):

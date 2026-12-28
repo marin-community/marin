@@ -18,7 +18,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import Namespace
+from pydantic import BaseModel, Field
 from rigging.connect import proxy_path
 from rigging.port_lease import allocate_tcp_port
 
@@ -42,6 +43,12 @@ from experiments.seed_rollouts.hublot.store import (
 
 logger = logging.getLogger("hublot155")
 NO_STORE = {"Cache-Control": "no-store"}
+MAX_COVERAGE_KEYS = 4096
+
+
+class TaskCoverageRequest(BaseModel):
+    teacher: Annotated[str, Field(min_length=1, max_length=128)]
+    keys: Annotated[list[Annotated[str, Field(min_length=1, max_length=512)]], Field(max_length=MAX_COVERAGE_KEYS)]
 
 
 def create_app(store: SeedRolloutStore, dist_dir: Path) -> FastAPI:
@@ -60,6 +67,33 @@ def create_app(store: SeedRolloutStore, dist_dir: Path) -> FastAPI:
     @app.get("/api/teacher-matrix")
     def get_teacher_matrix() -> JSONResponse:
         return JSONResponse(store.get_teacher_matrix(), headers=NO_STORE)
+
+    @app.post("/api/task-coverage")
+    def get_task_coverage(request: TaskCoverageRequest) -> JSONResponse:
+        refresh = store.status_dict()["last_refresh_at"]
+        if refresh is None:
+            return JSONResponse(
+                {"error": "Hublot has not completed an index refresh."}, status_code=503, headers=NO_STORE
+            )
+        return JSONResponse(
+            {"indexed_keys": store.indexed_task_keys(request.teacher, request.keys), "refreshed_at": refresh},
+            headers=NO_STORE,
+        )
+
+    @app.get("/api/claimable-agentic-shards")
+    def get_claimable_agentic_shards(
+        teacher: Annotated[str, Query(min_length=1, max_length=128)],
+        manifest_version: Annotated[int, Query(ge=1)],
+    ) -> JSONResponse:
+        refresh = store.status_dict()["last_refresh_at"]
+        if refresh is None:
+            return JSONResponse(
+                {"error": "Hublot has not completed an index refresh."}, status_code=503, headers=NO_STORE
+            )
+        return JSONResponse(
+            {"shards": store.claimable_agentic_shards(teacher, manifest_version), "refreshed_at": refresh},
+            headers=NO_STORE,
+        )
 
     @app.get("/api/tasks")
     def get_tasks(
