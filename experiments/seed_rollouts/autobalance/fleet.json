@@ -333,6 +333,14 @@
         "concurrency": 8
       },
       {
+        "name": "mistral-east02a-glmret-1045",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-east02a-glmret-1045",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
         "name": "mistral-west",
         "teacher": "mistral",
         "cluster": "cw-us-west-01a",
@@ -356,6 +364,14 @@
         "running_per_worker": 16,
         "concurrency": 6,
         "handoff": true
+      },
+      {
+        "name": "mistral-west-glmret-1045",
+        "teacher": "mistral",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-mistral-west-glmret-1045",
+        "running_per_worker": 16,
+        "concurrency": 8
       },
       {
         "name": "deepseek-rno",
