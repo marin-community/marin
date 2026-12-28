@@ -10,7 +10,6 @@ on:
         type: choice
         options:
           - eval-mini-grader
-          - lean-kernel-grader
 
 permissions:
   contents: read
@@ -18,7 +17,6 @@ permissions:
 
 jobs:
   publish-grader-image:
-    if: ${{ inputs.recipe == 'eval-mini-grader' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -50,89 +48,5 @@ jobs:
             echo "### Published grader image"
             echo ""
             echo "- Recipe: \`$RECIPE\`"
-            echo "- Reference: \`$IMAGE_REF\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  publish-multiarch-grader-arch:
-    if: ${{ inputs.recipe == 'lean-kernel-grader' }}
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v7
-
-      - name: Build, scan, and push ${{ inputs.recipe }} (${{ matrix.arch }})
-        env:
-          RECIPE: ${{ inputs.recipe }}
-          ARCH: ${{ matrix.arch }}
-        run: |
-          uv run --frozen --no-default-groups python -m experiments.post_training.task_curation.images \
-            --publish-image "$RECIPE" \
-            --arch "$ARCH" \
-            --tag-suffix "-$ARCH" \
-            --output-file "$RUNNER_TEMP/image-ref.txt"
-          IMAGE_REF=$(cat "$RUNNER_TEMP/image-ref.txt")
-          echo "Published $ARCH image: $IMAGE_REF"
-
-  merge-multiarch-grader-manifest:
-    if: ${{ inputs.recipe == 'lean-kernel-grader' }}
-    needs: [publish-multiarch-grader-arch]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v7
-
-      - name: Merge amd64 and arm64 manifests into multi-arch index
-        env:
-          RECIPE: ${{ inputs.recipe }}
-        run: |
-          BASE_TAG=$(uv run --frozen --no-default-groups python -m experiments.post_training.task_curation.images \
-            --print-tag "$RECIPE")
-          docker buildx imagetools create \
-            --tag "$BASE_TAG" \
-            "${BASE_TAG}-amd64" \
-            "${BASE_TAG}-arm64"
-          INDEX_DIGEST=$(docker buildx imagetools inspect "$BASE_TAG" --format '{{json .Manifest}}' | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')
-          REPO="${BASE_TAG%%:*}"
-          IMAGE_REF="${REPO}@${INDEX_DIGEST}"
-          echo "Published multi-arch grader image: $IMAGE_REF"
-          {
-            echo "### Published multi-arch grader image"
-            echo ""
-            echo "- Recipe: \`$RECIPE\`"
-            echo "- Tag: \`$BASE_TAG\`"
             echo "- Reference: \`$IMAGE_REF\`"
           } >> "$GITHUB_STEP_SUMMARY"
