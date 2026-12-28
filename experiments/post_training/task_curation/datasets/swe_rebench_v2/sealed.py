@@ -5,8 +5,11 @@
 
 Each published row wraps a Harbor package that only a Harbor trial grades: the package rides as
 verifier resources and the task has no grader. The import rewrites legacy full-clone solver
-checkouts to base-only checkouts before lowering the package into a task Marin runs and grades:
-the package's setup files go to the agent's machine and ``tests/test.sh`` grades on that machine.
+checkouts to base-only checkouts and embeds the maintained shared-source controller before
+lowering the package into a task Marin runs and grades: the package's setup files go to the
+agent's machine and ``tests/test.sh`` grades on that machine. The published controller overwrites
+the source's own test log (issue #13933), so the import replaces it and re-binds the contract's
+hashes; see ``grader_repair``.
 """
 
 # Build provenance: the atlas-env-audit branch at 71f91c2cd0 builds and seals this cohort through
@@ -21,6 +24,7 @@ from tempfile import TemporaryDirectory
 import tomlkit
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
+from shellbox.machine import NetworkPolicy
 from taskcompendium.importers.harbor.config import parse_task_config
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import NoGrader, TaskSpec
@@ -29,6 +33,7 @@ from taskcompendium.runtime.resources import write_resources
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import ensure_base_only_setup
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_repair import repair_embedded_grader
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_warmup import (
     SOURCE_INPUT,
     native_grader_test,
@@ -41,13 +46,19 @@ RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261211-v1"
 RELEASE_REVISION = "2e60e03b38381e916f7a57c05b25e4ce5d98de9c"
 SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
-RECIPE_VERSION = "2026.12.11.3"
+RECIPE_VERSION = "2026.12.28.1"
 COUNT = 7207
 """The published rows: the release holds 7,207 of the 7,484 sealed rows."""
 
 
-def sealed_task(document: str) -> TaskSpec:
-    """A sealed row's Harbor package, lowered to a task with the package's own grader and machine size."""
+def sealed_task(document: str, *, repair_grader: bool = True) -> TaskSpec:
+    """A sealed row's Harbor package, lowered to a task with the package's own grader and machine size.
+
+    The lowering binds the machine's network to setup only: the sealed base image carries the
+    task's dependencies, and training grades a submission with the network cut off.
+    ``repair_grader`` embeds the maintained shared-source controller; the published controller
+    stays in place when it is False, which only attributes a failure to the published grader.
+    """
     wrapper = TaskSpec.model_validate_json(document)
     if not isinstance(wrapper.grader, NoGrader):
         raise ValueError(f"A sealed row already has a grader: {wrapper.id}")
@@ -57,6 +68,8 @@ def sealed_task(document: str) -> TaskSpec:
     with TemporaryDirectory(prefix="swe-rebench-package-") as directory:
         package = Path(directory)
         write_resources((*resources.verifier, *resources.oracle), package)
+        if repair_grader:
+            repair_embedded_grader(package)
         setup = parse_task_config(package).environment.setup
         if setup is None:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
@@ -79,8 +92,17 @@ def sealed_task(document: str) -> TaskSpec:
             image_digests={},
             job=JobSettings(setup_timeout=setup.timeout_sec),
         ).task
+    environment = task.environment_requirements
+    if environment.network is not NetworkPolicy.ALLOW:
+        raise ValueError(f"A sealed package declares no setup network to warm its grader: {wrapper.id}")
     # The wrapper's labels replace the lowered ones, which name the temporary package directory.
-    return task.model_copy(update={"tags": wrapper.tags, "labels": wrapper.labels})
+    return task.model_copy(
+        update={
+            "tags": wrapper.tags,
+            "labels": wrapper.labels,
+            "environment_requirements": environment.model_copy(update={"offline_after_setup": True}),
+        }
+    )
 
 
 def import_sealed_release(

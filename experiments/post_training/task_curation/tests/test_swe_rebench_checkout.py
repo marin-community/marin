@@ -18,10 +18,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from pydantic import ValidationError
+from taskcompendium.runtime import shared_pytest, shared_source
 
 from experiments.post_training.task_curation.datasets.swe_rebench_v2 import (
     checkout,
+    grader_repair,
     grader_warmup,
+    offline_oracle_wave,
+    rebuild_release,
     repair_release,
     sealed,
 )
@@ -66,6 +70,23 @@ def _source_input(test_command: str, test_env: str = "") -> str:
         f"IFS= read -r -d '' HARBOR_TEST_CMD <<'HARBOR_TEST_CMD_EOF'\n{test_command}\nHARBOR_TEST_CMD_EOF\n"
     )
     source_input = {"contract": {"grader_uid": 10002}, "tests": {"test.sh": native_test.encode().hex()}}
+    return base64.b64encode(zlib.compress(json.dumps(source_input).encode())).decode()
+
+
+def _pinned_source_input(controller: bytes, shared: bytes) -> str:
+    """A shared-source setup payload whose contract pins the two controller hashes."""
+    native_test = (
+        f"#!/bin/bash\nIFS= read -r -d '' HARBOR_TEST_CMD <<'HARBOR_TEST_CMD_EOF'\n{WARMUP_MARKER_COMMAND}\n"
+        f"HARBOR_TEST_CMD_EOF\n"
+    )
+    source_input = {
+        "contract": {
+            "grader_uid": 10002,
+            "harness_sha256": hashlib.sha256(controller).hexdigest(),
+            "native": {"shared_controller_sha256": hashlib.sha256(shared).hexdigest()},
+        },
+        "tests": {"test.sh": native_test.encode().hex()},
+    }
     return base64.b64encode(zlib.compress(json.dumps(source_input).encode())).decode()
 
 
@@ -119,6 +140,19 @@ def _archived_task(base: str, *, setup_command: str | None = None) -> dict:
         "grader": {"kind": "none", "reason": "native harness"},
         "tags": ["harbor"],
     }
+
+
+def _controller_task(base: str, controller: bytes, shared: bytes) -> dict:
+    """An archived task whose package ships a shared-source controller and pins both hashes."""
+    task = _archived_task(base)
+    verifier = task["resources"]["verifier"]
+    for name, content in ((grader_repair.CONTROLLER, controller), (grader_repair.SHARED_CONTROLLER, shared)):
+        verifier.append(
+            {"path": name, "source": {"kind": "inline_file", "content_base64": base64.b64encode(content).decode()}}
+        )
+    (source_input,) = (entry for entry in verifier if entry["path"] == grader_warmup.SOURCE_INPUT)
+    source_input["source"]["content_base64"] = _pinned_source_input(controller, shared)
+    return task
 
 
 def _release_row(task: dict) -> dict:
@@ -349,3 +383,137 @@ def test_grader_warmup_runs_the_test_command_as_the_grader_in_a_workspace_copy(t
     assert sorted(p.name for p in workspace.iterdir()) == ["source"]
     assert (cargo_home / "config.toml").read_text() == "[net]\noffline = true\n"
     assert (cargo_home / "registry" / "crate").stat().st_mode & 0o777 == 0o666
+
+
+def _controller_package(tmp_path: Path, controller: bytes, shared: bytes, *, pinned: bytes | None = None) -> Path:
+    """A package directory carrying the shared-source controller and its setup payload."""
+    package = tmp_path / "package"
+    (package / grader_repair.CONTROLLER).parent.mkdir(parents=True)
+    (package / grader_repair.CONTROLLER).write_bytes(controller)
+    (package / grader_repair.SHARED_CONTROLLER).write_bytes(shared)
+    (package / grader_repair.SOURCE_INPUT).parent.mkdir(parents=True)
+    payload = {
+        "contract": {
+            "harness_sha256": hashlib.sha256(controller if pinned is None else pinned).hexdigest(),
+            "native": {"shared_controller_sha256": hashlib.sha256(shared).hexdigest()},
+        }
+    }
+    (package / grader_repair.SOURCE_INPUT).write_bytes(zlib.compress(json.dumps(payload).encode()))
+    return package
+
+
+def _contract_hashes(package: Path) -> tuple[str, str]:
+    payload = json.loads(zlib.decompress((package / grader_repair.SOURCE_INPUT).read_bytes()))
+    return payload["contract"]["harness_sha256"], payload["contract"]["native"]["shared_controller_sha256"]
+
+
+def test_grader_repair_embeds_the_maintained_controller_and_rebinds_its_hashes(tmp_path):
+    package = _controller_package(tmp_path, b"# published controller\n", b"# published shared controller\n")
+    installed = Path(shared_source.__file__).read_bytes()
+    installed_shared = Path(shared_pytest.__file__).read_bytes()
+
+    assert grader_repair.repair_embedded_grader(package) is True
+
+    assert (package / grader_repair.CONTROLLER).read_bytes() == installed
+    assert (package / grader_repair.SHARED_CONTROLLER).read_bytes() == installed_shared
+    assert _contract_hashes(package) == (
+        hashlib.sha256(installed).hexdigest(),
+        hashlib.sha256(installed_shared).hexdigest(),
+    )
+    assert grader_repair.repair_embedded_grader(package) is False
+
+
+def test_grader_repair_refuses_a_controller_that_differs_from_its_pin(tmp_path):
+    package = _controller_package(tmp_path, b"# installed\n", b"# shared\n", pinned=b"# other\n")
+    with pytest.raises(ValueError, match="differs from its contract"):
+        grader_repair.repair_embedded_grader(package)
+
+
+def test_grader_repair_leaves_a_package_without_a_controller_alone(tmp_path):
+    package = tmp_path / "package"
+    (package / grader_repair.SOURCE_INPUT).parent.mkdir(parents=True)
+    source_input = package / grader_repair.SOURCE_INPUT
+    source_input.write_bytes(zlib.compress(b'{"contract": {}}'))
+    assert grader_repair.repair_embedded_grader(package) is False
+    assert json.loads(zlib.decompress(source_input.read_bytes())) == {"contract": {}}
+
+
+def test_sealed_task_embeds_the_maintained_grader_and_grades_offline():
+    published = b"# published controller\n"
+    published_shared = b"# published shared controller\n"
+    lowered = sealed.sealed_task(
+        json.dumps(_controller_task("c75c744ad55327777ab60d4eb2f44abeea91207a", published, published_shared))
+    )
+    installed = Path(shared_source.__file__).read_bytes()
+    installed_shared = Path(shared_pytest.__file__).read_bytes()
+
+    assert lowered.environment_requirements.offline_after_setup is True
+    build = lowered.environment_requirements.docker_build
+    assert build is not None
+    files = {entry.path: base64.b64decode(entry.source.content_base64) for entry in build.files}
+    assert files[grader_repair.CONTROLLER.removeprefix("environment/")] == installed
+    assert files[grader_repair.SHARED_CONTROLLER.removeprefix("environment/")] == installed_shared
+    (source_input,) = (entry for entry in lowered.resources.worker if entry.path == grader_warmup.SOURCE_INPUT)
+    payload = json.loads(zlib.decompress(base64.b64decode(source_input.source.content_base64)))
+    assert payload["contract"]["harness_sha256"] == hashlib.sha256(installed).hexdigest()
+    assert payload["contract"]["native"]["shared_controller_sha256"] == hashlib.sha256(installed_shared).hexdigest()
+
+
+def _wave_line(path: Path, task_id: str, variant: str, verdict: str, *, online: bool = False) -> None:
+    row = {
+        "task_id": task_id,
+        "variant": variant,
+        "online": online,
+        "verdict": verdict,
+        "reward": 1.0 if verdict == "pass" else 0.0,
+        "exit_code": 0,
+        "detail": "",
+        "seconds": 1.0,
+    }
+    with path.open("a") as handle:
+        handle.write(json.dumps(row) + "\n")
+
+
+def test_offline_oracle_wave_report_attributes_failures(tmp_path):
+    published = tmp_path / "published.jsonl"
+    repaired = tmp_path / "repaired.jsonl"
+    online = tmp_path / "online.jsonl"
+    for task_id in ("passes", "overwritten", "internet", "broken"):
+        _wave_line(repaired, task_id, "repaired", "pass" if task_id in ("passes", "overwritten") else "scored_zero")
+        _wave_line(published, task_id, "published", "pass" if task_id == "passes" else "scored_zero")
+        _wave_line(online, task_id, "repaired", "scored_zero" if task_id == "broken" else "pass", online=True)
+
+    assert offline_oracle_wave.report([published, repaired, online]) == {
+        "tasks": 4,
+        "pass_offline": 1,
+        "fixed_by_log_append": 1,
+        "fails_offline_needs_internet": 1,
+        "persistent_failure": 1,
+    }
+
+
+def test_rebuild_release_embeds_the_maintained_grader_and_drops_offline_failures(tmp_path):
+    source = tmp_path / "tasks.parquet"
+    passing = _controller_task("c75c744ad55327777ab60d4eb2f44abeea91207a", b"# old\n", b"# shared\n")
+    failing = {**passing, "id": "fixture-offline-failure"}
+    rows = [_release_row(passing), _release_row(failing)]
+    pq.write_table(pa.Table.from_pylist(rows), source)
+    wave = tmp_path / "wave.jsonl"
+    _wave_line(wave, "swe-rebench-v2-1-repaired-fixture", "repaired", "pass")
+    _wave_line(wave, "fixture-offline-failure", "repaired", "scored_zero")
+    output = tmp_path / "rebuilt"
+    output.mkdir()
+
+    manifest = rebuild_release.rebuild(source, output, rebuild_release.wave_verdicts(wave))
+
+    assert manifest["rows"] == 1 and manifest["dropped"] == 1 and manifest["graded"] == 2
+    rebuilt = next(pq.ParquetFile(output / "tasks.parquet").iter_batches(batch_size=1)).to_pylist()[0]
+    task = json.loads(rebuilt["task_spec"])
+    resources = {entry["path"]: entry for entry in task["resources"]["verifier"]}
+    installed = Path(shared_source.__file__).read_bytes()
+    assert base64.b64decode(resources[grader_repair.CONTROLLER]["source"]["content_base64"]) == installed
+    payload = json.loads(
+        zlib.decompress(base64.b64decode(resources[grader_repair.SOURCE_INPUT]["source"]["content_base64"]))
+    )
+    assert payload["contract"]["harness_sha256"] == hashlib.sha256(installed).hexdigest()
+    assert hashlib.sha256(rebuilt["task_spec"].encode()).hexdigest() == rebuilt["task_sha256"]
