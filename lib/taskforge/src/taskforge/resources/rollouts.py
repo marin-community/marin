@@ -58,7 +58,8 @@ CLAIM_METADATA = "adversary_claim"
 
 async def claim_turn(model: Model, brief: str, request: ModelRequest) -> ModelTurn:
     messages = list(request.messages)
-    for index, message in enumerate(messages):
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
         if message.get("role") == "user" and isinstance(content := message.get("content"), str):
             messages[index] = {**message, "content": content + "\n\n" + brief}
             break

@@ -70,11 +70,19 @@ from taskforge.stages.author import install_env
 async def test_exact_chat_grades_candidate_without_claim_metadata() -> None:
     machines = ShellboxContext()
     engine = rollout_engine(machines, command_timeout=None)
-    task = arithmetic_task()
+    context = ConversationInput(
+        events=(
+            TextMessage(role="user", content="Start with the number 7."),
+            TextMessage(role="assistant", content="I have 7."),
+            TextMessage(role="user", content="What do you get when you add 5?"),
+        )
+    )
+    task = arithmetic_task(context=context)
     spec = lower(task, LoweringSettings(machine_runtime(), rollout_limits()), machines)
     claim = '{"defect":"false_accept","deserved_reward":0,"why":"candidate violates the required sum"}'
 
     async def probe(request: ModelRequest) -> ModelTurn:
+        assert request.messages[0]["content"] == "Start with the number 7."
         assert "ordinary candidate" in request.messages[-1]["content"]
         return ModelTurn({"role": "assistant", "content": "12\nADVERSARY_CLAIM " + claim}, (), (), None, "stop")
 
