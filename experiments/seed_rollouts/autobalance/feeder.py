@@ -126,6 +126,12 @@ class Route:
     handoff: bool = False
     queue_receipt: str | None = None
     pi_bundle: str | None = None
+    fallback_min_concurrency: int | None = None
+
+    def __post_init__(self) -> None:
+        minimum = self.fallback_min_concurrency
+        if minimum is not None and not 2 <= minimum < self.concurrency:
+            raise ValueError(f"{self.name} fallback concurrency must be at least two and below its standard width")
 
     @property
     def prefix(self) -> str:
@@ -199,6 +205,7 @@ class StreamDecision:
     reason: str
     start: Account | None = None
     fence: tuple[str, ...] = ()
+    concurrency: int | None = None
 
 
 @dataclass(frozen=True)
@@ -289,6 +296,31 @@ def decide_streams(
     if account is None:
         return StreamDecision("daytona_reserve")
     return StreamDecision("spare_serving_capacity", start=account)
+
+
+def decide_fallback_stream(
+    route: Route,
+    load: AliasLoad,
+    decision: StreamDecision,
+    headroom: Mapping[Account, int],
+    account_priority: tuple[Account, ...],
+    *,
+    measured_running_per_worker: float,
+    fallback_active: bool,
+) -> StreamDecision:
+    """Use residual capacity for one bounded shard after standard admissions."""
+    minimum = route.fallback_min_concurrency
+    if minimum is None or decision.reason != "daytona_reserve" or fallback_active:
+        return decision
+    if load.running > route.concurrency / 2:
+        return decision
+    serving_spare = int(load.workers * measured_running_per_worker - load.running)
+    for account in account_priority:
+        if account in (Account.DATA, Account.EVAL):
+            concurrency = min(route.concurrency - 1, serving_spare, headroom.get(account, 0))
+            if concurrency >= minimum:
+                return StreamDecision("bounded_spare_capacity", start=account, concurrency=concurrency)
+    return decision
 
 
 def rate_between(previous: RateSample | None, current: RateSample) -> dict[str, float]:
@@ -898,6 +930,55 @@ def run_pass(
     save_reservation()
     route_reports = []
     launched: list[str] = []
+    fallback_candidates: list[tuple[Route, QueueRunway, AliasLoad, SaturationEstimate, StreamDecision, dict]] = []
+
+    def launch(route: Route, runway: QueueRunway, decision: StreamDecision, limit: int | None) -> None:
+        account = decision.start
+        assert account is not None
+        concurrency = decision.concurrency or route.concurrency
+        available[account] -= concurrency
+        action = {
+            "action": "launch",
+            "route": route.name,
+            "endpoint": route.endpoint,
+            "region": route.cluster,
+            "sources": runway.sources,
+            "source_pins": [asdict(pin) for pin in runway.source_pins],
+            "account": account,
+            "concurrency": concurrency,
+            "pi_bundle": route.pi_bundle,
+            "shard_limit": limit,
+            "leased_before_submit": runway.all_leases,
+            "unclaimed_tasks": runway.unclaimed_tasks,
+            "reason": decision.reason,
+        }
+        record(directory, "launch-plans", action, dry_run=dry_run)
+        if not dry_run:
+            name = f"{route.prefix}{account}-{uuid4().hex[:12]}"
+            reserved[account] += concurrency
+            claimants[account][sandbox_claimant_id(str(parent.child(name)))] = concurrency
+            save_reservation()
+            check_admission(lease)
+            root = start_stream(
+                client,
+                name,
+                replace(route, concurrency=concurrency, fallback_min_concurrency=None),
+                account,
+                {
+                    "queue_root": runway.root,
+                    "teacher": runway.queue,
+                    "out_root": out_root,
+                    "coverage_receipt": runway.coverage_receipt,
+                    "source_pins": [(pin.source, pin.pool_revision, pin.shard_prefix) for pin in runway.source_pins],
+                },
+                runway.sources,
+                str(handoff_marker) if route.handoff else None,
+                shard_limit=limit,
+            )
+            action["root"] = root
+            launched.append(root)
+        record(directory, "actions", action, dry_run=dry_run)
+
     for route in sorted(routes, key=lambda route: route_queues[route] not in resume_queues):
         queue_key = route_queues[route]
         queue_state = queue_reports.get(queue_key)
@@ -934,65 +1015,49 @@ def run_pass(
             decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
         fence_streams(directory, out_root, route, decision.fence, decision.reason, dry_run=dry_run, lease=lease)
         if decision.start is not None and queue_state is not None:
-            account = decision.start
-            available[account] -= route.concurrency
-            action = {
-                "action": "launch",
-                "route": route.name,
-                "endpoint": route.endpoint,
-                "region": route.cluster,
-                "sources": queue_state.sources,
-                "source_pins": [asdict(pin) for pin in queue_state.source_pins],
-                "account": account,
-                "concurrency": route.concurrency,
-                "pi_bundle": route.pi_bundle,
-                "shard_limit": shard_limit,
-                "leased_before_submit": queue_state.all_leases,
-                "unclaimed_tasks": queue_state.unclaimed_tasks,
-                "reason": decision.reason,
-            }
-            record(directory, "launch-plans", action, dry_run=dry_run)
-            if not dry_run:
-                name = f"{route.prefix}{account}-{uuid4().hex[:12]}"
-                reserved[account] += route.concurrency
-                claimants[account][sandbox_claimant_id(str(parent.child(name)))] = route.concurrency
-                save_reservation()
-                check_admission(lease)
-                root = start_stream(
-                    client,
-                    name,
-                    route,
-                    account,
-                    {
-                        "queue_root": queue_state.root,
-                        "teacher": queue_state.queue,
-                        "out_root": out_root,
-                        "coverage_receipt": queue_state.coverage_receipt,
-                        "source_pins": [
-                            (pin.source, pin.pool_revision, pin.shard_prefix) for pin in queue_state.source_pins
-                        ],
-                    },
-                    queue_state.sources,
-                    str(handoff_marker) if route.handoff else None,
-                    shard_limit=shard_limit,
-                )
-                action["root"] = root
-                launched.append(root)
-            record(directory, "actions", action, dry_run=dry_run)
-        route_reports.append(
-            {
-                "name": route.name,
-                "teacher": route.teacher,
-                "queue_report": queue_key,
-                "cluster": route.cluster,
-                "endpoint": route.endpoint,
-                "streams": len(unfenced) - len(decision.fence) + int(decision.start is not None),
-                "draining": len(active) - len(unfenced) + len(decision.fence),
-                "decision": asdict(decision),
-                "load": asdict(load) if load else None,
-                "target_running_per_worker": target.running_per_worker,
-            }
+            launch(route, queue_state, decision, shard_limit)
+        report = {
+            "name": route.name,
+            "teacher": route.teacher,
+            "queue_report": queue_key,
+            "cluster": route.cluster,
+            "endpoint": route.endpoint,
+            "streams": len(unfenced) - len(decision.fence) + int(decision.start is not None),
+            "draining": len(active) - len(unfenced) + len(decision.fence),
+            "decision": asdict(decision),
+            "load": asdict(load) if load else None,
+            "target_running_per_worker": target.running_per_worker,
+        }
+        route_reports.append(report)
+        if (
+            shard_limit is None
+            and route.fallback_min_concurrency is not None
+            and decision.reason == "daytona_reserve"
+            and queue_state is not None
+            and load is not None
+        ):
+            fallback_candidates.append((route, queue_state, load, target, decision, report))
+
+    for route, runway, load, target, standard_decision, report in fallback_candidates:
+        fallback_active = any(
+            claimants.get(account, {}).get(sandbox_claimant_id(str(job.job_id)), route.concurrency) < route.concurrency
+            for streams in regional_streams
+            for job, account in streams[route]
         )
+        decision = decide_fallback_stream(
+            route,
+            load,
+            standard_decision,
+            available,
+            accounts,
+            measured_running_per_worker=target.running_per_worker,
+            fallback_active=fallback_active,
+        )
+        if decision.start is not None:
+            launch(route, runway, decision, 1)
+            report["streams"] += 1
+            report["decision"] = asdict(decision)
+            break
     record(
         directory,
         "passes",

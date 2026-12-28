@@ -539,7 +539,8 @@
         "cluster": "cw-rno2a",
         "endpoint": "/serve/teacher-inkling-rno-0205",
         "running_per_worker": 16,
-        "concurrency": 12
+        "concurrency": 12,
+        "fallback_min_concurrency": 2
       },
       {
         "name": "inkling-east",
@@ -660,7 +661,8 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-muse-west-0830",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 8,
+        "fallback_min_concurrency": 2
       }
     ],
     "sandbox_accounts": [

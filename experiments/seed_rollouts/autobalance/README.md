@@ -110,6 +110,10 @@ The pass reports physical Daytona inventory and reservation credits. A credit co
 allocations with an exact claimant match. Untagged and starting reservations keep their full
 allowance under the same 20% reserve.
 Existing claimants keep their recorded allowance when a route's concurrency changes.
+A route can set `fallback_min_concurrency` to use capacity left after standard-width
+admissions in its region. On a low-load route the feeder can admit one smaller DATA or EVAL
+claimant per pass under the same reserve. It runs one shard, and the route can have one such
+claimant at a time, including during a controller handoff.
 After three low-pressure passes near a learned running limit, the feeder raises that limit
 by one claimant's concurrency, up to the configured target.
 Each action also emits a Finelog event. The Daytona client exposes runner assignment after

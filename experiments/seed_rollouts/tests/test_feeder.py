@@ -142,6 +142,62 @@ def test_idle_route_uses_org_with_room_for_a_whole_stream():
     assert decision.start is Account.DATA
 
 
+@pytest.mark.parametrize(
+    ("data", "evaluation", "expected_account", "expected_width"),
+    [(3, 7, Account.DATA, 3), (1, 7, Account.EVAL, 7), (1, 1, None, None), (8, 3, Account.DATA, None)],
+)
+def test_opted_in_route_admits_only_a_width_that_fits_one_account(data, evaluation, expected_account, expected_width):
+    route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=2)
+    load = replace(WEST_LOAD, workers=1, running=3)
+    budget = {Account.RL: 50, Account.DATA: data, Account.EVAL: evaluation}
+    decision = feeder.decide_streams(
+        route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False
+    )
+
+    placement = feeder.decide_fallback_stream(
+        route,
+        load,
+        decision,
+        budget,
+        (Account.RL, Account.DATA, Account.EVAL),
+        measured_running_per_worker=16,
+        fallback_active=False,
+    )
+
+    assert (placement.start, placement.concurrency) == (expected_account, expected_width)
+
+
+@pytest.mark.parametrize(
+    ("minimum", "running", "waiting", "starting", "fallback_active"),
+    [
+        (None, 0, 0, False, False),
+        (2, 7, 0, False, False),
+        (2, 0, 1, False, False),
+        (2, 0, 0, True, False),
+        (2, 0, 0, False, True),
+    ],
+)
+def test_bounded_stream_preserves_the_opt_in_and_route_guards(minimum, running, waiting, starting, fallback_active):
+    route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=minimum)
+    load = replace(WEST_LOAD, workers=1, running=running, waiting=waiting)
+    budget = {Account.DATA: 4, Account.EVAL: 7}
+    decision = feeder.decide_streams(
+        route, load, (), starting=starting, unclaimed_tasks=32, headroom=budget, handed_off=False
+    )
+
+    placement = feeder.decide_fallback_stream(
+        route,
+        load,
+        decision,
+        budget,
+        (Account.DATA, Account.EVAL),
+        measured_running_per_worker=16,
+        fallback_active=fallback_active,
+    )
+
+    assert placement.start is None
+
+
 def test_unpressured_route_recovers_low_target_under_the_sandbox_reserve():
     route = replace(MISTRAL, running_per_worker=35, concurrency=8)
     load = replace(WEST_LOAD, workers=1, running=12, kv_cache_usage=0.24)
