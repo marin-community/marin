@@ -18,6 +18,7 @@ import json
 import resource
 import time
 from collections import Counter
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -30,6 +31,7 @@ from taskcompendium.pipeline.models import PROMPT_CONTRACT_CHECK
 from taskcompendium.pipeline.prompt_contract import (
     DYNAMIC_PATH,
     DYNAMIC_READ,
+    MAX_PROGRAM_CHARS,
     QC_CRITERION,
     ContractStatus,
     PromptContract,
@@ -270,15 +272,16 @@ def dump_programs(sources: list[CatalogRow]) -> None:
 
 
 def _program_text(verifier_file) -> str:
-    return readable_text(resource_bytes(verifier_file), 200_000)
+    return readable_text(resource_bytes(verifier_file), MAX_PROGRAM_CHARS)
 
 
-def hitlist_markdown(results: list[SourceResult], rows_per_source: int, generated: str) -> str:
+def hitlist_markdown(
+    results: list[SourceResult], rows_per_source: int, generated: str, totals: Mapping[str, int]
+) -> str:
     """Render the report the manager reads: every hit, its evidence, and its repair."""
-    totals = Counter(result.status for result in results)
-    checked = sum(result.rows_checked for result in results)
-    failed_rows = sum(result.failed_rows for result in results)
-    undecided_rows = sum(result.undecided_rows for result in results)
+    checked = totals["rows_checked"]
+    failed_rows = totals["rows_fail"]
+    undecided_rows = totals["rows_unknown"]
     top_level = sum(1 for result in results if result.parent_source_id is None)
     lines = [
         "# Prompt output-contract backfill — Available Atlas sources",
@@ -364,28 +367,29 @@ def scan(
 
 def build_report(results: list[SourceResult], rows_per_source: int, generated: str, seconds: float) -> dict:
     """Assemble the immutable report: totals, per-source evidence, and the rendered hit list."""
-    totals = Counter(result.status for result in results)
+    statuses = Counter(result.status for result in results)
+    totals = {
+        "sources": len(results),
+        "pass": statuses["pass"],
+        "fail": statuses["fail"],
+        "unknown": statuses["unknown"],
+        "no_payload": statuses["no_payload"],
+        "legacy": statuses["legacy"],
+        "oversized": statuses["oversized"],
+        "unreadable": statuses["unreadable"],
+        "rows_checked": sum(result.rows_checked for result in results),
+        "rows_fail": sum(result.failed_rows for result in results),
+        "rows_unknown": sum(result.undecided_rows for result in results),
+    }
     return {
         "revision": REPORT_REVISION,
         "generated_at": generated,
         "check": PROMPT_CONTRACT_CHECK,
         "rows_per_source": rows_per_source,
         "seconds": round(seconds, 1),
-        "totals": {
-            "sources": len(results),
-            "pass": totals["pass"],
-            "fail": totals["fail"],
-            "unknown": totals["unknown"],
-            "no_payload": totals["no_payload"],
-            "legacy": totals["legacy"],
-            "oversized": totals["oversized"],
-            "unreadable": totals["unreadable"],
-            "rows_checked": sum(result.rows_checked for result in results),
-            "rows_fail": sum(result.failed_rows for result in results),
-            "rows_unknown": sum(result.undecided_rows for result in results),
-        },
+        "totals": totals,
         "sources": [result.to_dict() for result in results],
-        "hitlist_markdown": hitlist_markdown(results, rows_per_source, generated),
+        "hitlist_markdown": hitlist_markdown(results, rows_per_source, generated, totals),
     }
 
 

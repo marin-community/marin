@@ -470,8 +470,8 @@ def review_tasks(
 def add_contract_criterion(task: TaskSpec, payload: dict[str, Any]) -> str:
     """Add an undecidable output contract's evidence to ``payload`` and return its rubric criterion.
 
-    Unlike a pure getter this writes ``prompt_contract_undecided`` (and any unnamed outputs) into
-    the review payload so the reviewer answers the criterion from the checker's own reasons.
+    Writes ``prompt_contract_undecided`` (and any unnamed outputs) into the review payload so the
+    reviewer answers the criterion from the checker's own reasons.
     """
     contract = prompt_contract(task)
     if not contract.unknown:

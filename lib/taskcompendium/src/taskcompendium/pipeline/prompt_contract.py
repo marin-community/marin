@@ -145,7 +145,6 @@ PATH_CONTEXT = re.compile(
 PROGRAM_MENTION = re.compile(r"[\w./-]+\.(?:py|sh)\b")
 DYNAMIC_READ = re.compile(r"\b(?:glob|iglob|rglob|walk|scandir|listdir|iterdir)\s*\(")
 DYNAMIC_PATH = re.compile(r"\{[^{}]*\}|\$\{[^}]*\}|%\([^)]*\)[sdrf]|%[sdrf]\b")
-SCHEMA_FORMATS = {SchemaFormat.JSON: "json", SchemaFormat.YAML: "yaml", SchemaFormat.TOML: "toml"}
 DIRECTORY_ASSIGNMENT = re.compile(r"(?m)^\s*([A-Za-z_]\w*)\s*=\s*(?:Path|PurePosixPath)\(\s*[\"'](/[^\"']+)[\"']\s*\)")
 PATH_ASSIGNMENT = re.compile(r"(?m)^\s*([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*[\"'](/[^\"']+)[\"']\s*$")
 JOINED_PATH = re.compile(
@@ -155,7 +154,6 @@ JOINED_PATH = re.compile(
 JOINED_DIRECTORY = re.compile(r"\b([A-Za-z_]\w*)\s*/\s*[\"']([^\"'\n]+)[\"']")
 """Path-join shapes graders use to name one file in a fixed workspace directory."""
 SCHEMA_FORMATS = {SchemaFormat.JSON: "json", SchemaFormat.YAML: "yaml", SchemaFormat.TOML: "toml"}
-"""The answer format each declared schema format demands by name."""
 """The answer format each declared schema format demands by name."""
 
 
@@ -386,8 +384,8 @@ def _is_agent_output(candidate: str, provided: set[str], roots: tuple[str, ...],
 
     The agent's machine supplies image content, mounted inputs and runtime files; those are
     not requirements. A read path outside every workspace root is environment content too,
-    because the solver is not asked to write there. A declared output path is a requirement
-    wherever it lives.
+    because the solver is not asked to write there. A path already declared in
+    ``output_paths`` is not a candidate read: it is a requirement in its own right.
     """
     if candidate in provided or candidate in declared:
         return False
