@@ -21,7 +21,7 @@ from shellbox.context import ShellboxContext
 from shellbox.image import TaskResource
 from shellbox.machine import ExitReason, Result
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskSpec
+from taskcompendium.models import AnswerType, EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import decided, validated
@@ -251,6 +251,14 @@ def test_submit_gate_returns_a_source_task_whose_id_changed_to_the_author(workpi
     (finding,) = submit_gate(renamed, settings=settings, machines=ShellboxContext())
     assert "'renamed'" in finding and repr(original.task.id) in finding
     assert submit_gate(original, settings=settings, machines=ShellboxContext()) == ()
+
+
+def test_submit_gate_returns_an_unsupported_state_answer_to_the_author(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    task = arithmetic_task(answer_type=AnswerType.STATE, environment_requirements=requirements(image=None))
+    submission = replace(workpiece.submission, task=task)
+    (finding,) = submit_gate(submission, settings=lowering_settings(config().policy), machines=ShellboxContext())
+    assert "does not capture a state answer" in finding
 
 
 async def test_validate_returns_a_source_task_whose_id_changed_to_the_author(workpiece: Workpiece) -> None:

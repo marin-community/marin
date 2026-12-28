@@ -16,7 +16,7 @@ from rolloutengine.harness.core import Harness
 from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
 from rolloutengine.harness.shell import DEFAULT_SHELL_TOOL, ShellHarness
 from rolloutengine.models import RolloutLimits, TaskRolloutSpec
-from rolloutengine.validation import task_machine_reason
+from rolloutengine.validation import UnsupportedAnswerType, task_machine_reason
 from shellbox.context import ShellboxContext
 from shellbox.machine import DEFAULT_MACHINE_WORKDIR, CommandSemantics, NetworkPolicy, PackageSpec
 from shellbox.requirements import MachineRuntimeSpec
@@ -308,7 +308,10 @@ def lower(
         verifier_machine=None if grading is None else machine_runtime(settings.runtime, grading),
         limits=settings.limits.model_copy(update={"verifier_timeout": timeout}),
     )
-    (engine or rollout_engine(machines, command_timeout=None)).check(spec)
+    try:
+        (engine or rollout_engine(machines, command_timeout=None)).check(spec)
+    except UnsupportedAnswerType as error:
+        raise InvalidTaskSpec(str(error)) from error
     return spec
 
 

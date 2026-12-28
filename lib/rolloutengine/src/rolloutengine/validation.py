@@ -26,6 +26,10 @@ from rolloutengine.models import TaskRolloutSpec
 WORKSPACE_ANSWERS = frozenset({AnswerType.FILE, AnswerType.STATE, AnswerType.WORKSPACE_STATE})
 
 
+class UnsupportedAnswerType(NotImplementedError):
+    """The task's grader cannot consume its selected answer type."""
+
+
 def task_machine_reason(task: TaskSpec) -> str | None:
     """Why ``task`` runs only with a task machine, or ``None`` when it runs without one.
 
@@ -73,11 +77,11 @@ def validate_spec(
     if judge:
         judge_connection(spec)
         if task.answer_type not in CONVERSATION_ANSWERS | {AnswerType.FILE}:
-            raise NotImplementedError(
+            raise UnsupportedAnswerType(
                 f"The engine grades a judge only on a conversation or file answer, not {task.answer_type}"
             )
     if task.answer_type == AnswerType.STATE and not isinstance(grader, NoGrader):
-        raise NotImplementedError("The engine does not capture a state answer, so it cannot grade one")
+        raise UnsupportedAnswerType("The engine does not capture a state answer, so it cannot grade one")
     if grader_environment is not None and spec.verifier_machine is None:
         raise ValueError("A grader with an environment requires a verifier machine")
     if grader_environment is None and spec.verifier_machine is not None:
