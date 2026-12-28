@@ -34,6 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
+# "rbf" (radial basis units, see radial_layer) is handled in forward rather than here.
 ACTIVATIONS: dict[str, Callable[[jax.Array], jax.Array]] = {
     "relu": jax.nn.relu,
     "gelu": jax.nn.gelu,
@@ -131,7 +132,19 @@ def init_params(spec: Spec, key: jax.Array) -> list[dict[str, jax.Array]]:
     return layers
 
 
+def radial_layer(layer: dict[str, jax.Array], h: jax.Array) -> jax.Array:
+    """Radial basis units exp(-exp(b_j) * |h - c_j|^2 / fan_in); the columns of ``w`` are the centers c_j."""
+    w = layer["w"]
+    sq_dist = jnp.sum(h * h, -1, keepdims=True) - 2 * h @ w + jnp.sum(w * w, 0)
+    return jnp.exp(-jnp.exp(layer["b"]) * sq_dist / w.shape[0])
+
+
 def forward(spec: Spec, params: list[dict[str, jax.Array]], x: jax.Array) -> jax.Array:
+    if spec.act == "rbf":
+        h = x
+        for layer in params[:-1]:
+            h = radial_layer(layer, h)
+        return h @ params[-1]["w"] + params[-1]["b"]
     act = ACTIVATIONS[spec.act]
     h = x
     for layer in params[:-1]:
@@ -392,6 +405,11 @@ def sweep_specs(name: str) -> list[Spec]:
             for a in ("gauss", "sech2")
             for d, h in ((2, 64), (3, 64))
         ] + [dataclasses.replace(base, act="gauss", init_gain=g) for g in (0.5, 2.0)]
+    if name == "radial":
+        return [
+            dataclasses.replace(base, act="rbf", d_in=d, hidden=h, depth=dep)
+            for d, h, dep in ((64, 128, 1), (16, 256, 1), (4, 128, 1), (64, 512, 1), (64, 64, 2))
+        ]
     if name == "bumps_shapes":
         return [
             dataclasses.replace(base, act=a, d_in=d, hidden=h, outputs=c)
