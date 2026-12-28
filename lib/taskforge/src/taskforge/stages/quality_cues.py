@@ -5,8 +5,8 @@
 
 import json
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import partial
-from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 from taskcompendium.models import TaskSpec
@@ -21,10 +21,15 @@ from taskforge.resources.inference import InferenceClient, InferenceRequest, com
 from taskforge.stages.quality import checked, visible_text
 
 
+class CueRule(StrEnum):
+    EVALUATION_CUE = "evaluation_cue"
+    KNOWLEDGE_SCOPE = "knowledge_scope"
+
+
 @dataclass(frozen=True, slots=True)
 class CueFinding:
     index: int
-    rule: Literal["evaluation_cue", "knowledge_scope"]
+    rule: CueRule
 
 
 CUE_FINDINGS = TypeAdapter(tuple[CueFinding, ...])
@@ -70,9 +75,9 @@ async def semantic_cues(
     return checked(
         QualityCheck.SEMANTIC_CUES,
         tuple(
-            QualityFinding(finding.rule, visible[finding.index][0])
+            QualityFinding(finding.rule.value, visible[finding.index][0])
             for finding in dict.fromkeys(findings)
-            if not document_only or finding.rule != "knowledge_scope"
+            if not document_only or finding.rule is not CueRule.KNOWLEDGE_SCOPE
         ),
     )
 

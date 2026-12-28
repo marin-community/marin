@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from pydantic import TypeAdapter
-from taskcompendium.models import TextMessage
+from taskcompendium.models import TextMessage, task_subset
 
 from taskforge.model.content_hash import digest
 from taskforge.model.quality import QualityStatus, TaskQuality
@@ -90,7 +90,7 @@ class FamilyPolicy:
 class CheckReport:
     status: QualityStatus
     counts: Mapping[QualityStatus, int]
-    offending_task_ids: tuple[str, ...]
+    offending_workpiece_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +98,8 @@ class CohortFinding:
     check: str
     status: QualityStatus
     detail: str
-    offending_task_ids: tuple[str, ...]
+    offending_workpiece_ids: tuple[str, ...]
+    missing_input_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,7 +266,13 @@ def summarize_family(family: str, workpieces: Sequence[Workpiece], policy: Famil
                 )
             )
         findings = (
-            cohort_finding("covered_assignments", not missing, f"{len(missing)} missing receipts", missing),
+            CohortFinding(
+                "covered_assignments",
+                QualityStatus.FAIL if missing else QualityStatus.PASS,
+                f"{len(missing)} missing receipts",
+                (),
+                tuple(sorted(missing)),
+            ),
             *pool_findings(policy, categories),
             *concentration,
         )
@@ -293,6 +300,6 @@ def summarize_quality(workpieces: Iterable[Workpiece], policies: Sequence[Family
         if workpiece.id in seen:
             raise ValueError(f"Duplicate workpiece receipt: {workpiece.id}")
         seen.add(workpiece.id)
-        source = workpiece.submission.task.source.dataset if workpiece.submission is not None else "unsubmitted"
+        source = task_subset(workpiece.submission.task) if workpiece.submission is not None else "unsubmitted"
         grouped.setdefault(by_id.get(source_id(workpiece), source), []).append(workpiece)
     return tuple(summarize_family(family, items, by_family.get(family)) for family, items in sorted(grouped.items()))

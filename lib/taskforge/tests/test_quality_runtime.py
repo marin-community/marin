@@ -71,16 +71,21 @@ def test_cohort_reducer_uses_final_digest_and_reports_excess_modes() -> None:
     second = Workpiece("second", Repaired(second_task), submission=second_task, evidence=(old,))
     policy = FamilyPolicy(
         "logic",
-        (SeedAssignment("first-input", "a", "algebra", "sort"), SeedAssignment("second-input", "b", "algebra", "sort")),
+        (
+            SeedAssignment("first-input", "a", "algebra", "sort"),
+            SeedAssignment("second-input", "b", "algebra", "sort"),
+            SeedAssignment("missing-input", "c", "geometry", "reflect"),
+        ),
         {"algebra": 2, "geometry": 1},
         SeedPoolEvidence(50_001, {"algebra": 50_000, "geometry": 1}, 1_000, 5, "minhash", "s3://fixture/receipt"),
         {Axis.RULE: 0.25},
     )
     (family,) = summarize_quality((first, second), (policy,))
     cue = family.checks["eval_awareness"]
-    assert cue.offending_task_ids == ("first",)
+    assert cue.offending_workpiece_ids == ("first",)
     assert cue.counts == {QualityStatus.FAIL: 1, QualityStatus.UNMEASURED: 1}
     findings = {item.check: item for item in family.cohort_findings}
-    assert findings["rule_concentration"].offending_task_ids == ("first", "second")
+    assert findings["rule_concentration"].offending_workpiece_ids == ("first", "second")
     assert findings["category_quotas"].status is QualityStatus.FAIL
+    assert findings["covered_assignments"].missing_input_ids == ("missing-input",)
     assert family.near_duplicate_rate == 0.005

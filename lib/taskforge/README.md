@@ -64,7 +64,8 @@ Run `python -m taskforge.driver quality-report OUTPUT_ROOT --seed-manifest MANIF
 in the artifact region. The optional seed manifest provides the eligible distinct seed census,
 duplicate sample counts, seed assignments keyed by proposal or source-task ID, category quotas
 and any per-axis concentration limits.
-The JSON report ties findings to task IDs and reads quality evidence for each final submission.
+The JSON report ties findings to workpiece IDs, lists input IDs for missing workpieces, and
+reads quality evidence for each final submission.
 
 ## Repairing tasks from another source
 
