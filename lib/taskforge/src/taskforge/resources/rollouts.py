@@ -57,6 +57,7 @@ CLAIM_METADATA = "adversary_claim"
 
 
 async def claim_turn(model: Model, brief: str, request: ModelRequest) -> ModelTurn:
+    """Add the brief to the current question and move a final claim into turn metadata."""
     messages = list(request.messages)
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
