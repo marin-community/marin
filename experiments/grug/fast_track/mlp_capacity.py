@@ -410,6 +410,8 @@ def sweep_specs(name: str) -> list[Spec]:
             dataclasses.replace(base, act="sech2", d_in=d, hidden=h, outputs=c, depth=dep)
             for d, h, c, dep in ((64, 128, 16, 1), (64, 64, 16, 2), (16, 256, 16, 1), (64, 128, 2, 1), (64, 128, 256, 1))
         ]
+    if name == "bump_width":
+        return [dataclasses.replace(base, act=a, hidden=h) for a in ("gauss", "cauchy", "relu") for h in (32, 512, 2048)]
     if name == "radial":
         return [
             dataclasses.replace(base, act="rbf", d_in=d, hidden=h, depth=dep)
