@@ -58,7 +58,7 @@ ACTIVATIONS: dict[str, Callable[[jax.Array], jax.Array]] = {
     "gauss_wide": lambda x: jnp.exp(-0.5 * jnp.square(x)),
     "gauss_narrow": lambda x: jnp.exp(-2.0 * jnp.square(x)),
     "gauss_odd": lambda x: x * jnp.exp(-jnp.square(x)),
-    "sech2": lambda x: jnp.square(1.0 / jnp.cosh(x)),
+    "sech2": lambda x: 1.0 - jnp.square(jnp.tanh(x)),  # sech^2 without cosh overflow
     "cauchy": lambda x: 1.0 / (1.0 + jnp.square(x)),
     "triangle": lambda x: jax.nn.relu(1.0 - jnp.abs(x)),
     "softmax": lambda x: jax.nn.softmax(x, axis=-1) * x.shape[-1],
@@ -405,6 +405,11 @@ def sweep_specs(name: str) -> list[Spec]:
             for a in ("gauss", "sech2")
             for d, h in ((2, 64), (3, 64))
         ] + [dataclasses.replace(base, act="gauss", init_gain=g) for g in (0.5, 2.0)]
+    if name == "sech2":
+        return [
+            dataclasses.replace(base, act="sech2", d_in=d, hidden=h, outputs=c, depth=dep)
+            for d, h, c, dep in ((64, 128, 16, 1), (64, 64, 16, 2), (16, 256, 16, 1), (64, 128, 2, 1), (64, 128, 256, 1))
+        ]
     if name == "radial":
         return [
             dataclasses.replace(base, act="rbf", d_in=d, hidden=h, depth=dep)
