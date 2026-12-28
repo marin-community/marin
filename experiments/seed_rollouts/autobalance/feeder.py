@@ -129,6 +129,13 @@ class QueueRunway:
     unclaimed_hours: float | None
 
 
+def measured_saturation(route: Route, load: AliasLoad | None) -> float | None:
+    """Use queue pressure to calibrate once a full stream's worth of requests is running."""
+    if load is None or load.waiting <= 0 or load.running < route.concurrency:
+        return None
+    return load.running / load.workers
+
+
 def decide_streams(
     route: Route,
     load: AliasLoad | None,
@@ -541,8 +548,9 @@ def run_pass(
     for route in routes:
         queue_state = queue_reports.get(route.teacher)
         load = read_route_load(client, log, route, now)
-        if load is not None and load.waiting > 0 and load.running > 0:
-            saturation[route.name] = load.running / load.workers
+        observed_saturation = measured_saturation(route, load)
+        if observed_saturation is not None:
+            saturation[route.name] = observed_saturation
         active = jobs[route]
         unfenced = [job for job, _ in active if not stop_marker(out_root, str(job.job_id)).exists()]
         closed_roots = tuple(

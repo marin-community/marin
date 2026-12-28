@@ -20,6 +20,7 @@ from experiments.seed_rollouts.autobalance.feeder import (
     Route,
     canary_history_prefix,
     decide_streams,
+    measured_saturation,
     next_refill,
     owned_jobs,
     rate_between,
@@ -92,6 +93,24 @@ def test_waiting_requests_fence_one_owned_stream():
     )
     assert decision.fence == (new,)
     assert decision.start is None
+
+
+def test_single_waiting_request_at_low_load_does_not_prevent_refill_after_drain():
+    route = replace(MISTRAL, concurrency=8)
+    spike = replace(WEST_LOAD, workers=3, running=2, waiting=1)
+    idle = replace(spike, running=0, waiting=0)
+    decision = decide_streams(
+        route,
+        idle,
+        (),
+        starting=False,
+        unclaimed_tasks=64,
+        headroom={Account.RL: 0, Account.DATA: 54},
+        handed_off=False,
+        measured_running_per_worker=measured_saturation(route, spike),
+    )
+    assert decision.start is Account.DATA
+    assert measured_saturation(route, replace(spike, running=24)) == 8
 
 
 def test_account_handoff_drains_only_the_closed_account():
