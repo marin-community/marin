@@ -11,7 +11,7 @@ from pathlib import Path
 from marin.execution.lazy import ArtifactStep
 from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
-from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from rigging.task_errors import AGENT_TIMEOUT_ERROR, TRIAL_TIMEOUT_ERROR
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.locality import RoleTopologyMode
@@ -446,14 +446,12 @@ _SFT2_R9_GROUPS = {
     "systemverilog": 10,
 }
 _SFT2_R9_BATCH_SIZE = sum(_SFT2_R9_GROUPS.values())
+_SFT2_R9_DISPATCH_BATCHES = 4
+_SFT2_R9_IN_FLIGHT_GROUPS = 2 * _SFT2_R9_BATCH_SIZE
+_SFT2_R9_TRIAL_TIMEOUT = 150 * 60
 _SFT2_155_SESSION = {
     "max_turns": None,
     "max_total_tokens": None,
-    "model_turn_timeout": 3600,
-    "tool_turn_timeout": None,
-    "total_turn_timeout": 7200,
-    "attempt_timeout": 7800,
-    "verifier_timeout": None,
     "cleanup_timeout": 60,
 }
 _SFT2_155_TASK_MACHINE = {
@@ -462,11 +460,12 @@ _SFT2_155_TASK_MACHINE = {
     "storage_mb": 10240,
     "gpus": 0,
     "network": "allow",
-    "startup_timeout": 900,
+    "startup_timeout": None,
     "cleanup_timeout": 60,
 }
 _SFT2_155_SETTINGS = sections.Environment(
     task_sessions={
+        "retry": {"exclude_exceptions": [TRIAL_TIMEOUT_ERROR]},
         "agent_harnesses": {
             "pi": {
                 "version": "0.87.0",
@@ -506,12 +505,29 @@ _SFT2_155_SETTINGS = sections.Environment(
         },
         "task_spec": {
             "harness_by_dataset": {dataset: "pi" for dataset in _SFT2_155_DATASETS},
-            "by_dataset": {dataset: {"max_tokens": 32768} for dataset in _SFT2_155_DATASETS},
+            "session": {
+                "attempt_timeout": _SFT2_R9_TRIAL_TIMEOUT,
+                "model_turn_timeout": None,
+                "tool_turn_timeout": None,
+                "total_turn_timeout": None,
+                "command_timeout": None,
+                "verifier_timeout": None,
+            },
+            "task_machine": {"startup_timeout": None},
+            "verifier_machine": {"startup_timeout": None},
+            "task_machine_by_backend": {backend: {"startup_timeout": None} for backend in ("daytona", "local")},
+            "by_dataset": {
+                **{dataset: {"max_tokens": 32768} for dataset in _SFT2_155_DATASETS},
+                "smartie-calibforge-rebuilt": {
+                    "total_turn_timeout": None,
+                    "attempt_timeout": _SFT2_R9_TRIAL_TIMEOUT,
+                },
+            },
             "by_family": {
                 family: {
                     "session": _SFT2_155_SESSION,
                     "task_machine": _SFT2_155_TASK_MACHINE,
-                    "verifier_machine": {**_SFT2_155_TASK_MACHINE, "startup_timeout": 600},
+                    "verifier_machine": _SFT2_155_TASK_MACHINE,
                 }
                 for family in ("systemverilog", "lean")
             },
@@ -531,7 +547,11 @@ _SFT2_R9_RECIPE = replace(
         RecipePatch(
             environment=_SFT2_155_SETTINGS,
             trainer=sections.Trainer(
-                rollout_buffer=sections.RolloutBuffer(batch_policy="rolling"),
+                rollout_buffer=sections.RolloutBuffer(
+                    batch_policy="rolling",
+                    dispatch_batches=_SFT2_R9_DISPATCH_BATCHES,
+                    max_in_flight=_SFT2_R9_IN_FLIGHT_GROUPS,
+                ),
                 policy=sections.Policy(
                     megatron_config=sections.PolicyMegatronConfig(
                         offload_master_weights_during_backward=True,
@@ -541,6 +561,7 @@ _SFT2_R9_RECIPE = replace(
             ),
             generator=sections.Generator(
                 apply_overlong_filtering=False,
+                error_handling=sections.ErrorHandling(zero_exceptions=(TRIAL_TIMEOUT_ERROR,)),
                 trajectory_reward_shaping=sections.TrajectoryRewardShaping(
                     enabled=True,
                     reasoning_span=sections.ReasoningSpan(penalty=0.0, target="marker"),

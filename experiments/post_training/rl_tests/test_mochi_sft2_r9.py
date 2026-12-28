@@ -1,0 +1,94 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import asyncio
+from collections import Counter
+
+import pytest
+from omegaconf import OmegaConf
+from rigging.task_errors import TRIAL_TIMEOUT_ERROR, ErrorIdentity, RetryDisposition, RetrySettings, retry_delay
+from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
+from rolloutengine.test_support import arithmetic_task
+from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
+from skyrl_train.config.rollout_validation import FAMILY_COLUMN, BatchPolicy
+from skyrl_train.config.utils import get_default_config
+from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, _canonical_task_prompt
+from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.rollouts.buffer import RolloutBuffer, RolloutBufferConfig
+from skyrl_train.task_error_handling import ErrorHandlingConfig, effective_failure_treatment
+
+from experiments.post_training.mochi_rl import MOCHI
+
+
+@pytest.fixture
+def preset():
+    return MOCHI.by_name["mochi-sft2-rl-r9"]
+
+
+@pytest.mark.parametrize(
+    ("family", "dataset"),
+    [
+        ("calibforge", "smartie-calibforge-rebuilt"),
+        ("lean", "GoedelLM:RL_dataset_V2/lean4_revision"),
+        ("polaris", "POLARIS-Project/Polaris-Dataset-53K"),
+        ("reasoning_gym", "nvidia/Nemotron-RL-Ultra-Training-Blends"),
+        ("swe_rebench", "ibragim-bad/SWE-rebench-V2.1"),
+        ("systemverilog", "AI-Institute-BSC/SystemVerilog-RL-12k"),
+    ],
+)
+def test_r9_canonical_trial_has_one_fail_closed_deadline(preset, family, dataset):
+    defaults = get_default_config()
+    OmegaConf.set_struct(defaults, False)
+    composed = OmegaConf.merge(defaults, preset.recipe.config.to_skyrl())
+    sessions = OmegaConf.to_container(composed.environment.task_sessions, resolve=True)
+    task = arithmetic_task()
+    task = task.model_copy(update={"source": task.source.model_copy(update={"dataset": dataset})})
+    stored = _canonical_task_prompt(
+        {FAMILY_COLUMN: family, TASK_SPEC_COLUMN: task.model_dump_json()}, 0, environment_configs=sessions
+    )
+    spec = TaskRolloutSpec.from_artifact(stored[TASK_ROLLOUT_COLUMN])
+    worker_overrides = dict(sessions["task_spec"]["by_dataset"].get(dataset, {}))
+    worker_overrides.pop("max_tokens", None)
+    limits = spec.limits.model_copy(update=worker_overrides)
+
+    assert limits.attempt_timeout == 9000
+    assert limits.model_turn_timeout is None
+    assert limits.tool_turn_timeout is None
+    assert limits.total_turn_timeout is None
+    assert limits.verifier_timeout is None
+    if is_shell_harness(spec.harness):
+        assert shell_harness(spec.harness).command_timeout is None
+    else:
+        assert spec.harness == "pi"
+        assert sessions["agent_harnesses"]["pi"]["setup_timeout"] is None
+    handling = ErrorHandlingConfig.from_mapping(composed.generator.error_handling)
+    assert effective_failure_treatment(TRIAL_TIMEOUT_ERROR, handling) is ErrorTreatment.ZERO
+    timeout = ErrorIdentity(exception_type=TRIAL_TIMEOUT_ERROR, retry_disposition=RetryDisposition.TRANSIENT)
+    assert retry_delay(timeout, RetrySettings.model_validate(sessions["retry"]), 0) is None
+
+
+@pytest.mark.asyncio
+async def test_r9_can_start_a_second_quota_for_slow_sources_while_first_is_pending(preset):
+    settings = preset.recipe.config.trainer.rollout_buffer
+    size = preset.recipe.layout.workload.plan.train_batch_size
+    groups = preset.batch_mix.groups(size, set(preset.batch_mix.shares))
+    buffer = RolloutBuffer(
+        RolloutBufferConfig(
+            batch_size=size,
+            max_in_flight=settings.max_in_flight,
+            max_staleness_steps=settings.max_staleness_steps,
+            dispatch_batches=settings.dispatch_batches,
+            batch_policy=BatchPolicy(settings.batch_policy),
+            dynamic_sampling=None,
+            max_candidate_groups=None,
+            groups_per_family=groups,
+        )
+    )
+    async with asyncio.timeout(2):
+        await buffer.publish(1)
+        first = [await buffer.acquire_lease() for _ in range(size)]
+        second = [await buffer.acquire_lease() for _ in range(size)]
+    assert Counter(lease.family for lease in first) == groups
+    assert Counter(lease.family for lease in second) == groups
+    assert {lease.batch_id for lease in first} == {1}
+    assert {lease.batch_id for lease in second} == {2}
