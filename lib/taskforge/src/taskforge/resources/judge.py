@@ -9,7 +9,6 @@ from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import cast
 
 import httpx
 from pydantic import TypeAdapter
@@ -21,7 +20,6 @@ from taskforge.llm.policy import LLMPolicy
 from taskforge.model.llm import FinishReason, Message, Role
 from taskforge.resources.inference import InferenceClient, InferenceRequest, complete
 from taskforge.resources.rollouts import Engine
-from taskforge.resources.workspace import WorkspaceEngine
 
 
 class _EffectFailure(BaseException):
@@ -50,8 +48,7 @@ class JudgeEngine:
         async def execute(spec: TaskRolloutSpec) -> GradedRollout:
             if workspace is None:
                 return await self.engine.run_task(spec, model, rollout_id=rollout_id)
-            engine = cast(WorkspaceEngine, self.engine)
-            return await engine.run_task(spec, model, rollout_id=rollout_id, workspace=workspace)
+            return await self.engine.run_task(spec, model, rollout_id=rollout_id, workspace=workspace)
 
         if connection is None:
             return await execute(spec)

@@ -6,6 +6,7 @@
 from collections.abc import Sequence
 from typing import override
 
+from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.models import GradedRollout, Model, ModelRequest, ModelTurn, RolloutInterrupted, TaskRolloutSpec
 
 from taskforge.resources.rollouts import Engine
@@ -18,7 +19,14 @@ class FakeEngine(Engine):
         self.replies: list[str] = []
 
     @override
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
         index = len(self.rollout_ids)
         self.rollout_ids.append(rollout_id)
         reply = await model(ModelRequest((), {}))

@@ -7,10 +7,11 @@ from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Protocol, cast
+from typing import Protocol
 
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, WORKER_PI_VERSION
+from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.machines import MachineSetupError, MachineSetupTimeout
 from rolloutengine.models import (
     GradedRollout,
@@ -40,7 +41,7 @@ from taskforge.effects.issues import (
 )
 from taskforge.model.content_hash import digest
 from taskforge.resources.execution import Notify, has_cause, retry_effect
-from taskforge.resources.workspace import CaptureWorkspace, WorkspaceEngine
+from taskforge.resources.workspace import CaptureWorkspace, WorkspaceEvidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +81,14 @@ async def claim_turn(model: Model, brief: str, request: ModelRequest) -> ModelTu
 
 
 class Engine(Protocol):
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout: ...
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout: ...
 
 
 def interruption(error: RolloutInterrupted) -> Transient | Restart | EnvironmentSetupFailed:
@@ -113,7 +121,7 @@ class RolloutResource:
     config_digest: str
     adversary_model: Model | None = None
     workspace_root: str | None = None
-    archive_limit: int = 512 * 1024 * 1024
+    archive_limit: int = 0
 
     def fingerprint(self) -> Fingerprint:
         config = self.config_digest
@@ -131,36 +139,36 @@ class RolloutResource:
             rollout_id = f"{spec.task.id}:{event.trial}:{event.attempt}"
             if self.workspace_root is None or spec.task_machine is None:
                 return await self.engine.run_task(spec, model, rollout_id=rollout_id)
+            if self.archive_limit < 1:
+                raise ValueError("Workspace capture requires a positive byte limit")
             with TemporaryDirectory() as folder:
                 capture = CaptureWorkspace(
                     Path(folder), StoragePath(self.workspace_root), spec.task.output_paths, self.archive_limit
                 )
-                engine = cast(WorkspaceEngine, self.engine)
-                result = await engine.run_task(spec, model, rollout_id=rollout_id, workspace=capture.hooks)
-            evidence: dict[str, object] = (
-                {"archive": asdict(capture.receipt)}
-                if capture.receipt is not None
-                else {"unsupported": capture.reason or "No final workspace captured"}
-            )
-            evidence.update(task_spec_sha256=digest(spec), harness=spec.harness, rollout_id=rollout_id)
+                result = await self.engine.run_task(spec, model, rollout_id=rollout_id, workspace=capture.hooks)
             environment = spec.task.environment_requirements
             grader = spec.task.grader
             placement = grader.placement if isinstance(grader, ScriptGrader | VerifyitGrader) else None
             verifier = grader_environment(grader)
-            evidence.update(
+            judge = judge_spec(grader)
+            connection = spec.judge_connection
+            evidence = WorkspaceEvidence(
+                task_spec_sha256=digest(spec),
+                harness=spec.harness,
+                rollout_id=rollout_id,
                 image=environment.docker_image,
                 setup_sha256=digest(environment.setup_commands),
                 verifier_placement=type(placement).__name__,
                 verifier_image=verifier.docker_image if verifier is not None else None,
+                harness_version=WORKER_PI_VERSION if spec.harness == WORKER_PI_HARNESS else None,
+                judge_spec_sha256=digest(judge) if judge is not None else None,
+                judge_model=(judge.model or (connection.default_model if connection else None)) if judge else None,
+                archive=capture.receipt,
+                unsupported=(capture.reason or "No final workspace captured") if capture.receipt is None else None,
             )
-            if (judge := judge_spec(spec.task.grader)) is not None:
-                evidence["judge_spec_sha256"] = digest(judge)
-                connection = spec.judge_connection
-                evidence["judge_model"] = judge.model or (connection.default_model if connection is not None else None)
-            if spec.harness == WORKER_PI_HARNESS:
-                evidence["harness_version"] = WORKER_PI_VERSION
             return replace(
-                result, grade=replace(result.grade, diagnostics={**result.grade.diagnostics, "workspace": evidence})
+                result,
+                grade=replace(result.grade, diagnostics={**result.grade.diagnostics, "workspace": asdict(evidence)}),
             )
         except RolloutInterrupted as error:
             raise interruption(error) from error

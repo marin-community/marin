@@ -51,6 +51,7 @@ from taskforge.policy import (
 from taskforge.report import report
 from taskforge.resources.provider import ModelAdmission
 from taskforge.stages.classify import replayable_grade
+from taskforge.stages.validate import adversary_attempts
 from taskforge.wiring import (
     endpoint_source,
     install,
@@ -367,7 +368,8 @@ async def run_pool(args: argparse.Namespace) -> None:
     configure_coreweave_s3()
     _, policy = run_policy(args.policy)
     # Allow parallel solvers or the adversary roster, with room for a staged verifier and control replays.
-    width = max(policy.setting("solver.k", int), len(policy.setting("adversary.roster", tuple)) + 2) + 2
+    adversaries = len(policy.setting("adversary.roster", tuple)) * adversary_attempts(policy)
+    width = max(policy.setting("solver.k", int), adversaries + 2) + 2
     concurrency = min(args.concurrency, args.pool // width)
     if concurrency < 1:
         raise ValueError(f"The pool needs at least {width} slots for a workpiece")

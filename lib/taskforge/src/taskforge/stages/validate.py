@@ -38,6 +38,7 @@ from taskforge.model.review import (
     ValidationResult,
 )
 from taskforge.model.workpiece import Conversation, Generated, Repaired, Workpiece
+from taskforge.policy import Policy
 from taskforge.resources.bundle import Resources
 from taskforge.resources.env import WriteFiles
 from taskforge.resources.execution import close_resource
@@ -249,6 +250,16 @@ async def run_adversary(
         await close_resource(env.close, ctx.emit)
 
 
+def adversary_attempts(policy: Policy) -> int:
+    """Return the attempt count for each brief. Legacy role sessions already search within one invocation."""
+    if policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
+        return 1
+    count = policy.setting("adversary.attempts", int)
+    if count < 1:
+        raise ValueError("Adversary rollouts require at least one attempt per brief")
+    return count
+
+
 async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:
     submission = workpiece.submission
     if submission is None:
@@ -272,11 +283,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     k = config.policy.setting("solver.k", int)
     if k < 1:
         raise ValueError("Validation needs at least one solver trial")
-    adversary_attempts = config.policy.setting("adversary.attempts", int)
-    if config.policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
-        adversary_attempts = 1
-    if adversary_attempts < 1:
-        raise ValueError("Adversary rollouts require at least one attempt per brief")
+    attempts_per_brief = adversary_attempts(config.policy)
     async with ctx.scope("validate"):
         ctx.observe(Resolved, grader_infra_unavailable)
         serial = resources.serial_validation
@@ -293,7 +300,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
             adversary = [
                 group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name, -1 - index))
                 for index, name in enumerate(
-                    name for name in config.policy.setting("adversary.roster", tuple) for _ in range(adversary_attempts)
+                    name for name in config.policy.setting("adversary.roster", tuple) for _ in range(attempts_per_brief)
                 )
             ]
         return Validated(

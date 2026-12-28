@@ -125,9 +125,16 @@ class SolverRollouts:
 class CandidateReplays:
     verifier: RoundVerifier
 
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
         if spec.verifier_machine is None:
-            return await self.verifier.engine.run_task(spec, model, rollout_id=rollout_id)
+            return await self.verifier.engine.run_task(spec, model, rollout_id=rollout_id, workspace=workspace)
         # Admission wait is outside the replay's rollout deadline.
         async with self.verifier.lock:
-            return await self.verifier.run(spec, model, rollout_id, self.verifier.grade)
+            return await self.verifier.run(spec, model, rollout_id, self.verifier.grade, workspace)

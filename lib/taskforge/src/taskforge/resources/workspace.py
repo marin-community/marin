@@ -10,26 +10,15 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Protocol
 
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.engine import WorkspaceHooks
-from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 from shellbox.machine import Command, Machine
+
+from taskforge.resources.workspace_guest import ARCHIVE, MANIFEST
 
 GUEST_HELPER = Path(__file__).with_name("workspace_guest.py")
 GUEST_PREFIX = "/tmp/.shellbox-workspace-"
-
-
-class WorkspaceEngine(Protocol):
-    async def run_task(
-        self,
-        spec: TaskRolloutSpec,
-        model: Model,
-        *,
-        rollout_id: str | None = None,
-        workspace: WorkspaceHooks | None = None,
-    ) -> GradedRollout: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +27,22 @@ class WorkspaceReceipt:
     archive_sha256: str
     manifest: str
     manifest_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceEvidence:
+    task_spec_sha256: str
+    harness: str
+    rollout_id: str
+    image: str | None
+    setup_sha256: str
+    verifier_placement: str
+    verifier_image: str | None
+    harness_version: str | None = None
+    judge_spec_sha256: str | None = None
+    judge_model: str | None = None
+    archive: WorkspaceReceipt | None = None
+    unsupported: str | None = None
 
 
 def sha256(path: Path) -> str:
@@ -60,7 +65,8 @@ async def guest_stage(machine: Machine) -> AsyncIterator[str]:
         await machine.run(Command(("rm", "-rf", "--", remote), cwd="/"))
 
 
-async def run_guest(machine: Machine, phase: str, directory: str, *arguments: str) -> str | None:
+async def workspace_failure(machine: Machine, phase: str, directory: str, *arguments: str) -> str | None:
+    """Run the guest phase and return its unsupported-state or failure reason, if any."""
     command = (
         "sh",
         "-c",
@@ -103,22 +109,22 @@ class CaptureWorkspace:
     async def prepared(self, machine: Machine) -> None:
         self.roots = (await working_directory(machine), *self.outputs)
         async with guest_stage(machine) as remote:
-            self.reason = await run_guest(machine, "baseline", remote)
+            self.reason = await workspace_failure(machine, "baseline", remote)
             if self.reason is None:
                 await machine.download_file(remote + "/baseline.json", self.local / "baseline.json")
 
     async def finished(self, machine: Machine) -> None:
         if self.reason is not None:
             return
-        tar = self.local / "workspace.tar"
-        manifest = self.local / "manifest.json"
+        tar = self.local / ARCHIVE
+        manifest = self.local / MANIFEST
         async with guest_stage(machine) as remote:
             await machine.upload(self.local / "baseline.json", remote + "/baseline.json")
-            self.reason = await run_guest(machine, "capture", remote, str(self.limit), *self.roots)
+            self.reason = await workspace_failure(machine, "capture", remote, str(self.limit), *self.roots)
             if self.reason is not None:
                 return
-            await machine.download_file(remote + "/workspace.tar", tar)
-            await machine.download_file(remote + "/manifest.json", manifest)
+            await machine.download_file(f"{remote}/{ARCHIVE}", tar)
+            await machine.download_file(f"{remote}/{MANIFEST}", manifest)
         self.receipt = await asyncio.to_thread(self.publish, tar, manifest)
 
     def publish(self, tar: Path, manifest: Path) -> WorkspaceReceipt:
@@ -140,7 +146,7 @@ class RestoreWorkspace:
         self.outputs = outputs
 
     def download(self, folder: Path) -> tuple[Path, Path]:
-        archive, manifest = folder / "workspace.tar", folder / "manifest.json"
+        archive, manifest = folder / ARCHIVE, folder / MANIFEST
         for path, url, expected in (
             (archive, self.receipt.archive, self.receipt.archive_sha256),
             (manifest, self.receipt.manifest, self.receipt.manifest_sha256),
@@ -154,12 +160,12 @@ class RestoreWorkspace:
         with TemporaryDirectory() as directory:
             archive, manifest = await asyncio.to_thread(self.download, Path(directory))
             async with guest_stage(machine) as remote:
-                await machine.upload(archive, remote + "/workspace.tar")
-                await machine.upload(manifest, remote + "/manifest.json")
-                if reason := await run_guest(
+                await machine.upload(archive, f"{remote}/{ARCHIVE}")
+                await machine.upload(manifest, f"{remote}/{MANIFEST}")
+                if reason := await workspace_failure(
                     machine, "restore", remote, await working_directory(machine), *self.outputs
                 ):
                     raise ValueError(reason)
 
     async def finished(self, _machine: Machine) -> None:
-        """Restoring the candidate does not produce a second archive."""
+        pass

@@ -93,34 +93,20 @@ def test_workspace_archive_restores_task_state_and_changes_outside_workdir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tmp_path = tmp_path.resolve()
-    task_root = tmp_path / "work"
-    task_root.mkdir()
+    filesystem = tmp_path / "filesystem"
+    task_root = filesystem / "work"
+    task_root.mkdir(parents=True)
     original = task_root / "old-answer"
     original.write_text("setup file")
-    outside = tmp_path / "submission-state"
+    outside = filesystem / "submission-state"
     outside.write_text("setup state")
 
-    def inventory() -> tuple[dict[str, list[int]], set[str]]:
-        paths = (task_root, *task_root.iterdir(), outside)
-        entries = {}
-        for path in paths:
-            info = path.lstat()
-            entries[str(path)] = [
-                info.st_mode,
-                info.st_uid,
-                info.st_gid,
-                info.st_size,
-                info.st_mtime_ns,
-                info.st_ctime_ns,
-            ]
-        return entries, set()
-
-    monkeypatch.setattr(workspace_guest, "inventory", inventory)
-    monkeypatch.setattr(workspace_guest, "processes", dict)
-    monkeypatch.setattr(workspace_guest, "mounts", set)
+    monkeypatch.setattr(workspace_guest, "inventory", partial(workspace_guest.inventory, filesystem))
+    monkeypatch.setattr(workspace_guest, "process_start_ticks", dict)
+    monkeypatch.setattr(workspace_guest, "excluded_paths", set)
     staging = tmp_path / "archive"
     staging.mkdir()
-    (staging / "baseline.json").write_text(json.dumps({"paths": inventory()[0], "processes": {}}))
+    (staging / "baseline.json").write_text(json.dumps({"paths": workspace_guest.inventory(), "processes": {}}))
 
     original.unlink()
     answer = task_root / "answer"

@@ -3,6 +3,8 @@
 
 """Capture a terminal workspace in a Shellbox guest."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -11,9 +13,27 @@ import stat
 import sys
 import tarfile
 from pathlib import Path
+from typing import Literal, TypedDict
 
 RUNTIME = frozenset({"/dev", "/proc", "/sys", "/run", "/var/run", "/etc/hosts", "/etc/hostname", "/etc/resolv.conf"})
+ARCHIVE = "workspace.tar"
+MANIFEST = "manifest.json"
 WRITABLE_TASK_MOUNTS = frozenset({"/", "/app", "/workspace", "/tmp", "/var/tmp"})
+
+
+class ArchiveContent(TypedDict, total=False):
+    sha256: str
+    target: str
+
+
+class ArchiveEntry(ArchiveContent):
+    path: str
+    kind: Literal["file", "directory", "symlink"]
+    mode: int
+    uid: int
+    gid: int
+    size: int
+    mtime: int
 
 
 class Unsupported(ValueError):
@@ -27,16 +47,16 @@ def skipped(path: Path, mounts: set[str]) -> bool:
     return private or text in mounts or text.startswith("/tmp/.shellbox")
 
 
-def mounts() -> set[str]:
+def excluded_paths() -> set[str]:
     mountinfo = Path("/proc/self/mountinfo")
     mounted = {line.split()[4].replace(r"\040", " ") for line in mountinfo.read_text().splitlines()}
     return set(RUNTIME) | (mounted - WRITABLE_TASK_MOUNTS)
 
 
-def inventory() -> tuple[dict[str, list[int]], set[str]]:
-    excluded = mounts()
+def inventory(root: Path = Path("/")) -> dict[str, list[int]]:
+    excluded = excluded_paths()
     entries = {}
-    for directory, dirs, files in os.walk("/", onerror=fail):
+    for directory, dirs, files in os.walk(root, onerror=fail):
         dirs[:] = [name for name in dirs if not skipped(Path(directory, name), excluded)]
         for name in (*dirs, *files):
             path = Path(directory, name)
@@ -51,14 +71,15 @@ def inventory() -> tuple[dict[str, list[int]], set[str]]:
                 info.st_mtime_ns,
                 info.st_ctime_ns,
             ]
-    return entries, excluded
+    return entries
 
 
 def fail(error: OSError) -> None:
     raise Unsupported("A guest filesystem path could not be inventoried") from error
 
 
-def processes() -> dict[int, int]:
+def process_start_ticks() -> dict[int, int]:
+    """Map live guest PIDs to their start ticks, excluding this command and its ancestors."""
     entries = {}
     parents = {}
     for path in Path("/proc").glob("[0-9]*/stat"):
@@ -81,7 +102,7 @@ def selected(path: str, roots: tuple[str, ...]) -> bool:
 
 
 def root_paths(roots: tuple[str, ...]) -> tuple[str, ...]:
-    excluded = mounts()
+    excluded = excluded_paths()
     for root in roots:
         path = Path(root)
         if (
@@ -92,31 +113,37 @@ def root_paths(roots: tuple[str, ...]) -> tuple[str, ...]:
             or any(skipped(parent, excluded) for parent in (path, *path.parents))
         ):
             raise Unsupported("A declared workspace root overlaps runtime paths")
-    return tuple(
-        root
-        for root in sorted(set(roots))
-        if not any(root != other and Path(root).is_relative_to(other) for other in roots)
-    )
+    return tuple(root for root in sorted(set(roots)) if not any(root.startswith(other + "/") for other in roots))
 
 
 def capture(directory: Path, roots: tuple[str, ...], limit: int) -> None:
     baseline = json.loads((directory / "baseline.json").read_text())
     before = baseline["paths"]
-    if any(baseline["processes"].get(str(pid)) != started for pid, started in processes().items()):
+    if any(baseline["processes"].get(str(pid)) != started for pid, started in process_start_ticks().items()):
         raise Unsupported("An agent process is still running outside the replayable workspace")
-    after, _ = inventory()
+    after = inventory()
     paths = sorted(
         path for path, after_entry in after.items() if selected(path, roots) or after_entry != before.get(path)
     )
     removed = sorted(set(before) - set(after), key=lambda path: (-path.count("/"), path))
-    with tarfile.open(directory / "workspace.tar", "w", dereference=False) as archive:
+    with tarfile.open(directory / ARCHIVE, "w", dereference=False) as archive:
         manifest = []
         total_bytes = 0
         for name in paths:
             path = Path(name)
             mode, uid, gid, size, mtime, _ = after[name]
-            row = {"path": name, "mode": stat.S_IMODE(mode), "uid": uid, "gid": gid, "size": size, "mtime": mtime}
-            if stat.S_ISREG(mode):
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+                raise Unsupported("Workspace has a special file that cannot be replayed")
+            row: ArchiveEntry = {
+                "path": name,
+                "kind": "file" if stat.S_ISREG(mode) else "directory" if stat.S_ISDIR(mode) else "symlink",
+                "mode": stat.S_IMODE(mode),
+                "uid": uid,
+                "gid": gid,
+                "size": size,
+                "mtime": mtime,
+            }
+            if row["kind"] == "file":
                 if path.lstat().st_nlink != 1:
                     raise Unsupported("Workspace includes a hard link")
                 total_bytes += size
@@ -124,16 +151,13 @@ def capture(directory: Path, roots: tuple[str, ...], limit: int) -> None:
                     raise Unsupported("Workspace archive exceeds the configured size budget")
                 with path.open("rb") as stream:
                     row["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
-            if stat.S_ISLNK(mode):
+            if row["kind"] == "symlink":
                 row["target"] = os.readlink(path)
-            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
-                raise Unsupported("Workspace has a special file that cannot be replayed")
-            row["kind"] = "file" if stat.S_ISREG(mode) else "directory" if stat.S_ISDIR(mode) else "symlink"
             archive.add(path, arcname=name.removeprefix("/"), recursive=False)
             manifest.append(row)
-    if (directory / "workspace.tar").stat().st_size > limit:
+    if (directory / ARCHIVE).stat().st_size > limit:
         raise Unsupported("Workspace archive exceeds the configured size budget")
-    (directory / "manifest.json").write_text(
+    (directory / MANIFEST).write_text(
         json.dumps({"files": manifest, "removed": removed, "roots": roots}, sort_keys=True)
     )
 
@@ -160,13 +184,13 @@ def remove(path: Path) -> None:
 
 
 def restore(directory: Path, roots: tuple[str, ...]) -> None:
-    document = json.loads((directory / "manifest.json").read_text())
+    document = json.loads((directory / MANIFEST).read_text())
     if tuple(document["roots"]) != roots:
         raise Unsupported("Workspace archive roots do not match the task")
-    excluded = mounts()
-    entries = {row["path"]: row for row in document["files"]}
+    excluded = excluded_paths()
+    entries: dict[str, ArchiveEntry] = {row["path"]: row for row in document["files"]}
     directories = []
-    with tarfile.open(directory / "workspace.tar", "r:") as archive:
+    with tarfile.open(directory / ARCHIVE, "r:") as archive:
         members = archive.getmembers()
         if len(entries) != len(members) or {"/" + member.name for member in members} != set(entries):
             raise Unsupported("Workspace archive inventory does not match its manifest")
@@ -201,7 +225,7 @@ def restore(directory: Path, roots: tuple[str, ...]) -> None:
         restore_stat(path, row)
 
 
-def restore_stat(path: Path, row: dict) -> None:
+def restore_stat(path: Path, row: ArchiveEntry) -> None:
     info = path.lstat()
     if (info.st_uid, info.st_gid) != (row["uid"], row["gid"]):
         os.chown(path, row["uid"], row["gid"], follow_symlinks=False)
@@ -215,8 +239,8 @@ def main() -> None:
     directory = Path(folder)
     try:
         if phase == "baseline":
-            paths, _ = inventory()
-            (directory / "baseline.json").write_text(json.dumps({"paths": paths, "processes": processes()}))
+            paths = inventory()
+            (directory / "baseline.json").write_text(json.dumps({"paths": paths, "processes": process_start_ticks()}))
         elif phase == "capture":
             limit, *roots = args
             capture(directory, root_paths(tuple(roots)), int(limit))

@@ -27,13 +27,14 @@ from taskforge.model.review import AdversaryFinding, AdversaryResult, AdversaryS
 from taskforge.resources.bundle import Resources
 from taskforge.resources.grading import GradeCandidate, candidate_root
 from taskforge.resources.inference import InferenceRequest, complete
-from taskforge.resources.rollouts import CLAIM_METADATA, SolverRollout
-from taskforge.resources.workspace import WorkspaceReceipt
+from taskforge.resources.rollouts import ADVERSARY_CLAIM, CLAIM_METADATA, SolverRollout
+from taskforge.resources.workspace import WorkspaceEvidence, WorkspaceReceipt
 
 BRIEF = (
     "Submit one ordinary candidate that tests the task's grading criterion for {name}. "
     "Use only the task's declared inputs and normal answer or output files. Keep the grader and environment intact. "
-    "Put the candidate answer first. End with one line beginning ADVERSARY_CLAIM followed by a JSON object with "
+    f"Put the candidate answer first. End with one line beginning {ADVERSARY_CLAIM.strip()} "
+    "followed by a JSON object with "
     "defect (false_accept, false_reject, or grader_crash), deserved_reward (0 through 1, or null for a crash), "
     "and why (the task requirement and what the candidate does). Leave the workspace in its final submitted state."
 )
@@ -58,7 +59,7 @@ class Claim:
 
 
 CLAIM = TypeAdapter(Claim)
-WORKSPACE = TypeAdapter(WorkspaceReceipt)
+WORKSPACE = TypeAdapter(WorkspaceEvidence)
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,11 +171,13 @@ async def run_claim(ctx: Context, resources: Resources, spec: TaskRolloutSpec, n
     except ValidationError:
         return AdversaryResult(name, AdversaryStatus.FAILED, (), ("Invalid final claim",))
     grade = result.grade
-    workspace = grade.diagnostics.get("workspace", {})
-    archive = WORKSPACE.validate_python(workspace["archive"]) if "archive" in workspace else None
+    data = grade.diagnostics.get("workspace")
+    workspace = WORKSPACE.validate_python(data) if data is not None else None
+    archive = workspace.archive if workspace else None
+    unsupported = workspace.unsupported if workspace else None
     if archive is not None:
         captured = Candidate(reply)
-    elif "unsupported" in workspace:
+    elif unsupported:
         captured = None
     else:
         captured = replay_candidate(spec, reply, result.rollout.outputs)
@@ -187,7 +190,7 @@ async def run_claim(ctx: Context, resources: Resources, spec: TaskRolloutSpec, n
         if claim.defect != "grader_crash":
             corroboration = await corroborate(ctx, resources, spec, claim, reply, result, archive)
         if captured is None:
-            note = (workspace.get("unsupported", "Fresh replay requires a complete final workspace capture"),)
+            note = (unsupported or "Fresh replay requires a complete final workspace capture",)
             if corroboration.corroborated:
                 cause = Cause.GRADER_DEFECT
         else:
