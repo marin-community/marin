@@ -49,6 +49,7 @@ from rigging.secrets import require_secret
 from experiments.datasets.paloma import _PALOMA_DETOK_RAW, paloma_datasets
 from experiments.datasets.uncheatable import uncheatable_datasets
 from experiments.grug.checkpointing import RESTORE_BARRIER_TIMEOUT
+from experiments.grug.fast_track import pretrainbench_mix
 from experiments.grug.fast_track.heuristic import MoeHeuristic
 from experiments.grug.fast_track.model import (
     AttnResLayerBackward,
@@ -180,8 +181,15 @@ class TrainData(StrEnum):
     """The Mochi (Harrier 2026.08.18) 200-cell mix on the 2026.08.16 store in marin-us-east-06a with the 128k Marin
     tokenizer, simulated epoching and Paloma + uncheatable evals as the Mochi scaling ladder reads it, but without the
     Harrier phase (the main mix runs until the cooldown) and with each cell fully permuted."""
+    PRETRAINBENCH = "pretrainbench"
+    """A ~1.5B-token sample of the PreTrainBench #1 run's public corpora at its family shares
+    (``experiments.grug.fast_track.pretrainbench_mix``), with the Harrier evals."""
+    PRETRAINBENCH_ENGLISH = "pretrainbench-english"
+    """``PRETRAINBENCH`` without its multilingual family."""
 
 
+MARIN_TOKENIZER_DATA = (TrainData.HARRIER_MAIN_COOLDOWN, TrainData.PRETRAINBENCH, TrainData.PRETRAINBENCH_ENGLISH)
+PRETRAINBENCH_SAMPLE = "s3://marin-us-east-02a/marin/raw/pretrainbench-sample/2026.12.28"
 MARIN_TOKENIZER_VOCAB = 128256
 
 
@@ -505,7 +513,7 @@ def build_h100_ladder_run(
         raise ValueError("wandb_project must not be empty")
 
     rung = _h100_ladder_rung(size)
-    if train_data is TrainData.HARRIER_MAIN_COOLDOWN:
+    if train_data in MARIN_TOKENIZER_DATA:
         tokenizer, vocab_size = marin_tokenizer, MARIN_TOKENIZER_VOCAB
     model = dataclasses.replace(_h100_ladder_model(rung, dense=dense), vocab_size=vocab_size)
     if recipe is Recipe.KMA:
@@ -622,6 +630,10 @@ def build_h100_ladder_run(
         # The Mochi scaling ladder's eval sets (experiments.grug.moe_hero_ep.launch_scaling_ladder).
         validation = [*validation_datasets(), *uncheatable_datasets(tokenizer=marin_tokenizer).values()]
         data_deps: tuple[ArtifactStep, ...] = (HARRIER_2026_08_16_STORE_US_EAST_06A,)
+    elif train_data in (TrainData.PRETRAINBENCH, TrainData.PRETRAINBENCH_ENGLISH):
+        validation = [*validation_datasets(), *uncheatable_datasets(tokenizer=marin_tokenizer).values()]
+        pretrainbench_caches = pretrainbench_mix.pretrainbench_caches(PRETRAINBENCH_SAMPLE)
+        data_deps = tuple(pretrainbench_caches.values())
     else:
         validation = [
             *uncheatable_datasets(tokenizer=tokenizer, tag=eval_tag).values(),
@@ -695,6 +707,13 @@ def build_h100_ladder_run(
                 shuffle=True,
                 skip_initial_phase=True,
                 mix=harrier_mix,
+            )
+        elif train_data in (TrainData.PRETRAINBENCH, TrainData.PRETRAINBENCH_ENGLISH):
+            data = pretrainbench_mix.pretrainbench_data_config(
+                ctx=ctx,
+                caches=pretrainbench_caches,
+                validation=validation,
+                multilingual=train_data is TrainData.PRETRAINBENCH,
             )
         else:
             data = _flat_cache_data_config(
