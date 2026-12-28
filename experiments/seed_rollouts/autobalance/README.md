@@ -116,9 +116,9 @@ claimant per pass under the same reserve. It runs one shard, and the route can h
 claimant at a time, including during a controller handoff.
 After three low-pressure passes near a learned running limit, the feeder raises that limit
 by one claimant's concurrency, up to the configured target.
-Each action also emits a Finelog event. The Daytona client exposes runner assignment after
-creation. The feeder reports discards per runner and drains its streams on an account with
-six or more offline discards in 30 minutes.
+Each action also emits a Finelog event in `telemetry_v1.seed155_feeder_actions`.
+The Daytona client exposes runner assignment after creation. The feeder reports discards per
+runner and drains its streams on an account with six or more offline discards in 30 minutes.
 Set `pi_bundle` on a route when its claimant and Daytona sandbox use different CPU
 architectures. The claimant verifies the regional bundle's SHA-256 before claiming work.
 For a live route canary, pass `--canary` with one `--route`. The controller reserves capacity

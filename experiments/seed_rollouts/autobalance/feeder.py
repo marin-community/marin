@@ -47,13 +47,7 @@ from shellbox.backends.daytona.machine import OFFLINE_DISCARD_EVENT
 from shellbox.backends.daytona.usage import RegionCounts, SandboxProfile, account_usage, usage_report
 from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 
-from experiments.seed_rollouts.agentic.queue_runner import (
-    FEEDER_TELEMETRY_SERVICE,
-    SourcePin,
-    covered_queue_shards,
-    should_skip,
-    stop_marker,
-)
+from experiments.seed_rollouts.agentic.queue_runner import SourcePin, covered_queue_shards, should_skip, stop_marker
 from experiments.seed_rollouts.agentic.runner import (
     SANDBOX_CLAIMANT_LABEL,
     SANDBOX_CPUS,
@@ -116,6 +110,7 @@ REGIONAL_RESERVATION_TTL = 15 * 60
 CONTROLLER_LOCK_RETRY = 15
 DISCARD_RUNNER = re.compile(r"Discarding offline Daytona sandbox=(\S+) runner_id=(\S+)")
 FEEDER_TELEMETRY_NAMESPACE = "telemetry_v1.seed155_feeder"
+FEEDER_ACTION_TELEMETRY_SERVICE = "seed155-feeder-actions"
 ACCOUNT_PATTERN = "|".join(Account)
 CLAIMANT_ACCOUNT = re.compile(
     rf"/{re.escape(OWNER)}/feeder-[^/]+/feeder-[^/]+-({ACCOUNT_PATTERN})-[0-9a-f]{{12}}(?:/|$)"
@@ -1652,7 +1647,7 @@ def main() -> None:
             (args.dry_run, args.route, args.teacher, args.source, args.handoff_188, args.handoff_rl, args.hublot_only)
         ):
             parser.error("Publish the full fleet from RNO2A")
-        iris_telemetry.configure(FEEDER_TELEMETRY_SERVICE)
+        iris_telemetry.configure(FEEDER_ACTION_TELEMETRY_SERVICE)
         try:
             publish_approved_fleet(config, shared, args.cluster)
         finally:
@@ -1663,7 +1658,7 @@ def main() -> None:
             parser.error("Run the Hublot sampler in RNO2A without a route selection or handoff")
         run_hublot_sampler(args, shared)
         return
-    iris_telemetry.configure(FEEDER_TELEMETRY_SERVICE)
+    iris_telemetry.configure(FEEDER_ACTION_TELEMETRY_SERVICE)
     if args.handoff_188 or args.handoff_rl:
         if args.cluster != RNO_CLUSTER or args.dry_run or args.teacher or args.route:
             parser.error("Run the fleet-wide handoff in RNO2A without dry run or route selection")
