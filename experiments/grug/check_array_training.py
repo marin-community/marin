@@ -9,12 +9,11 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import jax.numpy as jnp
 from fray.cluster import ResourceConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
-from levanter.data.text.examples import LmExample
+from levanter.data.text.examples import synthetic_examples
 from levanter.distributed import DistributedConfig
 from levanter.optim.grugmuon import GrugMuonConfig
 from levanter.tracker.json_file import JsonFileTrackerConfig
@@ -26,7 +25,7 @@ from experiments.grug.base.train import BackwardFlowConfig, GrugEvalConfig, Grug
 
 def check_training(directory: Path):
     assert find_spec("haliax") is None
-    dataset = ListAsyncDataset([LmExample.causal(jnp.arange(8, dtype=jnp.int32) + i) for i in range(8)])
+    dataset = ListAsyncDataset(synthetic_examples(count=8, seq_len=8, vocab_size=64))
     data = LmDataConfig(
         components={"direct": DirectDatasetComponent(datasets={"train": dataset, "validation": dataset})},
         vocab_size=64,

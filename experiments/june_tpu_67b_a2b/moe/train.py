@@ -168,8 +168,7 @@ def build_tagged_evaluator(
     mesh: Mesh,
     eval_cfg: GrugEvalConfig,
 ) -> TaggedEvaluator[LmExample, Transformer] | None:
-    pos = Axis("position", max_seq_len)
-    tagged_eval_sets = data_config.tagged_eval_sets(pos.size)
+    tagged_eval_sets = data_config.tagged_eval_sets(max_seq_len)
     if len(tagged_eval_sets) == 0:
         logger.warning("No evaluation datasets provided.")
         return None

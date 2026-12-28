@@ -18,6 +18,9 @@ from marin.training.training import DEFAULT_CHECKPOINTS_PATH, temporary_checkpoi
 
 logger = logging.getLogger(__name__)
 
+JAX_COMPILATION_CACHE_DIR = "JAX_COMPILATION_CACHE_DIR"
+JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES = "JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES"
+
 
 def _add_default_env_variables(env: dict, default_env: dict | None) -> dict:
     merged: Mapping = env
@@ -29,35 +32,18 @@ def _add_default_env_variables(env: dict, default_env: dict | None) -> dict:
 
 
 def _normalize_jax_compilation_cache_dir(path: str) -> str:
-    """Normalize cache dir to a form accepted by JAX's compilation cache.
-
-    JAX's ``LRUCache`` delegates I/O to ``etils.epath.Path`` which supports
-    local paths, ``gs://`` (via gcsfs), and ``s3://`` (via s3fs/fsspec).
-    The only scheme that causes problems is ``file://`` which raises during
-    initialization.
-    """
-    if path.startswith("file://"):
-        return path.removeprefix("file://")
-    return path
+    """Strip file:// so JAX opens a local compilation cache."""
+    return path.removeprefix("file://")
 
 
 def _disable_xla_autotune_subcache(env: dict) -> None:
-    """Disable XLA's per-fusion autotune sub-cache for remote compilation caches.
-
-    JAX automatically places XLA sub-caches (autotune, kernel cache) as
-    subdirectories of the compilation cache dir.  The autotune cache uses
-    XLA's C++ ``tsl::Env`` which only supports local paths, so it cannot follow
-    the compilation cache onto ``gs://`` or ``s3://``.
-
-    This covers backends that never reach Iris's JAX init, which applies the
-    same guard and redirects the autotune cache to node-local disk.
-    """
-    cache_dir = env.get("JAX_COMPILATION_CACHE_DIR", "")
+    """Keep XLA's local-only autotune cache off remote storage."""
+    cache_dir = env.get(JAX_COMPILATION_CACHE_DIR, "")
     if "://" not in cache_dir:
         return
-    if "JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES" in env:
+    if JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES in env:
         return
-    env["JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES"] = "none"
+    env[JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES] = "none"
     logger.info("XLA sub-caches disabled (compilation cache is remote: %s)", cache_dir)
 
 
@@ -78,10 +64,7 @@ DEFAULT_TENSORSTORE_CURL_LOW_SPEED_LIMIT = "125000"
 
 
 def _add_gpu_collective_watchdog_env(env: dict[str, str]) -> None:
-    """Set the NCCL collective-watchdog timeout in ``env`` (in place).
-
-    Defers to an explicit termination timeout already in ``XLA_FLAGS``.
-    """
+    """Set the NCCL collective timeout unless the operator supplied one."""
     xla_flags = env.get("XLA_FLAGS", "")
     if GPU_NCCL_TERMINATION_TIMEOUT_FLAG not in xla_flags:
         flag = f"--{GPU_NCCL_TERMINATION_TIMEOUT_FLAG}={DEFAULT_GPU_NCCL_TERMINATION_TIMEOUT}"
@@ -118,11 +101,11 @@ def resolve_training_env(
     env.setdefault(TENSORSTORE_CURL_LOW_SPEED_TIME_ENV, DEFAULT_TENSORSTORE_CURL_LOW_SPEED_TIME)
     env.setdefault(TENSORSTORE_CURL_LOW_SPEED_LIMIT_ENV, DEFAULT_TENSORSTORE_CURL_LOW_SPEED_LIMIT)
 
-    if "JAX_COMPILATION_CACHE_DIR" not in env:
-        env["JAX_COMPILATION_CACHE_DIR"] = _normalize_jax_compilation_cache_dir(
+    if JAX_COMPILATION_CACHE_DIR not in env:
+        env[JAX_COMPILATION_CACHE_DIR] = _normalize_jax_compilation_cache_dir(
             marin_temp_bucket(ttl_days=30, prefix="compilation-cache")
         )
-        logger.info("JAX compilation cache: %s", env["JAX_COMPILATION_CACHE_DIR"])
+        logger.info("JAX compilation cache: %s", env[JAX_COMPILATION_CACHE_DIR])
     _disable_xla_autotune_subcache(env)
 
     return env

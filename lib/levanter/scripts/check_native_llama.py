@@ -26,6 +26,9 @@ from levanter.utils.mesh import MeshConfig
 from levanter.utils.types import LossAux
 
 
+TOLERANCE = 1e-5
+
+
 def main():
     assert find_spec("haliax") is None, "Run this check with marin-haliax omitted"
     with TemporaryDirectory() as directory:
@@ -69,7 +72,7 @@ def train_and_restore(directory: Path):
         initial = trainer.initial_state(jax.random.PRNGKey(0), model=model)
         trainer.add_eval_hook(dataset)
         info = trainer.train(initial, loader)
-        np.testing.assert_allclose(info.loss, loss, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(info.loss, loss, rtol=TOLERANCE, atol=TOLERANCE)
         updated = info.state
         assert int(updated.step) == 1
 
@@ -85,7 +88,7 @@ def train_and_restore(directory: Path):
         restored_loss = eqx.filter_jit(compute_loss)(restored.eval_model, batch)
         assert restored_loss < loss
         resumed = trainer.train_step(restored, batch)
-        np.testing.assert_allclose(resumed.loss, restored_loss, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(resumed.loss, restored_loss, rtol=TOLERANCE, atol=TOLERANCE)
         assert int(resumed.state.step) == 2
 
 
@@ -93,14 +96,15 @@ def compute_loss(model, batch, *, key=None):
     return model.next_token_loss(batch.tokens, batch.loss_weight, mask=batch.attn_mask)
 
 
-def check_gradients(model, batch):
+def check_gradients(model, batch) -> jax.Array:
+    """Check microbatch gradients and return the full-batch loss."""
     next_token_loss = eqx.filter_jit(eqx.filter_value_and_grad(compute_loss))
     loss, grads = next_token_loss(model, batch)
     logits = eqx.filter_jit(model)(batch.tokens, batch.attn_mask)
     log_probs = np.asarray(jax.nn.log_softmax(logits, axis=-1))
     targets = np.asarray(batch.tokens)[:, 1:, None]
     expected = -np.take_along_axis(log_probs[:, :-1], targets, axis=-1).mean()
-    np.testing.assert_allclose(loss, expected, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(loss, expected, rtol=TOLERANCE, atol=TOLERANCE)
     assert all(np.isfinite(np.asarray(leaf)).all() for leaf in jax.tree.leaves(grads))
     assert np.any(np.asarray(grads.get_lm_head()))
 
@@ -109,9 +113,9 @@ def check_gradients(model, batch):
         return (value, LossAux({}, microbatch.loss_weight.sum())), gradient
 
     (mean, _), accumulated = microbatched_arrays(evaluate, microbatch_size=1)(batch)
-    np.testing.assert_allclose(mean, loss, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(mean, loss, rtol=TOLERANCE, atol=TOLERANCE)
     for actual, full in zip(jax.tree.leaves(accumulated), jax.tree.leaves(grads), strict=True):
-        np.testing.assert_allclose(actual, full, rtol=1e-5, atol=1e-5, equal_nan=False)
+        np.testing.assert_allclose(actual, full, rtol=TOLERANCE, atol=TOLERANCE, equal_nan=False)
 
     return loss
 

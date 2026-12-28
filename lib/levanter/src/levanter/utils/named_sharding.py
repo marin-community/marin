@@ -3,7 +3,7 @@
 
 import functools
 import warnings
-from typing import Any, Optional, TypeVar
+from typing import Optional, TypeVar
 
 import equinox as eqx
 import haliax as hax
@@ -48,19 +48,8 @@ def _zeros_like(mapping, dtype, n):
             return jnp.zeros((), dtype=dtype)
 
 
-def broadcast_shard(x: T, out_axis_specs: Any, source: int = 0) -> T:
-    """
-    Given a tree of arrays that are on a single source host, and other data (e.g. zeros) with
-    the same structure, broadcast and shard the data to all hosts, using the axis mapping provided.
-
-    For some reason, I had a ton of trouble figuring this out.
-
-    Our strategy is, for each leaf:
-     1. create a host_local_array_to_global_array with the data if we're the source, or zeros if we're not.
-        This gives us an array [num_devices, ...]
-     2. Then, inside jit, we select the source'th element of the array, then reshard with the out_axis_specs
-
-    """
+def broadcast_shard(x: T, out_axis_specs: PyTree[PartitionSpec], source: int = 0) -> T:
+    """Broadcast arrays from the source host and place them with the given partition specs."""
     current_mesh = hax.partitioning._get_mesh()
     assert current_mesh is not None, "broadcast_shard requires an active mesh"
 

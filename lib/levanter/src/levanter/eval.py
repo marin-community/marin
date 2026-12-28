@@ -8,7 +8,7 @@ import logging
 import os
 import warnings
 from collections import defaultdict
-from typing import Callable, Generic, Optional, Protocol, Sequence, TypeVar
+from typing import Callable, Generic, NamedTuple, Optional, Protocol, Sequence, TypeVar
 
 import equinox as eqx
 import fsspec
@@ -231,22 +231,41 @@ def _per_pos_out_sharding(device_mesh, axis_mapping, EvalBatch: NamedAxis | int)
     return None
 
 
+class TokenLoss(NamedTuple):
+    losses: jax.Array
+    weights: jax.Array
+    target_ids: jax.Array
+
+
+class LabeledTokenLoss(NamedTuple):
+    losses: jax.Array
+    labels: jax.Array
+    target_ids: jax.Array
+
+
+def _unweighted_lm_loss(
+    model: EvalLm, batch: LmExample | LabeledLmExample, eval_batch: NamedAxis | int, mp: jmp.Policy | None
+) -> jax.Array:
+    model = inference_mode(model, True)
+    if mp is not None:
+        model = mp.cast_to_compute(model)
+    # Evaluators apply the weights or labels when aggregating each domain.
+    dtype = batch.loss_weight.dtype if isinstance(batch, LmExample) else jnp.float32
+    example = LmExample(batch.tokens, jnp.ones_like(batch.tokens, dtype=dtype), batch.attn_mask)
+    return model.compute_next_token_loss(example, reduction=None, batch_axis=_batch_name(eval_batch))
+
+
 def lm_eval_loss(
     model: EvalLm,
     batch: LmExample,
     *,
     EvalBatch: NamedAxis | int,
     mp: jmp.Policy | None,
-) -> LossFnOutput:
+) -> TokenLoss:
     """Compute per-position losses for tagged evaluation in the model's compute precision."""
-    model = inference_mode(model, True)
-    if mp is not None:
-        model = mp.cast_to_compute(model)
-    # TaggedEvaluator applies the weights when aggregating each domain.
-    unweighted = dataclasses.replace(batch, loss_weight=jnp.ones_like(batch.loss_weight))
-    losses = model.compute_next_token_loss(unweighted, reduction=None, batch_axis=_batch_name(EvalBatch))
+    losses = _unweighted_lm_loss(model, batch, EvalBatch, mp)
     weights = jnp.where(LmExample.causal_loss_mask(batch.tokens.shape[-1]), batch.loss_weight, 0)
-    return losses, weights, next_token_ids(batch.tokens)
+    return TokenLoss(losses=losses, weights=weights, target_ids=next_token_ids(batch.tokens))
 
 
 def _default_labeled_lm_eval_loss_fn(
@@ -255,10 +274,9 @@ def _default_labeled_lm_eval_loss_fn(
     *,
     EvalBatch: NamedAxis | int,
     mp: jmp.Policy | None,
-) -> LabeledLossFnOutput:
-    example = LmExample(batch.tokens, jnp.ones_like(batch.tokens, dtype=jnp.float32), batch.attn_mask)
-    losses, _, targets = lm_eval_loss(model, example, EvalBatch=EvalBatch, mp=mp)
-    return losses, batch.loss_labels, targets
+) -> LabeledTokenLoss:
+    losses = _unweighted_lm_loss(model, batch, EvalBatch, mp)
+    return LabeledTokenLoss(losses=losses, labels=batch.loss_labels, target_ids=next_token_ids(batch.tokens))
 
 
 def cb_tagged_lm_evaluate(

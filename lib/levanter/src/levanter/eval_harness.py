@@ -369,7 +369,7 @@ class _LmEvalHarnessWorker:
         return out
 
     def _broadcast_payload(self, payload: LmExample):
-        specs = lm_batch_pspecs(payload, self.EvalBatch, self.EvalPos, self.axis_resources)
+        specs = lm_batch_pspecs(payload, self.EvalBatch, self.axis_resources, Pos=self.EvalPos)
         return broadcast_shard(payload, specs)
 
     def process_loglikelihood(self, packed_request):
