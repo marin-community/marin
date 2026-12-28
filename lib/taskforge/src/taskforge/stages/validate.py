@@ -5,9 +5,11 @@
 
 
 import asyncio
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import PurePosixPath
 
-from rolloutengine.models import TaskRolloutSpec, TraceMode
+from rolloutengine.models import GradedRollout, TaskRolloutSpec, TraceMode
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.runtime.resources import resource_bytes
 
@@ -27,6 +29,7 @@ from taskforge.lowering import (
 from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Control
 from taskforge.model.llm import Message, Role
 from taskforge.model.proposal import render
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityResult, QualityStatus
 from taskforge.model.review import (
     AdversaryFinding,
     AdversaryResult,
@@ -38,7 +41,7 @@ from taskforge.model.review import (
     TrialResult,
     ValidationResult,
 )
-from taskforge.model.workpiece import Conversation, Generated, Repaired, Workpiece
+from taskforge.model.workpiece import Conversation, Generated, Repaired, Submission, Workpiece
 from taskforge.policy import Policy
 from taskforge.resources.bundle import Resources
 from taskforge.resources.env import WriteFiles
@@ -49,6 +52,9 @@ from taskforge.stages.adversary import run_claim
 from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
+from taskforge.stages.quality import checked, task_quality
+from taskforge.stages.quality_cues import semantic_cues
+from taskforge.stages.quality_replay import replay_grader
 from taskforge.stages.rules import measure_difficulty
 from taskforge.stages.summary import task_manifest
 
@@ -77,6 +83,31 @@ async def control_result(ctx: Context, spec: TaskRolloutSpec, index: int, contro
     return ControlResult(index, grade, cause is None and control.expected.met_by(grade), cause)
 
 
+def first_prompt_tokens(rollout: GradedRollout) -> int | None:
+    """Use the first served solver prompt's measured length."""
+    if not rollout.rollout.conversations:
+        return None
+    first = rollout.rollout.conversations[0]
+    if first.prompt_token_ids:
+        return len(first.prompt_token_ids)
+    if first.steps and (usage := first.steps[0].turn.usage) is not None:
+        return usage.prompt_tokens or None
+    return None
+
+
+def context_check(observations: Sequence[int], floor: int) -> QualityResult:
+    if floor == 0:
+        return QualityResult(QualityCheck.CONTEXT_LENGTH, QualityStatus.NOT_APPLICABLE)
+    if not observations:
+        return QualityResult(QualityCheck.CONTEXT_LENGTH, QualityStatus.UNMEASURED)
+    findings = (
+        (QualityFinding("below_token_floor", f"first solver prompt ({min(observations)}/{floor} tokens)"),)
+        if min(observations) < floor
+        else ()
+    )
+    return checked(QualityCheck.CONTEXT_LENGTH, findings)
+
+
 async def solver_result(ctx: Context, spec: TaskRolloutSpec, trial: int, attempt: int) -> TrialResult:
     for retry in range(2):
         result = None
@@ -90,7 +121,7 @@ async def solver_result(ctx: Context, spec: TaskRolloutSpec, trial: int, attempt
         if setup is not None:
             return TrialResult(trial, setup, Cause.INVALID_TASK)
         if result is not None:
-            return TrialResult(trial, result.grade, trial_cause(result, spec.task))
+            return TrialResult(trial, result.grade, trial_cause(result, spec.task), first_prompt_tokens(result))
     return TrialResult(trial, GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, "output budget exhausted"))
 
 
@@ -262,6 +293,41 @@ def adversary_attempts(policy: Policy) -> int:
     return count
 
 
+async def assess_quality(
+    ctx: Context,
+    submission: Submission,
+    evidence: ValidationResult,
+    policy: Policy,
+    resources: Resources,
+    spec: TaskRolloutSpec | None = None,
+) -> Validated:
+    floor = policy.setting("quality.context_min_tokens", int)
+    if floor < 0:
+        raise ValueError("The quality context token floor cannot be negative")
+    documents = policy.setting("quality.document_only", bool)
+    basic = task_quality(submission, evidence.controls, document_only=documents)
+    measured = tuple(trial.first_prompt_tokens for trial in evidence.solver if trial.first_prompt_tokens is not None)
+    semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
+    async with asyncio.TaskGroup() as group:
+        semantic = group.create_task(
+            semantic_cues(
+                ctx, submission.task, policy.prompt("quality.cue_review"), semantic_client, document_only=documents
+            )
+        )
+        replay = (
+            group.create_task(replay_grader(ctx, spec))
+            if spec is not None and policy.setting("quality.replay_grader", bool)
+            else None
+        )
+    replay_check, grades = (
+        replay.result()
+        if replay is not None
+        else (QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.UNMEASURED), ())
+    )
+    checks = (*basic.checks, semantic.result(), context_check(measured, floor), replay_check)
+    return Validated(replace(evidence, quality=replace(basic, checks=checks, replay=grades)))
+
+
 async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:
     submission = workpiece.submission
     if submission is None:
@@ -272,16 +338,15 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         engine = resources.verifiers.engine if resources.verifiers is not None else None
         spec = lower(task, settings, resources.machines, engine=engine).model_copy(update={"trace": TraceMode.MESSAGES})
     except (ValueError, NotImplementedError) as error:
-        return Validated(
-            ValidationResult(
-                submission.digest,
-                (),
-                (),
-                (),
-                lowering_error=str(error),
-                lowering_cause=Cause.INVALID_TASK if isinstance(error, InvalidTaskSpec) else Cause.GRADER_INFRA,
-            )
+        evidence = ValidationResult(
+            submission.digest,
+            (),
+            (),
+            (),
+            lowering_error=str(error),
+            lowering_cause=Cause.INVALID_TASK if isinstance(error, InvalidTaskSpec) else Cause.GRADER_INFRA,
         )
+        return await assess_quality(ctx, submission, evidence, config.policy, resources)
     k = config.policy.setting("solver.k", int)
     if k < 1:
         raise ValueError("Validation needs at least one solver trial")
@@ -305,15 +370,12 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                     name for name in config.policy.setting("adversary.roster", tuple) for _ in range(attempts_per_brief)
                 )
             ]
-        trials = tuple(trial.result() for trial in solver)
-        return Validated(
-            ValidationResult(
-                submission.digest,
-                trials,
-                tuple(control.result() for control in controls),
-                tuple(result.result() for result in adversary),
-                difficulty=(
-                    measure_difficulty(trials, config.band) if config.band.use is DifficultyUse.MEASUREMENT else None
-                ),
-            )
-        )
+    trials = tuple(trial.result() for trial in solver)
+    evidence = ValidationResult(
+        submission.digest,
+        trials,
+        tuple(control.result() for control in controls),
+        tuple(result.result() for result in adversary),
+        difficulty=measure_difficulty(trials, config.band) if config.band.use is DifficultyUse.MEASUREMENT else None,
+    )
+    return await assess_quality(ctx, submission, evidence, config.policy, resources, spec)

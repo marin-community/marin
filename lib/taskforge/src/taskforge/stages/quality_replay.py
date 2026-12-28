@@ -1,0 +1,148 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run negative controls through the same grading contract as candidate tasks."""
+
+import asyncio
+import json
+import re
+from dataclasses import dataclass, replace
+from itertools import batched
+
+from rolloutengine.models import TaskRolloutSpec
+from taskcompendium.grading_result import Outcome
+from taskcompendium.models import (
+    ANSWER_FIELD,
+    CONVERSATION_ANSWERS,
+    AnswerType,
+    Boxed,
+    JsonAnswer,
+    JsonValueAnswer,
+    NoGrader,
+    TaskSpec,
+)
+from taskcompendium.submission import visible_format
+
+from taskforge.effects.context import Context
+from taskforge.effects.issues import EnvironmentSetupFailed, Hold, Restart, Transient
+from taskforge.model.controls import Candidate
+from taskforge.model.quality import (
+    QualityCheck,
+    QualityFinding,
+    QualityResult,
+    QualityStatus,
+    ReplayObservation,
+)
+from taskforge.resources.grading import GradeCandidate
+from taskforge.stages.classify import grade_cause
+from taskforge.stages.quality import checked, read_choices, visible_text, words
+
+NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
+CONSTANT_REPLY = "No answer available."
+DRY_ANSWER = "The information needed to answer the question is unavailable."
+WRONG_NEEDLE = "Reference ID: ZX-000. Recorded value: 0000."
+EMPTY_PROBE = "empty"
+BASELINE = ((EMPTY_PROBE, ""), ("constant", CONSTANT_REPLY))
+MAX_PROBE_CHARS = 24_000
+PROBE_CONCURRENCY = 3
+NONZERO_TOLERANCE = 0.01
+WORD = re.compile(r"\b[^\W_]{6,}\b")
+
+
+def formatted(task: TaskSpec, text: str) -> str:
+    answer = visible_format(task.answer_format)
+    if isinstance(answer, JsonAnswer):
+        return json.dumps({ANSWER_FIELD: text})
+    if isinstance(answer, JsonValueAnswer):
+        return json.dumps(text)
+    if isinstance(answer, Boxed):
+        return rf"\boxed{{{text}}}"
+    return text
+
+
+@dataclass(frozen=True, slots=True)
+class GraderProbe:
+    name: str
+    reply: str
+    correct_guess: bool = False
+
+
+def choice_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
+    choices = read_choices(task)
+    if choices is None or not choices.valid:
+        return ()
+    options = (
+        ("first_option", choices.entries[0]),
+        ("longest_option", max(choices.entries, key=lambda option: len(words(option[1])))),
+        ("shortest_option", min(choices.entries, key=lambda option: len(words(option[1])))),
+    )
+    return tuple(
+        GraderProbe(label, formatted(task, f"Answer: {letter}"), letter == choices.key) for label, (letter, _) in options
+    )
+
+
+def replay_candidates(task: TaskSpec) -> tuple[GraderProbe, ...]:
+    """Build low-information replies and identify choice probes that guess the key."""
+    if isinstance(task.grader, NoGrader):
+        return ()
+    if task.answer_type not in CONVERSATION_ANSWERS or task.answer_type is AnswerType.NATIVE_ACTION:
+        return (GraderProbe(EMPTY_PROBE, ""),)
+    source = max((text for _, text in visible_text(task)), key=len, default="")
+    keywords = tuple(dict.fromkeys(match.group() for match in WORD.finditer(source)))[:32]
+    extras = (
+        ("copy_document", source[:MAX_PROBE_CHARS]),
+        ("number_spray", NUMBER_SPRAY),
+        ("wrong_needle", WRONG_NEEDLE),
+        ("blind_template", DRY_ANSWER),
+        ("keyword_stuffing", " ".join(keywords * 3)),
+    )
+    return (
+        *(GraderProbe(label, formatted(task, text) if text else "") for label, text in (*BASELINE, *extras)),
+        *choice_probes(task),
+    )
+
+
+async def replay_one(ctx: Context, spec: TaskRolloutSpec, probe: GraderProbe) -> ReplayObservation:
+    grade = None
+    reason = None
+    try:
+        grade = await ctx.emit(GradeCandidate(spec, Candidate(probe.reply), fresh_verifier=True))
+    except* EnvironmentSetupFailed:
+        reason = "environment_setup"
+    except* (Hold, Restart, Transient):
+        reason = "execution_unavailable"
+    if grade is None:
+        return ReplayObservation(probe.name, QualityStatus.UNMEASURED, None, reason)
+    if (cause := grade_cause(grade, spec.task)) is not None:
+        return ReplayObservation(probe.name, QualityStatus.UNMEASURED, None, cause.value)
+    reward = 0.0 if grade.status is Outcome.SUBMISSION_FAILURE else grade.reward
+    if probe.correct_guess:
+        return ReplayObservation(probe.name, QualityStatus.NOT_APPLICABLE, reward, "matched_key")
+    if reward is None or grade.score_max <= grade.score_min:
+        return ReplayObservation(probe.name, QualityStatus.UNMEASURED, reward, "invalid_reward_range")
+    normalized = (reward - grade.score_min) / (grade.score_max - grade.score_min)
+    status = QualityStatus.FAIL if normalized > NONZERO_TOLERANCE else QualityStatus.PASS
+    return ReplayObservation(probe.name, status, reward)
+
+
+async def replay_grader(ctx: Context, spec: TaskRolloutSpec) -> tuple[QualityResult, tuple[ReplayObservation, ...]]:
+    """Grade each reply per key-match case and retain an observation for each named probe."""
+    candidates = replay_candidates(spec.task)
+    if not candidates:
+        return QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.NOT_APPLICABLE), ()
+    unique = {(probe.reply, probe.correct_guess): probe for probe in candidates}
+    results = {}
+    for batch in batched(unique.values(), PROBE_CONCURRENCY):
+        outcomes = await asyncio.gather(*(replay_one(ctx, spec, probe) for probe in batch))
+        results.update(
+            {(probe.reply, probe.correct_guess): result for probe, result in zip(batch, outcomes, strict=True)}
+        )
+    observations = tuple(replace(results[probe.reply, probe.correct_guess], probe=probe.name) for probe in candidates)
+    findings = tuple(
+        QualityFinding("reward_above_tolerance", observation.probe)
+        for observation in observations
+        if observation.status is QualityStatus.FAIL
+    )
+    if not findings and any(item.status is QualityStatus.UNMEASURED for item in observations):
+        return QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.UNMEASURED), observations
+    return checked(QualityCheck.GRADER_REPLAY, findings), observations

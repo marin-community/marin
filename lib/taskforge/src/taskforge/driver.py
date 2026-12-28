@@ -48,7 +48,7 @@ from taskforge.policy import (
     load_policy,
     parse_overlay,
 )
-from taskforge.report import report
+from taskforge.report import quality_report, report
 from taskforge.resources.provider import ModelAdmission
 from taskforge.stages.classify import replayable_grade
 from taskforge.stages.validate import adversary_attempts
@@ -462,6 +462,10 @@ def main() -> None:
     summary = commands.add_parser("report")
     summary.add_argument("output_root")
     summary.add_argument("--since-hours", type=float)
+    quality = commands.add_parser("quality-report")
+    quality.add_argument("output_root")
+    quality.add_argument("--seed-manifest")
+    quality.add_argument("--output")
     for name in ("run", "one"):
         command = commands.add_parser(name)
         command.add_argument(
@@ -482,6 +486,14 @@ def main() -> None:
     if args.command == "report":
         configure_coreweave_s3()
         print("\n".join(asyncio.run(report(args.output_root, args.since_hours))))
+    elif args.command == "quality-report":
+        configure_coreweave_s3()
+        result = asyncio.run(quality_report(args.output_root, args.seed_manifest))
+        if args.output:
+            with open_url(args.output, "wb") as destination:
+                destination.write(result + b"\n")
+        else:
+            sys.stdout.buffer.write(result + b"\n")
     else:
         if args.command == "one":
             asyncio.run(one(args))

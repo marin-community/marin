@@ -13,6 +13,7 @@ from pydantic import Field, TypeAdapter
 from taskcompendium.grading_result import GradeResult
 
 from taskforge.model.controls import Candidate, RewardBand
+from taskforge.model.quality import TaskQuality
 
 
 class Cause(StrEnum):
@@ -130,6 +131,7 @@ class TrialResult:
     trial: int
     grade: GradeResult | None
     cause: Cause | None = None
+    first_prompt_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +211,7 @@ class ValidationResult:
     lowering_error: str | None = None
     lowering_cause: Cause | None = None
     difficulty: Difficulty | None = None
+    quality: TaskQuality | None = None
 
 
 @dataclass(frozen=True, slots=True)

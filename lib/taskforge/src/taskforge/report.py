@@ -10,7 +10,9 @@ from dataclasses import asdict
 
 from pydantic import TypeAdapter
 from rigging.filesystem.factory import open_url, url_to_fs
+from rigging.filesystem.storage_path import StoragePath
 
+from taskforge.cohort_quality import FAMILY_POLICIES, FAMILY_QUALITY, summarize_quality
 from taskforge.effects.events import Resolved, ScopeEntered, ScopeExited, StageCompleted
 from taskforge.effects.log import JsonlSink, Status
 from taskforge.model.stage import Stage
@@ -118,3 +120,22 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
         quantiles = [f"{values[math.ceil(len(values) * q) - 1]:.3f}" if values else "n/a" for q in (0.5, 0.9)]
         lines.append(f"{key} n={len(values)} p50_seconds={quantiles[0]} p90_seconds={quantiles[1]}")
     return tuple(lines)
+
+
+async def quality_report(root: str, manifest: str | None) -> bytes:
+    """Build a family report using the latest validation evidence for each published submission."""
+    policies = ()
+    if manifest is not None:
+        with open_url(manifest, "rb") as source:
+            policies = FAMILY_POLICIES.validate_json(source.read())
+    paths = await asyncio.to_thread((StoragePath(root) / "**/workpiece.json").glob)
+    if not paths:
+        raise ValueError(f"No workpiece files at {root}")
+    gate = asyncio.Semaphore(32)
+
+    async def collect(path: StoragePath) -> Workpiece:
+        async with gate:
+            return WORKPIECE.validate_json(await asyncio.to_thread(path.read_bytes))
+
+    workpieces = await asyncio.gather(*(collect(path) for path in sorted(paths, key=str)))
+    return FAMILY_QUALITY.dump_json(summarize_quality(workpieces, policies), indent=2)
