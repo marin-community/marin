@@ -139,6 +139,24 @@
             "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-rno-sqlite-2101/receipt.json"
           },
           {
+            "release": "deepseek-rno-sqlite-2101-west-1342",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-rno-sqlite-2101/receipt-west-1342.json"
+          },
+          {
+            "release": "deepseek-sqlite-rno-remainder-0010-west-1342",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-sqlite-rno-remainder-0010/receipt-west-1342.json"
+          },
+          {
+            "release": "pool-v96-deepseek-postgres-west-1335",
+            "source": "birdsql/six-gym-pg-1.5",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-postgres-west-1335/receipt.json"
+          },
+          {
             "source": "TIGER-Lab/WebInstruct-verified"
           },
           {
