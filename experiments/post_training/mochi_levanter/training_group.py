@@ -25,6 +25,31 @@ def ordered_actions(ranks: Sequence[tuple[np.ndarray, ...]]) -> np.ndarray:
     return np.concatenate([shard for microbatch in zip(*ranks, strict=True) for shard in microbatch])
 
 
+class RejectedUpdate(RuntimeError):
+    """A learner update with a nonfinite loss or gradient, with the per-action outputs that describe it.
+
+    The policy group tears down all learner actors before propagating this error to the driver.
+    """
+
+    def __init__(self, metrics: dict[str, float], actions: np.ndarray, nonfinite_loss: np.ndarray | None):
+        super().__init__(f"Invalid PPO update at step {metrics['step']}: {metrics}")
+        self.metrics = metrics
+        self.actions = actions
+        self.nonfinite_loss = nonfinite_loss
+
+
+def collected_update(rows: Sequence[dict]) -> tuple[dict[str, float], np.ndarray]:
+    """Return the global metrics and each action's score in admission order, or raise RejectedUpdate."""
+    metrics = rows[0]["metrics"]
+    actions = ordered_actions([row["action_log_probs"] for row in rows])
+    if not np.isfinite(list(metrics.values())).all():
+        flagged = metrics["nonfinite_loss_tokens"] > 0
+        raise RejectedUpdate(
+            metrics, actions, ordered_actions([row["nonfinite_loss"] for row in rows]) if flagged else None
+        )
+    return metrics, actions
+
+
 class LevanterPolicyGroup:
     """Own the learner actors inside SkyRL's dedicated policy placement group.
 
@@ -161,11 +186,9 @@ class LevanterPolicyGroup:
             for host, shard in zip(self.hosts, shards, strict=True):
                 request = host.request.options(num_returns=GPUS_PER_HOST)
                 refs.extend(request.remote("train_batch", {"step": step, "shards": shard}))
-            rows = self._reports(refs, expected_step=step)
-            actions = ordered_actions([row["action_log_probs"] for row in rows])
+            metrics, actions = collected_update(self._reports(refs, expected_step=step))
             self.step = step
             elapsed = time.perf_counter() - started
-            metrics = rows[0]["metrics"]
             return {
                 **metrics,
                 "policy_lr": self.options.optimizer.learning_rate,

@@ -47,6 +47,7 @@ class UpdateReport(TypedDict):
     step: int
     metrics: dict[str, float]
     action_log_probs: tuple[np.ndarray, ...]
+    nonfinite_loss: tuple[np.ndarray, ...] | None
 
 
 def native_environment(python_executable: str, device: str) -> dict[str, str]:

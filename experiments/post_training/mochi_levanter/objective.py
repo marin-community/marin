@@ -79,7 +79,7 @@ def _centered_term(head: HeadScores, advantages, valid, config: PolicyConfig):
     return advantages * (coeff * current).sum(-1)
 
 
-def policy_loss_sum(
+def policy_token_losses(
     current: jax.Array,
     *,
     advantages: jax.Array,
@@ -90,7 +90,7 @@ def policy_loss_sum(
     config: PolicyConfig,
     head: HeadScores | None = None,
 ) -> jax.Array:
-    """Sum one partition's numerator. Divide once by global mask weight across the whole optimizer batch.
+    """Return one partition's per-token numerator terms. Divide their sum once by the global mask weight.
 
     A single forward can supply the detached old scores when one optimizer update sees the entire
     batch with frozen routes. With separate scoring, SkyRL supplies the old scores and TIS weights.
@@ -112,7 +112,7 @@ def policy_loss_sum(
         if (old_logprobs is None) != (head.old is None):
             raise ValueError("Sampled and candidate old scores must come from the same forward pass")
         values += _centered_term(head, advantages, valid, config)
-    return jnp.sum(values * lax.stop_gradient(loss_mask))
+    return values * lax.stop_gradient(loss_mask)
 
 
 def selected_logprobs(
