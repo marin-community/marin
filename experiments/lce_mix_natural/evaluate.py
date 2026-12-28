@@ -17,7 +17,6 @@ from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
 from experiments.evaluation.evals import evaluation_for
 from experiments.evaluation.launch import (
-    EVALUATION_CONTROLLER_CLUSTER,
     LaunchSpec,
     launch_group,
     prepare_evaluation_batch,
@@ -109,7 +108,7 @@ def evaluation_spec(
         accelerator="H100x8",
         limit=None,
         records_prefix=f"{regional_prefix}/evals",
-        submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
+        submission_cluster=cluster,
         federated_cluster=cluster,
         priority_band=priority_band_value(priority),
         max_concurrent=2,
