@@ -295,6 +295,7 @@ def lower(
         machine_runtime(settings.runtime, environment) if SHELL_CAPABILITY in environment.capabilities else None
     )
     if task_machine is None:
+        task = task.model_copy(update={"resources": task.resources.model_copy(update={"oracle": ()})})
         harness = EXACT_CHAT_HARNESS
     elif environment.docker_image in settings.pi_images:
         harness = PI_HARNESS

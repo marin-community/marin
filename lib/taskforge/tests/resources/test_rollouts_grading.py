@@ -77,8 +77,11 @@ async def test_exact_chat_grades_candidate_without_claim_metadata() -> None:
             TextMessage(role="user", content="What do you get when you add 5?"),
         )
     )
-    task = arithmetic_task(context=context)
+    oracle = inline_resource("solution/answer.txt", b"12")
+    task = arithmetic_task(context=context, resources=ResourceGroups(oracle=(oracle,)))
     spec = lower(task, LoweringSettings(machine_runtime(), rollout_limits()), machines)
+    assert spec.task.resources.oracle == ()
+    assert task.resources.oracle == (oracle,)
     claim = '{"defect":"false_accept","deserved_reward":0,"why":"candidate violates the required sum"}'
 
     async def probe(request: ModelRequest) -> ModelTurn:
