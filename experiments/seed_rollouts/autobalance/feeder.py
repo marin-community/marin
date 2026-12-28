@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Keep the #155 shared teacher queues fed from regional Interactive Iris CPU jobs."""
+"""Feed seed-rollout teacher queues from regional Interactive Iris CPU jobs."""
 
 import argparse
 import asyncio
@@ -253,6 +253,7 @@ def refresh_hublot(shared: StoragePath, *, dry_run: bool) -> RateSample | None:
 
 def read_shared_snapshot(path: StoragePath) -> dict | None:
     """Read a mutable snapshot with one whole-object request."""
+    # A ranged read pins an ETag that can change when another controller updates the snapshot.
     fs, key = url_to_fs(str(path))
     try:
         return json.loads(fs.cat_file(key))

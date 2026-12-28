@@ -121,15 +121,14 @@ queue in `fleet.json`. Use `source_pins` when approval covers a specific pool re
 prefix. A route can also set `queue_receipt` to the lead's publication receipt for an already
 filtered queue. That route claims from the receipt's existing queue after verifying its plan
 digest and uses the receipt's approved source. Each backlog entry names its `release`, the exact
-exclusion-checked parquet `manifest`, and its `source` label. Append only manifests whose shards are clear of
-existing owners. The append keeps the base digest used by the coverage receipt and uses the
+exclusion-checked parquet `manifest`, and its `source` label. Append manifests whose shards are
+clear of existing owners. The append keeps the base digest used by the coverage receipt and uses the
 same shard lease namespace. Base-plan replacement is disabled after the first append. Older
 claimants can finish their base-plan work while the feeder's claimants pick up appends. Failed
 claimants leave their leases to expire and be reclaimed.
 
-When the coordinator signals the #188 handoff, run `feeder --cluster cw-rno2a --handoff-188` in an Interactive
-RNO2A CPU task with the fleet config. Its S3 marker drains both #188 feeder routes at their
-next claim boundary. The lead handles the handoff of any manually launched claimants.
+Run `feeder --cluster cw-rno2a --handoff-188` in an Interactive RNO2A CPU task to drain the two
+West-188 feeder routes at their next claim boundary.
 
 For a coordinator-directed Daytona RL closure, run `feeder --cluster cw-rno2a --handoff-rl` in an
 Interactive RNO2A CPU task. Each controller stops taking RL claims and drains its own RL children at
