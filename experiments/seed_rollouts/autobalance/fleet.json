@@ -176,6 +176,12 @@
             "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-sqlite-2057-rno-remainder-2355/receipt.json"
           },
           {
+            "release": "ergo-spreadsheet-rno-0542",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-rno2a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-spreadsheet-rno-0542/receipt.json"
+          },
+          {
             "release": "ergo-sqlite-2057-followup-2330",
             "source": "birdsql/six-gym-sqlite",
             "cluster": "cw-us-west-01a",
