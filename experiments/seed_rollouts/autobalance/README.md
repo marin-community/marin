@@ -88,19 +88,12 @@ admission across controllers that share the DATA and EVAL accounts. Shellbox inv
 the 20% reserve. Region-specific reservation records cover feeder streams that have yet to
 allocate their sandboxes. During a handoff, the feeder also reserves known legacy commitments.
 
-Agree on ownership with the #155 lead and start with read-only passes. Use `--legacy-rl-slots`
-and `--legacy-data-slots` for outstanding commitments outside the feeder.
+Agree on ownership with the #155 lead and start with read-only passes. Run this example in an
+Interactive West-01a CPU job with the standard DATA and EVAL workload configuration.
 
 ```bash
-uv run iris --cluster=marin job run --target-cluster cw-us-west-01a \
-  --job-name feeder-mistral-west-dry --cpu 2 --memory 8GB --disk 20GB --priority interactive \
-  --enable-extra-resources --extra daytona --egress-policy egress_policy_cluster \
-  --tracking-category evaluation --tracking-gh-issue marin-community/marin-logbooks#155 \
-  --description 'Inspect West Mistral claimant capacity' --no-wait --secret-behavior isolate \
-  --secret-ref secret/tasks/users/me/daytona --secret-ref secret/tasks/users/me/rl \
-  -- python -m experiments.seed_rollouts.autobalance.feeder --cluster cw-us-west-01a \
-     --route mistral-west-0830 \
-     --once --dry-run
+python -m experiments.seed_rollouts.autobalance.feeder --cluster cw-us-west-01a \
+  --route mistral-west-0830 --once --dry-run
 ```
 
 For live claimants, start one Interactive controller per region with the normal claimant workload
