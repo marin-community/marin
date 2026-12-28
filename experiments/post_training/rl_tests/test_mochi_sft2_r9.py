@@ -5,6 +5,7 @@ import asyncio
 from collections import Counter
 
 import pytest
+from marin.rl.skyrl import validate_megatron_geometry
 from omegaconf import OmegaConf
 from rigging.task_errors import TRIAL_TIMEOUT_ERROR, ErrorIdentity, RetryDisposition, RetrySettings, retry_delay
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
@@ -23,6 +24,29 @@ from experiments.post_training.mochi_rl import MOCHI
 @pytest.fixture
 def preset():
     return MOCHI.by_name["mochi-sft2-rl-r9"]
+
+
+def test_r9_scales_checkpoint_compatible_training_without_resizing_rollouts(preset):
+    baseline = MOCHI.by_name["big-mochi"].recipe
+    old_layout = baseline.layout
+    new_layout = preset.recipe.layout
+    old_plan = old_layout.workload.plan
+    new_plan = new_layout.workload.plan
+    geometry = new_layout.megatron
+    assert geometry == old_layout.megatron
+    assert baseline.config.trainer.policy.megatron_config.optimizer_checkpoint_sharding_type == "dp_reshardable"
+    assert preset.recipe.config.trainer.policy.megatron_config.optimizer_checkpoint_sharding_type == "dp_reshardable"
+    assert old_plan.policy_num_nodes == 16 and new_plan.policy_num_nodes == 32
+    assert old_plan.inference_config() == new_plan.inference_config()
+    assert new_plan.num_nodes == 64 and new_layout.role_topology is None
+    validate_megatron_geometry(geometry, role="policy", num_gpus=new_plan.policy_num_nodes * new_plan.gpus_per_node)
+    old_workers = baseline.config.trajectory_runner.rollout_workers
+    new_workers = preset.recipe.config.trajectory_runner.rollout_workers
+    assert (new_workers.num_workers, new_workers.cpus_per_worker) == (
+        old_workers.num_workers,
+        old_workers.cpus_per_worker,
+    )
+    assert new_workers.placement == "spread"
 
 
 @pytest.mark.parametrize(

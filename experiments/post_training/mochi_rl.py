@@ -428,6 +428,8 @@ _BIG_MOCHI = _mochi_agentic_preset(
 
 _SFT2_R9_NAME = "mochi-sft2-rl-r9"
 _SFT2_R9_BASE = _mochi_agentic_preset(_BIG_MOCHI_CORE, name=_SFT2_R9_NAME, limits=_AGENTIC_LIMITS)
+_SFT2_R9_RACKS = 4
+_SFT2_R9_POLICY_NODES = 32
 _SFT2_POLICY_URI = "s3://marin-us-east-08a/marin/models/mochi-sft2/ricardo-lean-repair-books/step-404731/hf"
 _SFT2_SYSTEMVERILOG_DATASETS = (
     "AI-Institute-BSC/SystemVerilog-RL-12k",
@@ -534,18 +536,30 @@ _SFT2_155_SETTINGS = sections.Environment(
         },
     }
 )
+_SFT2_R9_LAYOUT = _SFT2_R9_BASE.recipe.layout
+_SFT2_R9_TRAINING = _SFT2_R9_LAYOUT.workload
+assert isinstance(_SFT2_R9_TRAINING, Training)
 _SFT2_R9_RECIPE = replace(
     _SFT2_R9_BASE.recipe,
     layout=replace(
-        _SFT2_R9_BASE.recipe.layout,
+        _SFT2_R9_LAYOUT,
+        name="mochi-sft2-rl-r9-4-rack",
         priority="batch",
-        workload=_SFT2_R9_BASE.recipe.layout.workload.with_batches(
-            {"train_batch_size": _SFT2_R9_BATCH_SIZE, "policy_mini_batch_size": _SFT2_R9_BATCH_SIZE}
+        role_topology=None,
+        workload=replace(
+            _SFT2_R9_TRAINING,
+            plan=replace(
+                _SFT2_R9_TRAINING.plan,
+                policy_num_nodes=_SFT2_R9_POLICY_NODES,
+                train_batch_size=_SFT2_R9_BATCH_SIZE,
+                policy_mini_batch_size=_SFT2_R9_BATCH_SIZE,
+            ),
         ),
     ),
     config=_SFT2_R9_BASE.recipe.config.merge(
         RecipePatch(
             environment=_SFT2_155_SETTINGS,
+            trajectory_runner=sections.TrajectoryRunner(rollout_workers=sections.RolloutWorkers(placement="spread")),
             trainer=sections.Trainer(
                 rollout_buffer=sections.RolloutBuffer(
                     batch_policy="rolling",
@@ -594,7 +608,7 @@ _SFT2_R9 = replace(
     tasks=task_set_ref(_SFT2_R9_NAME),
     tasks_input="forbidden",
     recipe=_SFT2_R9_RECIPE,
-    rack_recipes={_BIG_MOCHI_DEFAULT_RACKS: _SFT2_R9_RECIPE},
+    rack_recipes={_SFT2_R9_RACKS: _SFT2_R9_RECIPE},
     batch_mix=BatchMix({family: Fraction(groups, _SFT2_R9_BATCH_SIZE) for family, groups in _SFT2_R9_GROUPS.items()}),
     checkpoint_every=1,
 )
