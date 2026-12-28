@@ -3,8 +3,9 @@
 # the OpenROAD flow scripts and the sky130 process kit, both at pinned commits, so a placed netlist
 # can be checked for equivalence and an analog netlist simulated against one kit version.
 #
-# The kit is built for sky130 only: the ORFS designs this environment grades are sky130hd, and every
-# extra kit multiplies the layer size. Sources, object files and the OpenROAD build trees are
+# The kit is built for sky130 only: the ORFS designs this environment grades are sky130hd, every
+# extra kit multiplies the layer size, and a build that also enables gf180mcu installs 8.1 GiB of
+# kits on its own. Sources, object files and the OpenROAD build trees are
 # removed in the layers that create them, which keeps the image inside the disk of one Daytona
 # sandbox (PER_SANDBOX_MAXIMUM in lib/shellbox/src/shellbox/backends/daytona/usage_cli.py); the
 # first build of this declaration must confirm the size and record it.
@@ -48,7 +49,7 @@ RUN git init -q /tmp/open-pdks \
     && cd /tmp/open-pdks \
     && git fetch -q --depth 1 https://github.com/RTimothyEdwards/open_pdks.git "${OPEN_PDKS_COMMIT}" \
     && git checkout -q FETCH_HEAD \
-    && ./configure --prefix="${PDK_ROOT}" --enable-sky130-pdk \
+    && ./configure --prefix="${PDK_ROOT}" --enable-sky130-pdk --disable-gf180mcu-pdk \
     && make -j"$(nproc)" \
     && make install \
     && cd / \
