@@ -859,6 +859,10 @@ class GrugModelConfig:
     (Kimi's two-phase Block AttnRes: inter-block mix + log-sum-exp per gate, then an online-softmax merge with the
     partial), instead of one pass per gate: ~1.5% faster at the GB200 hero gate (lc1-gb200-tp5). Same math; the
     inter-block mix is rounded to the sources' dtype."""
+    attn_res_normalize_values: bool = False
+    """Every AttnRes gate (attention, MLP and final) mixes RMS-normalized sources: each source's softmax weight is
+    scaled by its per-token inverse RMS before the weighted sum (Inkling 2's ``attn_res_normalize_values``). The
+    logits, z-loss and block sums are unchanged."""
     attn_res_plain_sum: bool = False
     """Every AttnRes gate (and the final gate) returns the plain sum of its sources instead of a softmax mix: the
     standard residual stream (embedding + every earlier sublayer output), keeping the AttnRes loop's features
@@ -1114,6 +1118,8 @@ class GrugModelConfig:
     """A second, independently initialized token-embedding table, RMS-normed, as an extra AttnRes source."""
 
     def __post_init__(self) -> None:
+        if self.attn_res_normalize_values and (not self.attn_res or self.attn_res_plain_sum):
+            raise ValueError("attn_res_normalize_values needs attn_res with softmax gates (not attn_res_plain_sum)")
         if self.mxfp8_expert_wgrad and self.fp8_recipe not in (Fp8Recipe.MXFP8_EXPERTS, Fp8Recipe.MXFP8):
             raise ValueError("mxfp8_expert_wgrad needs MXFP8 experts (fp8_recipe=mxfp8 or mxfp8_experts)")
         if self.moe_k_layers and (
@@ -4338,10 +4344,22 @@ def _block_logit(block_logits: tuple[jax.Array, ...], queries: jax.Array, gate_i
     return block_logits[gate_index - (queries.shape[0] - len(block_logits))]
 
 
-def _softmax_mix(logits: list[jax.Array], sources: list[jax.Array]) -> tuple[jax.Array, jax.Array]:
-    """Per-token softmax weights ``[N, B, S]`` over ``sources`` and the weighted sum (in float32)."""
+def _inv_rms(x: jax.Array, eps: float) -> jax.Array:
+    """Per-token inverse RMS of ``x [..., D]`` in float32 (``attn_res_normalize_values``)."""
+    return jax.lax.rsqrt(jnp.mean(jnp.square(x.astype(jnp.float32)), axis=-1) + eps)
+
+
+def _softmax_mix(
+    logits: list[jax.Array], sources: list[jax.Array], *, normalize_values: bool = False, eps: float = 1e-6
+) -> tuple[jax.Array, jax.Array]:
+    """Per-token softmax weights ``[N, B, S]`` over ``sources`` and the weighted sum (in float32).
+
+    ``normalize_values`` (``attn_res_normalize_values``) sums ``rms_norm(source)`` instead of ``source``, applied
+    as a per-token scale on each weight row; the returned weights are the softmax weights."""
     weights = jax.nn.softmax(jnp.stack(logits), axis=0)
     if weights.ndim == 4:
+        if normalize_values:
+            raise ValueError("attn_res_normalize_values does not support multi-head AttnRes weights")
         # Multi-head: weights [N, B, S, H] mix each D/H channel slice separately.
         heads = weights.shape[-1]
 
@@ -4355,6 +4373,8 @@ def _softmax_mix(logits: list[jax.Array], sources: list[jax.Array]) -> tuple[jax
         return weights, rearrange(mixed, "b s h d -> b s (h d)")
     # Per-source rows through ``_logit_rows``: slicing ``weights`` would pad every row's gradient to [N, B, S].
     rows = _logit_rows(weights)
+    if normalize_values:
+        rows = tuple(row * _inv_rms(source, eps) for row, source in zip(rows, sources, strict=True))
     mixed = rows[0][..., None] * sources[0].astype(jnp.float32)
     for weight, source in zip(rows[1:], sources[1:], strict=True):
         mixed = mixed + weight[..., None] * source.astype(jnp.float32)
@@ -4386,6 +4406,7 @@ def _attn_res_mix(
     source_delta: bool = False,
     soft_cap: float | None = None,
     plain_sum: bool = False,
+    normalize_values: bool = False,
 ) -> tuple[Float[Array, "B S D"], jax.Array]:
     """One AttnRes gate: softmax over the completed blocks (+ the running partial) and their weighted sum
     (``plain_sum``: their plain sum, ``attn_res_plain_sum``).
@@ -4423,7 +4444,7 @@ def _attn_res_mix(
         sources.append(stream)
         logits.append(_attn_res_source_logits(stream, queries[gate_index][None], eps, head_norm)[0])
     logits = _soft_cap_logits(logits, soft_cap)
-    weights, mixed = _softmax_mix(logits, sources)
+    weights, mixed = _softmax_mix(logits, sources, normalize_values=normalize_values, eps=eps)
     mixed = _gate_variants(mixed, sources, extras, gate_index, eps, has_partial=partial is not None)
     if extras is not None and extras.get("embed2") is not None:
         # nanogpt-style per-layer embedding input, scaled to the mix's RMS so lambda is a relative weight.
@@ -4556,7 +4577,15 @@ def _attn_res_layer(
         cfg = layer.attn.cfg
         if not leading_sources_only:
             return _attn_res_mix(
-                blocks, block_logits, p, queries, gate_index, eps, logit_bias, plain_sum=cfg.attn_res_plain_sum
+                blocks,
+                block_logits,
+                p,
+                queries,
+                gate_index,
+                eps,
+                logit_bias,
+                plain_sum=cfg.attn_res_plain_sum,
+                normalize_values=cfg.attn_res_normalize_values,
             )
         # The leading layers' sources: the extra sources, then the blocks rolled at layers 0, seg, ... <= the
         # cutoff (each holds only earlier layers); the partial and later blocks are later layers' work.
@@ -4573,6 +4602,7 @@ def _attn_res_layer(
             eps,
             logit_bias,
             plain_sum=cfg.attn_res_plain_sum,
+            normalize_values=cfg.attn_res_normalize_values,
         )
 
     return _attn_res_sublayers(
@@ -5134,6 +5164,7 @@ def _scan_history_layer(
         src = sources if probes is None else jax.lax.stop_gradient(sources)
         completed_sum = _weighted_sources(unit_weights, src)
     two_phase = layer.attn.cfg.attn_res_two_phase
+    normalize_values = layer.attn.cfg.attn_res_normalize_values
     # Phase 1 (two_phase): the attention and MLP gates' mixes of the completed sources in one pass over them (one
     # of them in a split half).
     inter = None
@@ -5146,12 +5177,15 @@ def _scan_history_layer(
         lse = jax.nn.logsumexp(gate_logits_2, axis=0)  # [2, B, S]
         inter_weights = jnp.exp(gate_logits_2 - lse[None])  # [N, 2, B, S]
         src = sources if probes is None else jax.lax.stop_gradient(sources)
+        # attn_res_normalize_values: each source's weight times its per-token inverse RMS (unfilled slots have
+        # zero weight, and their eps-guarded scale stays finite).
+        mix_weights = inter_weights * _inv_rms(src, eps)[:, None] if normalize_values else inter_weights
         if layer.attn.cfg.attn_res_fused_block_mix:
-            normed = _fused_block_mix(src, inter_weights, num_valid)
+            normed = _fused_block_mix(src, mix_weights, num_valid)
         else:
-            normed = inter_weights[0][..., None] * src[0][None].astype(jnp.float32)
+            normed = mix_weights[0][..., None] * src[0][None].astype(jnp.float32)
             for n in range(1, num_sources):
-                normed = normed + inter_weights[n][..., None] * src[n][None].astype(jnp.float32)
+                normed = normed + mix_weights[n][..., None] * src[n][None].astype(jnp.float32)
             normed = normed.astype(sources.dtype)
         inter = (normed, lse, inter_weights)
     calls = [first_gate]
@@ -5177,7 +5211,10 @@ def _scan_history_layer(
         total = jnp.logaddexp(lse[k], partial_logit)
         alpha = jnp.exp(lse[k] - total)  # the completed sources' share
         source_weights = inter_weights[:, k] * alpha[None]
-        mixed = alpha[..., None] * normed[k].astype(jnp.float32) + (1.0 - alpha)[..., None] * p.astype(jnp.float32)
+        partial_value = p.astype(jnp.float32)
+        if normalize_values:
+            partial_value = partial_value * _inv_rms(p, eps)[..., None]
+        mixed = alpha[..., None] * normed[k].astype(jnp.float32) + (1.0 - alpha)[..., None] * partial_value
         out = probed(mixed, source_weights)
         weights = jnp.concatenate([source_weights, (1.0 - alpha)[None]])
         mean_weights = jax.lax.stop_gradient(jnp.mean(weights, axis=tuple(range(1, weights.ndim))))
@@ -5208,7 +5245,12 @@ def _scan_history_layer(
         gate_logits = jnp.concatenate([gate, partial_logit])
         weights = jax.nn.softmax(gate_logits, axis=0)
         src = sources if probes is None else jax.lax.stop_gradient(sources)
-        mixed = _weighted_sources(weights[:num_sources], src) + weights[num_sources][..., None] * p.astype(jnp.float32)
+        source_mix = weights[:num_sources]
+        partial_weight = weights[num_sources]
+        if normalize_values:
+            source_mix = source_mix * _inv_rms(src, eps)
+            partial_weight = partial_weight * _inv_rms(p, eps)
+        mixed = _weighted_sources(source_mix, src) + partial_weight[..., None] * p.astype(jnp.float32)
         out = probed(mixed, weights[:num_sources])
         mean_weights = jax.lax.stop_gradient(jnp.mean(weights, axis=tuple(range(1, weights.ndim))))
         z = jnp.mean(jnp.square(jax.nn.logsumexp(gate_logits, axis=0)))
@@ -6511,7 +6553,9 @@ class Transformer(eqx.Module):
             logits.append(_attn_res_source_logits(partial, queries[final_index][None], eps, (False))[0])
             logits = _bias_gate_logits(logits, logit_bias, final_index, [*blocks, partial], eps, has_partial=True)
             logits = _soft_cap_logits(logits, (None))
-            weights, mixed = _softmax_mix(logits, [*blocks, partial])
+            weights, mixed = _softmax_mix(
+                logits, [*blocks, partial], normalize_values=cfg.attn_res_normalize_values, eps=eps
+            )
             if cfg.attn_res_plain_sum:
                 mixed = _stream_sum((*blocks, partial))
                 weights = jnp.full_like(weights, 1.0 / weights.shape[0])

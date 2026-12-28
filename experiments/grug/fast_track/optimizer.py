@@ -373,7 +373,11 @@ class MuonHState(NamedTuple):
 
 
 def _control_matched_air_matrix_lr(
-    learning_rate_schedule, num_train_steps: int, warmup_steps: int, late_anneal_start: int
+    learning_rate_schedule,
+    num_train_steps: int,
+    warmup_steps: int,
+    late_anneal_start: int,
+    warmup_to_peak: bool = False,
 ):
     """``muonc_anneal_air``'s matrix LR: the AIR path (Yu, Ma, Bin, He, arXiv 2610.40362) matched to the
     late-annealed control ``c(t) = lr_t`` before ``t0 = late_anneal_start`` and ``lr_t^2 / lr_t0`` from it.
@@ -382,7 +386,9 @@ def _control_matched_air_matrix_lr(
     ``eta(k) = c(N - 1) + (peak - c(N - 1)) f(k)`` with ``f(k) = (q(k) - q(K)) / (1 - q(K))``,
     ``q(k) = (1 + k / alpha)^(-1/2)`` and ``alpha = AIR_ALPHA_FRAC K``, so the last step lands on ``c(N - 1)``.
     ``peak`` is solved so the LR summed over every step (warmup included) is ``AIR_CUMULATIVE_MULT`` x that of
-    ``c(t)``. Returns the schedule and ``peak``."""
+    ``c(t)``. ``warmup_to_peak`` scales the warmup by ``peak / c(warmup_steps)`` so it ramps into the AIR peak
+    instead of jumping to it at ``warmup_steps`` (``peak`` re-solved for the same sum). Returns the schedule and
+    ``peak``."""
     steps = np.arange(num_train_steps, dtype=np.float64)
     base = np.asarray(jax.vmap(learning_rate_schedule)(jnp.arange(num_train_steps)), np.float64)
     control = np.where(steps >= late_anneal_start, base * base / base[late_anneal_start], base)
@@ -398,10 +404,17 @@ def _control_matched_air_matrix_lr(
     floor = float(control[-1])
     target = AIR_CUMULATIVE_MULT * float(np.sum(control))
     warmup_sum = float(np.sum(control[~post_warmup]))
-    peak = floor + (target - warmup_sum - floor * f.size) / float(np.sum(f))
+    f_sum = float(np.sum(f))
+    if warmup_to_peak:
+        base_at_peak = float(base[warmup_steps])
+        peak = (target - floor * (f.size - f_sum)) / (warmup_sum / base_at_peak + f_sum)
+        warmup_scale = peak / base_at_peak
+    else:
+        peak = floor + (target - warmup_sum - floor * f.size) / f_sum
+        warmup_scale = 1.0
 
     def schedule(step):
-        lr = learning_rate_schedule(step)
+        lr = learning_rate_schedule(step) * warmup_scale
         step = jnp.asarray(step, jnp.float32)
         air = floor + (peak - floor) * shape(jnp.maximum(step - warmup_steps, 0.0))
         return jnp.where(step < warmup_steps, lr, air)
@@ -508,7 +521,6 @@ def _is_matrix_stack(x) -> bool:
 
 BIMAXWELL_START_FRAC = 1 / 3
 """Fraction of training after which Bi-Maxwell's two-timescale momentum replaces Nesterov momentum."""
-ATTN_RES_QUERY_LR_SCALE = 0.1
 """Adam LR of the AttnRes pseudo-queries as a multiple of ``adam_lr``."""
 KDA_BETA_LR_MULT = 2.0
 """MuonH LR multiple of the ``kda_beta`` group (the KDA write-strength projection)."""
@@ -593,6 +605,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``token_embed`` move to the ``adamc_adam`` group: Adam at ``adam_lr_t`` with decay
     ``(adam_lr_t^2 / adam_lr) adamc_adam_decay W``. 0: off."""
     adamc_adam_decay: float = 0.1
+    attn_res_query_lr_scale: float = 0.1
+    """Adam LR multiplier of the ``attn_res_query`` group (AttnRes pseudo-queries)."""
     """With ``muonc_anneal_adamc``: ``lambda`` of the ``adamc_adam`` group."""
     muonc_anneal_decay_lr_steps: float = 0.0
     """With ``muonc_anneal_decay``: the reference total ``lr_max N`` at which ``muonc_anneal_decay`` applies. The
@@ -601,6 +615,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     muonc_anneal_decay_floor_frac: float = 0.0
     """With ``muonc_anneal_decay``: the fraction ``f`` of the matrix decay held constant, ``lambda_t = lambda ((1 - f)
     lr_m / lr_max + f)`` in place of ``lambda lr_m / lr_max``. 0: off."""
+    muonc_anneal_air_warmup_to_peak: bool = False
+    """With ``muonc_anneal_air``: the matrix LR warmup ramps into the AIR peak instead of jumping to it at the end
+    of warmup (``_control_matched_air_matrix_lr``'s ``warmup_to_peak``)."""
     muonc_anneal_air: bool = False
     """With ``muonc_anneal_decay``: the ``muonh`` and ``kda_beta`` matrix LR takes ``_control_matched_air_matrix_lr``
     in place of the late-annealed ``c(t)``: the warmup keeps ``c(t)``, then the AIR path ends at ``c(N - 1)`` and sums
@@ -637,7 +654,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             hyperparams["matrix_lr"] = matrix_lr_schedule
             if self.muonc_anneal_air:
                 hyperparams["matrix_lr"], _ = _control_matched_air_matrix_lr(
-                    learning_rate_schedule, num_train_steps, warmup_steps, late_anneal_start
+                    learning_rate_schedule,
+                    num_train_steps,
+                    warmup_steps,
+                    late_anneal_start,
+                    warmup_to_peak=self.muonc_anneal_air_warmup_to_peak,
                 )
 
         def muonh_at(lr):
@@ -711,7 +732,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "muonh": muonh_at(learning_rate),
                 "adamh": clipped(scale_by_adamh(self.beta1, self.beta2, self.epsilon, learning_rate)),
                 "adam": adam_at(adam_lr, decay=True),
-                "attn_res_query": adam_at(adam_lr * ATTN_RES_QUERY_LR_SCALE),
+                "attn_res_query": adam_at(adam_lr * self.attn_res_query_lr_scale),
                 "kda_beta": muonh_at(learning_rate * KDA_BETA_LR_MULT),
                 "kda_beta_adam": adam_at(adam_lr, decay=True),
                 "kda_decay": adam_at(adam_lr),
@@ -779,6 +800,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonc_anneal_decay_floor_frac must be in [0, 1] and needs muonc_anneal_decay")
         if self.muonc_anneal_air and not self.muonc_anneal_decay:
             raise ValueError("muonc_anneal_air needs muonc_anneal_decay")
+        if self.muonc_anneal_air_warmup_to_peak and not self.muonc_anneal_air:
+            raise ValueError("muonc_anneal_air_warmup_to_peak needs muonc_anneal_air")
 
     def create_mask(self, params):
         paths = leaf_key_paths(params)
