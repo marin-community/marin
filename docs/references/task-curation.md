@@ -303,7 +303,8 @@ the release's own controller, which attributes a failure to the `test_output.log
 overwrite rather than to the test, and `--online` tells an internet-dependent
 test apart from a task that fails either way. `rebuild_release.py` writes a
 release that embeds the maintained grader and retains only the rows whose
-official fix passed offline.
+official fix passed offline, and it refuses to publish a wave that did not reach
+every row.
 
 ## Sources without oracle solutions
 

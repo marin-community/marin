@@ -56,6 +56,7 @@ from taskcompendium.runtime.grading import grade_in_agent_machine
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.sealed import (
     RELEASE_REPO,
     RELEASE_REVISION,
+    published_sealed_task,
     sealed_task,
 )
 
@@ -109,14 +110,14 @@ def release_rows(
         latest: dict[str, WaveResult] = {row.task_id: row for row in read_results(only_failed)}
         wanted = {task_id for task_id, row in latest.items() if row.verdict is not Verdict.PASS}
     local = Path(hf_hub_download(repo, TASKS_FILENAME, repo_type="dataset", revision=revision))
-    selected = 0
-    for index, batch in enumerate(pq.ParquetFile(local).iter_batches(batch_size=64)):
-        for offset, row in enumerate(batch.to_pylist()):
-            task_id = Path(row["path"]).name
-            if wanted is not None and not any(candidate in wanted for candidate in (task_id, row["path"])):
+    position = selected = 0
+    for batch in pq.ParquetFile(local).iter_batches(batch_size=64):
+        for row in batch.to_pylist():
+            candidate = position
+            position += 1
+            if candidate % shards != shard:
                 continue
-            position = index * 64 + offset
-            if position % shards != shard:
+            if wanted is not None and not any(name in wanted for name in (Path(row["path"]).name, row["path"])):
                 continue
             yield row["path"], row["task_spec"]
             selected += 1
@@ -126,7 +127,8 @@ def release_rows(
 
 def wave_task(document: str, variant: Variant) -> TaskSpec:
     """The row's task with the selected controller, replayed on its pinned base image."""
-    return replay_build_context(sealed_task(document, repair_grader=variant is Variant.REPAIRED))
+    lower = sealed_task if variant is Variant.REPAIRED else published_sealed_task
+    return replay_build_context(lower(document))
 
 
 REPLAY_DIRECTIVE = re.compile(r"^\s*(?P<directive>[A-Z]+)\s+(?P<body>.*)$")
@@ -250,9 +252,8 @@ async def grade_official_fix(
 async def _grade_once(
     task: TaskSpec, machines: ShellboxContext, *, variant: Variant, online: bool, started: float
 ) -> WaveResult:
-    environment = task.environment_requirements
-    if not online:
-        environment = environment.model_copy(update={"offline_after_setup": True})
+    # The maintained import already declares the training boundary; --online opens it back up.
+    environment = task.environment_requirements.model_copy(update={"offline_after_setup": not online})
     resources = (*task.resources.all, *task.resources.worker, *task.resources.oracle)
     try:
         async with prepare_machine(
@@ -289,9 +290,9 @@ async def _grade_once(
 
 
 def _tail(result) -> str:
-    return result.stderr.decode(errors="replace")[-DETAIL_LIMIT:] or result.stdout.decode(errors="replace")[
-        -DETAIL_LIMIT:
-    ]
+    return (
+        result.stderr.decode(errors="replace")[-DETAIL_LIMIT:] or result.stdout.decode(errors="replace")[-DETAIL_LIMIT:]
+    )
 
 
 def _result(
@@ -416,9 +417,7 @@ def deployment_for(backend: str) -> ShellboxConfig:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--release", default=RELEASE_REPO)
     parser.add_argument("--revision", default=RELEASE_REVISION)
     parser.add_argument("--output", help="JSONL results to append: a local path or an s3:// URL")

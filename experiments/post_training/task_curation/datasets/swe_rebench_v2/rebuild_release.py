@@ -6,8 +6,9 @@
 The published 2026-12-11 release binds the controller each package was built with, and that
 controller overwrites the source's own test log (issue #13933). This rewrites every row through
 ``grader_repair`` - the controller files and both contract hashes - and drops the rows an offline
-oracle wave could not score, so the rebuilt release is one where every retained task passes its
-official fix with the network cut off.
+oracle wave scored below one, so a retained row is one whose official fix passed with the network
+cut off. Publication refuses an incomplete wave: a row no wave reached is kept in the local build
+but cannot be published.
 
 Run it in region, next to the release and the wave results::
 
@@ -30,14 +31,15 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from huggingface_hub import HfApi, hf_hub_download
 from shellbox.image import TaskResource
-from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import write_resources
 
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_repair import (
     CONTROLLER,
     SHARED_CONTROLLER,
     SOURCE_INPUT,
+    GraderRepair,
     repair_embedded_grader,
+    reseal_row,
 )
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.offline_oracle_wave import (
     TASKS_FILENAME,
@@ -46,6 +48,7 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2.offline_ora
 )
 
 REWRITTEN = (CONTROLLER, SHARED_CONTROLLER, SOURCE_INPUT)
+RESOURCE_GROUPS = ("all", "worker", "verifier", "oracle")
 
 
 def repaired_row(row: dict) -> dict:
@@ -54,20 +57,17 @@ def repaired_row(row: dict) -> dict:
     if hashlib.sha256(encoded.encode()).hexdigest() != row["task_sha256"]:
         raise ValueError(f"Task checksum mismatch at {row['path']}")
     task = json.loads(encoded)
-    resources = task["resources"]
-    entries = [entry for group in ("all", "worker", "verifier", "oracle") for entry in resources.get(group, ())]
+    entries = [entry for group in RESOURCE_GROUPS for entry in task["resources"].get(group, ())]
     with TemporaryDirectory(prefix="swe-rebench-rebuild-") as directory:
         package = Path(directory)
         write_resources([TaskResource.model_validate(entry) for entry in entries], package)
-        if not repair_embedded_grader(package):
-            raise ValueError(f"Package carries no repairable controller: {row['path']}")
+        if repair_embedded_grader(package) is not GraderRepair.REPAIRED:
+            raise ValueError(f"Package carries no published controller to replace: {row['path']}")
         changed = {name: (package / name).read_bytes() for name in REWRITTEN if (package / name).is_file()}
     for entry in entries:
         if entry["path"] in changed:
             entry["source"]["content_base64"] = base64.b64encode(changed[entry["path"]]).decode()
-    encoded = json.dumps(task, ensure_ascii=False)
-    TaskSpec.model_validate_json(encoded)
-    return {**row, "task_spec": encoded, "task_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
+    return reseal_row(row, task)
 
 
 def wave_verdicts(path: Path) -> dict[str, Verdict]:
@@ -76,7 +76,7 @@ def wave_verdicts(path: Path) -> dict[str, Verdict]:
 
 
 def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict]) -> dict:
-    """Write the rebuilt release and its manifest, retaining only tasks whose official fix passed."""
+    """Write the rebuilt release and its manifest, dropping the rows a wave did not pass."""
     parquet = pq.ParquetFile(source)
     schema = parquet.schema_arrow
     kept = dropped = graded = 0
@@ -110,6 +110,21 @@ def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict]) -> di
     return manifest
 
 
+def publish(destination: Path, repo: str, message: str) -> str:
+    """Publish the rebuilt release and return the revision it landed on."""
+    api = HfApi()
+    api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
+    for name in (TASKS_FILENAME, "manifest.json"):
+        api.upload_file(
+            path_or_fileobj=str(destination / name),
+            path_in_repo=name,
+            repo_id=repo,
+            repo_type="dataset",
+            commit_message=message,
+        )
+    return str(api.repo_info(repo, repo_type="dataset").sha)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source-repo")
@@ -132,23 +147,9 @@ def main() -> None:
     manifest = rebuild(source, args.output, verdicts)
     print(json.dumps(manifest, indent=1), flush=True)
     if args.repo:
-        api = HfApi()
-        api.create_repo(args.repo, repo_type="dataset", private=True, exist_ok=True)
-        api.upload_file(
-            path_or_fileobj=str(args.output / TASKS_FILENAME),
-            path_in_repo=TASKS_FILENAME,
-            repo_id=args.repo,
-            repo_type="dataset",
-            commit_message=args.commit,
-        )
-        api.upload_file(
-            path_or_fileobj=str(args.output / "manifest.json"),
-            path_in_repo="manifest.json",
-            repo_id=args.repo,
-            repo_type="dataset",
-            commit_message=args.commit,
-        )
-        print(json.dumps({"repo": api.repo_info(args.repo, repo_type="dataset").sha}), flush=True)
+        if manifest["ungraded"]:
+            raise ValueError(f"{manifest['ungraded']} retained rows were never graded; refusing to publish")
+        print(json.dumps({"repo": publish(args.output, args.repo, args.commit)}), flush=True)
 
 
 if __name__ == "__main__":

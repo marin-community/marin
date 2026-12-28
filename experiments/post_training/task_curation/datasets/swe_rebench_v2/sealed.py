@@ -51,14 +51,31 @@ COUNT = 7207
 """The published rows: the release holds 7,207 of the 7,484 sealed rows."""
 
 
-def sealed_task(document: str, *, repair_grader: bool = True) -> TaskSpec:
-    """A sealed row's Harbor package, lowered to a task with the package's own grader and machine size.
+def sealed_task(document: str) -> TaskSpec:
+    """A sealed row's Harbor package, lowered with the maintained grader and the training boundary.
 
     The lowering binds the machine's network to setup only: the sealed base image carries the
     task's dependencies, and training grades a submission with the network cut off.
-    ``repair_grader`` embeds the maintained shared-source controller; the published controller
-    stays in place when it is False, which only attributes a failure to the published grader.
     """
+    task = _lower_package(document, repair_grader=True)
+    environment = task.environment_requirements
+    if environment.network is not NetworkPolicy.ALLOW:
+        raise ValueError(f"A sealed package declares no setup network to warm its grader: {task.id}")
+    return task.model_copy(
+        update={"environment_requirements": environment.model_copy(update={"offline_after_setup": True})}
+    )
+
+
+def published_sealed_task(document: str) -> TaskSpec:
+    """A sealed row lowered with the controller the release embeds, without the training boundary.
+
+    This is the attribution path for verification: a task that fails here and passes under
+    ``sealed_task`` failed because the published controller overwrote its test log.
+    """
+    return _lower_package(document, repair_grader=False)
+
+
+def _lower_package(document: str, *, repair_grader: bool) -> TaskSpec:
     wrapper = TaskSpec.model_validate_json(document)
     if not isinstance(wrapper.grader, NoGrader):
         raise ValueError(f"A sealed row already has a grader: {wrapper.id}")
@@ -92,17 +109,8 @@ def sealed_task(document: str, *, repair_grader: bool = True) -> TaskSpec:
             image_digests={},
             job=JobSettings(setup_timeout=setup.timeout_sec),
         ).task
-    environment = task.environment_requirements
-    if environment.network is not NetworkPolicy.ALLOW:
-        raise ValueError(f"A sealed package declares no setup network to warm its grader: {wrapper.id}")
     # The wrapper's labels replace the lowered ones, which name the temporary package directory.
-    return task.model_copy(
-        update={
-            "tags": wrapper.tags,
-            "labels": wrapper.labels,
-            "environment_requirements": environment.model_copy(update={"offline_after_setup": True}),
-        }
-    )
+    return task.model_copy(update={"tags": wrapper.tags, "labels": wrapper.labels})
 
 
 def import_sealed_release(

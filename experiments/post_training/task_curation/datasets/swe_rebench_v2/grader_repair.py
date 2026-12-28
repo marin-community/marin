@@ -18,35 +18,38 @@ controller no longer matches its own contract fails closed instead of being repa
 import hashlib
 import json
 import zlib
+from enum import StrEnum
 from pathlib import Path
 
+from taskcompendium.models import TaskSpec
 from taskcompendium.runtime import shared_pytest, shared_source
 
-SOURCE_INPUT = "setup_files/taskcompendium-source-input.zlib"
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_warmup import SOURCE_INPUT
+
 CONTROLLER = "environment/taskcompendium-shared/control.py"
 SHARED_CONTROLLER = "environment/taskcompendium-shared/shared_pytest.py"
 
 
-def _embedded_controller(package: Path) -> tuple[bytes, bytes] | None:
-    """The package's controller bytes, or None when it carries no shared-source controller."""
-    source_input, controller, shared = (package / name for name in (SOURCE_INPUT, CONTROLLER, SHARED_CONTROLLER))
-    if not all(path.is_file() for path in (source_input, controller, shared)):
-        return None
-    return controller.read_bytes(), shared.read_bytes()
+class GraderRepair(StrEnum):
+    """What a package's embedded controller needed."""
+
+    ABSENT = "absent"
+    REPAIRED = "repaired"
+    MAINTAINED = "maintained"
 
 
-def repair_embedded_grader(package: Path) -> bool:
+def repair_embedded_grader(package: Path) -> GraderRepair:
     """Replace a sealed package's embedded controller with the maintained copies.
 
-    Returns whether the package changed. Raises when the package's embedded controller
-    differs from the hash its own contract pins, so an unexpected release cannot be
-    silently re-bound to different grading code.
+    Raises when the package's embedded controller differs from the hash its own contract
+    pins, so an unexpected release cannot be silently re-bound to different grading code.
     """
-    embedded = _embedded_controller(package)
-    if embedded is None:
-        return False
-    controller, shared = embedded
-    source_input = package / SOURCE_INPUT
+    source_input, controller_path, shared_path = (
+        package / name for name in (SOURCE_INPUT, CONTROLLER, SHARED_CONTROLLER)
+    )
+    if not all(path.is_file() for path in (source_input, controller_path, shared_path)):
+        return GraderRepair.ABSENT
+    controller, shared = controller_path.read_bytes(), shared_path.read_bytes()
     payload = json.loads(zlib.decompress(source_input.read_bytes()))
     contract = payload["contract"]
     if hashlib.sha256(controller).hexdigest() != contract["harness_sha256"]:
@@ -58,10 +61,17 @@ def repair_embedded_grader(package: Path) -> bool:
     installed = Path(shared_source.__file__).read_bytes()
     installed_shared = Path(shared_pytest.__file__).read_bytes()
     if controller == installed and shared == installed_shared:
-        return False
+        return GraderRepair.MAINTAINED
     contract["harness_sha256"] = hashlib.sha256(installed).hexdigest()
     runner["shared_controller_sha256"] = hashlib.sha256(installed_shared).hexdigest()
     source_input.write_bytes(zlib.compress(json.dumps(payload).encode()))
-    (package / CONTROLLER).write_bytes(installed)
-    (package / SHARED_CONTROLLER).write_bytes(installed_shared)
-    return True
+    controller_path.write_bytes(installed)
+    shared_path.write_bytes(installed_shared)
+    return GraderRepair.REPAIRED
+
+
+def reseal_row(row: dict, task: dict) -> dict:
+    """Re-encode a modified task document and re-bind its row checksum."""
+    encoded = json.dumps(task, ensure_ascii=False)
+    TaskSpec.model_validate_json(encoded)
+    return {**row, "task_spec": encoded, "task_sha256": hashlib.sha256(encoded.encode()).hexdigest()}

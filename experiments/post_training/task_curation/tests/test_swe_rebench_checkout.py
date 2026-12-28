@@ -412,7 +412,7 @@ def test_grader_repair_embeds_the_maintained_controller_and_rebinds_its_hashes(t
     installed = Path(shared_source.__file__).read_bytes()
     installed_shared = Path(shared_pytest.__file__).read_bytes()
 
-    assert grader_repair.repair_embedded_grader(package) is True
+    assert grader_repair.repair_embedded_grader(package) is grader_repair.GraderRepair.REPAIRED
 
     assert (package / grader_repair.CONTROLLER).read_bytes() == installed
     assert (package / grader_repair.SHARED_CONTROLLER).read_bytes() == installed_shared
@@ -420,7 +420,7 @@ def test_grader_repair_embeds_the_maintained_controller_and_rebinds_its_hashes(t
         hashlib.sha256(installed).hexdigest(),
         hashlib.sha256(installed_shared).hexdigest(),
     )
-    assert grader_repair.repair_embedded_grader(package) is False
+    assert grader_repair.repair_embedded_grader(package) is grader_repair.GraderRepair.MAINTAINED
 
 
 def test_grader_repair_refuses_a_controller_that_differs_from_its_pin(tmp_path):
@@ -434,7 +434,7 @@ def test_grader_repair_leaves_a_package_without_a_controller_alone(tmp_path):
     (package / grader_repair.SOURCE_INPUT).parent.mkdir(parents=True)
     source_input = package / grader_repair.SOURCE_INPUT
     source_input.write_bytes(zlib.compress(b'{"contract": {}}'))
-    assert grader_repair.repair_embedded_grader(package) is False
+    assert grader_repair.repair_embedded_grader(package) is grader_repair.GraderRepair.ABSENT
     assert json.loads(zlib.decompress(source_input.read_bytes())) == {"contract": {}}
 
 
@@ -517,3 +517,18 @@ def test_rebuild_release_embeds_the_maintained_grader_and_drops_offline_failures
     )
     assert payload["contract"]["harness_sha256"] == hashlib.sha256(installed).hexdigest()
     assert hashlib.sha256(rebuilt["task_spec"].encode()).hexdigest() == rebuilt["task_sha256"]
+
+
+def test_published_sealed_task_keeps_the_release_controller_and_the_declared_network():
+    published = b"# published controller\n"
+    published_shared = b"# published shared controller\n"
+    lowered = sealed.published_sealed_task(
+        json.dumps(_controller_task("c75c744ad55327777ab60d4eb2f44abeea91207a", published, published_shared))
+    )
+
+    assert lowered.environment_requirements.offline_after_setup is False
+    build = lowered.environment_requirements.docker_build
+    assert build is not None
+    files = {entry.path: base64.b64decode(entry.source.content_base64) for entry in build.files}
+    assert files[grader_repair.CONTROLLER.removeprefix("environment/")] == published
+    assert files[grader_repair.SHARED_CONTROLLER.removeprefix("environment/")] == published_shared
