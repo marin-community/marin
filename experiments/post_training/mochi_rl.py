@@ -4,7 +4,7 @@
 """Run reinforcement learning from the production Mochi SFT export."""
 
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -24,7 +24,7 @@ from experiments.post_training.mochi_assets import (
     MOCHI_TOKENIZER_REVISION,
     MOCHI_TOKENIZER_URI,
 )
-from experiments.post_training.rl_agentic_recipe import agentic_limits, agentic_preset
+from experiments.post_training.rl_agentic_recipe import ROLLOUT_DEFAULT_LIMITS, agentic_limits, agentic_preset
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
     STOP_TOKEN_IDS,
@@ -234,12 +234,17 @@ _EVALUATION = Evaluation(
     every=2,
 )
 
+# Expert-block synchronization needs GPU memory outside the vLLM allocation.
+_MOCHI_OUTPUT_PROJECTION_CHUNK_SIZE = 1024
+_MOCHI_GPU_MEMORY_UTILIZATION = 0.80
+_MOCHI_TASK_MACHINE_MEMORY_MB = 4096
+
 # Four hours covers the trial; eight hours covers the trial and one retry.
 _AGENTIC_LIMITS = agentic_limits(
     trial_timeout=14_400,
     agent_timeout=10_800,
     stall_timeout=28_800,
-    memory_mb=4096,
+    memory_mb=_MOCHI_TASK_MACHINE_MEMORY_MB,
 )
 
 
@@ -346,26 +351,36 @@ _BIG_MOCHI_BATCH_MIX = BatchMix(
 )
 
 
-def _big_mochi_environment(turn_limit: int) -> sections.Environment:
-    return sections.Environment(
-        task_sessions={
-            "task_spec": {
-                "by_dataset": {
-                    "smartie-calibforge-rebuilt": {
-                        "max_turns": turn_limit,
-                        "total_turn_timeout": 45 * 60,
-                        "attempt_timeout": 60 * 60,
-                    },
-                },
-                "task_machine": {"network": "deny"},
-                "online_setup_families": list(_ONLINE_SETUP_FAMILIES),
-                "by_family": {
-                    _SWE_REBENCH_FAMILY: {"session": {"max_turns": turn_limit}},
-                    "taskforge": {"session": {"max_turns": turn_limit}},
-                },
-            }
+@dataclass(frozen=True)
+class _CalibforgeSession:
+    total_turn_timeout: int
+    attempt_timeout: int
+
+
+_BIG_MOCHI_CALIBFORGE = _CalibforgeSession(total_turn_timeout=45 * 60, attempt_timeout=60 * 60)
+
+
+def _mochi_environment(turn_limit: int, calibforge_session: _CalibforgeSession | None) -> sections.Environment:
+    task_spec: dict[str, object] = {}
+    if calibforge_session is not None:
+        task_spec["by_dataset"] = {
+            "smartie-calibforge-rebuilt": {
+                "max_turns": turn_limit,
+                "total_turn_timeout": calibforge_session.total_turn_timeout,
+                "attempt_timeout": calibforge_session.attempt_timeout,
+            },
+        }
+    task_spec.update(
+        {
+            "task_machine": {"network": "deny"},
+            "online_setup_families": list(_ONLINE_SETUP_FAMILIES),
+            "by_family": {
+                _SWE_REBENCH_FAMILY: {"session": {"max_turns": turn_limit}},
+                "taskforge": {"session": {"max_turns": turn_limit}},
+            },
         }
     )
+    return sections.Environment(task_sessions={"task_spec": task_spec})
 
 
 def _levanter_base(layout: Layout) -> Preset:
@@ -418,10 +433,10 @@ def _levanter_preset(name: str, layout: Layout) -> Preset:
     assert config.context_budget is not None
     config = config.merge(
         RecipePatch(
-            environment=_big_mochi_environment(config.context_budget.max_turns),
+            environment=_mochi_environment(config.context_budget.max_turns, _BIG_MOCHI_CALIBFORGE),
             trainer=sections.Trainer(overlap_eval_with_rollouts=True),
             generator=sections.Generator(
-                gpu_memory_utilization=0.80,
+                gpu_memory_utilization=_MOCHI_GPU_MEMORY_UTILIZATION,
                 error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
             ),
         )
@@ -478,18 +493,27 @@ def _ten_rack_levanter() -> Preset:
     )
 
 
-def _big_mochi_preset() -> Preset:
-    base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
+def _mochi_agentic_preset(
+    core: Preset,
+    *,
+    name: str,
+    limits: RecipePatch,
+    calibforge_session: _CalibforgeSession | None = None,
+) -> Preset:
+    base = agentic_preset(core, name=name, limits=limits)
     turn_limit = base.recipe.config.context_budget.max_turns
-    # Expert-block synchronization needs GPU memory outside the vLLM allocation.
     config = base.recipe.config.merge(
         RecipePatch(
-            environment=_big_mochi_environment(turn_limit),
+            environment=_mochi_environment(turn_limit, calibforge_session),
             trainer=sections.Trainer(
-                policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024))
+                policy=sections.Policy(
+                    megatron_config=sections.PolicyMegatronConfig(
+                        output_projection_chunk_size=_MOCHI_OUTPUT_PROJECTION_CHUNK_SIZE
+                    )
+                )
             ),
             generator=sections.Generator(
-                gpu_memory_utilization=0.80,
+                gpu_memory_utilization=_MOCHI_GPU_MEMORY_UTILIZATION,
                 error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
             ),
         )
@@ -515,12 +539,31 @@ def _big_mochi_preset() -> Preset:
     )
 
 
-_BIG_MOCHI = _big_mochi_preset()
+_BIG_MOCHI = _mochi_agentic_preset(
+    _BIG_MOCHI_CORE,
+    name=_BIG_MOCHI_CORE.name,
+    limits=_AGENTIC_LIMITS,
+    calibforge_session=_BIG_MOCHI_CALIBFORGE,
+)
+
+_RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"
+_RL_ABLATIONS_MOCHI_DEFAULT = _mochi_agentic_preset(
+    _BIG_MOCHI_CORE,
+    name=_RL_ABLATIONS_MOCHI_DEFAULT_NAME,
+    limits=ROLLOUT_DEFAULT_LIMITS.merge(
+        RecipePatch(
+            environment=sections.Environment(
+                task_sessions={"task_spec": {"task_machine": {"memory_mb": _MOCHI_TASK_MACHINE_MEMORY_MB}}}
+            )
+        )
+    ),
+)
 
 MOCHI = ModelPresets(
     model="mochi",
     presets=(
         _BIG_MOCHI,
+        _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,
         _TRAIN_MEDIUM,

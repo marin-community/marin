@@ -14,7 +14,7 @@ import torch
 from jax.experimental.multihost_utils import process_allgather
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
-from levanter.utils.jax_utils import barrier_sync
+from levanter.utils.multihost import barrier_sync
 from skyrl_train.telemetry import WORKER_ROLE, process_telemetry
 from skyrl_train.timing_observability import PhaseBreakdown
 
@@ -235,7 +235,6 @@ class TrainingWorker:
         world_size: int,
         timeout_seconds: int,
         options: LearnerOptions,
-        restore_path: str | None = None,
     ) -> dict:
         if self.state is not None or world_size not in TRAINING_GPUS:
             raise ValueError(f"Expected a fresh Mochi learner on one of {TRAINING_GPUS} GPUs")
@@ -271,12 +270,7 @@ class TrainingWorker:
             raise RuntimeError("The learner rank must match its sole visible GPU in the compact Hero mesh")
         with jax.set_mesh(mesh):
             verify_expert_transport(mesh)
-            if restore_path is None:
-                self.state = jax.block_until_ready(initialize_learner(load_mochi(mesh), self.config))
-            else:
-                self.state = restore_learner(
-                    restore_path, mesh, self.config, provenance=self.provenance, model_config=MOCHI_MODEL
-                )
+            self.state = jax.block_until_ready(initialize_learner(load_mochi(mesh), self.config))
             self.update = make_update(self.config, monitor=True)
             self.sender = HeroSender(self.state.params, mesh)
         return {

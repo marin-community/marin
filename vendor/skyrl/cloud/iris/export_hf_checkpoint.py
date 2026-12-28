@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -54,12 +55,12 @@ from rigging.timing import Duration
 
 from cloud.iris.launch_config import RunMode, SubmissionMode, load_launch_config, validate_launch_config
 from cloud.iris.paths import PROJECT_ROOT
-from cloud.iris.rl_config_translation import RL_ENTRYPOINTS
 from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, IRIS_TASK_IMAGE
 from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_profile_for_strategy, task_setup_command
 from cloud.iris.submission import submission_client
 from marinskyrl.checkpoint_paths import (
     GLOBAL_STEP_PREFIX,
+    LEARNER_WRITER_FILENAME,
     POLICY_CHECKPOINT_SUBDIRECTORY,
     learner_checkpoint_path,
     policy_export_path,
@@ -84,12 +85,10 @@ from skyrl_train.hf_export_schema import (
     HFExportStatus,
     HFUploadMode,
     TRAINER_STATE_FILENAME,
-    read_trainer_state,
 )
 from skyrl_train.hf_publisher import publish_verified_hf_export
 from skyrl_train.hf_model_io import has_completed_hf_model_export, verify_hf_model_export
 from skyrl_train.io import io
-from skyrlrecipe import RLEntrypoint
 
 
 @dataclass(frozen=True)
@@ -226,15 +225,26 @@ def write_checkpoint_export_config(
     return destination
 
 
-def build_command(
-    spec: ExportJobSpec, *, forward_env: tuple[str, ...] = (), checkpoint: str | None = None
-) -> list[str]:
-    """Return the config-native command for an export-only run."""
+def _learner_export_source(request: HFExportRequest) -> str:
+    policy = join_resource_path(request.checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
+    if not io.exists(join_resource_path(request.checkpoint_path, TRAINER_STATE_FILENAME)):
+        raise FileNotFoundError(f"Missing trainer checkpoint at {request.checkpoint_path}")
+    writer = json.loads(io.read_bytes(join_resource_path(policy, LEARNER_WRITER_FILENAME)))
+    if not isinstance(writer, dict) or writer.get("step") != request.step:
+        raise ValueError(f"Invalid learner writer for step {request.step}")
+    attempt_id = writer.get("attempt_id")
+    if not isinstance(attempt_id, str) or not attempt_id.strip():
+        raise ValueError(f"Missing learner attempt ID for step {request.step}")
+    return learner_checkpoint_path(policy, attempt_id, request.step)
+
+
+def build_command(spec: ExportJobSpec, *, forward_env: tuple[str, ...] = ()) -> list[str]:
+    """Build the command for a native learner conversion or a SkyRL export job."""
     if native := spec.levanter:
         request = spec.request
         return [
-            "python", "-m", RL_ENTRYPOINTS[RLEntrypoint.LEVANTER_EXPORT],
-            "--checkpoint", checkpoint or request.checkpoint_path, "--destination", policy_export_path(request.export_path, request.step),
+            "python", "-m", "experiments.post_training.mochi_levanter.checkpoint_export",
+            "--checkpoint", _learner_export_source(request), "--destination", policy_export_path(request.export_path, request.step),
             "--step", str(request.step), "--source-revision", native.source_revision,
             "--tokenizer-uri", native.tokenizer_uri, "--tokenizer-revision", native.tokenizer_revision,
         ]
@@ -412,7 +422,7 @@ def manual_spec(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Ex
 
 def _run_export(spec: ExportJobSpec, command: list[str]) -> None:
     if spec.levanter is not None:
-        _run_levanter_export(spec)
+        _run_levanter_export(spec, command)
         return
     print(
         f"[export-hf] policy geometry {spec.request.num_nodes}x{spec.request.gpus_per_node} GPU ranks, "
@@ -427,15 +437,16 @@ def _run_export(spec: ExportJobSpec, command: list[str]) -> None:
         raise subprocess.CalledProcessError(exit_code, command)
 
 
-def _run_levanter_export(spec: ExportJobSpec) -> None:
+def _run_levanter_export(spec: ExportJobSpec, command: list[str]) -> None:
     request = spec.request
-    saved = read_trainer_state(request.checkpoint_path, request.step)
-    policy = join_resource_path(request.checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
-    checkpoint = learner_checkpoint_path(policy, saved["config"]["runtime"]["attempt_id"], request.step)
     _submit_cpu_job(
-        spec, name=spec.job_name or f"levanter-export-{request.step}", source=checkpoint,
-        entrypoint=Entrypoint.from_command(*build_command(spec, checkpoint=checkpoint)),
-        resources=ResourceSpec(cpu=16, memory=MOCHI_LEARNER_EXPORT_MEMORY_BYTES, disk="64GiB"),
+        spec, name=spec.job_name or f"levanter-export-{request.step}", source=request.checkpoint_path,
+        entrypoint=Entrypoint.from_command(*command),
+        resources=ResourceSpec(
+            cpu=spec.cpu if spec.cpu is not None else 16,
+            memory=spec.memory if spec.memory is not None else MOCHI_LEARNER_EXPORT_MEMORY_BYTES,
+            disk=spec.disk if spec.disk is not None else "64GiB",
+        ),
         environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}, extras=["cpu", "dedup"], sync_packages=["marin-core"]),
     )
 
@@ -525,6 +536,8 @@ def submit_requested_export(spec: ExportJobSpec, command: list[str]) -> None:
 
 def _export_job_spec(training_config: DictConfig, request: HFExportRequest) -> ExportJobSpec:
     allocation = training_config.iris.allocation
+    # Only the distributed exporter reuses the training worker geometry.
+    native = training_config.skyrl.trainer.strategy == "levanter"
     return ExportJobSpec(
         request=request,
         cluster=str(training_config.iris.cluster),
@@ -536,9 +549,9 @@ def _export_job_spec(training_config: DictConfig, request: HFExportRequest) -> E
         cluster_config=training_config.iris.cluster_config,
         target_cluster=training_config.iris.target_cluster,
         parent_cluster_config=training_config.iris.parent_cluster_config,
-        cpu=float(allocation.cpu),
-        memory=str(allocation.memory),
-        disk=str(allocation.disk),
+        cpu=None if native else float(allocation.cpu),
+        memory=None if native else str(allocation.memory),
+        disk=None if native else str(allocation.disk),
         allocation_gpus_per_node=int(allocation.gpus_per_node),
     )
 
@@ -572,7 +585,7 @@ def _pinned_tokenizer(training: DictConfig) -> tuple[str, str]:
 
 def _print_export_command(spec: ExportJobSpec, command: list[str]) -> None:
     print("[export-hf] converting checkpoint step", spec.request.step)
-    print("[export-hf]", " ".join(command))
+    print("[export-hf]", shlex.join(command))
 
 
 def export_terminal_policy(

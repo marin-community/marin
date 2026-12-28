@@ -174,11 +174,13 @@ def _extract_members(layer: tarfile.TarFile, dest: Path) -> None:
             layer.extract(member, dest, filter="data")
 
 
-def scan_image_layout(layout: Path) -> None:
+def scan_image_layout(layout: Path, *, allowed_paths: Sequence[str] = ()) -> None:
     """Fail if any layer or the configuration of the image in OCI layout ``layout`` contains secrets.
 
     Every layer is scanned, including base-image layers and files that later
     layers delete, because all of them are published with the image.
+    ``allowed_paths`` are regular expressions for layer-relative files whose
+    findings are accepted upstream artifacts.
     """
     layout = layout.resolve()
     scanned: set[str] = set()
@@ -195,7 +197,7 @@ def scan_image_layout(layout: Path) -> None:
             with tempfile.TemporaryDirectory(prefix="image-layer-scan-") as tmp:
                 layer_dir = Path(tmp)
                 _extract_regular_files(_blob_path(layout, digest), descriptor["mediaType"], layer_dir)
-                _run_trivy(layer_dir, ["fs", SCAN_MOUNT], f"layer {digest} of image {layout}", allowed_paths=())
+                _run_trivy(layer_dir, ["fs", SCAN_MOUNT], f"layer {digest} of image {layout}", allowed_paths)
 
 
 def scan_local_image(image: str) -> None:
@@ -212,9 +214,15 @@ def scan_local_image(image: str) -> None:
 
 @click.command()
 @click.argument("layout", type=click.Path(exists=True, file_okay=False, path_type=Path))
-def main(layout: Path) -> None:
+@click.option(
+    "--allow-path",
+    "allowed_paths",
+    multiple=True,
+    help="Regex for a layer-relative file path whose secret-scanner finding is an accepted upstream artifact.",
+)
+def main(layout: Path, allowed_paths: tuple[str, ...]) -> None:
     """Scan the image in LAYOUT, written by `docker buildx build --output type=oci,tar=false,dest=LAYOUT`."""
-    scan_image_layout(layout)
+    scan_image_layout(layout, allowed_paths=allowed_paths)
 
 
 if __name__ == "__main__":

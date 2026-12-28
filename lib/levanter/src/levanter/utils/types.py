@@ -1,18 +1,15 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Any, Callable, Generic, Mapping, NamedTuple, Optional, Protocol, TypeVar, Union, cast
+from typing import Any, Callable, Generic, Mapping, NamedTuple, TypeVar, Union
 
+from jax import Array
 from jaxtyping import PyTree
 
-import haliax as hax
-from haliax.types import Scalar
 from levanter.metrics import Metric
 
 
-M_con = TypeVar("M_con", contravariant=True)  # Model
-X = TypeVar("X", contravariant=True)  # Input
-
+Scalar = float | int | Array
 
 FilterSpec = Union[bool, Callable[[Any], bool]]
 """
@@ -45,19 +42,3 @@ def loss_aux(aux: LossMetrics | LossAux[LossMetrics] | object) -> LossAux[LossMe
 
 
 LossValueAndGrad = tuple[tuple[Scalar, LossAux[LossMetrics]], PyTree]
-
-
-class ComputeLossFunction(Protocol[M_con, X]):
-    """
-    Function signature for "compute_loss" functions in Levanter: these
-    couple the computation of the logits and the evaluation of the loss
-    """
-
-    def __call__(
-        self,
-        model: M_con,
-        *inputs: X,
-        reduction: Optional[hax.ReductionFunction] = cast(Optional[hax.ReductionFunction], hax.mean),
-        reduction_axis: Optional[hax.AxisSelection] = None,
-        **kwargs,
-    ) -> Scalar | hax.NamedArray | tuple[Scalar | hax.NamedArray, LossMetrics | LossAux[LossMetrics]]: ...

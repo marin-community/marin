@@ -28,6 +28,7 @@ from cluster import (  # pyrefly: ignore[missing-import]
     CONTROL_PLANE_LABEL_VALUE,
     HOSTNAME_TOPOLOGY_KEY,
     K8S_NAMESPACE_NAME_LABEL,
+    MARINA_APPLETS_GROUP,
     MARINA_PUBLIC_READER_GROUP,
     OBJECT_STORE_NAME,
     POSTGRES_CLUSTER_NAME,
@@ -225,8 +226,10 @@ def test_postgres_namespaced_dual_ca_issuers_and_passwordless_roles() -> pulumi.
         for login_role_name in ("marina", "marina_public_ro", "grafana", "codehealth", "marina_human_ro"):
             assert roles_by_name[login_role_name]["login"] is True
 
+        assert roles_by_name["marina"]["inRoles"] == [MARINA_APPLETS_GROUP]
+        assert MARINA_APPLETS_GROUP not in roles_by_name
         assert roles_by_name["marina_public_ro"]["inRoles"] == [MARINA_PUBLIC_READER_GROUP]
-        for other_role_name in ("marina", "grafana", "codehealth", "marina_human_ro"):
+        for other_role_name in ("grafana", "codehealth", "marina_human_ro"):
             assert "inRoles" not in roles_by_name[other_role_name]
 
     return pulumi.Output.all(
@@ -455,3 +458,26 @@ def test_postgres_config_rejects_local_storage_shared_backup_bucket_and_explicit
         )
     with pytest.raises(ValueError, match="at least 3 instances"):
         PostgresStackArgs.from_config_mapping({"marin-postgres:instances": 0})
+
+
+def test_ops_docker_images_workflow_builds_scans_and_pushes_postgres_pgvector() -> None:
+    """`ops-docker-images.yaml` builds, scans, and pushes `postgres-pgvector:16` on Dockerfile changes."""
+    workflow_path = POSTGRES_DIR.parents[1] / ".github" / "workflows" / "ops-docker-images.yaml"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    # PyYAML (YAML 1.1) parses the bare `on:` key as boolean True.
+    triggers = workflow[True]
+    assert "infra/postgres/Dockerfile" in triggers["push"]["paths"]
+
+    job = workflow["jobs"]["postgres-pgvector-image"]
+    assert job["runs-on"] == "ubuntu-latest"
+    assert job["permissions"] == {"contents": "read", "packages": "write"}
+
+    build_step = next(step for step in job["steps"] if step.get("id") == "build-push")
+    assert build_step["env"]["IMAGE"] == "ghcr.io/marin-community/postgres-pgvector"
+    script = build_step["run"]
+    assert "--file infra/postgres/Dockerfile" in script
+    assert "--platform linux/amd64" in script
+    assert "python -m rigging.image_scan" in script
+    assert '--tag "$IMAGE:16"' in script
+    assert '--tag "$IMAGE:16-$DATE_TAG"' in script
+    assert '--tag "$IMAGE:16-$HASH_TAG"' in script

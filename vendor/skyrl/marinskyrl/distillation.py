@@ -719,7 +719,7 @@ def compile_distillation_plan_from_config(cfg: DictConfig) -> DistillationPlan |
 
 
 def levanter_score_width(cfg: DictConfig) -> int | None:
-    """Resolve the sampler head shared by Levanter capture, admission and driver collation."""
+    """Return the number of candidates per token, or None when score centering is disabled."""
     trainer = cfg.get("trainer", {})
     generator = cfg.get("generator", {})
     width = generator.get("sampling_params", {}).get("logprobs")

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import ray
-from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, learner_checkpoint_path
+from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, LEARNER_WRITER_FILENAME, learner_checkpoint_path
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import RayTeardownOwner
 from omegaconf import DictConfig, OmegaConf
@@ -261,6 +261,9 @@ class MochiTrainer(RayPPOTrainer):
         checkpoint = self.policy_model.save(path)
         if checkpoint != path:
             raise RuntimeError(f"Checkpoint version mismatch at {checkpoint}")
+        # The trainer publishes the step marker only after staging the policy and its writer.
+        writer = {"step": self.global_step, "attempt_id": self.cfg.runtime.attempt_id}
+        io.write_bytes_atomic(join_resource_path(policy_save_dir, LEARNER_WRITER_FILENAME), json.dumps(writer).encode())
 
     def _finish_policy_checkpoint(self) -> None:
         # Native writes include all shards and a barrier before save() returns.
@@ -365,8 +368,6 @@ class MochiExperiment(BasePPOExp):
 @ray.remote(num_cpus=1, max_retries=0, max_calls=1)
 def train(cfg: DictConfig, *, ray_teardown_owner: RayTeardownOwner):
     validate_learner(cfg)
-    if cfg.trainer.algorithm.use_entropy_loss:
-        raise ValueError("Mochi reports policy entropy but does not optimize an entropy penalty")
     experiment = MochiExperiment(
         cfg, ray_teardown_owner=ray_teardown_owner, shutdown_watchdog_timeout=TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT
     )

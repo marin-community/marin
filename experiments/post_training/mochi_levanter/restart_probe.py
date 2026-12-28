@@ -102,7 +102,7 @@ def main() -> ArtifactStep[SkyRLRun]:
         cpu=ONE_RACK.host_cpu,
         memory=ONE_RACK.host_memory,
         disk=ONE_RACK.host_disk,
-        priority="batch",
+        priority=ONE_RACK.priority,
         max_retries=0,
         target_cluster=ONE_RACK.cluster,
         parent_cluster_config=IRIS_HUB_CLUSTER_CONFIG,

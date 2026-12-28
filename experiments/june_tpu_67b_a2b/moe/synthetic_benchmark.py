@@ -48,7 +48,7 @@ from levanter.grug.attention import GrugAttentionImplementation
 from levanter.optim.config import AdamConfig
 from levanter.tracker.json_logger import JsonLoggerConfig
 from levanter.trainer import TrainerConfig
-from levanter.utils.jax_utils import multihost_broadcast_sync
+from levanter.utils.multihost import multihost_broadcast_sync
 from rigging.log_setup import configure_logging
 
 from experiments.june_tpu_67b_a2b.moe.heuristic_muonh import MoeMuonHHeuristic

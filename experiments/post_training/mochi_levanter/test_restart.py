@@ -43,7 +43,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from tests.cpu.task_specs import lowered_task, task_input, text_task
 
     from experiments.post_training.mochi_levanter.restart import RestartInjected, RestartTrainer
-    from experiments.post_training.mochi_levanter.training_driver import MochiTrainer
+    from experiments.post_training.mochi_levanter.training_driver import MochiTrainer, _identity
 else:
     pytest.skip("Requires the SkyRL CPU environment", allow_module_level=True)
 
@@ -61,7 +61,9 @@ class _Dataset(list):
 class _Policy:
     """One scalar per admitted prompt stands in for a native optimizer update."""
 
-    def __init__(self):
+    def __init__(self, cfg):
+        self.buffer_identity = _identity(cfg.trainer.rollout_buffer)
+        self.data_identity = _identity(cfg.data.train_data)
         self.steps = []
         self.versions = []
 
@@ -74,12 +76,16 @@ class _Policy:
         directory.mkdir(parents=True)
         data = json.dumps(self.steps).encode()
         (directory / "state").write_bytes(data)
+        (directory / "buffer").write_text(self.buffer_identity)
+        (directory / "data").write_text(self.data_identity)
         (directory / "metadata.json").write_text(
             json.dumps({"step": self.step, "state_sha256": hashlib.sha256(data).hexdigest()})
         )
         return str(directory)
 
     def restore(self, path, *, buffer_identity, data_identity):
+        assert (Path(path) / "buffer").read_text() == buffer_identity
+        assert (Path(path) / "data").read_text() == data_identity
         self.steps = json.loads((Path(path) / "state").read_bytes())
         return self.step
 
@@ -177,8 +183,11 @@ async def _attempt(
             cfg.trainer.rollout_buffer.batch_policy = "rolling"
             cfg.trainer.rollout_buffer.groups_per_family = {family: 1}
             cfg.trainer.rollout_buffer.object_store_root = str(root.parent / "payloads")
+            cfg.trainer.rollout_buffer.dispatch_batches = 3
+            cfg.trainer.rollout_buffer.max_staleness_steps = 3 if source is not None else 2
         if source is not None:
             cfg.trainer.resume_path = str(source / "global_step_1")
+        if source is not None and family == "new":
             cfg.trainer.levanter_mix_transition = mix_transition_digest(
                 [("old", "fixture")], {"old": 1}, [("new", "fixture")], {"new": 1}
             )
@@ -198,7 +207,15 @@ async def _attempt(
         family_minimums={family: 4} if family else None,
     )
     config = RolloutBufferConfig(
-        1, 1, 2, BatchPolicy.ROLLING, None, None, samples_per_prompt=2, groups_per_family={family: 1} if family else {}
+        1,
+        1,
+        cfg.trainer.rollout_buffer.max_staleness_steps if family else 2,
+        BatchPolicy.ROLLING,
+        None,
+        None,
+        samples_per_prompt=2,
+        groups_per_family={family: 1} if family else {},
+        dispatch_batches=cfg.trainer.rollout_buffer.dispatch_batches,
     )
     buffer = RolloutBuffer(config)
     in_flight = asyncio.Event()
@@ -242,7 +259,7 @@ async def _attempt(
         sampling_params={},
         rollout_spans=False,
     )
-    policy = _Policy()
+    policy = _Policy(cfg)
     with Tracking("mochi", "restart", backends=("records",), config=cfg) as tracker:
         trainer_type = _CpuMixTrainer if source else _CpuTrainer
         trainer = trainer_type(
@@ -261,6 +278,15 @@ async def _attempt(
         async with asyncio.timeout(10):
             await trainer._train_loop()
     return policy, started
+
+
+def test_expanded_age_window_consumes_the_writers_ready_group_once(tmp_path):
+    old, new = tmp_path / "writer", tmp_path / "destination"
+    with pytest.raises(RestartInjected):
+        asyncio.run(_attempt(old, "first", family="old", completed=2))
+    policy, started = asyncio.run(_attempt(new, "second", family="old", source=old, completed=0))
+    assert policy.steps == ["old-0", "old-1"]
+    assert started == ["old-2"]
 
 
 def test_mix_transition_discards_writer_work_and_recovers_new_cursor(tmp_path):

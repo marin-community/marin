@@ -263,7 +263,8 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             allowed_idps=list(args.iris_allowed_idps),
             http_only_cookie_attribute=True,
             same_site_cookie_attribute="lax",
-            enable_binding_cookie=True,
+            # Binding cookies bind JWTs to a browser cookie and reject `cloudflared` CLI tokens.
+            enable_binding_cookie=False,
             policies=[
                 cloudflare.ZeroTrustAccessApplicationPolicyArgs(id=policy.id, precedence=precedence)
                 for precedence, policy in enumerate(self.iris_policies, start=1)
@@ -280,7 +281,8 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             session_duration=GRAFANA_SESSION_DURATION,
             http_only_cookie_attribute=True,
             same_site_cookie_attribute="lax",
-            enable_binding_cookie=True,
+            # Binding cookies bind JWTs to a browser cookie and reject `cloudflared` CLI tokens.
+            enable_binding_cookie=False,
             policies=[
                 cloudflare.ZeroTrustAccessApplicationPolicyArgs(
                     name="Grafana Human SSO",
@@ -315,7 +317,8 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             session_duration=MARINA_SESSION_DURATION,
             http_only_cookie_attribute=True,
             same_site_cookie_attribute="lax",
-            enable_binding_cookie=True,
+            # Binding cookies bind JWTs to a browser cookie and reject `cloudflared` CLI tokens.
+            enable_binding_cookie=False,
             policies=[
                 cloudflare.ZeroTrustAccessApplicationPolicyArgs(
                     name="Marina Human SSO",
