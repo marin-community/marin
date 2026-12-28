@@ -18,6 +18,7 @@ from taskforge.model.review import (
     Cause,
     Decision,
     Difficulty,
+    DifficultyUse,
     Incomplete,
     Modify,
     Reject,
@@ -68,7 +69,7 @@ def default_review(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
     result = workpiece.evidence[-1]
     decision = assess(result, band)
     if isinstance(decision, Incomplete):
-        limits = SOLVER_LIMITS if band.signal_only else ()
+        limits = SOLVER_LIMITS if band.use is DifficultyUse.MEASUREMENT else ()
         retryable = [
             t.cause or (Cause.NO_GRADE if t.grade is None else None)
             for t in (*result.solver, *result.controls)
@@ -80,7 +81,7 @@ def default_review(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
             return Retry(cause, retries + 1)
     # A too-easy task gets one hardening round and is then accepted with `accepted_with: too_easy`.
     # If the hardening moved it out of the too-easy band, the pre-hardening submission is restored.
-    if not band.signal_only and isinstance(decision, Modify) and BandOutcome.TOO_EASY in band.accepted:
+    if band.use is DifficultyUse.ADMISSION and isinstance(decision, Modify) and BandOutcome.TOO_EASY in band.accepted:
         if workpiece.too_easy_baseline is not None:
             revert = decision.placement is not BandOutcome.TOO_EASY
             reasons = ("accepted_with: too_easy",)
@@ -100,7 +101,7 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     if not result.solver:
         return Incomplete(("Required solver evidence is absent",))
     trials = (*result.solver, *result.controls, *(f for a in result.adversary for f in a.findings))
-    limits = SOLVER_LIMITS if band.signal_only else (Cause.GENERATION_LIMIT,)
+    limits = SOLVER_LIMITS if band.use is DifficultyUse.MEASUREMENT else (Cause.GENERATION_LIMIT,)
     causes = Counter(
         t.cause or (Cause.NO_GRADE if t.grade is None else None)
         for t in trials
@@ -140,6 +141,18 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         for finding in trial.findings
         if finding.met or CAUSE_DECISIONS.get(finding.cause) is Modify
     )
+    unstarted = tuple(
+        f"{trial.name}: {reason}"
+        for trial in result.adversary
+        if trial.status is AdversaryStatus.UNSTARTED
+        for reason in trial.reasons
+    )
+    if band.use is DifficultyUse.MEASUREMENT:
+        if findings:
+            return Modify(findings)
+        if unstarted:
+            return Incomplete(unstarted)
+        return Accept(None, exhausted_notes(result))
     solved = sum(
         passed(trial.grade)
         for trial in result.solver
@@ -147,12 +160,6 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     )
     place = band.place(solved / len(result.solver))
     finding = f"{solved} of {len(result.solver)} trials solved: {place}"
-    unstarted = tuple(
-        f"{trial.name}: {reason}"
-        for trial in result.adversary
-        if trial.status is AdversaryStatus.UNSTARTED
-        for reason in trial.reasons
-    )
     if findings:
         # A source task's first author also needs the solve rate its review measured, not only the missing
         # controls; trials that failed as task defects measured nothing, so then there is no rate to report.
@@ -161,10 +168,6 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     if unstarted:
         # The setup failure that stopped an adversary normally fails the solver trials too; alone it is incomplete.
         return Incomplete(unstarted)
-    if band.signal_only:
-        difficulty = result.difficulty or measure_difficulty(result.solver, band)
-        assert difficulty is not None
-        return Accept(difficulty.band, exhausted_notes(result))
     if place is BandOutcome.IN_BAND and place in band.accepted:
         return Accept(place, exhausted_notes(result))
     if place is BandOutcome.TOO_EASY:

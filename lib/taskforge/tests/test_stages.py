@@ -948,7 +948,7 @@ def test_difficulty_is_a_signal_with_the_pilot_policy(
     expected_rate: float,
     expected_band: BandOutcome,
 ) -> None:
-    setup = build_config(load_policy(DEFAULTS_DIR).overlaid({"band.signal_only": True}), "S", ShellboxContext())
+    setup = build_config(load_policy(DEFAULTS_DIR).overlaid({"band.use": "measurement"}), "S", ShellboxContext())
     grade = GradeResult(Outcome.GRADED, reward) if reward is not None else None
     result = replace(evidence(), solver=(TrialResult(0, grade, cause),))
     observation = measure_difficulty(result.solver, setup.band)

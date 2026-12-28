@@ -42,6 +42,11 @@ class BandOutcome(StrEnum):
     TOO_HARD = "too_hard"
 
 
+class DifficultyUse(StrEnum):
+    ADMISSION = "admission"
+    MEASUREMENT = "measurement"
+
+
 class RejectKind(StrEnum):
     TASK = "task"
     BUDGET = "budget"
@@ -50,7 +55,7 @@ class RejectKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Accept:
-    band: BandOutcome
+    band: BandOutcome | None
     reasons: tuple[str, ...] = ()
     revert: bool = False
     kind: Literal["accept"] = "accept"
@@ -104,7 +109,7 @@ class BandRules:
     low: float
     high: float
     accepted: frozenset[BandOutcome]
-    signal_only: bool = False
+    use: DifficultyUse = DifficultyUse.ADMISSION
 
     def __post_init__(self) -> None:
         if not 0 <= self.low <= self.high <= 1:

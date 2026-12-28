@@ -37,7 +37,7 @@ from taskforge.lowering import check_candidates, grading_environment
 from taskforge.model.content_hash import digest
 from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, CONTROLS, Control
 from taskforge.model.proposal import PROPOSAL_SUFFIX, TASK_PROPOSAL, TaskProposal
-from taskforge.model.review import Incomplete
+from taskforge.model.review import Difficulty, Incomplete
 from taskforge.model.workpiece import WORKPIECE, Generated, Repaired, Submission, Terminal, Workpiece
 from taskforge.policy import (
     DRIVER_SETTINGS,
@@ -269,6 +269,12 @@ async def hydrated_input(path: str, workpiece: Workpiece) -> tuple[Workpiece, Wo
     return replace(workpiece, origin=Generated(proposal)), workspace
 
 
+def write_receipt(path: Path, status: Status, difficulty: Difficulty | None) -> None:
+    receipt = asdict(status)
+    receipt["difficulty"] = {**asdict(difficulty), "band": difficulty.band.name} if difficulty else None
+    path.write_text(json.dumps(receipt))
+
+
 async def one(
     args: argparse.Namespace,
     *,
@@ -352,10 +358,7 @@ async def one(
             status = (
                 fold(tuple(record.event for record in log.records)) if log is not None else Status(terminal=wp.terminal)
             )
-            receipt = asdict(status)
-            if (difficulty := wp.difficulty) is not None:
-                receipt["difficulty"] = {**asdict(difficulty), "band": difficulty.band.name}
-            (workdir / "status.json").write_text(json.dumps(receipt))
+            write_receipt(workdir / "status.json", status, wp.difficulty)
             publish(workdir, destination, SNAPSHOT_FILES if log is not None else STATE_FILES)
 
 
@@ -367,7 +370,7 @@ def bucket_inputs(args: argparse.Namespace) -> Iterator[str]:
 
 
 async def run_pool(args: argparse.Namespace) -> None:
-    """Run one image group without starting one process per workpiece."""
+    """Run one image group with a shared machine pool and bounded concurrency."""
     configure_coreweave_s3()
     _, policy = run_policy(args.policy)
     # Allow parallel solvers or the adversary roster, with room for a staged verifier and control replays.

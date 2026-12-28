@@ -57,7 +57,7 @@ from taskforge.lowering import (
 )
 from taskforge.model.content_hash import digest
 from taskforge.model.proposal import PROPOSAL_SUFFIX, TaskProposal
-from taskforge.model.review import BandOutcome, BandRules, Budget
+from taskforge.model.review import BandOutcome, BandRules, Budget, DifficultyUse
 from taskforge.model.workpiece import Submission, Workpiece
 from taskforge.policy import Policy, load_policy, resolution_lines
 from taskforge.policy import sampling as policy_sampling
@@ -352,7 +352,7 @@ def build_config(
             if policy.setting("band.accept_too_easy", bool)
             else frozenset({BandOutcome.IN_BAND})
         ),
-        signal_only=policy.setting("band.signal_only", bool),
+        use=DifficultyUse(policy.setting("band.use", str)),
     )
     return TaskforgeConfig(
         policy,

@@ -33,6 +33,7 @@ from taskforge.model.review import (
     AdversaryStatus,
     Cause,
     ControlResult,
+    DifficultyUse,
     SearchLimit,
     TrialResult,
     ValidationResult,
@@ -311,6 +312,8 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 trials,
                 tuple(control.result() for control in controls),
                 tuple(result.result() for result in adversary),
-                difficulty=measure_difficulty(trials, config.band) if config.band.signal_only else None,
+                difficulty=(
+                    measure_difficulty(trials, config.band) if config.band.use is DifficultyUse.MEASUREMENT else None
+                ),
             )
         )
