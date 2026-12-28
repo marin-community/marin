@@ -432,6 +432,14 @@ def sweep_specs(name: str) -> list[Spec]:
         # Bias-free hidden layers, as in the LM's experts: a centered bump can only carve slabs through the origin.
         acts = ("relu", "relu2", "gauss", "gauss_c1", "gauss_c2", "sech2", "mix_relu2_gauss")
         return [dataclasses.replace(base, act=a, bias=bias) for a in acts for bias in (False, True)]
+    if name.startswith("io_"):
+        # Factorial input/output grid for one task and input dim, e.g. io_class_256 or io_multilabel_64.
+        _, task, d_in = name.split("_")
+        return [
+            dataclasses.replace(base, task=task, d_in=int(d_in), hidden=h, outputs=c)
+            for h in (64, 256)
+            for c in (64, 256, 1024)
+        ]
     if name == "smoke":
         return [dataclasses.replace(base, hidden=16, steps=2000)]
     raise ValueError(f"unknown sweep {name}")
