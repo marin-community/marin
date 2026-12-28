@@ -51,12 +51,13 @@ RL_ENTRYPOINTS = MappingProxyType(
         RLEntrypoint.GENERATE: "skyrl_train.entrypoints.main_generate",
         RLEntrypoint.STANDARD: STANDARD_TRAINING_ENTRYPOINT,
         RLEntrypoint.TASKCOMPENDIUM: "skyrl_train.entrypoints.taskcompendium",
+        RLEntrypoint.LEVANTER_TRAIN: "experiments.post_training.mochi_levanter.training_driver",
     }
 )
 CHECKPOINT_EXPORT_ENTRYPOINT = CHECKPOINT_EXPORT_MODULE
 
 
-_RL_ENTRYPOINTS_BY_MODULE = MappingProxyType({module: name for name, module in RL_ENTRYPOINTS.items()})
+RL_ENTRYPOINTS_BY_MODULE = MappingProxyType({module: name for name, module in RL_ENTRYPOINTS.items()})
 
 
 def training_type_for_entrypoint(module: str, *, max_staleness_steps: int) -> TrainingType | None:
@@ -64,7 +65,7 @@ def training_type_for_entrypoint(module: str, *, max_staleness_steps: int) -> Tr
 
     Every training entrypoint runs the rollout-buffer loop, which is synchronous at staleness 0.
     """
-    entrypoint = _RL_ENTRYPOINTS_BY_MODULE.get(module)
+    entrypoint = RL_ENTRYPOINTS_BY_MODULE.get(module)
     if entrypoint is None or entrypoint is RLEntrypoint.GENERATE:
         return None
     return TrainingType.SYNC if max_staleness_steps == 0 else TrainingType.ASYNC

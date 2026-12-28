@@ -14,6 +14,13 @@ class RLEntrypoint(StrEnum):
     GENERATE = "generate"
     STANDARD = "standard"
     TASKCOMPENDIUM = "taskcompendium"
+    LEVANTER_TRAIN = "levanter_train"
+
+    @property
+    def strategy(self) -> str:
+        if self is self.LEVANTER_TRAIN:
+            return "levanter"
+        return "megatron"
 
 
 # Source: skyrl_train/inference_engines/ray_wrapped_inference_engine.py
