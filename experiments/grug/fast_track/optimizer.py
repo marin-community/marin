@@ -381,8 +381,6 @@ def _is_matrix_stack(x) -> bool:
     return hasattr(x, "ndim") and x.ndim >= 2
 
 
-ATTN_RES_QUERY_LR_SCALE = 0.1
-"""Adam LR of the AttnRes pseudo-queries as a multiple of ``adam_lr``."""
 KDA_BETA_LR_MULT = 2.0
 """MuonH LR multiple of the ``kda_beta`` group (the KDA write-strength projection)."""
 ADAMC_ADAM_GROUP = "adamc_adam"
@@ -436,6 +434,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     first moment, warmed up linearly over the run (0: off; the paper uses 5-8)."""
     adam_ademamix_beta3: float = 0.999
     """Decay of the AdEMAMix slow EMA, warmed up over ``adam_ademamix_warmup`` as in the paper."""
+    attn_res_query_lr_scale: float = 0.1
+    """Adam LR of the AttnRes pseudo-queries as a multiple of ``adam_lr``. A query's score moves by about
+    ``lr * hidden_dim`` per step (its keys are RMS-normalized), so this is the lever for keeping that rate
+    across widths."""
     router_lr_mult: float = 1.0
     """LR multiplier of the router weights alone (of ``adam_lr`` or, with ``router_group=muonh``, the MuonH LR)."""
     embed_optimizer: EmbedOptimizer = EmbedOptimizer.ADAM_GROUP
@@ -574,7 +576,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "muonh": muonh_at(learning_rate),
                 "adamh": optax.chain(scale_by_adamh(self.beta1, self.beta2, self.epsilon, learning_rate)),
                 "adam": adam_at(adam_lr, decay=True),
-                "attn_res_query": adam_at(adam_lr * ATTN_RES_QUERY_LR_SCALE),
+                "attn_res_query": adam_at(adam_lr * self.attn_res_query_lr_scale),
                 "kda_beta": muonh_at(learning_rate * KDA_BETA_LR_MULT),
                 "kda_beta_adam": adam_at(adam_lr, decay=True),
                 "kda_decay": adam_at(adam_lr),
