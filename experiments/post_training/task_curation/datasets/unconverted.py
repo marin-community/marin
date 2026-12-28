@@ -34,6 +34,37 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
+                upstream_dataset="cyberforge-projects",
+                upstream_name="CyberForge Projects",
+                subset=None,
+                build_path="AmL-hug",
+                origin=SourceOrigin.AML_HUG,
+                family="vulnerability-repair",
+                tags=("agentic", "multi-turn", "security", "language:c", "license:mit"),
+                notes=(
+                    "One tarball per OSS-Fuzz C/C++ project: 100 project trees holding 7,313 injected "
+                    "vulnerabilities in all (25 projects ship none; the card's 1,034 predates the current "
+                    "pin), each with the diff that injects it, the sanitizer report and exploit script that "
+                    "prove it against real silicon-free builds, a natural-language bug report, and the "
+                    "project's own ctest/pytest-style unit tests with an expected passing count. The corpus "
+                    "is permissively licensed and verifiable, so the work a conversion needs is the "
+                    "lowering, not a decision: it must synthesize a Harbor task per vulnerability over the "
+                    "project's OSS-Fuzz image (pinned by digest, one distinct image for almost every "
+                    "project), take the reverted injection diff as the oracle, and pair the exploit "
+                    "script's pre/post verdicts with the released unit-test counts. Retained in the "
+                    "inventory until that lowering exists."
+                ),
+                dataset=SourceReference(
+                    "AmL-hug/cyberforge-projects",
+                    "02d0191c28d322bd22db6c97f8cb0688e7b1cdcd",
+                    "https://huggingface.co/datasets/AmL-hug/cyberforge-projects/tree/"
+                    "02d0191c28d322bd22db6c97f8cb0688e7b1cdcd",
+                ),
+            )
+        ),
+        RlDataSource(
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="skill2env/skill2env",
                 upstream_name="skill2env/skill2env",
                 subset=None,
@@ -762,42 +793,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-instruction-following-citation-v2",
-                upstream_name="laion/nemotron-gym-instruction-following-citation-v2",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="instruction-following",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Grades presence of literal marker substrings; never checks the cited content.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-instruction-following-freeform-v2",
-                upstream_name="laion/nemotron-gym-instruction-following-freeform-v2",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="instruction-following",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Counts markdown tables and bullets; no content check.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__nemotron-gym-instruction-following-multiturnchat-v4",
                 upstream_name="laion/nemotron-gym-instruction-following-multiturnchat-v4",
                 subset=None,
@@ -994,28 +989,6 @@ def sources() -> list[RlDataSource]:
                 ),
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=7,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__toolscale-v4",
-                upstream_name="laion/toolscale-v4",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="tool-use",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes=(
-                    "Good design (offline tool service) but the CLI script embeds the gold calls and "
-                    "answer, and the prompt states the conclusion. Move the fixture behind a server and "
-                    "strip the success criteria."
-                ),
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=4048,
                 daytona_count_basis=(
                     "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
                 ),
