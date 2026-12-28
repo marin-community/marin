@@ -28,6 +28,7 @@ from marin.rollouts import shards
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
 from rigging.filesystem.distributed_lock import default_worker_id
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.backends.daytona.connection import Account
 
 from experiments.seed_rollouts.agentic.runner import QueueRow, resolve_endpoint, run_shard_row
 from experiments.seed_rollouts.agentic.teachers import teachers
@@ -264,7 +265,7 @@ def main() -> None:
     parser.add_argument(
         "--sandbox-org",
         default=None,
-        choices=("data", "rl"),
+        choices=list(Account),
         help="Daytona account this root draws on, overriding the plan row, so the fleet can spread across both.",
     )
     parser.add_argument(

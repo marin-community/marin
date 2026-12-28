@@ -46,6 +46,16 @@ def test_idle_route_uses_org_with_room_for_a_whole_stream():
     assert decision.start is Account.DATA
 
 
+def test_eval_overflow_keeps_data_first_and_requires_route_approval():
+    headroom = {Account.RL: 0, Account.DATA: 6, Account.EVAL: 200}
+    options = {"starting": False, "unclaimed_tasks": 400, "headroom": headroom, "handed_off": False}
+    assert decide_streams(MISTRAL, WEST_LOAD, (), **options, allow_eval=True).start is Account.DATA
+
+    headroom[Account.DATA] -= 1
+    assert decide_streams(MISTRAL, WEST_LOAD, (), **options).start is None
+    assert decide_streams(MISTRAL, WEST_LOAD, (), **options, allow_eval=True).start is Account.EVAL
+
+
 def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
     root = MISTRAL.prefix + "rl-123456789abc"
     parameters = {"starting": True, "unclaimed_tasks": 400, "headroom": {Account.RL: 100, Account.DATA: 0}}

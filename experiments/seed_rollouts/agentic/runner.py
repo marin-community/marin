@@ -56,6 +56,7 @@ from rolloutengine.harness.core import Harness
 from rolloutengine.harness.providers import default_tool_providers
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.models import RolloutLimits
+from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
@@ -99,7 +100,7 @@ MODEL_TURN_TIMEOUT = 3600.0
 EPISODE_TIMEOUT = 7200.0
 """How long one agent episode may run; a task that needs longer is rare, and this bounds a stuck agent."""
 ATTEMPT_TIMEOUT = EPISODE_TIMEOUT + 600.0
-SANDBOX_ORG_KEYS = {"data": "DAYTONA_DATA_API_KEY", "rl": "DAYTONA_RL_API_KEY"}
+SANDBOX_ORG_KEYS = ACCOUNT_KEY_ENVS
 TOGETHER_JUDGE_BASE_URL = "https://api.together.xyz/v1"
 TOGETHER_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 

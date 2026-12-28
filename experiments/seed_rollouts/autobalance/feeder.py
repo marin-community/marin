@@ -72,7 +72,8 @@ INVENTORY_ATTEMPTS = 3
 REGIONAL_RESERVATION_TTL = 15 * 60
 CONTROLLER_LOCK_RETRY = 15
 DISCARD_RUNNER = re.compile(r"Discarding offline Daytona sandbox=\S+ runner_id=(\S+)")
-CLAIMANT_ACCOUNT = re.compile(rf"/{re.escape(OWNER)}/feeder-[^/]+/feeder-[^/]+-(rl|data)-[0-9a-f]{{12}}/")
+ACCOUNT_PATTERN = "|".join(Account)
+CLAIMANT_ACCOUNT = re.compile(rf"/{re.escape(OWNER)}/feeder-[^/]+/feeder-[^/]+-({ACCOUNT_PATTERN})-[0-9a-f]{{12}}/")
 AUTH_ERRORS = {Code.UNAUTHENTICATED, Code.PERMISSION_DENIED}
 ACTIVE_STATES = (JobState.PENDING, JobState.BUILDING, JobState.RUNNING)
 
@@ -139,6 +140,7 @@ def decide_streams(
     handed_off: bool,
     measured_running_per_worker: float | None = None,
     closed_account_roots: tuple[str, ...] = (),
+    allow_eval: bool = False,
 ) -> StreamDecision:
     """Make at most one load adjustment between observations, or drain a handed-off route."""
     if handed_off:
@@ -159,6 +161,8 @@ def decide_streams(
         return StreamDecision("near_saturation")
     accounts = (Account(route.sandbox_account),) if route.sandbox_account else ACCOUNTS
     account = max(accounts, key=headroom.__getitem__)
+    if allow_eval and not route.sandbox_account:
+        account = Account.DATA if headroom[Account.DATA] >= route.concurrency else Account.EVAL
     if headroom[account] < route.concurrency:
         return StreamDecision("daytona_reserve")
     return StreamDecision("spare_serving_capacity", start=account)
@@ -276,7 +280,7 @@ def read_route_load(client: IrisClient, log: LogClient, route: Route, now: int) 
 
 def owned_jobs(jobs: list[JobStatus], route: Route, parent: JobName) -> list[tuple[JobStatus, Account]]:
     """Recognize only this controller's direct claimant children for the route."""
-    pattern = re.compile(re.escape(f"{parent}/{route.prefix}") + r"(rl|data)-[0-9a-f]{12}")
+    pattern = re.compile(re.escape(f"{parent}/{route.prefix}") + rf"({ACCOUNT_PATTERN})-[0-9a-f]{{12}}")
     result = []
     for job in jobs:
         match = pattern.fullmatch(str(job.job_id))
@@ -446,6 +450,7 @@ def run_pass(
     shared: StoragePath,
     max_streams: int | None,
     canary: bool,
+    eval_routes: frozenset[str],
     source_selection: dict[str, frozenset[str]],
     legacy_reserved: dict[Account, int],
     lease: DistributedLease | None,
@@ -464,12 +469,15 @@ def run_pass(
         rate_window[:] = [*rate_window[-1:], sample]
     rates = rate_between(*rate_window) if len(rate_window) == 2 else {}
     rl_closed = (shared / HANDOFF_RL_FILE).exists()
-    headroom = asyncio.run(daytona_headroom((Account.DATA,) if rl_closed else ACCOUNTS))
+    accounts = (Account.DATA,) if rl_closed else ACCOUNTS
+    if eval_routes:
+        accounts = (*accounts, Account.EVAL)
+    headroom = asyncio.run(daytona_headroom(accounts))
     if rl_closed:
         headroom[Account.RL] = 0
     available = headroom.copy()
     discards, org_discards = offline_discards(log, now)
-    spiking = {account for account in ACCOUNTS if org_discards[account] >= DISCARD_SPIKE}
+    spiking = {account for account in accounts if org_discards[account] >= DISCARD_SPIKE}
     queue_root = config["queue_root"]
     feeder = config["feeder"]
     out_root = feeder["out_root"]
@@ -502,9 +510,9 @@ def run_pass(
         if path.exists():
             snapshot = json.loads(path.read_text())
             if now - snapshot["time"] < REGIONAL_RESERVATION_TTL:
-                for account in ACCOUNTS:
+                for account in available:
                     available[account] -= snapshot["slots"].get(account, 0)
-    for account in ACCOUNTS:
+    for account in available:
         available[account] = (
             0 if account in spiking else max(0, available[account] - reserved[account] - legacy_reserved[account])
         )
@@ -545,6 +553,7 @@ def run_pass(
             handed_off=route in handed_off,
             measured_running_per_worker=saturation.get(route.name),
             closed_account_roots=closed_roots,
+            allow_eval=route.name in eval_routes,
         )
         backing_off = next(
             (str(job.job_id) for job, org in reversed(active) if org in spiking and job in unfenced), None
@@ -763,8 +772,13 @@ def run_controller(
                                 shared=shared,
                                 max_streams=args.max_streams_per_route,
                                 canary=args.canary,
+                                eval_routes=frozenset(args.eval_route),
                                 source_selection=source_selection,
-                                legacy_reserved={Account.RL: args.legacy_rl_slots, Account.DATA: args.legacy_data_slots},
+                                legacy_reserved={
+                                    Account.RL: args.legacy_rl_slots,
+                                    Account.DATA: args.legacy_data_slots,
+                                    Account.EVAL: args.legacy_eval_slots,
+                                },
                                 lease=None if args.dry_run else admission,
                             )
                     finally:
@@ -818,10 +832,14 @@ def main() -> None:
     )
     parser.add_argument("--legacy-rl-slots", type=int, default=0)
     parser.add_argument("--legacy-data-slots", type=int, default=0)
+    parser.add_argument("--legacy-eval-slots", type=int, default=0)
+    parser.add_argument(
+        "--eval-route", action="append", default=[], help="Allow DATA-first EVAL overflow on this route."
+    )
     parser.add_argument("--hublot-only", action="store_true", help="Sample Hublot without taking claimant routes.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    if min(args.legacy_rl_slots, args.legacy_data_slots) < 0:
+    if min(args.legacy_rl_slots, args.legacy_data_slots, args.legacy_eval_slots) < 0:
         parser.error("Legacy reservations must be nonnegative")
     if args.interval <= 0 or (args.max_streams_per_route is not None and args.max_streams_per_route < 1):
         parser.error("Use a positive interval and stream limit.")
@@ -857,6 +875,8 @@ def main() -> None:
         parser.error("Unknown teacher or route selection for this cluster")
     if args.canary and len(routes) != 1:
         parser.error("Select one route for a canary")
+    if set(args.eval_route) - {route.name for route in routes if route.sandbox_account is None}:
+        parser.error("EVAL overflow requires a selected route without a fixed sandbox account")
     if not str(job.job_id).startswith(f"/{OWNER}/feeder-") or not job.job_id.is_root:
         parser.error(f"Use a feeder-prefixed controller job in the {OWNER} namespace")
     run_controller(args, config, routes, job.job_id, shared)

@@ -131,3 +131,7 @@ For a coordinator-directed Daytona RL closure, run `feeder --cluster cw-rno2a --
 Interactive RNO2A CPU task. Each controller stops taking RL claims and drains its own RL children at
 shard boundaries. Keep the RNO2A sampler running while earlier regional deployments use its shared
 reservation to enforce the closure. DATA admissions continue under the normal reserve.
+
+Use `--eval-route` for each approved route with the authorized EVAL workload configuration.
+The route uses DATA when a whole stream fits within its reserve, then checks EVAL under the same
+20% reserve. Record outstanding manual EVAL commitments with `--legacy-eval-slots`.
