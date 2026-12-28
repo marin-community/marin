@@ -129,6 +129,13 @@ Use the action receipt to verify the catalog was published. Run a dry pass in th
 region to check that the new pool appears in the queue runway and that older pools retain their
 existing leases and priority.
 
+To replace a controller that has registered regional ownership, launch the replacement in the same
+cluster with `--takeover-from /benfeuer/feeder-<outgoing-controller>`. The replacement takes
+admission ownership during its first pass. The outgoing controller stays alive while its own
+claimants finish their current shards. The replacement can claim unleased shards and counts the
+outgoing streams in the Daytona budget. Use `--wait-for-controller` when migrating a legacy
+controller that uses the regional lease and has no ownership record.
+
 Run `feeder --cluster cw-rno2a --handoff-188` in an Interactive RNO2A CPU task to drain the two
 West-188 feeder routes at their next claim boundary.
 

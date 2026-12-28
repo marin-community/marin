@@ -32,7 +32,7 @@ from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
 from rigging import telemetry
 from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
-from rigging.filesystem.distributed_lock import DistributedLease, create_lock, lease_refresh
+from rigging.filesystem.distributed_lock import DistributedLease, LeaseLostError, create_lock, lease_refresh
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -52,7 +52,7 @@ from experiments.seed_rollouts.autobalance.autoscaler import (
     _log_server_url,
     probe_vllm,
 )
-from experiments.seed_rollouts.autobalance.queue_build import read_pool, select_rows
+from experiments.seed_rollouts.autobalance.queue_build import read_pool, root_running, select_rows
 from experiments.seed_rollouts.launch_streams import queue_entrypoint
 
 logger = logging.getLogger(__name__)
@@ -65,6 +65,7 @@ HANDOFF_188_FILE = "handoff-188.json"
 HANDOFF_RL_FILE = "handoff-rl.json"
 HUBLOT_SAMPLE_FILE = "hublot.json"
 FLEET_FILE = "fleet.json"
+CONTROLLER_OWNER_FILE = "controller-owner.json"
 PROFILE = SandboxProfile(SANDBOX_CPUS, SANDBOX_MEMORY_MB // 1024, SANDBOX_DISK_MB // 1024)
 REFILL_HOURS = 3
 HIGH_KV = 0.90
@@ -113,6 +114,34 @@ class RateSample:
     refreshed_at: str
     indexed: dict[str, int]
     graded: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ControllerOwnership:
+    """The regional admission owner and the roots still finishing existing claims."""
+
+    active: str
+    retiring: tuple[str, ...] = ()
+
+
+def next_controller_owner(
+    current: ControllerOwnership | None, parent: str, predecessor: str | None, running: set[str]
+) -> ControllerOwnership:
+    """Transfer admissions after an exact handoff while preserving retiring parents."""
+    if current is None:
+        if predecessor is not None:
+            raise ValueError("The predecessor has not registered regional ownership")
+        return ControllerOwnership(parent)
+    retiring = tuple(root for root in current.retiring if root in running)
+    if parent == current.active or parent in retiring:
+        return ControllerOwnership(current.active, retiring)
+    if predecessor is not None and predecessor != current.active:
+        raise ValueError(f"The regional admission owner is {current.active}, expected {predecessor}")
+    if current.active in running:
+        if predecessor is None:
+            return ControllerOwnership(current.active, retiring)
+        retiring = (*retiring, current.active)
+    return ControllerOwnership(parent, retiring)
 
 
 @dataclass(frozen=True)
@@ -372,6 +401,44 @@ def owned_jobs(jobs: list[JobStatus], route: Route, parent: JobName) -> list[tup
     return sorted(result, key=lambda pair: pair[0].submitted_at.epoch_ms() if pair[0].submitted_at else 0)
 
 
+def active_streams(
+    client: IrisClient, routes: tuple[Route, ...], parent: JobName
+) -> dict[Route, list[tuple[JobStatus, Account]]]:
+    jobs = [job for state in ACTIVE_STATES for job in client.list_jobs(prefix=f"{parent}/", state=state)]
+    return {route: owned_jobs(jobs, route, parent) for route in routes}
+
+
+def check_admission(lease: DistributedLease | None) -> None:
+    """Check the holder without racing the background heartbeat's conditional writes."""
+    if lease is not None and create_lock(lease.lock_path).active_holder_id() != lease.worker_id:
+        raise LeaseLostError(f"Lost regional admission lease at {lease.lock_path}")
+
+
+def fence_streams(
+    directory: StoragePath,
+    out_root: str,
+    route: Route,
+    roots: tuple[str, ...],
+    reason: str,
+    *,
+    dry_run: bool,
+    lease: DistributedLease | None = None,
+) -> None:
+    """Drain these owned streams after their current shards."""
+    for root in roots:
+        if not dry_run:
+            check_admission(lease)
+            marker = stop_marker(out_root, root)
+            marker.parent.mkdirs()
+            marker.write_text(reason + "\n")
+        record(
+            directory,
+            "actions",
+            {"action": "fence", "root": root, "route": route.name, "reason": reason},
+            dry_run=dry_run,
+        )
+
+
 def start_stream(
     client: IrisClient,
     route: Route,
@@ -417,6 +484,70 @@ def record(directory: StoragePath, kind: str, data: dict, *, dry_run: bool) -> N
             telemetry.event("seed155_feeder_action", EventBody({**fields, "receipt_uri": str(path)}))
         payload["receipt_uri"] = str(path)
     print(json.dumps({"kind": kind, "dry_run": dry_run, **payload}, sort_keys=True), flush=True)
+
+
+def claim_controller(
+    client: IrisClient,
+    regional: StoragePath,
+    parent: JobName,
+    predecessor: str | None,
+    admission: DistributedLease,
+    directory: StoragePath,
+) -> ControllerOwnership | None:
+    """Elect a regional admission owner under the existing shared admission lease."""
+    path = regional / CONTROLLER_OWNER_FILE
+    snapshot = read_shared_snapshot(path)
+    if snapshot is None:
+        proposed = next_controller_owner(None, str(parent), predecessor, set())
+        legacy = create_lock(str(regional / "controller.json"))
+        if not legacy.try_acquire():
+            return None
+        try:
+            check_admission(admission)
+            path.write_text(json.dumps(asdict(proposed)) + "\n")
+        finally:
+            legacy.release()
+        return proposed
+
+    current = ControllerOwnership(snapshot["active"], tuple(snapshot["retiring"]))
+    running = {root for root in (current.active, *current.retiring) if root_running(client, root)}
+    proposed = next_controller_owner(current, str(parent), predecessor, running)
+    if proposed != current:
+        check_admission(admission)
+        path.write_text(json.dumps(asdict(proposed)) + "\n")
+    if proposed.active != current.active:
+        record(
+            directory,
+            "actions",
+            {"action": "controller_handoff", "root": proposed.active, "previous_root": current.active},
+            dry_run=False,
+        )
+    return proposed
+
+
+def drain_controller(client: IrisClient, config: dict, parent: JobName, directory: StoragePath) -> None:
+    """Keep a retired parent alive while its own claimants finish their current shards."""
+    feeder = config["feeder"]
+    routes = tuple(Route(**entry) for entry in feeder["routes"])
+    out_root = feeder["out_root"]
+    while True:
+        streams = active_streams(client, routes, parent)
+        if not any(streams.values()):
+            return
+        for route, jobs in streams.items():
+            roots = tuple(str(job.job_id) for job, _ in jobs if not stop_marker(out_root, str(job.job_id)).exists())
+            fence_streams(directory, out_root, route, roots, "controller_handoff", dry_run=False)
+        time.sleep(CONTROLLER_LOCK_RETRY)
+
+
+def wait_for_pass_or_handoff(regional: StoragePath, parent: JobName, delay: float) -> None:
+    """Wake a retiring controller promptly so it can drain its own children."""
+    deadline = time.monotonic() + delay
+    while (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(min(remaining, CONTROLLER_LOCK_RETRY))
+        owner = read_shared_snapshot(regional / CONTROLLER_OWNER_FILE)
+        if owner is not None and str(parent) in owner["retiring"]:
+            return
 
 
 def teacher_sources(sources: list[str], teachers: set[str]) -> dict[str, frozenset[str]]:
@@ -515,8 +646,7 @@ def reconcile_queues(
                     started=set(),
                     reserved=set(),
                 )
-                if lease is not None:
-                    lease.refresh()
+                check_admission(lease)
                 publish["receipt"] = asdict(queue.append(rows, release=refill.release, source=refill.manifest))
                 accepted.add(refill.source)
                 sources = tuple(dict.fromkeys((*sources, refill.source)))
@@ -551,6 +681,7 @@ def run_pass(
     dry_run: bool,
     cluster: str,
     parent: JobName,
+    retiring: tuple[str, ...],
     shared: StoragePath,
     source_selection: dict[str, frozenset[str]],
     legacy_reserved: dict[Account, int],
@@ -580,9 +711,8 @@ def run_pass(
     discards, org_discards = offline_discards(log, now)
     spiking = {account for account in accounts if org_discards[account] >= DISCARD_SPIKE}
     out_root = feeder["out_root"]
-    active_jobs = [job for state in ACTIVE_STATES for job in client.list_jobs(prefix=f"{parent}/", state=state)]
-    all_routes = (Route(**entry) for entry in feeder["routes"])
-    jobs = {route: owned_jobs(active_jobs, route, parent) for route in all_routes}
+    all_routes = tuple(Route(**entry) for entry in feeder["routes"])
+    jobs = active_streams(client, all_routes, parent)
     handoff_marker = shared / HANDOFF_188_FILE
     handed_off = {route for route in routes if route.handoff} if handoff_marker.exists() else set()
     candidates = {route: queue_candidates(config, route, source_selection[route.teacher]) for route in routes}
@@ -600,9 +730,11 @@ def run_pass(
 
     # Count live streams' full allowances to cover starts and queued episodes.
     reserved = Counter[Account]()
-    for route, active in jobs.items():
-        for _, account in active:
-            reserved[account] += route.concurrency
+    regional_streams = [jobs, *(active_streams(client, all_routes, JobName.from_string(root)) for root in retiring)]
+    for streams in regional_streams:
+        for route, active in streams.items():
+            for _, account in active:
+                reserved[account] += route.concurrency
     reservation_path = shared / "reservations" / f"{cluster}.json"
     peers = CLUSTER_REGIONS.keys() if dry_run else CLUSTER_REGIONS.keys() - {cluster}
     for peer in peers:
@@ -617,6 +749,7 @@ def run_pass(
 
     def save_reservation() -> None:
         if not dry_run:
+            check_admission(lease)
             slots = dict(reserved)
             if rl_closed and cluster == "cw-rno2a":
                 slots[Account.RL] = ACCOUNT_LIMITS[Account.RL].regions[DAYTONA_TARGET].cpu
@@ -666,19 +799,7 @@ def run_pass(
         )
         if backing_off and not closed_roots and route not in handed_off and len(active) == len(unfenced):
             decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
-        for root in decision.fence:
-            if not dry_run:
-                if lease is not None:
-                    lease.refresh()
-                marker = stop_marker(out_root, root)
-                marker.parent.mkdirs()
-                marker.write_text(decision.reason + "\n")
-            record(
-                directory,
-                "actions",
-                {"action": "fence", "root": root, "route": route.name, "reason": decision.reason},
-                dry_run=dry_run,
-            )
+        fence_streams(directory, out_root, route, decision.fence, decision.reason, dry_run=dry_run, lease=lease)
         if decision.start is not None and queue_state is not None:
             account = decision.start
             available[account] -= route.concurrency
@@ -699,8 +820,7 @@ def run_pass(
             if not dry_run:
                 reserved[account] += route.concurrency
                 save_reservation()
-                if lease is not None:
-                    lease.refresh()
+                check_admission(lease)
                 action["root"] = start_stream(
                     client,
                     route,
@@ -744,6 +864,7 @@ def run_pass(
             "daytona_org_backoff": sorted(spiking),
             "daytona_closed_accounts": [Account.RL] if rl_closed else [],
             "daytona_runner_exclusion": "unsupported",
+            "retiring_controllers": retiring,
             "teachers": {teacher: asdict(report) for teacher, report in queue_reports.items()},
             "routes": route_reports,
             "hublot": [asdict(point) for point in rate_window],
@@ -834,13 +955,14 @@ def publish_handoffs(args: argparse.Namespace, shared: StoragePath, fleet_routes
 def run_controller(
     args: argparse.Namespace, config: dict, routes: tuple[Route, ...], parent: JobName, shared: StoragePath
 ) -> None:
-    """Run regional passes under the controller and shared admission leases."""
+    """Run admission passes while this parent owns the region."""
     directory = StoragePath(config["feeder"]["receipt_roots"][args.cluster]) / args.cluster
+    regional = shared / args.cluster
     client = iris_ctx().client
     log = LogClient.connect(_log_server_url(client))
     source_selection = teacher_sources(args.source or [], {route.teacher for route in routes})
 
-    def loop() -> None:
+    def loop() -> bool:
         rate_window: list[RateSample] = []
         if args.hublot_checkpoint:
             checkpoint = json.loads(args.hublot_checkpoint.read_text())["end"]
@@ -858,26 +980,42 @@ def run_controller(
                 if args.dry_run or admission.try_acquire():
                     try:
                         with nullcontext() if args.dry_run else lease_refresh(admission):
-                            run_pass(
-                                client,
-                                log,
-                                read_approved_fleet(config, shared),
-                                routes,
-                                directory,
-                                rate_window,
-                                saturation,
-                                dry_run=args.dry_run,
-                                cluster=args.cluster,
-                                parent=parent,
-                                shared=shared,
-                                source_selection=source_selection,
-                                legacy_reserved={
-                                    Account.RL: args.legacy_rl_slots,
-                                    Account.DATA: args.legacy_data_slots,
-                                    Account.EVAL: args.legacy_eval_slots,
-                                },
-                                lease=None if args.dry_run else admission,
+                            ownership = (
+                                ControllerOwnership(str(parent))
+                                if args.dry_run
+                                else claim_controller(client, regional, parent, args.takeover_from, admission, directory)
                             )
+                            if ownership is not None and str(parent) in ownership.retiring:
+                                return True
+                            if ownership is None or ownership.active != str(parent):
+                                if not args.wait_for_controller or args.once:
+                                    raise RuntimeError(
+                                        "A feeder already owns this region. Use --takeover-from to transfer admissions."
+                                    )
+                                logger.info("Waiting for regional controller ownership")
+                                delay = CONTROLLER_LOCK_RETRY
+                            else:
+                                run_pass(
+                                    client,
+                                    log,
+                                    read_approved_fleet(config, shared),
+                                    routes,
+                                    directory,
+                                    rate_window,
+                                    saturation,
+                                    dry_run=args.dry_run,
+                                    cluster=args.cluster,
+                                    parent=parent,
+                                    retiring=ownership.retiring,
+                                    shared=shared,
+                                    source_selection=source_selection,
+                                    legacy_reserved={
+                                        Account.RL: args.legacy_rl_slots,
+                                        Account.DATA: args.legacy_data_slots,
+                                        Account.EVAL: args.legacy_eval_slots,
+                                    },
+                                    lease=None if args.dry_run else admission,
+                                )
                     finally:
                         if not args.dry_run:
                             admission.release()
@@ -888,6 +1026,11 @@ def run_controller(
                 if error.code in AUTH_ERRORS or args.once:
                     raise
                 logger.warning("Feeder Iris/Finelog request failed (%s)", error.code)
+            except LeaseLostError:
+                if args.once:
+                    raise
+                logger.warning("Feeder admission ownership changed during this pass")
+                delay = CONTROLLER_LOCK_RETRY
             except (InventoryChangedError, DaytonaConnectionError):
                 if args.once:
                     raise
@@ -897,12 +1040,12 @@ def run_controller(
                     raise
                 logger.warning("Feeder could not reach Hublot")
             if args.once:
-                return
-            time.sleep(delay)
+                return False
+            wait_for_pass_or_handoff(regional, parent, delay)
 
     try:
-        with regional_lease(shared / args.cluster, dry_run=args.dry_run, wait=args.wait_for_controller):
-            loop()
+        if loop():
+            drain_controller(client, config, parent, directory)
     finally:
         log.close()
         telemetry.shutdown()
@@ -927,12 +1070,19 @@ def main() -> None:
     parser.add_argument(
         "--wait-for-controller", action="store_true", help="Wait for a previous regional controller lease to clear."
     )
+    parser.add_argument("--takeover-from", help="Transfer regional admissions from this feeder controller root.")
     parser.add_argument("--legacy-rl-slots", type=int, default=0)
     parser.add_argument("--legacy-data-slots", type=int, default=0)
     parser.add_argument("--legacy-eval-slots", type=int, default=0)
     parser.add_argument("--hublot-only", action="store_true", help="Sample Hublot without taking claimant routes.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
+    if args.takeover_from:
+        predecessor = JobName.from_string(args.takeover_from)
+        if not predecessor.is_root or not args.takeover_from.startswith(f"/{OWNER}/feeder-"):
+            parser.error("Use an exact feeder controller root for --takeover-from")
+        if any((args.dry_run, args.once, args.hublot_only, args.publish_fleet, args.handoff_188, args.handoff_rl)):
+            parser.error("Use --takeover-from on a standing feeder controller")
     if min(args.legacy_rl_slots, args.legacy_data_slots, args.legacy_eval_slots) < 0:
         parser.error("Legacy reservations must be nonnegative")
     if args.interval <= 0:

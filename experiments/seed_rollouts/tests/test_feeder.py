@@ -10,6 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from iris.cluster.types import JobName
+from iris.resources.state import JobState
 from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
 from rigging.filesystem import distributed_lock
 from rigging.filesystem.storage_path import StoragePath
@@ -335,6 +336,58 @@ def test_source_priority_falls_back_when_the_earlier_pool_is_leased(tmp_path):
     assert earlier is not None and earlier.shard_id == "math"
     fallback = queue.claim_next(owner="feeder-second", priority=priority)
     assert fallback is not None and fallback.shard_id == "spreadsheet"
+
+
+def test_controller_handoff_keeps_existing_claims_and_bypasses_the_legacy_lease(tmp_path, monkeypatch):
+    directory = StoragePath(str(tmp_path))
+    old = JobName.from_string("/benfeuer/feeder-outgoing")
+    new = JobName.from_string("/benfeuer/feeder-incoming")
+    client = Mock()
+    client.job_state.return_value = JobState.RUNNING
+    record = Mock()
+    monkeypatch.setattr(feeder, "record", record)
+    admission = distributed_lock.create_lock(str(directory / "admission.json"))
+    assert admission.try_acquire()
+    first = feeder.claim_controller(client, directory, old, None, admission, directory)
+    assert first == feeder.ControllerOwnership(str(old))
+    legacy = distributed_lock.create_lock(str(directory / "controller.json"))
+    assert legacy.try_acquire()
+
+    queue = TeacherQueue(str(tmp_path / "shared"), "mistral")
+    queue.publish(
+        [{"shard_id": "leased", "task_keys": ["a"]}, {"shard_id": "unleased", "task_keys": ["b"]}],
+        release="approved",
+        source="approved.parquet",
+    )
+    old_claim = queue.claim_next(owner=str(old))
+    assert old_claim is not None and old_claim.shard_id == "leased"
+    assert feeder.claim_controller(client, directory, new, None, admission, directory) == first
+    with pytest.raises(ValueError, match="expected /benfeuer/feeder-unrelated"):
+        feeder.claim_controller(client, directory, new, "/benfeuer/feeder-unrelated", admission, directory)
+
+    transferred = feeder.claim_controller(client, directory, new, str(old), admission, directory)
+    assert transferred == feeder.ControllerOwnership(str(new), (str(old),))
+    assert feeder.claim_controller(client, directory, old, None, admission, directory) == transferred
+    new_claim = queue.claim_next(owner=str(new))
+    assert new_claim is not None and new_claim.shard_id == "unleased"
+    assert queue.report().claimed == 2
+    record.assert_called_once()
+    legacy.release()
+    admission.release()
+
+
+def test_admission_check_rejects_a_lost_lease(tmp_path):
+    path = str(tmp_path / "admission.json")
+    lease = distributed_lock.create_lock(path, worker_id="outgoing")
+    replacement = distributed_lock.create_lock(path, worker_id="incoming")
+    assert lease.try_acquire()
+    feeder.check_admission(lease)
+    lease.release()
+    assert replacement.try_acquire()
+    with pytest.raises(distributed_lock.LeaseLostError):
+        feeder.check_admission(lease)
+    assert replacement.active_holder_id() == "incoming"
+    replacement.release()
 
 
 def test_controller_reads_the_new_backlog_and_keeps_its_deployed_routes(tmp_path, monkeypatch):
