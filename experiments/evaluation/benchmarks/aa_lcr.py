@@ -98,7 +98,7 @@ def aa_lcr_source() -> RlDataSource[EvaluationCorpusRecipe]:
                     temperature=None,
                     top_p=None,
                     top_k=None,
-                    max_tokens=None,
+                    max_tokens=16_384,
                     stop=(),
                     chat_template_kwargs={"enable_thinking": True},
                 ),
