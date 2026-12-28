@@ -19,18 +19,24 @@ import asyncio
 import json
 import logging
 import os
+import re
+import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from iris.client.client import iris_ctx
 from marin.rollouts import shards
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
 from rigging.filesystem.distributed_lock import default_worker_id
 from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.agents.pi.install import register_pi_bundle
 from shellbox.backends.daytona.connection import Account
 
-from experiments.seed_rollouts.agentic.runner import QueueRow, resolve_endpoint, run_shard_row
+from experiments.seed_rollouts.agentic.runner import PI_INSTALL, QueueRow, resolve_endpoint, run_shard_row
 from experiments.seed_rollouts.agentic.teachers import teachers
 from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
 
@@ -267,6 +273,19 @@ def run_worker(
     return finished
 
 
+def preload_pi_bundle(source: StoragePath, directory: Path) -> None:
+    """Stage a digest-pinned Pi bundle on the claimant before claiming work."""
+    digest = re.fullmatch(r"([0-9a-f]{64})\.tar\.gz", source.name)
+    if digest is None:
+        raise ValueError("Pi bundle object must be named <sha256>.tar.gz")
+    if source.parent.name != PI_INSTALL.key:
+        raise ValueError("Pi bundle object must be stored under the runner's pinned install key")
+    local_path = directory / source.name
+    with source.open("rb") as incoming, local_path.open("wb") as local:
+        shutil.copyfileobj(incoming, local)
+    register_pi_bundle(PI_INSTALL, local_path, digest[1])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--queue-root", required=True, help="Root the shared queue was published to.")
@@ -280,6 +299,7 @@ def main() -> None:
     parser.add_argument("--source-pin", action="append", nargs=3, default=[], metavar=("SOURCE", "REVISION", "PREFIX"))
     parser.add_argument("--coverage-receipt", help="A plan-bound receipt of fully covered shards by teacher.")
     parser.add_argument("--route-stop-marker", help="Drain this route after its handoff marker is published.")
+    parser.add_argument("--pi-bundle", help="Prebuilt Pi bundle URI ending in <install-key>/<sha256>.tar.gz.")
     parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this root.")
     parser.add_argument(
         "--shards-in-flight",
@@ -337,7 +357,10 @@ def main() -> None:
         TeacherQueue(arguments.queue_root, arguments.teacher, worker_id=f"{default_worker_id()}-w{worker}")
         for worker in range(shards_in_flight)
     ]
-    with ThreadPoolExecutor(max_workers=shards_in_flight) as pool:
+    with ExitStack() as resources, ThreadPoolExecutor(max_workers=shards_in_flight) as pool:
+        if arguments.pi_bundle:
+            directory = resources.enter_context(TemporaryDirectory(prefix="seed155-pi-"))
+            preload_pi_bundle(StoragePath(arguments.pi_bundle), Path(directory))
         outcomes = [
             pool.submit(
                 run_worker,

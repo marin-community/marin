@@ -68,6 +68,17 @@ class PiInstall:
         ).hexdigest()[:24]
 
 
+def register_pi_bundle(install: PiInstall, path: Path, sha256: str) -> None:
+    """Use a verified prebuilt bundle for this pin in the current process."""
+    if not _SHA256.fullmatch(sha256):
+        raise ValueError("A prebuilt Pi bundle requires a SHA-256 digest")
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != sha256:
+            raise ValueError("Prebuilt Pi bundle SHA-256 does not match its pin")
+    with _bundle_lock:
+        _bundles[install.key] = path
+
+
 def bundle_tarball(install: PiInstall) -> Path:
     """The cached tarball of ``install``, built on this host on first use.
 

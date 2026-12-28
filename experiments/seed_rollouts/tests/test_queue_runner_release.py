@@ -3,8 +3,49 @@
 
 """The queue runner only offers a mostly-empty shard for retry, and skips a source that cannot start."""
 
+import hashlib
+
+import pytest
+from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.agents.pi import install as pi_install
+
 from experiments.seed_rollouts.agentic import queue_runner
 from experiments.seed_rollouts.agentic.queue_runner import shard_concurrency_for, should_release, should_skip
+
+
+def test_pinned_pi_bundle_is_reused_without_running_the_host_installer(tmp_path, monkeypatch):
+    install = queue_runner.PI_INSTALL
+    register = {}
+    monkeypatch.setattr(pi_install, "_bundles", register)
+    payload = b"build artifact"
+    digest = hashlib.sha256(payload).hexdigest()
+    source = tmp_path / install.key / f"{digest}.tar.gz"
+    source.parent.mkdir()
+    source.write_bytes(payload)
+    destination = tmp_path / "worker"
+    destination.mkdir()
+
+    queue_runner.preload_pi_bundle(StoragePath(str(source)), destination)
+
+    path = pi_install.bundle_tarball(install)
+    assert path.parent == destination
+    assert path.read_bytes() == payload
+
+
+def test_corrupted_pi_bundle_is_rejected_before_caching(tmp_path, monkeypatch):
+    install = queue_runner.PI_INSTALL
+    register = {}
+    monkeypatch.setattr(pi_install, "_bundles", register)
+    source = tmp_path / install.key / f"{'a' * 64}.tar.gz"
+    source.parent.mkdir()
+    source.write_bytes(b"mismatched artifact")
+    destination = tmp_path / "worker"
+    destination.mkdir()
+
+    with pytest.raises(ValueError, match="SHA-256 does not match"):
+        queue_runner.preload_pi_bundle(StoragePath(str(source)), destination)
+
+    assert install.key not in register
 
 
 def test_releases_a_shard_that_wrote_almost_nothing():
