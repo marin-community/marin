@@ -158,6 +158,7 @@ class SourceOrigin(StrEnum):
     """Upstream provider; internal campaigns belong in build_path."""
 
     AI_MO = "AI-MO"
+    AML_HUG = "AmL-hug"
     ASDIV = "ASDiv"
     ALLENAI = "AllenAI"
     ANTHROPIC = "Anthropic"
@@ -179,6 +180,7 @@ class SourceOrigin(StrEnum):
     IMOBENCH = "IMOBench"
     LEGO_X = "Lego-X"
     LITE_CODER = "Lite-Coder"
+    LLM4BINARY = "LLM4Binary"
     LM_EVAL = "lm-eval"
     LIVECODEBENCH = "LiveCodeBench"
     LIVECODEBENCH_PRO = "LiveCodeBench-Pro"
@@ -186,10 +188,12 @@ class SourceOrigin(StrEnum):
     MARIN = "Marin"
     MARIN_COMMUNITY = "marin-community"
     NEMOTRON = "Nemotron"
+    NUPRL = "nuprl"
     NVIDIA = "Nvidia"
     OPEN_R1 = "Open-R1"
     OPENAI = "OpenAI"
     OPENATHENA = "OpenAthena"
+    OPENBMB = "OpenBMB"
     OPENRESEARCHER = "OpenResearcher"
     POLARIS_PROJECT = "POLARIS-Project"
     PRIME_RL = "PRIME-RL"
@@ -216,6 +220,7 @@ class SourceOrigin(StrEnum):
     HAL = "HAL"
     MAI_GYM = "MAI-Gym"
     MIROVERSE = "MiroVerse"
+    MULTILINGUAL_MULTIMODAL_NLP = "Multilingual-Multimodal-NLP"
     OPENGCUA = "OpenGCUA"
     PAFITIS = "pafitis"
     RENAISSANCE_LABS = "RenaissanceLabsEU"
@@ -226,6 +231,7 @@ class SourceOrigin(StrEnum):
     GOED_LM = "GoedelLM"
 
     BAIDU_FRONTIER_RESEARCH = "baidu-frontier-research"
+    BINPREY = "BinPrey"
     BIRDSQL = "birdsql"
     HUGGINGFACEBIO = "HuggingFaceBio"
     HARNESS_HUB = "harness-hub"
@@ -263,6 +269,9 @@ class SourceOrigin(StrEnum):
     FACEBOOK = "facebook"
     OPENSTELLARTEAM = "OpenStellarTeam"
     RICDOMOLM = "ricdomolm"
+    ENVCOMMONS = "EnvCommons"
+    ZHANLI_LI = "Zhanli-Li"
+    WEBUNIVERSE_NSL = "WebUniverse-NSL"
 
 
 class DatasetRelease(CatalogRecord):
