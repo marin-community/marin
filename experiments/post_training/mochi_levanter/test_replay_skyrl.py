@@ -127,6 +127,7 @@ def test_separate_old_scores_keep_learner_drift_distinct_from_rollout_mismatch()
     data = TrainingInputBatch(
         {
             "loss_mask": torch.tensor([[1, 0, 1]]),
+            "response_mask": torch.tensor([[1, 1, 1]]),
             "action_log_probs": torch.tensor([[-2.0, torch.nan, -3.0]]),
             "rollout_logprobs": torch.tensor([[-2.0, torch.nan, -2.0]]),
             "rollout_staleness": torch.tensor([[0, 0, 1]]),

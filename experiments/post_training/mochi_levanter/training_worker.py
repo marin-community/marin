@@ -14,7 +14,7 @@ import torch
 from jax.experimental.multihost_utils import process_allgather
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
-from levanter.utils.jax_utils import barrier_sync
+from levanter.utils.multihost import barrier_sync
 from skyrl_train.telemetry import WORKER_ROLE, process_telemetry
 from skyrl_train.timing_observability import PhaseBreakdown
 
