@@ -11,12 +11,17 @@ from types import SimpleNamespace
 
 sys.path.insert(0, "/tests")
 
+import postgresql_test_utils
+import postgresql_utils
+import single_instance_eval_postgresql
 from logger import NullLogger
 from single_instance_eval_postgresql import evaluate_instance
+from six_gym_pg_transactions import rollback_only_transactions
 
 REWARD_PATH = Path("/logs/verifier/reward.txt")
 SOLUTION_PATH = Path("/workspace/solution.sql")
 TESTS_ROOT = Path("/tests")
+QUERY_MODULES = (postgresql_test_utils, single_instance_eval_postgresql)
 
 
 def _seal_verifier_files() -> None:
@@ -44,7 +49,10 @@ def main() -> None:
         "instance_id": str(meta["instance_id"]),
         "pred_sqls": [solution],
     }
-    result = evaluate_instance(data, SimpleNamespace(mode="pred"), NullLogger())
+    # The evaluation's setup DDL and solution stay inside one rolled-back transaction, so a second
+    # grading run on the same server starts from the template instead of an already-created relation.
+    with rollback_only_transactions(postgresql_utils, *QUERY_MODULES):
+        result = evaluate_instance(data, SimpleNamespace(mode="pred"), NullLogger())
     passed = result.get("status") == "success"
     REWARD_PATH.write_text("1.0\n" if passed else "0.0\n", encoding="utf-8")
 
