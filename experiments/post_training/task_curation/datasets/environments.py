@@ -164,8 +164,9 @@ CHIP_PDK_ROOT = "/opt/pdk"
 """Where the layout family installs the sky130 kit; the declaration's env exports it to the fragment."""
 
 NETLIST_APT = (
-    # Netlist simulation and synthesis, plus the SMT and word-level solvers: what both chip families
-    # share, so an equivalence check of a placed netlist runs in the image that produced it.
+    # Netlist simulation and synthesis, plus z3 and Boolector for SBY: what both chip families
+    # share, so an equivalence check of a placed netlist runs in the image that produced it. Debian
+    # trixie packages no yices2, so SBY's engines are smtbmc over z3 and Boolector.
     "boolector",
     "build-essential",
     "ca-certificates",
@@ -173,7 +174,6 @@ NETLIST_APT = (
     "git",
     "iverilog",
     "verilator",
-    "yices2",
     "yosys",
     "z3",
 )
