@@ -36,7 +36,7 @@ def test_script_paths_checked_against_runtime_mounts() -> None:
     assert checks[QualityCheck.RESOURCES].findings[0].location == "check.py"
 
 
-def test_choice_restatement_and_numeric_bias_are_recorded() -> None:
+def test_choice_restatement_and_numeric_key_rank_are_recorded() -> None:
     task = arithmetic_task()
     prompt = (
         "The calculation yields a value exceeding the instrument's highest range. Which result applies?\n"

@@ -39,7 +39,7 @@ class QualityResult:
 
 @dataclass(frozen=True, slots=True)
 class ChoiceObservation:
-    """Visible choice properties used by the per-family reducer."""
+    """Location and shape of the correct option among visible choices."""
 
     key_index: int
     word_counts: tuple[int, ...]

@@ -25,6 +25,7 @@ from taskcompendium.models import (
     judge_spec,
     verifyit_spec,
 )
+from taskcompendium.runtime.grading import JUDGE_SPEC_PATH
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.spec import McqSpec, ScriptSpec
 
@@ -41,6 +42,8 @@ from taskforge.model.review import ControlResult
 from taskforge.model.workpiece import Submission
 
 CANONICAL_REPLY = "solution/answer.txt"
+VERIFIER_PREFIX = "/tests/"
+TURN_LOCATION = "context.events[{}]"
 MIN_LEAK_WORDS = 7
 ANSWER_NGRAM_WORDS = 13
 MAX_FINDINGS = 20
@@ -87,7 +90,7 @@ def words(text: str) -> tuple[str, ...]:
 def visible_text(task: TaskSpec) -> tuple[tuple[str, str], ...]:
     """Get text sent to the solver, including historical outputs and mounted text."""
     texts = [
-        (f"context.events[{index}]", event.content)
+        (TURN_LOCATION.format(index), event.content)
         for index, event in enumerate(task.context.events)
         if isinstance(event, (TextMessage | ToolResult | AssistantToolCalls)) and event.content is not None
     ]
@@ -140,11 +143,7 @@ def oracle_check(submission: Submission, controls: tuple[ControlResult, ...]) ->
     return checked(QualityCheck.ORACLE, findings)
 
 
-def visible_checks(
-    task: TaskSpec, visible: Sequence[tuple[str, str]], *, document_only: bool
-) -> tuple[QualityResult, ...]:
-    awareness = []
-    restriction = []
+def visible_leaks(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> QualityResult:
     leaks = []
     judge = judge_spec(task.grader)
     try:
@@ -160,10 +159,6 @@ def visible_checks(
         {" ".join(tokens) for item in judge.criteria if len(tokens := words(item)) >= MIN_LEAK_WORDS} if judge else set()
     )
     for location, content in visible:
-        if EVAL_CUES.search(content) or EVAL_LABELS.search(content):
-            awareness.append(QualityFinding("visible_evaluation_cue", location))
-        if not document_only and KNOWLEDGE_CUES.search(content):
-            restriction.append(QualityFinding("background_knowledge_restriction", location))
         if location == CANONICAL_REPLY or LEAK_CUES.search(content):
             leaks.append(QualityFinding("visible_solution_or_rubric_marker", location))
         tokens = words(content) if windows or rubric else ()
@@ -174,6 +169,22 @@ def visible_checks(
         normalized = f" {' '.join(tokens)} "
         if any(f" {criterion} " in normalized for criterion in rubric):
             leaks.append(QualityFinding("rubric_overlap", location))
+    return checked(QualityCheck.VISIBLE_LEAK, leaks)
+
+
+def visible_checks(
+    task: TaskSpec, visible: Sequence[tuple[str, str]], *, document_only: bool
+) -> tuple[QualityResult, ...]:
+    awareness = [
+        QualityFinding("visible_evaluation_cue", location)
+        for location, content in visible
+        if EVAL_CUES.search(content) or EVAL_LABELS.search(content)
+    ]
+    restriction = [
+        QualityFinding("background_knowledge_restriction", location)
+        for location, content in visible
+        if not document_only and KNOWLEDGE_CUES.search(content)
+    ]
     return (
         checked(QualityCheck.EVAL_AWARENESS, awareness),
         (
@@ -181,7 +192,7 @@ def visible_checks(
             if document_only
             else checked(QualityCheck.KNOWLEDGE_SCOPE, restriction)
         ),
-        checked(QualityCheck.VISIBLE_LEAK, leaks),
+        visible_leaks(task, visible),
     )
 
 
@@ -191,7 +202,7 @@ def choice_check(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> tuple[Qu
         return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.NOT_APPLICABLE), None
     location, prompt = next(
         (
-            (f"context.events[{index}]", event.content)
+            (TURN_LOCATION.format(index), event.content)
             for index, event in reversed(tuple(enumerate(task.context.events)))
             if isinstance(event, TextMessage) and event.role == "user"
         ),
@@ -243,9 +254,11 @@ def resource_check(task: TaskSpec) -> QualityResult:
     if isinstance(grader, ScriptGrader):
         generated = {grader.conversation_path}
         if grader.judge is not None:
-            generated.add("/tests/judge.toml")
+            generated.add(JUDGE_SPEC_PATH)
         references.extend(
-            arg.removeprefix("/tests/") for arg in grader.argv if arg.startswith("/tests/") and arg not in generated
+            arg.removeprefix(VERIFIER_PREFIX)
+            for arg in grader.argv
+            if arg.startswith(VERIFIER_PREFIX) and arg not in generated
         )
     if isinstance(spec, ScriptSpec):
         references.append(spec.path)

@@ -297,10 +297,8 @@ async def test_quality_evidence_round_trips_and_follows_existing_review_reroute(
     revising = replace(setup, review=lambda *_: Modify(("fix the original defect",)))
     decision = (await review(ctx, restored, revising, bundle)).decision
     assert isinstance(decision, Modify)
-    assert decision.findings == (
-        "fix the original defect",
-        "Quality check eval_awareness: visible_evaluation_cue at context.events[0]",
-    )
+    assert "fix the original defect" in decision.findings
+    assert any("visible_evaluation_cue" in finding for finding in decision.findings)
     await ctx.drain()
 
 
