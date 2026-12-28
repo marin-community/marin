@@ -63,7 +63,8 @@ from experiments.seed_rollouts.launch_streams import queue_entrypoint
 
 logger = logging.getLogger(__name__)
 OWNER = "benfeuer"
-CLUSTER_REGIONS = {"cw-rno2a": "RNO2A", "cw-us-east-02a": "US-EAST-02A", "cw-us-west-01a": "US-WEST-01A"}
+RNO_CLUSTER = "cw-rno2a"
+CLUSTER_REGIONS = {RNO_CLUSTER: "RNO2A", "cw-us-east-02a": "US-EAST-02A", "cw-us-west-01a": "US-WEST-01A"}
 HUBLOT_ROUTE = "/benfeuer/hublot-155/hublot-155"
 HUBLOT_ROOT = "/benfeuer/hublot-155-main-overlay"
 HUBLOT_CANONICAL_PREFIX = "/benfeuer/hublot-155-canonical-production-"
@@ -385,7 +386,7 @@ def update_throughput(
 ) -> dict[str, float]:
     """Keep two distinct Hublot refreshes for the fleet's indexed rates."""
     sample = None
-    if cluster == "cw-rno2a":
+    if cluster == RNO_CLUSTER:
         try:
             sample = refresh_hublot(shared, dry_run=dry_run)
         except httpx.HTTPError:
@@ -802,7 +803,7 @@ def run_pass(
         if not dry_run:
             check_admission(lease)
             slots = dict(reserved)
-            if rl_closed and cluster == "cw-rno2a":
+            if rl_closed and cluster == RNO_CLUSTER:
                 slots[Account.RL] = ACCOUNT_LIMITS[Account.RL].regions[DAYTONA_TARGET].cpu
             reservation_path.write_text(json.dumps({"time": now, "slots": slots, "claimants": claimants}))
 
@@ -979,7 +980,7 @@ def run_hublot_sampler(args: argparse.Namespace, shared: StoragePath) -> None:
 def reserve_closed_rl(shared: StoragePath) -> None:
     """Protect older regional deployments that still read the shared slot reservations."""
     capacity = ACCOUNT_LIMITS[Account.RL].regions[DAYTONA_TARGET].cpu
-    reservation = shared / "reservations" / "cw-rno2a.json"
+    reservation = shared / "reservations" / f"{RNO_CLUSTER}.json"
     reservation.parent.mkdirs()
     reservation.write_text(json.dumps({"time": int(time.time()), "slots": {Account.RL: capacity}}))
 
@@ -1159,7 +1160,7 @@ def main() -> None:
     configure_coreweave_s3()
     shared = StoragePath(config["log_root"]) / "feeder"
     if args.publish_fleet:
-        if args.cluster != "cw-rno2a" or any(
+        if args.cluster != RNO_CLUSTER or any(
             (args.dry_run, args.route, args.teacher, args.source, args.handoff_188, args.handoff_rl, args.hublot_only)
         ):
             parser.error("Publish the full fleet from RNO2A")
@@ -1170,13 +1171,13 @@ def main() -> None:
             telemetry.shutdown()
         return
     if args.hublot_only:
-        if args.cluster != "cw-rno2a" or args.handoff_188 or args.handoff_rl or args.route or args.teacher:
+        if args.cluster != RNO_CLUSTER or args.handoff_188 or args.handoff_rl or args.route or args.teacher:
             parser.error("Run the Hublot sampler in RNO2A without a route selection or handoff")
         run_hublot_sampler(args, shared)
         return
     iris_telemetry.configure("seed155-feeder")
     if args.handoff_188 or args.handoff_rl:
-        if args.cluster != "cw-rno2a" or args.dry_run or args.teacher or args.route:
+        if args.cluster != RNO_CLUSTER or args.dry_run or args.teacher or args.route:
             parser.error("Run the fleet-wide handoff in RNO2A without dry run or route selection")
         try:
             publish_handoffs(args, shared, fleet_routes)
