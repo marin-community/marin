@@ -123,6 +123,11 @@ class HarrierMix(StrEnum):
     (European-language PDFs, Japanese) raised to half their store share."""
     PROPORTIONAL = "proportional"
     """Every cell at its share of the store in both phases."""
+    OPEN_RECIPE = "open-recipe"
+    """The PreTrainBench #1 (GPT-6.3 Astra seed 1) realized family shares mapped onto the Harrier clusters, one mix
+    for both phases, quality-weighted within each family, synthetic agent transcripts and machine logs dropped."""
+    OPEN_RECIPE_ENGLISH = "open-recipe-english"
+    """``OPEN_RECIPE`` without its multilingual family (c26, c33), the other families renormalized."""
 
 
 # Mixture-audit fixes for HarrierMix.REVISED: cells dropped, (cell, cap on its phase share, cells taking the excess
@@ -191,6 +196,63 @@ def _revised_weights(weights: dict[str, float], available: dict[str, int]) -> di
     return _normalized(out)
 
 
+# Family shares of the PreTrainBench #1 run's realized mix (GPT-6.3 Astra seed 1, run 1211-224447-f179): ClimbMix +
+# DCLM-Edu + FineWeb-Edu + FineWeb is "web"; wiki and books are one "reference" family here.
+_OPEN_RECIPE_FAMILY_SHARES = {
+    "web": 0.5722,
+    "code": 0.1000,
+    "multilingual": 0.0931,
+    "discussion_news": 0.0663,
+    "papers": 0.0598,
+    "reference": 0.0741,
+    "math": 0.0343,
+}
+_OPEN_RECIPE_FAMILIES = {
+    "code": ("c14", "c22", "c32"),
+    "multilingual": ("c26", "c33"),
+    "discussion_news": ("c00", "c06"),
+    "papers": ("c30",),
+    "reference": ("c38",),
+    "math": ("c39",),
+}
+# Synthetic agent transcripts (c13) and machine-emitted logs (c28) have no counterpart in the open recipe.
+_OPEN_RECIPE_DROPPED_CLUSTERS = ("c13", "c28")
+# Sampling rate per quality bucket relative to availability, within each family.
+_OPEN_RECIPE_QUALITY_RATES = (0.0, 0.5, 1.0, 2.0, 3.0)
+_OPEN_RECIPE_MAX_EPOCHS = 4.0
+
+
+def _open_recipe_weights(available: dict[str, int], *, multilingual: bool) -> dict[str, float]:
+    clusters = sorted({cell[:3] for cell in available})
+    tagged = {cluster for members in _OPEN_RECIPE_FAMILIES.values() for cluster in members}
+    families = dict(_OPEN_RECIPE_FAMILIES)
+    families["web"] = tuple(c for c in clusters if c not in tagged and c not in _OPEN_RECIPE_DROPPED_CLUSTERS)
+    shares = dict(_OPEN_RECIPE_FAMILY_SHARES)
+    if not multilingual:
+        del shares["multilingual"]
+    weights = {cell: 0.0 for cell in available}
+    for family, share in shares.items():
+        cells = [cell for cluster in families[family] for cell in _quality_cells(cluster)]
+        raw = {cell: available[cell] * _OPEN_RECIPE_QUALITY_RATES[int(cell[4])] for cell in cells}
+        total = sum(raw.values())
+        weights.update({cell: share * value / total for cell, value in raw.items()})
+    weights = _normalized(weights)
+    # Cap each cell at _OPEN_RECIPE_MAX_EPOCHS over the main+cooldown schedule, spreading the excess over the rest.
+    cap = {cell: _OPEN_RECIPE_MAX_EPOCHS * available[cell] / (PRETRAIN_TOKENS + COOLDOWN_TOKENS) for cell in available}
+    for _ in range(50):
+        over = {cell for cell in weights if weights[cell] > cap[cell] * (1 + 1e-9)}
+        if not over:
+            break
+        excess = sum(weights[cell] - cap[cell] for cell in over)
+        for cell in over:
+            weights[cell] = cap[cell]
+        free = {cell: w for cell, w in weights.items() if w > 0 and cell not in over and w < cap[cell]}
+        free_total = sum(free.values())
+        for cell, w in free.items():
+            weights[cell] += excess * w / free_total
+    return weights
+
+
 def harrier_mix_phase_weights(mix: HarrierMix) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
     """Initial, main and cooldown weights of ``mix``."""
     available = dict(_SPEC.available_tokens)
@@ -204,6 +266,9 @@ def harrier_mix_phase_weights(mix: HarrierMix) -> tuple[dict[str, float], dict[s
     if mix is HarrierMix.PROPORTIONAL:
         proportional = _normalized({cell: float(tokens) for cell, tokens in available.items()})
         return initial, proportional, dict(proportional)
+    if mix in (HarrierMix.OPEN_RECIPE, HarrierMix.OPEN_RECIPE_ENGLISH):
+        weights = _open_recipe_weights(available, multilingual=mix is HarrierMix.OPEN_RECIPE)
+        return initial, weights, dict(weights)
     raise ValueError(f"unknown Harrier mix {mix}")
 
 
