@@ -678,14 +678,16 @@ class GlmClient:
             raise _AttemptFailed(AttemptOutcome.INCOMPLETE_STREAM, "stream lacked finish_reason or usage")
         choice = snapshot.choices[0]
         message = choice.message
+        tool_calls = []
+        for call in message.tool_calls or ():
+            if call.type != "function" or not call.id or call.function is None or not call.function.name:
+                raise _AttemptFailed(AttemptOutcome.STREAM_ERROR, "stream ended with an incomplete function tool call")
+            tool_calls.append(ToolCall(id=call.id, name=call.function.name, arguments=call.function.arguments or ""))
         return _Segment(
             content=message.content or "",
             # The SDK merges deltas as dicts, so vLLM's extra ``reasoning`` field arrives concatenated.
             reasoning=(message.model_extra or {}).get("reasoning") or "",
-            tool_calls=tuple(
-                ToolCall(id=call.id, name=call.function.name, arguments=call.function.arguments or "")
-                for call in message.tool_calls or ()
-            ),
+            tool_calls=tuple(tool_calls),
             finish_reason=FinishReason(choice.finish_reason),
             usage=_usage(snapshot.usage),
             ttft=ttft,
