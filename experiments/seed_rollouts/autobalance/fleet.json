@@ -173,7 +173,7 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-mistral-west-0830",
         "running_per_worker": 16,
-        "concurrency": 6
+        "concurrency": 4
       },
       {
         "name": "mistral-west-188",
