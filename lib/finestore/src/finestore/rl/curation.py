@@ -249,6 +249,9 @@ class SourceOrigin(StrEnum):
     FACEBOOK = "facebook"
     OPENSTELLARTEAM = "OpenStellarTeam"
     RICDOMOLM = "ricdomolm"
+    ENVCOMMONS = "EnvCommons"
+    ZHANLI_LI = "Zhanli-Li"
+    WEBUNIVERSE_NSL = "WebUniverse-NSL"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
