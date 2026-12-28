@@ -64,7 +64,7 @@ ACTIVE_TEACHER_SQL = "teacher NOT IN (" + ", ".join(f"'{teacher}'" for teacher i
 TEACHER_DISPLAY: dict[str, str] = {
     "amazon-ergo-1.0": "Amazon Ergo 1.0",
     "deepseek-v4.1-flash-1214": "DeepSeek V4.1 Flash",
-    "glm-5.3-awq-int4": "GLM-5.3 AWQ",
+    "glm-5.3-awq-int4": "GLM-5.3 AWQ (retired)",
     "hy4-nvfp4-h100": "Tencent Hy4 (retired)",
     "inkling-2-small-h100": "Inkling 2 Small",
     "kimi-k3.1-pro-reap50-h100": "Kimi K3.1 Pro",

@@ -76,7 +76,9 @@ def test_default_eligibility_threshold_is_min_500_or_source_tasks(tmp_path: Path
     assert TEACHER_MATRIX_MIN_TASKS == 500
     store = _make_store(tmp_path)
     large_src = "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL"
-    _insert_shard(store, shard_id="s_500_ds", mode="chat", teacher="deepseek-v4.1-flash-1214", source=large_src, n_tasks=1000)
+    _insert_shard(
+        store, shard_id="s_500_ds", mode="chat", teacher="deepseek-v4.1-flash-1214", source=large_src, n_tasks=1000
+    )
     _insert_shard(store, shard_id="s_500_gm", mode="chat", teacher="glm-5.3-awq-int4", source=large_src, n_tasks=1000)
     rows: list[tuple[str, str, str, str, float | None]] = [
         (f"k:{i}", "deepseek-v4.1-flash-1214", "chat", large_src, 1.0 if i < 300 else 0.0) for i in range(500)
@@ -100,12 +102,18 @@ def test_eligibility_cap_and_distinct_task_counting(tmp_path: Path) -> None:
     small_src = "ByteDance-Seed/BeyondAIME (fuzzed)"
 
     # Large source: 5,000 planned tasks -> threshold capped at min(2000, 5000) = 2000.
-    _insert_shard(store, shard_id="s_l_ds", mode="chat", teacher="deepseek-v4.1-flash-1214", source=large_src, n_tasks=5000)
+    _insert_shard(
+        store, shard_id="s_l_ds", mode="chat", teacher="deepseek-v4.1-flash-1214", source=large_src, n_tasks=5000
+    )
     _insert_shard(store, shard_id="s_l_gm", mode="chat", teacher="glm-5.3-awq-int4", source=large_src, n_tasks=5000)
-    _insert_shard(store, shard_id="s_l_mi", mode="chat", teacher="mistral-5-flash-preview", source=large_src, n_tasks=5000)
+    _insert_shard(
+        store, shard_id="s_l_mi", mode="chat", teacher="mistral-5-flash-preview", source=large_src, n_tasks=5000
+    )
 
     # Small source: 10 planned tasks -> threshold = min(2000, 10) = 10.
-    _insert_shard(store, shard_id="s_s_ds", mode="agentic", teacher="deepseek-v4.1-flash-1214", source=small_src, n_tasks=10)
+    _insert_shard(
+        store, shard_id="s_s_ds", mode="agentic", teacher="deepseek-v4.1-flash-1214", source=small_src, n_tasks=10
+    )
     _insert_shard(store, shard_id="s_s_gm", mode="agentic", teacher="glm-5.3-awq-int4", source=small_src, n_tasks=10)
 
     # Use min_tasks=20 to keep test fast while exercising both capped (5000 -> 20) and uncapped (10 -> 10).
@@ -117,7 +125,7 @@ def test_eligibility_cap_and_distinct_task_counting(tmp_path: Path) -> None:
     for i in range(19):
         rows.append((f"l:{i}", "glm-5.3-awq-int4", "chat", large_src, 1.0))
     rows.append(("l:19", "glm-5.3-awq-int4", "chat", large_src, None))
-    # Mistral on large_src: 15 distinct keys duplicated across chat+agentic (30 rows, only 15 distinct tasks) -> INELIGIBLE
+    # Mistral has 30 rows for 15 distinct tasks, below the eligibility threshold.
     for i in range(15):
         rows.append((f"l:{i}", "mistral-5-flash-preview", "chat", large_src, 1.0))
         rows.append((f"l:{i}", "mistral-5-flash-preview", "agentic", large_src, 1.0))
@@ -158,18 +166,19 @@ def test_eligibility_cap_and_distinct_task_counting(tmp_path: Path) -> None:
 def test_continuous_reward_ci_area_spread_sort_and_retired_teacher(tmp_path: Path) -> None:
     store = _make_store(tmp_path)
     # Two sources in the same area ("Math & Formal Proofs") with different active spreads:
-    # - Goedel v3: DeepSeek 0.90, GLM 0.30 -> spread 0.60
-    # - BeyondAIME: DeepSeek 0.50, GLM 0.40, Hy4 (retired) 1.00 -> active spread 0.10 (Hy4 excluded from active spread/best)
+    # - Goedel v3: DeepSeek 0.90, Mistral 0.30 -> spread 0.60
+    # - BeyondAIME: DeepSeek 0.50, Mistral 0.40, both retired teachers 1.00 -> active spread 0.10
     src_wide = "Goedel v3"
     src_narrow = "ByteDance-Seed/BeyondAIME (fuzzed)"
     src_science = "EnvCommons/ADME"
 
     for sid, t, s in (
         ("w1", "deepseek-v4.1-flash-1214", src_wide),
-        ("w2", "glm-5.3-awq-int4", src_wide),
+        ("w2", "mistral-5-flash-preview", src_wide),
         ("n1", "deepseek-v4.1-flash-1214", src_narrow),
-        ("n2", "glm-5.3-awq-int4", src_narrow),
+        ("n2", "mistral-5-flash-preview", src_narrow),
         ("n3", "hy4-nvfp4-h100", src_narrow),
+        ("n4", "glm-5.3-awq-int4", src_narrow),
         ("a1", "deepseek-v4.1-flash-1214", src_science),
     ):
         _insert_shard(store, shard_id=sid, mode="agentic", teacher=t, source=s, n_tasks=4)
@@ -181,15 +190,16 @@ def test_continuous_reward_ci_area_spread_sort_and_retired_teacher(tmp_path: Pat
 
     for i in range(4):
         rows.append((f"w:{i}", "deepseek-v4.1-flash-1214", "agentic", src_wide, 0.9))
-        rows.append((f"w:{i}", "glm-5.3-awq-int4", "agentic", src_wide, 0.3))
+        rows.append((f"w:{i}", "mistral-5-flash-preview", "agentic", src_wide, 0.3))
         rows.append((f"n:{i}", "deepseek-v4.1-flash-1214", "agentic", src_narrow, 0.5))
-        rows.append((f"n:{i}", "glm-5.3-awq-int4", "agentic", src_narrow, 0.4))
+        rows.append((f"n:{i}", "mistral-5-flash-preview", "agentic", src_narrow, 0.4))
         rows.append((f"n:{i}", "hy4-nvfp4-h100", "agentic", src_narrow, 1.0))
+        rows.append((f"n:{i}", "glm-5.3-awq-int4", "agentic", src_narrow, 1.0))
 
     _insert_rollouts(store, rows)
 
     mat = store.get_teacher_matrix(min_tasks=500)
-    # Math & Formal Proofs comes before Science & Medicine; within Math, Goedel (spread 0.6) precedes BeyondAIME (spread 0.1).
+    # Sort by area, then by descending spread within Math & Formal Proofs.
     ordered_sources = [s["source"] for s in mat["sources"]]
     assert ordered_sources == [src_wide, src_narrow, src_science]
 
@@ -197,7 +207,7 @@ def test_continuous_reward_ci_area_spread_sort_and_retired_teacher(tmp_path: Pat
     assert by_src[src_wide]["spread"] == 0.6
     assert by_src[src_wide]["best_teachers"] == ["deepseek-v4.1-flash-1214"]
 
-    # Retired Hy4 has 1.0 in cells, but active spread/best excludes retired teachers.
+    # The matrix retains historical grades and computes active spread without retired teachers.
     narrow = by_src[src_narrow]
     assert narrow["cells"]["hy4-nvfp4-h100"]["eligible"] is True
     assert narrow["cells"]["hy4-nvfp4-h100"]["mean_reward"] == 1.0
@@ -205,6 +215,9 @@ def test_continuous_reward_ci_area_spread_sort_and_retired_teacher(tmp_path: Pat
     assert narrow["best_teachers"] == ["deepseek-v4.1-flash-1214"]
     hy4_meta = next(t for t in mat["teachers"] if t["teacher"] == "hy4-nvfp4-h100")
     assert hy4_meta["retired"] is True
+    assert narrow["cells"]["glm-5.3-awq-int4"]["mean_reward"] == 1.0
+    glm_meta = next(t for t in mat["teachers"] if t["teacher"] == "glm-5.3-awq-int4")
+    assert glm_meta["retired"] is True
 
     # Verify exact 95% CI on ADME continuous rewards
     adme_cell = by_src[src_science]["cells"]["deepseek-v4.1-flash-1214"]

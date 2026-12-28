@@ -27,19 +27,6 @@
       ],
       "min_replicas": 1,
       "max_replicas": 4
-    },
-    {
-      "teacher": "glm-02a",
-      "model_name": "teacher-glm-5.3-awq-int4",
-      "endpoint": "/serve/teacher-glm-02a",
-      "model_config": "cyankiwi/GLM-5.3-AWQ-INT4.yaml",
-      "cluster": "cw-us-east-02a",
-      "queue": null,
-      "worker_env": [
-        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
-      ],
-      "min_replicas": 1,
-      "max_replicas": 4
     }
   ]
 }
