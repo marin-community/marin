@@ -99,10 +99,12 @@ def _source_slug(source: Source) -> str:
 
 
 def _record_text(record: dict) -> str:
-    text = record.get("text") or record.get("content")
-    if not isinstance(text, str):
+    """The record's text ("" when the text field is empty or null)."""
+    key = "text" if "text" in record else "content"
+    if key not in record:
         raise ValueError(f"no text field in record keys {sorted(record)}")
-    return text
+    text = record[key]
+    return text if isinstance(text, str) else ""
 
 
 def _download_source(output_path: str, family: str, source: Source, target_bytes: int) -> tuple[str, int, int]:
