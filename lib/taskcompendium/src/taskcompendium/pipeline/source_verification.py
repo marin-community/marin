@@ -451,9 +451,9 @@ def gate_source_row(
             "checks": [check.model_dump(mode="json") for check in checks],
             "grader_readiness": grader_readiness(checks).value,
         }
-        status = check_filter_status(checks)
-        if status is not None:
-            filter_status, reasons = status
+        filters = check_filter_status(checks)
+        if filters is not None:
+            filter_status, reasons = filters
             row = {
                 **row,
                 "filter_status": filter_status,
