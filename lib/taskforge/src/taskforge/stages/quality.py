@@ -95,12 +95,17 @@ def visible_text(task: TaskSpec) -> tuple[tuple[str, str], ...]:
         if isinstance(event, (TextMessage | ToolResult | AssistantToolCalls)) and event.content is not None
     ]
     for resource in (*task.resources.all, *task.resources.worker):
+        if resource.path == CANONICAL_REPLY:
+            texts.append((resource.path, ""))
         try:
             content = resource_bytes(resource).decode()
         except UnicodeDecodeError:
             continue
         if "\0" not in content:
-            texts.append((resource.path, content))
+            if resource.path == CANONICAL_REPLY:
+                texts[-1] = (resource.path, content)
+            else:
+                texts.append((resource.path, content))
     return tuple(texts)
 
 
