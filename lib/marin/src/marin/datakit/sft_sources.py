@@ -13,12 +13,7 @@ from marin.datakit.download.agenttrove import agenttrove_chat_normalize_steps
 from marin.datakit.download.calibforge_relay import SOURCE_NAME as CALIBFORGE_RELAY_SOURCE
 from marin.datakit.download.calibforge_relay import calibforge_relay_chat_normalize_steps
 from marin.datakit.download.coderforge import coderforge_chat_normalize_steps
-from marin.datakit.download.commontraces import (
-    EMPTY_AFTER_PURITY_COMMONTRACES_TEACHERS,
-    EXCLUDED_COMMONTRACES_TEACHERS,
-    REGISTERABLE_COMMONTRACES_TEACHERS,
-    commontraces_chat_normalize_steps,
-)
+from marin.datakit.download.commontraces import REGISTERABLE_COMMONTRACES_TEACHERS, commontraces_chat_normalize_steps
 from marin.datakit.download.davinci_dev import davinci_dev_env_native_chat_normalize_steps
 from marin.datakit.download.glm53_compaction import glm53_compaction_chat_normalize_steps
 from marin.datakit.download.glm53_format_following import glm53_format_following_chat_normalize_steps
@@ -77,11 +72,6 @@ _EXCLUDED_CHAT_SOURCES = frozenset(
         # needed to recover it and the served tool definitions.
         "penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-agent-workplace-v2",
         "penfever-traces/qwen35-122b-131k-opencode/selfinstruct-naive-sandboxes-2-verified",
-        # Excluded CommonTraces teachers (proprietary ToS, custom non-permissive
-        # open-weight licenses, or missing/ambiguous/synthetic model identity), plus
-        # permissive teachers whose indexed traces are 100% multi-model mixed.
-        *(spec.source_name for spec in EXCLUDED_COMMONTRACES_TEACHERS.values()),
-        *(spec.source_name for spec in EMPTY_AFTER_PURITY_COMMONTRACES_TEACHERS.values()),
     }
 )
 _ChatSourceRow = tuple[str, Callable[[], tuple[StepSpec, ...]]]

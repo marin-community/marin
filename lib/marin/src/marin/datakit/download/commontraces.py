@@ -4,17 +4,17 @@
 """CommonTraces (commontraces.org) teacher catalog and per-teacher SFT chat ingestion.
 
 Every trace on commontraces.org is published under CC0-1.0 by its contributor, but
-commontraces.org/terms section 4 makes clear that model-provider terms still govern
-reuse. This module maintains the complete teacher-level license catalog for the
-pinned index snapshot:
+commontraces.org/terms section 4 leaves each model provider's terms in force. This module
+maps each raw snapshot ``model`` string onto the model-license record in
+:mod:`finestore.rl.model_licenses` that governs it, and builds a per-teacher Datakit SFT chat
+source under ``commontraces/<teacher_id>`` only while :func:`check_model_license` passes for SFT
+traces and the snapshot keeps pure single-teacher conversations for that teacher:
 
-- Permissive teachers (unmodified MIT, Apache-2.0, or OpenMDW-1.1 verified on each
-  model's primary Hugging Face repository) are registered as distinct per-teacher
-  Datakit SFT chat sources under ``commontraces/<teacher_id>``.
-- Non-permissive teachers (proprietary API ToS or custom open-weight licenses with
-  commercial/MaaS/distillation/attribution restrictions) and missing/ambiguous/synthetic
-  identifiers are tracked explicitly in :data:`EXCLUDED_COMMONTRACES_TEACHERS` and
-  refused by the download and conversion stages.
+- Weights on the Blue Oak Council permissive list, or OpenMDW, pass automatically.
+- Every other model escalates until a person records one judgment for it against
+  :data:`finestore.rl.model_licenses.MODEL_LICENSE_REGISTRY_ISSUE`. Nothing here decides a
+  model license on its own, and only a recorded denial fails a model; a failing or unresolved
+  model simply has no SFT source.
 """
 
 import gzip
@@ -31,6 +31,8 @@ from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from finestore.rl.licenses import LicenseCheckVerdict
+from finestore.rl.model_licenses import ModelLicenseCheck, ModelUse, check_model_license, find_model_license
 from fray.types import ResourceConfig
 from openai_harmony import Message
 from rigging.filesystem.cluster_config import marin_prefix
@@ -63,6 +65,7 @@ COMMONTRACES_INDEX_URL = "https://files.commontraces.org/exports/index.jsonl.gz"
 COMMONTRACES_INDEX_SHA256 = "7605007c08d12bff07d36c221be9c9e2ff4e5bb291406ee3b7d6d83ff745c8d5"
 COMMONTRACES_SNAPSHOT_RELATIVE = f"raw/commontraces/snapshots/{COMMONTRACES_INDEX_SHA256[:12]}/index.jsonl.gz"
 SOURCE_PREFIX = "commontraces"
+RAW_TRACE_FILE = "traces.parquet"
 TRANSFORM_VERSION = "2026.12.26.1"
 COUNTER_PREFIX = "commontraces/chat"
 _USER_AGENT = "marin-datakit/1.0 (+https://github.com/marin-community/marin)"
@@ -95,627 +98,197 @@ SOURCE_CHAT_SCHEMA = pa.schema(
 )
 
 
-class TeacherLicenseVerdict(StrEnum):
-    """License and snapshot-eligibility verdict for a CommonTraces teacher group."""
+class CommonTracesSnapshotState(StrEnum):
+    """What the sealed snapshot still holds for one teacher once a trace must name one model."""
 
-    PERMISSIVE = "permissive"
-    PERMISSIVE_EMPTY_SNAPSHOT = "permissive-empty-snapshot"
-    EXCLUDED_NON_PERMISSIVE = "excluded-non-permissive"
-    EXCLUDED_LICENSE_MISSING = "excluded-license-missing"
+    PURE_CONVERSATIONS = "pure-conversations"
+    MIXED_ONLY = "mixed-only"
+    UNAUDITED = "unaudited"
+
+
+COMMONTRACES_MODEL_USE = ModelUse.SFT_TRACES
 
 
 @dataclass(frozen=True)
 class CommonTracesTeacherSpec:
-    """Catalog entry for one canonical CommonTraces teacher or excluded group."""
+    """One CommonTraces teacher, named by the model-license record that governs its outputs."""
 
     teacher_id: str
-    display_name: str
-    provider: str
-    verdict: TeacherLicenseVerdict
-    license_id: str
-    hf_repo: str | None
-    hf_revision: str | None
-    evidence_urls: tuple[str, ...]
-    rationale: str
+    snapshot_state: CommonTracesSnapshotState
     rough_token_count_b: float = 0.0
 
     @property
     def source_name(self) -> str:
         return f"{SOURCE_PREFIX}/{self.teacher_id}"
 
+    @property
+    def license_check(self) -> ModelLicenseCheck:
+        """This teacher's model-license verdict for SFT-trace use."""
+        return check_model_license(self.teacher_id, COMMONTRACES_MODEL_USE)
 
-# Complete catalog covering 100% of the 262 distinct raw model strings (12,354 entries)
-# in the pinned snapshot (sha256 7605007c08d1...). Rough token weights record exact
-# Marin-tokenizer training token counts (in billions) from the SFT registration receipts.
+
+# Every teacher identity of the pinned snapshot (sha256 7605007c08d1...), one entry per
+# model-license record the 262 distinct raw ``model`` strings resolve to. ``rough_token_count_b``
+# is the measured Marin-tokenizer training-token weight of each completed SFT registration
+# receipt. A teacher is named by its record id, so its license state never lives here.
 _TEACHER_SPECS: tuple[CommonTracesTeacherSpec, ...] = (
-    # --- Permissive teachers (unmodified MIT, Apache-2.0, OpenMDW-1.1) ---
+    # Teachers whose indexed traces keep pure single-teacher conversations.
     CommonTracesTeacherSpec(
         teacher_id="deepseek-v4.1-flash",
-        display_name="DeepSeek-V4.1-Flash",
-        provider="DeepSeek",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="MIT",
-        hf_repo="deepseek-ai/DeepSeek-V4.1-Flash",
-        hf_revision="314113f8a7dadb388215396ba5fbee2c610a04d6",
-        evidence_urls=(
-            "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/LICENSE",
-            "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/blob/main/LICENSE",
-            "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/main/LICENSE",
-        ),
-        rationale=(
-            "Unmodified MIT License in primary HF repos (DeepSeek-V4.1-Flash, -1214, -1017); "
-            "excludes unversioned deepseek-flash and auto/* router entries."
-        ),
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.051273,
     ),
     CommonTracesTeacherSpec(
         teacher_id="deepseek-v4-flash",
-        display_name="DeepSeek-V4-Flash",
-        provider="DeepSeek",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="MIT",
-        hf_repo="deepseek-ai/DeepSeek-V4-Flash",
-        hf_revision="60d8d70770c6776ff598c94bb586a859a38244f1",
-        evidence_urls=(
-            "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash/blob/main/LICENSE",
-            "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731/blob/main/LICENSE",
-        ),
-        rationale="Unmodified MIT License in primary HF repos (DeepSeek-V4-Flash, -0731).",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000671,
     ),
     CommonTracesTeacherSpec(
         teacher_id="deepseek-v4-pro",
-        display_name="DeepSeek-V4-Pro",
-        provider="DeepSeek",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="MIT",
-        hf_repo="deepseek-ai/DeepSeek-V4-Pro",
-        hf_revision="b5968e9190ef611bbf34a7229255be88a0e937c1",
-        evidence_urls=(
-            "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/main/LICENSE",
-            "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro-0813/blob/main/LICENSE",
-        ),
-        rationale="Unmodified MIT License in primary HF repos (DeepSeek-V4-Pro, -0813).",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000534,
     ),
     CommonTracesTeacherSpec(
         teacher_id="qwen4-35b-a3b",
-        display_name="Qwen4-35B-A3B",
-        provider="Alibaba Qwen",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="Apache-2.0",
-        hf_repo="Qwen/Qwen4-35B-A3B",
-        hf_revision="c93e56b88723044caa5fb44d752795e41f7a0cc8",
-        evidence_urls=("https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/LICENSE",),
-        rationale=(
-            "Unmodified Apache-2.0 License in primary HF repo Qwen/Qwen4-35B-A3B "
-            "(includes context-length and W8A16 serving presets)."
-        ),
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.039561,
     ),
     CommonTracesTeacherSpec(
         teacher_id="qwen3.8-27b",
-        display_name="Qwen3.8-27B",
-        provider="Alibaba Qwen",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="Apache-2.0",
-        hf_repo="Qwen/Qwen3.8-27B",
-        hf_revision="37561816e66b5b9153b1b64c10968c18c1e6f4a0",
-        evidence_urls=("https://huggingface.co/Qwen/Qwen3.8-27B/blob/main/LICENSE",),
-        rationale=(
-            "Unmodified Apache-2.0 License in primary HF repo Qwen/Qwen3.8-27B "
-            "(includes NVFP4 and context-length presets; excludes ambiguous aliases)."
-        ),
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.001099,
     ),
     CommonTracesTeacherSpec(
         teacher_id="qwen3.6-27b",
-        display_name="Qwen3.6-27B",
-        provider="Alibaba Qwen",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="Apache-2.0",
-        hf_repo="Qwen/Qwen3.6-27B",
-        hf_revision="1cda14dd71a3f47115850eb790f416f165da1cb5",
-        evidence_urls=("https://huggingface.co/Qwen/Qwen3.6-27B/blob/main/LICENSE",),
-        rationale="Unmodified Apache-2.0 License in primary HF repo Qwen/Qwen3.6-27B (AWQ quant).",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000083,
     ),
     CommonTracesTeacherSpec(
         teacher_id="qwen3.5-9b",
-        display_name="Qwen3.5-9B",
-        provider="Alibaba Qwen",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="Apache-2.0",
-        hf_repo="Qwen/Qwen3.5-9B",
-        hf_revision="c202236235762e1c871ad0ccb60c8ee5ba337b9a",
-        evidence_urls=("https://huggingface.co/Qwen/Qwen3.5-9B/blob/main/LICENSE",),
-        rationale="Unmodified Apache-2.0 License in primary HF repo Qwen/Qwen3.5-9B.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000015,
     ),
     CommonTracesTeacherSpec(
         teacher_id="glm-5.2",
-        display_name="GLM-5.2",
-        provider="Z.AI (Zhipu AI)",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="MIT",
-        hf_repo="zai-org/GLM-5.2",
-        hf_revision="cf457fa734ab149ffef225f80893eb38c6ff5cdc",
-        evidence_urls=("https://huggingface.co/zai-org/GLM-5.2/blob/main/LICENSE",),
-        rationale="Unmodified MIT License in primary HF repo zai-org/GLM-5.2; excludes auto/glm-5.2.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.002191,
     ),
     CommonTracesTeacherSpec(
         teacher_id="glm-5.3-flash",
-        display_name="GLM-5.3-Flash",
-        provider="Z.AI (Zhipu AI)",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="MIT",
-        hf_repo="zai-org/GLM-5.3-Flash",
-        hf_revision="46a050bec13002ad29ee795c16e61cf4fa3c4a9c",
-        evidence_urls=("https://huggingface.co/zai-org/GLM-5.3-Flash/blob/main/LICENSE",),
-        rationale="Unmodified MIT License in primary HF repo zai-org/GLM-5.3-Flash.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.001852,
     ),
     CommonTracesTeacherSpec(
         teacher_id="glm-4.7",
-        display_name="GLM-4.7",
-        provider="Z.AI (Zhipu AI)",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="MIT",
-        hf_repo="zai-org/GLM-4.7",
-        hf_revision="602d01efcdd332c5238ca4bcede555defbe83eb7",
-        evidence_urls=("https://huggingface.co/zai-org/GLM-4.7/blob/main/README.md",),
-        rationale="Unmodified MIT License declared in primary HF model card zai-org/GLM-4.7.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000040,
     ),
     CommonTracesTeacherSpec(
         teacher_id="glm-4.7-flash",
-        display_name="GLM-4.7-Flash",
-        provider="Z.AI (Zhipu AI)",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="MIT",
-        hf_repo="zai-org/GLM-4.7-Flash",
-        hf_revision="7dd20894a642a0aa287e9827cb1a1f7f91386b67",
-        evidence_urls=("https://huggingface.co/zai-org/GLM-4.7-Flash/blob/main/README.md",),
-        rationale="Unmodified MIT License declared in primary HF model card zai-org/GLM-4.7-Flash.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000033,
     ),
     CommonTracesTeacherSpec(
         teacher_id="inkling-2-small",
-        display_name="Inkling-2-Small",
-        provider="Thinking Machines Lab",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="Apache-2.0",
-        hf_repo="thinkingmachines/Inkling-2-Small",
-        hf_revision="885d78bfca61a7e9a498e33cfa7ad35850533b8c",
-        evidence_urls=("https://huggingface.co/thinkingmachines/Inkling-2-Small/blob/main/README.md",),
-        rationale="Unmodified Apache-2.0 License declared in primary HF model card thinkingmachines/Inkling-2-Small.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000498,
     ),
     CommonTracesTeacherSpec(
         teacher_id="inkling-2-mini",
-        display_name="Inkling-2-Mini",
-        provider="Thinking Machines Lab",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="Apache-2.0",
-        hf_repo="thinkingmachines/Inkling-2-Mini",
-        hf_revision="5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
-        evidence_urls=("https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/main/README.md",),
-        rationale="Unmodified Apache-2.0 License declared in primary HF model card thinkingmachines/Inkling-2-Mini.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000040,
     ),
     CommonTracesTeacherSpec(
-        teacher_id="inkling",
-        display_name="Inkling",
-        provider="Thinking Machines Lab",
-        verdict=TeacherLicenseVerdict.PERMISSIVE_EMPTY_SNAPSHOT,
-        license_id="Apache-2.0",
-        hf_repo="thinkingmachines/Inkling",
-        hf_revision="828496eeae4c243ff1a22f7f28ff83694f2f7bc9",
-        evidence_urls=("https://huggingface.co/thinkingmachines/Inkling/blob/main/README.md",),
-        rationale=(
-            "Unmodified Apache-2.0 License declared in primary HF model card thinkingmachines/Inkling; "
-            "not registered in SFT sources for this snapshot because its single trace mixes z-ai/glm-5.2 turns "
-            "(0 pure single-teacher conversations)."
-        ),
-        rough_token_count_b=0.0,
-    ),
-    CommonTracesTeacherSpec(
         teacher_id="muse-glimmer-1.5-30b",
-        display_name="Muse-Glimmer-1.5-30B",
-        provider="Meta",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="Apache-2.0",
-        hf_repo="meta-models/Muse-Glimmer-1.5-30B",
-        hf_revision="4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa",
-        evidence_urls=("https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/LICENSE",),
-        rationale="Unmodified Apache-2.0 License in primary HF repo meta-models/Muse-Glimmer-1.5-30B.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000476,
     ),
     CommonTracesTeacherSpec(
         teacher_id="nex-n2.6",
-        display_name="Nex-N2.6",
-        provider="Nex-AGI",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="Apache-2.0",
-        hf_repo="nex-agi/Nex-N2.6",
-        hf_revision="987472298e7867721576ac49a253a6f5b526013e",
-        evidence_urls=("https://huggingface.co/nex-agi/Nex-N2.6/blob/main/README.md",),
-        rationale="Unmodified Apache-2.0 License declared in primary HF model card nex-agi/Nex-N2.6.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000032,
     ),
     CommonTracesTeacherSpec(
-        teacher_id="dots3-note-prev",
-        display_name="dots3-note-prev",
-        provider="Dots Studio",
-        verdict=TeacherLicenseVerdict.PERMISSIVE_EMPTY_SNAPSHOT,
-        license_id="Apache-2.0",
-        hf_repo="dots-studio/dots3-note-prev",
-        hf_revision="1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b",
-        evidence_urls=("https://huggingface.co/dots-studio/dots3-note-prev/blob/main/LICENSE",),
-        rationale=(
-            "Unmodified Apache-2.0 License in primary HF repo dots-studio/dots3-note-prev; "
-            "not registered in SFT sources for this snapshot because all 3 indexed traces mix other models "
-            "(glm-5.2, deepseek-v4-flash, qwen3.8-27b-anth; 0 pure single-teacher conversations)."
-        ),
-        rough_token_count_b=0.0,
-    ),
-    CommonTracesTeacherSpec(
         teacher_id="xing4.1-preview",
-        display_name="Xing4.1-Preview",
-        provider="China Telecom AI (XingChen-AGI)",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="Apache-2.0",
-        hf_repo="XingChen-AGI/Xing4.1-Preview",
-        hf_revision="0b056837dd19d4348e8d71395b340e7af0236382",
-        evidence_urls=("https://huggingface.co/XingChen-AGI/Xing4.1-Preview/blob/main/LICENSE",),
-        rationale="Unmodified Apache-2.0 License in primary HF repo XingChen-AGI/Xing4.1-Preview.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000232,
     ),
     CommonTracesTeacherSpec(
         teacher_id="nemotron-3.5-super-vl",
-        display_name="NVIDIA-Nemotron-3.5-Super-VL",
-        provider="NVIDIA",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="OpenMDW-1.1",
-        hf_repo="nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16",
-        hf_revision="fb0ee0bc6b3f70342afd8d84cb80dbadbaa8a1fe",
-        evidence_urls=(
-            "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16/blob/main/README.md",
-            "https://openmdw.ai/license/1-1/",
-        ),
-        rationale="OpenMDW-1.1 License declared in primary HF model card.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000024,
     ),
     CommonTracesTeacherSpec(
         teacher_id="nemotron-3.5-lightning",
-        display_name="NVIDIA-Nemotron-3.5-Lightning",
-        provider="NVIDIA",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="OpenMDW-1.1",
-        hf_repo="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
-        hf_revision="a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
-        evidence_urls=(
-            "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/blob/main/README.md",
-            "https://openmdw.ai/license/1-1/",
-        ),
-        rationale="OpenMDW-1.1 License declared in primary HF model card.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000028,
     ),
     CommonTracesTeacherSpec(
         teacher_id="mimo-v2.6-pro",
-        display_name="MiMo-V2.6-Pro",
-        provider="Xiaomi MiMo",
-        verdict=TeacherLicenseVerdict.PERMISSIVE,
-        license_id="MIT",
-        hf_repo="XiaomiMiMo/MiMo-V2.6-Pro-RL",
-        hf_revision="c8cea722e6b03e0358b9e0ae3684b6d9c6fa01e8",
-        evidence_urls=("https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Pro-RL/blob/main/README.md",),
-        rationale="Unmodified MIT License declared in primary HF model card XiaomiMiMo/MiMo-V2.6-Pro-RL.",
+        snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS,
         rough_token_count_b=0.000012,
     ),
-    # --- Excluded: proprietary / closed API ToS ---
+    # Teachers whose every indexed trace switches models mid-conversation, so nothing survives.
+    CommonTracesTeacherSpec(teacher_id="inkling", snapshot_state=CommonTracesSnapshotState.MIXED_ONLY),
+    CommonTracesTeacherSpec(teacher_id="dots3-note-prev", snapshot_state=CommonTracesSnapshotState.MIXED_ONLY),
+    # Identities whose purity is not audited because their model license is still unresolved.
+    CommonTracesTeacherSpec(teacher_id="anthropic-claude", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="openai-gpt-codex", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="google-gemini", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="cursor-composer", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="cognition-devin-swe", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="xai-grok", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="alibaba-qwen-max", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="sensetime-sensenova", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="meta-muse-proprietary", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="subquadratic-savant", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="moonshot-kimi", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="stepfun-step-5", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="zai-glm-5.3-5.4", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="minimax-m2.7-m3-m4", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="qwen3.8-flash-next", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="tencent-hunyuan-hy", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
+    CommonTracesTeacherSpec(teacher_id="mistral-5", snapshot_state=CommonTracesSnapshotState.UNAUDITED),
     CommonTracesTeacherSpec(
-        teacher_id="anthropic-claude",
-        display_name="Anthropic Claude (Opus/Sonnet/Haiku/Fable/Mythos)",
-        provider="Anthropic",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="proprietary-anthropic-tos",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=("https://www.anthropic.com/legal/consumer-terms",),
-        rationale="Proprietary Anthropic Claude models; Anthropic ToS prohibits training competing models on outputs.",
+        teacher_id="excluded-synthetic-placeholder", snapshot_state=CommonTracesSnapshotState.UNAUDITED
     ),
     CommonTracesTeacherSpec(
-        teacher_id="openai-gpt-codex",
-        display_name="OpenAI GPT / Codex (GPT-5.x / GPT-6.x / codex-auto-review)",
-        provider="OpenAI",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="proprietary-openai-tos",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=("https://openai.com/policies/terms-of-use/",),
-        rationale="Proprietary OpenAI GPT/Codex models; OpenAI Terms of Use prohibit developing competing models.",
+        teacher_id="excluded-ambiguous-deepseek-alias", snapshot_state=CommonTracesSnapshotState.UNAUDITED
     ),
     CommonTracesTeacherSpec(
-        teacher_id="google-gemini",
-        display_name="Google Gemini (Gemini 3 / 3.5-3.8 / 4 / Helium)",
-        provider="Google",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="proprietary-google-gemini-tos",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=("https://ai.google.dev/gemini-api/terms",),
-        rationale="Proprietary Google Gemini models; Gemini API Terms prohibit training competing models on outputs.",
+        teacher_id="excluded-ambiguous-glm-alias", snapshot_state=CommonTracesSnapshotState.UNAUDITED
     ),
     CommonTracesTeacherSpec(
-        teacher_id="cursor-composer",
-        display_name="Cursor Composer (composer-1.5 / 2 / 2-fast)",
-        provider="Anysphere (Cursor)",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="proprietary-cursor-tos",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=("https://www.cursor.com/terms-of-service",),
-        rationale="Proprietary Cursor Composer models governed by commercial Cursor ToS.",
+        teacher_id="excluded-ambiguous-qwen-or-finetune", snapshot_state=CommonTracesSnapshotState.UNAUDITED
     ),
     CommonTracesTeacherSpec(
-        teacher_id="cognition-devin-swe",
-        display_name="Cognition Devin SWE-2",
-        provider="Cognition AI",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="proprietary-cognition-tos",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=("https://cognition.ai/terms",),
-        rationale="Proprietary Cognition Devin SWE-2 model with no permissive open-weight grant.",
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="xai-grok",
-        display_name="xAI Grok (grok-bot)",
-        provider="xAI",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="proprietary-xai-tos",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=("https://x.ai/legal/terms-of-service",),
-        rationale="Proprietary xAI Grok endpoint governed by xAI commercial ToS.",
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="alibaba-qwen-max",
-        display_name="Alibaba Qwen Max (qwen3.8-max-preview / qwen4-max)",
-        provider="Alibaba Cloud",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="proprietary-alibaba-qwen-api",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=("https://www.alibabacloud.com/help/en/model-studio/",),
-        rationale="Closed proprietary Qwen Max API models with no open-weight permissive license.",
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="sensetime-sensenova",
-        display_name="SenseTime SenseNova 6.8 Flash Lite",
-        provider="SenseTime",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="proprietary-sensetime-tos",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=("https://platform.sensenova.cn/",),
-        rationale="Closed proprietary SenseNova API model governed by SenseTime commercial ToS.",
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="meta-muse-proprietary",
-        display_name="Meta Muse Spark / Muse Ember",
-        provider="Meta",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="proprietary-meta-muse",
-        hf_repo="meta-models/Muse-Spark-Open-816B-A42B",
-        hf_revision="a604fa753b672b5dca3304d8648cf756120e29db",
-        evidence_urls=("https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B",),
-        rationale=(
-            "Proprietary Meta Model API (Muse Spark/Ember) and gated custom-licensed " "Muse-Spark-Open (license:other)."
-        ),
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="subquadratic-savant",
-        display_name="Subquadratic SubQ Savant 1.4",
-        provider="Subquadratic",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="proprietary-subquadratic-api",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=("https://commontraces.org/download-data",),
-        rationale="Hosted proprietary API model with no permissive open-weight release.",
-    ),
-    # --- Excluded: custom / restricted open-weight licenses ---
-    CommonTracesTeacherSpec(
-        teacher_id="moonshot-kimi",
-        display_name="Moonshot AI Kimi (K2-Thinking / K2.5-K2.7 / K3 / K3.1-Pro / K3.2-Flash)",
-        provider="Moonshot AI",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="custom-kimi-license",
-        hf_repo="moonshotai/Kimi-K3.1-Pro",
-        hf_revision="c51ef0766d2cef8b78c972f97710245f9866c939",
-        evidence_urls=(
-            "https://huggingface.co/moonshotai/Kimi-K3.1-Pro/blob/main/LICENSE",
-            "https://huggingface.co/moonshotai/Kimi-K3/blob/main/LICENSE",
-            "https://huggingface.co/moonshotai/Kimi-K2.5/blob/main/LICENSE",
-        ),
-        rationale=(
-            "Custom non-permissive licenses (license:other): Kimi K3/K3.1-Pro Section 2 requires a separate "
-            "commercial agreement for MaaS >$20M/yr + Section 3 UI attribution; K2/K2.5 Modified MIT carries "
-            "100M MAU/$20M mo UI attribution condition; K3.2-Flash has no permissive grant."
-        ),
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="stepfun-step-5",
-        display_name="StepFun Step-5 / Step-5-Preview",
-        provider="StepFun AI",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="stepfun-model-license-1.0",
-        hf_repo="stepfun-ai/Step-5-Preview",
-        hf_revision="364b3b03fed2477aa0953fe855a2c4c8c48ee3cc",
-        evidence_urls=("https://huggingface.co/stepfun-ai/Step-5-Preview/blob/main/LICENSE.txt",),
-        rationale=(
-            "StepFun Model License 1.0 (license:other): Section 1 deems models trained materially on outputs "
-            "to be Derivative Works; Section 2(c) requires separate commercial license for hardware/MaaS >$20M/yr."
-        ),
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="zai-glm-5.3-5.4",
-        display_name="Z.AI GLM-5.3 / GLM-5.4",
-        provider="Z.AI (Zhipu AI)",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="custom-glm-5.3-5.4-license",
-        hf_repo="zai-org/GLM-5.4",
-        hf_revision="e123c583d8cea643b7fec941d9b4b925a4ca4c2b",
-        evidence_urls=(
-            "https://huggingface.co/zai-org/GLM-5.3/blob/main/LICENSE",
-            "https://huggingface.co/zai-org/GLM-5.4/blob/main/LICENSE",
-        ),
-        rationale="Custom GLM-5.3/5.4 Licenses (license:other): Section 2 requires Z.AI security review for large MaaS.",
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="minimax-m2.7-m3-m4",
-        display_name="MiniMax (M2.7 / M3 / M3.1-Flash / M4)",
-        provider="MiniMax",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="minimax-community-noncommercial",
-        hf_repo="MiniMaxAI/MiniMax-M3",
-        hf_revision="8f11016727d9e05be3ca12d45ce8ad88ccb2bafe",
-        evidence_urls=(
-            "https://huggingface.co/MiniMaxAI/MiniMax-M3/blob/main/LICENSE",
-            "https://huggingface.co/MiniMaxAI/MiniMax-M2.7/blob/main/LICENSE",
-        ),
-        rationale=(
-            "MiniMax Community / Non-Commercial License (license:other): restricts commercial use "
-            "(prior written authorization required) and imposes prohibited-use appendix."
-        ),
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="qwen3.8-flash-next",
-        display_name="Qwen3.8-Flash-Next",
-        provider="Alibaba Qwen",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="qwen-community-license-1.0",
-        hf_repo="Qwen/Qwen3.8-Flash-Next",
-        hf_revision="812d96e10a0dd82b69d749e68693698cf6c36daa",
-        evidence_urls=("https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE",),
-        rationale=(
-            "Qwen Community License 1.0 (license:other): Section 2 requires a separate license for commercial "
-            "MaaS or AI Work Assistant products."
-        ),
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="tencent-hunyuan-hy",
-        display_name="Tencent Hy3 / Hy4-Flash",
-        provider="Tencent",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="tencent-hy-license-1.0",
-        hf_repo="tencent/Hy4-flash",
-        hf_revision="2c4299ecfbd53930f020d0ce4068d6682bf6e41d",
-        evidence_urls=("https://huggingface.co/tencent/Hy4-flash/blob/main/LICENSE",),
-        rationale=(
-            "Tencent Hy License 1.0 (license:other): modified Apache-2.0 with commercial " "MaaS terms in Section 10."
-        ),
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="mistral-5",
-        display_name="Mistral 5 (Mistral5-Nano / mistral-5-flash)",
-        provider="Mistral AI",
-        verdict=TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE,
-        license_id="custom-mistral-5-other",
-        hf_repo="mistralai/NemoChonk-Nano-95B-A7B-Preview",
-        hf_revision="001e8a39c5a0559a4da5683056bcc5547f0a2a18",
-        evidence_urls=("https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview",),
-        rationale="Custom Mistral 5 / NemoChonk preview license (license:other, no Apache-2.0 grant).",
-    ),
-    # --- Excluded: missing / synthetic / ambiguous / unidentified (doubt-means-ban) ---
-    CommonTracesTeacherSpec(
-        teacher_id="excluded-synthetic-placeholder",
-        display_name="Missing / Synthetic / Mixed / Generic Placeholder",
-        provider="Unknown",
-        verdict=TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING,
-        license_id="missing",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=(COMMONTRACES_INDEX_URL,),
-        rationale=(
-            "Model is null, <synthetic>, mixed, default, auto, or 'the requested model'; "
-            "banned under doubt-means-ban."
-        ),
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="excluded-ambiguous-deepseek-alias",
-        display_name="Ambiguous DeepSeek / Cross-Provider Proxy Aliases",
-        provider="Unknown / Proxy",
-        verdict=TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING,
-        license_id="unknown",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=(COMMONTRACES_INDEX_URL,),
-        rationale="Unversioned (deepseek-flash, deepseek_pro), minimax-code/DeepSeek-Flash, or auto/deepseek-* aliases.",
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="excluded-ambiguous-glm-alias",
-        display_name="Ambiguous GLM Aliases (glm-flash, auto/glm-5.2, GLM-5.3-DevEco)",
-        provider="Unknown / Z.AI",
-        verdict=TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING,
-        license_id="unknown",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=(COMMONTRACES_INDEX_URL,),
-        rationale="Unversioned glm-flash, auto-routed auto/glm-5.2, or unverified GLM-5.3-DevEco variant.",
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="excluded-ambiguous-qwen-or-finetune",
-        display_name="Ambiguous Qwen Aliases & Unverified Third-Party Finetunes",
-        provider="Unknown / Third-Party",
-        verdict=TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING,
-        license_id="unknown",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=(COMMONTRACES_INDEX_URL,),
-        rationale="Unversioned/ambiguous Qwen names or unverified third-party finetunes (heretic, Unbound v3).",
-    ),
-    CommonTracesTeacherSpec(
-        teacher_id="excluded-unidentified-stealth-router",
-        display_name="Unidentified Stealth / Router / Preset Endpoints",
-        provider="Unknown / Router",
-        verdict=TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING,
-        license_id="missing",
-        hf_repo=None,
-        hf_revision=None,
-        evidence_urls=(COMMONTRACES_INDEX_URL,),
-        rationale="Stealth codenames, meta-routers, or preset aliases with no verified permissive model identity.",
+        teacher_id="excluded-unidentified-stealth-router", snapshot_state=CommonTracesSnapshotState.UNAUDITED
     ),
 )
-
-_PERMISSIVE_VERDICTS = frozenset({TeacherLicenseVerdict.PERMISSIVE, TeacherLicenseVerdict.PERMISSIVE_EMPTY_SNAPSHOT})
 
 COMMONTRACES_TEACHER_CATALOG: Mapping[str, CommonTracesTeacherSpec] = MappingProxyType(
     {spec.teacher_id: spec for spec in _TEACHER_SPECS}
 )
-PERMISSIVE_COMMONTRACES_TEACHERS: Mapping[str, CommonTracesTeacherSpec] = MappingProxyType(
-    {spec.teacher_id: spec for spec in _TEACHER_SPECS if spec.verdict in _PERMISSIVE_VERDICTS}
-)
+
+
+def commontraces_teacher_is_registerable(spec: CommonTracesTeacherSpec, check: ModelLicenseCheck) -> bool:
+    """Whether a teacher becomes an SFT source: its model license passes and conversations survive."""
+    return (
+        check.verdict is LicenseCheckVerdict.PASS and spec.snapshot_state is CommonTracesSnapshotState.PURE_CONVERSATIONS
+    )
+
+
 REGISTERABLE_COMMONTRACES_TEACHERS: Mapping[str, CommonTracesTeacherSpec] = MappingProxyType(
-    {spec.teacher_id: spec for spec in _TEACHER_SPECS if spec.verdict is TeacherLicenseVerdict.PERMISSIVE}
-)
-EMPTY_AFTER_PURITY_COMMONTRACES_TEACHERS: Mapping[str, CommonTracesTeacherSpec] = MappingProxyType(
-    {spec.teacher_id: spec for spec in _TEACHER_SPECS if spec.verdict is TeacherLicenseVerdict.PERMISSIVE_EMPTY_SNAPSHOT}
-)
-EXCLUDED_COMMONTRACES_TEACHERS: Mapping[str, CommonTracesTeacherSpec] = MappingProxyType(
-    {spec.teacher_id: spec for spec in _TEACHER_SPECS if spec.verdict not in _PERMISSIVE_VERDICTS}
+    {spec.teacher_id: spec for spec in _TEACHER_SPECS if commontraces_teacher_is_registerable(spec, spec.license_check)}
 )
 
-# Exact allowlist mapping verified raw model strings to permissive teacher_ids.
-_PERMISSIVE_RAW_MODEL_MAP: Mapping[str, str] = MappingProxyType(
+# The snapshot's raw ``model`` strings that the shared records do not resolve to their own teacher.
+# These win over record resolution: a router or family string can name a record of its own and still
+# share one registration receipt. A string in neither place resolves through a record's ids and
+# aliases, then falls back to an ambiguous or unidentified identity.
+_RAW_MODEL_TO_TEACHER: Mapping[str, str] = MappingProxyType(
     {
-        # DeepSeek-V4.1-Flash (MIT)
-        "deepseek-v4.1-flash": "deepseek-v4.1-flash",
         "deepseek/deepseek-v4.1-flash": "deepseek-v4.1-flash",
-        "deepseek-v4.1-flash-free": "deepseek-v4.1-flash",
         "deepseek-v4.1-flash-1214": "deepseek-v4.1-flash",
         "june/cn:deepseek-v4.1-flash": "deepseek-v4.1-flash",
         "commandcode/deepseek-deepseek-v4.1-flash": "deepseek-v4.1-flash",
@@ -729,15 +302,7 @@ _PERMISSIVE_RAW_MODEL_MAP: Mapping[str, str] = MappingProxyType(
         "deepseekv4.1-flash-1214": "deepseek-v4.1-flash",
         "deepseek-v4.1-flash-fast": "deepseek-v4.1-flash",
         "dx-1catai/DeepSeek-V4.1-Flash": "deepseek-v4.1-flash",
-        # DeepSeek-V4-Flash (MIT)
-        "deepseek-v4-flash": "deepseek-v4-flash",
-        "deepseek-ai/deepseek-v4-flash": "deepseek-v4-flash",
-        "deepseek-v4-flash-free": "deepseek-v4-flash",
         "deepseek-ai/deepseek-v4-flash-0731": "deepseek-v4-flash",
-        # DeepSeek-V4-Pro (MIT)
-        "deepseek-ai/deepseek-v4-pro-0813": "deepseek-v4-pro",
-        "deepseek-v4-pro": "deepseek-v4-pro",
-        # Qwen4-35B-A3B (Apache-2.0)
         "magpie-ct102/newapi-doescompute/qwen4-35b-a3b-64k": "qwen4-35b-a3b",
         "magpie-ct102/newapi-doescompute/qwen4-35b-a3b-128k": "qwen4-35b-a3b",
         "magpie-ct102/newapi-doescompute/qwen4-35b-a3b-160k": "qwen4-35b-a3b",
@@ -746,59 +311,30 @@ _PERMISSIVE_RAW_MODEL_MAP: Mapping[str, str] = MappingProxyType(
         "magpie-ct102/newapi-doescompute/qwen4-35b-a3b-100k": "qwen4-35b-a3b",
         "magpie-ct102/newapi-doescompute/qwen4-35b-a3b-200k": "qwen4-35b-a3b",
         "magpie-ct102/newapi-doescompute/qwen4-35b-a3b-w8a16": "qwen4-35b-a3b",
-        "Qwen4-35B-A3B": "qwen4-35b-a3b",
-        "qwen/qwen4-35b-a3b": "qwen4-35b-a3b",
-        # Qwen3.8-27B (Apache-2.0)
-        "qwen3.8-27b": "qwen3.8-27b",
-        "swift-qwen3.8-27b-nvfp4": "qwen3.8-27b",
-        "qwen3.8-27b-128k": "qwen3.8-27b",
         "qwen3.8-27b-64k": "qwen3.8-27b",
         "qwen3.8-27b-400k": "qwen3.8-27b",
-        # Qwen3.6-27B (Apache-2.0)
-        "qwen3.6-27b-awq": "qwen3.6-27b",
-        # Qwen3.5-9B (Apache-2.0)
-        "qwen3.5:9b": "qwen3.5-9b",
-        # GLM-5.2 (MIT)
-        "z-ai/glm-5.2": "glm-5.2",
-        "glm-5.2": "glm-5.2",
-        # GLM-5.3-Flash (MIT)
-        "glm-5.3-flash": "glm-5.3-flash",
-        "z-ai/glm-5.3-flash": "glm-5.3-flash",
-        "glm-5.3-flash-free": "glm-5.3-flash",
-        # GLM-4.7 / GLM-4.7-Flash (MIT)
-        "glm-4.7-free": "glm-4.7",
-        "glm-4.7": "glm-4.7",
-        "glm-4.7-flash": "glm-4.7-flash",
-        # Thinking Machines Inkling family (Apache-2.0)
         "inkling-2-small-free": "inkling-2-small",
         "Inkling 2 Mini": "inkling-2-mini",
         "inkling2-mini": "inkling-2-mini",
-        "thinkingmachines/inkling": "inkling",
-        # Meta Muse-Glimmer-1.5-30B (Apache-2.0)
-        "meta/muse-glimmer-1.5-30b": "muse-glimmer-1.5-30b",
-        # Nex-AGI Nex-N2.6 (Apache-2.0)
-        "nex-agi/nex-n2.6": "nex-n2.6",
-        # Dots Studio dots3-note-prev (Apache-2.0)
-        "dots-studio/dots-3-note-preview:free": "dots3-note-prev",
-        # China Telecom Xing4.1-Preview (Apache-2.0)
-        "xing4.1-preview": "xing4.1-preview",
-        # NVIDIA Nemotron 3.5 (OpenMDW-1.1)
-        "nemotron-3.5-super-vl-free": "nemotron-3.5-super-vl",
-        "nemotron-3.5-lightning-free": "nemotron-3.5-lightning",
-        # Xiaomi MiMo-V2.6-Pro (MIT)
-        "xiaomi/mimo-v2.6-pro": "mimo-v2.6-pro",
     }
 )
 
 
 def classify_commontraces_model(raw_model: str | None) -> CommonTracesTeacherSpec:
-    """Classify any raw CommonTraces ``model`` string into its cataloged teacher or excluded group.
+    """Classify any raw CommonTraces ``model`` string into the cataloged teacher it names.
 
-    Permissive classification uses an exact allowlist; everything else maps to a typed
-    excluded group (failing closed to ``excluded-unidentified-stealth-router`` on unknown strings).
+    The snapshot's own strings resolve first through :data:`_RAW_MODEL_TO_TEACHER`, then through
+    the ids and aliases of the shared model-license records. Every other string falls through to
+    the ambiguous, synthetic or unidentified identity whose record carries its own license state,
+    so an unrecognized string never reaches a teacher whose record passes.
     """
-    if raw_model in _PERMISSIVE_RAW_MODEL_MAP:
-        return COMMONTRACES_TEACHER_CATALOG[_PERMISSIVE_RAW_MODEL_MAP[raw_model]]
+    if raw_model is not None:
+        teacher_id = _RAW_MODEL_TO_TEACHER.get(raw_model)
+        if teacher_id is not None:
+            return COMMONTRACES_TEACHER_CATALOG[teacher_id]
+        record = find_model_license(raw_model)
+        if record is not None and record.model_id in COMMONTRACES_TEACHER_CATALOG:
+            return COMMONTRACES_TEACHER_CATALOG[record.model_id]
     if raw_model is None or raw_model in ("<synthetic>", "mixed", "default", "auto", "the requested model"):
         return COMMONTRACES_TEACHER_CATALOG["excluded-synthetic-placeholder"]
     lower = raw_model.lower()
@@ -872,18 +408,32 @@ def _fetch_trace_jsonl(url: str) -> str:
     return payload.decode("utf-8")
 
 
+def _registerable_teacher(teacher_id: str) -> CommonTracesTeacherSpec:
+    """Return the registerable spec for one teacher, or refuse with the state that withholds it."""
+    spec = REGISTERABLE_COMMONTRACES_TEACHERS.get(teacher_id)
+    if spec is not None:
+        return spec
+    cataloged = COMMONTRACES_TEACHER_CATALOG.get(teacher_id)
+    if cataloged is None:
+        raise ValueError(f"No CommonTraces teacher {teacher_id!r} in the pinned snapshot catalog")
+    check = cataloged.license_check
+    raise ValueError(
+        f"CommonTraces teacher {teacher_id!r} is not registerable: model license "
+        f"{check.verdict.value} ({check.rule_id.value}) for {COMMONTRACES_MODEL_USE.value} "
+        f"at {check.evidence_url}; snapshot state {cataloged.snapshot_state.value}"
+    )
+
+
 def download_commontraces_teacher(teacher_id: str, output_path: str) -> dict[str, Any]:
-    """Download all pinned CommonTraces traces for one verified permissive teacher into Parquet."""
-    if teacher_id not in PERMISSIVE_COMMONTRACES_TEACHERS:
-        raise ValueError(f"Refusing to download non-permissive or unknown CommonTraces teacher: {teacher_id!r}")
+    """Download all pinned CommonTraces traces for one registerable teacher into Parquet."""
+    _registerable_teacher(teacher_id)
     index_bytes = _load_pinned_index_bytes()
     selected: list[dict[str, Any]] = []
     for line in gzip.decompress(index_bytes).decode("utf-8").splitlines():
         entry = json.loads(line)
         if entry.get("kind") != "trace":
             continue
-        spec = classify_commontraces_model(entry.get("model"))
-        if spec.verdict is TeacherLicenseVerdict.PERMISSIVE and spec.teacher_id == teacher_id:
+        if classify_commontraces_model(entry.get("model")).teacher_id == teacher_id:
             selected.append(entry)
     if not selected:
         raise ValueError(f"Pinned CommonTraces snapshot has no traces for teacher {teacher_id!r}")
@@ -910,7 +460,7 @@ def download_commontraces_teacher(teacher_id: str, output_path: str) -> dict[str
                 }
             )
     records.sort(key=lambda item: item["id"])
-    destination = StoragePath(prefix_join(output_path, "traces.parquet"))
+    destination = StoragePath(prefix_join(output_path, RAW_TRACE_FILE))
     destination.parent.mkdirs()
     table = pa.Table.from_pylist(records, schema=RAW_TRACE_SCHEMA)
     with destination.open("wb") as stream:
@@ -1040,8 +590,8 @@ def _assistant_matches_teacher(msg: dict[str, Any], *, teacher_id: str, counter_
     msg_model = msg.get("model")
     if isinstance(msg_model, str) and msg_model.strip():
         spec = classify_commontraces_model(msg_model)
-        if spec.verdict not in _PERMISSIVE_VERDICTS or spec.teacher_id != teacher_id:
-            counters.pipeline.update_counter(f"{counter_prefix}/mixed_or_disallowed_teacher_filtered", 1)
+        if spec.teacher_id != teacher_id or spec.license_check.verdict is not LicenseCheckVerdict.PASS:
+            counters.pipeline.update_counter(f"{counter_prefix}/mixed_or_unresolved_model_filtered", 1)
             return False
     return True
 
@@ -1262,7 +812,7 @@ def row_to_chat_doc(row: dict[str, Any], *, teacher_id: str) -> list[dict[str, A
 def transform_chat(input_path: str, output_path: str, *, teacher_id: str) -> ConvertedChatData:
     """Convert downloaded CommonTraces Parquet for one teacher into Harmony chat Parquet."""
     rows = (
-        Dataset.from_list([prefix_join(input_path, "traces.parquet")])
+        Dataset.from_list([prefix_join(input_path, RAW_TRACE_FILE)])
         .flat_map(load_parquet_batched)
         .flat_map(lambda row: row_to_chat_doc(row, teacher_id=teacher_id))
     )
@@ -1279,9 +829,8 @@ def transform_chat(input_path: str, output_path: str, *, teacher_id: str) -> Con
 
 
 def download_commontraces_teacher_step(teacher_id: str) -> StepSpec:
-    """Return the pinned download step for one verified permissive CommonTraces teacher."""
-    if teacher_id not in PERMISSIVE_COMMONTRACES_TEACHERS:
-        raise ValueError(f"Cannot build download step for excluded or unknown teacher: {teacher_id!r}")
+    """Return the pinned download step for one registerable CommonTraces teacher."""
+    _registerable_teacher(teacher_id)
     return StepSpec(
         name=f"raw/{SOURCE_PREFIX}/{teacher_id}",
         fn=lambda output_path: download_commontraces_teacher(teacher_id, output_path),
@@ -1295,8 +844,8 @@ def download_commontraces_teacher_step(teacher_id: str) -> StepSpec:
 
 
 def commontraces_chat_normalize_steps(teacher_id: str) -> tuple[StepSpec, ...]:
-    """Return the conversion and chat-normalization steps for one permissive teacher."""
-    spec = REGISTERABLE_COMMONTRACES_TEACHERS[teacher_id]
+    """Return the conversion and chat-normalization steps for one registerable teacher."""
+    spec = _registerable_teacher(teacher_id)
     download = download_commontraces_teacher_step(teacher_id)
     processed = StepSpec(
         name=f"processed-chat/{spec.source_name}",

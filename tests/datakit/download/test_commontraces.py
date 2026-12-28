@@ -2,11 +2,22 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from finestore.rl.licenses import LicenseCheckVerdict
+from finestore.rl.model_licenses import (
+    MODEL_LICENSE_REGISTRY_ISSUE,
+    ModelLicenseDecision,
+    ModelLicenseRecord,
+    ModelLicenseRule,
+    ModelUse,
+    check_model_license_record,
+    find_model_license,
+)
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.datakit.chat_normalize import ConvertedChatData, _normalize_chat_record, normalize_chat_source
@@ -14,13 +25,13 @@ from marin.datakit.chat_render import render_chat_record
 from marin.datakit.download.commontraces import (
     COMMONTRACES_INDEX_SHA256,
     COMMONTRACES_REPOSITORY,
-    EMPTY_AFTER_PURITY_COMMONTRACES_TEACHERS,
-    EXCLUDED_COMMONTRACES_TEACHERS,
+    COMMONTRACES_TEACHER_CATALOG,
     RAW_TRACE_SCHEMA,
     REGISTERABLE_COMMONTRACES_TEACHERS,
     SOURCE_CHAT_SCHEMA,
-    TeacherLicenseVerdict,
+    CommonTracesSnapshotState,
     classify_commontraces_model,
+    commontraces_teacher_is_registerable,
     download_commontraces_teacher_step,
     row_to_chat_doc,
     transform_chat,
@@ -54,56 +65,111 @@ def _raw_row(
     }
 
 
+def _approved_license_record(model_id: str) -> ModelLicenseRecord:
+    record = find_model_license(model_id)
+    decision = ModelLicenseDecision(
+        approved=True,
+        who="coordinator",
+        when="2026-12-28T00:00:00+00:00",
+        model_id=record.model_id,
+        scope=[ModelUse.SFT_TRACES],
+        rationale="A person recorded one judgment for this model's SFT-trace use.",
+        evidence_urls=["https://example.com/model-terms"],
+        issue_url=MODEL_LICENSE_REGISTRY_ISSUE,
+    )
+    return record.model_copy(update={"decision": decision})
+
+
 @pytest.mark.parametrize(
-    ("raw_model", "expected_teacher", "expected_verdict"),
+    ("raw_model", "expected_teacher"),
     [
-        ("deepseek-v4.1-flash", "deepseek-v4.1-flash", TeacherLicenseVerdict.PERMISSIVE),
-        ("magpie-ct102/newapi-doescompute/qwen4-35b-a3b-128k", "qwen4-35b-a3b", TeacherLicenseVerdict.PERMISSIVE),
-        ("nemotron-3.5-super-vl-free", "nemotron-3.5-super-vl", TeacherLicenseVerdict.PERMISSIVE),
-        ("claude-opus-5-5", "anthropic-claude", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
-        ("gpt-6.3-astra", "openai-gpt-codex", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
-        ("gemini-4-neon-high", "google-gemini", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
-        ("moonshotai/kimi-k3.1-pro", "moonshot-kimi", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
-        ("step-5-preview", "stepfun-step-5", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
-        ("glm-5.4", "zai-glm-5.3-5.4", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
-        ("MiniMax-M3.1-Flash", "minimax-m2.7-m3-m4", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
-        ("Qwen3.8-Flash-Next", "qwen3.8-flash-next", TeacherLicenseVerdict.EXCLUDED_NON_PERMISSIVE),
-        (
-            "magpie-ct102/minimax-code/DeepSeek-Flash",
-            "excluded-ambiguous-deepseek-alias",
-            TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING,
-        ),
-        ("deepseek-flash", "excluded-ambiguous-deepseek-alias", TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING),
-        ("glm-flash", "excluded-ambiguous-glm-alias", TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING),
-        ("<synthetic>", "excluded-synthetic-placeholder", TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING),
-        (None, "excluded-synthetic-placeholder", TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING),
-        (
-            "totally-unknown-new-model",
-            "excluded-unidentified-stealth-router",
-            TeacherLicenseVerdict.EXCLUDED_LICENSE_MISSING,
-        ),
+        ("deepseek-v4.1-flash", "deepseek-v4.1-flash"),
+        ("magpie-ct102/newapi-doescompute/qwen4-35b-a3b-128k", "qwen4-35b-a3b"),
+        ("nemotron-3.5-super-vl-free", "nemotron-3.5-super-vl"),
+        ("claude-opus-5-5", "anthropic-claude"),
+        ("gpt-6.3-astra", "openai-gpt-codex"),
+        ("gemini-4-neon-high", "google-gemini"),
+        ("moonshotai/kimi-k3.1-pro", "moonshot-kimi"),
+        ("step-5-preview", "stepfun-step-5"),
+        ("glm-5.4", "zai-glm-5.3-5.4"),
+        ("MiniMax-M3.1-Flash", "minimax-m2.7-m3-m4"),
+        ("Qwen3.8-Flash-Next", "qwen3.8-flash-next"),
+        ("magpie-ct102/minimax-code/DeepSeek-Flash", "excluded-ambiguous-deepseek-alias"),
+        ("deepseek-flash", "excluded-ambiguous-deepseek-alias"),
+        ("glm-flash", "excluded-ambiguous-glm-alias"),
+        ("<synthetic>", "excluded-synthetic-placeholder"),
+        (None, "excluded-synthetic-placeholder"),
+        ("totally-unknown-new-model", "excluded-unidentified-stealth-router"),
     ],
 )
-def test_classify_commontraces_model_enforces_license_policy(
-    raw_model: str | None,
-    expected_teacher: str,
-    expected_verdict: TeacherLicenseVerdict,
-) -> None:
+def test_each_snapshot_model_string_names_one_licensed_teacher(raw_model: str | None, expected_teacher: str) -> None:
     spec = classify_commontraces_model(raw_model)
     assert spec.teacher_id == expected_teacher
-    assert spec.verdict is expected_verdict
+    assert find_model_license(spec.teacher_id) is not None
 
 
-def test_excluded_teachers_cannot_build_download_steps_or_enter_sft_sources() -> None:
+@pytest.mark.parametrize(
+    ("raw_model", "expected_verdict", "expected_rule"),
+    [
+        ("deepseek-v4.1-flash", LicenseCheckVerdict.PASS, ModelLicenseRule.PERMISSIVE),
+        ("qwen4-35b-a3b", LicenseCheckVerdict.PASS, ModelLicenseRule.PERMISSIVE),
+        ("nemotron-3.5-lightning-free", LicenseCheckVerdict.PASS, ModelLicenseRule.PERMISSIVE),
+        ("claude-opus-5-5", LicenseCheckVerdict.ESCALATE, ModelLicenseRule.UNRESOLVED),
+        ("moonshotai/kimi-k3.1-pro", LicenseCheckVerdict.ESCALATE, ModelLicenseRule.UNRESOLVED),
+        ("glm-flash", LicenseCheckVerdict.ESCALATE, ModelLicenseRule.UNRESOLVED),
+        ("totally-unknown-new-model", LicenseCheckVerdict.ESCALATE, ModelLicenseRule.UNRESOLVED),
+    ],
+)
+def test_each_teacher_verdict_comes_from_its_shared_record(
+    raw_model: str,
+    expected_verdict: LicenseCheckVerdict,
+    expected_rule: ModelLicenseRule,
+) -> None:
+    check = classify_commontraces_model(raw_model).license_check
+    assert (check.verdict, check.rule_id) == (expected_verdict, expected_rule)
+    assert check.use is ModelUse.SFT_TRACES
+
+
+def test_every_withheld_teacher_stays_out_of_the_sft_sources() -> None:
     sources = all_sft_sources()
     for spec in REGISTERABLE_COMMONTRACES_TEACHERS.values():
         assert spec.source_name in sources
-    for spec in EMPTY_AFTER_PURITY_COMMONTRACES_TEACHERS.values():
+    withheld = {
+        teacher_id: spec
+        for teacher_id, spec in COMMONTRACES_TEACHER_CATALOG.items()
+        if teacher_id not in REGISTERABLE_COMMONTRACES_TEACHERS
+    }
+    assert withheld
+    for teacher_id, spec in withheld.items():
         assert spec.source_name not in sources
-    for teacher_id, spec in EXCLUDED_COMMONTRACES_TEACHERS.items():
-        assert spec.source_name not in sources
-        with pytest.raises(ValueError, match="excluded or unknown"):
+        with pytest.raises(ValueError, match="is not registerable"):
             download_commontraces_teacher_step(teacher_id)
+
+
+def test_every_unresolved_teacher_escalates_and_stays_out_of_the_sources() -> None:
+    sources = all_sft_sources()
+    waiting = [
+        spec
+        for spec in COMMONTRACES_TEACHER_CATALOG.values()
+        if spec.license_check.verdict is LicenseCheckVerdict.ESCALATE
+    ]
+    assert waiting
+    for spec in waiting:
+        assert spec.license_check.rule_id is ModelLicenseRule.UNRESOLVED
+        assert spec.teacher_id not in REGISTERABLE_COMMONTRACES_TEACHERS
+        assert spec.source_name not in sources
+    for spec in COMMONTRACES_TEACHER_CATALOG.values():
+        assert spec.license_check.verdict is not LicenseCheckVerdict.FAIL
+
+
+def test_a_recorded_approval_registers_an_escalated_model_on_an_audited_snapshot() -> None:
+    spec = COMMONTRACES_TEACHER_CATALOG["mistral-5"]
+    audited = replace(spec, snapshot_state=CommonTracesSnapshotState.PURE_CONVERSATIONS)
+    approval = check_model_license_record(_approved_license_record("mistral-5"), ModelUse.SFT_TRACES)
+    assert (approval.verdict, approval.rule_id) == (LicenseCheckVerdict.PASS, ModelLicenseRule.RECORDED_APPROVAL)
+    assert commontraces_teacher_is_registerable(audited, approval)
+    assert not commontraces_teacher_is_registerable(audited, spec.license_check)
+    assert not commontraces_teacher_is_registerable(spec, approval)
 
 
 def test_row_to_chat_doc_converts_reasoning_tools_and_renders() -> None:
@@ -164,7 +230,7 @@ def test_row_to_chat_doc_converts_reasoning_tools_and_renders() -> None:
     assert "Aborted prompt" not in rendered
 
 
-def test_row_to_chat_doc_rejects_mixed_or_non_permissive_assistant_turn() -> None:
+def test_row_to_chat_doc_rejects_an_assistant_turn_from_another_model() -> None:
     mixed_trace = _trace_jsonl(
         [
             {"type": "message", "message": {"role": "user", "content": "Fix the bug."}},
@@ -242,7 +308,7 @@ def test_transform_chat_roundtrip_and_registered_download(tmp_path: Path) -> Non
             output_schema=SOURCE_CHAT_SCHEMA,
         )
 
-    assert converted.counters["commontraces/chat/qwen3.8-27b/mixed_or_disallowed_teacher_filtered"] == 1
+    assert converted.counters["commontraces/chat/qwen3.8-27b/mixed_or_unresolved_model_filtered"] == 1
     assert result.counters["normalization"]["normalize_chat/records_validated"] == 1
     rows = [row for path in Path(result.main_output_dir).glob("*.parquet") for row in pq.read_table(path).to_pylist()]
     assert len(rows) == 1
