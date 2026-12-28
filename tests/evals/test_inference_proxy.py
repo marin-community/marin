@@ -432,9 +432,9 @@ def test_inference_endpoint_wait_distinguishes_queued_and_placed_tasks(
         )
 
 
-def test_inference_endpoint_wait_preserves_startup_budget_across_gate_and_requeue(monkeypatch) -> None:
+def test_inference_endpoint_wait_allows_long_gate_and_requeue(monkeypatch) -> None:
     now = 0.0
-    delays = iter((6, 1, 3, 7, 1, 4))
+    delays = iter((15 * 60 * 60, 1, 3, 15 * 60 * 60, 1, 4))
 
     def sleep(_seconds: float) -> None:
         nonlocal now
@@ -487,44 +487,6 @@ def test_inference_endpoint_wait_preserves_startup_budget_across_gate_and_requeu
         "https://inference.example",
         {},
     )
-
-
-def test_inference_endpoint_wait_requeue_preserves_placement_deadline(monkeypatch) -> None:
-    now = 0.0
-    snapshots = iter(
-        (
-            SimpleNamespace(state=TaskState.BUILDING, worker_id="", current_attempt_number=0, attempts=()),
-            SimpleNamespace(
-                state=TaskState.BUILDING,
-                worker_id="",
-                current_attempt_number=0,
-                attempts=(SimpleNamespace(attempt_number=0, worker_id="", node_name="node-a"),),
-            ),
-            SimpleNamespace(state=TaskState.PENDING, worker_id="", current_attempt_number=0, attempts=()),
-        )
-    )
-
-    def sleep(_seconds: float) -> None:
-        nonlocal now
-        now += 6
-
-    monkeypatch.setattr(iris_module, "_ENDPOINT_PLACEMENT_TIMEOUT_SECONDS", 10.0)
-    monkeypatch.setattr(iris_module.time, "monotonic", lambda: now)
-    monkeypatch.setattr(iris_module.time, "sleep", sleep)
-    monkeypatch.setattr(
-        iris_module,
-        "iris_ctx",
-        lambda: SimpleNamespace(
-            client=SimpleNamespace(
-                list_endpoint_instances=lambda _endpoint_name: [],
-                list_tasks=lambda _job_id: [next(snapshots)],
-            )
-        ),
-    )
-    job = cast(JobHandle, _SessionJob(JobStatus.RUNNING))
-
-    with pytest.raises(TimeoutError, match="to be placed"):
-        iris_module._wait_for_endpoint(job, "/serve/inference", timeout_seconds=5)
 
 
 def test_inference_recovery_stops_when_job_becomes_terminal(monkeypatch) -> None:
