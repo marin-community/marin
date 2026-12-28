@@ -102,6 +102,12 @@
             "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-spreadsheet-0032-west-0528/receipt.json"
           },
           {
+            "release": "deepseek-mathtir-west-0956",
+            "source": "math_tir",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-mathtir-west-0956/receipt.json"
+          },
+          {
             "release": "deepseek-spreadsheet-0032-rno-0138",
             "source": "Spreadsheet-RL/Spreadsheet-RL",
             "cluster": "cw-rno2a",
