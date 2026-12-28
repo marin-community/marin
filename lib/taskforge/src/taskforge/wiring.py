@@ -352,6 +352,7 @@ def build_config(
             if policy.setting("band.accept_too_easy", bool)
             else frozenset({BandOutcome.IN_BAND})
         ),
+        signal_only=policy.setting("band.signal_only", bool),
     )
     return TaskforgeConfig(
         policy,

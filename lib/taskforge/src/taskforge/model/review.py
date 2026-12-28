@@ -104,6 +104,7 @@ class BandRules:
     low: float
     high: float
     accepted: frozenset[BandOutcome]
+    signal_only: bool = False
 
     def __post_init__(self) -> None:
         if not 0 <= self.low <= self.high <= 1:
@@ -124,6 +125,13 @@ class TrialResult:
     trial: int
     grade: GradeResult | None
     cause: Cause | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Difficulty:
+    counterpart_pass_rate: float
+    band: BandOutcome
+    measured_trials: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +203,7 @@ class ValidationResult:
     adversary: tuple[AdversaryResult, ...]
     lowering_error: str | None = None
     lowering_cause: Cause | None = None
+    difficulty: Difficulty | None = None
 
 
 @dataclass(frozen=True, slots=True)

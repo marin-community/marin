@@ -352,7 +352,10 @@ async def one(
             status = (
                 fold(tuple(record.event for record in log.records)) if log is not None else Status(terminal=wp.terminal)
             )
-            (workdir / "status.json").write_text(json.dumps(asdict(status)))
+            receipt = asdict(status)
+            if (difficulty := wp.difficulty) is not None:
+                receipt["difficulty"] = {**asdict(difficulty), "band": difficulty.band.name}
+            (workdir / "status.json").write_text(json.dumps(receipt))
             publish(workdir, destination, SNAPSHOT_FILES if log is not None else STATE_FILES)
 
 

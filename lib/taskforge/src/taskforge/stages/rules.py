@@ -17,6 +17,7 @@ from taskforge.model.review import (
     Budget,
     Cause,
     Decision,
+    Difficulty,
     Incomplete,
     Modify,
     Reject,
@@ -29,6 +30,7 @@ from taskforge.model.workpiece import Workpiece
 from taskforge.stages.classify import CAUSE_DECISIONS
 
 NO_CONTROLS = "The task has no controls: add controls that test its grader"
+SOLVER_LIMITS = frozenset({Cause.AGENT_TIMEOUT, Cause.BUDGET_EXHAUSTED, Cause.GENERATION_LIMIT})
 
 
 def passed(grade: GradeResult) -> bool:
@@ -38,6 +40,18 @@ def passed(grade: GradeResult) -> bool:
         return grade.passed
     reward, score_max = grade.reward or 0.0, grade.score_max
     return reward >= score_max or math.isclose(reward, score_max, rel_tol=1e-9, abs_tol=1e-9)
+
+
+def measure_difficulty(solver: tuple[TrialResult, ...], band: BandRules) -> Difficulty | None:
+    """Measure completed solver trials and count solver limits as unsuccessful attempts."""
+    measured = tuple(
+        trial for trial in solver if trial.cause in SOLVER_LIMITS or (trial.cause is None and trial.grade is not None)
+    )
+    if not measured:
+        return None
+    solved = sum(trial.cause is None and trial.grade is not None and passed(trial.grade) for trial in measured)
+    rate = solved / len(measured)
+    return Difficulty(rate, band.place(rate), len(measured))
 
 
 def exhausted_notes(result: ValidationResult) -> tuple[str, ...]:
@@ -54,8 +68,11 @@ def default_review(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
     result = workpiece.evidence[-1]
     decision = assess(result, band)
     if isinstance(decision, Incomplete):
+        limits = SOLVER_LIMITS if band.signal_only else ()
         retryable = [
-            t.cause or (Cause.NO_GRADE if t.grade is None else None) for t in (*result.solver, *result.controls)
+            t.cause or (Cause.NO_GRADE if t.grade is None else None)
+            for t in (*result.solver, *result.controls)
+            if not (isinstance(t, TrialResult) and t.cause in limits)
         ]
         retries = sum(isinstance(item, Retry) for item in workpiece.decisions)
         cause = next((cause for cause in retryable if CAUSE_DECISIONS.get(cause) is Retry), None)
@@ -63,7 +80,7 @@ def default_review(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
             return Retry(cause, retries + 1)
     # A too-easy task gets one hardening round and is then accepted with `accepted_with: too_easy`.
     # If the hardening moved it out of the too-easy band, the pre-hardening submission is restored.
-    if isinstance(decision, Modify) and BandOutcome.TOO_EASY in band.accepted:
+    if not band.signal_only and isinstance(decision, Modify) and BandOutcome.TOO_EASY in band.accepted:
         if workpiece.too_easy_baseline is not None:
             revert = decision.placement is not BandOutcome.TOO_EASY
             reasons = ("accepted_with: too_easy",)
@@ -83,10 +100,11 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     if not result.solver:
         return Incomplete(("Required solver evidence is absent",))
     trials = (*result.solver, *result.controls, *(f for a in result.adversary for f in a.findings))
+    limits = SOLVER_LIMITS if band.signal_only else (Cause.GENERATION_LIMIT,)
     causes = Counter(
         t.cause or (Cause.NO_GRADE if t.grade is None else None)
         for t in trials
-        if not (isinstance(t, TrialResult) and t.cause is Cause.GENERATION_LIMIT)
+        if not (isinstance(t, TrialResult) and t.cause in limits)
     )
     unavailable = tuple(
         f"{count} ungraded trial(s): {cause}"
@@ -143,6 +161,10 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     if unstarted:
         # The setup failure that stopped an adversary normally fails the solver trials too; alone it is incomplete.
         return Incomplete(unstarted)
+    if band.signal_only:
+        difficulty = result.difficulty or measure_difficulty(result.solver, band)
+        assert difficulty is not None
+        return Accept(difficulty.band, exhausted_notes(result))
     if place is BandOutcome.IN_BAND and place in band.accepted:
         return Accept(place, exhausted_notes(result))
     if place is BandOutcome.TOO_EASY:

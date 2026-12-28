@@ -48,6 +48,7 @@ from taskforge.stages.adversary import run_claim
 from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
+from taskforge.stages.rules import measure_difficulty
 from taskforge.stages.summary import task_manifest
 
 NO_PROPOSAL = "None: the task came from another source without one."
@@ -303,11 +304,13 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                     name for name in config.policy.setting("adversary.roster", tuple) for _ in range(attempts_per_brief)
                 )
             ]
+        trials = tuple(trial.result() for trial in solver)
         return Validated(
             ValidationResult(
                 submission.digest,
-                tuple(trial.result() for trial in solver),
+                trials,
                 tuple(control.result() for control in controls),
                 tuple(result.result() for result in adversary),
+                difficulty=measure_difficulty(trials, config.band) if config.band.signal_only else None,
             )
         )

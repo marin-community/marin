@@ -76,7 +76,7 @@ from taskforge.stages.author import author
 from taskforge.stages.classify import grade_cause, replayable_grade
 from taskforge.stages.exits import Decided, Validated
 from taskforge.stages.review import review
-from taskforge.stages.rules import NO_CONTROLS, default_review
+from taskforge.stages.rules import NO_CONTROLS, default_review, measure_difficulty
 from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
 from taskforge.wiring import build_config, install, submit_gate
 
@@ -930,6 +930,34 @@ def test_grader_failure_classification_and_repair(workpiece: Workpiece, failure:
         text in final.session.messages[-1].content
         for text in (finding.claim, "grader failed", grade.diagnostics["stderr"])
     )
+
+
+@pytest.mark.parametrize(
+    "reward,cause,expected_rate,expected_band",
+    [
+        (0.0, None, 0.0, BandOutcome.TOO_HARD),
+        (1.0, None, 1.0, BandOutcome.TOO_EASY),
+        (None, Cause.BUDGET_EXHAUSTED, 0.0, BandOutcome.TOO_HARD),
+        (None, Cause.AGENT_TIMEOUT, 0.0, BandOutcome.TOO_HARD),
+    ],
+)
+def test_difficulty_is_a_signal_with_the_pilot_policy(
+    workpiece: Workpiece,
+    reward: float | None,
+    cause: Cause | None,
+    expected_rate: float,
+    expected_band: BandOutcome,
+) -> None:
+    setup = build_config(load_policy(DEFAULTS_DIR).overlaid({"band.signal_only": True}), "S", ShellboxContext())
+    grade = GradeResult(Outcome.GRADED, reward) if reward is not None else None
+    result = replace(evidence(), solver=(TrialResult(0, grade, cause),))
+    observation = measure_difficulty(result.solver, setup.band)
+    assert observation is not None
+    assert (observation.counterpart_pass_rate, observation.band) == (expected_rate, expected_band)
+    result = replace(result, difficulty=observation)
+    assert isinstance(default_review(workpiece.with_(evidence=(result,)), setup.band, setup.budget), Accept)
+    broken = replace(result, controls=(ControlResult(0, GradeResult(Outcome.GRADED, 0), False),))
+    assert isinstance(default_review(workpiece.with_(evidence=(broken,)), setup.band, setup.budget), Modify)
 
 
 # Pilot 20261108k T: generation_limit was held; the incident report did not identify its workpiece.
