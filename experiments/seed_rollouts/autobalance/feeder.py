@@ -63,7 +63,6 @@ HUBLOT_CANONICAL_PREFIX = "/benfeuer/hublot-155-canonical-production-"
 HANDOFF_188_FILE = "handoff-188.json"
 HANDOFF_RL_FILE = "handoff-rl.json"
 HUBLOT_SAMPLE_FILE = "hublot.json"
-ACCOUNTS = (Account.RL, Account.DATA)
 PROFILE = SandboxProfile(SANDBOX_CPUS, SANDBOX_MEMORY_MB // 1024, SANDBOX_DISK_MB // 1024)
 REFILL_HOURS = 3
 HIGH_KV = 0.90
@@ -96,8 +95,6 @@ class Route:
     running_per_worker: int
     concurrency: int
     handoff: bool = False
-    sandbox_account: str | None = None
-    canary: bool = False
     queue_receipt: str | None = None
 
     @property
@@ -156,8 +153,7 @@ def decide_streams(
     handed_off: bool,
     measured_running_per_worker: float | None = None,
     closed_account_roots: tuple[str, ...] = (),
-    allow_eval: bool = False,
-    account_priority: tuple[Account, ...] = (),
+    account_priority: tuple[Account, ...] = (Account.DATA, Account.EVAL),
 ) -> StreamDecision:
     """Make at most one load adjustment between observations, or drain a handed-off route."""
     if handed_off:
@@ -176,15 +172,9 @@ def decide_streams(
     spare = load.workers * target - load.running
     if spare < route.concurrency / 2:
         return StreamDecision("near_saturation")
-    if route.sandbox_account:
-        accounts = (Account(route.sandbox_account),)
-    elif account_priority:
-        accounts = account_priority
-    elif allow_eval:
-        accounts = (Account.DATA, Account.EVAL)
-    else:
-        accounts = tuple(sorted(ACCOUNTS, key=lambda account: headroom.get(account, 0), reverse=True))
-    account = next((candidate for candidate in accounts if headroom.get(candidate, 0) >= route.concurrency), None)
+    account = next(
+        (candidate for candidate in account_priority if headroom.get(candidate, 0) >= route.concurrency), None
+    )
     if account is None:
         return StreamDecision("daytona_reserve")
     return StreamDecision("spare_serving_capacity", start=account)
@@ -217,11 +207,12 @@ def next_refill(
 
 def queue_candidates(config: dict, route: Route, sources: frozenset[str]) -> tuple[Route, ...]:
     """Reuse existing lease namespaces when an approved pool was already published separately."""
-    pools = config["feeder"]["queues"][route.teacher].get("published_backlog", ())
+    backlog = config["feeder"]["queues"][route.teacher]["backlog"]
     approved = tuple(
         replace(route, name=f"{route.teacher}:{pool['release']}", queue_receipt=pool["receipt"])
-        for pool in pools
-        if pool["cluster"] == route.cluster
+        for pool in backlog
+        if "receipt" in pool
+        and pool["cluster"] == route.cluster
         and pool["receipt"] != route.queue_receipt
         and (not sources or pool["source"] in sources)
     )
@@ -343,20 +334,6 @@ def owned_jobs(jobs: list[JobStatus], route: Route, parent: JobName) -> list[tup
     return sorted(result, key=lambda pair: pair[0].submitted_at.epoch_ms() if pair[0].submitted_at else 0)
 
 
-def canary_history_prefixes(
-    parent: JobName, route: Route, account: Account, *, route_canary: bool, eval_canary_routes: tuple[Route, ...]
-) -> dict[Route, str]:
-    """Select claimant histories that count against a route or regional EVAL canary."""
-    prefixes = {
-        candidate: f"{parent}/{candidate.prefix}{Account.EVAL}-"
-        for candidate in eval_canary_routes
-        if account is Account.EVAL
-    }
-    if route_canary:
-        prefixes[route] = f"{parent}/{route.prefix}"
-    return prefixes
-
-
 def start_stream(
     client: IrisClient,
     route: Route,
@@ -364,8 +341,6 @@ def start_stream(
     common: dict,
     sources: tuple[str, ...],
     handoff: str | None,
-    *,
-    canary: bool,
 ) -> str:
     name = f"{route.prefix}{account}-{uuid4().hex[:12]}"
     command = queue_entrypoint(
@@ -378,8 +353,8 @@ def start_stream(
             "sandbox_org": account,
             "only_sources": sources,
             "route_stop_marker": handoff,
-            "max_shards": 1 if canary else None,
-            "shards_in_flight": 1 if canary else 2,
+            "max_shards": None,
+            "shards_in_flight": 2,
         },
     )
     child = client.submit(
@@ -458,35 +433,36 @@ def reconcile_queues(
             backlog = ()
             published = {}
         else:
-            backlog = tuple(ApprovedManifest(**item) for item in entry["backlog"])
+            backlog = tuple(ApprovedManifest(**item) for item in entry["backlog"] if "manifest" in item)
             published = {plan.release: plan.source for plan in queue.appended_plans()}
             sources = (
-                *entry["sources"],
+                *(pool["source"] for pool in entry["backlog"] if "release" not in pool),
                 *(item.source for item in backlog if published.get(item.release) == item.manifest),
             )
 
         if selected := source_selection[teacher]:
-            if missing := selected - set(sources):
-                raise ValueError(f"Unapproved source selection for {teacher}: {sorted(missing)}")
             sources = tuple(source for source in sources if source in selected)
+            backlog = tuple(item for item in backlog if item.source in selected)
 
-        pins = {
-            source: SourcePin(source, **pin) for source, pin in entry.get("source_pins", {}).items() if source in sources
-        }
+        pins = {source: SourcePin(source, **pin) for source, pin in entry.get("source_pins", {}).items()}
+        accepted = set(sources)
 
-        def eligible(row: QueueEntry, accepted=sources, fully_covered=covered, source_pins=pins) -> bool:
+        def eligible(row: QueueEntry, valid_sources=accepted, fully_covered=covered, source_pins=pins) -> bool:
             source = str(row.row.get("source") or "")
             pin = source_pins.get(source)
             return (
                 row.shard_id not in fully_covered
-                and source in accepted
+                and source in valid_sources
                 and (pin is None or pin.matches(row))
                 and not should_skip(row.row)
             )
 
         queue_report = queue.report(eligible=eligible)
         rate = rates.get(queue.teacher)
-        refill = next_refill(backlog, set(published), queue_report.unclaimed_tasks, rate)
+        total_unclaimed = queue_report.unclaimed_tasks + sum(
+            report.unclaimed_tasks for report in queue_reports.values() if report.queue == queue.teacher
+        )
+        refill = next_refill(backlog, set(published), total_unclaimed, rate)
         if refill is not None and any(candidate not in handed_off for candidate in assignments):
             publish = {"action": "publish", "teacher": teacher, **asdict(refill)}
             if not dry_run:
@@ -503,6 +479,9 @@ def reconcile_queues(
                 if lease is not None:
                     lease.refresh()
                 publish["receipt"] = asdict(queue.append(rows, release=refill.release, source=refill.manifest))
+                accepted.add(refill.source)
+                sources = tuple(dict.fromkeys((*sources, refill.source)))
+                queue_report = queue.report(eligible=eligible)
             record(directory, "actions", publish, dry_run=dry_run)
         hours = queue_report.unclaimed_tasks / rate if rate else None
         queue_reports[queue_key] = QueueRunway(
@@ -510,7 +489,7 @@ def reconcile_queues(
             queue_root,
             coverage_receipt,
             sources,
-            tuple(pins.values()),
+            tuple(pin for source, pin in pins.items() if source in sources),
             queue_report.unclaimed,
             queue_report.claimed,
             queue_report.live_leases,
@@ -534,10 +513,6 @@ def run_pass(
     cluster: str,
     parent: JobName,
     shared: StoragePath,
-    max_streams: int | None,
-    canary: bool,
-    eval_routes: frozenset[str],
-    eval_canary: bool,
     source_selection: dict[str, frozenset[str]],
     legacy_reserved: dict[Account, int],
     lease: DistributedLease | None,
@@ -555,13 +530,10 @@ def run_pass(
         rate_window[:] = [*rate_window[-1:], sample]
     rates = rate_between(*rate_window) if len(rate_window) == 2 else {}
     feeder = config["feeder"]
-    account_priority = tuple(Account(account) for account in feeder.get("sandbox_accounts", ()))
-    rl_closed = Account.RL not in (account_priority or ACCOUNTS) or (shared / HANDOFF_RL_FILE).exists()
-    accounts = account_priority or ACCOUNTS
+    accounts = tuple(Account(account) for account in feeder["sandbox_accounts"])
+    rl_closed = Account.RL not in accounts or (shared / HANDOFF_RL_FILE).exists()
     if rl_closed:
         accounts = tuple(account for account in accounts if account != Account.RL)
-    if eval_routes and not account_priority:
-        accounts = (*accounts, Account.EVAL)
     headroom = asyncio.run(daytona_headroom(accounts))
     if rl_closed:
         headroom[Account.RL] = 0
@@ -613,8 +585,6 @@ def run_pass(
 
     save_reservation()
     route_reports = []
-    eval_canary_routes = tuple(route for route in routes if eval_canary and route.name in eval_routes)
-    eval_admitted = False
     for route in routes:
         queue_key = next(
             (
@@ -650,31 +620,13 @@ def run_pass(
             handed_off=route in handed_off,
             measured_running_per_worker=saturation.get(route.name),
             closed_account_roots=closed_roots,
-            allow_eval=route.name in eval_routes,
-            account_priority=account_priority,
+            account_priority=accounts,
         )
         backing_off = next(
             (str(job.job_id) for job, org in reversed(active) if org in spiking and job in unfenced), None
         )
         if backing_off and not closed_roots and route not in handed_off and len(active) == len(unfenced):
             decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
-        if decision.start is not None and max_streams is not None and len(active) >= max_streams:
-            decision = StreamDecision("pilot_stream_limit")
-        claimant_canary = False
-        if decision.start is not None:
-            history = canary_history_prefixes(
-                parent,
-                route,
-                decision.start,
-                route_canary=canary or route.canary,
-                eval_canary_routes=eval_canary_routes,
-            )
-            claimant_canary = bool(history)
-            if (eval_admitted and decision.start is Account.EVAL) or any(
-                owned_jobs(client.list_jobs(prefix=prefix), prior_route, parent)
-                for prior_route, prefix in history.items()
-            ):
-                decision = StreamDecision("canary_submitted")
         for root in decision.fence:
             if not dry_run:
                 if lease is not None:
@@ -690,8 +642,6 @@ def run_pass(
             )
         if decision.start is not None and queue_state is not None:
             account = decision.start
-            if eval_canary and account is Account.EVAL:
-                eval_admitted = True
             available[account] -= route.concurrency
             action = {
                 "action": "launch",
@@ -702,7 +652,6 @@ def run_pass(
                 "source_pins": [asdict(pin) for pin in queue_state.source_pins],
                 "account": account,
                 "concurrency": route.concurrency,
-                "canary": claimant_canary,
                 "leased_before_submit": queue_state.all_leases,
                 "unclaimed_tasks": queue_state.unclaimed_tasks,
                 "reason": decision.reason,
@@ -728,7 +677,6 @@ def run_pass(
                     },
                     queue_state.sources,
                     str(handoff_marker) if route.handoff else None,
-                    canary=claimant_canary,
                 )
             record(directory, "actions", action, dry_run=dry_run)
         route_reports.append(
@@ -738,8 +686,8 @@ def run_pass(
                 "queue_report": queue_key,
                 "cluster": route.cluster,
                 "endpoint": route.endpoint,
-                "streams": len(unfenced),
-                "draining": len(active) - len(unfenced),
+                "streams": len(unfenced) - len(decision.fence) + int(decision.start is not None),
+                "draining": len(active) - len(unfenced) + len(decision.fence),
                 "decision": asdict(decision),
                 "load": asdict(load) if load else None,
                 "target_running_per_worker": saturation.get(route.name, route.running_per_worker),
@@ -827,7 +775,7 @@ def publish_handoffs(args: argparse.Namespace, shared: StoragePath, fleet_routes
         time.sleep(CONTROLLER_LOCK_RETRY)
     try:
         with lease_refresh(admission):
-            handoffs = []
+            handoffs: list[tuple[str, dict[str, str | list[str]]]] = []
             if args.handoff_rl:
                 reserve_closed_rl(shared)
                 handoffs.append((HANDOFF_RL_FILE, {"action": "handoff_rl", "account": Account.RL}))
@@ -882,10 +830,6 @@ def run_controller(
                                 cluster=args.cluster,
                                 parent=parent,
                                 shared=shared,
-                                max_streams=args.max_streams_per_route,
-                                canary=args.canary,
-                                eval_routes=frozenset(args.eval_route),
-                                eval_canary=args.eval_canary,
                                 source_selection=source_selection,
                                 legacy_reserved={
                                     Account.RL: args.legacy_rl_slots,
@@ -938,27 +882,19 @@ def main() -> None:
     parser.add_argument(
         "--source", action="append", help="Limit claimants to approved sources, optionally formatted as teacher=source."
     )
-    parser.add_argument("--max-streams-per-route", type=int)
-    parser.add_argument("--canary", action="store_true", help="Admit one claimant for one shard on the selected route.")
     parser.add_argument(
         "--wait-for-controller", action="store_true", help="Wait for a previous regional controller lease to clear."
     )
     parser.add_argument("--legacy-rl-slots", type=int, default=0)
     parser.add_argument("--legacy-data-slots", type=int, default=0)
     parser.add_argument("--legacy-eval-slots", type=int, default=0)
-    parser.add_argument(
-        "--eval-route", action="append", default=[], help="Allow DATA-first EVAL overflow on this route."
-    )
-    parser.add_argument(
-        "--eval-canary", action="store_true", help="Admit one EVAL claimant for one shard in this region."
-    )
     parser.add_argument("--hublot-only", action="store_true", help="Sample Hublot without taking claimant routes.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     if min(args.legacy_rl_slots, args.legacy_data_slots, args.legacy_eval_slots) < 0:
         parser.error("Legacy reservations must be nonnegative")
-    if args.interval <= 0 or (args.max_streams_per_route is not None and args.max_streams_per_route < 1):
-        parser.error("Use a positive interval and stream limit.")
+    if args.interval <= 0:
+        parser.error("Use a positive interval.")
     config = json.loads(args.config.read_text())
     fleet_routes = tuple(Route(**row) for row in config["feeder"]["routes"])
     routes = tuple(
@@ -989,12 +925,6 @@ def main() -> None:
         return
     if not routes or (args.route and set(args.route) != {route.name for route in routes}):
         parser.error("Unknown teacher or route selection for this cluster")
-    if args.canary and len(routes) != 1:
-        parser.error("Select one route for a canary")
-    if args.eval_canary and (args.canary or not args.eval_route):
-        parser.error("Use --eval-canary with --eval-route for an account-specific canary")
-    if set(args.eval_route) - {route.name for route in routes if route.sandbox_account is None}:
-        parser.error("EVAL overflow requires a selected route without a fixed sandbox account")
     if not str(job.job_id).startswith(f"/{OWNER}/feeder-") or not job.job_id.is_root:
         parser.error(f"Use a feeder-prefixed controller job in the {OWNER} namespace")
     run_controller(args, config, routes, job.job_id, shared)

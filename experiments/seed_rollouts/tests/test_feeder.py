@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import httpx
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from iris.cluster.types import JobName
 from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
@@ -20,7 +21,6 @@ from experiments.seed_rollouts.autobalance.feeder import (
     ApprovedManifest,
     RateSample,
     Route,
-    canary_history_prefixes,
     decide_streams,
     measured_saturation,
     next_refill,
@@ -31,6 +31,7 @@ from experiments.seed_rollouts.autobalance.feeder import (
     start_stream,
     teacher_sources,
 )
+from experiments.seed_rollouts.autobalance.queue_build import PLAN_COLUMNS
 
 MISTRAL = Route("mistral-west", "mistral", "cw-us-west-01a", "/serve/teacher-mistral-west", 16, 6)
 WEST_LOAD = AliasLoad(
@@ -51,16 +52,6 @@ def test_idle_route_uses_org_with_room_for_a_whole_stream():
     assert decision.start is Account.DATA
 
 
-def test_eval_overflow_keeps_data_first_and_requires_route_approval():
-    headroom = {Account.RL: 0, Account.DATA: 6, Account.EVAL: 200}
-    options = {"starting": False, "unclaimed_tasks": 400, "headroom": headroom, "handed_off": False}
-    assert decide_streams(MISTRAL, WEST_LOAD, (), **options, allow_eval=True).start is Account.DATA
-
-    headroom[Account.DATA] -= 1
-    assert decide_streams(MISTRAL, WEST_LOAD, (), **options).start is None
-    assert decide_streams(MISTRAL, WEST_LOAD, (), **options, allow_eval=True).start is Account.EVAL
-
-
 def test_fleet_account_order_uses_eval_when_data_is_short_and_never_admits_rl():
     headroom = {Account.RL: 200, Account.DATA: 5, Account.EVAL: 6}
     options = {
@@ -71,6 +62,9 @@ def test_fleet_account_order_uses_eval_when_data_is_short_and_never_admits_rl():
         "account_priority": (Account.DATA, Account.EVAL),
     }
     assert decide_streams(MISTRAL, WEST_LOAD, (), **options).start is Account.EVAL
+    headroom[Account.DATA] += 1
+    assert decide_streams(MISTRAL, WEST_LOAD, (), **options).start is Account.DATA
+    headroom[Account.DATA] -= 1
     headroom[Account.EVAL] -= 1
     assert decide_streams(MISTRAL, WEST_LOAD, (), **options).reason == "daytona_reserve"
 
@@ -84,7 +78,7 @@ def test_published_backlog_prefers_local_queues_in_approval_order():
         pool("east", "cw-us-east-02a"),
         pool("west-later", "cw-us-west-01a"),
     ]
-    config = {"feeder": {"queues": {"mistral": {"published_backlog": backlog}}}}
+    config = {"feeder": {"queues": {"mistral": {"backlog": backlog}}}}
     candidates = queue_candidates(config, MISTRAL, frozenset())
     assert [candidate.queue_receipt for candidate in candidates] == [
         "/west-earlier/receipt.json",
@@ -92,24 +86,6 @@ def test_published_backlog_prefers_local_queues_in_approval_order():
         None,
     ]
     assert all(candidate.endpoint == MISTRAL.endpoint for candidate in candidates)
-
-
-def test_eval_canary_shares_one_admission_across_routes_while_data_continues():
-    parent = JobName.from_string("/benfeuer/feeder-west")
-    muse = replace(MISTRAL, name="muse-west", teacher="muse")
-    data = Mock(job_id=parent.child(f"{MISTRAL.prefix}data-123456789abc"), submitted_at=None)
-    eval_job = Mock(job_id=parent.child(f"{muse.prefix}eval-23456789abcd"), submitted_at=None)
-    routes = (MISTRAL, muse)
-
-    assert not canary_history_prefixes(parent, MISTRAL, Account.DATA, route_canary=False, eval_canary_routes=routes)
-    prefixes = canary_history_prefixes(parent, MISTRAL, Account.EVAL, route_canary=False, eval_canary_routes=routes)
-    jobs = (data, eval_job)
-    history = [
-        owned
-        for route, prefix in prefixes.items()
-        for owned in owned_jobs([job for job in jobs if str(job.job_id).startswith(prefix)], route, parent)
-    ]
-    assert history == [(eval_job, Account.EVAL)]
 
 
 def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
@@ -172,7 +148,7 @@ def test_account_handoff_drains_only_the_closed_account():
     assert decision.start is None
 
 
-def test_canary_runs_one_shard_and_preserves_the_approved_source():
+def test_standing_claimant_preserves_the_approved_source():
     client = Mock()
     start_stream(
         client,
@@ -186,12 +162,11 @@ def test_canary_runs_one_shard_and_preserves_the_approved_source():
         },
         ("birdsql/six-gym-sqlite",),
         None,
-        canary=True,
     )
 
     command = client.submit.call_args.args[0].command
-    assert command[command.index("--shards-in-flight") + 1] == "1"
-    assert command[command.index("--max-shards") + 1] == "1"
+    assert command[command.index("--shards-in-flight") + 1] == "2"
+    assert "--max-shards" not in command
     assert command[command.index("--only-source") + 1] == "birdsql/six-gym-sqlite"
     assert command[command.index("--sandbox-org") + 1] == "data"
     pin_index = command.index("--source-pin")
@@ -219,9 +194,8 @@ def test_source_runway_excludes_old_shard_family_and_pool_revision(tmp_path):
             "queues": {
                 "mistral": {
                     "queue": "mistral",
-                    "sources": ["repair"],
                     "source_pins": {"repair": {"pool_revision": "accepted", "shard_prefix": "new-"}},
-                    "backlog": [],
+                    "backlog": [{"source": "repair"}],
                 }
             },
         },
@@ -267,7 +241,7 @@ def test_dedicated_queue_uses_its_published_plan_and_existing_claims(tmp_path):
         "queue_root": shared.root,
         "feeder": {
             "coverage_receipt": str(base_receipt),
-            "queues": {"mistral": {"queue": "mistral", "sources": ["base"], "backlog": []}},
+            "queues": {"mistral": {"queue": "mistral", "backlog": [{"source": "base"}]}},
         },
     }
     held = dedicated.claim_next(owner="/manual/claimant")
@@ -294,6 +268,52 @@ def test_refill_uses_index_refresh_interval_and_approval_order():
     assert next_refill((manifest, later), set(), 1440, rate) is None
     assert next_refill((manifest, later), set(), 1439, rate) == manifest
     assert next_refill((manifest, later), {manifest.release}, 0, None) == later
+
+
+def test_refill_publishes_first_pending_manifest_into_the_shared_queue(tmp_path, monkeypatch):
+    queue = TeacherQueue(str(tmp_path / "queue"), "mistral")
+    queue.publish(
+        [{"shard_id": "base", "source": "base", "task_keys": ["key-a"]}], release="base", source="base.parquet"
+    )
+    coverage = tmp_path / "coverage.json"
+    coverage.write_text(json.dumps({"mistral": {"digest": queue.plan.digest, "covered_shards": ["base"]}}))
+    manifest = tmp_path / "approved.parquet"
+    row = dict.fromkeys(PLAN_COLUMNS) | {
+        "shard_id": "spreadsheet-1",
+        "teacher": "mistral",
+        "source": "spreadsheet",
+        "task_keys": ["key-b"],
+        "pass": 1,
+        "queue_position": 0,
+    }
+    pq.write_table(pa.Table.from_pylist([row]), manifest)
+    config = {
+        "queue_root": queue.root,
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "queues": {
+                "mistral": {
+                    "queue": "mistral",
+                    "backlog": [
+                        {"source": "base"},
+                        {"release": "approved-1", "source": "spreadsheet", "manifest": str(manifest)},
+                    ],
+                }
+            },
+        },
+    }
+    records = Mock()
+    monkeypatch.setattr(feeder, "record", records)
+    options = {"source_selection": {"mistral": frozenset()}, "lease": None}
+    arguments = (config, (MISTRAL,), set(), {}, StoragePath(str(tmp_path)))
+    report = reconcile_queues(*arguments, **options, dry_run=False)["mistral"]
+    assert report.unclaimed_tasks == 1
+    assert report.sources == ("base", "spreadsheet")
+    claim = queue.claim_next(owner="feeder", eligible=lambda entry: entry.row["source"] == "spreadsheet")
+    assert claim is not None and claim.shard_id == "spreadsheet-1"
+    reconcile_queues(*arguments, **options, dry_run=False)
+    records.assert_called_once()
+    assert records.call_args.args[2]["receipt"]["release"] == "approved-1"
 
 
 def test_hublot_sample_follows_the_canonical_production_registration(monkeypatch):
@@ -374,21 +394,6 @@ def test_controller_owns_only_its_direct_route_claimants():
     legacy = Mock(job_id=other_parent.child(claimant), submitted_at=None)
     nested = Mock(job_id=parent.child("stray").child(claimant), submitted_at=None)
     assert owned_jobs([legacy, nested, own], MISTRAL, parent) == [(own, Account.DATA)]
-
-
-def test_data_only_route_holds_even_when_rl_has_capacity():
-    route = replace(MISTRAL, sandbox_account="data")
-    decision = decide_streams(
-        route,
-        WEST_LOAD,
-        (),
-        starting=False,
-        unclaimed_tasks=40,
-        headroom={Account.RL: 80, Account.DATA: 5},
-        handed_off=False,
-    )
-    assert decision.start is None
-    assert decision.reason == "daytona_reserve"
 
 
 def test_teacher_sources_allow_distinct_slices_on_one_controller():

@@ -84,9 +84,9 @@ uv run ... -- uv run --no-sync python -c "$(cat experiments/seed_rollouts/autoba
 
 `feeder.py` runs as one Interactive CPU job per Iris cluster. Each controller uses the local
 Iris task identity to launch and drain its own claimant children. An S3 lease coordinates
-admission across controllers that share the RL and DATA accounts. Shellbox inventory supplies
+admission across controllers that share the DATA and EVAL accounts. Shellbox inventory supplies
 the 20% reserve. Region-specific reservation records cover feeder streams that have yet to
-allocate their sandboxes. During migration, the pilot also reserves known legacy commitments.
+allocate their sandboxes. During a handoff, the feeder also reserves known legacy commitments.
 
 Agree on ownership with the #155 lead and start with read-only passes. Use `--legacy-rl-slots`
 and `--legacy-data-slots` for outstanding commitments outside the feeder.
@@ -100,7 +100,7 @@ uv run iris --cluster=marin job run --target-cluster cw-us-west-01a \
   --secret-ref secret/tasks/users/me/daytona --secret-ref secret/tasks/users/me/rl \
   -- python -m experiments.seed_rollouts.autobalance.feeder --cluster cw-us-west-01a \
      --route mistral-west-0830 \
-     --max-streams-per-route 1 --once --dry-run
+     --once --dry-run
 ```
 
 For live claimants, start one Interactive controller per region with the normal claimant workload
@@ -116,15 +116,14 @@ Each action also emits a Finelog event. The Daytona client exposes runner assign
 creation. The feeder reports discards per runner and drains its streams on an account with
 six or more offline discards in 30 minutes.
 
-The lead lists already approved base-plan sources and ordered `backlog` entries in each feeder
-queue in `fleet.json`. Use `source_pins` when approval covers a specific pool revision and shard
-prefix. Put previously published standalone pools in `published_backlog` in priority order, with
-their cluster and publication receipt. The controller uses the first local pool with unclaimed tasks
-and shares its lease namespace with existing claimants. A route can also set `queue_receipt` to its publication receipt for an already
-filtered queue. That route claims from the receipt's existing queue after verifying its plan
-digest and uses the receipt's approved source. Each backlog entry names its `release`, the exact
-exclusion-checked parquet `manifest`, and its `source` label. Append manifests whose shards are
-clear of existing owners. The append keeps the base digest used by the coverage receipt and uses the
+The lead maintains each teacher's ordered `backlog` in `fleet.json`. An entry with a `source`
+alone approves that source in the shared base plan. A previously published standalone pool also
+names its `release`, `cluster`, and publication `receipt`. The controller uses the first local
+pool with unclaimed tasks and shares its lease namespace with existing claimants. A route can
+also set `queue_receipt` to bind it to a specific publication receipt. For a new pool, add its
+`release`, `source`, and exact exclusion-checked parquet `manifest`. When runway drops below
+three hours, the controller appends the first pending manifest. The append keeps the base digest
+used by the coverage receipt and uses the
 same shard lease namespace. Base-plan replacement is disabled after the first append. Older
 claimants can finish their base-plan work while the feeder's claimants pick up appends. Failed
 claimants leave their leases to expire and be reclaimed.
