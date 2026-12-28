@@ -10,7 +10,17 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import numeric_answer_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import AnswerType, EnvironmentRequirements, ResourceGroups, Source, TaskSpec
+from taskcompendium.models import (
+    AnswerType,
+    EnvironmentRequirements,
+    GraderMachine,
+    ResourceGroups,
+    Source,
+    TaskSpec,
+    VerifierCommand,
+    VerifyitGrader,
+    judge_spec,
+)
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -24,6 +34,7 @@ from experiments.post_training.task_curation.datasets.taskforge import (
     MISSING_GOLDEN,
     NO_ENVIRONMENT,
     UNBUILDABLE_GOLDEN,
+    bind_hosted_judge,
     sources,
 )
 from lib.taskcompendium.tests.pipeline_stages import ShellSimImages, script_graded
@@ -32,6 +43,8 @@ PASS, FAIL = CheckStatus.PASS, CheckStatus.FAIL
 RELEASES = {source.name: source for source in sources()}
 LOWERED_RELEASE = "forge-main-20261117"
 CANONICAL_RELEASE = "taskforge-kimi-rich-20261207"
+MISTRAL_TEACHER = "teacher-mistral-5-flash-preview"
+MISTRAL_HOSTED = "mistralai/mistral-5-flash"
 TASKFORGE_ID = "d01.arithmetic.addition/07"
 TASKFORGE_SOURCE = Source(dataset="forge-task-records", revision="0" * 64, row=TASKFORGE_ID, importer_revision="1")
 AGENT_ENVIRONMENT = EnvironmentRequirements(
@@ -166,7 +179,7 @@ def test_a_judge_graded_task_with_an_unbound_or_unapproved_model_is_rejected(rel
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))
-@pytest.mark.parametrize("model", ["mistralai/mistral-5-flash", "deepseek/deepseek-v4.1-flash-1214"])
+@pytest.mark.parametrize("model", [MISTRAL_HOSTED, "deepseek/deepseek-v4.1-flash-1214"])
 def test_a_judge_graded_task_preserves_the_hosted_rubric(release, model):
     grader = verifyit_package(JudgeSpec(references=("7",), model=model)).grader
     task = numeric_task(answer=b"7").model_copy(update={"grader": grader})
@@ -174,6 +187,39 @@ def test_a_judge_graded_task_preserves_the_hosted_rubric(release, model):
     result = converted(release, task)
 
     assert result.task.grader == grader
+
+
+def test_a_placed_judge_keeps_its_environment_and_context_through_export_and_conversion():
+    placement = GraderMachine(environment=AGENT_ENVIRONMENT)
+    grader = verifyit_package(
+        JudgeSpec(references=("7",), context="rubric.txt", model=MISTRAL_TEACHER),
+        placement=placement,
+    ).grader
+    task = numeric_task(answer=b"7")
+    resources = task.resources.model_copy(update={"verifier": (inline_resource("rubric.txt", b"Use arithmetic."),)})
+    task = task.model_copy(update={"grader": grader, "resources": resources})
+
+    exported, hosted_model = bind_hosted_judge(task, "teacher-deepseek-v4.1-flash-1214", MISTRAL_TEACHER)
+    result = converted(CANONICAL_RELEASE, exported)
+
+    assert not isinstance(result, ImportRejection)
+    assert isinstance(result.task.grader, VerifyitGrader)
+    assert hosted_model == MISTRAL_HOSTED
+    assert (judge := judge_spec(result.task.grader)) is not None
+    assert (judge.model, judge.context) == (hosted_model, "rubric.txt")
+    assert result.task.grader.placement == placement
+    assert result.task.resources == task.resources
+
+
+def test_a_placed_judge_that_collects_task_state_is_rejected():
+    placement = GraderMachine(environment=AGENT_ENVIRONMENT, collect=(VerifierCommand(argv=("pwd",)),))
+    grader = verifyit_package(JudgeSpec(references=("7",), model=MISTRAL_HOSTED), placement=placement).grader
+    task = numeric_task(answer=b"7").model_copy(update={"grader": grader})
+
+    result = converted(CANONICAL_RELEASE, task)
+
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, JUDGE_GRADED)
 
 
 def test_a_lowered_envelope_with_machine_sizes_the_task_cannot_carry_is_rejected():

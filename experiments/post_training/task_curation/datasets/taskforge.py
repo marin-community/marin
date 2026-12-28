@@ -11,15 +11,27 @@ solution, in its ``oracle`` resources, is its golden control; without one, its i
 reference answer is. The converter rejects a task whose solution files cannot produce a submission
 its grader reads, and a task with no golden control: the releases do not carry the controls that
 Taskforge authored, and an empty submission alone never shows that the grader gives credit.
-Host judge graders must declare a supported rubric and name the hosted counterpart in the release.
+A Verifyit judge must declare a supported rubric and name the hosted counterpart in the release.
+A fresh grader-machine placement is supported for conversation answers with inline verifier
+resources and no collection from the task machine.
 """
 
 import json
+from dataclasses import replace
 from types import MappingProxyType
 
 from finestore.rl.licenses import LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader, judge_spec
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import (
+    CONVERSATION_ANSWERS,
+    AnswerType,
+    GraderMachine,
+    TaskSpec,
+    VerifyitGrader,
+    grader_collects_task_machine,
+    judge_spec,
+)
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -46,7 +58,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-CONVERTER_VERSION = "5"
+CONVERTER_VERSION = "6"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 SUPPORTED_JUDGE_RUBRICS = frozenset({RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_REFERENCE})
@@ -70,6 +82,30 @@ STAGED_ORACLE_ANSWER = "/solution/answer.txt"
 ORACLE_SOLVE_COMMAND = "bash /solution/solve.sh"
 
 
+def _supports_hosted_judge_placement(grader: VerifyitGrader, answer_type: AnswerType) -> bool:
+    # The remote judge reads the captured reply and inline context without launching a verifier machine.
+    return grader.placement is None or (
+        isinstance(grader.placement, GraderMachine)
+        and answer_type in CONVERSATION_ANSWERS
+        and not grader_collects_task_machine(grader)
+    )
+
+
+def bind_hosted_judge(task: TaskSpec, author: str, counterpart: str) -> tuple[TaskSpec, str | None]:
+    """Bind a Taskforge export's judge model and retain the declared grader placement."""
+    grader = task.grader
+    judge = judge_spec(grader)
+    if judge is None:
+        return task, None
+    if not isinstance(grader, VerifyitGrader) or not _supports_hosted_judge_placement(grader, task.answer_type):
+        raise ValueError(f"Unsupported hosted judge placement for {task.id}")
+    hosted = HOSTED_COUNTERPARTS.get(author)
+    if hosted is None or judge.model not in ("", counterpart):
+        raise ValueError(f"Cannot bind the hosted counterpart for {task.id}")
+    package = verifyit_package(replace(judge, model=hosted), placement=grader.placement)
+    return task.model_copy(update={"grader": package.grader}), hosted
+
+
 def _unbuildable_golden(task: TaskSpec) -> str | None:
     """Why the task's solution files cannot produce a submission its grader reads, or ``None``."""
     oracle = {resource.path for resource in task.resources.oracle}
@@ -89,11 +125,11 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
         try:
             if (
                 not isinstance(task.grader, VerifyitGrader)
-                or task.grader.placement is not None
+                or not _supports_hosted_judge_placement(task.grader, task.answer_type)
                 or judge.rubric not in SUPPORTED_JUDGE_RUBRICS
                 or judge.model not in HOSTED_COUNTERPARTS.values()
             ):
-                raise InvalidTask("expected a supported host judge rubric bound to a hosted counterpart")
+                raise InvalidTask("expected a supported judge placement and rubric bound to a hosted counterpart")
             validated_judge_spec(judge)
         except InvalidTask as error:
             return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=JUDGE_GRADED, detail=f"{task.id}: {error}")
