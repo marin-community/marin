@@ -29,8 +29,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from iris.client.client import iris_ctx
+from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts import shards
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
+from rigging import telemetry
 from rigging.filesystem.distributed_lock import default_worker_id
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.agents.pi.install import register_pi_bundle
@@ -41,6 +43,7 @@ from experiments.seed_rollouts.agentic.teachers import teachers
 from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
 
 logger = logging.getLogger("seed-agentic-queue")
+FEEDER_TELEMETRY_SERVICE = "seed155-feeder"
 LEASE_REFRESH_SECONDS = 30.0
 DIAGNOSTIC_SECONDS = 600.0
 # A shard that seals with most of its tasks in infra_error is not finished work: the receipt counts as
@@ -358,6 +361,8 @@ def main() -> None:
         for worker in range(shards_in_flight)
     ]
     with ExitStack() as resources, ThreadPoolExecutor(max_workers=shards_in_flight) as pool:
+        iris_telemetry.configure(FEEDER_TELEMETRY_SERVICE)
+        resources.callback(telemetry.shutdown)
         if arguments.pi_bundle:
             directory = resources.enter_context(TemporaryDirectory(prefix="seed155-pi-"))
             preload_pi_bundle(StoragePath(arguments.pi_bundle), Path(directory))

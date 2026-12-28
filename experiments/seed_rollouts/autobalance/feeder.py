@@ -40,10 +40,17 @@ from rigging.secrets import require_secret
 from rigging.telemetry.serialization import EventBody
 from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, DAYTONA_TARGET, Account, DaytonaConnection
 from shellbox.backends.daytona.inventory import InventoryChangedError
+from shellbox.backends.daytona.machine import OFFLINE_DISCARD_EVENT
 from shellbox.backends.daytona.usage import RegionCounts, SandboxProfile, account_usage, usage_report
 from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 
-from experiments.seed_rollouts.agentic.queue_runner import SourcePin, covered_queue_shards, should_skip, stop_marker
+from experiments.seed_rollouts.agentic.queue_runner import (
+    FEEDER_TELEMETRY_SERVICE,
+    SourcePin,
+    covered_queue_shards,
+    should_skip,
+    stop_marker,
+)
 from experiments.seed_rollouts.agentic.runner import (
     SANDBOX_CLAIMANT_LABEL,
     SANDBOX_CPUS,
@@ -91,9 +98,12 @@ DISCARD_SPIKE = 6
 INVENTORY_ATTEMPTS = 3
 REGIONAL_RESERVATION_TTL = 15 * 60
 CONTROLLER_LOCK_RETRY = 15
-DISCARD_RUNNER = re.compile(r"Discarding offline Daytona sandbox=\S+ runner_id=(\S+)")
+DISCARD_RUNNER = re.compile(r"Discarding offline Daytona sandbox=(\S+) runner_id=(\S+)")
+FEEDER_TELEMETRY_NAMESPACE = "telemetry_v1.seed155_feeder"
 ACCOUNT_PATTERN = "|".join(Account)
-CLAIMANT_ACCOUNT = re.compile(rf"/{re.escape(OWNER)}/feeder-[^/]+/feeder-[^/]+-({ACCOUNT_PATTERN})-[0-9a-f]{{12}}/")
+CLAIMANT_ACCOUNT = re.compile(
+    rf"/{re.escape(OWNER)}/feeder-[^/]+/feeder-[^/]+-({ACCOUNT_PATTERN})-[0-9a-f]{{12}}(?:/|$)"
+)
 AUTH_ERRORS = {Code.UNAUTHENTICATED, Code.PERMISSION_DENIED}
 ACTIVE_STATES = (JobState.PENDING, JobState.BUILDING, JobState.RUNNING)
 
@@ -439,8 +449,20 @@ def update_throughput(
 
 
 def offline_discards(log: LogClient, now: int) -> tuple[dict[str, float], Counter[Account]]:
-    """Count offline discards per runner per hour over a bounded claimant-log window."""
+    """Count distinct offline sandboxes across claimant telemetry and retained logs."""
     start = (now - DISCARD_WINDOW) * 1000
+    discards: dict[str, tuple[str, str]] = {}
+    if any(namespace.namespace == FEEDER_TELEMETRY_NAMESPACE for namespace in log.list_namespaces()):
+        events = log.query(
+            f"""
+            SELECT job_id, body_json FROM "{FEEDER_TELEMETRY_NAMESPACE}"
+            WHERE timestamp_ms >= {start} AND timestamp_ms < {now * 1000}
+              AND name = '{OFFLINE_DISCARD_EVENT}' AND job_id LIKE '/{OWNER}/%'
+            """
+        ).to_pylist()
+        for event in events:
+            body = json.loads(event["body_json"])
+            discards[body["sandbox_id"]] = (body["runner_id"], event["job_id"])
     rows = log.query(
         f"""
         SELECT DISTINCT "key", epoch_ms, data
@@ -450,14 +472,15 @@ def offline_discards(log: LogClient, now: int) -> tuple[dict[str, float], Counte
           AND data LIKE '%Discarding offline Daytona sandbox=%'
         """
     ).to_pylist()
-    counts: Counter[str] = Counter()
-    accounts: Counter[Account] = Counter()
     for row in rows:
         if match := DISCARD_RUNNER.search(str(row["data"])):
-            counts[match[1]] += 1
-            claimant = CLAIMANT_ACCOUNT.match(row["key"])
-            if claimant:
-                accounts[Account(claimant[1])] += 1
+            discards.setdefault(match[1], (match[2], row["key"]))
+    counts: Counter[str] = Counter()
+    accounts: Counter[Account] = Counter()
+    for runner, owner in discards.values():
+        counts[runner] += 1
+        if claimant := CLAIMANT_ACCOUNT.match(owner):
+            accounts[Account(claimant[1])] += 1
     return {runner: count * 3600 / DISCARD_WINDOW for runner, count in counts.items()}, accounts
 
 
@@ -1249,7 +1272,7 @@ def main() -> None:
             (args.dry_run, args.route, args.teacher, args.source, args.handoff_188, args.handoff_rl, args.hublot_only)
         ):
             parser.error("Publish the full fleet from RNO2A")
-        iris_telemetry.configure("seed155-feeder")
+        iris_telemetry.configure(FEEDER_TELEMETRY_SERVICE)
         try:
             publish_approved_fleet(config, shared, args.cluster)
         finally:
@@ -1260,7 +1283,7 @@ def main() -> None:
             parser.error("Run the Hublot sampler in RNO2A without a route selection or handoff")
         run_hublot_sampler(args, shared)
         return
-    iris_telemetry.configure("seed155-feeder")
+    iris_telemetry.configure(FEEDER_TELEMETRY_SERVICE)
     if args.handoff_188 or args.handoff_rl:
         if args.cluster != RNO_CLUSTER or args.dry_run or args.teacher or args.route:
             parser.error("Run the fleet-wide handoff in RNO2A without dry run or route selection")

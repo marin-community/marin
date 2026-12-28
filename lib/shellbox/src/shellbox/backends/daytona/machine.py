@@ -44,7 +44,9 @@ from daytona import (
     Image,
     SandboxState,
 )
+from rigging import telemetry
 from rigging.task_errors import RetryDisposition
+from rigging.telemetry.serialization import EventBody
 from rigging.timing import ExponentialBackoff
 
 from shellbox.backends.daytona.errors import (
@@ -152,6 +154,7 @@ MAX_START_RETRIES = 3
 DAYTONA_VALIDATION_ERROR = "DaytonaValidationError"
 EGRESS_RETRY_LABEL = "shellbox.egress_retry"
 PROBE_OPEN = "OPEN"
+OFFLINE_DISCARD_EVENT = "daytona_offline_discard"
 PROBE_CLOSED = "CLOSED"
 PROBE_UNAVAILABLE = "NO_PROBE"
 # Only an explicit CLOSED counts as offline; a missing tool or any other output fails closed.
@@ -371,6 +374,7 @@ async def _log_open_egress(client: AsyncDaytona, sandbox: AsyncSandbox, name: st
         runner_id,
         PROBE_OPEN,
     )
+    telemetry.event(OFFLINE_DISCARD_EVENT, EventBody({"sandbox_id": sandbox.id, "runner_id": runner_id or "unknown"}))
 
 
 async def _delete_named_sandbox(

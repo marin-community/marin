@@ -73,6 +73,29 @@ async def test_daytona_inventory_recovers_headroom_after_a_listing_timeout(monke
     assert capacity[Account.DATA].counts["compute_charged"] == 10
 
 
+def test_offline_discards_count_native_events_and_unmirrored_logs():
+    job_id = "/benfeuer/feeder-west/feeder-mistral-west-data-aabbccddeeff"
+    other_job_id = "/benfeuer/feeder-west/feeder-mistral-west-eval-001122334455"
+    log = Mock()
+    log.list_namespaces.return_value = [Mock(namespace="telemetry_v1.seed155_feeder")]
+    log.query.side_effect = [
+        pa.Table.from_pylist(
+            [{"job_id": job_id, "body_json": json.dumps({"sandbox_id": "mirrored", "runner_id": "one"})}]
+        ),
+        pa.Table.from_pylist(
+            [
+                {"key": f"{job_id}/0:0", "data": "Discarding offline Daytona sandbox=mirrored runner_id=one"},
+                {"key": f"{other_job_id}/0:0", "data": "Discarding offline Daytona sandbox=logs-only runner_id=two"},
+            ]
+        ),
+    ]
+
+    rates, accounts = feeder.offline_discards(log, now=1_798_489_600)
+
+    assert rates == {"one": 2.0, "two": 2.0}
+    assert accounts == {Account.DATA: 1, Account.EVAL: 1}
+
+
 def test_reservation_credit_matches_claimant_and_all_quota_dimensions():
     reserved = {"same": 5, "overlap": 1, "awaiting_sandbox": 4}
     charged = {
