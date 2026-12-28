@@ -45,6 +45,7 @@ from experiments.seed_rollouts.hublot.store import (
     DEFAULT_NONAGENTIC_ROOT,
     GRADE_OVERLAY_ATTEMPT_COLUMNS,
     GRADE_OVERLAY_COLUMNS,
+    _list_parquet_versions,
     normalize_teacher,
 )
 
@@ -533,8 +534,9 @@ def _grade_batch(batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _read_crawlshark_parquet(path: StoragePath) -> list[dict[str, Any]]:
-    mtime = path.mtime().timestamp()
+def _read_crawlshark_parquet(path: StoragePath, *, mtime: float | None = None) -> list[dict[str, Any]]:
+    if mtime is None:
+        mtime = path.mtime().timestamp()
     file_shard_id = path.name.removesuffix(".parquet")
     wanted = (
         "pool_task_key",
@@ -589,6 +591,12 @@ def _read_crawlshark_parquet(path: StoragePath) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def list_parquet_mtimes(agentic_root: str) -> dict[str, float]:
+    """Return exact millisecond-precision S3 LIST mtimes matching Hublot's indexed_files.mtime."""
+    rdir = StoragePath(agentic_root) / "rollouts"
+    return {str(p): mtime for p, _size, mtime in _list_parquet_versions(rdir)}
 
 
 def discover_crawlshark_parquets(agentic_root: str) -> list[StoragePath]:
@@ -877,11 +885,15 @@ def main() -> None:
     configure_coreweave_s3()
 
     parquets = discover_crawlshark_parquets(args.agentic_root)
+    parquet_mtimes = list_parquet_mtimes(args.agentic_root)
     logger.info("Discovered %d candidate parquets under %s", len(parquets), args.agentic_root)
 
     all_rows: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=16) as pool:
-        futs = {pool.submit(_read_crawlshark_parquet, p): p for p in parquets}
+        futs = {
+            pool.submit(_read_crawlshark_parquet, p, mtime=parquet_mtimes.get(str(p))): p
+            for p in parquets
+        }
         for fut in as_completed(futs):
             p = futs[fut]
             rows = fut.result()
