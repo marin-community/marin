@@ -28,6 +28,136 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 _SELECTED_SENTINEL = "MARIN_VLLM_WHEEL_SELECTED="
 _VERIFIED_SENTINEL = "MARIN_VLLM_WHEEL_VERIFIED="
 
+# Temporary runtime patch for Marin vLLM wheels predating https://github.com/marin-community/vllm/pull/156.
+# Keep these hunks and ``patch_grugmoe_mxfp8`` until ``config/external/vllm/gpu.toml`` pins a wheel
+# containing #156, then remove them.
+_GRUGMOE_MXFP8_PATCH_HUNKS: tuple[tuple[str, str, str], ...] = (
+    (
+        "Fp8Config import",
+        "from vllm.model_executor.layers.quantization.fp8 import Fp8Config\n",
+        (
+            "from vllm.model_executor.layers.quantization.fp8 import Fp8Config\n"
+            "from vllm.model_executor.layers.quantization.compressed_tensors.compressed_tensors import (\n"
+            "    CompressedTensorsConfig,\n"
+            ")\n"
+        ),
+    ),
+    (
+        "_raise_for_unsupported_modes guard",
+        (
+            "            and (\n"
+            "                not isinstance(quant_config, Fp8Config)\n"
+            "                or quant_config.is_checkpoint_fp8_serialized\n"
+            "            )\n"
+        ),
+        (
+            "            and not isinstance(quant_config, CompressedTensorsConfig)\n"
+            "            and (\n"
+            "                not isinstance(quant_config, Fp8Config)\n"
+            "                or quant_config.is_checkpoint_fp8_serialized\n"
+            "            )\n"
+        ),
+    ),
+    (
+        "_EXPERT_WEIGHT_MAPPING",
+        (
+            "    (\n"
+            '        "experts.up_proj.weight",\n'
+            '        "experts.routed_experts.w13_weight",\n'
+            '        "w3",\n'
+            "    ),\n"
+            ")\n"
+        ),
+        (
+            "    (\n"
+            '        "experts.up_proj.weight",\n'
+            '        "experts.routed_experts.w13_weight",\n'
+            '        "w3",\n'
+            "    ),\n"
+            "    (\n"
+            '        "experts.gate_proj.weight_scale",\n'
+            '        "experts.routed_experts.w13_weight_scale",\n'
+            '        "w1",\n'
+            "    ),\n"
+            "    (\n"
+            '        "experts.down_proj.weight_scale",\n'
+            '        "experts.routed_experts.w2_weight_scale",\n'
+            '        "w2",\n'
+            "    ),\n"
+            "    (\n"
+            '        "experts.up_proj.weight_scale",\n'
+            '        "experts.routed_experts.w13_weight_scale",\n'
+            '        "w3",\n'
+            "    ),\n"
+            ")\n"
+        ),
+    ),
+    (
+        "split expert suffix check",
+        (
+            '            and suffix == "weight"\n'
+            "        ):\n"
+            "            if loaded_weight.ndim != 2:\n"
+            "                raise ValueError(\n"
+            '                    f"Split Grug expert weight must be 2D, got "\n'
+            '                    f"{loaded_weight.ndim}D for {name!r}"\n'
+            "                )\n"
+            "            split_expert_id = int(expert_id)\n"
+            '            name = f"{prefix}.{projection}.weight"\n'
+        ),
+        (
+            '            and suffix in {"weight", "weight_scale"}\n'
+            "        ):\n"
+            "            if loaded_weight.ndim != 2:\n"
+            "                raise ValueError(\n"
+            '                    f"Split Grug expert weight must be 2D, got "\n'
+            '                    f"{loaded_weight.ndim}D for {name!r}"\n'
+            "                )\n"
+            "            split_expert_id = int(expert_id)\n"
+            '            name = f"{prefix}.{projection}.{suffix}"\n'
+        ),
+    ),
+)
+
+
+def patch_grugmoe_mxfp8(path: Path) -> bool:
+    """Enable offline compressed-tensors MXFP8 loading in an installed ``grugmoe.py``.
+
+    Temporary runtime patch for wheels predating https://github.com/marin-community/vllm/pull/156;
+    remove once ``config/external/vllm/gpu.toml`` pins a wheel containing #156. Returns ``True``
+    when the file was modified and ``False`` when already patched.
+    """
+    src = path.read_text(encoding="utf-8")
+    if "CompressedTensorsConfig" in src and "w13_weight_scale" in src:
+        return False
+
+    for description, old, new in _GRUGMOE_MXFP8_PATCH_HUNKS:
+        if old not in src:
+            raise RuntimeError(f"Expected {description} not found in {path}")
+        src = src.replace(old, new, 1)
+
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=".grugmoe-mxfp8-",
+        suffix=".tmp",
+        delete=False,
+    ) as tmp:
+        tmp.write(src)
+        tmp_path = Path(tmp.name)
+    os.replace(tmp_path, path)
+    return True
+
+
+def _patch_installed_grugmoe_mxfp8(distribution_root: Path) -> None:
+    """Patch ``vllm/model_executor/models/grugmoe.py`` inside the verified wheel when present."""
+    path = distribution_root / "vllm" / "model_executor" / "models" / "grugmoe.py"
+    if not path.is_file():
+        return
+    if patch_grugmoe_mxfp8(path):
+        print(f"Patched {path} for offline compressed-tensors MXFP8 support", flush=True)
+
 
 def configure_nvrtc_linker_path(distribution: importlib.metadata.Distribution) -> Path | None:
     """Expose the versioned CUDA NVRTC runtime under the linker name used by JIT extensions.
@@ -164,6 +294,9 @@ def main() -> None:
         "extension_path": str(resolved_extension_path),
     }
     print(f"{_VERIFIED_SENTINEL}{json.dumps(provenance, sort_keys=True)}", flush=True)
+    # Temporary runtime patch for wheels predating marin-community/vllm#156;
+    # remove once config/external/vllm/gpu.toml pins a wheel containing #156.
+    _patch_installed_grugmoe_mxfp8(distribution_root)
     vllm_cli = importlib.import_module("vllm.entrypoints.cli.main")
     vllm_cli.main()
 

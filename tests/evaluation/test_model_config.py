@@ -667,3 +667,20 @@ def test_explicit_multihost_tpu_uses_direct_gang_serving():
     assert config.broker is None
     assert config.iris.worker_resources.replicas == 4
     assert config.model.tensor_parallel_size == 16
+
+
+@pytest.mark.parametrize("model_name", ["mochi-sft-step400407-mxfp8", "mochi-sft2-step404731-mxfp8"])
+def test_mochi_mxfp8_catalog_entries_lower_to_8_gb200_deep_gemm_with_cuda_graphs(model_name):
+    model = models()[model_name]
+    choice = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=None)
+    config = inference_config_for_model(model, choice, env_vars={}, priority=job_pb2.PRIORITY_BAND_INHERIT)
+
+    assert choice.geometry is not None
+    assert config.iris.worker_resources.replicas == choice.geometry.task_count == 2
+    assert config.iris.worker_resources.chip_count() == 8
+    assert isinstance(config.engine, VllmEngineConfig)
+    assert "--moe-backend=deep_gemm" in config.engine.extra_args
+    assert "--enable-expert-parallel" in config.engine.extra_args
+    assert "--enforce-eager" not in config.engine.extra_args
+    assert any("FULL_AND_PIECEWISE" in arg for arg in config.engine.extra_args)
+    assert config.iris.worker_environment.env_vars["VLLM_USE_NCCL_SYMM_MEM"] == "0"

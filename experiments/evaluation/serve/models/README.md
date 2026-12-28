@@ -150,6 +150,14 @@ Hero BF16 was measured on 16 GB200 GPUs at TP1/DP16/EP16
 `resource_hint.gpu: {GB200: 4}`, `tensor_parallel_size: 1`, and `data_parallel_size: 16`,
 running one server across four tasks.
 
+Experts-only MXFP8 Hero exports shrink from ~1.07 TB to ~565 GB and serve on 8 GB200 GPUs at
+TP1/DP8/EP8 across two 4-GPU tasks (see
+[Mochi SFT MXFP8](open-athena/Mochi-SFT-step400407-MXFP8.yaml) and
+[Mochi SFT2 MXFP8](open-athena/Mochi-SFT2-step404731-MXFP8.yaml)). Pass
+`--moe-backend=deep_gemm` on GB200 because the default `FLASHINFER_TRTLLM` MXFP8 MoE backend stalls
+after `torch.compile` on GrugMoE EP8, and set `vllm_use_nccl_symm_mem: false` to avoid an NVLink
+peer memory fault observed with MXFP8 weights.
+
 For ShortConv on the pinned vLLM wheel, set `cudagraph_mode: FULL_AND_PIECEWISE` with
 `vllm::unified_attention_with_output`, `vllm::unified_kv_cache_update`, and
 `vllm::grug_moe_short_conv` in `compilation_config.splitting_ops`. Uniform decode batches use full
