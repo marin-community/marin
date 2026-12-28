@@ -70,7 +70,7 @@ from experiments.grug.fast_track.router_metrics import (
 )
 from experiments.grug.fast_track.sparse_bigram import bigram_hash_ids
 from experiments.grug.moe.kda import chunk_kda, kda_fused
-from experiments.grug.moe.kda_prep_pallas import GateFn, GateKind, gate_log_decay
+from experiments.grug.moe.kda_prep_pallas import DEFLATE_EXP_CAP, GateFn, GateKind, gate_log_decay
 from experiments.grug.moe.kda_state_pallas import StateGrads
 
 _GATED_NORM_RANK = 128
@@ -363,6 +363,9 @@ class GrugModelConfig:
     kda_chunk_size: int = 16
     """Chunk length of the fused (GPU) KDA kernels, one of ``KDA_CHUNK_TILES``: 32 runs the same exact
     math ~20% faster per layer on H100 (fwd+bwd 4.25 vs 5.36 ms at d512) via mid-referenced decay tiles."""
+    kda_min_log_decay: float = KDA_MIN_LOG_DECAY
+    """Per-token log-decay floor ``f``: ``g = -f sigmoid(...)``. Above 5 the fused kernels use smaller
+    mid-referenced decay tiles (``_kda_sub_chunk``) to stay exact; GPU only."""
     kda_onchip_decay_gate: bool = False
     """Form the KDA log-decay ``-5 sigmoid(exp(A_log) (a + dt_bias))`` inside the fused kernels from the bf16
     projection ``a`` instead of materializing it in fp32 (same math)."""
@@ -592,6 +595,9 @@ class GrugModelConfig:
             raise ValueError("local_mixer=kda requires attn_res (KDA layers run in the unrolled AttnRes loop)")
         if self.kda_chunk_size not in KDA_CHUNK_TILES:
             raise ValueError(f"kda_chunk_size must be one of {list(KDA_CHUNK_TILES)}, got {self.kda_chunk_size}")
+        if self.kda_min_log_decay <= 0:
+            raise ValueError("kda_min_log_decay must be positive")
+        _kda_sub_chunk(self.kda_chunk_size, self.kda_min_log_decay)
         if self.entropy_skip_layers:
             if not self.attn_res:
                 raise ValueError("entropy_skip_layers needs attn_res")
@@ -1020,17 +1026,33 @@ def _qk_mult_init(cfg: GrugModelConfig) -> jax.Array | None:
 
 
 def _kda_dt_bias_init(cfg: GrugModelConfig, key: PRNGKeyArray, shape: tuple[int, int]) -> jax.Array:
-    """``dt_bias`` such that ``|g| = KDA_MIN_LOG_DECAY * sigmoid(dt_bias)`` (zero gate input, ``A_log = 0``)
+    """``dt_bias`` such that ``|g| = kda_min_log_decay * sigmoid(dt_bias)`` (zero gate input, ``A_log = 0``)
     is log-uniform in ``kda_dt_range``."""
     lo, hi = cfg.kda_dt_range
     decay = jnp.exp(random.uniform(key, shape, minval=math.log(lo), maxval=math.log(hi)))
-    return jax.scipy.special.logit(decay / KDA_MIN_LOG_DECAY)
+    return jax.scipy.special.logit(decay / cfg.kda_min_log_decay)
+
+
+def _kda_sub_chunk(chunk_size: int, floor: float) -> int | None:
+    """Decay tile of the fused kernels for ``chunk_size`` that keeps the intra-chunk products exact at the
+    per-token log-decay floor ``-floor``: ``KDA_CHUNK_TILES`` at the -5 floor, else the largest power-of-two
+    mid-referenced tile (>= 16) with ``floor * tile / 2 <= DEFLATE_EXP_CAP``."""
+    tile = KDA_CHUNK_TILES[chunk_size]
+    if floor * (tile // 2 if tile else chunk_size) <= DEFLATE_EXP_CAP:
+        return tile
+    sub = chunk_size
+    while sub >= 16:
+        if floor * sub / 2 <= DEFLATE_EXP_CAP:
+            return sub
+        sub //= 2
+    raise ValueError(f"no exact KDA decay tile for chunk {chunk_size} at log-decay floor {floor}")
 
 
 class KdaKernelOptions(NamedTuple):
     """Static options of the KDA kernel call (``_kda_kernel``)."""
 
     chunk_size: int  # fused (GPU) kernels' chunk length, see KDA_CHUNK_TILES
+    min_log_decay: float  # per-token log-decay floor (``kda_min_log_decay``)
     save_chunk_states: bool
     state_grads: StateGrads
     state_block_v: int
@@ -1040,10 +1062,10 @@ def _kda_kernel(q, k, v, g, beta, extras: dict[str, jax.Array], *, options: KdaK
     """KDA on the model layout ``(B, S, H, d)``: the fused Pallas kernels on GPU, else the XLA ``chunk_kda``
     (heads-first layout, ``KDA_CHUNK_SIZE``). ``extras`` optionally holds ``segment_ids`` and ``gate_p`` /
     ``gate_bias`` (``kda_onchip_decay_gate``: ``g`` is then the gate pre-activation of
-    ``-KDA_MIN_LOG_DECAY * sigmoid(gate_p * (g + gate_bias))``)."""
+    ``-kda_min_log_decay * sigmoid(gate_p * (g + gate_bias))``)."""
     segment_ids = extras.get("segment_ids")
     gate = (extras["gate_p"], extras["gate_bias"]) if "gate_p" in extras else None
-    gate_fn = GateFn(GateKind.SIGMOID, KDA_MIN_LOG_DECAY)
+    gate_fn = GateFn(GateKind.SIGMOID, options.min_log_decay)
     if jax.default_backend() == "gpu":
         return kda_fused(
             q,
@@ -1055,11 +1077,13 @@ def _kda_kernel(q, k, v, g, beta, extras: dict[str, jax.Array], *, options: KdaK
             gate_fn=gate_fn,
             segment_ids=segment_ids,
             chunk_size=options.chunk_size,
-            sub_chunk_size=KDA_CHUNK_TILES[options.chunk_size],
+            sub_chunk_size=_kda_sub_chunk(options.chunk_size, options.min_log_decay),
             save_chunk_states=options.save_chunk_states,
             state_grads=options.state_grads,
             state_block_v=options.state_block_v,
         )
+    if options.min_log_decay * KDA_CHUNK_SIZE > DEFLATE_EXP_CAP:
+        raise ValueError(f"the XLA KDA path is exact only for kda_min_log_decay <= {DEFLATE_EXP_CAP / KDA_CHUNK_SIZE}")
     if gate is not None:
         g = gate_log_decay(gate_fn, g.astype(jnp.float32), gate[0], gate[1])
     q, k, v, g, beta = (jnp.swapaxes(x, 1, 2) for x in (q, k, v, g, beta))
@@ -1148,7 +1172,9 @@ class KimiDeltaAttention(eqx.Module):
         if cfg.kda_onchip_decay_gate:  # the kernels form -5 sigmoid(scale (a + dt_bias)) from the bf16 projection
             g = a
         else:
-            g = -KDA_MIN_LOG_DECAY * jax.nn.sigmoid(scale * (a.astype(jnp.float32) + self.dt_bias.astype(jnp.float32)))
+            g = -cfg.kda_min_log_decay * jax.nn.sigmoid(
+                scale * (a.astype(jnp.float32) + self.dt_bias.astype(jnp.float32))
+            )
         beta = jax.nn.sigmoid(jnp.einsum("bsd,dn->bsn", x, self.w_beta).astype(jnp.float32))
 
         stats: dict[str, jax.Array] = {}
@@ -1167,7 +1193,11 @@ class KimiDeltaAttention(eqx.Module):
             extras["segment_ids"] = reshard(jnp.broadcast_to(segment_ids, (b, s)), P(_BATCH_AXES, None))
             extra_specs["segment_ids"] = P(_BATCH_AXES, None)
         options = KdaKernelOptions(
-            cfg.kda_chunk_size, cfg.kda_save_chunk_states, cfg.kda_state_grads, cfg.kda_state_block_v
+            cfg.kda_chunk_size,
+            cfg.kda_min_log_decay,
+            cfg.kda_save_chunk_states,
+            cfg.kda_state_grads,
+            cfg.kda_state_block_v,
         )
         in_specs = (spec4,) * 4 + (spec3, extra_specs)
         # The Pallas custom VJPs are not vma-annotated, so skip the varying-axes check.
