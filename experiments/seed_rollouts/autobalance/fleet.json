@@ -231,17 +231,7 @@
       },
       "glm": {
         "queue": "glm-5.3-awq-int4",
-        "backlog": [
-          {
-            "source": "TIGER-Lab/WebInstruct-verified"
-          },
-          {
-            "source": "piyushgupta53/english-to-latex-notation-sft"
-          },
-          {
-            "source": "alea-institute/alea-web-svg"
-          }
-        ]
+        "backlog": []
       },
       "inkling": {
         "queue": "inkling-2-small-h100",

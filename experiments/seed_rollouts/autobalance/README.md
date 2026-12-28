@@ -131,6 +131,9 @@ claimants leave their leases to expire and be reclaimed.
 Run `feeder --cluster cw-rno2a --publish-fleet` in an Interactive RNO2A CPU task after updating
 the approved backlog in `fleet.json`. Standing controllers read the published catalog in their
 next pass. Deploy route changes and queue or coverage-receipt migrations with a new controller.
+An empty backlog closes admissions on a teacher's shared queue. To retire a teacher, publish
+the empty backlog, then fence its active claimant jobs at shard boundaries. Keep its queue
+and completion receipts for historical coverage.
 Use the action receipt to verify the catalog was published. Run a dry pass in the affected
 region to check that the new pool appears in the queue runway and that older pools retain their
 existing leases and priority.
