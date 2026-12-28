@@ -83,6 +83,8 @@ ADMISSION_LOCK_FILE = "admission.json"
 PROFILE = SandboxProfile(SANDBOX_CPUS, SANDBOX_MEMORY_MB // 1024, SANDBOX_DISK_MB // 1024)
 REFILL_HOURS = 3
 HIGH_KV = 0.90
+RECOVERY_KV_LIMIT = 0.50
+SATURATION_RECOVERY_PASSES = 3
 DISCARD_WINDOW = 30 * 60
 CLAIMANT_WARMUP = 5 * 60
 DISCARD_SPIKE = 6
@@ -206,9 +208,38 @@ class QueueRunway:
 
 def measured_saturation(route: Route, load: AliasLoad | None) -> float | None:
     """Use queue pressure to calibrate once a full stream's worth of requests is running."""
-    if load is None or load.waiting <= 0 or load.running < route.concurrency:
+    if load is None or load.workers <= 0 or load.waiting <= 0 or load.running < route.concurrency:
         return None
     return load.running / load.workers
+
+
+@dataclass(frozen=True)
+class SaturationEstimate:
+    running_per_worker: float
+    recovery_passes: int = 0
+
+
+def update_saturation(route: Route, load: AliasLoad | None, previous: SaturationEstimate | None) -> SaturationEstimate:
+    """Recover a depressed running target after consecutive observations with serving headroom."""
+    measured = measured_saturation(route, load)
+    if measured is not None:
+        return SaturationEstimate(measured)
+    target = previous or SaturationEstimate(route.running_per_worker)
+    if (
+        load is None
+        or load.workers <= 0
+        or target.running_per_worker >= route.running_per_worker
+        or load.waiting > 0
+        or load.broker_queue > 0
+        or load.kv_cache_usage >= RECOVERY_KV_LIMIT
+        or load.running < target.running_per_worker * load.workers - route.concurrency / 2
+    ):
+        return SaturationEstimate(target.running_per_worker)
+    passes = target.recovery_passes + 1
+    if passes < SATURATION_RECOVERY_PASSES:
+        return replace(target, recovery_passes=passes)
+    widened = target.running_per_worker + route.concurrency / load.workers
+    return SaturationEstimate(min(route.running_per_worker, widened))
 
 
 def decide_streams(
@@ -749,7 +780,7 @@ def run_pass(
     routes: tuple[Route, ...],
     directory: StoragePath,
     rate_window: list[RateSample],
-    saturation: dict[str, float],
+    saturation: dict[str, SaturationEstimate],
     *,
     dry_run: bool,
     cluster: str,
@@ -842,9 +873,8 @@ def run_pass(
         queue_key = route_queues[route]
         queue_state = queue_reports.get(queue_key)
         load = read_route_load(client, log, route, now)
-        observed_saturation = measured_saturation(route, load)
-        if observed_saturation is not None:
-            saturation[route.name] = observed_saturation
+        target = update_saturation(route, load, saturation.get(route.name))
+        saturation[route.name] = target
         active = jobs[route]
         unfenced = [job for job, _ in active if not stop_marker(out_root, str(job.job_id)).exists()]
         closed_roots = tuple(
@@ -864,7 +894,7 @@ def run_pass(
             unclaimed_tasks=queue_state.unclaimed_tasks if queue_state else 0,
             headroom=available,
             handed_off=route in handed_off,
-            measured_running_per_worker=saturation.get(route.name),
+            measured_running_per_worker=target.running_per_worker,
             closed_account_roots=closed_roots,
             account_priority=accounts,
         )
@@ -926,7 +956,7 @@ def run_pass(
                 "draining": len(active) - len(unfenced) + len(decision.fence),
                 "decision": asdict(decision),
                 "load": asdict(load) if load else None,
-                "target_running_per_worker": saturation.get(route.name, route.running_per_worker),
+                "target_running_per_worker": target.running_per_worker,
             }
         )
     record(
@@ -1052,7 +1082,7 @@ def run_controller(
                     {teacher: counts["indexed"] for teacher, counts in checkpoint["teachers"].items()},
                 )
             )
-        saturation: dict[str, float] = {}
+        saturation: dict[str, SaturationEstimate] = {}
         while True:
             delay = args.interval
             try:

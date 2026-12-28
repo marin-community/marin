@@ -447,6 +447,14 @@
         "concurrency": 8
       },
       {
+        "name": "ergo-west-glmret-1045",
+        "teacher": "ergo",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-ergo-west-glmret-1045",
+        "running_per_worker": 35,
+        "concurrency": 8
+      },
+      {
         "name": "glm-rno",
         "teacher": "glm",
         "cluster": "cw-rno2a",
@@ -499,6 +507,14 @@
         "teacher": "inkling",
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-inkling-west",
+        "running_per_worker": 16,
+        "concurrency": 12
+      },
+      {
+        "name": "inkling-west-glmret-1045",
+        "teacher": "inkling",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-inkling-west-glmret-1045",
         "running_per_worker": 16,
         "concurrency": 12
       },

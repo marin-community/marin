@@ -111,6 +111,8 @@ The pass reports physical Daytona inventory and reservation credits. A credit co
 allocations with an exact claimant match. Untagged and starting reservations keep their full
 allowance under the same 20% reserve.
 Existing claimants keep their recorded allowance when a route's concurrency changes.
+After three low-pressure passes near a learned running limit, the feeder raises that limit
+by one claimant's concurrency, up to the configured target.
 Each action also emits a Finelog event. The Daytona client exposes runner assignment after
 creation. The feeder reports discards per runner and drains its streams on an account with
 six or more offline discards in 30 minutes.

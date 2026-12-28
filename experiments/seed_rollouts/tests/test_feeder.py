@@ -34,6 +34,7 @@ from experiments.seed_rollouts.autobalance.feeder import (
     reconcile_queues,
     reservation_credit,
     teacher_sources,
+    update_saturation,
 )
 from experiments.seed_rollouts.autobalance.queue_build import PLAN_COLUMNS
 
@@ -87,6 +88,31 @@ def test_idle_route_uses_org_with_room_for_a_whole_stream():
         handed_off=False,
     )
     assert decision.start is Account.DATA
+
+
+def test_unpressured_route_recovers_low_target_under_the_sandbox_reserve():
+    route = replace(MISTRAL, running_per_worker=35, concurrency=8)
+    load = replace(WEST_LOAD, workers=1, running=12, kv_cache_usage=0.24)
+    pressured = replace(load, waiting=1)
+    target = update_saturation(route, pressured, None)
+    options = dict(starting=False, unclaimed_tasks=256, headroom={Account.DATA: 3, Account.EVAL: 8}, handed_off=False)
+
+    for _ in range(2):
+        target = update_saturation(route, load, target)
+        before = decide_streams(route, load, (), measured_running_per_worker=target.running_per_worker, **options)
+        assert before.reason == "near_saturation"
+
+    target = update_saturation(route, load, target)
+    after = decide_streams(route, load, (), measured_running_per_worker=target.running_per_worker, **options)
+    pressure_returns = decide_streams(
+        route,
+        pressured,
+        ("/benfeuer/feeder-existing",),
+        measured_running_per_worker=target.running_per_worker,
+        **options,
+    )
+    assert after.start is Account.EVAL
+    assert pressure_returns.fence == ("/benfeuer/feeder-existing",)
 
 
 def test_fleet_account_order_uses_eval_when_data_is_short_and_never_admits_rl():
