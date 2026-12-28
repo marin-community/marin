@@ -75,7 +75,9 @@ def test_archive_resume_takes_precedence_over_a_partial_pack(tmp_path):
     assert queue.report().done == 1
 
     queue.request_archive_resume("resume")
-    assert queue.report().unclaimed == 2
+    report = queue.report()
+    assert report.unclaimed == 2
+    assert report.unclaimed_archive_resumes == 1
     for attempt in range(MAX_SHARD_ATTEMPTS):
         claim = queue.claim_next(owner="replacement", priority=lambda entry: int(entry.shard_id == "resume"))
         assert claim is not None and claim.shard_id == "resume"
@@ -88,6 +90,7 @@ def test_archive_resume_takes_precedence_over_a_partial_pack(tmp_path):
         )
 
     assert queue.report().done == 1
+    assert queue.report().unclaimed_archive_resumes == 0
     assert "resume" in queue.receipt_ids()
     next_claim = queue.claim_next(owner="replacement")
     assert next_claim is not None and next_claim.shard_id == "fresh"

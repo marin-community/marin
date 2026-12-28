@@ -137,6 +137,7 @@ class QueueReport:
     claimed_by_owner: Mapping[str, int]
     unclaimed_tasks: int = 0
     live_leases: int = 0
+    unclaimed_archive_resumes: int = 0
 
     @property
     def complete(self) -> bool:
@@ -358,14 +359,7 @@ class TeacherQueue:
         return self.receipt_ids() | (self._completed_ids() - partial.archive_resumes) | exhausted
 
     def _finished_since_snapshot(self, shard_id: str) -> bool:
-        """Whether one shard got a completion receipt after ``_done_ids`` was read.
-
-        The scan calls this for every candidate, and a full receipt listing per candidate made claiming
-        cost more than the shard as receipts accumulated. A head request is enough: a shard another
-        producer finished between the snapshot and this acquisition has a receipt, and a shard that only
-        carries a ``completed_root`` marker is caught by the snapshot and, if it slips through, re-claims
-        into a run that finds every task already written.
-        """
+        """Check a single completion receipt again after acquiring a claim."""
         return self._receipt_file(shard_id).exists()
 
     def live_claims(self) -> dict[str, str]:
@@ -518,7 +512,8 @@ class TeacherQueue:
         """Count planned, finished and still-claimed shards, optionally attributing them to owners."""
         entries = [entry for entry in self.entries() if eligible is None or eligible(entry)]
         planned = {entry.shard_id for entry in entries}
-        done_ids = self._done_ids(self._partial_state()) & planned
+        partial = self._partial_state()
+        done_ids = self._done_ids(partial) & planned
         live_claims = self.live_claims()
         claimed_ids = (set(live_claims) & planned) - done_ids
         done_by_owner: Counter[str] = Counter()
@@ -545,4 +540,5 @@ class TeacherQueue:
             claimed_by_owner=dict(claimed_by_owner),
             unclaimed_tasks=unclaimed_tasks,
             live_leases=len(live_claims),
+            unclaimed_archive_resumes=len(unclaimed_ids & partial.archive_resumes),
         )

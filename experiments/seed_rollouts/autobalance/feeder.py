@@ -73,6 +73,8 @@ HANDOFF_RL_FILE = "handoff-rl.json"
 HUBLOT_SAMPLE_FILE = "hublot.json"
 FLEET_FILE = "fleet.json"
 CONTROLLER_OWNER_FILE = "controller-owner.json"
+CONTROLLER_LOCK_FILE = "controller.json"
+ADMISSION_LOCK_FILE = "admission.json"
 PROFILE = SandboxProfile(SANDBOX_CPUS, SANDBOX_MEMORY_MB // 1024, SANDBOX_DISK_MB // 1024)
 REFILL_HOURS = 3
 HIGH_KV = 0.90
@@ -194,6 +196,7 @@ class QueueRunway:
     unclaimed_tasks: int
     rows_per_hour: float | None
     unclaimed_hours: float | None
+    unclaimed_archive_resumes: int = 0
 
 
 def measured_saturation(route: Route, load: AliasLoad | None) -> float | None:
@@ -549,7 +552,7 @@ def claim_controller(
     snapshot = read_shared_snapshot(path)
     if snapshot is None:
         proposed = next_controller_owner(None, str(parent), predecessor, set())
-        legacy = create_lock(str(regional / "controller.json"))
+        legacy = create_lock(str(regional / CONTROLLER_LOCK_FILE))
         if not legacy.try_acquire():
             return None
         try:
@@ -715,6 +718,7 @@ def reconcile_queues(
             queue_report.unclaimed_tasks,
             rate,
             0.0 if queue_report.unclaimed_tasks == 0 else hours,
+            queue_report.unclaimed_archive_resumes,
         )
     return queue_reports
 
@@ -768,6 +772,16 @@ def run_pass(
         source_selection=source_selection,
         lease=lease,
     )
+    resume_queues = {key for key, runway in queue_reports.items() if runway.unclaimed_archive_resumes}
+    route_queues: dict[Route, str] = {}
+    for route, choices in candidates.items():
+        unclaimed = [
+            candidate.queue_key
+            for candidate in choices
+            if (runway := queue_reports.get(candidate.queue_key)) is not None and runway.unclaimed_tasks > 0
+        ]
+        fallback = unclaimed[0] if unclaimed else route.queue_key
+        route_queues[route] = next((key for key in unclaimed if key in resume_queues), fallback)
 
     # Count live streams' full allowances to cover starts and queued episodes.
     reserved = Counter[Account]()
@@ -809,15 +823,8 @@ def run_pass(
 
     save_reservation()
     route_reports = []
-    for route in routes:
-        queue_key = next(
-            (
-                candidate.queue_key
-                for candidate in candidates[route]
-                if (runway := queue_reports.get(candidate.queue_key)) is not None and runway.unclaimed_tasks > 0
-            ),
-            route.queue_key,
-        )
+    for route in sorted(routes, key=lambda route: route_queues[route] not in resume_queues):
+        queue_key = route_queues[route]
         queue_state = queue_reports.get(queue_key)
         load = read_route_load(client, log, route, now)
         observed_saturation = measured_saturation(route, load)
@@ -936,7 +943,7 @@ def regional_lease(directory: StoragePath, *, dry_run: bool, wait: bool) -> Iter
     if dry_run:
         yield
         return
-    lease = create_lock(str(directory / "controller.json"))
+    lease = create_lock(str(directory / CONTROLLER_LOCK_FILE))
     while not lease.try_acquire():
         if not wait:
             raise RuntimeError("A feeder already owns this region")
@@ -987,7 +994,7 @@ def reserve_closed_rl(shared: StoragePath) -> None:
 
 def publish_handoffs(args: argparse.Namespace, shared: StoragePath, fleet_routes: tuple[Route, ...]) -> None:
     """Publish the coordinator's handoffs while claimant admission is serialized."""
-    admission = create_lock(str(shared / "admission.json"))
+    admission = create_lock(str(shared / ADMISSION_LOCK_FILE))
     while not admission.try_acquire():
         time.sleep(CONTROLLER_LOCK_RETRY)
     try:
@@ -1034,7 +1041,7 @@ def run_controller(
         while True:
             delay = args.interval
             try:
-                admission = create_lock(str(shared / "admission.json"))
+                admission = create_lock(str(shared / ADMISSION_LOCK_FILE))
                 if args.dry_run or admission.try_acquire():
                     try:
                         with nullcontext() if args.dry_run else lease_refresh(admission):
