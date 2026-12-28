@@ -105,6 +105,9 @@ Hublot sample. The feeder calculates throughput from distinct Hublot index refre
 `receipt_roots` set where each controller writes its launch plans, actions,
 and pass summaries. East and RNO2A use their regional buckets. West-01a uses East-02a storage
 alongside its Iris controller state. Shared leases and reservations use `log_root/feeder/`.
+The pass reports physical Daytona inventory and reservation credits. A credit covers only charged
+allocations with an exact claimant match. Untagged and starting reservations keep their full
+allowance under the same 20% reserve.
 Each action also emits a Finelog event. The Daytona client exposes runner assignment after
 creation. The feeder reports discards per runner and drains its streams on an account with
 six or more offline discards in 30 minutes.

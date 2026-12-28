@@ -15,6 +15,7 @@ from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
 from rigging.filesystem import distributed_lock
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import Account
+from shellbox.backends.daytona.usage import SandboxProfile
 
 from experiments.seed_rollouts.autobalance import feeder
 from experiments.seed_rollouts.autobalance.autoscaler import AliasLoad, TelemetrySnapshot
@@ -29,6 +30,7 @@ from experiments.seed_rollouts.autobalance.feeder import (
     queue_candidates,
     rate_between,
     reconcile_queues,
+    reservation_credit,
     teacher_sources,
 )
 from experiments.seed_rollouts.autobalance.queue_build import PLAN_COLUMNS
@@ -37,6 +39,16 @@ MISTRAL = Route("mistral-west", "mistral", "cw-us-west-01a", "/serve/teacher-mis
 WEST_LOAD = AliasLoad(
     workers=2, running=6, waiting=0, kv_cache_usage=0.056, broker_queue=0, queue_time_share=0, generated_tokens=0
 )
+
+
+def test_reservation_credit_matches_claimant_and_all_quota_dimensions():
+    reserved = {"same": 5, "overlap": 1, "awaiting_sandbox": 4}
+    charged = {
+        "same": SandboxProfile(12, 32, 20),
+        "overlap": SandboxProfile(16, 32, 40),
+        "outside_reservation": SandboxProfile(16, 32, 40),
+    }
+    assert reservation_credit(reserved, charged) == 3
 
 
 def test_idle_route_uses_org_with_room_for_a_whole_stream():

@@ -10,7 +10,7 @@ import logging
 import re
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -40,11 +40,17 @@ from rigging.secrets import require_secret
 from rigging.telemetry.serialization import EventBody
 from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, DAYTONA_TARGET, Account, DaytonaConnection
 from shellbox.backends.daytona.inventory import InventoryChangedError
-from shellbox.backends.daytona.usage import SandboxProfile, account_usage, usage_report
+from shellbox.backends.daytona.usage import RegionCounts, SandboxProfile, account_usage, usage_report
 from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 
 from experiments.seed_rollouts.agentic.queue_runner import SourcePin, covered_queue_shards, should_skip, stop_marker
-from experiments.seed_rollouts.agentic.runner import SANDBOX_CPUS, SANDBOX_DISK_MB, SANDBOX_MEMORY_MB
+from experiments.seed_rollouts.agentic.runner import (
+    SANDBOX_CLAIMANT_LABEL,
+    SANDBOX_CPUS,
+    SANDBOX_DISK_MB,
+    SANDBOX_MEMORY_MB,
+    sandbox_claimant_id,
+)
 from experiments.seed_rollouts.autobalance.autoscaler import (
     DEFAULT_CONFIG,
     AliasLoad,
@@ -114,6 +120,29 @@ class RateSample:
     refreshed_at: str
     indexed: dict[str, int]
     graded: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class DaytonaCapacity:
+    """Provider headroom and the charged allocations matching claimant labels."""
+
+    headroom: int
+    counts: RegionCounts
+    charged: Mapping[str, SandboxProfile]
+
+
+def reservation_credit(reservations: dict[str, int], charged: Mapping[str, SandboxProfile]) -> int:
+    """Count reserved slots already covered across all provider quota dimensions."""
+    return sum(
+        min(
+            reserved,
+            allocation.cpu // PROFILE.cpu,
+            allocation.memory_gib // PROFILE.memory_gib,
+            allocation.disk_gib // PROFILE.disk_gib,
+        )
+        for claimant, reserved in reservations.items()
+        if (allocation := charged.get(claimant)) is not None
+    )
 
 
 @dataclass(frozen=True)
@@ -288,19 +317,22 @@ def publish_approved_fleet(config: dict, shared: StoragePath, cluster: str) -> N
     record(shared / cluster, "actions", {"action": "publish_fleet", "path": str(path)}, dry_run=False)
 
 
-async def daytona_headroom(accounts: tuple[Account, ...]) -> dict[Account, int]:
-    async def read(account: Account) -> tuple[Account, int]:
+async def daytona_capacity(accounts: tuple[Account, ...]) -> dict[Account, DaytonaCapacity]:
+    async def read(account: Account) -> tuple[Account, DaytonaCapacity]:
         connection = DaytonaConnection(api_key=require_secret(ACCOUNT_KEY_ENVS[account]))
         for attempt in range(INVENTORY_ATTEMPTS):
             try:
-                usage = await account_usage(connection, ACCOUNT_LIMITS[account])
+                usage = await account_usage(connection, ACCOUNT_LIMITS[account], allocation_label=SANDBOX_CLAIMANT_LABEL)
             except (InventoryChangedError, DaytonaConnectionError):
                 if attempt + 1 == INVENTORY_ATTEMPTS:
                     raise
                 logger.info("Retrying Daytona inventory for %s", account)
             else:
-                report = usage_report(usage, PROFILE)
-                return account, report["regions"][DAYTONA_TARGET]["max_concurrency"]["limit"]
+                report = usage_report(usage, PROFILE)["regions"][DAYTONA_TARGET]
+                region = next(region for region in usage.regions if region.region == DAYTONA_TARGET)
+                return account, DaytonaCapacity(
+                    report["max_concurrency"]["limit"], report["sandboxes"], region.labelled_compute
+                )
         raise AssertionError("Inventory attempts exhausted")
 
     return dict(await asyncio.gather(*(read(account) for account in accounts)))
@@ -458,13 +490,13 @@ def fence_streams(
 
 def start_stream(
     client: IrisClient,
+    name: str,
     route: Route,
     account: Account,
     common: dict,
     sources: tuple[str, ...],
     handoff: str | None,
 ) -> str:
-    name = f"{route.prefix}{account}-{uuid4().hex[:12]}"
     command = queue_entrypoint(
         {
             **common,
@@ -711,7 +743,8 @@ def run_pass(
     rl_closed = Account.RL not in accounts or (shared / HANDOFF_RL_FILE).exists()
     if rl_closed:
         accounts = tuple(account for account in accounts if account != Account.RL)
-    headroom = asyncio.run(daytona_headroom(accounts))
+    capacity = asyncio.run(daytona_capacity(accounts))
+    headroom = {account: limits.headroom for account, limits in capacity.items()}
     if rl_closed:
         headroom[Account.RL] = 0
     available = headroom.copy()
@@ -737,21 +770,32 @@ def run_pass(
 
     # Count live streams' full allowances to cover starts and queued episodes.
     reserved = Counter[Account]()
+    claimants: dict[Account, dict[str, int]] = {account: {} for account in accounts}
     regional_streams = [jobs, *(active_streams(client, all_routes, JobName.from_string(root)) for root in retiring)]
     for streams in regional_streams:
         for route, active in streams.items():
-            for _, account in active:
+            for job, account in active:
                 reserved[account] += route.concurrency
+                if account in claimants:
+                    claimants[account][sandbox_claimant_id(str(job.job_id))] = route.concurrency
     reservation_path = shared / "reservations" / f"{cluster}.json"
     peers = CLUSTER_REGIONS.keys() if dry_run else CLUSTER_REGIONS.keys() - {cluster}
+    all_claimants = {account: slots.copy() for account, slots in claimants.items()}
     for peer in peers:
         snapshot = read_shared_snapshot(reservation_path.parent / f"{peer}.json")
         if snapshot is not None and now - snapshot["time"] < REGIONAL_RESERVATION_TTL:
             for account in available:
                 available[account] -= snapshot["slots"].get(account, 0)
+                if account in all_claimants:
+                    all_claimants[account].update(snapshot.get("claimants", {}).get(account, {}))
+    credited = {
+        account: reservation_credit(all_claimants[account], limits.charged) for account, limits in capacity.items()
+    }
     for account in available:
         available[account] = (
-            0 if account in spiking else max(0, available[account] - reserved[account] - legacy_reserved[account])
+            0
+            if account in spiking
+            else max(0, available[account] - reserved[account] - legacy_reserved[account] + credited.get(account, 0))
         )
 
     def save_reservation() -> None:
@@ -760,7 +804,7 @@ def run_pass(
             slots = dict(reserved)
             if rl_closed and cluster == "cw-rno2a":
                 slots[Account.RL] = ACCOUNT_LIMITS[Account.RL].regions[DAYTONA_TARGET].cpu
-            reservation_path.write_text(json.dumps({"time": now, "slots": slots}))
+            reservation_path.write_text(json.dumps({"time": now, "slots": slots, "claimants": claimants}))
 
     save_reservation()
     route_reports = []
@@ -825,11 +869,14 @@ def run_pass(
             }
             record(directory, "launch-plans", action, dry_run=dry_run)
             if not dry_run:
+                name = f"{route.prefix}{account}-{uuid4().hex[:12]}"
                 reserved[account] += route.concurrency
+                claimants[account][sandbox_claimant_id(str(parent.child(name)))] = route.concurrency
                 save_reservation()
                 check_admission(lease)
                 action["root"] = start_stream(
                     client,
+                    name,
                     route,
                     account,
                     {
@@ -864,6 +911,8 @@ def run_pass(
         "passes",
         {
             "daytona_headroom": headroom,
+            "daytona_inventory": {account: limits.counts for account, limits in capacity.items()},
+            "daytona_credited_slots": credited,
             "legacy_slots_reserved": legacy_reserved,
             "daytona_remaining_budget": available,
             "daytona_offline_discards_per_hour": discards,

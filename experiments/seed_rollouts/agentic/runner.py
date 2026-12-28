@@ -19,6 +19,7 @@ is what the coordinator's check-ins read.
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -56,7 +57,7 @@ from rolloutengine.harness.core import Harness
 from rolloutengine.harness.providers import default_tool_providers
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.models import RolloutLimits
-from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS
+from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
@@ -90,6 +91,7 @@ PI_INSTALL = PiInstall(
 SANDBOX_CPUS = 4
 SANDBOX_MEMORY_MB = 8192
 SANDBOX_DISK_MB = 10 * 1024
+SANDBOX_CLAIMANT_LABEL = "marin_shard_claimant"
 DEFAULT_MAX_TOKENS = 32768
 SOURCE_MAX_TOKENS = {"ccore/ThreeJS-3D-Scenes-v2": 65536}
 PROGRAMGYM_SOURCE = "ProgramGym/programgym-1648"
@@ -130,6 +132,11 @@ def read_queue(manifest: str, teacher: str, region: str, stream: int) -> list[Qu
     return queue
 
 
+def sandbox_claimant_id(job: str) -> str:
+    """Return a provider-safe label value for an Iris claimant."""
+    return hashlib.blake2s(job.encode(), digest_size=12).hexdigest()
+
+
 def run_config(
     teacher: Teacher,
     *,
@@ -137,6 +144,7 @@ def run_config(
     concurrency: int,
     backend: str = "daytona",
     max_tokens: int = DEFAULT_MAX_TOKENS,
+    claimant: str | None = None,
 ) -> EvaluationRunConfig:
     """The run's identity and limits for one teacher, one sandbox account and one replica's rate.
 
@@ -144,6 +152,7 @@ def run_config(
     local bwrap backend on the runner's own CPU host for an image whose disk needs pass Daytona's 10 GB
     cap (the Lean grader's Mathlib image does not fit in a Daytona sandbox).
     """
+    labels = {SANDBOX_CLAIMANT_LABEL: sandbox_claimant_id(claimant)} if claimant else None
     return EvaluationRunConfig(
         model=ModelIdentity(
             name=teacher.served_model,
@@ -189,7 +198,13 @@ def run_config(
             if backend == "local"
             else ShellboxConfig(
                 order=(Backend.DAYTONA,),
-                options={Backend.DAYTONA: {"api_key_env": SANDBOX_ORG_KEYS[org], "image_build": "declarative"}},
+                options={
+                    Backend.DAYTONA: {
+                        "api_key_env": SANDBOX_ORG_KEYS[Account(org)],
+                        "image_build": "declarative",
+                        "labels": labels,
+                    }
+                },
             )
         ),
         task_machine=MachineRuntimeSpec(
@@ -342,6 +357,7 @@ def run_one(
     rollout_parquet: str,
     endpoint: str,
     backend: str = "daytona",
+    claimant: str | None = None,
 ) -> dict[str, Any]:
     """Run one shard to its current end and report what it wrote."""
     shard = queue_row.shard
@@ -356,6 +372,7 @@ def run_one(
             concurrency=concurrency,
             backend=backend,
             max_tokens=max_tokens,
+            claimant=claimant,
         )
     )
     tokenizer = load_tokenizer(
@@ -603,6 +620,7 @@ def run_shard_row(
         rollout_parquet=f"{root}/rollouts/{shard.shard_id}.parquet",
         endpoint=endpoint,
         backend=backend,
+        claimant=claimant,
     )
     entry["root"] = owner
     write_ledger(out_root, entry)

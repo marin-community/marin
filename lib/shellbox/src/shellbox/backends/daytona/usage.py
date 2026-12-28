@@ -4,9 +4,9 @@
 """Estimate per-region Daytona headroom from sandbox inventory and supplied quotas."""
 
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import NotRequired, TypedDict
 
@@ -166,6 +166,7 @@ class RegionUsage:
     cpu: ResourceCapacity
     memory_gib: ResourceCapacity
     disk_gib: ResourceCapacity
+    labelled_compute: Mapping[str, SandboxProfile] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -185,10 +186,16 @@ def _region_usage(
     compute: list[AsyncSandbox],
     disk: list[AsyncSandbox],
     limits: RegionLimits,
+    allocation_label: str | None,
 ) -> RegionUsage:
     in_region = [sandbox for sandbox in sandboxes if sandbox.target == region]
     compute_region = [sandbox for sandbox in compute if sandbox.target == region]
     disk_region = [sandbox for sandbox in disk if sandbox.target == region]
+    labelled = defaultdict[str, list[AsyncSandbox]](list)
+    if allocation_label is not None:
+        for sandbox in compute_region:
+            if label := (sandbox.labels or {}).get(allocation_label):
+                labelled[label].append(sandbox)
     return RegionUsage(
         region=region,
         sandboxes=len(in_region),
@@ -197,6 +204,14 @@ def _region_usage(
         cpu=ResourceCapacity(limits.cpu, sum(sandbox.cpu for sandbox in compute_region)),
         memory_gib=ResourceCapacity(limits.memory_gb * GB_TO_GIB, sum(sandbox.memory for sandbox in compute_region)),
         disk_gib=ResourceCapacity(limits.disk_gb * GB_TO_GIB, sum(sandbox.disk for sandbox in disk_region)),
+        labelled_compute={
+            label: SandboxProfile(
+                sum(sandbox.cpu for sandbox in group),
+                sum(sandbox.memory for sandbox in group),
+                sum(sandbox.disk for sandbox in group),
+            )
+            for label, group in labelled.items()
+        },
     )
 
 
@@ -221,7 +236,9 @@ def _checked_inventory(sandboxes: list[AsyncSandbox], limits: AccountLimits) -> 
     return next(iter(organization_ids), None)
 
 
-async def account_usage_from_client(client: AsyncDaytona, limits: AccountLimits) -> AccountUsage:
+async def account_usage_from_client(
+    client: AsyncDaytona, limits: AccountLimits, *, allocation_label: str | None = None
+) -> AccountUsage:
     """Aggregate allocations per region using provider compute and disk quota rules.
 
     The provider enforces each region's quota separately, so usage is grouped by
@@ -241,7 +258,8 @@ async def account_usage_from_client(client: AsyncDaytona, limits: AccountLimits)
             if value is None or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"Quota-charged sandbox {sandbox.id} lacks a positive resource allocation")
     regions = tuple(
-        _region_usage(region, sandboxes, compute, disk, limits.regions[region]) for region in sorted(limits.regions)
+        _region_usage(region, sandboxes, compute, disk, limits.regions[region], allocation_label)
+        for region in sorted(limits.regions)
     )
     states = Counter(sandbox.state.value for sandbox in sandboxes)
     return AccountUsage(
@@ -253,10 +271,12 @@ async def account_usage_from_client(client: AsyncDaytona, limits: AccountLimits)
     )
 
 
-async def account_usage(connection: DaytonaConnection, limits: AccountLimits) -> AccountUsage:
+async def account_usage(
+    connection: DaytonaConnection, limits: AccountLimits, *, allocation_label: str | None = None
+) -> AccountUsage:
     """Aggregate allocations from the selected account's full sandbox inventory."""
     async with connection.client_factory()() as client:
-        return await account_usage_from_client(client, limits)
+        return await account_usage_from_client(client, limits, allocation_label=allocation_label)
 
 
 def _region_report(

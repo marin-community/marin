@@ -39,6 +39,7 @@ class _DaytonaOptions(BaseModel):
     create_timeout: float | None = None
     output_collection_timeout: float | None = None
     network_policy: dict[str, str] | None = None
+    labels: dict[str, str] | None = None
 
     def credential_name(self) -> str | None:
         """Return the secret name, or None when a client factory supplies the connection."""
@@ -152,7 +153,7 @@ def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> Machi
         network_policy=(
             DaytonaNetworkPolicy.from_config(settings.network_policy) if settings.network_policy is not None else None
         ),
-        **settings.model_dump(include={"create_timeout", "output_collection_timeout"}, exclude_none=True),
+        **settings.model_dump(include={"create_timeout", "output_collection_timeout", "labels"}, exclude_none=True),
     )
 
 
