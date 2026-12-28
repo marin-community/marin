@@ -86,8 +86,17 @@ def checkpoint(tmp_path):
             yield ContinuationCheck(path, learner, provenance), state, next_batch, update
 
 
-def test_ppo_continues_bitwise_from_committed_offloaded_state(checkpoint, tmp_path):
-    check, state, batch, update = checkpoint
+@pytest.mark.parametrize("score_layout", ["global", "worker"])
+def test_ppo_continues_bitwise_from_committed_offloaded_state(checkpoint, tmp_path, score_layout):
+    check, state, batch, compiled = checkpoint
+
+    def update(state, batch):
+        updated, metrics = compiled(state, batch)
+        if score_layout == "worker":
+            # TrainingWorker supplies one rank's local scores on both executions.
+            metrics["action_log_probs"] = metrics["action_log_probs"].addressable_data(0)
+        return updated, metrics
+
     model = state.params.config
     mesh = state.params.output_proj.sharding.mesh
     duplicate = jax.tree.map(lambda x: jax.device_put(x, x.sharding, may_alias=False), state)

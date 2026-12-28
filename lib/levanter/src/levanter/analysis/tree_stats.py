@@ -12,7 +12,7 @@ from haliax.jax_utils import is_jax_array_like
 
 from levanter.layers.stacked import ArrayStacked, layer_in_axes
 from levanter.tracker.histogram import SummaryStats
-from levanter.utils import jax_utils
+from levanter.utils import tree_utils
 
 _SplitScanContainer = (haliax.nn.Stacked, ArrayStacked)
 
@@ -23,7 +23,7 @@ def _stacked_leaves(stacked: Any) -> list[tuple[str, Any]]:
     Keyed as the non-split path keys them so the whole-stack norm, taken over each original leaf,
     stays comparable to non-split logging (and is correct for leaves shared across layers).
     """
-    key_paths = jax_utils.leaf_key_paths(stacked, is_leaf=is_named_array)
+    key_paths = tree_utils.leaf_key_paths(stacked, is_leaf=is_named_array)
     return list(
         zip(
             jax.tree.leaves(key_paths, is_leaf=is_named_array),
@@ -67,7 +67,7 @@ def summary_statistics_for_tree(
         is_leaf = is_named_array
 
     def _rec_log_magnitudes(norms, hists, path_prefix, tree):
-        leaf_key_paths = jax_utils.leaf_key_paths(tree, prefix=path_prefix, is_leaf=is_leaf)
+        leaf_key_paths = tree_utils.leaf_key_paths(tree, prefix=path_prefix, is_leaf=is_leaf)
         del path_prefix
         for key_path, g in zip(
             jax.tree.leaves(leaf_key_paths, is_leaf=is_leaf),

@@ -1,10 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Mode ifeval: the answer file must satisfy every IFEval constraint the spec lists.
+"""Mode ifeval: the answer file is checked against the IFEval constraints the spec lists.
 
-The reward is all-or-nothing, and the detail records each constraint's verdict. An unknown
-constraint raises ``InvalidTask`` before the candidate is read.
+The detail records each constraint's verdict. ``IfevalAggregation.ALL`` scores one only when every
+constraint holds; ``IfevalAggregation.FRACTION`` scores the share that hold. An unknown constraint
+raises ``InvalidTask`` before the candidate is read.
 """
 
 from collections.abc import Mapping
@@ -18,7 +19,7 @@ from verifyit.grade import (
     scored,
 )
 from verifyit.modes.ifeval import CONSTRAINTS, Check
-from verifyit.spec import Constraint, EmptyOutputPolicy, IfevalSpec
+from verifyit.spec import Constraint, EmptyOutputPolicy, IfevalAggregation, IfevalSpec
 
 
 def resolve_checks(
@@ -43,7 +44,7 @@ def grade(spec: IfevalSpec, tests_dir: Path, workspace: Path) -> Reward:
     if text is None:
         return scored(0.0, reason="no_output")
 
-    return _grade_checks(checks, text)
+    return _grade_checks(checks, text, spec.aggregation)
 
 
 def validate_ifeval(spec: IfevalSpec) -> None:
@@ -59,10 +60,10 @@ def grade_ifeval_candidate(spec: IfevalSpec, candidate: str, *, registry: Mappin
         raise InvalidTask("ifeval candidate must be text")
     if not candidate.strip() and policy is EmptyOutputPolicy.ZERO:
         return scored(0.0, reason="no_output")
-    return _grade_checks(checks, candidate)
+    return _grade_checks(checks, candidate, spec.aggregation)
 
 
-def _grade_checks(checks: list[tuple[Constraint, Check]], text: str) -> Reward:
+def _grade_checks(checks: list[tuple[Constraint, Check]], text: str, aggregation: IfevalAggregation) -> Reward:
     results = []
     for constraint, check in checks:
         try:
@@ -73,4 +74,7 @@ def _grade_checks(checks: list[tuple[Constraint, Check]], text: str) -> Reward:
             raise RuntimeError("ifeval check returned an invalid result")
         results.append({"name": constraint.name, "passed": passed, "detail": detail})
     failed = [result["name"] for result in results if not result["passed"]]
-    return scored(0.0 if failed else 1.0, constraints=results, failed=failed)
+    satisfied = len(results) - len(failed)
+    passed = not failed
+    reward = satisfied / len(results) if aggregation is IfevalAggregation.FRACTION else float(passed)
+    return scored(reward, passed=passed, satisfied=satisfied, total=len(results), constraints=results, failed=failed)

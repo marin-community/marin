@@ -122,6 +122,9 @@ class SourceReference:
 EXCLUDED_TAG = "excluded"
 """The source tag that keeps a declared source out of admission."""
 
+DEPRECATED_TAG = "deprecated"
+"""The source tag that marks a declared source superseded by a replacement release."""
+
 
 @dataclass(frozen=True, kw_only=True)
 class SourceInfo:
@@ -326,7 +329,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             is_benchmark="benchmark" in tags,
             kind="Generator" if "generator" in tags else "Dataset",
             status=next(
-                (label for tag, label in (("deprecated", "Deprecated"), (EXCLUDED_TAG, "Excluded")) if tag in tags),
+                (label for tag, label in ((DEPRECATED_TAG, "Deprecated"), (EXCLUDED_TAG, "Excluded")) if tag in tags),
                 "Inventory" if pipeline is None else "Available",
             ),
             pipeline=invocation,
