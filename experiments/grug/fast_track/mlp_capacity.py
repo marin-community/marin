@@ -78,6 +78,7 @@ CURVE_POINTS = 20
 LBFGS_MEMORY = 20
 WARMUP_FRACTION = 0.02
 ACTIVATION_BUDGET = 2.5e9
+READOUT_SEED = 12345
 OUTPUT_ROOT = "s3://marin-us-east-02a/marin/scratch/mlp_capacity"
 
 
@@ -97,10 +98,13 @@ class Spec:
     precision: str = "highest"
     init_gain: float = 1.0  # multiplier on the hidden-layer init (the output layer starts at zero)
     optimizer: str = "adam"  # "adam": full-batch Adam, warmup + cosine; "lbfgs": full-batch L-BFGS, zoom line search
+    # 0: the MLP's last layer emits the `outputs` logits. Otherwise it emits `out_dim` features, read out to the
+    # `outputs` logits by a frozen random matrix (not counted as parameters), as an LM block writes to d_model.
+    out_dim: int = 0
     tag: str = ""
 
     def layer_dims(self) -> list[int]:
-        return [self.d_in] + [self.hidden] * self.depth + [self.outputs]
+        return [self.d_in] + [self.hidden] * self.depth + [self.out_dim or self.outputs]
 
     def param_count(self) -> int:
         dims = self.layer_dims()
@@ -144,7 +148,18 @@ def radial_layer(layer: dict[str, jax.Array], h: jax.Array) -> jax.Array:
     return jnp.exp(-jnp.exp(layer["b"]) * sq_dist / w.shape[0])
 
 
+def frozen_readout(spec: Spec) -> np.ndarray:
+    rng = np.random.default_rng(READOUT_SEED)
+    return (rng.standard_normal((spec.out_dim, spec.outputs)) / math.sqrt(spec.out_dim)).astype(np.float32)
+
+
 def forward(spec: Spec, params: list[dict[str, jax.Array]], x: jax.Array) -> jax.Array:
+    if spec.out_dim:
+        return mlp_forward(spec, params, x) @ frozen_readout(spec)
+    return mlp_forward(spec, params, x)
+
+
+def mlp_forward(spec: Spec, params: list[dict[str, jax.Array]], x: jax.Array) -> jax.Array:
     if spec.act == "rbf":
         h = x
         for layer in params[:-1]:
@@ -298,7 +313,7 @@ def run_chunk(spec: Spec, xs, ys, keys, lrs):
 def run_point(spec: Spec, n: int, learning_rates: tuple[float, ...]) -> list[dict]:
     runs = [(seed, lr) for seed in SEEDS for lr in learning_rates]
     data = {seed: make_data(spec, n, seed) for seed in SEEDS}
-    width = max(spec.d_in, spec.hidden * (2 if spec.gated else 1), spec.outputs)
+    width = max(spec.d_in, spec.hidden * (2 if spec.gated else 1), spec.outputs, spec.out_dim)
     per_run = n * width * (spec.depth + 1) * 4
     chunk = max(1, min(len(runs), int(ACTIVATION_BUDGET // per_run)))
     records = []
@@ -440,6 +455,10 @@ def sweep_specs(name: str) -> list[Spec]:
             for h in (64, 256)
             for c in (64, 256, 1024)
         ]
+    if name.startswith("readout_"):
+        # Output features vs classes through a frozen readout, e.g. readout_64: 64 classes, out_dim 16..1024.
+        classes = int(name.removeprefix("readout_"))
+        return [dataclasses.replace(base, outputs=classes, out_dim=o) for o in (0, 16, 64, 256, 1024)]
     if name == "smoke":
         return [dataclasses.replace(base, hidden=16, steps=2000)]
     raise ValueError(f"unknown sweep {name}")
