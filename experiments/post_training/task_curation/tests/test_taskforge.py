@@ -43,6 +43,8 @@ PASS, FAIL = CheckStatus.PASS, CheckStatus.FAIL
 RELEASES = {source.name: source for source in sources()}
 LOWERED_RELEASE = "forge-main-20261117"
 CANONICAL_RELEASE = "taskforge-kimi-rich-20261207"
+MISTRAL_TEACHER = "teacher-mistral-5-flash-preview"
+MISTRAL_HOSTED = "mistralai/mistral-5-flash"
 TASKFORGE_ID = "d01.arithmetic.addition/07"
 TASKFORGE_SOURCE = Source(dataset="forge-task-records", revision="0" * 64, row=TASKFORGE_ID, importer_revision="1")
 AGENT_ENVIRONMENT = EnvironmentRequirements(
@@ -177,7 +179,7 @@ def test_a_judge_graded_task_with_an_unbound_or_unapproved_model_is_rejected(rel
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))
-@pytest.mark.parametrize("model", ["mistralai/mistral-5-flash", "deepseek/deepseek-v4.1-flash-1214"])
+@pytest.mark.parametrize("model", [MISTRAL_HOSTED, "deepseek/deepseek-v4.1-flash-1214"])
 def test_a_judge_graded_task_preserves_the_hosted_rubric(release, model):
     grader = verifyit_package(JudgeSpec(references=("7",), model=model)).grader
     task = numeric_task(answer=b"7").model_copy(update={"grader": grader})
@@ -190,30 +192,28 @@ def test_a_judge_graded_task_preserves_the_hosted_rubric(release, model):
 def test_a_placed_judge_keeps_its_environment_and_context_through_export_and_conversion():
     placement = GraderMachine(environment=AGENT_ENVIRONMENT)
     grader = verifyit_package(
-        JudgeSpec(references=("7",), context="rubric.txt", model="teacher-mistral-5-flash-preview"),
+        JudgeSpec(references=("7",), context="rubric.txt", model=MISTRAL_TEACHER),
         placement=placement,
     ).grader
     task = numeric_task(answer=b"7")
     resources = task.resources.model_copy(update={"verifier": (inline_resource("rubric.txt", b"Use arithmetic."),)})
     task = task.model_copy(update={"grader": grader, "resources": resources})
 
-    exported, endpoint = bind_hosted_judge(task, "teacher-deepseek-v4.1-flash-1214", "teacher-mistral-5-flash-preview")
+    exported, hosted_model = bind_hosted_judge(task, "teacher-deepseek-v4.1-flash-1214", MISTRAL_TEACHER)
     result = converted(CANONICAL_RELEASE, exported)
 
     assert not isinstance(result, ImportRejection)
     assert isinstance(result.task.grader, VerifyitGrader)
-    assert endpoint == "mistralai/mistral-5-flash"
+    assert hosted_model == MISTRAL_HOSTED
     assert (judge := judge_spec(result.task.grader)) is not None
-    assert (judge.model, judge.context) == (endpoint, "rubric.txt")
+    assert (judge.model, judge.context) == (hosted_model, "rubric.txt")
     assert result.task.grader.placement == placement
     assert result.task.resources == task.resources
 
 
 def test_a_placed_judge_that_collects_task_state_is_rejected():
     placement = GraderMachine(environment=AGENT_ENVIRONMENT, collect=(VerifierCommand(argv=("pwd",)),))
-    grader = verifyit_package(
-        JudgeSpec(references=("7",), model="mistralai/mistral-5-flash"), placement=placement
-    ).grader
+    grader = verifyit_package(JudgeSpec(references=("7",), model=MISTRAL_HOSTED), placement=placement).grader
     task = numeric_task(answer=b"7").model_copy(update={"grader": grader})
 
     result = converted(CANONICAL_RELEASE, task)
