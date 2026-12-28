@@ -64,7 +64,7 @@ ACTIVE_TEACHER_SQL = "teacher NOT IN (" + ", ".join(f"'{teacher}'" for teacher i
 TEACHER_DISPLAY: dict[str, str] = {
     "amazon-ergo-1.0": "Amazon Ergo 1.0",
     "deepseek-v4.1-flash-1214": "DeepSeek V4.1 Flash",
-    "glm-5.3-awq-int4": "GLM-5.3 AWQ",
+    "glm-5.3-awq-int4": "GLM-5.3 AWQ (retired)",
     "hy4-nvfp4-h100": "Tencent Hy4 (retired)",
     "inkling-2-small-h100": "Inkling 2 Small",
     "kimi-k3.1-pro-reap50-h100": "Kimi K3.1 Pro",
@@ -1378,6 +1378,8 @@ class SeedRolloutStore:
             return
 
         def _loop() -> None:
+            if self._status.last_refresh_at is not None:
+                self._stop_event.wait(self.refresh_interval)
             while not self._stop_event.is_set():
                 try:
                     self.refresh()
@@ -1928,43 +1930,40 @@ class SeedRolloutStore:
         return digest, records
 
     def _materialize_rollouts(self, conn: sqlite3.Connection) -> None:
-        """Rebuild deduplicated rollouts using approved-manifest revision precedence.
-
-        For each (pool_task_key, teacher, mode), the winning row is chosen by:
-          1. Approved manifest membership (in_manifest = 1 beats 0)
-          2. Highest approved manifest version (manifest_version DESC)
-          3. Highest shard revision parsed from shard_id (shard_revision DESC)
-          4. Newest parquet mtime (mtime DESC)
-          5. Deterministic tie-breaker (parquet_path DESC, row_index DESC)
-        """
+        """Use a graded supplemental attempt when the approved attempt is ungraded."""
         conn.execute("DELETE FROM rollouts")
         conn.execute(
             """
-            WITH ranked AS (
+            WITH matched_overlays AS (
+                SELECT r.rowid AS raw_id, o.*
+                FROM grade_overlays o
+                JOIN rollout_rows r
+                    ON o.source = r.source AND o.teacher = r.teacher AND o.shard_id = r.shard_id
+                   AND o.pool_task_key = r.pool_task_key AND o.task_id = r.task_id
+                   AND r.mode = o.mode
+                   AND o.current_base_grade IS r.grade AND o.current_base_outcome IS r.outcome
+                   AND o.current_stop_reason IS r.stop_reason AND o.current_completion_tokens IS r.completion_tokens
+                LEFT JOIN indexed_files f ON f.path = r.parquet_path
+                WHERE o.match_status IN ('exact', 'same_response')
+                  AND (o.mode = 'chat' OR (
+                      o.current_parquet_path = r.parquet_path AND o.current_row_index = r.row_index
+                      AND o.current_parquet_mtime = f.mtime
+                  ))
+            ),
+            ranked AS (
                 SELECT
+                    r.rowid AS raw_id,
                     r.pool_task_key,
                     r.teacher,
                     r.mode,
-                    r.task_id,
                     r.source,
-                    r.harness,
+                    r.task_id,
                     r.shard_id,
-                    r.row_index,
-                    r.parquet_path,
-                    r.stop_reason,
-                    r.outcome,
-                    r.grade,
-                    r.error_class,
-                    r.prompt_tokens,
-                    r.completion_tokens,
-                    r.turns,
-                    r.wall_seconds,
-                    r.teacher_repo,
+                    r.shard_revision,
                     r.teacher_revision,
-                    r.teacher_license,
-                    r.task_license,
-                    r.sandbox_org,
-                    f.mtime AS file_mtime,
+                    r.grade,
+                    COALESCE(s.in_manifest, sf.in_manifest, 0) AS in_manifest,
+                    COALESCE(s.manifest_version, sf.manifest_version, 0) AS manifest_version,
                     ROW_NUMBER() OVER (
                         PARTITION BY r.pool_task_key, r.teacher, r.mode
                         ORDER BY
@@ -1979,13 +1978,42 @@ class SeedRolloutStore:
                 LEFT JOIN indexed_files f ON f.path = r.parquet_path
                 LEFT JOIN shards s ON s.shard_id = r.shard_id
                 LEFT JOIN shards sf ON sf.shard_id = f.shard_id
+            ),
+            selected AS (
+                SELECT COALESCE(
+                    CASE WHEN p.in_manifest = 1 AND p.grade IS NULL AND original.release IS NULL THEN (
+                        SELECT child.rowid
+                        FROM rollout_rows child
+                        LEFT JOIN indexed_files cf ON cf.path = child.parquet_path
+                        LEFT JOIN shards cs ON cs.shard_id = child.shard_id
+                        LEFT JOIN matched_overlays correction ON correction.raw_id = child.rowid
+                        WHERE child.pool_task_key = p.pool_task_key AND child.teacher = p.teacher
+                          AND child.mode = p.mode AND child.source = p.source AND child.task_id = p.task_id
+                          AND child.teacher_revision IS p.teacher_revision
+                          AND (
+                              (child.shard_revision = p.shard_revision
+                               AND substr(child.shard_id, 1, length(p.shard_id) + 3) = p.shard_id || '--s')
+                              OR (child.shard_revision = p.manifest_version
+                                  AND p.manifest_version > 0 AND COALESCE(cs.in_manifest, 0) = 0)
+                          )
+                          AND typeof(CASE WHEN correction.release IS NULL THEN child.grade
+                                          ELSE correction.canonical_grade END) IN ('integer', 'real')
+                        ORDER BY child.shard_revision DESC, COALESCE(cf.mtime, 0.0) DESC,
+                                 child.parquet_path DESC, child.row_index DESC
+                        LIMIT 1
+                    ) END,
+                    p.raw_id
+                ) AS raw_id
+                FROM ranked p
+                LEFT JOIN matched_overlays original ON original.raw_id = p.raw_id
+                WHERE p.rn = 1
             )
             INSERT INTO rollouts (
                 pool_task_key, teacher, mode, task_id, source, harness,
                 shard_id, row_index, parquet_path, stop_reason, outcome,
                 grade, error_class, prompt_tokens, completion_tokens,
-                turns, wall_seconds, teacher_repo, teacher_revision,
-                teacher_license, task_license, sandbox_org, superseded_grade, superseded_outcome, grade_overlay_release
+                turns, wall_seconds, teacher_repo, teacher_revision, teacher_license,
+                task_license, sandbox_org, superseded_grade, superseded_outcome, grade_overlay_release
             )
             SELECT
                 r.pool_task_key, r.teacher, r.mode, r.task_id, r.source, r.harness,
@@ -1993,20 +2021,12 @@ class SeedRolloutStore:
                 CASE WHEN o.release IS NULL THEN r.outcome ELSE o.canonical_outcome END,
                 CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END,
                 CASE WHEN o.release IS NULL THEN r.error_class ELSE o.canonical_error_class END,
-                r.prompt_tokens, r.completion_tokens, r.turns, r.wall_seconds, r.teacher_repo, r.teacher_revision,
-                r.teacher_license, r.task_license, r.sandbox_org, o.superseded_grade, o.superseded_outcome, o.release
-            FROM ranked r
-            LEFT JOIN grade_overlays o
-                ON o.source = r.source AND o.teacher = r.teacher AND o.shard_id = r.shard_id
-               AND o.pool_task_key = r.pool_task_key AND o.task_id = r.task_id
-               AND r.mode = o.mode AND o.match_status IN ('exact', 'same_response')
-               AND (o.mode = 'chat' OR (
-                   o.current_parquet_path = r.parquet_path AND o.current_row_index = r.row_index
-                   AND o.current_parquet_mtime = r.file_mtime
-               ))
-               AND o.current_base_grade IS r.grade AND o.current_base_outcome IS r.outcome
-               AND o.current_stop_reason IS r.stop_reason AND o.current_completion_tokens IS r.completion_tokens
-            WHERE r.rn = 1
+                r.prompt_tokens, r.completion_tokens, r.turns, r.wall_seconds, r.teacher_repo,
+                r.teacher_revision, r.teacher_license, r.task_license, r.sandbox_org,
+                o.superseded_grade, o.superseded_outcome, o.release
+            FROM selected
+            JOIN rollout_rows r ON r.rowid = selected.raw_id
+            LEFT JOIN matched_overlays o ON o.raw_id = r.rowid
             """
         )
 

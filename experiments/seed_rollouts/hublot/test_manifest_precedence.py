@@ -167,3 +167,32 @@ def test_same_manifest_prefers_higher_shard_revision(tmp_path: Path) -> None:
         rows = conn.execute("SELECT shard_id, grade FROM rollouts").fetchall()
     assert len(rows) == 3
     assert all(r["shard_id"] == newer_sid and r["grade"] == 0.0 for r in rows)
+
+
+def test_graded_queue_child_repairs_an_ungraded_canonical_parent(tmp_path: Path) -> None:
+    agentic_root = tmp_path / "agentic"
+    parent = "v47-programgym_programgym_1648__inkling-2-small-h100__001"
+    child = f"{parent}--s001"
+    parent_path = agentic_root / "rollouts" / f"{parent}.parquet"
+    child_path = agentic_root / "rollouts" / f"{child}.parquet"
+    _write_agentic_manifest(agentic_root / "manifest.v62.parquet", [parent])
+    _write_rollout_parquet(parent_path, shard_id=parent, grade=None, outcome="infra_error")
+    _write_rollout_parquet(child_path, shard_id=child, grade=1.0, outcome="graded")
+    viewer_store = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(tmp_path / "chat"),
+        agentic_root=str(agentic_root),
+        configure_s3=False,
+    )
+    viewer_store.refresh()
+
+    with viewer_store._connect() as connection:
+        rows = connection.execute("SELECT shard_id, grade FROM rollouts").fetchall()
+    assert [tuple(row) for row in rows] == [(child, 1.0)] * len(KEYS)
+
+    _write_rollout_parquet(parent_path, shard_id=parent, grade=0.0, outcome="graded")
+    viewer_store.refresh()
+
+    with viewer_store._connect() as connection:
+        rows = connection.execute("SELECT shard_id, grade FROM rollouts").fetchall()
+    assert [tuple(row) for row in rows] == [(parent, 0.0)] * len(KEYS)

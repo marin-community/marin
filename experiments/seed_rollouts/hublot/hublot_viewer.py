@@ -368,6 +368,7 @@ def main() -> None:
     parser.add_argument("--grade-overlay-manifest", help="Pin an alternate grade overlay manifest for verification")
     parser.add_argument("--dist-dir", type=Path, default=here / "dist")
     parser.add_argument("--refresh-interval", type=int, default=120, help="Seconds between background S3 refreshes")
+    parser.add_argument("--refresh-before-register", action="store_true", help="Refresh the index before serving")
     parser.add_argument("--dry-run", action="store_true", help="Run local self-test without Iris or S3")
     args = parser.parse_args()
 
@@ -386,6 +387,8 @@ def main() -> None:
         refresh_interval=args.refresh_interval,
         configure_s3=True,
     )
+    if args.refresh_before_register:
+        store.refresh()
     store.start_background_refresh()
 
     ctx = iris_ctx()
