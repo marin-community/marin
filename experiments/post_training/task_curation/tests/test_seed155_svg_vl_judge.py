@@ -1,7 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The crawlshark vision-language judge pin: license, rubric digest and the contract the task ships."""
+"""The crawlshark vision-language judge pin: license, rubric digest and the staged contract."""
+
+import re
 
 from finestore.rl.licenses import LicenseVerdict, license_verdict
 from verifyit.judge_contract import validate_judge_spec
@@ -17,10 +19,14 @@ def test_the_judge_license_passes_the_marin_allowlist():
 
 
 def test_the_rubric_digest_pins_the_text_the_judge_sends():
+    """Editing the rubric without re-pinning the digest fails here."""
     assert svg_vl_judge.rubric_digest() == svg_vl_judge.RUBRIC_SHA256
-    assert svg_vl_judge.judge_pin() == (
-        f"{svg_vl_judge.JUDGE_MODEL}@{svg_vl_judge.JUDGE_REVISION}#{svg_vl_judge.RUBRIC_SHA256}"
-    )
+    assert re.fullmatch(r"[0-9a-f]{64}", svg_vl_judge.RUBRIC_SHA256)
+
+
+def test_the_weights_revision_is_an_immutable_commit():
+    assert re.fullmatch(r"[0-9a-f]{40}", svg_vl_judge.JUDGE_REVISION)
+    assert svg_vl_judge.JUDGE_WEIGHTS.startswith(svg_vl_judge.JUDGE_MODEL.split("/")[0] + "/")
 
 
 def test_the_contract_validates_and_survives_the_staged_toml_round_trip():

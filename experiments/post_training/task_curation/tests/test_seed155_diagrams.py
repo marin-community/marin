@@ -71,7 +71,6 @@ def test_crawlshark_recipe_converts_an_upstream_row_to_the_svg_workspace_task(pr
         "canvas": [480.0, 480.0],
         "forbid_text": forbid_text,
         "min_ink": svg_figure.DEFAULT_MIN_INK,
-        "prompt": prompt,
         "require_judge": True,
     }
     assert task.grader.judge is not None

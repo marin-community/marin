@@ -121,7 +121,6 @@ def convert_crawlshark(row: RawRow, _context: ConversionContext) -> TaskSpec | I
         "canvas": [width, height],
         "forbid_text": TEXT_PROHIBITION.search(task) is not None,
         "min_ink": svg_figure.DEFAULT_MIN_INK,
-        "prompt": task,
         "require_judge": True,
     }
     grader = ScriptGrader(

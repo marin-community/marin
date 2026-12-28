@@ -6,9 +6,9 @@
 Draws a seeded sample of the pinned upstream rows, converts them through the shipped
 ``convert_crawlshark``, and checks that every converted task carries the pinned judge contract, that
 the source's own reference drawing passes the shipped prechecks and the judge (the oracle), that
-another row's reference drawing fails the judge (the discrimination control), and that the shipped
-preconditions answer an empty, a text-bearing and an off-canvas submission without consulting the
-judge at all.
+another row's reference drawing fails the judge (the discrimination control), and what the shipped
+preconditions make of an empty, a text-bearing and an off-canvas submission: the first two answer
+without a judge call, and a text element reaches the judge only when the prompt allows text.
 
 The provider key arrives as the ``TOGETHER_API_KEY`` secret file Iris mounts into the job.
 """
@@ -20,10 +20,9 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import fsspec
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download, list_repo_files
-from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 from taskcompendium.convert.answers import ImportRejection
 from taskcompendium.models import Source
@@ -125,6 +124,22 @@ def controls(endpoint, task, contract: dict, reference: str) -> list[dict]:
     return results
 
 
+def judge_sample(index: int, row: dict, task, other_row: dict, other_task, endpoint) -> dict:
+    """The oracle and discrimination verdicts for one sampled row."""
+    config = json.loads(task.grader.env["VERIFY_TASK_CONFIG"])
+    contract = spec_to_table(task.grader.judge)
+    return {
+        "task_id": task.id,
+        "prompt": str(row["prompt"])[:400],
+        "oracle": grade(endpoint, contract, row["svg"], config, Path(f"/tmp/qc-oracle-{index}")),
+        "foreign_reference": {
+            **grade(endpoint, contract, other_row["svg"], config, Path(f"/tmp/qc-foreign-{index}")),
+            "from_task": other_task.id,
+        },
+        "controls": controls(endpoint, task, contract, row["svg"]),
+    }
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default=OUTPUT)
@@ -135,8 +150,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> None:
     arguments = parse_args(sys.argv[1:] if argv is None else argv)
-    configure_coreweave_s3()
-    filesystem = fsspec.filesystem("s3")
     install_rasterizer()
     rows = sample_rows(upstream_files(), arguments.rows_per_shard, arguments.shards)
     converted = [(row, convert(row)) for row in rows]
@@ -162,18 +175,8 @@ def main(argv: list[str] | None = None) -> None:
 
     def one(item: tuple[int, tuple[dict, object]]) -> dict:
         index, (row, task) = item
-        config = json.loads(task.grader.env["VERIFY_TASK_CONFIG"])
-        contract = spec_to_table(task.grader.judge)
         other_row, other_task = tasks[(index + 1) % len(tasks)]
-        oracle = grade(endpoint, contract, row["svg"], config, Path(f"/tmp/qc-oracle-{index}"))
-        foreign = grade(endpoint, contract, other_row["svg"], config, Path(f"/tmp/qc-foreign-{index}"))
-        return {
-            "task_id": task.id,
-            "prompt": str(row["prompt"])[:400],
-            "oracle": oracle,
-            "foreign_reference": {**foreign, "from_task": other_task.id},
-            "controls": controls(endpoint, task, contract, row["svg"]),
-        }
+        return judge_sample(index, row, task, other_row, other_task, endpoint)
 
     with ThreadPoolExecutor(max_workers=WORKERS) as executor:
         results = list(executor.map(one, enumerate(tasks)))
@@ -223,12 +226,9 @@ def main(argv: list[str] | None = None) -> None:
             if result["foreign_reference"]["reward"] == 1.0
         ],
     }
-    root = arguments.output.removeprefix("s3://")
-    filesystem.makedirs(root, exist_ok=True)
-    with filesystem.open(f"{root}results.jsonl", "wb") as handle:
-        handle.write(("\n".join(json.dumps(result) for result in results) + "\n").encode())
-    with filesystem.open(f"{root}summary.json", "wb") as handle:
-        handle.write(json.dumps(summary, indent=1).encode())
+    root = StoragePath(arguments.output)
+    (root / "results.jsonl").write_bytes(("\n".join(json.dumps(result) for result in results) + "\n").encode())
+    (root / "summary.json").write_bytes(json.dumps(summary, indent=1).encode())
     print("QC_SUMMARY " + json.dumps(summary, indent=1), flush=True)
     print(f"WROTE {arguments.output}", flush=True)
 

@@ -3,12 +3,12 @@
 
 """Calibrate the pinned vision-language judge on the re-graded #155 crawlshark rows, in region.
 
-Hublot's `#13953` re-grade records one row per attempt with the old and new deterministic grades and
-the rollout parquet each attempt came from. This script counts the population from those grades,
-draws a teacher-stratified sample, recovers each sampled attempt's transcript from its own rollout
-parquet, and runs the shipped grader over it: the stated-constraint prechecks first, and the pinned
-judge on the rendered drawing when they hold. A repeat subset is judged twice for self-agreement,
-and the source's own reference drawings are judged to confirm they pass.
+The re-grade records one row per attempt with the old and new deterministic grades and the rollout
+parquet each attempt came from. This script counts the population from those grades, draws a
+teacher-stratified sample, recovers each sampled attempt's transcript from its own rollout parquet, and
+runs the shipped grader over it: the stated-constraint prechecks first, and the pinned judge on the
+rendered drawing when they hold. A repeat subset is judged twice for self-agreement, and the source's
+own reference drawings are judged to confirm they pass.
 
 The judge connection is the approved Together serverless route; its key arrives as the
 `TOGETHER_API_KEY` secret file Iris mounts into an in-region job.
@@ -18,7 +18,6 @@ import argparse
 import collections
 import json
 import random
-import re
 import statistics
 import sys
 import threading
@@ -26,9 +25,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-import fsspec
 import pyarrow.parquet as pq
-from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 from verifyit.spec import spec_to_table
 
@@ -52,7 +50,6 @@ WORKERS = 8
 HAND_READ = 10
 ALTERNATE_JUDGE_MODEL = "thinkingmachines/Inkling-2-Small"
 """The other allowlisted vision model on the approved route, kept as the stability comparison."""
-SVG_DOCUMENT = re.compile(r"<svg\b.*?</svg>", re.DOTALL | re.IGNORECASE)
 REGRADE_COLUMNS = (
     "task_id",
     "teacher",
@@ -100,9 +97,9 @@ def graded(record: dict, grade: str, outcome: str) -> bool | None:
     return float(record[grade]) >= 1.0
 
 
-def read_population(filesystem, path: str) -> tuple[list[Row], dict]:
+def read_population(path: str) -> tuple[list[Row], dict]:
     """Every re-graded row, plus per-teacher before/after population counts."""
-    with filesystem.open(path.removeprefix("s3://"), "rb") as handle:
+    with StoragePath(path).open("rb") as handle:
         records = pq.ParquetFile(handle).read(columns=list(REGRADE_COLUMNS)).to_pylist()
     rows = []
     counts: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
@@ -138,7 +135,7 @@ def read_population(filesystem, path: str) -> tuple[list[Row], dict]:
 
 def transcript_of(path: str, index: int) -> list[dict]:
     """One attempt's transcript, from the row group that holds its row."""
-    with fsspec.filesystem("s3").open(path.removeprefix("s3://"), "rb") as handle:
+    with StoragePath(path).open("rb") as handle:
         parquet = pq.ParquetFile(handle)
         offset = index
         for group in range(parquet.metadata.num_row_groups):
@@ -206,7 +203,7 @@ def recover(row: Row) -> Row:
         if not isinstance(message, dict):
             continue
         for source in message_sources(message):
-            documents = [match.group(0) for text in decoded_strings(source) for match in SVG_DOCUMENT.finditer(text)]
+            documents = [match.group(0) for text in decoded_strings(source) for match in svg_figure.SVG.finditer(text)]
             parsed = [document for document in documents if svg_figure.canvas(document) is not None]
             if parsed:
                 answer = parsed[-1]
@@ -244,9 +241,9 @@ def stratify(rows: list[Row], per_teacher: int) -> list[Row]:
     return chosen
 
 
-def reference_rows(filesystem, path: str) -> list[Row]:
+def reference_rows(path: str) -> list[Row]:
     """The frozen audit sample's crawlshark reference drawings, each as its own task's answer."""
-    with filesystem.open(path.removeprefix("s3://"), "rb") as handle:
+    with StoragePath(path).open("rb") as handle:
         records = [json.loads(line) for line in handle.read().decode().splitlines() if line.strip()]
     rows = []
     for record in records:
@@ -583,10 +580,8 @@ def describe_transcript(transcript: object) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     arguments = parse_args(sys.argv[1:] if argv is None else argv)
-    configure_coreweave_s3()
-    filesystem = fsspec.filesystem("s3")
     if arguments.inspect:
-        with filesystem.open(arguments.regrade.removeprefix("s3://"), "rb") as handle:
+        with StoragePath(arguments.regrade).open("rb") as handle:
             parquet = pq.ParquetFile(handle)
             print("REGRADE " + ",".join(parquet.schema_arrow.names))
             print(
@@ -600,11 +595,10 @@ def main(argv: list[str] | None = None) -> None:
             )
         return
     if arguments.report:
-        with filesystem.open(f"{arguments.output.removeprefix('s3://')}verdicts.jsonl", "rb") as handle:
-            results = [json.loads(line) for line in handle.read().decode().splitlines() if line.strip()]
-        report(results)
+        text = (StoragePath(arguments.output) / "verdicts.jsonl").read_bytes().decode()
+        report([json.loads(line) for line in text.splitlines() if line.strip()])
         return
-    rows, population = read_population(filesystem, arguments.regrade)
+    rows, population = read_population(arguments.regrade)
     if arguments.inspect_transcript is not None:
         passing = [row for row in rows if row.passed]
         row = passing[arguments.inspect_transcript]
@@ -618,7 +612,7 @@ def main(argv: list[str] | None = None) -> None:
         answered = [row for row in sampled if row.answer]
         stability(answered, [svg_vl_judge.JUDGE_MODEL, arguments.alternate_model], arguments.votes, endpoint)
         return
-    references = reference_rows(filesystem, arguments.samples)[: arguments.reference_rows]
+    references = reference_rows(arguments.samples)[: arguments.reference_rows]
     repeats = sampled[: arguments.repeat_rows]
     print(
         "INPUT "
@@ -644,12 +638,9 @@ def main(argv: list[str] | None = None) -> None:
         *run("reference", references, endpoint, scratch_root),
     ]
     summary = {"judge": svg_vl_judge.judge_pin(), "population": population, **summarize(results)}
-    root = arguments.output.removeprefix("s3://")
-    filesystem.makedirs(root, exist_ok=True)
-    with filesystem.open(f"{root}verdicts.jsonl", "wb") as handle:
-        handle.write(("\n".join(json.dumps(result) for result in results) + "\n").encode())
-    with filesystem.open(f"{root}summary.json", "wb") as handle:
-        handle.write(json.dumps(summary, indent=1).encode())
+    root = StoragePath(arguments.output)
+    (root / "verdicts.jsonl").write_bytes(("\n".join(json.dumps(result) for result in results) + "\n").encode())
+    (root / "summary.json").write_bytes(json.dumps(summary, indent=1).encode())
     print("CALIBRATION_SUMMARY " + json.dumps(summary, indent=1), flush=True)
     for entry in hand_read(results):
         print("HAND_READ " + json.dumps(entry), flush=True)

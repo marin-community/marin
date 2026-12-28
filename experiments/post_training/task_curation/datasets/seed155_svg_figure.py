@@ -29,6 +29,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import NamedTuple
 
 from PIL import Image
 
@@ -133,22 +134,30 @@ def evaluate(svg: str, raster: bytes, config: dict) -> tuple[float, dict]:
     return 1.0, {"reason": "drawing_present", "ink": round(ink, 4)}
 
 
-def precheck(answer: str, config: dict, workdir: Path) -> tuple[float, dict, bytes | None]:
-    """The stated constraints and, when they all hold, the raster the judge reviews."""
+class Precheck(NamedTuple):
+    """The stated constraints' verdict and, when they all hold, the raster the judge reviews."""
+
+    reward: float
+    detail: dict
+    raster: bytes | None
+
+
+def precheck(answer: str, config: dict, workdir: Path) -> Precheck:
+    """Score the answer on the constraints its prompt states."""
     svg = extract(answer)
     if svg is None:
-        return 0.0, {"reason": "no_svg"}, None
+        return Precheck(0.0, {"reason": "no_svg"}, None)
     declared = canvas(svg)
     if declared is None:
-        return 0.0, {"reason": "no_canvas"}, None
+        return Precheck(0.0, {"reason": "no_canvas"}, None)
     expected = config.get("canvas")
     if expected and not all(abs(declared[index] - expected[index]) <= CANVAS_TOLERANCE for index in (0, 1)):
-        return 0.0, {"reason": "wrong_canvas", "canvas": list(declared), "expected": expected}, None
+        return Precheck(0.0, {"reason": "wrong_canvas", "canvas": list(declared), "expected": expected}, None)
     raster = render(svg, workdir)
     if raster is None:
-        return 0.0, {"reason": "does_not_render"}, None
+        return Precheck(0.0, {"reason": "does_not_render"}, None)
     reward, detail = evaluate(svg, raster, config)
-    return reward, detail, (raster if reward == 1.0 else None)
+    return Precheck(reward, detail, raster if reward == 1.0 else None)
 
 
 def judge_image(raster: bytes) -> bytes:
@@ -240,10 +249,21 @@ def reply_text(reply: dict) -> str:
     return str(message.get("content") or message.get("reasoning_content") or "")
 
 
+def verdict_table(contract: dict) -> tuple[re.Pattern, dict[str, float]]:
+    """The verdict patterns and label scores the staged contract declares.
+
+    The contract is the pin, so a changed pattern or label changes grading without a code edit.
+    """
+    patterns = [re.compile(pattern) for pattern in contract.get("verdict_patterns") or []] or [VERDICT_PATTERN]
+    scores = {str(label): float(score) for label, score in (contract.get("label_scores") or VERDICT_SCORES).items()}
+    return re.compile("|".join(f"(?:{pattern.pattern})" for pattern in patterns), re.IGNORECASE), scores
+
+
 def judge_verdict(contract: dict, raster: bytes, endpoint: JudgeEndpoint) -> dict:
     """Ask the pinned judge whether the drawing shows the requested subject; fail closed on no verdict."""
     image = judge_image(raster)
     payload = judge_request(contract, image, endpoint)
+    pattern, scores = verdict_table(contract)
     timeout = float(contract.get("request_timeout") or JUDGE_DEFAULT_TIMEOUT)
     attempts = int(contract.get("transport_attempts") or JUDGE_DEFAULT_ATTEMPTS)
     parse_attempts = int(contract.get("parse_attempts") or JUDGE_DEFAULT_PARSE_ATTEMPTS)
@@ -268,12 +288,12 @@ def judge_verdict(contract: dict, raster: bytes, endpoint: JudgeEndpoint) -> dic
                     raise
                 time.sleep(min(RETRY_DELAY * attempt, max(0.0, budget - (time.monotonic() - started))))
         text = reply_text(reply or {})
-        matches = VERDICT_PATTERN.findall(text[-VERDICT_WINDOW:])
+        matches = [label for match in pattern.finditer(text[-VERDICT_WINDOW:]) for label in match.groups() if label]
         if matches:
-            label = matches[-1]
+            label = matches[-1].upper()
             return {
                 "label": label,
-                "score": VERDICT_SCORES[label],
+                "score": scores[label],
                 "model": endpoint.model,
                 "image_bytes": len(image),
                 "reply": text[-2000:],
@@ -289,11 +309,11 @@ def score(
     endpoint: JudgeEndpoint | None = None,
 ) -> tuple[float, dict]:
     """The answer's reward and the detail the verdict records."""
-    reward, detail, raster = precheck(answer, config, workdir)
-    if raster is None or not contract or endpoint is None:
-        return reward, detail
-    verdict = judge_verdict(contract, raster, endpoint)
-    return verdict["score"], {**detail, "reason": f"judge_{verdict['label'].lower()}", "judge": verdict}
+    checked = precheck(answer, config, workdir)
+    if checked.raster is None or not contract or endpoint is None:
+        return checked.reward, checked.detail
+    verdict = judge_verdict(contract, checked.raster, endpoint)
+    return verdict["score"], {**checked.detail, "reason": f"judge_{verdict['label'].lower()}", "judge": verdict}
 
 
 def judge_contract() -> dict:

@@ -3,12 +3,12 @@
 
 """The pinned vision-language quality judge for crawlshark/text-to-svg drawings.
 
-``#13953`` replaced the unstated pixel-similarity gate with the constraints the prompt states, which
-nearly every attempt now satisfies, so the source carries almost no signal. The judge here reads the
-rendered drawing against the prompt and says whether the picture depicts the subject the prompt names
-and the details it states, which is the part the deterministic checks cannot see.
+The stated constraints a drawing is graded on - one rasterizable SVG on the declared canvas, no text
+where the prompt forbids it, visible ink - say nothing about what the picture shows, so the judge reads
+the rendered drawing against the prompt and reports whether it depicts the subject and the details the
+prompt names.
 
-The pin is a model, a weights revision and the rubric hash. The model is NVIDIA's Nemotron 3.5 Super
+The pin is a model, a weights revision and a rubric digest. The model is NVIDIA's Nemotron 3.5 Super
 VL, whose card names the OpenMDW 1.1 license that the Marin license policy allows (``licenses.py``
 accepts ``openmdw-<major>.<minor>``). It is served serverless as ``nvidia/NVIDIA-Nemotron-3.5-Super-VL``
 on Together's approved judge route and as ``nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16`` from
