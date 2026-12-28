@@ -5,9 +5,9 @@
 
 ORFS writes one log per stage under ``logs/<platform>/<design>/<variant>`` and the final timing and
 area summary to ``6_report.log``; KLayout writes a ``.lyrdb`` DRC database and netgen a LVS log. The
-functions here turn those files into the four numbers the reward uses — worst and total negative
-slack, cell area and total power — plus the DRC and LVS verdicts. The converter states the targets and
-the grader applies them, so both read one definition.
+functions here turn those files into the timing, area and power numbers the reward uses — total
+negative slack is reported beside them, not scored — plus the DRC and LVS verdicts. The converter
+states the targets and the grader applies them, so both read one definition.
 """
 
 from __future__ import annotations

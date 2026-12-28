@@ -11,12 +11,10 @@ open-PDK AMP and LDO topologies are ingested; AnalogGym's Spectre/HSPICE and clo
 not part of this source.
 """
 
-import json
 import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 from finestore.rl.curation import source_identifier
@@ -25,20 +23,13 @@ from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, shipped_files
-from taskcompendium.models import (
-    AgentMachine,
-    AnswerType,
-    ConversationInput,
-    PlainText,
-    ResourceGroups,
-    ScriptGrader,
-    TextMessage,
-)
+from taskcompendium.models import AnswerType, ConversationInput, PlainText, ResourceGroups, TextMessage
 from taskcompendium.models import TaskSpec as TaskCompendiumSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.datasets.chip_sim import grading
 from experiments.post_training.task_curation.datasets.chip_sim.analoggym_amp_ldo import sizing
 from experiments.post_training.task_curation.datasets.environments import CHIP_LAYOUT_ENVIRONMENT
 from experiments.post_training.task_curation.pipeline import CurationRecipe, UrlSource, process_rows
@@ -140,18 +131,17 @@ def license_receipt() -> LicenseReceipt:
 
 def _files(archive: StoragePath, names: tuple[str, ...]) -> dict[str, str]:
     found: dict[str, str] = {}
-    with TemporaryDirectory(prefix="analoggym-") as _root:
-        with archive.open("rb") as handle, tarfile.open(fileobj=handle, mode="r|gz") as tar:
-            for member in tar:
-                if not member.isfile():
-                    continue
-                name = member.name.split("/", 1)[-1]
-                if name in names:
-                    extracted = tar.extractfile(member)
-                    assert extracted is not None
-                    found[name] = extracted.read().decode("utf-8")
-                    if len(found) == len(names):
-                        break
+    with archive.open("rb") as handle, tarfile.open(fileobj=handle, mode="r|gz") as tar:
+        for member in tar:
+            if not member.isfile():
+                continue
+            name = member.name.split("/", 1)[-1]
+            if name in names:
+                extracted = tar.extractfile(member)
+                assert extracted is not None
+                found[name] = extracted.read().decode("utf-8")
+                if len(found) == len(names):
+                    break
     missing = sorted(set(names) - set(found))
     if missing:
         raise ValueError(f"The released archive has no {missing}")
@@ -214,13 +204,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskCompendiumSpec | Imp
     if topology not in {item.name for item in TOPOLOGIES}:
         return source_defect("unknown_topology", f"archive row names {topology!r}")
     environment = required_grader_environment(context)
-    grader = ScriptGrader(
-        argv=("python3", "/tests/grade.py"),
-        cwd="/",
-        placement=AgentMachine(),
-        answer_path=None,
-        timeout=GRADER_TIMEOUT,
-    )
+    grader = grading.workspace_grader(GRADER_TIMEOUT)
     return TaskCompendiumSpec(
         id=f"{DATASET}--{topology}",
         context=ConversationInput(events=(TextMessage(role="user", content=_prompt(payload)),)),
@@ -232,15 +216,11 @@ def convert(row: RawRow, context: ConversionContext) -> TaskCompendiumSpec | Imp
         resources=ResourceGroups(
             verifier=(
                 *GRADE_SCRIPT,
-                inline_resource("config.json", _json(payload)),
+                inline_resource("config.json", grading.json_bytes(payload)),
             )
         ),
         tags=("rlvr", "single-turn", "chip-layout", "analog-sizing", topology),
     )
-
-
-def _json(value: Any) -> bytes:
-    return json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:

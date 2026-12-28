@@ -112,8 +112,9 @@ def rewrite_testbench(testbench: str, netlist: str, variables: str) -> str:
     The released testbench includes its circuit, its sizing and four kit files through
     repository-relative paths under ``../simulations`` and ``../mosfet_model``. The grader places
     the circuit and sizing beside the testbench and provides the kit through the mounted
-    ``mosfet_model`` tree, so only the file names change; the analysis and measurement block is the
-    released one.
+    ``mosfet_model`` tree, so those includes keep their paths and only the file names change. The
+    device-parameter include at the end of the ``.control`` block only feeds diagnostic ``let``
+    values and is dropped.
     """
     lines: list[str] = []
     for line in testbench.splitlines():

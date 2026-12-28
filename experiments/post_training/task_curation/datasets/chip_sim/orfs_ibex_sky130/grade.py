@@ -29,10 +29,11 @@ from flow import DESIGN_DIRECTORY, FlowError, drc_violations, final_metrics, lvs
 CONFIG = Path("/tests/config.json")
 SUBMISSION = Path("/app/design")
 WORK = Path("/tmp/orfs-work")
-ORFS = Path(os.environ.get("ORFS_ROOT", "/opt/orfs"))
+ORFS = Path("/opt/orfs")
 NICKNAME = DESIGN_DIRECTORY
 VARIANT = "task"
-FLOW_TIMEOUT = 7200
+FLOW_TIMEOUT = 6300
+"""Below the grader limit, so a long run is scored 0 with a reason instead of killed."""
 
 
 def _overlay(config: dict) -> tuple[Path, Path]:

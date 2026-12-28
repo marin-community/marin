@@ -7,16 +7,14 @@ The released ``macro_tiles_10x10`` netlist states a 100-macro block: every macro
 fixed ports on the boundary, and the nets between them. Each task asks for a macro placement file
 and is graded on the three metrics the upstream environment reports — half-perimeter wirelength,
 macro density and a routing-congestion proxy — under one of three objective weightings. The grader
-scores a placement against the shelf packing every released netlist starts from and the reference
-placement this source ships, so a legal but unimproved placement scores 0 and the reference scores 1.
+scores a placement against a row packing of the same macros and the reference placement this source
+ships, so a legal but unimproved placement scores 0 and the reference scores 1.
 """
 
-import json
 import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 from finestore.rl.curation import source_identifier
@@ -25,20 +23,13 @@ from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, shipped_files
-from taskcompendium.models import (
-    AgentMachine,
-    AnswerType,
-    ConversationInput,
-    PlainText,
-    ResourceGroups,
-    ScriptGrader,
-    TextMessage,
-)
+from taskcompendium.models import AnswerType, ConversationInput, PlainText, ResourceGroups, TextMessage
 from taskcompendium.models import TaskSpec as TaskCompendiumSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.datasets.chip_sim import grading
 from experiments.post_training.task_curation.datasets.chip_sim.circuit_training import placement
 from experiments.post_training.task_curation.datasets.environments import CHIP_LAYOUT_ENVIRONMENT
 from experiments.post_training.task_curation.pipeline import CurationRecipe, UrlSource, process_rows
@@ -99,13 +90,12 @@ def license_receipt() -> LicenseReceipt:
 
 
 def _netlist_text(archive: StoragePath) -> str:
-    with TemporaryDirectory(prefix="circuit-training-") as _root:
-        with archive.open("rb") as handle, tarfile.open(fileobj=handle, mode="r|gz") as tar:
-            for member in tar:
-                if member.isfile() and member.name.endswith(NETLIST):
-                    extracted = tar.extractfile(member)
-                    assert extracted is not None
-                    return extracted.read().decode("utf-8")
+    with archive.open("rb") as handle, tarfile.open(fileobj=handle, mode="r|gz") as tar:
+        for member in tar:
+            if member.isfile() and member.name.endswith(NETLIST):
+                extracted = tar.extractfile(member)
+                assert extracted is not None
+                return extracted.read().decode("utf-8")
     raise ValueError(f"The released archive has no {NETLIST}")
 
 
@@ -167,13 +157,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskCompendiumSpec | Imp
     if not objective or "reference" not in payload:
         return source_defect("missing_payload", "archive row has no placement payload")
     environment = required_grader_environment(context)
-    grader = ScriptGrader(
-        argv=("python3", "/tests/grade.py"),
-        cwd="/",
-        placement=AgentMachine(),
-        answer_path=None,
-        timeout=GRADER_TIMEOUT,
-    )
+    grader = grading.workspace_grader(GRADER_TIMEOUT)
     netlist = {
         "design": payload["design"],
         "macros": payload["macros"],
@@ -190,18 +174,14 @@ def convert(row: RawRow, context: ConversionContext) -> TaskCompendiumSpec | Imp
         grader=grader,
         source=row.source,
         resources=ResourceGroups(
-            worker=(inline_resource("netlist.json", _json(netlist)),),
+            worker=(inline_resource("netlist.json", grading.json_bytes(netlist)),),
             verifier=(
                 *GRADE_SCRIPT,
-                inline_resource("config.json", _json(payload)),
+                inline_resource("config.json", grading.json_bytes(payload)),
             ),
         ),
         tags=("rlvr", "single-turn", "chip-layout", "macro-placement", objective),
     )
-
-
-def _json(value: Any) -> bytes:
-    return json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:

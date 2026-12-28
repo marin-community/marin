@@ -10,12 +10,10 @@ change, and scores the run's worst slack, cell area and total power against the 
 design sources come from the ORFS pin the grader image builds.
 """
 
-import json
 import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 from finestore.rl.curation import source_identifier
@@ -24,20 +22,13 @@ from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, shipped_files
-from taskcompendium.models import (
-    AgentMachine,
-    AnswerType,
-    ConversationInput,
-    PlainText,
-    ResourceGroups,
-    ScriptGrader,
-    TextMessage,
-)
+from taskcompendium.models import AnswerType, ConversationInput, PlainText, ResourceGroups, TextMessage
 from taskcompendium.models import TaskSpec as TaskCompendiumSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.datasets.chip_sim import grading
 from experiments.post_training.task_curation.datasets.chip_sim.orfs_ibex_sky130 import flow
 from experiments.post_training.task_curation.datasets.environments import CHIP_LAYOUT_ENVIRONMENT
 from experiments.post_training.task_curation.pipeline import CurationRecipe, UrlSource, process_rows
@@ -91,7 +82,7 @@ set_load 0.05 [all_outputs]
 
 @dataclass(frozen=True)
 class Block:
-    """One ibex block, its clock period, and the PPA the reference flow run reaches."""
+    """One ibex block, its clock period, and the PPA targets its grade compares against."""
 
     key: str
     design_name: str
@@ -105,15 +96,17 @@ BLOCKS = (
         "counter",
         "ibex_counter",
         4.0,
-        {"area_um2": 0.0, "power_mw": 0.0},
-        "the ibex performance counter: small, sequential, and routed in minutes",
+        {},
+        "the ibex performance counter: small, sequential, and routed in minutes; its targets are "
+        "uncalibrated until the first reference run, so its rows are rejected",
     ),
     Block(
         "multdiv_fast",
         "ibex_multdiv_fast",
         10.0,
-        {"area_um2": 0.0, "power_mw": 0.0},
-        "the ibex fast multiply/divide datapath: the family's largest realistic grade",
+        {},
+        "the ibex fast multiply/divide datapath: the family's largest realistic grade; its targets are "
+        "uncalibrated until the first reference run, so its rows are rejected",
     ),
 )
 
@@ -151,12 +144,11 @@ def _design_sources(archive: StoragePath) -> set[str]:
     """The ibex_sv file names the pinned archive carries under the flow's source tree."""
     prefix = f"{SOURCE_TREE}/"
     names: set[str] = set()
-    with TemporaryDirectory(prefix="orfs-") as _root:
-        with archive.open("rb") as handle, tarfile.open(fileobj=handle, mode="r|gz") as tar:
-            for member in tar:
-                relative = member.name.split("/", 1)[-1]
-                if member.isfile() and relative.startswith(prefix):
-                    names.add(relative.removeprefix(prefix))
+    with archive.open("rb") as handle, tarfile.open(fileobj=handle, mode="r|gz") as tar:
+        for member in tar:
+            relative = member.name.split("/", 1)[-1]
+            if member.isfile() and relative.startswith(prefix):
+                names.add(relative.removeprefix(prefix))
     if not names:
         raise ValueError(f"The pinned ORFS archive has no {SOURCE_TREE} sources")
     return names
@@ -213,10 +205,6 @@ A finished run is scored on:
 """
 
 
-def _json(value: Any) -> bytes:
-    return json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
-
-
 def convert(row: RawRow, context: ConversionContext) -> TaskCompendiumSpec | ImportRejection:
     payload = dict(row.data)
     block = str(payload.get("block") or "")
@@ -225,13 +213,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskCompendiumSpec | Imp
     if not payload.get("targets"):
         return source_defect("uncalibrated_block", f"{block} has no PPA targets")
     environment = required_grader_environment(context)
-    grader = ScriptGrader(
-        argv=("python3", "/tests/grade.py"),
-        cwd="/",
-        placement=AgentMachine(),
-        answer_path=None,
-        timeout=GRADER_TIMEOUT,
-    )
+    grader = grading.workspace_grader(GRADER_TIMEOUT)
     return TaskCompendiumSpec(
         id=f"{DATASET}--ibex-{block}",
         context=ConversationInput(events=(TextMessage(role="user", content=_prompt(payload)),)),
@@ -241,8 +223,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskCompendiumSpec | Imp
         grader=grader,
         source=row.source,
         resources=ResourceGroups(
-            worker=(inline_resource("design.json", _json(payload)),),
-            verifier=(*GRADE_SCRIPT, inline_resource("config.json", _json(payload))),
+            worker=(inline_resource("design.json", grading.json_bytes(payload)),),
+            verifier=(*GRADE_SCRIPT, inline_resource("config.json", grading.json_bytes(payload))),
         ),
         tags=("rlvr", "single-turn", "chip-layout", "physical-design", "openroad", block),
     )
