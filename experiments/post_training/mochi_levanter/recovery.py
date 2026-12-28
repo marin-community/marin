@@ -24,7 +24,7 @@ from levanter.tensorstore_serialization import (
     _is_safe_to_slice,
     _transfer_shard_to_pageable_host,
 )
-from levanter.utils.jax_utils import barrier_sync
+from levanter.utils.multihost import barrier_sync
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.grug.checkpointing import RESTORE_BARRIER_TIMEOUT
