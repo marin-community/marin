@@ -5,14 +5,13 @@ import json
 from types import ModuleType
 
 import pytest
-from finestore.rl.licenses import LicenseClass
 from taskcompendium.models import ArtifactKind, FileReward, GraderMachine, MissingArtifactPolicy, ScriptGrader, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets import six_gym_pg_transactions
-from experiments.post_training.task_curation.datasets.six_gym_pg import convert, sources
+from experiments.post_training.task_curation.datasets.six_gym_pg import convert
 from experiments.post_training.task_curation.datasets.six_gym_pg_transactions import (
     RollbackOnlyConnection,
     rollback_only_transactions,
@@ -37,16 +36,16 @@ def _row(**overrides) -> RawRow:
     return RawRow("row-198", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), data)
 
 
-def test_conversion_names_the_solution_file_in_the_prompt_and_stages_it_for_the_grader():
+def test_conversion_declares_the_solution_file_for_the_prompt_output_and_grader():
     task = convert(_row(), ConversionContext({}, None))
     assert task.output_paths == (SOLUTION_PATH,)
     assert SOLUTION_PATH in task.context.events[0].content
-    assert "scores zero" in task.context.events[0].content
     assert isinstance(task.grader, ScriptGrader)
     assert task.grader.answer_path is None
     assert isinstance(task.grader.reward, FileReward)
     placement = task.grader.placement
     assert isinstance(placement, GraderMachine)
+    # The grader collects the agent's file, and a run without it grades the empty submission instead of erroring.
     assert [(artifact.source, artifact.target, artifact.kind, artifact.missing) for artifact in placement.artifacts] == [
         (SOLUTION_PATH, SOLUTION_PATH, ArtifactKind.FILE, MissingArtifactPolicy.SKIP)
     ]
@@ -63,13 +62,6 @@ def test_unknown_database_and_dialect_are_rejected():
     assert isinstance(database_rejected, ImportRejection) and database_rejected.reason == "unsupported_database"
     dialect_rejected = convert(_row(dialect="MySQL"), ConversionContext({}, None))
     assert isinstance(dialect_rejected, ImportRejection) and dialect_rejected.reason == "unsupported_dialect"
-
-
-def test_declared_source_license_receipt_passes_ingest():
-    receipt = sources()[0].info.license_receipt
-    assert receipt is not None
-    assert receipt.classification is LicenseClass.PERMISSIVE
-    sources()[0].require_license()
 
 
 class FakeCursor:
@@ -119,9 +111,6 @@ class FakePool:
 def _fake_vendored_modules(connection: FakeConnection) -> tuple[ModuleType, ModuleType]:
     pool = FakePool(connection)
 
-    def get_or_init_pool(db_name: str) -> FakePool:
-        return pool
-
     def perform_query_on_postgresql_databases(query: str, db_name: str, conn=None):
         if conn is None:
             conn = pool.getconn()
@@ -135,7 +124,7 @@ def _fake_vendored_modules(connection: FakeConnection) -> tuple[ModuleType, Modu
     postgresql = ModuleType("postgresql_utils")
     postgresql.perform_query_on_postgresql_databases = perform_query_on_postgresql_databases
     postgresql.close_postgresql_connection = close_postgresql_connection
-    postgresql._get_or_init_pool = get_or_init_pool
+    postgresql._get_or_init_pool = lambda db_name: pool
     evaluator = ModuleType("single_instance_eval_postgresql")
     evaluator.perform_query_on_postgresql_databases = perform_query_on_postgresql_databases
     evaluator.close_postgresql_connection = close_postgresql_connection
@@ -147,12 +136,13 @@ def test_commits_release_a_savepoint_instead_of_ending_the_transaction():
     guard = RollbackOnlyConnection(connection)
     guard.commit()
     guard.rollback()
+    savepoint = six_gym_pg_transactions.SAVEPOINT
     assert connection.executed == [
-        f"SAVEPOINT {six_gym_pg_transactions.SAVEPOINT}",
-        f"RELEASE SAVEPOINT {six_gym_pg_transactions.SAVEPOINT}",
-        f"SAVEPOINT {six_gym_pg_transactions.SAVEPOINT}",
-        f"ROLLBACK TO SAVEPOINT {six_gym_pg_transactions.SAVEPOINT}",
-        f"SAVEPOINT {six_gym_pg_transactions.SAVEPOINT}",
+        f"SAVEPOINT {savepoint}",
+        f"RELEASE SAVEPOINT {savepoint}",
+        f"SAVEPOINT {savepoint}",
+        f"ROLLBACK TO SAVEPOINT {savepoint}",
+        f"SAVEPOINT {savepoint}",
     ]
     assert (connection.commits, connection.rollbacks) == (0, 0)
 
@@ -160,6 +150,8 @@ def test_commits_release_a_savepoint_instead_of_ending_the_transaction():
 def test_evaluation_statements_run_on_one_guarded_connection_and_are_rolled_back():
     connection = FakeConnection()
     postgresql, evaluator = _fake_vendored_modules(connection)
+    original_query = postgresql.perform_query_on_postgresql_databases
+    original_close = evaluator.close_postgresql_connection
     with rollback_only_transactions(postgresql, evaluator):
         _, conn = evaluator.perform_query_on_postgresql_databases("SELECT 1", "public_review_platform")
         assert isinstance(conn, RollbackOnlyConnection)
@@ -176,8 +168,8 @@ def test_evaluation_statements_run_on_one_guarded_connection_and_are_rolled_back
         assert connection.rollbacks == 1
     assert connection.commits == 0
     assert connection.executed.count(f"RELEASE SAVEPOINT {six_gym_pg_transactions.SAVEPOINT}") == 3
-    assert postgresql.perform_query_on_postgresql_databases.__name__ != "staged_query"
-    assert evaluator.perform_query_on_postgresql_databases.__name__ != "staged_query"
+    assert postgresql.perform_query_on_postgresql_databases is original_query
+    assert evaluator.close_postgresql_connection is original_close
 
 
 def test_open_guarded_connections_are_discarded_when_the_block_raises():

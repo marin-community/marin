@@ -8,6 +8,10 @@ would outlive the grading run and the next run would fail on ``relation ... alre
 module keeps the run's statements visible to each other while leaving the database exactly as it was:
 the connection's commits release a savepoint inside one open transaction instead of ending it, and
 the evaluation closes that transaction with a rollback.
+
+The guard wraps the evaluator's own connection rather than cloning the database template per run:
+the evaluator already resets its database from the task's template when it finishes, and a second
+clone would cost every grading run a full copy while the evaluator keeps using the declared name.
 """
 
 from collections.abc import Iterator
@@ -39,11 +43,7 @@ class RollbackOnlyConnection:
 
     def __init__(self, connection: Connection) -> None:
         self._connection = connection
-        cursor = connection.cursor()
-        try:
-            cursor.execute(f"SAVEPOINT {SAVEPOINT}")
-        finally:
-            cursor.close()
+        self._execute(f"SAVEPOINT {SAVEPOINT}")
 
     def _execute(self, statement: str) -> None:
         cursor = self._connection.cursor()
@@ -77,19 +77,15 @@ class RollbackOnlyConnection:
 
 
 @contextmanager
-def rollback_only_transactions(
-    postgresql: ModuleType,
-    *importing_modules: ModuleType,
-) -> Iterator[None]:
+def rollback_only_transactions(postgresql: ModuleType, *importing_modules: ModuleType) -> Iterator[None]:
     """Execute the block's queries on guarded connections and roll every one of them back.
 
     ``postgresql`` is the vendored ``postgresql_utils`` module: its pool supplies the guarded
     connection and its own copies of the two patched functions are the originals. Each importing
-    module that bound those functions is patched too, because the evaluator and its test cases call
-    the names they imported.
+    module that bound those functions by name is patched too, because the evaluator and its test
+    cases call the names they imported rather than the defining module's.
     """
     original_query = getattr(postgresql, QUERY_FUNCTION)
-    original_close = getattr(postgresql, CLOSE_FUNCTION)
     guards: dict[str, RollbackOnlyConnection] = {}
 
     def guard_for(db_name: str) -> RollbackOnlyConnection:
@@ -99,32 +95,32 @@ def rollback_only_transactions(
             guards[db_name] = guard
         return guard
 
-    def staged_query(query: str, db_name: str, conn: Any = None) -> tuple[Any, RollbackOnlyConnection]:
+    def staged_query(query: str, db_name: str, conn: Connection | None = None) -> tuple[Any, RollbackOnlyConnection]:
         guard = conn if isinstance(conn, RollbackOnlyConnection) else guard_for(db_name)
         result, _ = original_query(query, db_name, conn=guard)
         return result, guard
 
-    def staged_close(db_name: str, conn: Any = None) -> None:
+    def staged_close(db_name: str, conn: Connection | None = None) -> None:
         guard = conn if isinstance(conn, RollbackOnlyConnection) else guards.get(db_name)
         if guard is None:
             return
         guards.pop(db_name, None)
         guard.discard()
 
-    patched: list[tuple[ModuleType, str, Any]] = []
-    for module, name, replacement in (
+    patches: list[tuple[ModuleType, str, Any]] = [
         (postgresql, QUERY_FUNCTION, staged_query),
         (postgresql, CLOSE_FUNCTION, staged_close),
         *((module, QUERY_FUNCTION, staged_query) for module in importing_modules),
         *((module, CLOSE_FUNCTION, staged_close) for module in importing_modules if hasattr(module, CLOSE_FUNCTION)),
-    ):
-        patched.append((module, name, getattr(module, name)))
-        setattr(module, name, replacement)
+    ]
+    originals = [(module, name, getattr(module, name)) for module, name, _ in patches]
     try:
+        for module, name, replacement in patches:
+            setattr(module, name, replacement)
         yield
     finally:
-        for module, name, replacement in reversed(patched):
-            setattr(module, name, replacement)
+        for module, name, original in originals:
+            setattr(module, name, original)
         for db_name in sorted(guards):
             guards[db_name].discard()
         guards.clear()
