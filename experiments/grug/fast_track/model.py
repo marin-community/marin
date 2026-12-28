@@ -14,6 +14,7 @@ import dataclasses
 import functools
 import itertools
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import NamedTuple
@@ -285,6 +286,9 @@ def _partition_spec_of(x: jax.Array) -> P | None:
 # Expert-parallel MoE transports the model supports: the fixed pooled-wave all-to-all, and the near-dropless
 # ragged all-to-all (one XLA ragged_all_to_all per (peer, local expert), expert MLP on grouped ragged_dot).
 MOE_IMPLEMENTATIONS = ("fixed_pooled_wave_all_to_all", "ragged_all_to_all")
+UNGATED_ACTIVATIONS = ("relu2", "bump")
+# The dropless local backend that runs ungated (single ``W_up``) experts with an arbitrary activation.
+UNGATED_LOCAL_MOE_IMPLEMENTATION = "scatter"
 
 
 @dataclass(frozen=True)
@@ -501,6 +505,16 @@ class GrugModelConfig:
     as ``relu(g) * u`` with the gate tied to ``W_up`` (``relu(u) * u = relu(u)^2``), so every MoE backend
     computes it unchanged; the gate GEMM is still paid. Parameter-match with 1.5x ``num_experts`` and
     ``num_experts_per_token``."""
+    ungated_activation: str = "relu2"
+    """Activation of the ungated routed and shared experts (``moe_ungated_relu2`` / ``shared_ungated_relu2``), one
+    of ``UNGATED_ACTIVATIONS``. ``bump`` is the Gaussian bump ``exp(-(bump_scale * u - bump_center)^2)``: each unit
+    responds inside a slab around a hyperplane instead of a half-space, which memorizes ~1.7x more bits per parameter
+    than ReLU in synthetic single-MLP sweeps (``mlp_capacity.py``). Non-ReLU^2 routed experts need
+    ``moe_ungated_kernel``; the dropless eval runs them on the ungated ``scatter`` backend."""
+    bump_scale: float = 1.0
+    """With ``ungated_activation=bump``: pre-activation multiplier (sets the bump width in weight units)."""
+    bump_center: float = 0.0
+    """With ``ungated_activation=bump``: bump center in scaled pre-activation units."""
     expert_activation: str = "silu"
     """Gate activation of the routed and shared GLU experts (an ``ActivationFunctionEnum`` value, e.g.
     ``relu2`` for ReLU^2-GLU as in Primer / ReMoE)."""
@@ -1560,7 +1574,8 @@ def _shared_experts_tail(
         act = ActivationFunctionEnum(cfg.expert_activation).to_jax_fn()
         hidden = jnp.concatenate([act(g) * u for g, u in zip(gates, ups, strict=True)], axis=1)
     else:
-        hidden = jnp.concatenate([jnp.square(jax.nn.relu(u)) for u in parts], axis=1)
+        act = _ungated_activation_fn(cfg)
+        hidden = jnp.concatenate([act(u) for u in parts], axis=1)
     return _proj(hidden, w_down, out_sharding=out_sharding)
 
 
@@ -1758,6 +1773,15 @@ def _expert_mlp_init(cfg: GrugModelConfig, width: int, key: PRNGKeyArray) -> MoE
     return mlp
 
 
+def _ungated_activation_fn(cfg: GrugModelConfig) -> Callable[[jax.Array], jax.Array]:
+    if cfg.ungated_activation == "relu2":
+        return lambda u: jnp.square(jax.nn.relu(u))
+    if cfg.ungated_activation == "bump":
+        scale, center = cfg.bump_scale, cfg.bump_center
+        return lambda u: jnp.exp(-jnp.square(scale * u - center))
+    raise ValueError(f"ungated_activation must be one of {UNGATED_ACTIVATIONS}, got {cfg.ungated_activation!r}")
+
+
 def _run_expert_bank(
     em: MoEExpertMlp,
     cfg: GrugModelConfig,
@@ -1767,6 +1791,29 @@ def _run_expert_bank(
 ):
     """Dispatch the expert bank: ungated ReLU^2 through the EP backends' ungated path (or the tied gate on the
     dropless local backends), gated experts through ``MoEExpertMlp``. Returns ``(out, overflow)``."""
+    if em.w_gate is None and cfg.ungated_activation != "relu2":
+        # Only ReLU^2 has a tied-gate form (relu(u) * u); other activations need a single-W_up backend.
+        if em.implementation in MOE_IMPLEMENTATIONS:
+            if not cfg.moe_ungated_kernel:
+                raise ValueError(f"ungated_activation={cfg.ungated_activation!r} needs moe_ungated_kernel=true")
+            implementation = em.implementation
+        else:
+            implementation = UNGATED_LOCAL_MOE_IMPLEMENTATION
+        return moe_mlp(
+            routed_input,
+            selected,
+            combine_weights,
+            em.w_up,
+            em.w_down,
+            activation=_ungated_activation_fn(cfg),
+            implementation=implementation,
+            mesh=get_abstract_mesh(),
+            capacity_factor=em.capacity_factor,
+            pooled_transport_capacity_factor=em.pooled_transport_capacity_factor,
+            report_capacity_overflow=True,
+            expert_chunks=em.expert_chunks,
+            ragged_expert_chunks=cfg.moe_ragged_chunks,
+        )
     if em.w_gate is None:
         ungated = em.implementation in MOE_IMPLEMENTATIONS and cfg.moe_ungated_kernel
         return moe_mlp(
