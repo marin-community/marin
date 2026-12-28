@@ -64,7 +64,12 @@ from experiments.seed_rollouts.launch_streams import queue_entrypoint
 logger = logging.getLogger(__name__)
 OWNER = "benfeuer"
 RNO_CLUSTER = "cw-rno2a"
-CLUSTER_REGIONS = {RNO_CLUSTER: "RNO2A", "cw-us-east-02a": "US-EAST-02A", "cw-us-west-01a": "US-WEST-01A"}
+CLUSTER_REGIONS = {
+    RNO_CLUSTER: "RNO2A",
+    "cw-us-east-02a": "US-EAST-02A",
+    "cw-us-east-08a": "US-EAST-08A",
+    "cw-us-west-01a": "US-WEST-01A",
+}
 HUBLOT_ROUTE = "/benfeuer/hublot-155/hublot-155"
 HUBLOT_ROOT = "/benfeuer/hublot-155-main-overlay"
 HUBLOT_CANONICAL_PREFIX = "/benfeuer/hublot-155-canonical-production-"

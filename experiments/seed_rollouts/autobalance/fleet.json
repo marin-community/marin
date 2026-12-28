@@ -46,6 +46,7 @@
     "receipt_roots": {
       "cw-rno2a": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/autobalance/feeder",
       "cw-us-east-02a": "s3://marin-us-east-02a/marin/users/benfeuer/seedtasks/autobalance/feeder",
+      "cw-us-east-08a": "s3://marin-us-east-08a/marin/users/benfeuer/seedtasks/autobalance/feeder",
       "cw-us-west-01a": "s3://marin-us-east-02a/marin/users/benfeuer/seedtasks/autobalance/feeder"
     },
     "out_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic-v2",
@@ -452,6 +453,14 @@
         "teacher": "glm",
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-glm-02a",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "glm-east-08a",
+        "teacher": "glm",
+        "cluster": "cw-us-east-08a",
+        "endpoint": "/serve/teacher-glm-08a",
         "running_per_worker": 16,
         "concurrency": 8
       },
