@@ -1092,6 +1092,9 @@ def _build_openai_messages(
     trace_lines: list[str], *, teacher_id: str, counter_prefix: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
     events = [json.loads(line) for line in trace_lines if line.strip()]
+    if not all(isinstance(event, dict) for event in events):
+        counters.pipeline.update_counter(f"{counter_prefix}/malformed_event_filtered", 1)
+        return None
     if not events or events[0].get("type") != "session":
         counters.pipeline.update_counter(f"{counter_prefix}/missing_session_header_filtered", 1)
         return None

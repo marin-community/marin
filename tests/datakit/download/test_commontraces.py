@@ -176,6 +176,14 @@ def test_row_to_chat_doc_rejects_mixed_or_non_permissive_assistant_turn() -> Non
     assert row_to_chat_doc(_raw_row(mixed_trace), teacher_id="qwen3.8-27b") == []
 
 
+def test_row_to_chat_doc_quarantines_a_trace_whose_events_are_not_objects() -> None:
+    header = json.dumps({"type": "session", "harness": "pi", "id": "sess-1", "name": "test", "model": "qwen3.8-27b"})
+    user = json.dumps({"type": "message", "message": {"role": "user", "content": "Fix the bug."}})
+
+    assert row_to_chat_doc(_raw_row("[1, 2]\n" + user), teacher_id="qwen3.8-27b") == []
+    assert row_to_chat_doc(_raw_row("\n".join([header, user, "[1, 2]"])), teacher_id="qwen3.8-27b") == []
+
+
 def test_row_to_chat_doc_filters_multimodal_and_control_tokens() -> None:
     multimodal = _trace_jsonl(
         [
