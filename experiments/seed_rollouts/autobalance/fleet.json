@@ -219,6 +219,12 @@
             "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-spreadsheet-west-0925/receipt.json"
           },
           {
+            "release": "ergo-spreadsheet-west-1310",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-spreadsheet-west-1310/receipt.json"
+          },
+          {
             "source": "TIGER-Lab/WebInstruct-verified"
           },
           {
