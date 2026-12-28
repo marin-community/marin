@@ -32,6 +32,7 @@ import fsspec
 import jax
 import jax.numpy as jnp
 import numpy as np
+import optax
 
 ACTIVATIONS: dict[str, Callable[[jax.Array], jax.Array]] = {
     "relu": jax.nn.relu,
@@ -62,6 +63,7 @@ BITS_PER_PARAM_GRID = (0.5, 1.0, 2.0, 4.0, 8.0)
 LOG_TEMPERATURES = np.linspace(-3.0, 3.0, 61)
 QUANTIZATIONS = ("bf16", "fp8", "int8", "int6", "int4", "int3", "int2")
 CURVE_POINTS = 20
+LBFGS_MEMORY = 20
 WARMUP_FRACTION = 0.02
 ACTIVATION_BUDGET = 2.5e9
 OUTPUT_ROOT = "s3://marin-us-east-02a/marin/scratch/mlp_capacity"
@@ -81,6 +83,8 @@ class Spec:
     weight_decay: float = 0.0
     steps: int = 20000
     precision: str = "highest"
+    init_gain: float = 1.0  # multiplier on the hidden-layer init (the output layer starts at zero)
+    optimizer: str = "adam"  # "adam": full-batch Adam, warmup + cosine; "lbfgs": full-batch L-BFGS, zoom line search
     tag: str = ""
 
     def layer_dims(self) -> list[int]:
@@ -108,11 +112,11 @@ def init_params(spec: Spec, key: jax.Array) -> list[dict[str, jax.Array]]:
             "w": (
                 jnp.zeros((fan_in, fan_out))
                 if is_output
-                else jax.random.normal(k_w, (fan_in, fan_out)) / math.sqrt(fan_in)
+                else spec.init_gain * jax.random.normal(k_w, (fan_in, fan_out)) / math.sqrt(fan_in)
             )
         }
         if spec.gated and not is_output:
-            layer["wg"] = jax.random.normal(k_g, (fan_in, fan_out)) / math.sqrt(fan_in)
+            layer["wg"] = spec.init_gain * jax.random.normal(k_g, (fan_in, fan_out)) / math.sqrt(fan_in)
         if spec.bias:
             layer["b"] = jnp.zeros((fan_out,))
             if "wg" in layer:
@@ -162,11 +166,14 @@ def lr_schedule(step: jax.Array, total: int) -> jax.Array:
 
 
 def train_one(spec: Spec, params, x, y, lr):
-    """Full-batch Adam with warmup and cosine decay; returns final params and the loss at CURVE_POINTS steps."""
+    """Full-batch training; returns final params and the loss at CURVE_POINTS evenly spaced steps."""
     b1, b2, eps = 0.9, 0.999, 1e-8
 
     def loss_fn(p):
         return jnp.mean(per_sample_nats(spec, forward(spec, p, x), y))
+
+    if spec.optimizer == "lbfgs":
+        return train_lbfgs(spec, loss_fn, params)
 
     def step(t, carry):
         p, m, v = carry
@@ -192,6 +199,26 @@ def train_one(spec: Spec, params, x, y, lr):
 
     zeros = jax.tree.map(jnp.zeros_like, params)
     (params, _, _), curve = jax.lax.scan(segment, (params, zeros, zeros), jnp.arange(CURVE_POINTS))
+    return params, curve
+
+
+def train_lbfgs(spec: Spec, loss_fn, params):
+    opt = optax.lbfgs(memory_size=LBFGS_MEMORY)
+    value_and_grad = optax.value_and_grad_from_state(loss_fn)
+
+    def step(_, carry):
+        p, state = carry
+        value, grad = value_and_grad(p, state=state)
+        updates, state = opt.update(grad, state, p, value=value, grad=grad, value_fn=loss_fn)
+        return optax.apply_updates(p, updates), state
+
+    seg = spec.steps // CURVE_POINTS
+
+    def segment(carry, _):
+        carry = jax.lax.fori_loop(0, seg, step, carry)
+        return carry, loss_fn(carry[0])
+
+    (params, _), curve = jax.lax.scan(segment, (params, opt.init(params)), jnp.arange(CURVE_POINTS))
     return params, curve
 
 
@@ -338,6 +365,17 @@ def sweep_specs(name: str) -> list[Spec]:
             dataclasses.replace(base, act=a, d_in=d, hidden=h, outputs=c)
             for a in ("relu", "tanh", "sigmoid", "sin", "gauss")
             for d, h, c in ((16, 256, 16), (64, 512, 16), (64, 128, 2), (256, 32, 16))
+        ]
+    if name == "optim":
+        specs = [
+            dataclasses.replace(base, act=a, init_gain=g) for a in ("relu", "tanh", "sigmoid") for g in (0.25, 0.5, 2.0)
+        ]
+        return specs + [dataclasses.replace(base, act="tanh_half", init_gain=0.5)]
+    if name == "lbfgs":
+        return [
+            dataclasses.replace(base, act=a, optimizer="lbfgs", **shape)
+            for a in ("relu", "tanh", "sigmoid")
+            for shape in ({}, {"depth": 2, "hidden": 64})
         ]
     if name == "smoke":
         return [dataclasses.replace(base, hidden=16, steps=2000)]
