@@ -1559,42 +1559,6 @@ def sources() -> list[RlDataSource]:
         ),
         _canonical_cohort(
             config=PrebuiltCohort(
-                name="polaris-dataset-53k",
-                version="2026.12.07.1",
-                repo="open-athena/polaris-project-polaris-dataset-53k-contracts-v7-drops-20261207-v1",
-                revision="23fab1d4c64766868cf93022566d7f90c61e57d4",
-                expected_rows=48657,
-            ),
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="Polaris-Dataset-53K",
-                upstream_name="POLARIS Dataset 53K",
-                subset=None,
-                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
-                origin=SourceOrigin.POLARIS_PROJECT,
-                upstream_url="https://huggingface.co/datasets/POLARIS-Project/Polaris-Dataset-53K",
-                family="math-answer",
-                tags=("rlvr", "math", "campaign-release", "converted"),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                notes=(
-                    "48,657 POLARIS-Project/Polaris-Dataset-53K math tasks: the 2026-12-04 contracts v7 "
-                    "canonical TaskSpec release with the reviewed Polaris task drops applied "
-                    "(2026-12-07 drops release). The drop lists live under "
-                    "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3, and "
-                    "scripts/big_mochi_polaris_drops.py records every reviewed drop with its source row, "
-                    "reason and evidence. The underlying conversion is unchanged: the drop release carries "
-                    "the same canonical TaskSpecs minted by "
-                    "experiments/post_training/task_curation/scripts/release_mint.py @ "
-                    "71f91c2cd0a184350d1686f5ef4efd130ad60a5f from the converter in "
-                    "experiments/post_training/task_curation/datasets/polaris/tasks.py on the "
-                    "atlas-env-audit branch. This declaration owns the "
-                    "POLARIS-Project:Polaris-Dataset-53K source id; the unmerged atlas-env-audit "
-                    "converter still declares its own polaris-53k source and must drop it before landing."
-                ),
-            ),
-        ),
-        _canonical_cohort(
-            config=PrebuiltCohort(
                 name="tasktrove-gair__openswe__openswe_oss",
                 version="2026.12.15.1",
                 repo="open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1",

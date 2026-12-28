@@ -5,8 +5,10 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from experiments.post_training.task_curation.datasets.campaign_releases import sources
+from experiments.post_training.task_curation.datasets import campaign_releases
+from experiments.post_training.task_curation.datasets.polaris import tasks as polaris
 from experiments.post_training.task_curation.source import RlDataSource
+from experiments.post_training.task_curation.sources import all_sources
 
 TASK_SETS = Path(__file__).parents[2] / "task_sets"
 POLARIS = "POLARIS-Project:Polaris-Dataset-53K"
@@ -36,6 +38,9 @@ def released_pin(task_set: str, source_id: str) -> Pin:
 
 
 def test_polaris_declares_the_drop_release_its_task_sets_pin():
-    source = next(source for source in sources() if source.info.id == POLARIS)
+    catalog = all_sources()
+    source = catalog[POLARIS]
+    assert [s.info.id for s in polaris.sources()] == [POLARIS]
+    assert all(s.info.id != POLARIS for s in campaign_releases.sources())
     for task_set in ("big-mochi.json", "arm-a-rlvr.json"):
         assert declared_pin(source) == released_pin(task_set, POLARIS)
