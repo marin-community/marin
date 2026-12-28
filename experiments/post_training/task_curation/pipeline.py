@@ -63,7 +63,11 @@ from taskcompendium.pipeline.source_processing import (
     run_source_pipeline,
 )
 from taskcompendium.pipeline.source_quality import SOURCE_QUALITY_REVISION, SourceQualityPolicy
-from taskcompendium.pipeline.source_verification import SOURCE_VERIFICATION_REVISION, SourceVerificationPolicy
+from taskcompendium.pipeline.source_verification import (
+    SOURCE_VERIFICATION_REVISION,
+    SourceVerificationPolicy,
+    VerificationCoverage,
+)
 from taskcompendium.pipeline.sources import conversion_shards, source_files_identity, staged_files
 from taskcompendium.pipeline.stages import AuditExecution, ReviewConfig, ReviewMode
 from taskcompendium.runtime.local import LOCK_FILE
@@ -313,6 +317,10 @@ class CurationRecipe:
     review and ``controls=None`` skips grader verification. ``inputs`` are auxiliary pinned files
     staged before conversion; the source callables and converter find them in ``context.inputs``.
 
+    ``oracle_verification`` says whether the controls run on a seeded sample or on every eligible
+    task. A source whose tasks execute a test suite needs ``VerificationCoverage.EVERY_TASK``: only
+    a per-task result shows that the official fix of the task the model trains on passes too.
+
     Converters record each task's agent requirements. ``grader`` is what the source's grader
     scripts need; the pipeline builds it and passes the requirements to the
     converter as ``context.grader_environment``. A task whose decoded resources exceed
@@ -327,6 +335,7 @@ class CurationRecipe:
     intended_use: IntendedUse
     rubric: str | None = None
     controls: Controls | None = None
+    oracle_verification: VerificationCoverage = VerificationCoverage.SAMPLE
     inputs: Mapping[str, RecipeSource] = field(default_factory=dict)
     grader: Environment | None = None
     resource_budget_bytes: int = RESOURCE_BUDGET_BYTES
@@ -452,6 +461,22 @@ def _execution_config(
     return config
 
 
+def verification_config(recipe: CurationRecipe, config: SourcePipelineConfig) -> SourcePipelineConfig:
+    """Return the source's execution config with its declared oracle coverage applied.
+
+    Raises ``ValueError`` when a recipe asks for every-task coverage but declares no controls,
+    because the verification stage never runs in that case and the request would be lost.
+    """
+    if recipe.controls is None:
+        if recipe.oracle_verification is not VerificationCoverage.SAMPLE:
+            raise ValueError(f"{recipe.name} verifies every task's oracle but declares no controls")
+        return replace(config, deployment=None)
+    return replace(
+        config,
+        verification_policy=replace(config.verification_policy, coverage=recipe.oracle_verification),
+    )
+
+
 def process_rows(source: RlDataSource[CurationRecipe], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
     """Construct the reusable source processor's graph from this dataset's recipe."""
     recipe = source.config
@@ -461,8 +486,7 @@ def process_rows(source: RlDataSource[CurationRecipe], options: PipelineOptions)
     if options.recipe_settings is None:
         raise ValueError(f"Source processing requires recipe settings: {source.name}")
     config = _source_config(options.recipe_settings, options.mode, recipe.controls, recipe.rubric)
-    if recipe.controls is None:
-        config = replace(config, deployment=None)
+    config = verification_config(recipe, config)
     return cast(ArtifactStep[CampaignArtifact], _reviewed_step(recipe, config, options))
 
 

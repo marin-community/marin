@@ -36,7 +36,7 @@ from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, FilterPolicy, ReviewRubric
 from taskcompendium.pipeline.source_processing import SourcePipelineConfig, SourceProcessingMode
 from taskcompendium.pipeline.source_quality import SourceQualityPolicy
-from taskcompendium.pipeline.source_verification import SourceVerificationPolicy
+from taskcompendium.pipeline.source_verification import SourceVerificationPolicy, VerificationCoverage
 from taskcompendium.pipeline.sources import prepared_component_path, source_shards, staged_file_rows
 from taskcompendium.pipeline.stages import AuditExecution, ReviewConfig, ReviewMode
 from verifyit.spec import EmptyOutputPolicy, ExactSpec, JudgeSpec
@@ -66,6 +66,7 @@ from experiments.post_training.task_curation.pipeline import (
     environment_requirements,
     process_rows,
     source_recipe,
+    verification_config,
 )
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 from experiments.post_training.task_curation.tests.image_builds import (
@@ -148,6 +149,22 @@ def test_image_factory_enters_identity_only_with_controls(config):
     assert step_name(math500(), iris) != step_name(math500(), config)
     unchecked = replace(math500(), controls=None)
     assert step_name(unchecked, iris) == step_name(unchecked, config)
+
+
+def test_every_task_oracle_coverage_requires_controls_and_grades_them_all(config):
+    """A source that grades every task's official fix cannot silently fall back to a sampled or skipped pass."""
+    controlled = replace(
+        math500(),
+        controls=Controls(golden=reference_reply),
+        oracle_verification=VerificationCoverage.EVERY_TASK,
+    )
+    covered = verification_config(controlled, config)
+    assert covered.verification_policy.coverage is VerificationCoverage.EVERY_TASK
+    assert covered.verification_policy.minimum_pass_fraction == config.verification_policy.minimum_pass_fraction
+    sampled = verification_config(replace(controlled, oracle_verification=VerificationCoverage.SAMPLE), config)
+    assert sampled.verification_policy.coverage is VerificationCoverage.SAMPLE
+    with pytest.raises(ValueError, match="declares no controls"):
+        verification_config(replace(controlled, controls=None), config)
 
 
 @pytest.fixture

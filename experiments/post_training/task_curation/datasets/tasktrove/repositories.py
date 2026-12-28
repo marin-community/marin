@@ -13,6 +13,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import (
+    Controls,
     Converter,
     ImportRejection,
     IntendedUse,
@@ -20,10 +21,11 @@ from taskcompendium.pipeline.models import (
     NormalizedTask,
     RawRow,
 )
+from taskcompendium.pipeline.source_verification import VerificationCoverage
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import archive_files
-from experiments.post_training.task_curation.datasets.tasktrove.conversion.executable import swe_task
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.executable import solve_script, swe_task
 from experiments.post_training.task_curation.datasets.tasktrove.repository_build import (
     WORKSPACE,
     repository_build_task,
@@ -106,6 +108,8 @@ def repository_source(
     *,
     convert: Converter,
     version: str,
+    controls: Controls | None = None,
+    oracle_verification: VerificationCoverage = VerificationCoverage.SAMPLE,
 ) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         pipeline=process_rows,
@@ -117,6 +121,8 @@ def repository_source(
             version=version,
             intended_use=IntendedUse.TRAIN,
             rubric=rubric,
+            controls=controls,
+            oracle_verification=oracle_verification,
         ),
     )
 
@@ -129,6 +135,10 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             SWE_REBENCH_RUBRIC,
             convert=convert_swe_rebench_task,
             version="3",
+            # The archived solve.sh is the task's official fix; every task runs it so a task that
+            # scores zero offline is dropped instead of published with an unrewardable grader.
+            controls=Controls(golden=solve_script),
+            oracle_verification=VerificationCoverage.EVERY_TASK,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="DCAgent__swe_rebench_v2_patched_oracle-v2",

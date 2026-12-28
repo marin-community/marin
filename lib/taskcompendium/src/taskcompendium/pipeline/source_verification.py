@@ -48,7 +48,7 @@ from taskcompendium.pipeline.transforms import is_accepted
 from taskcompendium.pipeline.verification import grader_readiness
 from taskcompendium.runtime.models import RolloutRecord
 
-SOURCE_VERIFICATION_REVISION = "14"
+SOURCE_VERIFICATION_REVISION = "15"
 VERIFICATION_REPORT_FILENAME = "verification.json"
 """The verified stage's report; a rerun at the same output reuses its matching control trials."""
 INFRA_ERROR_RETRIES = 2
@@ -58,12 +58,27 @@ GRADED_CHECK_STATUSES = frozenset({CheckStatus.PASS, *REJECTING_CHECK_STATUSES})
 TRIAL_CHECKPOINT_SCHEMA = pa.schema([("report_json", pa.string())])
 
 
+class VerificationCoverage(StrEnum):
+    """How much of a source's eligible population its controls must cover."""
+
+    SAMPLE = "sample"
+    EVERY_TASK = "every_task"
+
+
 @dataclass(frozen=True)
 class SourceVerificationPolicy:
     sample_size: int
     seed: int
     attempts: int
     minimum_pass_fraction: float
+    coverage: VerificationCoverage = VerificationCoverage.SAMPLE
+    """A source whose tasks execute a real test suite needs ``EVERY_TASK``.
+
+    A sample can show that most official fixes pass while a task in the rest of the population
+    still scores zero. ``EVERY_TASK`` grades every eligible task, so each one carries its own
+    control result and a failure excludes only that task; ``sample_size`` then only bounds the
+    sample a ``SAMPLE`` policy uses.
+    """
 
     def __post_init__(self) -> None:
         if self.sample_size < 1 or self.attempts < 1:
@@ -711,6 +726,29 @@ def _write_manifest(run: _VerificationRun, counts: dict[str, Any], report: dict[
     return manifest
 
 
+def _complete_decision(
+    verified: list[VerifiedSample],
+    policy: SourceVerificationPolicy,
+    eligible_count: int,
+) -> SourceReport:
+    """Build the per-task decision from one result per eligible task.
+
+    Raises ``ValueError`` when the results do not cover the population. The ``VALIDATED`` status
+    hands each row's outcome to ``gate_source_row``: a definite failure rejects that row, and a
+    control that never ran defers it, so no unexecuted oracle is kept.
+    """
+    results = [item.result for item in verified]
+    if len(verified) != eligible_count:
+        raise ValueError("Per-task validation did not cover every eligible task")
+    population = VerificationSample(eligible_count, [{"task_id": result.task_id} for result in results])
+    decision = source_verification_report(population, results, policy).model_copy(
+        update={"status": SourceVerificationStatus.VALIDATED}
+    )
+    if not decision.counts.checked:
+        decision = decision.model_copy(update={"status": SourceVerificationStatus.INCONCLUSIVE})
+    return decision
+
+
 def verify_source(
     source_path: str,
     output_path: str,
@@ -724,6 +762,7 @@ def verify_source(
 ) -> dict[str, Any]:
     """Validate a sample, then each kept task when the sample cannot justify skipping.
 
+    An ``EVERY_TASK`` policy grades every eligible task instead of a sample.
     Complete trials that an earlier attempt at ``output_path`` saved are reused.
     """
     source, output = StoragePath(source_path), StoragePath(output_path)
@@ -736,24 +775,31 @@ def verify_source(
     ) as context:
         run = _VerificationRun(context, source, output, telemetry)
         sample = _select_sample(run, policy)
-        verified = _run_trials(run, sample, prior, suite, policy, identity)
-        results = [item.result for item in verified]
-        decision = source_verification_report(sample, results, policy)
-        if sample.rows and decision.status in {SourceVerificationStatus.REJECTED, SourceVerificationStatus.INCONCLUSIVE}:
-            verified.extend(
-                _remaining_trials(run, sample, prior, suite, policy, identity, context.max_workers or max_workers)
+        if policy.coverage is VerificationCoverage.EVERY_TASK:
+            verified = _remaining_trials(
+                run,
+                VerificationSample(sample.eligible_count, []),
+                prior,
+                suite,
+                policy,
+                identity,
+                context.max_workers or max_workers,
             )
-            if len(verified) != sample.eligible_count:
-                raise ValueError("Per-task validation did not cover every eligible task")
+            decision = _complete_decision(verified, policy, sample.eligible_count)
+        else:
+            verified = _run_trials(run, sample, prior, suite, policy, identity)
             results = [item.result for item in verified]
-            population = VerificationSample(sample.eligible_count, [{"task_id": result.task_id} for result in results])
-            decision = source_verification_report(population, results, policy).model_copy(
-                update={"status": SourceVerificationStatus.VALIDATED}
-            )
-            if not decision.counts.checked:
-                decision = decision.model_copy(update={"status": SourceVerificationStatus.INCONCLUSIVE})
+            decision = source_verification_report(sample, results, policy)
+            if sample.rows and decision.status in {
+                SourceVerificationStatus.REJECTED,
+                SourceVerificationStatus.INCONCLUSIVE,
+            }:
+                verified.extend(
+                    _remaining_trials(run, sample, prior, suite, policy, identity, context.max_workers or max_workers)
+                )
+                decision = _complete_decision(verified, policy, sample.eligible_count)
         if not sample.rows:
             decision = decision.model_copy(update={"status": SourceVerificationStatus.SKIPPED})
         report = _write_report(run, suite, decision, verified)
-        counts = _gate_rows(run, decision, results, prior)
+        counts = _gate_rows(run, decision, [item.result for item in verified], prior)
     return _write_manifest(run, counts, report)

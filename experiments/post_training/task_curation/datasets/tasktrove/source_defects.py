@@ -3,10 +3,39 @@
 
 """Source tasks rejected after manual inspection of their public and grading contracts."""
 
+from dataclasses import dataclass
+from enum import StrEnum
+
 MULTIFILE_SOURCE_ID = "DCAgent__exp_rpt_multifile-v3"
 """The TaskTrove multifile source whose hidden-test defects are recorded here."""
 
-SOURCE_DEFECTS: dict[tuple[str, str], str] = {
+
+class TaskTroveExclusionReason(StrEnum):
+    """The reason a task's conversion rejection records."""
+
+    REVIEWED_DEFECT = "reviewed_defect"
+    """Manual review found the public request or grading contract unsound."""
+
+    ORACLE_FAILS_OFFLINE = "oracle_fails_offline"
+    """The shipped ``solution/solve.sh`` runs, but its grade stays below one without network access."""
+
+    REQUIRES_INTERNET = "requires_internet"
+    """A test the grade names downloads something the offline grader never cached."""
+
+
+@dataclass(frozen=True)
+class SourceDefect:
+    """One rejected source task: why it is rejected and the evidence recorded with the rejection."""
+
+    reason: TaskTroveExclusionReason
+    detail: str
+
+
+def _reviewed(detail: str) -> SourceDefect:
+    return SourceDefect(TaskTroveExclusionReason.REVIEWED_DEFECT, detail)
+
+
+_REVIEWED_DEFECTS: dict[tuple[str, str], str] = {
     (
         "DCAgent__exp_rpt_curriculum-medium-v2",
         "curriculum-medium-0502",
@@ -910,3 +939,13 @@ SOURCE_DEFECTS: dict[tuple[str, str], str] = {
         "wizardlm_orca-9163",
     ): "undated legal question requests facts that are not fixed by the prompt",
 }
+
+SOURCE_DEFECTS: dict[tuple[str, str], SourceDefect] = {
+    key: _reviewed(detail) for key, detail in _REVIEWED_DEFECTS.items()
+}
+"""Every task a TaskTrove source rejects, keyed by its config and archive path.
+
+Each entry is a ``SourceDefect``: the reviewed defects are ``REVIEWED_DEFECT``, and a task whose
+official fix did not score one under the offline training grader carries that reason instead.
+The conversion rejection records the entry's reason.
+"""

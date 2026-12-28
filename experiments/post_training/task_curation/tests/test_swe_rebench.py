@@ -12,12 +12,18 @@ from typing import cast
 
 import pytest
 from shellbox.image import DockerBuildContext
-from taskcompendium.pipeline.models import ImportRejection
+from taskcompendium.models import AnswerType
+from taskcompendium.pipeline.models import Controls, ImportFailureKind, ImportRejection, OracleCommand
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.modes import grade_pytest
 from verifyit.spec import PytestSpec, parse_spec
 
 from experiments.post_training.task_curation.datasets.tasktrove import repositories
+from experiments.post_training.task_curation.datasets.tasktrove.source_defects import (
+    SOURCE_DEFECTS,
+    SourceDefect,
+    TaskTroveExclusionReason,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task, tasktrove_row
 
@@ -119,6 +125,39 @@ def test_source_contract_keeps_private_graders_and_deferred_dependencies(languag
     assert not any(path.startswith(("tests/", "solution/")) for path in build)
     assert "taskcompendium-grader-setup.sh" not in build
     assert "taskcompendium-repository-setup.sh" not in build
+
+
+def test_swe_rebench_grades_every_tasks_official_fix():
+    """The archived solve.sh is the golden submission, so each task's own oracle decides whether it ships."""
+    recipe = RECIPES["tasktrove-swe_rebench"]
+    task = converted_task(recipe, tasktrove_row(python_source("abcdef0")))
+    golden = cast(Controls, recipe.controls).golden
+    assert golden is not None
+    oracle = cast(OracleCommand, golden(task))
+    assert oracle.command == "bash /solution/solve.sh"
+    assert oracle.answer_file is None
+    assert "solution/solve.sh" in {resource.path for resource in task.resources.oracle}
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [TaskTroveExclusionReason.ORACLE_FAILS_OFFLINE, TaskTroveExclusionReason.REQUIRES_INTERNET],
+)
+def test_a_recorded_offline_oracle_failure_rejects_only_its_own_task(monkeypatch, reason):
+    """A recorded offline oracle result excludes that task and leaves its cohort's other rows untouched."""
+    recipe = RECIPES["tasktrove-swe_rebench"]
+    monkeypatch.setitem(
+        SOURCE_DEFECTS,
+        ("DCAgent__swe_rebench_v2_patched_oracle-v2", "fails-offline"),
+        SourceDefect(reason, "the official fix does not reach one when the grader has no network"),
+    )
+    excluded = convert_row(recipe, tasktrove_row(python_source("abcdef0"), path="fails-offline"))
+    rejected = cast(ImportRejection, excluded)
+    assert rejected.kind is ImportFailureKind.SOURCE_DEFECT
+    assert rejected.reason == reason.value
+    assert "does not reach one" in rejected.detail
+    kept = converted_task(recipe, tasktrove_row(python_source("abcdef0")))
+    assert kept.answer_type is AnswerType.WORKSPACE_STATE
 
 
 @pytest.mark.parametrize(

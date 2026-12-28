@@ -31,12 +31,14 @@ from taskcompendium.pipeline.models import (
     RawRow,
     VerificationReport,
 )
+from taskcompendium.pipeline.sampling import seeded_order
 from taskcompendium.pipeline.source_verification import (
     INFRA_ERROR_RETRIES,
     SOURCE_VERIFICATION_REVISION,
     SampleResult,
     SourceVerificationPolicy,
     SourceVerificationStatus,
+    VerificationCoverage,
     VerificationSample,
     VerificationTrial,
     _verify_sample_with_evidence,
@@ -509,21 +511,10 @@ def assigned_controls(task: TaskSpec, *, outcomes: dict[str, CheckStatus]) -> Ve
 
 @pytest.mark.parametrize("initial_status", [CheckStatus.PASS, CheckStatus.FAIL, CheckStatus.INFRA_ERROR])
 def test_control_sample_skips_or_runs_individual_validation(tmp_path, initial_status):
-    rows = [
-        {
-            "task_id": task_id,
-            "task_json": schema_task(task_id, OBJECT_SCHEMA).model_dump_json(),
-            "filter_status": "keep",
-            "filter_reasons": [],
-        }
-        for task_id in ("one", "two", "three", "four")
-    ]
-    failed_id = sample_rows(iter(rows), size=1, seed=0).rows[0]["task_id"]
-    unavailable_id = next(row["task_id"] for row in rows if row["task_id"] != failed_id)
-    source = tmp_path / "source"
-    (source / "audit").mkdir(parents=True)
-    (source / "manifest.json").write_text(json.dumps({"input_rows": len(rows)}))
-    pq.write_table(pa.Table.from_pylist(rows, schema=TASK_SCHEMA), source / "audit/part-00000.parquet")
+    task_ids = ("one", "two", "three", "four")
+    source = audit_source(tmp_path, task_ids)
+    failed_id = min(task_ids, key=lambda task_id: seeded_order(task_id, 0))
+    unavailable_id = next(task_id for task_id in task_ids if task_id != failed_id)
     suite = CheckSuite(
         id="controls",
         revision="1",
@@ -575,23 +566,12 @@ def recovering_controls(task: TaskSpec, *, unavailable: str, failed: str, flag: 
 
 
 def test_recovered_sample_keeps_known_individual_failures(tmp_path):
-    rows = [
-        {
-            "task_id": task_id,
-            "task_json": schema_task(task_id, OBJECT_SCHEMA).model_dump_json(),
-            "filter_status": "keep",
-            "filter_reasons": [],
-        }
-        for task_id in ("one", "two", "three", "four")
-    ]
-    unavailable = sample_rows(iter(rows), size=1, seed=0).rows[0]["task_id"]
-    failed = next(row["task_id"] for row in rows if row["task_id"] != unavailable)
+    task_ids = ("one", "two", "three", "four")
+    source = audit_source(tmp_path, task_ids)
+    unavailable = min(task_ids, key=lambda task_id: seeded_order(task_id, 0))
+    failed = next(task_id for task_id in task_ids if task_id != unavailable)
     flag = tmp_path / "unavailable"
     flag.touch()
-    source = tmp_path / "source"
-    (source / "audit").mkdir(parents=True)
-    (source / "manifest.json").write_text(json.dumps({"input_rows": 4}))
-    pq.write_table(pa.Table.from_pylist(rows, schema=TASK_SCHEMA), source / "audit/part-00000.parquet")
     suite = CheckSuite(
         id="controls",
         revision="1",
@@ -612,6 +592,78 @@ def test_recovered_sample_keeps_known_individual_failures(tmp_path):
     rejected = next(row for row in pq.read_table(output / "audit").to_pylist() if row["task_id"] == failed)
     assert rejected["filter_status"] == "reject"
     assert rejected["checks"][0]["status"] == "fail"
+
+
+def audit_source(tmp_path, task_ids) -> Path:
+    """Write accepted audit rows for ``task_ids`` and return the audit source root."""
+    rows = [
+        {
+            "task_id": task_id,
+            "task_json": schema_task(task_id, OBJECT_SCHEMA).model_dump_json(),
+            "filter_status": "keep",
+            "filter_reasons": [],
+        }
+        for task_id in task_ids
+    ]
+    source = tmp_path / "source"
+    (source / "audit").mkdir(parents=True)
+    (source / "manifest.json").write_text(json.dumps({"input_rows": len(rows)}))
+    pq.write_table(pa.Table.from_pylist(rows, schema=TASK_SCHEMA), source / "audit/part-00000.parquet")
+    return source
+
+
+def test_complete_policy_grades_every_task_and_drops_only_the_failures(tmp_path):
+    """A passing sample cannot stand in for a cohort: every task's own oracle decides whether it is kept."""
+    source = audit_source(tmp_path, ("one", "two", "three", "four"))
+    suite = CheckSuite(
+        id="controls",
+        revision="1",
+        parameters={},
+        run=partial(assigned_controls, outcomes={"three": CheckStatus.FAIL}),
+    )
+    policy = SourceVerificationPolicy(1, 0, 1, 1.0, coverage=VerificationCoverage.EVERY_TASK)
+    output = tmp_path / "verified"
+    telemetry = PhaseTelemetry("verification")
+    with ZephyrContext(max_workers=2, name="complete-verification") as context:
+        manifest = verify_source(str(source), str(output), policy, suite, 2, context=context, telemetry=telemetry)
+    report = manifest["verification"]
+    assert report["status"] == "validated"
+    # The single-task sample would have passed; every-task coverage still grades all four.
+    assert report["sample_count"] == report["eligible_count"] == 4
+    assert manifest["dispositions"] == {"keep": 3, "reject": 1}
+    assert "remaining_trials" in {execution.operation for execution in telemetry.executions}
+    accepted = pq.read_table(output / "accepted").to_pylist()
+    assert {row["task_id"] for row in accepted} == {"one", "two", "four"}
+    assert all(row["grader_readiness"] == "ready" for row in accepted)
+    rejected = next(row for row in pq.read_table(output / "audit").to_pylist() if row["task_id"] == "three")
+    assert rejected["filter_status"] == "reject"
+    assert rejected["filter_reasons"] == ["check:golden"]
+
+
+def test_complete_policy_defers_a_task_whose_oracle_never_ran(tmp_path):
+    """An unrun control is not evidence, so complete verification defers that task instead of keeping it."""
+    source = audit_source(tmp_path, ("ran", "unavailable"))
+    suite = CheckSuite(
+        id="controls",
+        revision="1",
+        parameters={},
+        run=partial(assigned_controls, outcomes={"unavailable": CheckStatus.INFRA_ERROR}),
+    )
+    output = tmp_path / "verified"
+    with ZephyrContext(max_workers=2, name="complete-unavailable") as context:
+        manifest = verify_source(
+            str(source),
+            str(output),
+            SourceVerificationPolicy(1, 0, 1, 1.0, coverage=VerificationCoverage.EVERY_TASK),
+            suite,
+            2,
+            context=context,
+        )
+    assert manifest["dispositions"] == {"keep": 1, "defer": 1}
+    accepted = pq.read_table(output / "accepted").to_pylist()
+    assert {row["task_id"] for row in accepted} == {"ran"}
+    deferred = next(row for row in pq.read_table(output / "audit").to_pylist() if row["task_id"] == "unavailable")
+    assert deferred["filter_status"] == "defer"
 
 
 @pytest.mark.parametrize("empty", [False, True])

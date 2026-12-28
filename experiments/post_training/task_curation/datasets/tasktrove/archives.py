@@ -38,9 +38,11 @@ class TaskTroveConverter:
     convert: Converter
 
     def __call__(self, row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
-        reason = SOURCE_DEFECTS.get((self.config, row.data["path"]))
-        if reason is not None:
-            return ImportRejection(kind=ImportFailureKind.SOURCE_DEFECT, reason="reviewed_defect", detail=reason)
+        defect = SOURCE_DEFECTS.get((self.config, row.data["path"]))
+        if defect is not None:
+            return ImportRejection(
+                kind=ImportFailureKind.SOURCE_DEFECT, reason=defect.reason.value, detail=defect.detail
+            )
         try:
             converted = self.convert(row, context)
         except UnlowerableRecipe as error:
