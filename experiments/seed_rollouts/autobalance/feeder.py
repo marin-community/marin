@@ -348,6 +348,23 @@ def read_shared_snapshot(path: StoragePath) -> dict | None:
         return None
 
 
+def update_throughput(
+    shared: StoragePath, cluster: str, rate_window: list[RateSample], *, dry_run: bool
+) -> dict[str, float]:
+    """Keep two distinct Hublot refreshes for the fleet's indexed rates."""
+    sample = None
+    if cluster == "cw-rno2a":
+        try:
+            sample = refresh_hublot(shared, dry_run=dry_run)
+        except httpx.HTTPError:
+            logger.warning("Hublot overview is unavailable")
+    elif snapshot := read_shared_snapshot(shared / HUBLOT_SAMPLE_FILE):
+        sample = RateSample(**snapshot)
+    if sample is not None and (not rate_window or sample.refreshed_at > rate_window[-1].refreshed_at):
+        rate_window[:] = [*rate_window[-1:], sample]
+    return rate_between(*rate_window) if len(rate_window) == 2 else {}
+
+
 def offline_discards(log: LogClient, now: int) -> tuple[dict[str, float], Counter[Account]]:
     """Count offline discards per runner per hour over a bounded claimant-log window."""
     start = (now - DISCARD_WINDOW) * 1000
@@ -688,17 +705,7 @@ def run_pass(
     lease: DistributedLease | None,
 ) -> None:
     now = int(time.time())
-    sample = None
-    if cluster == "cw-rno2a":
-        try:
-            sample = refresh_hublot(shared, dry_run=dry_run)
-        except httpx.HTTPError:
-            logger.warning("Hublot overview is unavailable")
-    elif snapshot := read_shared_snapshot(shared / HUBLOT_SAMPLE_FILE):
-        sample = RateSample(**snapshot)
-    if sample is not None and (not rate_window or sample.refreshed_at > rate_window[-1].refreshed_at):
-        rate_window[:] = [*rate_window[-1:], sample]
-    rates = rate_between(*rate_window) if len(rate_window) == 2 else {}
+    rates = update_throughput(shared, cluster, rate_window, dry_run=dry_run)
     feeder = config["feeder"]
     accounts = tuple(Account(account) for account in feeder["sandbox_accounts"])
     rl_closed = Account.RL not in accounts or (shared / HANDOFF_RL_FILE).exists()
@@ -962,7 +969,8 @@ def run_controller(
     log = LogClient.connect(_log_server_url(client))
     source_selection = teacher_sources(args.source or [], {route.teacher for route in routes})
 
-    def loop() -> bool:
+    def should_drain_after_admission() -> bool:
+        """Run until this parent retires or completes a one-shot pass."""
         rate_window: list[RateSample] = []
         if args.hublot_checkpoint:
             checkpoint = json.loads(args.hublot_checkpoint.read_text())["end"]
@@ -1044,7 +1052,7 @@ def run_controller(
             wait_for_pass_or_handoff(regional, parent, delay)
 
     try:
-        if loop():
+        if should_drain_after_admission():
             drain_controller(client, config, parent, directory)
     finally:
         log.close()

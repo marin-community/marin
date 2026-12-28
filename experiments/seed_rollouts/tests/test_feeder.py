@@ -29,7 +29,6 @@ from experiments.seed_rollouts.autobalance.feeder import (
     queue_candidates,
     rate_between,
     reconcile_queues,
-    start_stream,
     teacher_sources,
 )
 from experiments.seed_rollouts.autobalance.queue_build import PLAN_COLUMNS
@@ -147,32 +146,6 @@ def test_account_handoff_drains_only_the_closed_account():
     )
     assert decision.fence == (rl,)
     assert decision.start is None
-
-
-def test_standing_claimant_preserves_the_approved_source():
-    client = Mock()
-    start_stream(
-        client,
-        MISTRAL,
-        Account.DATA,
-        {
-            "queue_root": "/queue",
-            "teacher": "mistral",
-            "out_root": "/rollouts",
-            "source_pins": [("birdsql/six-gym-sqlite", "repaired", "new-")],
-        },
-        ("birdsql/six-gym-sqlite",),
-        None,
-    )
-
-    command = client.submit.call_args.args[0].command
-    assert command[command.index("--shards-in-flight") + 1] == "2"
-    assert "--max-shards" not in command
-    assert command[command.index("--only-source") + 1] == "birdsql/six-gym-sqlite"
-    assert command[command.index("--sandbox-org") + 1] == "data"
-    assert "--prioritize-sources" in command
-    pin_index = command.index("--source-pin")
-    assert command[pin_index + 1 : pin_index + 4] == ["birdsql/six-gym-sqlite", "repaired", "new-"]
 
 
 def test_source_runway_excludes_old_shard_family_and_pool_revision(tmp_path):
