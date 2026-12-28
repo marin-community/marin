@@ -115,6 +115,7 @@ class Route:
     concurrency: int
     handoff: bool = False
     queue_receipt: str | None = None
+    pi_bundle: str | None = None
 
     @property
     def prefix(self) -> str:
@@ -560,6 +561,7 @@ def start_stream(
             "concurrency": route.concurrency,
             "sandbox_org": account,
             "only_sources": sources,
+            "pi_bundle": route.pi_bundle,
             "prioritize_sources": True,
             "route_stop_marker": handoff,
             "max_shards": None,
@@ -916,6 +918,7 @@ def run_pass(
                 "source_pins": [asdict(pin) for pin in queue_state.source_pins],
                 "account": account,
                 "concurrency": route.concurrency,
+                "pi_bundle": route.pi_bundle,
                 "leased_before_submit": queue_state.all_leases,
                 "unclaimed_tasks": queue_state.unclaimed_tasks,
                 "reason": decision.reason,

@@ -116,6 +116,8 @@ by one claimant's concurrency, up to the configured target.
 Each action also emits a Finelog event. The Daytona client exposes runner assignment after
 creation. The feeder reports discards per runner and drains its streams on an account with
 six or more offline discards in 30 minutes.
+Set `pi_bundle` on a route when its claimant and Daytona sandbox use different CPU
+architectures. The claimant verifies the regional bundle's SHA-256 before claiming work.
 
 The lead maintains each teacher's ordered `backlog` in `fleet.json`. An entry with a `source`
 alone approves that source in the shared base plan. Claimants try those sources in backlog order

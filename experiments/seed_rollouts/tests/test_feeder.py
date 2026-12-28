@@ -151,6 +151,18 @@ def test_published_backlog_prefers_local_queues_in_approval_order():
     assert all(candidate.endpoint == MISTRAL.endpoint for candidate in candidates)
 
 
+def test_claimant_uses_route_pi_bundle_when_configured():
+    bundle = f"s3://marin-us-east-08a/pi-bundles/{'a' * 64}.tar.gz"
+    route = replace(MISTRAL, pi_bundle=bundle)
+    client = Mock()
+    common = {"queue_root": "/queue", "teacher": "mistral", "out_root": "/rollouts"}
+
+    feeder.start_stream(client, "feeder-mistral-data-aabbccddeeff", route, Account.DATA, common, (), None)
+
+    command = client.submit.call_args.args[0].command
+    assert command[command.index("--pi-bundle") + 1] == bundle
+
+
 def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
     root = MISTRAL.prefix + "rl-123456789abc"
     parameters = {"starting": True, "unclaimed_tasks": 400, "headroom": {Account.RL: 100, Account.DATA: 0}}
