@@ -253,3 +253,37 @@ def test_mxfp8_quantize_checkpoint_experts_only_and_scope_resume(tmp_path: Path)
     assert "model.layers.0.shared_experts.0.gate_proj.weight_scale" in all_idx["weight_map"]
     assert "model.layers.0.mlp.router.weight_scale" not in all_idx["weight_map"]
     assert "model.layers.0.self_attn.attn_gate.weight_scale" not in all_idx["weight_map"]
+
+
+def test_mxfp8_resume_invalidates_cache_on_source_or_destination_change(tmp_path: Path) -> None:
+    src = tmp_path / "src_ckpt"
+    dst = tmp_path / "dst_ckpt"
+    _, shard2 = _write_synthetic_grug_checkpoint(src)
+
+    first = quantize_checkpoint(str(src), str(dst), num_workers=1)
+    dst_shard2 = dst / "model-00002-of-00002.safetensors"
+    original_bytes = dst_shard2.read_bytes()
+
+    # Corrupting the destination shard while preserving its exact byte length must force re-quantization.
+    corrupted = bytearray(original_bytes)
+    corrupted[-1] ^= 0xFF
+    dst_shard2.write_bytes(bytes(corrupted))
+    repaired = quantize_checkpoint(str(src), str(dst), num_workers=1)
+    assert dst_shard2.read_bytes() == original_bytes
+    assert repaired["shards"] == first["shards"]
+
+    # Updating the source shard with different weights of the same shape/size must invalidate the cache.
+    updated_shard2 = dict(shard2)
+    updated_shard2["model.layers.0.mlp.experts.0.gate_proj.weight"] = -shard2[
+        "model.layers.0.mlp.experts.0.gate_proj.weight"
+    ]
+    save_file(updated_shard2, str(src / "model-00002-of-00002.safetensors"))
+    refreshed = quantize_checkpoint(str(src), str(dst), num_workers=1)
+    assert refreshed["shards"][1]["sha256"] != first["shards"][1]["sha256"]
+    reloaded = load_file(str(dst_shard2))
+    dq_new = dequantize_mxfp8(
+        reloaded["model.layers.0.mlp.experts.0.gate_proj.weight"],
+        reloaded["model.layers.0.mlp.experts.0.gate_proj.weight_scale"],
+    )
+    orig_new = updated_shard2["model.layers.0.mlp.experts.0.gate_proj.weight"]
+    assert (orig_new.float() - dq_new.float()).norm() / orig_new.float().norm() < 0.03

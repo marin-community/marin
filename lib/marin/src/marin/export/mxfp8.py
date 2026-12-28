@@ -49,6 +49,7 @@ E8M0_EXPONENT_BIAS = 127.0
 E8M0_MAX_FINITE_CODE = 254.0
 _HASH_CHUNK_BYTES = 16 * 1024 * 1024
 _ZERO_DIVISION_FLOOR = 1e-30
+_CONTENT_TAG_KEYS = ("ETag", "etag", "md5Hash", "crc32c", "generation", "VersionId")
 
 
 class ScaleMode(StrEnum):
@@ -158,6 +159,9 @@ class ShardResult:
     """Metadata and quantization metrics recorded for one processed safetensors shard."""
 
     shard_name: str
+    src_url: str
+    src_fingerprint: str
+    dst_fingerprint: str
     scope: QuantizationScope
     scale_mode: ScaleMode
     src_file_bytes: int
@@ -172,6 +176,9 @@ class ShardResult:
     def to_dict(self) -> dict[str, Any]:
         return {
             "shard_name": self.shard_name,
+            "src_url": self.src_url,
+            "src_fingerprint": self.src_fingerprint,
+            "dst_fingerprint": self.dst_fingerprint,
             "scope": self.scope.value,
             "scale_mode": self.scale_mode.value,
             "src_file_bytes": self.src_file_bytes,
@@ -188,6 +195,9 @@ class ShardResult:
     def from_dict(cls, data: dict[str, Any]) -> ShardResult:
         return cls(
             shard_name=str(data["shard_name"]),
+            src_url=str(data.get("src_url", "")),
+            src_fingerprint=str(data.get("src_fingerprint", "")),
+            dst_fingerprint=str(data.get("dst_fingerprint", "")),
             scope=QuantizationScope(data["scope"]),
             scale_mode=ScaleMode(data["scale_mode"]),
             src_file_bytes=int(data["src_file_bytes"]),
@@ -348,14 +358,37 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _exists_with_size(url: str, expected_size: int | None = None) -> bool:
+def _sha256_url(url: str) -> str:
+    fs, path = filesystem_for(url)
+    h = hashlib.sha256()
+    with fs.open(path, "rb") as f:
+        while chunk := f.read(_HASH_CHUNK_BYTES):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _object_fingerprint(url: str) -> str | None:
+    """Return a content fingerprint for ``url``, or ``None`` if it does not exist.
+
+    Uses server-side content tags (ETag/generation/checksum) on object stores to avoid
+    downloading multi-gigabyte shards during resume checks, and falls back to SHA-256
+    over the file bytes on local filesystems.
+    """
     fs, path = filesystem_for(url)
     if not fs.exists(path):
-        return False
-    if expected_size is None:
-        return True
+        return None
     info = fs.info(path)
-    return int(info.get("size", -1)) == expected_size
+    tags = [(key, info[key]) for key in _CONTENT_TAG_KEYS if info.get(key) not in (None, "")]
+    if tags:
+        size = int(info.get("size", -1))
+        encoded_tags = ",".join(f"{key}={value}" for key, value in tags)
+        return f"meta:size={size},{encoded_tags}"
+    return f"sha256:{_sha256_url(url)}"
+
+
+def _url_exists(url: str) -> bool:
+    fs, path = filesystem_for(url)
+    return bool(fs.exists(path))
 
 
 def _read_json(url: str) -> dict[str, Any]:
@@ -381,14 +414,22 @@ def process_shard(
 ) -> ShardResult:
     """Download, quantize on ``device``, upload, and return shard metadata and stats."""
     stats_url = prefix_join(dst_dir, f"_quant_stats/{shard_name}.json")
+    src_shard_url = prefix_join(src_dir, shard_name)
     dst_shard_url = prefix_join(dst_dir, shard_name)
+    src_fingerprint = _object_fingerprint(src_shard_url)
+    if src_fingerprint is None:
+        raise FileNotFoundError(f"Source shard not found: {src_shard_url}")
 
-    if _exists_with_size(stats_url):
+    if _url_exists(stats_url):
         cached = ShardResult.from_dict(_read_json(stats_url))
+        dst_fingerprint = _object_fingerprint(dst_shard_url)
         if (
-            cached.scope is scope
+            cached.src_url == src_shard_url
+            and cached.src_fingerprint == src_fingerprint
+            and cached.dst_fingerprint != ""
+            and cached.dst_fingerprint == dst_fingerprint
+            and cached.scope is scope
             and cached.scale_mode is scale_mode
-            and _exists_with_size(dst_shard_url, cached.dst_file_bytes)
         ):
             logger.info("Skipping already completed shard %s", shard_name)
             return cached
@@ -397,7 +438,7 @@ def process_shard(
     local_in = tmp_dir / f"in_{shard_name}"
     local_out = tmp_dir / f"out_{shard_name}"
     try:
-        copy_storage_file(prefix_join(src_dir, shard_name), str(local_in))
+        copy_storage_file(src_shard_url, str(local_in))
         t_dl = time.monotonic() - t0
         src_file_bytes = local_in.stat().st_size
 
@@ -436,10 +477,16 @@ def process_shard(
         dst_file_bytes = local_out.stat().st_size
         sha256 = _sha256_file(local_out)
         copy_storage_file(str(local_out), dst_shard_url)
+        dst_fingerprint = _object_fingerprint(dst_shard_url)
+        if dst_fingerprint is None:
+            raise RuntimeError(f"Uploaded destination shard missing: {dst_shard_url}")
         t_total = time.monotonic() - t0
 
         result = ShardResult(
             shard_name=shard_name,
+            src_url=src_shard_url,
+            src_fingerprint=src_fingerprint,
+            dst_fingerprint=dst_fingerprint,
             scope=scope,
             scale_mode=scale_mode,
             src_file_bytes=src_file_bytes,
