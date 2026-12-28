@@ -4,12 +4,16 @@
 """TaskTrove-style structured review with injected batch or chat requests."""
 
 import hashlib
+import io
 import json
 import re
+import sqlite3
+import zipfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from functools import partial
+from pathlib import PurePosixPath
 from typing import Any, Protocol
 
 from zephyr import counters
@@ -307,6 +311,64 @@ def project_source_contract(parameters: dict[str, Any], payload: dict[str, Any])
     )
 
 
+SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+DOCX_SUFFIX = ".docx"
+XLSX_SUFFIX = ".xlsx"
+FIXTURE_TEXT_PREVIEW_ROWS = 3
+
+
+def _sqlite_preview(data: bytes, limit: int) -> str:
+    """Describe a bundled SQLite database: its tables, columns and a few rows."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.deserialize(data)
+        tables = [
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )
+        ]
+        sections = []
+        for table in tables:
+            columns = [row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')]
+            count = connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+            rows = connection.execute(f'SELECT * FROM "{table}" LIMIT {FIXTURE_TEXT_PREVIEW_ROWS}').fetchall()
+            sections.append({"table": table, "columns": columns, "rows": count, "sample": rows})
+        return json.dumps({"sqlite_tables": sections}, ensure_ascii=False)[:limit]
+    finally:
+        connection.close()
+
+
+def _office_text(data: bytes, member: str, limit: int) -> str:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if member not in archive.namelist():
+            return ""
+        raw = archive.read(member).decode("utf-8", errors="replace")
+    matches = re.findall(r"<(?:[A-Za-z0-9]+:)?t(?:\s[^>]*)?>([^<]*)<", raw)
+    text = " ".join(part.strip() for part in matches if part.strip())
+    return text[:limit]
+
+
+def fixture_text_preview(data: bytes, path: str, limit: int) -> str | None:
+    """Extract readable text from a fixture container, for reviewer evidence only.
+
+    A workspace fixture that carries its content in SQLite or an Office document answers nothing
+    when the reviewer sees only its digest. Returns ``None`` for a container this does not read,
+    so the caller keeps the digest-only rendering it used before.
+    """
+    suffix = PurePosixPath(path).suffix.lower()
+    try:
+        if suffix in SQLITE_SUFFIXES:
+            return _sqlite_preview(data, limit)
+        if suffix == DOCX_SUFFIX:
+            return _office_text(data, "word/document.xml", limit)
+        if suffix == XLSX_SUFFIX:
+            return _office_text(data, "xl/sharedStrings.xml", limit)
+    except (sqlite3.DatabaseError, zipfile.BadZipFile, KeyError):
+        return None
+    return None
+
+
 def review_payload(task: TaskSpec) -> dict[str, Any]:
     """Expose bounded readable fixture evidence without duplicating encoded bytes."""
     payload = task.model_dump(mode="json")
@@ -353,7 +415,14 @@ def review_payload(task: TaskSpec) -> dict[str, Any]:
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
-            preview.update({"encoding": "binary", "text": None, "truncated": True})
+            extracted = fixture_text_preview(data, resource.path, RESOURCE_PREVIEW_CHARACTERS)
+            if extracted:
+                # A container the reviewer can read still counts as a text preview for the budget.
+                preview.update(encoding="extracted", text=extracted, character_count=len(extracted))
+                remaining -= min(len(extracted), RESOURCE_PREFIX_CHARACTERS)
+                text_previews.append(preview)
+            else:
+                preview.update({"encoding": "binary", "text": None, "truncated": True})
         else:
             preview.update(encoding="utf-8", text=text[:RESOURCE_PREVIEW_CHARACTERS], character_count=len(text))
             remaining -= min(len(text), RESOURCE_PREFIX_CHARACTERS)

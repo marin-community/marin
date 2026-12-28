@@ -161,8 +161,8 @@ A stored QC record cites its reviewer as `verifyit.spec.judge_spec_id`, the
 SHA-256 of the served identity (model, endpoint kind, weight revision, chat
 template and context window), the rubric template and its sampling. The specs
 are declared in `taskcompendium.pipeline.assessment_specs`, and
-`require_qc_judge_spec` refuses any id that does not resolve there. Six reviewer
-profiles produced the published QC records:
+`require_qc_judge_spec` refuses any id that does not resolve there. These
+reviewer profiles produced the published QC records:
 
 | Profile | Reviewer | Rubric and sampling |
 | --- | --- | --- |
@@ -171,6 +171,7 @@ profiles produced the published QC records:
 | `minimax-m3-v6` | `MiniMaxAI/MiniMax-M3-MXFP8` @ `c5454eb0`, 262,144-token window | `task-quality-v2`, temperature 0.7, top_p 0.95, 32768-token budget |
 | `qwen3.8-27b-stage` | `Qwen/Qwen3.8-27B` @ `37561816`, 262,144-token window | pipeline assessment rubric, endpoint sampling, 4096-token budget |
 | `atlas-qc-together-glm-5.3-flash` | Together-serverless `zai-org/GLM-5.3-Flash` | assessment rubric plus truncation rule, `assess_task` tool, temperature 0, top_p 0.95 |
+| `atlas-qc-together-glm-5.3-flash-vision` | Together-serverless `zai-org/GLM-5.3-Flash` | the same rubric plus the image-evidence rule; the lane attaches the task's solver-visible image resources as request image parts |
 | `deepseek-v4.1-flash-1214-nothink` | `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaa`, 262,144-token window, no thinking block | assessment rubric plus truncation rule, temperature 0, top_p 1.0, 8192-token budget |
 
 A served source's QC fields come from its frozen `qc_review` receipt: the

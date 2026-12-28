@@ -117,12 +117,30 @@ def assessment_request(
     model: str,
     max_tokens: int,
     reasoning_effort: str,
+    images: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Build a chat completion request for a single assessment packet."""
+    """Build a chat completion request for a single assessment packet.
+
+    ``images`` carries inline image parts ahead of the evidence text for a multimodal
+    reviewer; a text-only request keeps the plain string content it always sent.
+    """
     evidence = json.loads(packet["packet_json"])
     allowed = sorted({*evidence, "curation"})
     schema = TaskJudgment.model_json_schema()
     schema["properties"]["evidence_ids"]["items"] = {"type": "string", "enum": allowed}
+    evidence_text = json.dumps(
+        {
+            "task_id": packet["task_id"],
+            "cohort": packet["cohort"],
+            "evidence": evidence,
+            "allowed_evidence_ids": allowed,
+            "omissions": packet["omissions"],
+            "curation": curation,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    content: Any = evidence_text if not images else [*images, {"type": "text", "text": evidence_text}]
     return {
         "custom_id": packet["task_id"],
         "method": "POST",
@@ -131,21 +149,7 @@ def assessment_request(
             "model": model,
             "messages": [
                 {"role": "system", "content": rubric},
-                {
-                    "role": "user",
-                    "content": json.dumps(
-                        {
-                            "task_id": packet["task_id"],
-                            "cohort": packet["cohort"],
-                            "evidence": evidence,
-                            "allowed_evidence_ids": allowed,
-                            "omissions": packet["omissions"],
-                            "curation": curation,
-                        },
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    ),
-                },
+                {"role": "user", "content": content},
             ],
             "tools": [
                 {
