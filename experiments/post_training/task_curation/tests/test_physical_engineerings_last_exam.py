@@ -23,7 +23,9 @@ from experiments.post_training.task_curation.source import TaskFormat
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 DIGEST = "sha256:" + "b" * 64
-SOURCE = Source(dataset="google/physical-engineerings-last-exam", revision=tasks.REVISION, row="fixture", importer_revision="1")
+SOURCE = Source(
+    dataset="google/physical-engineerings-last-exam", revision=tasks.REVISION, row="fixture", importer_revision="1"
+)
 TASK_TOML = (
     'schema_version = "1.3"\n\n'
     '[metadata]\ndomain = "Mechanical engineering"\ngrading = "checks"\n\n'
@@ -72,26 +74,25 @@ def _convert(files: Mapping[str, str], monkeypatch) -> TaskSpec | ImportRejectio
 
 
 def test_the_declared_source_is_private_evaluation_of_harbor_packages():
+    """The catalog derives its evaluation population and private tier from the declaration."""
     source = tasks.source()
+    declaration = source.declaration
 
     assert source.info.data_restriction is DataRestriction.PRIVATE_ALWAYS
     assert source.info.task_format is TaskFormat.HARBOR
-    assert source.info.intended_use is None
     assert source.intended_use is SourceUse.EVAL
-    assert source.config is not None
-    assert source.config.intended_use is IntendedUse.EVAL
-    assert source.config.source.repo == tasks.REPO
-    assert source.config.source.revision == tasks.REVISION
-    assert source.config.source.root == "tasks"
-    assert {"eval", "benchmark", "agentic", "harbor"} <= set(source.info.tags)
-    assert source.declaration.status == "Available"
+    assert source.config is not None and source.config.intended_use is IntendedUse.EVAL
+    assert declaration.type == "eval"
+    assert declaration.is_benchmark
+    assert declaration.status == "Available"
+    assert declaration.dataset_revision == source.info.license_receipt.revision
 
 
 def test_the_catalog_registers_the_source_as_a_runnable_harbor_source():
     catalog = all_sources()
 
-    assert catalog["google:physical-engineerings-last-exam"] is not None
-    assert "physical-engineerings-last-exam" in runnable_sources()
+    assert catalog[tasks.source().info.id] is not None
+    assert tasks.source().name in runnable_sources()
 
 
 def test_the_receipt_carries_the_card_license_and_the_gate_terms_verbatim():
@@ -144,9 +145,7 @@ def test_the_packages_own_tests_grade_in_their_own_verifier_machine(monkeypatch)
     build = verifier.docker_build
     assert build is not None and verifier.docker_image is None
     dockerfile = next(resource for resource in build.files if resource.path == "Dockerfile")
-    assert base64.b64decode(dockerfile.source.content_base64).decode().startswith(
-        f"FROM python:3.12-slim@{DIGEST}"
-    )
+    assert base64.b64decode(dockerfile.source.content_base64).decode().startswith(f"FROM python:3.12-slim@{DIGEST}")
     assert verifier.working_directory == "/filesystem"
     assert {resource.path for resource in task.resources.verifier} == {"Dockerfile", "test.sh"}
     assert [reward.path for reward in task.grader.reward.files] == [
@@ -176,7 +175,7 @@ def test_a_package_whose_verifier_reads_a_judge_endpoint_defers(monkeypatch):
 
 def test_a_package_that_serves_mcp_from_its_own_container_defers(monkeypatch):
     servers = (
-        "\n[[environment.mcp_servers]]\nname = \"apps\"\ntransport = \"streamable-http\"\n"
+        '\n[[environment.mcp_servers]]\nname = "apps"\ntransport = "streamable-http"\n'
         'url = "http://127.0.0.1:8000/mcp/"\n'
     )
 

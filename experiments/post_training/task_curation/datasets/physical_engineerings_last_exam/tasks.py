@@ -37,13 +37,11 @@ forbids, and its extractor reads a ``problem_statement`` or ``task_spec`` column
 ``task_cards.parquet`` does not carry. The card and task-card digests are pinned here instead.
 """
 
-import tomllib
-
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
-from taskcompendium.importers.harbor.config import TASK_CONFIG, HarborTaskConfig
+from taskcompendium.importers.harbor.config import HarborTaskConfig
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
@@ -51,11 +49,13 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     REGISTRY_HOSTS,
     convert_package_with_shared_bases,
+    host_verifier_variables,
+    package_config,
+    package_member_paths,
 )
 from experiments.post_training.task_curation.harbor_packages import package_rows
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
-from experiments.post_training.task_curation.task_tars import open_task_tar
 
 DATASET = "physical-engineerings-last-exam"
 REPO = f"google/{DATASET}"
@@ -70,11 +70,14 @@ CARD_URL = f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}/README.md"
 VERSION = "2026.12.28.1"
 RESOLVED_AT = "2026-12-28T16:03:00+00:00"
 RESOURCE_BUDGET_BYTES = 128 * 1024 * 1024
-"""The largest dev workspace's setup payload: a 78 MB project tree replayed as one overlay archive."""
+"""The converted workspaces' setup payload budget.
+
+A PLE task ships a whole project tree as its build context, so the overlay archive carries it inline:
+the largest converted workspace is 78 MB, which is about 105 MB base64-encoded, and the catalog default
+of 1 MB would defer every task.
+"""
 TASKS_ROOT = "tasks"
 TESTS_DOCKERFILE = "tests/Dockerfile"
-HOST_VALUE = "${"
-"""A Harbor ``${VAR}`` reference is resolved on the host that starts the trial, never in a sandbox."""
 EVAL_ONLY_TERMS_KIND = "readme_eval_only_terms"
 LICENSE_SECTION_KIND = "readme_license_section"
 
@@ -145,14 +148,6 @@ def license_receipt() -> LicenseReceipt:
     )
 
 
-def host_verifier_variables(config: HarborTaskConfig) -> list[str]:
-    """The verifier variables whose value is read from the host that starts the trial."""
-    variables = dict(config.verifier.env)
-    if config.verifier.environment is not None:
-        variables.update(config.verifier.environment.env)
-    return sorted(name for name, value in variables.items() if HOST_VALUE in value)
-
-
 def _verifier_built_from_task(config: HarborTaskConfig, files: set[str]) -> bool:
     """Whether the package grades in an image built from the task's own image plus ``tests/``."""
     if config.metadata.get("verifier_image") != "task":
@@ -161,8 +156,13 @@ def _verifier_built_from_task(config: HarborTaskConfig, files: set[str]) -> bool
     return declared is None and TESTS_DOCKERFILE not in files
 
 
-def _blockers(config: HarborTaskConfig, files: set[str]) -> tuple[str, list[str]]:
-    """The reason code and every blocker that keeps a package from lowering in this pipeline."""
+def _deferral(name: str, config: HarborTaskConfig, files: frozenset[str]) -> ImportRejection | None:
+    """The rejection that keeps a package from lowering here, or None when it lowers faithfully.
+
+    A shape the importer cannot reproduce at all is a Harbor feature; a package that only needs a
+    judge endpoint is a host credential. Both are deferrals: the release ships no oracle, so a shape
+    this pipeline cannot grade is not a source defect.
+    """
     structural: list[str] = []
     if _verifier_built_from_task(config, files):
         structural.append(
@@ -172,27 +172,23 @@ def _blockers(config: HarborTaskConfig, files: set[str]) -> tuple[str, list[str]
     if config.environment.mcp_servers:
         structural.append("the package declares MCP servers that only a Compose sidecar group serves")
     if structural:
-        return "harbor_feature", structural
+        return unsupported("harbor_feature", f"{name}: {'; '.join(structural)}")
     variables = host_verifier_variables(config)
     if variables:
-        return "verifier_host_credential", [
-            f"the verifier reads {', '.join(variables)} from the host that starts the trial, "
-            "and no stage wave supplies a judge endpoint"
-        ]
-    return "", []
+        return unsupported(
+            "verifier_host_credential",
+            f"{name}: the verifier reads {', '.join(variables)} from the host that starts the trial, "
+            "and no stage wave supplies a judge endpoint",
+        )
+    return None
 
 
 def convert_ple_package(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one PLE package, deferring the shapes this pipeline cannot grade faithfully."""
-    with open_task_tar(row.data["archive"]) as package:
-        declared = package.extractfile(TASK_CONFIG)
-        if declared is None:
-            raise ValueError(f"{row.data['name']}: package has no {TASK_CONFIG}")
-        config = HarborTaskConfig.model_validate(tomllib.loads(declared.read().decode("utf-8")))
-        files = set(package.getnames())
-    reason, blockers = _blockers(config, files)
-    if blockers:
-        return unsupported(reason, f"{row.data['name']}: {'; '.join(blockers)}")
+    payload = row.data["archive"]
+    deferral = _deferral(row.data["name"], package_config(payload), package_member_paths(payload))
+    if deferral is not None:
+        return deferral
     return convert_package_with_shared_bases(row, context)
 
 
@@ -223,7 +219,7 @@ def source() -> RlDataSource[CurationRecipe]:
             notes=NOTES,
         ),
         config=CurationRecipe(
-            name="physical-engineerings-last-exam",
+            name=DATASET,
             version=VERSION,
             source=HarborRepoSource(REPO, REVISION, read=package_rows, root=TASKS_ROOT),
             convert=convert_ple_package,
