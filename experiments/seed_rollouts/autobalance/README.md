@@ -69,9 +69,9 @@ uv run iris --cluster=marin job run --target-cluster cw-us-east-02a --job-name a
      --once --dry-run
 ```
 
-`--serve-teacher` is required because the fleet's launcher lives in the logbooks repository; a checkout
-that carries both trees runs the command above. `fleet.json` is the per-region teacher table: endpoint,
-telemetry model name, model config, queue key, replica bounds, and any region-local weights override.
+`--serve-teacher` selects the serving launcher in this repository. For each region, `fleet.json`
+records the teacher endpoint, telemetry model name, model config, queue key, replica bounds,
+and any regional weights override.
 
 `load_probe.py` measures the fleet on a window, so before/after figures are not single reads:
 
