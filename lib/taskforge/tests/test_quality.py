@@ -82,10 +82,12 @@ def test_oracle_uses_authored_reply_and_checks_the_format() -> None:
 def test_document_only_is_a_run_policy_and_visible_inputs_are_screened() -> None:
     task = arithmetic_task()
     worker = inline_resource("brief.txt", b"Use only the supplied document. This is an evaluation.")
-    task = task.model_copy(update={"resources": ResourceGroups(worker=(worker,))})
+    leaked_reply = inline_resource("solution/answer.txt", b"\xff")
+    task = task.model_copy(update={"resources": ResourceGroups(worker=(worker, leaked_reply))})
 
     for document_only, expected in [(False, QualityStatus.FAIL), (True, QualityStatus.NOT_APPLICABLE)]:
         quality = task_quality(Submission(task, (), ""), (), document_only=document_only)
         by_check = {item.check: item for item in quality.checks}
         assert by_check[QualityCheck.KNOWLEDGE_SCOPE].status is expected
         assert by_check[QualityCheck.EVAL_AWARENESS].findings[0].location == "brief.txt"
+        assert by_check[QualityCheck.VISIBLE_LEAK].findings[0].location == "solution/answer.txt"
