@@ -28,6 +28,7 @@ from tempfile import TemporaryDirectory
 
 import click
 from evalrecords.records import InferenceMetrics
+from iris.cluster.client.job_info import get_job_info
 from iris.rpc.proto_display import priority_band_value
 from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
 from marin.evaluation.hardware import AcceleratorChoice, Platform
@@ -99,6 +100,11 @@ def _download_prompts(scratch: Path) -> Path:
     if hashlib.sha256(data.read_bytes()).hexdigest() != SPEED_BENCH_SHA256:
         raise RuntimeError(f"{source} does not match sha256 {SPEED_BENCH_SHA256}")
     return data
+
+
+def attempt_output(output: str, attempt_id: int) -> str:
+    """Return the directory one Iris task attempt writes to: ``output`` itself first, then a sibling per retry."""
+    return output if attempt_id == 0 else f"{output}-retry{attempt_id}"
 
 
 def _split_ref(ref: str, what: str) -> tuple[str, str]:
@@ -313,7 +319,11 @@ def prepare() -> None:
     help="DSpark draft as OBJECT_STORE_URI@SOURCE_IDENTITY or Hugging Face NAMESPACE/REPO@COMMIT.",
 )
 @click.option("--num-speculative-tokens", type=click.IntRange(min=1), required=True)
-@click.option("--output", required=True, help="Object-store directory for the results; must not exist.")
+@click.option(
+    "--output",
+    required=True,
+    help="Object-store directory for the results; must not exist. An Iris retry writes to OUTPUT-retryN instead.",
+)
 @click.option("--priority", default="batch", show_default=True, help="Iris priority band for the servers.")
 @click.option("--concurrency", type=click.IntRange(min=1), default=32, show_default=True)
 @click.option("--max-output-tokens", type=click.IntRange(min=1), default=16384, show_default=True)
@@ -337,7 +347,11 @@ def run(
 
     logging.basicConfig(level=logging.INFO)
     configure_coreweave_s3()
+    # A retried attempt finds the earlier attempt's partial results at --output, which are never overwritten.
+    job = get_job_info()
+    output = attempt_output(output, job.attempt_id if job else 0)
     destination = StoragePath(output)
+    logger.info("Writing results to %s", output)
     if destination.exists():
         raise click.UsageError(f"{output} exists; results are never overwritten")
     catalog = models()
