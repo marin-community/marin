@@ -183,6 +183,7 @@ def run_worker(
     finished = 0
     claimant = str(iris_ctx().job_id)
     sources = frozenset(arguments.only_source)
+    source_order = {source: index for index, source in enumerate(arguments.only_source)}
 
     def eligible(entry: QueueEntry) -> bool:
         source = str(entry.row.get("source") or "")
@@ -195,12 +196,20 @@ def run_worker(
         )
 
     source_filter = eligible if sources or covered_shards or source_pins else None
+
+    def priority(entry: QueueEntry) -> int:
+        return source_order.get(str(entry.row.get("source")), len(source_order))
+
     skipped_shards = set()
     while rounds <= 0 or finished < rounds:
         if stop_requested(arguments):
             logger.info("%s: worker %d saw the stop marker and stops claiming", arguments.teacher, worker)
             break
-        claim = queue.claim_next(owner=claimant, eligible=source_filter)
+        claim = queue.claim_next(
+            owner=claimant,
+            eligible=source_filter,
+            priority=priority if arguments.prioritize_sources else None,
+        )
         if claim is None:
             break
         logger.info("%s: worker %d claimed %s", arguments.teacher, worker, claim.shard_id)
@@ -267,6 +276,7 @@ def main() -> None:
     parser.add_argument(
         "--only-source", action="append", default=[], help="Claim shards from this exact approved source. Repeatable."
     )
+    parser.add_argument("--prioritize-sources", action="store_true", help="Try approved sources in --only-source order.")
     parser.add_argument("--source-pin", action="append", nargs=3, default=[], metavar=("SOURCE", "REVISION", "PREFIX"))
     parser.add_argument("--coverage-receipt", help="A plan-bound receipt of fully covered shards by teacher.")
     parser.add_argument("--route-stop-marker", help="Drain this route after its handoff marker is published.")

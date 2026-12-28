@@ -110,7 +110,8 @@ creation. The feeder reports discards per runner and drains its streams on an ac
 six or more offline discards in 30 minutes.
 
 The lead maintains each teacher's ordered `backlog` in `fleet.json`. An entry with a `source`
-alone approves that source in the shared base plan. A previously published standalone pool also
+alone approves that source in the shared base plan. Claimants try those sources in backlog order
+and fall back when the earlier sources have no claimable shards. A previously published standalone pool also
 names its `release`, `cluster`, and publication `receipt`. The controller uses the first local
 pool with unclaimed tasks and shares its lease namespace with existing claimants. A route can
 also set `queue_receipt` to bind it to a specific publication receipt. For a new pool, add its

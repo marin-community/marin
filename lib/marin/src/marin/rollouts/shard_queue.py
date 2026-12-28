@@ -378,13 +378,23 @@ class TeacherQueue:
             return 0
         return index % total if total else 0
 
-    def claim_next(self, *, owner: str, eligible: Callable[[QueueEntry], bool] | None = None) -> Claim | None:
-        """Claim an available shard, optionally limiting this worker to eligible plan rows."""
+    def claim_next(
+        self,
+        *,
+        owner: str,
+        eligible: Callable[[QueueEntry], bool] | None = None,
+        priority: Callable[[QueueEntry], int] | None = None,
+    ) -> Claim | None:
+        """Claim an eligible shard, trying lower priority values first when supplied."""
         entries = self.entries()
         if not entries:
             return None
         done = self._done_ids()
-        start = self._cursor(len(entries))
+        if priority is None:
+            start = self._cursor(len(entries))
+        else:
+            entries = sorted(entries, key=priority)
+            start = 0
         for offset in range(len(entries)):
             index = (start + offset) % len(entries)
             entry = entries[index]
@@ -401,7 +411,7 @@ class TeacherQueue:
                 # Another producer finished the shard between the initial snapshot and the acquisition.
                 lease.release()
                 continue
-            if eligible is None:
+            if eligible is None and priority is None:
                 self._write_cursor((index + 1) % len(entries))
             logger.info("Teacher queue %s: %s claimed shard %s", self.teacher, owner, entry.shard_id)
             return Claim(

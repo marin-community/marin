@@ -371,6 +371,7 @@ def start_stream(
             "concurrency": route.concurrency,
             "sandbox_org": account,
             "only_sources": sources,
+            "prioritize_sources": True,
             "route_stop_marker": handoff,
             "max_shards": None,
             "shards_in_flight": 2,

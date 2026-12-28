@@ -169,6 +169,7 @@ def test_standing_claimant_preserves_the_approved_source():
     assert "--max-shards" not in command
     assert command[command.index("--only-source") + 1] == "birdsql/six-gym-sqlite"
     assert command[command.index("--sandbox-org") + 1] == "data"
+    assert "--prioritize-sources" in command
     pin_index = command.index("--source-pin")
     assert command[pin_index + 1 : pin_index + 4] == ["birdsql/six-gym-sqlite", "repaired", "new-"]
 
@@ -314,6 +315,26 @@ def test_refill_publishes_first_pending_manifest_into_the_shared_queue(tmp_path,
     reconcile_queues(*arguments, **options, dry_run=False)
     records.assert_called_once()
     assert records.call_args.args[2]["receipt"]["release"] == "approved-1"
+
+
+def test_source_priority_falls_back_when_the_earlier_pool_is_leased(tmp_path):
+    queue = TeacherQueue(str(tmp_path), "muse")
+    queue.publish(
+        [
+            {"shard_id": "spreadsheet", "source": "spreadsheet", "task_keys": ["key-a"]},
+            {"shard_id": "math", "source": "math_tir", "task_keys": ["key-b"]},
+        ],
+        release="approved",
+        source="approved.parquet",
+    )
+
+    def priority(entry):
+        return int(entry.row["source"] != "math_tir")
+
+    earlier = queue.claim_next(owner="feeder-first", priority=priority)
+    assert earlier is not None and earlier.shard_id == "math"
+    fallback = queue.claim_next(owner="feeder-second", priority=priority)
+    assert fallback is not None and fallback.shard_id == "spreadsheet"
 
 
 def test_controller_reads_the_new_backlog_and_keeps_its_deployed_routes(tmp_path):
