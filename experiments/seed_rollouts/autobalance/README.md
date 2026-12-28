@@ -54,10 +54,9 @@ by runners still on their static deal, and the unclaimed count stays honest whil
 
 ## Scaling replicas (layer 3)
 
-`autoscaler.py` runs in-region on `cw-us-east-02a`. The rno2a serving hold reserves H100 capacity for
-#162. The autoscaler reads `telemetry_v1.vllm` from the regional Finelog `marin-cw` view, the teacher's
-queue state, and the alias's live registrations, then
-applies `decide_scale`. It only adds or retires whole single-instance roots it submitted itself (the
+`autoscaler.py` runs in-region on `cw-us-east-02a`. It reads `telemetry_v1.vllm` from the regional
+Finelog `marin-cw` view, the teacher's queue state, and the alias's live registrations, then applies
+`decide_scale`. It only adds or retires whole single-instance roots it submitted itself (the
 overlap-root swap), at interactive priority, and writes one JSON action record per change.
 
 ```bash
