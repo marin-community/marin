@@ -65,7 +65,10 @@ from taskcompendium.runtime.resources import inline_resource
 ROW = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
 SQL_PROMPT = "Query the orders table and report each customer's total."
 SQL_PATH = "/workspace/solution.sql"
-SQL_SCRIPT = b'connection = sqlite3.connect("/data/shop.db")\nprint(connection.execute(open("/workspace/solution.sql").read()).fetchall())\n'
+SQL_SCRIPT = (
+    b'connection = sqlite3.connect("/data/shop.db")\n'
+    b'print(connection.execute(open("/workspace/solution.sql").read()).fetchall())\n'
+)
 
 
 def conversation_task(
@@ -91,9 +94,7 @@ def conversation_task(
 
 def script_task(prompt: str, script: bytes = SQL_SCRIPT, *, cwd: str | None = "/workspace") -> TaskSpec:
     """A conversation task whose script grader reads a workspace file the solver must write."""
-    grader = ScriptGrader(
-        argv=("python3", "/tests/grade.py"), cwd=cwd, placement=AgentMachine(), answer_path=None
-    )
+    grader = ScriptGrader(argv=("python3", "/tests/grade.py"), cwd=cwd, placement=AgentMachine(), answer_path=None)
     return conversation_task(prompt, grader, ResourceGroups(verifier=(inline_resource("grade.py", script),)))
 
 

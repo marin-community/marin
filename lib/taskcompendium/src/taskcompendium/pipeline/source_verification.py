@@ -454,7 +454,11 @@ def gate_source_row(
         status = check_filter_status(checks)
         if status is not None:
             filter_status, reasons = status
-            row = {**row, "filter_status": filter_status, "filter_reasons": [*row["filter_reasons"], *sorted(set(reasons))]}
+            row = {
+                **row,
+                "filter_status": filter_status,
+                "filter_reasons": [*row["filter_reasons"], *sorted(set(reasons))],
+            }
     if not is_accepted(row):
         return row
     if status == SourceVerificationStatus.VALIDATED:

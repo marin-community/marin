@@ -70,9 +70,45 @@ RUNTIME_PATHS = (JUDGE_SPEC_PATH, SPEC_PATH, STATE_PATH, "/logs/verifier/verdict
 
 FILE_SUFFIXES = frozenset(
     {
-        "c", "cc", "cfg", "cpp", "csv", "db", "gif", "go", "h", "hpp", "html", "ini", "ipynb", "java", "jl", "jpg",
-        "js", "json", "jsonl", "md", "pdf", "php", "png", "py", "r", "rb", "rs", "sh", "sql", "sqlite", "svg", "tex",
-        "toml", "ts", "tsv", "txt", "xml", "yaml", "yml",
+        "c",
+        "cc",
+        "cfg",
+        "cpp",
+        "csv",
+        "db",
+        "gif",
+        "go",
+        "h",
+        "hpp",
+        "html",
+        "ini",
+        "ipynb",
+        "java",
+        "jl",
+        "jpg",
+        "js",
+        "json",
+        "jsonl",
+        "md",
+        "pdf",
+        "php",
+        "png",
+        "py",
+        "r",
+        "rb",
+        "rs",
+        "sh",
+        "sql",
+        "sqlite",
+        "svg",
+        "tex",
+        "toml",
+        "ts",
+        "tsv",
+        "txt",
+        "xml",
+        "yaml",
+        "yml",
     }
 )
 """Suffixes that make a quoted token a file rather than prose."""
@@ -404,7 +440,9 @@ def _declared_spec_contracts(task: TaskSpec, texts: dict[str, str]) -> tuple[lis
     if isinstance(spec, JsonSchemaSpec):
         answer_format = SCHEMA_FORMATS[spec.format]
         contracts.append(
-            _requirement(OutputContractKind.ANSWER_FORMAT, f"{answer_format} answer", "verifyit json-schema", (answer_format,))
+            _requirement(
+                OutputContractKind.ANSWER_FORMAT, f"{answer_format} answer", "verifyit json-schema", (answer_format,)
+            )
         )
         schema = _resolve_program(spec.schema, texts)
         if schema is None:
@@ -454,7 +492,9 @@ def _declared_spec_contracts(task: TaskSpec, texts: dict[str, str]) -> tuple[lis
             unknown.append("the pytest grader declares no candidate module the solver must write")
     elif isinstance(spec, StdioSpec | JunitSpec):
         contracts.extend(_command_contracts(spec.command, "verifyit workspace command"))
-        contracts.extend(_command_contracts(spec.build, "verifyit workspace build") if isinstance(spec, StdioSpec) else [])
+        contracts.extend(
+            _command_contracts(spec.build, "verifyit workspace build") if isinstance(spec, StdioSpec) else []
+        )
         if not contracts:
             unknown.append("the workspace command names no file the solver must write")
     elif isinstance(spec, GotestSpec):
@@ -562,11 +602,7 @@ def _written(source: str, literal: str) -> bool:
 
 def _program_workspace(task: TaskSpec) -> str:
     """The directory a relative read resolves in: the grader's, the task's, or the machine's."""
-    return (
-        grader_workspace(task.grader)
-        or task.environment_requirements.working_directory
-        or DEFAULT_MACHINE_WORKDIR
-    )
+    return grader_workspace(task.grader) or task.environment_requirements.working_directory or DEFAULT_MACHINE_WORKDIR
 
 
 def output_contracts(task: TaskSpec) -> tuple[tuple[OutputContract, ...], tuple[str, ...]]:

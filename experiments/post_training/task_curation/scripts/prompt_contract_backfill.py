@@ -20,14 +20,12 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
-
 from taskcompendium.models import ScriptGrader, TaskSpec, VerifyitGrader
-from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.pipeline.prompt_contract import (
     DYNAMIC_PATH,
     DYNAMIC_READ,
@@ -35,6 +33,7 @@ from taskcompendium.pipeline.prompt_contract import (
     PromptContract,
     prompt_contract,
 )
+from taskcompendium.runtime.resources import resource_bytes
 
 REPORT_URI = "s3://marin-us-east-02a/marin/scratch/atlas-manager/prompt-contract-backfill/20261228/report.json"
 REPORT_REVISION = "1"
@@ -188,9 +187,13 @@ def _grader_summary(task: TaskSpec) -> str:
     grader = task.grader
     resources = [resource.path for resource in task.resources.verifier][:4]
     if isinstance(grader, ScriptGrader):
-        return f"script argv={list(grader.argv[:3])} cwd={grader.cwd} placement={grader.placement.kind} tests={resources}"
+        return (
+            f"script argv={list(grader.argv[:3])} cwd={grader.cwd} placement={grader.placement.kind} tests={resources}"
+        )
     if isinstance(grader, VerifyitGrader):
-        return f"verifyit {grader.mode} placement={grader.placement.kind if grader.placement else None} tests={resources}"
+        return (
+            f"verifyit {grader.mode} placement={grader.placement.kind if grader.placement else None} tests={resources}"
+        )
     return grader.kind
 
 
@@ -212,7 +215,9 @@ def repair_hint(result: SourceResult) -> str:
             (paths if kind.startswith("workspace_path") else markers).append(value)
     steps = []
     if paths:
-        steps.append("name each output path in the prompt or a mounted instruction: " + ", ".join(sorted(set(paths))[:5]))
+        steps.append(
+            "name each output path in the prompt or a mounted instruction: " + ", ".join(sorted(set(paths))[:5])
+        )
     if markers:
         steps.append("state the declared answer format or keys: " + ", ".join(sorted(set(markers))[:5]))
     return "; ".join(steps) or "re-read the grader contract against the prompt"
@@ -241,10 +246,10 @@ def dump_programs(sources: list[tuple[str, str | None, int | None, str | None]])
         print(f"=== {source_id} task={task.id} {_grader_summary(task)}", flush=True)
         print("--- prompt:", flush=True)
         print(task.context.model_dump_json()[:1500], flush=True)
-        for resource in task.resources.verifier:
-            text = _program_text(resource)
+        for verifier_file in task.resources.verifier:
+            text = _program_text(verifier_file)
             if text:
-                print(f"--- resource {resource.path}:", flush=True)
+                print(f"--- resource {verifier_file.path}:", flush=True)
                 print(text[:2500], flush=True)
                 for line in text.splitlines():
                     if DYNAMIC_READ.search(line) or DYNAMIC_PATH.search(line):
@@ -311,7 +316,9 @@ def hitlist_markdown(results: list[SourceResult], rows_per_source: int, generate
             lines.extend(["None.", ""])
             continue
         if status in {"fail", "unknown"}:
-            lines.extend(["| source | rows | failing | undecided | evidence | repair |", "| --- | --- | --- | --- | --- | --- |"])
+            lines.extend(
+                ["| source | rows | failing | undecided | evidence | repair |", "| --- | --- | --- | --- | --- | --- |"]
+            )
             for result in selected:
                 lines.append(
                     f"| `{result.source_id}` | {result.rows_checked}/{result.declared_count} | {result.failed_rows} "
@@ -336,7 +343,9 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--limit-sources", type=int, default=0, help="Probe mode: check the first N sources only")
     parser.add_argument("--compact", action="store_true", help="Print only per-source one-line results")
-    parser.add_argument("--probe", action="store_true", help="Print each source's example failures and undecided reasons")
+    parser.add_argument(
+        "--probe", action="store_true", help="Print each source's example failures and undecided reasons"
+    )
     parser.add_argument("--dump-programs", action="store_true", help="Print the first row's grader text for calibration")
     arguments = parser.parse_args()
 
@@ -346,7 +355,9 @@ def main() -> None:
     started = time.monotonic()
     results: list[SourceResult] = []
     with ThreadPoolExecutor(max_workers=arguments.workers) as pool:
-        for index, result in enumerate(pool.map(lambda source: check_source(source, arguments.rows_per_source), sources)):
+        for index, result in enumerate(
+            pool.map(lambda source: check_source(source, arguments.rows_per_source), sources)
+        ):
             results.append(result)
             if arguments.compact or arguments.probe or index % 5 == 0:
                 print(
@@ -363,7 +374,7 @@ def main() -> None:
                         print(f"    UNKNOWN {row.task_id}: {row.detail}", flush=True)
     if arguments.dump_programs:
         dump_programs(sources)
-    generated = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    generated = datetime.now(UTC).isoformat(timespec="seconds")
     markdown = hitlist_markdown(results, arguments.rows_per_source, generated)
     totals = Counter(result.status for result in results)
     report = {
