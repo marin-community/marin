@@ -124,6 +124,15 @@ The reference must already be at that precision; a contract whose `expected` the
 change is an invalid task, so declare the rounded target. The verdict keeps the value the reply
 stated as `extracted` and reports the compared value as `rounded`.
 
+`sech_scale` replaces that binary verdict with continuous credit: a candidate earns
+`1/cosh(sech_scale * |candidate - expected| / |expected|)`, rounded to four decimal places, so a
+near miss scores below `1.0` instead of `0.0`. When `expected` is zero the ratio is undefined and
+the reward is `1/cosh(sech_scale * |candidate - expected|)` instead. The scaled error is computed
+from exact rational values, so a very large candidate or a very small reference neither overflows
+nor changes branch, and any scaled error past `40` scores exactly `0.0`. The option requires a
+finite positive scale; the numeric negative control then perturbs the reference by a relative error
+wide enough to round to zero.
+
 [`spec.py`](src/verifyit/spec.py) owns the frozen mode dataclasses plus `parse_spec` and
 `render_spec`. Spec paths are relative to the directory containing `verifier.toml`. `grade.py`
 owns dispatch, output handling, verdict writing, and the CLI. Executable graders live in
