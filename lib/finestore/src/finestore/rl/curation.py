@@ -164,6 +164,7 @@ class SourceOrigin(StrEnum):
     FACET_TERMINAL = "FACET-Terminal"
     FWEINDEL = "FWeindel"
     GOEDEL_LM = "GoedelLM"
+    GOOGLE = "google"
     GOOGLE_DEEPMIND = "google-deepmind"
     GPQA = "GPQA"
     GRETEL = "Gretel"
