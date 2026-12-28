@@ -326,7 +326,7 @@ SWE_REBENCH_IDS = ["tests/test_new.py::test_resolved"]
 SWE_REBENCH_GRADE = (
     "import pathlib, sys\n"
     "log = pathlib.Path(sys.argv[1]).read_text()\n"
-    "ok = '1 passed' in log and ' failed' not in log and 'error' not in log.lower()\n"
+    "ok = log.startswith('.') and '1 passed' in log and ' failed' not in log and 'error' not in log.lower()\n"
     "raise SystemExit(0 if ok else 1)\n"
 )
 SWE_REBENCH_TEST_SH = (
@@ -337,7 +337,9 @@ SWE_REBENCH_TEST_SH = (
     'echo 0 > "$V/reward.txt"\n'
     "git restore -- tests/test_app.py 2>/dev/null || rm -f -- tests/test_app.py\n"
     "git apply /tests/test.patch\n"
-    f'timeout 300 {SWE_REBENCH_TEST_CMD} > "$V/test_output.log" 2>&1 || true\n'
+    # As upstream: the command log and the script's own output share one file.
+    f'timeout 300 {SWE_REBENCH_TEST_CMD} > "$V/test_output.log" 2>&1\n'
+    'echo "test_cmd exit code: $?"\n'
     'if python3 /tests/grade.py "$V/test_output.log"; then\n'
     '  echo 1 > "$V/reward.txt"\n'
     "fi\n"
