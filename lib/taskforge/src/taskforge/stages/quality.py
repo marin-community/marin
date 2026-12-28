@@ -114,15 +114,18 @@ def canonical_reply(task: TaskSpec) -> str | None:
 
 def oracle_check(submission: Submission, controls: tuple[ControlResult, ...]) -> QualityResult:
     task = submission.task
+    try:
+        reply = canonical_reply(task)
+    except UnicodeDecodeError:
+        return checked(QualityCheck.ORACLE, (QualityFinding("invalid_reply_encoding", CANONICAL_REPLY),))
     if task.answer_type not in CONVERSATION_ANSWERS:
         return QualityResult(QualityCheck.ORACLE, QualityStatus.NOT_APPLICABLE)
     try:
-        reply = canonical_reply(task)
         if reply is None:
             return QualityResult(QualityCheck.ORACLE, QualityStatus.UNMEASURED)
         events = (*task.context.events, TextMessage(role="assistant", content=reply))
         answer_submission(task, GradingAttempt(ConversationTrace(events=events)))
-    except (UnicodeDecodeError, SubmissionFailure):
+    except SubmissionFailure:
         return checked(QualityCheck.ORACLE, (QualityFinding("invalid_reply_format", CANONICAL_REPLY),))
     matches = {
         index
@@ -196,7 +199,36 @@ def visible_checks(
     )
 
 
+def option_findings(
+    normalized: tuple[tuple[str, ...], ...],
+    counts: tuple[int, ...],
+    key_index: int,
+    location: str,
+    visible: Sequence[tuple[str, str]],
+) -> list[QualityFinding]:
+    findings = []
+    if not all(counts) or len(set(normalized)) != len(normalized):
+        findings.append(QualityFinding("duplicate_or_empty_choice", location))
+    elif (
+        counts[key_index] in (min(counts), max(counts))
+        and max(counts) - min(counts) > 2
+        and max(counts) > 2 * min(counts)
+    ):
+        findings.append(QualityFinding("key_length_outlier", location))
+    eligible = tuple(" ".join(option) for option in normalized if len(option) >= MIN_LEAK_WORDS)
+    for source, text in visible:
+        if not eligible:
+            break
+        if source == location:
+            text = CHOICES.sub("", text)
+        excerpt = f" {' '.join(words(text))} "
+        if any(f" {option} " in excerpt for option in eligible):
+            findings.append(QualityFinding("choice_restates_source", source))
+    return findings
+
+
 def choice_check(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> tuple[QualityResult, ChoiceObservation | None]:
+    """Inspect visible options, reporting key properties once the option set parses."""
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
     if not isinstance(spec, McqSpec):
         return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.NOT_APPLICABLE), None
@@ -220,24 +252,7 @@ def choice_check(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> tuple[Qu
     options = tuple(text for _, text in entries)
     normalized = tuple(words(text) for text in options)
     counts = tuple(map(len, normalized))
-    findings = []
-    if not all(counts) or len(set(normalized)) != len(options):
-        findings.append(QualityFinding("duplicate_or_empty_choice", location))
-    elif (
-        counts[key_index] in (min(counts), max(counts))
-        and max(counts) - min(counts) > 2
-        and max(counts) > 2 * min(counts)
-    ):
-        findings.append(QualityFinding("key_length_outlier", location))
-    eligible = tuple(" ".join(option) for option in normalized if len(option) >= MIN_LEAK_WORDS)
-    for source, text in visible:
-        if not eligible:
-            break
-        if source == location:
-            text = CHOICES.sub("", text)
-        excerpt = f" {' '.join(words(text))} "
-        if any(f" {option} " in excerpt for option in eligible):
-            findings.append(QualityFinding("choice_restates_source", source))
+    findings = option_findings(normalized, counts, key_index, location, visible)
     rank = None
     if all(NUMBER.fullmatch(option) for option in options):
         values = tuple(Decimal(option) for option in options)

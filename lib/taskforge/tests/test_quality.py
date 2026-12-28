@@ -51,7 +51,7 @@ def test_choice_restatement_and_numeric_key_rank_are_recorded() -> None:
     quality = task_quality(Submission(task, (), ""), (), document_only=False)
     choices = next(item for item in quality.checks if item.check is QualityCheck.MULTIPLE_CHOICE)
     assert choices.status is QualityStatus.FAIL
-    assert [finding.rule for finding in choices.findings] == ["choice_restates_source"]
+    assert {finding.rule for finding in choices.findings} == {"key_length_outlier", "choice_restates_source"}
     assert quality.choice is not None and quality.choice.key_index == 1
     numeric = TextMessage(role="user", content="Select the result.\nA. 20\nB. 30\nC. 10")
     task = task.model_copy(update={"context": task.context.model_copy(update={"events": (numeric,)})})
