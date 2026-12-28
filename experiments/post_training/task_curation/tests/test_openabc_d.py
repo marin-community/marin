@@ -56,7 +56,7 @@ def test_netlists_over_the_resource_limit_are_left_to_the_release_archive(tmp_pa
     assert all(row["name"] != "huge" for row in rows)
     assert rows[0]["gates"] == 4
     assert "logic depth 4" in rows[0]["prompt"]
-    assert "logic depth 2" in rows[3]["prompt"]
+    assert "strictly reduce the logic depth" in rows[3]["prompt"]
     assert rows[0]["netlist"] == CHAIN.encode()
 
 

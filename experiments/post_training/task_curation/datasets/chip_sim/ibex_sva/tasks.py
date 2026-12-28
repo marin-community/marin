@@ -123,10 +123,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 notes=(
                     "The generated SECDED assertion bundles (fpv/vip/prim_secded_*_assert_fpv.sv) and "
                     "their encoder, decoder and formal testbench that ship inside lowRISC/ibex at the "
-                    "pinned commit; parameterizations wider than 76 bits are left out (18 rows). Each "
-                    "prompt states the property list. SymbiYosys proves the submitted assertions on the "
-                    "shipped decoder and requires a counterexample on two decoder mutants, so vacuous "
-                    "or weaker assertions score zero."
+                    "pinned commit. Only the 16-bit data parameterizations ship (4 rows): the wider "
+                    "decoders take minutes to decide, which is too slow for a rollout. Each prompt states "
+                    "the property list; SymbiYosys checks the submitted assertions on the shipped decoder "
+                    "and requires a counterexample on two decoder mutants, so vacuous or weaker "
+                    "assertions score zero. The testbench is combinational, so the depth-2 bounded "
+                    "check covers every input valuation."
                 ),
             ),
             config=CurationRecipe(

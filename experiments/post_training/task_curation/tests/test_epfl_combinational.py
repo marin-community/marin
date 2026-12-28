@@ -64,7 +64,7 @@ def test_each_circuit_becomes_a_size_row_and_a_depth_row_unless_the_depth_is_tri
     chain = next(row for row in rows if row["id"] == "arithmetic:chain:size")
     assert chain["netlist"] == CHAIN
     assert "3 inputs, 1 outputs" in chain["prompt"]
-    assert "LUT-6 count by at least 10%" in chain["prompt"]
+    assert "strictly reduce the LUT-6 count" in chain["prompt"]
     assert "2 AND gates" in chain["prompt"]
 
 

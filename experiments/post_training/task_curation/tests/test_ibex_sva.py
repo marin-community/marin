@@ -48,9 +48,7 @@ def _tree(tmp_path: Path) -> Path:
     (tmp_path / PRIM / "fpv" / "vip" / "prim_secded_22_16_assert_fpv.sv").write_text(BUNDLE)
     (tmp_path / PRIM / "fpv" / "tb").mkdir()
     (tmp_path / PRIM / "fpv" / "tb" / "prim_secded_22_16_tb.sv").write_text("module prim_secded_22_16_tb; endmodule\n")
-    (tmp_path / PRIM / "fpv" / "vip" / "prim_secded_137_128_assert_fpv.sv").write_text(
-        BUNDLE.replace("22_16", "137_128")
-    )
+    (tmp_path / PRIM / "fpv" / "vip" / "prim_secded_39_32_assert_fpv.sv").write_text(BUNDLE.replace("22_16", "39_32"))
     rtl = tmp_path / PRIM / "rtl"
     rtl.mkdir()
     (rtl / "prim_secded_22_16_enc.sv").write_text("module prim_secded_22_16_enc; endmodule\n")
@@ -97,6 +95,17 @@ def test_the_harness_drives_the_testbench_and_the_assertion_module_with_free_err
     assert "assign rst_ni = 1'b1;" in text
     assert "prim_secded_22_16_tb dut(" in text
     assert "prim_secded_22_16_assert_fpv check(" in text
+
+
+def test_a_macro_property_implication_becomes_an_immediate_expression():
+    text = "`ASSERT(SingleErrorDetect_A, $countones(error_inject_i) == 1 |-> err_o[0])"
+    assert grade.rewrite_implications(text) == (
+        "`ASSERT(SingleErrorDetect_A, !($countones(error_inject_i) == 1) || (err_o[0]))"
+    )
+    # A comma or arrow inside the antecedent does not split the macro's argument list.
+    nested = "`ASSERT(Named_A, (a, b) |-> (c |-> d))"
+    assert grade.rewrite_implications(nested) == "`ASSERT(Named_A, !((a, b)) || ((c |-> d)))"
+    assert grade.rewrite_implications("`ASSUME_FPV(M_M, $countones(x) <= 2)") == ("`ASSUME_FPV(M_M, $countones(x) <= 2)")
 
 
 def test_an_empty_submission_scores_zero(tmp_path):

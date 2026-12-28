@@ -55,6 +55,13 @@ def test_the_table_describes_the_whole_rv32i_listing():
     )
 
 
+def test_the_reference_module_is_renamed_so_the_miter_holds_both():
+    config = {"module": "rvfi_insn_add", "reference": REFERENCE}
+    assert grade.renamed_reference(config).startswith("module golden_rvfi_insn_add")
+    with pytest.raises(ValueError, match="does not declare"):
+        grade.renamed_reference({"module": "rvfi_insn_lw", "reference": REFERENCE})
+
+
 def test_the_miter_assumes_the_encoding_and_asserts_every_output():
     config = {"module": "rvfi_insn_add", "encoding": "rvfi_insn[6:0] == 7'b0110011"}
     text = grade.miter(config)

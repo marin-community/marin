@@ -22,8 +22,8 @@ REPO = "lowRISC/ibex"
 COMMIT = "35c95d7a1324bcb6cd0a89c4276949301e8b4823"
 ARCHIVE_URL = f"https://github.com/{REPO}/archive/{COMMIT}.tar.gz"
 PRIM = "vendor/lowrisc_ip/ip/prim"
-MAX_WIDTH = 76
-"""Largest SECDED word a task ships: the 137-bit pair is left out so a proof stays bounded."""
+MAX_WIDTH = 16
+"""Largest SECDED data word a task ships: the 22- and 32-bit decoders need minutes to decide."""
 ASSERT_FILE = re.compile(r"^(?P<stem>prim_secded_(?:inv_)?(?:hamming_)?(?P<data>\d+)_(?P<code>\d+))_assert_fpv\.sv$")
 STEM = re.compile(r"^prim_secded_(?:inv_)?(?:hamming_)?(?P<data>\d+)_(?P<code>\d+)$")
 CORRECTION_LINE = re.compile(
@@ -103,8 +103,9 @@ Write the module with exactly that name and interface, containing these properti
 - `syndrome_o != 0` if and only if `n > 0`: the syndrome is nonzero exactly when errors were
   injected.
 
-Use the repository's `` `ASSERT ``/`` `ASSUME `` macros (`` `include "prim_assert.sv" `` is already on the
-include path) or plain SystemVerilog `assert property`; both are accepted. The grader proves your
+Write each property with the repository's `` `ASSERT `` macro (`` `include "prim_assert.sv" `` is already on
+the include path). An `` `ASSERT `` property may use `|->`; the grader rewrites a top-level
+implication into the equivalent immediate expression before the proof. The grader proves your
 module on the shipped RTL, which must pass, and then proves it on two deliberately broken decoders,
 where it must produce a counterexample. An assertion set that is vacuous, or that misses either
 broken decoder, scores 0. Reply with one fenced ```systemverilog (or ```verilog) block holding the
@@ -151,7 +152,7 @@ def read_records(root: Path) -> list[dict]:
     rows = []
     for path in sorted(directory.iterdir()):
         match = ASSERT_FILE.match(path.name)
-        if match is None or int(match["data"]) > MAX_WIDTH:
+        if match is None or int(match["code"]) > MAX_WIDTH:
             continue
         record = design(root, match["stem"])
         rows.append(

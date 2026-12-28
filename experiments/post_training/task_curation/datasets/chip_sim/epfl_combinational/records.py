@@ -19,8 +19,6 @@ COMMIT = "82d8cc6910419298e713a46644ed59fd3df53038"
 ARCHIVE_URL = f"https://github.com/{REPO}/archive/{COMMIT}.tar.gz"
 GROUPS = ("arithmetic", "random_control")
 METRICS = ("size", "depth")
-IMPROVEMENT_PERCENT = 10
-"""The task asks for at least a tenth off the initial LUT-6 count, or depth."""
 SUITE_NAME = "EPFL combinational benchmark suite"
 CIRCUIT_DESCRIPTION = (
     "a combinational circuit distributed as an AIGER netlist, with no registers, that the "
@@ -153,9 +151,9 @@ def summary(data: bytes) -> Summary:
 def prompt(name: str, group: str, facts: Summary, metric: str) -> str:
     """The solver prompt for one circuit and one metric."""
     target = (
-        f"reduce the LUT-6 count by at least {IMPROVEMENT_PERCENT}%"
+        "strictly reduce the LUT-6 count"
         if metric == "size"
-        else f"reduce the logic depth (levels after LUT-6 mapping) by at least {IMPROVEMENT_PERCENT}%"
+        else "strictly reduce the logic depth (levels after LUT-6 mapping)"
     )
     return f"""\
 You are optimizing one circuit from the {SUITE_NAME} with ABC, the logic synthesis tool.
@@ -166,8 +164,7 @@ structure is {facts.label}.
 Goal: {target} while preserving the circuit's function exactly. The grader reads your ABC command
 script, runs it on the initial netlist, checks the result equivalent to the initial netlist, and maps
 both the initial and the optimized netlists to 6-input LUTs with ABC's `if -K 6`. A result that is
-not equivalent, does not map, or improves the target metric by less than {IMPROVEMENT_PERCENT}%
-scores 0.
+not equivalent, does not map, or does not improve the target metric scores 0.
 
 Reply with one fenced ```text (or ```abc) block holding ABC commands, one per line. The grader
 already reads the netlist and strashes it, so do not use `read`, `read_aiger`, `read_bench`,
@@ -214,4 +211,4 @@ def read_records(root: Path) -> list[dict]:
 
 def config(name: str, metric: str) -> dict:
     """The grader's hidden configuration for one row; the netlist is a separate resource."""
-    return {"name": name, "metric": metric, "improvement_percent": IMPROVEMENT_PERCENT}
+    return {"name": name, "metric": metric}

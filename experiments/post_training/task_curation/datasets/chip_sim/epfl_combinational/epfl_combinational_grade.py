@@ -110,8 +110,7 @@ def grade(config: dict, messages: object, workdir: Path) -> bool:
     if not equivalent(cec):
         return False
     index = 0 if config["metric"] == "size" else 1
-    percent = int(config["improvement_percent"])
-    return candidate[index] <= (baseline[index] * (100 - percent)) // 100
+    return candidate[index] < baseline[index]
 
 
 def main() -> int:

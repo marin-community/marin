@@ -110,17 +110,27 @@ def miter(config: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def renamed_reference(config: dict) -> str:
+    """The pinned model with its module renamed, so the miter can hold both modules."""
+    module = config["module"]
+    renamed, count = re.subn(rf"(\bmodule\s+){re.escape(module)}\b", rf"\1golden_{module}", config["reference"], count=1)
+    if count != 1:
+        raise ValueError(f"the reference model does not declare {module}")
+    return renamed
+
+
 def proof(config: dict, code: str, workdir: Path) -> bool:
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "defines.v").write_text(config["defines"], encoding="utf-8")
-    (workdir / "reference.v").write_text(config["reference"], encoding="utf-8")
+    (workdir / "reference.v").write_text(renamed_reference(config), encoding="utf-8")
     (workdir / "candidate.v").write_text(code, encoding="utf-8")
     (workdir / "miter.v").write_text(miter(config), encoding="utf-8")
     (workdir / "proof.sby").write_text(
-        "[options]\nmode prove\ndepth 2\n[engines]\nsmtbmc z3\n[script]\n"
+        "[options]\nmode prove\ndepth 2\n[engines]\nsmtbmc z3\n"
+        "[files]\ndefines.v\ncandidate.v\nreference.v\nmiter.v\n[script]\n"
         "read -formal -sv defines.v\n"
         "read -formal -sv candidate.v\n"
-        "read -formal -sv -renameprefix golden_ reference.v\n"
+        "read -formal -sv reference.v\n"
         "read -formal -sv miter.v\n"
         "prep -top miter\n",
         encoding="utf-8",
@@ -135,7 +145,7 @@ def proof(config: dict, code: str, workdir: Path) -> bool:
     except subprocess.TimeoutExpired:
         return False
     output = result.stdout.decode("utf-8", errors="replace") + result.stderr.decode("utf-8", errors="replace")
-    return result.returncode == 0 and "Status: PASSED" in output
+    return result.returncode == 0 and "DONE (PASS" in output
 
 
 def grade(config: dict, messages: object, workdir: Path) -> bool:

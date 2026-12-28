@@ -26,7 +26,6 @@ NETLIST_LIMIT_BYTES = 800_000
 """A row's verifier resources must stay inside the task resource budget, so larger initial netlists
 (the 1 MB to 20 MB designs) are left to the release archive rather than shipped in a task."""
 METRICS = ("size", "depth")
-IMPROVEMENT_PERCENT = 10
 GATE = re.compile(r"^(\S+)\s*=\s*([A-Za-z0-9_]+)\s*\(([^)]*)\)\s*$")
 CONSTANT = re.compile(r"^(?:[01]|1'[bdho][01])$")
 """A BENCH constant operand, which has depth zero and needs no declaration."""
@@ -94,9 +93,9 @@ def summary(text: str) -> Summary:
 def prompt(name: str, facts: Summary, metric: str) -> str:
     """The solver prompt for one design and one metric."""
     target = (
-        f"reduce the LUT-6 count by at least {IMPROVEMENT_PERCENT}%"
+        "strictly reduce the LUT-6 count"
         if metric == "size"
-        else f"reduce the logic depth (levels after LUT-6 mapping) by at least {IMPROVEMENT_PERCENT}%"
+        else "strictly reduce the logic depth (levels after LUT-6 mapping)"
     )
     return f"""\
 You are optimizing one open-source hardware design from OpenABC-D with ABC, the logic synthesis
@@ -108,7 +107,7 @@ Design: `{name}`. Its initial netlist is hidden, but its structure is {facts.lab
 Goal: {target} while preserving the design's function exactly. The grader reads your ABC command
 script, runs it on the initial BENCH netlist after `strash`, checks the result equivalent to the
 initial netlist, and maps both netlists to 6-input LUTs with `if -K 6`. A result that is not
-equivalent, does not map, or improves the target metric by less than {IMPROVEMENT_PERCENT}% scores 0.
+equivalent, does not map, or does not improve the target metric scores 0.
 
 Reply with one fenced ```text (or ```abc) block holding ABC commands, one per line. The grader
 already reads the BENCH netlist and strashes it, so do not use `read`, `read_aiger`, `read_bench`,
@@ -156,4 +155,4 @@ def read_records(root: Path) -> list[dict]:
 
 def config(name: str, metric: str) -> dict:
     """The grader's hidden configuration for one row; the netlist is a separate resource."""
-    return {"name": name, "metric": metric, "improvement_percent": IMPROVEMENT_PERCENT}
+    return {"name": name, "metric": metric}

@@ -13,6 +13,7 @@ The script imports only the standard library: it runs in the chip-synthesis grad
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -20,10 +21,77 @@ from pathlib import Path
 
 CONFIG = Path("/tests/config.json")
 CONVERSATION = Path("/tests/conversation.json")
-PROOF_TIMEOUT = 300
+PROOF_TIMEOUT = 600
+DEBUG = os.environ.get("CHIP_GRADE_DEBUG") == "1"
 SYNTAX = re.compile(r"^\s*(?:input|output|inout)\s*(?:\[(?P<width>\d+):0\])?\s*(?P<name>\w+)")
+MACRO_CALL = re.compile(r"`(ASSERT|ASSUME|ASSUME_FPV)\s*\(")
 FREED = frozenset({"data_i", "error_inject_i"})
 CONSTANT = frozenset({"rst_ni"})
+
+
+def _split_arguments(text: str) -> list[str]:
+    """Split a macro argument list at its top-level commas."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, character in enumerate(text):
+        if character in "([{":
+            depth += 1
+        elif character in ")]}":
+            depth -= 1
+        elif character == "," and depth == 0:
+            parts.append(text[start:index].strip())
+            start = index + 1
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _top_level_implication(text: str) -> int:
+    depth = 0
+    index = 0
+    while index < len(text):
+        character = text[index]
+        if character in "([{":
+            depth += 1
+        elif character in ")]}":
+            depth -= 1
+        elif depth == 0 and text.startswith("|->", index):
+            return index
+        index += 1
+    return -1
+
+
+def rewrite_implications(text: str) -> str:
+    """Turn a macro property's top-level ``|->`` into an immediate expression.
+
+    SBY defines ``YOSYS``, whose assertion macro bodies are immediate asserts, and Yosys' formal
+    frontend does not parse an SVA implication inside one. The property is otherwise unchanged.
+    """
+    pieces: list[str] = []
+    cursor = 0
+    for match in MACRO_CALL.finditer(text):
+        pieces.append(text[cursor : match.start()])
+        depth = 0
+        end = match.end() - 1
+        while end < len(text):
+            if text[end] == "(":
+                depth += 1
+            elif text[end] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        arguments = _split_arguments(text[match.end() : end])
+        if len(arguments) >= 2:
+            split = _top_level_implication(arguments[1])
+            if split >= 0:
+                antecedent = arguments[1][:split].strip()
+                consequent = arguments[1][split + 3 :].strip()
+                arguments[1] = f"!({antecedent}) || ({consequent})"
+        pieces.append(f"`{match.group(1)}(" + ", ".join(arguments) + ")")
+        cursor = end + 1
+    pieces.append(text[cursor:])
+    return "".join(pieces)
 
 
 def assistant_text(messages: object) -> str:
@@ -85,20 +153,23 @@ def proof(config: dict, workdir: Path, decoder: str, candidate: str) -> str:
     workdir.mkdir(parents=True, exist_ok=True)
     for name, text in config["macros"].items():
         (workdir / name).write_text(text, encoding="utf-8")
-    (workdir / "testbench.sv").write_text(config["testbench"], encoding="utf-8")
-    (workdir / "encoder.sv").write_text(config["encoder"], encoding="utf-8")
-    (workdir / "decoder.sv").write_text(decoder, encoding="utf-8")
-    (workdir / "candidate.sv").write_text(candidate, encoding="utf-8")
-    (workdir / "harness.sv").write_text(harness(config), encoding="utf-8")
-    reads = "\n".join(f"read -formal -sv -DYOSYS -DFPV_ON {workdir / name}" for name in config["macros"])
+    # One preprocessor unit: the macro files, the shipped RTL, the submission and the harness.
+    design = "\n".join(
+        (
+            *config["macros"].values(),
+            config["testbench"],
+            config["encoder"],
+            decoder,
+            rewrite_implications(candidate),
+            harness(config),
+        )
+    )
+    (workdir / "design.sv").write_text(design, encoding="utf-8")
+    files = "\n".join(("design.sv", *config["macros"]))
     (workdir / "proof.sby").write_text(
-        "[options]\nmode prove\ndepth 3\n[engines]\nsmtbmc z3\n[script]\n"
-        f"{reads}\n"
-        f"read -formal -sv -DYOSYS -DFPV_ON {workdir / 'testbench.sv'}\n"
-        f"read -formal -sv -DYOSYS -DFPV_ON {workdir / 'encoder.sv'}\n"
-        f"read -formal -sv -DYOSYS -DFPV_ON {workdir / 'decoder.sv'}\n"
-        f"read -formal -sv -DYOSYS -DFPV_ON {workdir / 'candidate.sv'}\n"
-        f"read -formal -sv -DYOSYS -DFPV_ON {workdir / 'harness.sv'}\n"
+        "[options]\nmode bmc\ndepth 2\n[engines]\nsmtbmc z3\n"
+        f"[files]\n{files}\n[script]\n"
+        "read -formal -sv -DFPV_ON design.sv\n"
         "prep -top harness\n",
         encoding="utf-8",
     )
@@ -112,10 +183,14 @@ def proof(config: dict, workdir: Path, decoder: str, candidate: str) -> str:
     except subprocess.TimeoutExpired:
         return "error"
     output = result.stdout.decode("utf-8", errors="replace") + result.stderr.decode("utf-8", errors="replace")
-    if "Status: FAILED" in output:
+    if "DONE (FAIL" in output:
+        if DEBUG:
+            print(f"IBEX_FAILED {workdir.name} " + output[-2500:], flush=True)
         return "failed"
-    if result.returncode == 0 and "Status: PASSED" in output:
+    if result.returncode == 0 and "DONE (PASS" in output:
         return "passed"
+    if DEBUG:
+        print(f"IBEX_PROOF {workdir.name} rc={result.returncode} " + output[-1500:], flush=True)
     return "error"
 
 
