@@ -19,9 +19,12 @@ from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AnswerType,
     AssistantToolCalls,
+    Boxed,
     ConversationTrace,
     FinalAction,
     GradingAttempt,
+    PlainText,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
@@ -35,6 +38,8 @@ from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, Impor
 from taskcompendium.pipeline.sources import SourceShard, prepared_component_path, staged_raw_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
+from taskcompendium.submission import chat_request, submission_instruction
+from verifyit.judge_contract import validated_judge_spec
 from verifyit.modes.extract import extract_markdown_answer
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 from verifyit.spec import DEFAULT_OUTPUT, JudgeSpec
@@ -638,6 +643,49 @@ def test_math_grader_compares_the_answer_symbolically_with_the_expected_answer(s
     assert text_grade(task, r"\boxed{\frac{\sqrt[5]{2}-1}{\sqrt[5]{2}+1}}") == (Outcome.GRADED, 0.0)
 
 
+@pytest.mark.parametrize(
+    ("path", "reply", "multiline"),
+    [
+        (
+            "ultra_sft_step3200_math_cot",
+            r"So $x = \boxed{\frac{\sqrt[5]{2}+1}{\sqrt[5]{2}-1}}$.",
+            "A first line that is not the answer\n\\frac{\\sqrt[5]{2}+1}{\\sqrt[5]{2}-1}",
+        ),
+        ("ultra_sft_step3200_math_tir", r"The sum is $\boxed{4}$.", None),
+    ],
+)
+def test_math_keeps_the_whole_reply_for_the_comparator(staged, path, reply, multiline):
+    """The appended instruction asks for \boxed{}, and the comparator extracts it from the whole reply."""
+    task = task_for(path, staged)
+    assert task.answer_format == PlainText(instruction=submission_instruction(Boxed()))
+    assert task.answer_type == AnswerType.TEXT
+    assert text_grade(task, reply) == (Outcome.GRADED, 1.0)
+    # The box spans two lines and only its last line is the reference, so cutting the reply to
+    # the last line would score 1 where the whole box content does not parse as the reference.
+    if multiline is None:
+        return
+    assert text_grade(task, f"\\boxed{{{multiline}}}") == (Outcome.GRADED, 0.0)
+
+
+def test_math_cot_appends_the_boxed_instruction_the_comparator_grades(staged):
+    """The only appended turn on the no-tool path asks for the boxed answer the comparator reads."""
+    task = task_for("ultra_sft_step3200_math_cot", staged)
+    request = chat_request(task)
+    instructions = [m["content"] for m in request["messages"] if m["role"] == "user"]
+    source_turns = [
+        event.content for event in task.context.events if isinstance(event, TextMessage) and event.role == "user"
+    ]
+    assert instructions[:-1] == source_turns
+    assert "boxed" in instructions[-1]
+
+
+@pytest.mark.parametrize("component", ["ultra_sft_step3200_abstention", "ultra_sft_step3200_stem_mcqa"])
+def test_the_component_text_owns_the_answer_contract(component, staged):
+    """The abstention prompt states the \boxed{...} contract and each MCQA row names its own format."""
+    task = task_for(component, staged)
+    assert task.answer_format == StatedFormat()
+
+
 def test_tool_math_rows_keep_the_python_tool_with_its_agent(staged):
     task = task_for("ultra_sft_step3200_math_tir", staged)
     assert grades_in_process(task.grader)
@@ -652,6 +700,28 @@ def test_abstention_idk_gets_source_partial_credit_after_reasoning_is_removed(st
     assert isinstance(spec, JudgeSpec)
     result = grade_judge_candidate(spec, r"<think>I cannot verify this.</think>\boxed{[IDK]}", runtime=None)
     assert (result.status, result.reward) == ("scored", 0.5)
+
+
+def test_abstention_keeps_a_box_inside_reasoning_out_of_the_answer(staged):
+    """The judge reads the stripped final message, not the first \boxed value in the reasoning."""
+    task = task_for("ultra_sft_step3200_abstention", staged)
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, JudgeSpec)
+    reply = r"<think>I might abstain: \boxed{[IDK]}</think>The answer is Paris."
+    attempt = GradingAttempt(
+        ConversationTrace(
+            events=(
+                TextMessage(role="user", content="Answer the question."),
+                TextMessage(role="assistant", content=reply),
+            )
+        )
+    )
+    submission = task.answer_format.extract(attempt, task.answer_type)
+    assert submission.value == reply
+    stripped = submission.value
+    for step in validated_judge_spec(spec).candidate_steps:
+        stripped = step(stripped)
+    assert stripped == "The answer is Paris."
 
 
 def test_abstention_rejects_questions_citing_an_absent_passage(staged):

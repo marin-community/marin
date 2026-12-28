@@ -23,7 +23,7 @@ from verifyit.spec import (
 )
 
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading import grade_answer, grade_remote_judge_answer
+from taskcompendium.grading import grade_answer, grade_remote_judge_answer, gradeable_empty_text
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AnswerType,
@@ -42,9 +42,11 @@ from taskcompendium.models import (
     NoGrader,
     PlainText,
     Source,
+    StatedFormat,
     StateSubmission,
     TaskSpec,
     TextMessage,
+    verifyit_spec,
 )
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.task_grading import grade_task
@@ -161,6 +163,16 @@ def test_plain_text_passes_blank_candidates_to_a_verifier_that_grades_them():
     task = _task(_grader(ExactSpec(expected=("",), empty_output=EmptyOutputPolicy.GRADE)))
     result = grade_answer(task, _attempt(task, " \n"))
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
+
+
+def test_a_wrapped_text_format_offers_a_blank_reply_to_a_grading_verifier():
+    """The wrapper presents its normal submission, so the blank-reply policy reads that format."""
+    task = _task(
+        _grader(ExactSpec(expected=("",), empty_output=EmptyOutputPolicy.GRADE)),
+        answer_format=FinalAction(normal_submission=StatedFormat()),
+    )
+    attempt = _attempt(task, " \n")
+    assert gradeable_empty_text(task, attempt, verifyit_spec(task.grader))
 
 
 @pytest.mark.parametrize("stop_reason,reward", [("length", 1.0), ("stop", 0.0), (None, 0.0)])

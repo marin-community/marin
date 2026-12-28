@@ -14,7 +14,6 @@ from jax.sharding import AbstractMesh, AxisType, Mesh, NamedSharding, use_abstra
 from jax.sharding import PartitionSpec as P
 
 from levanter.grug.attention import (
-    xla_flash_attention,
     AttentionMask,
     RotaryConfig,
     apply_rotary_embedding,
@@ -24,12 +23,14 @@ from levanter.grug.attention import (
     token_validity_from_attention_mask,
 )
 
+from levanter.grug.attention._xla_flash import xla_flash_attention
 from levanter.testing.devices import use_cpu_devices
 
 
 from levanter.layers.attention import AttentionMask as NamedAttentionMask
 from levanter.layers.attention import _tpu_splash_attention as named_splash_attention
 from levanter.layers.rotary import DefaultRotaryEmbeddingsConfig
+from levanter.layers.rotary_named import RotaryEmbeddings
 from levanter.layers.rotary_native import apply_rotary
 
 
@@ -295,7 +296,7 @@ def test_splash_rotary_bfloat16_q_gradient_matches_named(cotangent_scale):
         return output, pullback(cotangent)[0]
 
     def named_vjp(q, k, v, cotangent, ids):
-        rotary = DefaultRotaryEmbeddingsConfig().build(D)
+        rotary = RotaryEmbeddings(D, DefaultRotaryEmbeddingsConfig())
         k = rotary(k, hax.arange(S)).astype(k.dtype).rearrange((B, H, S, D)).rename({"position": "key_position"})
         v = v.rearrange((B, H, S, D)).rename({"position": "key_position"})
         mask = NamedAttentionMask.causal().with_segment_ids(ids)

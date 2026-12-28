@@ -1,0 +1,40 @@
+# finelog log server for the CoreWeave US-WEST-01A cluster (cw-us-west-01a): k8s Deployment in the
+# `iris` namespace, archiving to CoreWeave AI Object Storage. This spoke has no Pulumi stack:
+# the Deployment is a copy of live cw-rno2a, applied with kubectl.
+name: finelog-cw-usw01a
+port: 10001
+image: ghcr.io/marin-community/finelog:latest
+remote_log_dir: s3://marin-us-east-02a/finelog/cw-us-west-01a-vnext
+deployment:
+  k8s:
+    namespace: iris
+    kubeconfig: ~/.kube/coreweave-iris
+    kube_context: marin-us-west-01a_US-WEST-01A
+    # The regional cache is disposable once rows reach the hub. Keep it on the
+    # node's local disk so VAST availability cannot block Finelog persistence.
+    cache_storage: node-local
+    storage_gb: 250
+    # CoreWeave AI Object Storage via LOTA (in-cluster cache endpoint).
+    object_storage_endpoint: http://cwlota.com
+    # Control-plane priority owned by the cluster substrate stack.
+    priority_class_name: iris-system
+    # Run on the tainted CPU control-plane node with the controller, not on an
+    # H100 job node.
+    node_selector:
+      marin.oa.dev/control-plane: "true"
+    tolerations:
+      - key: marin.oa.dev/control-plane
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
+# cidr admits this cluster's private network and loopback; no jwt layer, since this
+# server only sends to the hub and accepts no pushes.
+auth:
+  - type: cidr
+    cidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, "::1/128"]
+# Forwards this cluster's rows to marin, the federation hub.
+forwarding:
+  target: https://finelog.oa.dev
+  cluster: cw-us-west-01a
+  signing_key:
+    - file:/run/rigging/secrets/FINELOG_SIGNING_KEY
