@@ -636,10 +636,14 @@ def run_evaluation_steps(
 
     orchestrator_job_id = str(iris_ctx().job_id)
     runtime_env = env_vars_from_keys(EVAL_RUNTIME_ENV_KEYS)
-    evaluation_env = {
-        **runtime_env,
-        **{name: value for name in batch.secret_env if (value := get_secret(name))},
-    }
+    secret_values: dict[str, str] = {}
+    for name, spec in batch.secret_env.items():
+        value = get_secret(name)
+        if value is None and spec.startswith("secret:"):
+            value = get_secret(spec.removeprefix("secret:"))
+        if value:
+            secret_values[name] = value
+    evaluation_env = {**runtime_env, **secret_values}
 
     # Start every pending step immediately so StepRunner acquires all StatusFile leases before
     # inference sessions open, while bounding concurrent evaluation work to batch.max_concurrent.

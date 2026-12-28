@@ -70,7 +70,7 @@ def ruler_cohort(lengths: tuple[str, ...] = RULER_LENGTHS) -> CohortPolicy:
     return CohortPolicy(
         groups=tuple(
             TaskGroup(
-                labels={"ruler.task": task, "ruler.length": length},
+                labels={"ruler.task": task, "ruler.length": str(RULER_LENGTH_TOKENS[length])},
                 minimum_context=RULER_LENGTH_TOKENS[length],
             )
             for length in lengths

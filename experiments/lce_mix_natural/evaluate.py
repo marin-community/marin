@@ -80,6 +80,7 @@ def evaluation_spec(
     priority: str = "interactive",
     trained_steps: int | None = None,
     model_location: str | None = None,
+    only: tuple[str, ...] = (),
 ) -> LaunchSpec:
     """Select the same catalog protocols and seed for both checkpoints."""
     regional_prefix = REGIONAL_PREFIXES[cluster]
@@ -89,7 +90,7 @@ def evaluation_spec(
         trained_steps=trained_steps,
         model_location=model_location,
     )
-    selected = (
+    all_selected = (
         *(
             EvaluationSelection(label=f"mrcr-{window}", benchmark="mrcr", protocol=window)
             for window in ("32k", "65k", "128k", "256k")
@@ -101,6 +102,14 @@ def evaluation_spec(
         evaluation_for("gpqa-diamond"),
         evaluation_for("imo-answerbench"),
     )
+    if only:
+        wanted = set(only)
+        selected = tuple(e for e in all_selected if e.label in wanted)
+        missing = sorted(wanted - {e.label for e in selected})
+        if missing:
+            raise ValueError(f"Unknown evaluation labels: {missing}")
+    else:
+        selected = all_selected
     return LaunchSpec(
         model=model,
         evals=selected,
@@ -128,8 +137,10 @@ def main() -> None:
     parser.add_argument("--priority", default="interactive", choices=("batch", "interactive"))
     parser.add_argument("--trained-steps", type=int, default=None)
     parser.add_argument("--model-location", default=None)
+    parser.add_argument("--only", default="", help="comma-separated subset of eval labels to run")
     parser.add_argument("--secret-ref", action="append", default=[])
     args = parser.parse_args()
+    only = tuple(label.strip() for label in args.only.split(",") if label.strip())
     spec = evaluation_spec(
         args.checkpoint,
         tuple(args.secret_ref),
@@ -138,6 +149,7 @@ def main() -> None:
         priority=args.priority,
         trained_steps=args.trained_steps,
         model_location=args.model_location,
+        only=only,
     )
     batch = prepare_evaluation_batch(spec)
     if args.plan:
