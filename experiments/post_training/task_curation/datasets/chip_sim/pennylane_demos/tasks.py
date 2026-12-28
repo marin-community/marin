@@ -119,7 +119,7 @@ def _adder_permutation(n_qubits: int = 6) -> np.ndarray:
 
 
 QFT_THREE = (
-    'def build():\n'
+    "def build():\n"
     '    return [["h", 0], ["cp", 1.5707963267948966, 0, 1], ["cp", 0.7853981633974483, 0, 2],\n'
     '            ["h", 1], ["cp", 1.5707963267948966, 1, 2], ["h", 2], ["swap", 0, 2]]\n'
 )
@@ -163,7 +163,7 @@ DEMOS: tuple[Demo, ...] = (
             4,
         ),
         reference=(
-            'def build():\n'
+            "def build():\n"
             '    return [["x", 3], ["h", 0], ["h", 1], ["h", 2],\n'
             '            ["cp", 3.141592653589793, 0, 3], ["cp", 1.5707963267948966, 1, 3],\n'
             '            ["cp", 0.7853981633974483, 2, 3],\n'
@@ -182,7 +182,7 @@ DEMOS: tuple[Demo, ...] = (
         ),
         target=_state([0, 0, 0, 1], 2),
         reference=(
-            'def build():\n'
+            "def build():\n"
             '    return [["h", 0], ["h", 1], ["cz", 0, 1],\n'
             '            ["h", 0], ["h", 1], ["x", 0], ["x", 1], ["cz", 0, 1], ["x", 0], ["x", 1],\n'
             '            ["h", 0], ["h", 1]]\n'
@@ -199,7 +199,9 @@ DEMOS: tuple[Demo, ...] = (
             "a and b unchanged."
         ),
         target=_unitary(_adder_permutation(), 6),
-        reference='def build():\n    return [["cx", 0, 4], ["cx", 2, 4], ["ccx", 0, 2, 5], ["cx", 1, 5], ["cx", 3, 5]]\n',
+        reference=(
+            'def build():\n    return [["cx", 0, 4], ["cx", 2, 4], ["ccx", 0, 2, 5], ["cx", 1, 5], ["cx", 3, 5]]\n'
+        ),
     ),
     Demo(
         task_id="pennylane-qubit-rotation-imaginary",

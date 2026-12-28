@@ -18,7 +18,6 @@ import numpy as np
 from qiskit import QuantumCircuit, transpile
 from qiskit.quantum_info import Operator
 from qiskit_aer import AerSimulator
-
 from quantum_circuit import (
     as_complex,
     extract_python_block,
@@ -144,7 +143,7 @@ def main() -> None:
         program = validate_program(payload, int(config["n_qubits"]))
         reward, detail = score(program, config)
     # A candidate circuit can raise any simulator error; none of them is an infrastructure failure.
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         print(0.0)
         return

@@ -68,9 +68,7 @@ def test_every_reference_program_reproduces_its_declared_target(demo):
 def test_the_adder_target_permutes_every_basis_state():
     """The adder unitary maps |a>|b>|c> to |a>|b>|c XOR ((a + b) mod 4)> for all 64 inputs."""
     expected = pennylane_demos._adder_permutation().astype(complex)
-    program = validate_program(
-        [["cx", 0, 4], ["cx", 2, 4], ["ccx", 0, 2, 5], ["cx", 1, 5], ["cx", 3, 5]], 6
-    )
+    program = validate_program([["cx", 0, 4], ["cx", 2, 4], ["ccx", 0, 2, 5], ["cx", 1, 5], ["cx", 3, 5]], 6)
     assert unitary_fidelity(expected, program_matrix(program, 6)) >= 1 - 1e-9
     assert sorted(set(expected.reshape(-1).real)) == [0.0, 1.0]
 

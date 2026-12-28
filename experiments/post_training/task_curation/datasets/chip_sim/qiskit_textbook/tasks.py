@@ -109,8 +109,7 @@ Y = np.array([[0, -1j], [1j, 0]], dtype=complex)
 SQRT_HALF = 1.0 / math.sqrt(2.0)
 
 GATE_WIRES = (
-    "The two input bits arrive on wires 0 and 1 and must be left unchanged; write the single output "
-    "bit to wire 2."
+    "The two input bits arrive on wires 0 and 1 and must be left unchanged; write the single output " "bit to wire 2."
 )
 
 EXERCISES: tuple[Exercise, ...] = (

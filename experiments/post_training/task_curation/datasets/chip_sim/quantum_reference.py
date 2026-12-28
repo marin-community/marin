@@ -35,9 +35,7 @@ def _rx(theta: float) -> np.ndarray:
 
 
 def _ry(theta: float) -> np.ndarray:
-    return np.array(
-        [[np.cos(theta / 2), -np.sin(theta / 2)], [np.sin(theta / 2), np.cos(theta / 2)]], dtype=complex
-    )
+    return np.array([[np.cos(theta / 2), -np.sin(theta / 2)], [np.sin(theta / 2), np.cos(theta / 2)]], dtype=complex)
 
 
 def _rz(theta: float) -> np.ndarray:

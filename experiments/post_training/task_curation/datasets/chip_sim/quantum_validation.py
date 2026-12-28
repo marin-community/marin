@@ -167,7 +167,11 @@ def convert_source(source: SourceUnderTest, workdir: Path) -> list[Any]:
     context = conversion_context()
     tasks = []
     for index, row in enumerate(recipe.source.read(StoragePath(str(archived)), context)):
-        record = RawRow(str(row["id"]), Source(dataset=source.archive_filename, revision="pin", row=str(index), importer_revision="validation"), row)
+        record = RawRow(
+            str(row["id"]),
+            Source(dataset=source.archive_filename, revision="pin", row=str(index), importer_revision="validation"),
+            row,
+        )
         task = recipe.convert(record, context)
         if not hasattr(task, "resources"):
             raise RuntimeError(f"{source.archive_filename}: {row['id']} was rejected: {task}")
@@ -175,7 +179,9 @@ def convert_source(source: SourceUnderTest, workdir: Path) -> list[Any]:
     return tasks
 
 
-def validate_source(source: SourceUnderTest, workdir: Path, python: Path, only: str | None = None) -> list[dict[str, Any]]:
+def validate_source(
+    source: SourceUnderTest, workdir: Path, python: Path, only: str | None = None
+) -> list[dict[str, Any]]:
     """Grade the golden, empty and wrong controls for every converted task in one source."""
     results = []
     for task in convert_source(source, workdir):

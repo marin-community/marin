@@ -90,7 +90,7 @@ def test_a_gate_target_writes_its_output_after_the_input_wires():
 def test_a_wrong_circuit_does_not_reach_the_target():
     """A different gate on the same wires misses the declared truth table."""
     program = validate_program([["cx", 0, 1]], 3)
-    prepared = [["x", 0], ["x", 1]] + program
+    prepared = [["x", 0], ["x", 1], *program]
     expected = basis_vector(int("111", 2), 3)
     assert state_fidelity(expected, run_program(prepared, 3)) < 0.5
 
