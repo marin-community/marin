@@ -27,6 +27,16 @@ Its loader and selected release are independent of the sampled grading catalog.
 Curation admission and Atlas's sampled quality grades are separate. For the
 curation pipeline and its verification rules, see [task curation](task-curation.md).
 
+## Prompt output contract
+
+Ingest also checks that each task's prompt or a mounted instruction names every
+output its grader reads. A failing row is deferred for repair: the source stays
+`Pending` and is never `Excluded` for this check, because the repair is a prompt or
+converter edit rather than a source-quality defect. An undecidable row keeps its
+review and routes to the QC rubric item *"does the prompt specify every output the
+grader needs?"*. The output contract rules are in
+[task curation](task-curation.md#prompt-output-contract).
+
 ## Reading grades
 
 FULL campaigns grade automatically; SAMPLE opts in with `--assess`.

@@ -5,7 +5,9 @@
 
 from taskcompendium.pipeline.models import (
     REJECTING_CHECK_STATUSES,
+    REPAIR_CHECK_NAMES,
     CheckResult,
+    CheckStatus,
     Confidence,
     Decision,
     Disposition,
@@ -19,11 +21,46 @@ from taskcompendium.pipeline.models import (
 CONFIDENCE_RANK = {Confidence.LOW: 0, Confidence.MEDIUM: 1, Confidence.HIGH: 2}
 
 
+def check_disposition(check: CheckResult) -> Disposition | None:
+    """Route a check's outcome: rejected rows, rows held for repair, and rows left for review.
+
+    A rejecting outcome rejects its row. An undecidable output contract stays undecided here so the
+    reviewer answers its QC criterion, and a failing one holds the row for prompt repair instead of
+    excluding the source.
+    """
+    if check.status is CheckStatus.PASS:
+        return None
+    if check.check in REPAIR_CHECK_NAMES:
+        return Disposition.DEFER if check.status is CheckStatus.FAIL else None
+    if check.status in REJECTING_CHECK_STATUSES:
+        return Disposition.REJECT
+    return None
+
+
+def check_reasons(checks: list[CheckResult]) -> tuple[list[str], list[str]]:
+    """The ``check:<name>`` reasons that reject a row, and the ones that hold it for repair."""
+    rejected = [f"check:{check.check}" for check in checks if check_disposition(check) is Disposition.REJECT]
+    repair = [f"check:{check.check}" for check in checks if check_disposition(check) is Disposition.DEFER]
+    return rejected, repair
+
+
+def check_filter_status(checks: list[CheckResult]) -> tuple[str, list[str]] | None:
+    """The filter status and reasons a row's checks impose, or ``None`` when they impose none."""
+    rejected, repair = check_reasons(checks)
+    if rejected:
+        return Disposition.REJECT.value, rejected
+    if repair:
+        return Disposition.DEFER.value, repair
+    return None
+
+
 def task_decision(task_id: str, checks: list[CheckResult], review: ReviewRecord, policy: FilterPolicy) -> Decision:
     """Separate quality decisions from incomplete review evidence."""
-    failed = [f"check:{check.check}" for check in checks if check.status in REJECTING_CHECK_STATUSES]
+    failed, repair = check_reasons(checks)
     if failed:
         return Decision(task_id=task_id, disposition=Disposition.REJECT, reasons=failed)
+    if repair:
+        return Decision(task_id=task_id, disposition=Disposition.DEFER, reasons=repair)
     if review.status != ReviewStatus.REVIEWED or review.verdict is None:
         return Decision(task_id=task_id, disposition=Disposition.DEFER, reasons=[f"review:{review.status}"])
     verdict = review.verdict

@@ -29,11 +29,20 @@ from taskcompendium.models import (
     verifyit_spec,
 )
 from taskcompendium.pipeline.answer_contract import ANSWER_CONTRACT_CHECK_NAME, answer_contract_check
-from taskcompendium.pipeline.models import CheckResult, CheckStatus, GraderReadiness
+from taskcompendium.pipeline.models import (
+    PROMPT_CONTRACT_CHECK,
+    CheckResult,
+    CheckStatus,
+    GraderReadiness,
+)
+from taskcompendium.pipeline.prompt_contract import prompt_contract_check
 from taskcompendium.runtime.task_grading import grade_task
 
 MALFORMED_JSON = "[}"
 """A reply no JSON parser accepts."""
+
+STATIC_CONTRACT_CHECKS = frozenset({ANSWER_CONTRACT_CHECK_NAME, PROMPT_CONTRACT_CHECK})
+"""Static declaration checks that leave grader readiness to the controls."""
 
 EMPTY_CONTROL_NAME = "empty"
 REFERENCE_CONTROL_NAME = "reference"
@@ -91,10 +100,10 @@ def grader_readiness(checks: list[CheckResult]) -> GraderReadiness:
     """Summarize control coverage independently of the static quality decision.
 
     A ``DEFECT`` check leaves the grader ready: the grader ran and produced a reward, and the filter
-    rejects the defective task's row on its own. The answer contract rejects the task's own declared
-    format rather than the grader, so it does not enter the readiness summary.
+    rejects the defective task's row on its own. The answer contract and the output contract reject or
+    hold the task's own declaration rather than the grader, so they do not enter the readiness summary.
     """
-    grader_checks = [check for check in checks if check.check != ANSWER_CONTRACT_CHECK_NAME]
+    grader_checks = [check for check in checks if check.check not in STATIC_CONTRACT_CHECKS]
     if any(check.status == CheckStatus.FAIL for check in grader_checks):
         return GraderReadiness.FAILED
     if not grader_checks or any(check.status not in (CheckStatus.PASS, CheckStatus.DEFECT) for check in grader_checks):
@@ -103,7 +112,7 @@ def grader_readiness(checks: list[CheckResult]) -> GraderReadiness:
 
 
 def verify_task(task: TaskSpec) -> list[CheckResult]:
-    """Check a conversation task's answer contract and grader, and record unsupported runtime requirements.
+    """Check a task's answer and output contracts and its grader, and record unsupported runtime requirements.
 
     A task with no grader reports its source evaluator instead, because there is no grader to
     check.
@@ -112,6 +121,7 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
     if isinstance(grader, NoGrader):
         return [CheckResult(check="source_evaluator", status=CheckStatus.UNSUPPORTED, detail=grader.reason)]
     contract = [answer_contract_check(task)] if task.answer_type in CONVERSATION_ANSWERS else []
+    contract.append(prompt_contract_check(task))
     if not isinstance(grader, VerifyitGrader) or grader.placement is not None:
         return [
             *contract,
