@@ -59,6 +59,7 @@ CLUSTER_REGIONS = {"cw-rno2a": "RNO2A", "cw-us-east-02a": "US-EAST-02A", "cw-us-
 HUBLOT_ROUTE = "/benfeuer/hublot-155/hublot-155"
 HUBLOT_ROOT = "/benfeuer/hublot-155-main-overlay"
 HANDOFF_188_FILE = "handoff-188.json"
+HANDOFF_RL_FILE = "handoff-rl.json"
 HUBLOT_SAMPLE_FILE = "hublot.json"
 ACCOUNTS = (Account.RL, Account.DATA)
 PROFILE = SandboxProfile(SANDBOX_CPUS, SANDBOX_MEMORY_MB // 1024, SANDBOX_DISK_MB // 1024)
@@ -137,10 +138,13 @@ def decide_streams(
     headroom: dict[Account, int],
     handed_off: bool,
     measured_running_per_worker: float | None = None,
+    closed_account_roots: tuple[str, ...] = (),
 ) -> StreamDecision:
     """Make at most one load adjustment between observations, or drain a handed-off route."""
     if handed_off:
         return StreamDecision("handoff", fence=roots)
+    if closed_account_roots:
+        return StreamDecision("daytona_account_handoff", fence=closed_account_roots)
     if load is None:
         return StreamDecision("metrics_unavailable")
     if load.kv_cache_usage >= HIGH_KV or load.waiting > 0 or load.broker_queue > 0:
@@ -185,7 +189,7 @@ def next_refill(
     return next((entry for entry in backlog if entry.release not in published), None)
 
 
-async def daytona_headroom() -> dict[Account, int]:
+async def daytona_headroom(accounts: tuple[Account, ...]) -> dict[Account, int]:
     async def read(account: Account) -> tuple[Account, int]:
         connection = DaytonaConnection(api_key=require_secret(ACCOUNT_KEY_ENVS[account]))
         for attempt in range(INVENTORY_ATTEMPTS):
@@ -200,7 +204,7 @@ async def daytona_headroom() -> dict[Account, int]:
                 return account, report["regions"][DAYTONA_TARGET]["max_concurrency"]["limit"]
         raise AssertionError("Inventory attempts exhausted")
 
-    return dict(await asyncio.gather(*(read(account) for account in ACCOUNTS)))
+    return dict(await asyncio.gather(*(read(account) for account in accounts)))
 
 
 def hublot_sample() -> RateSample | None:
@@ -459,7 +463,10 @@ def run_pass(
     if sample is not None and (not rate_window or sample.refreshed_at > rate_window[-1].refreshed_at):
         rate_window[:] = [*rate_window[-1:], sample]
     rates = rate_between(*rate_window) if len(rate_window) == 2 else {}
-    headroom = asyncio.run(daytona_headroom())
+    rl_closed = (shared / HANDOFF_RL_FILE).exists()
+    headroom = asyncio.run(daytona_headroom((Account.DATA,) if rl_closed else ACCOUNTS))
+    if rl_closed:
+        headroom[Account.RL] = 0
     available = headroom.copy()
     discards, org_discards = offline_discards(log, now)
     spiking = {account for account in ACCOUNTS if org_discards[account] >= DISCARD_SPIKE}
@@ -504,7 +511,10 @@ def run_pass(
 
     def save_reservation() -> None:
         if not dry_run:
-            reservation_path.write_text(json.dumps({"time": now, "slots": dict(reserved)}))
+            slots = dict(reserved)
+            if rl_closed and cluster == "cw-rno2a":
+                slots[Account.RL] = ACCOUNT_LIMITS[Account.RL].regions[DAYTONA_TARGET].cpu
+            reservation_path.write_text(json.dumps({"time": now, "slots": slots}))
 
     save_reservation()
     route_reports = []
@@ -516,6 +526,9 @@ def run_pass(
             saturation[route.name] = load.running / load.workers
         active = jobs[route]
         unfenced = [job for job, _ in active if not stop_marker(out_root, str(job.job_id)).exists()]
+        closed_roots = tuple(
+            str(job.job_id) for job, org in active if rl_closed and org == Account.RL and job in unfenced
+        )
         starting = len(active) != len(unfenced) or any(
             job.state is not JobState.RUNNING
             or job.started_at is None
@@ -531,11 +544,12 @@ def run_pass(
             headroom=available,
             handed_off=route in handed_off,
             measured_running_per_worker=saturation.get(route.name),
+            closed_account_roots=closed_roots,
         )
         backing_off = next(
             (str(job.job_id) for job, org in reversed(active) if org in spiking and job in unfenced), None
         )
-        if backing_off and route not in handed_off and len(active) == len(unfenced):
+        if backing_off and not closed_roots and route not in handed_off and len(active) == len(unfenced):
             decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
         if decision.start is not None and max_streams is not None and len(active) >= max_streams:
             decision = StreamDecision("pilot_stream_limit")
@@ -620,6 +634,7 @@ def run_pass(
             "daytona_offline_discards_per_hour": discards,
             "daytona_org_discards_in_window": dict(org_discards),
             "daytona_org_backoff": sorted(spiking),
+            "daytona_closed_accounts": [Account.RL] if rl_closed else [],
             "daytona_runner_exclusion": "unsupported",
             "teachers": {teacher: asdict(report) for teacher, report in queue_reports.items()},
             "routes": route_reports,
@@ -652,7 +667,13 @@ def run_hublot_sampler(args: argparse.Namespace, shared: StoragePath) -> None:
     """Supply fresh shared throughput samples before RNO2A takes claimant routes."""
     with regional_lease(shared / args.cluster, dry_run=args.dry_run, wait=args.wait_for_controller):
         previous_refresh = None
+        rl_reservation_active = False
         while True:
+            if not args.dry_run and (shared / HANDOFF_RL_FILE).exists():
+                reserve_closed_rl(shared)
+                if not rl_reservation_active:
+                    logger.info("RNO2A sampler is renewing the closed RL account reservation")
+                    rl_reservation_active = True
             try:
                 sample = refresh_hublot(shared, dry_run=args.dry_run)
             except (httpx.TransportError, httpx.HTTPStatusError) as error:
@@ -668,6 +689,38 @@ def run_hublot_sampler(args: argparse.Namespace, shared: StoragePath) -> None:
                     raise RuntimeError("Hublot index snapshot is unavailable")
                 return
             time.sleep(args.interval)
+
+
+def reserve_closed_rl(shared: StoragePath) -> None:
+    """Protect older regional deployments that still read the shared slot reservations."""
+    capacity = ACCOUNT_LIMITS[Account.RL].regions[DAYTONA_TARGET].cpu
+    reservation = shared / "reservations" / "cw-rno2a.json"
+    reservation.parent.mkdirs()
+    reservation.write_text(json.dumps({"time": int(time.time()), "slots": {Account.RL: capacity}}))
+
+
+def publish_handoffs(args: argparse.Namespace, shared: StoragePath, fleet_routes: tuple[Route, ...]) -> None:
+    """Publish the coordinator's handoffs while claimant admission is serialized."""
+    admission = create_lock(str(shared / "admission.json"))
+    while not admission.try_acquire():
+        time.sleep(CONTROLLER_LOCK_RETRY)
+    try:
+        with lease_refresh(admission):
+            handoffs = []
+            if args.handoff_rl:
+                reserve_closed_rl(shared)
+                handoffs.append((HANDOFF_RL_FILE, {"action": "handoff_rl", "account": Account.RL}))
+            if args.handoff_188:
+                handoffs.append(
+                    (HANDOFF_188_FILE, {"action": "handoff_188", "routes": [r.name for r in fleet_routes if r.handoff]})
+                )
+            for filename, action in handoffs:
+                marker = shared / filename
+                if not marker.exists():
+                    marker.write_text(json.dumps(action) + "\n")
+                    record(shared / args.cluster, "actions", action, dry_run=False)
+    finally:
+        admission.release()
 
 
 def run_controller(
@@ -751,6 +804,7 @@ def main() -> None:
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--handoff-188", action="store_true", help="Record the coordinator's #188 handoff signal.")
+    parser.add_argument("--handoff-rl", action="store_true", help="Close the Daytona RL account to feeder admissions.")
     parser.add_argument("--hublot-checkpoint", type=Path, help="Seed rates from a lead checkpoint's end snapshot.")
     parser.add_argument("--cluster", required=True, choices=CLUSTER_REGIONS)
     parser.add_argument("--route", action="append", help="Limit ownership to these fleet route names.")
@@ -786,21 +840,17 @@ def main() -> None:
     configure_coreweave_s3()
     shared = StoragePath(config["log_root"]) / "feeder"
     if args.hublot_only:
-        if args.cluster != "cw-rno2a" or args.handoff_188 or args.route or args.teacher:
+        if args.cluster != "cw-rno2a" or args.handoff_188 or args.handoff_rl or args.route or args.teacher:
             parser.error("Run the Hublot sampler in RNO2A without a route selection or handoff")
         run_hublot_sampler(args, shared)
         return
     iris_telemetry.configure("seed155-feeder")
-    directory = shared / args.cluster
-    if args.handoff_188:
-        if args.dry_run or args.teacher:
-            parser.error("Run the fleet-wide handoff separately from the dry run or teacher selection")
-        marker = shared / HANDOFF_188_FILE
-        if not marker.exists():
-            action = {"action": "handoff_188", "routes": [route.name for route in fleet_routes if route.handoff]}
-            marker.parent.mkdirs()
-            marker.write_text(json.dumps(action) + "\n")
-            record(directory, "actions", action, dry_run=False)
+    if args.handoff_188 or args.handoff_rl:
+        if args.cluster != "cw-rno2a" or args.dry_run or args.teacher or args.route:
+            parser.error("Run the fleet-wide handoff in RNO2A without dry run or route selection")
+        try:
+            publish_handoffs(args, shared, fleet_routes)
+        finally:
             telemetry.shutdown()
         return
     if not routes or (args.route and set(args.route) != {route.name for route in routes}):

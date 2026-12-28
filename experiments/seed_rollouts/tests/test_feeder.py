@@ -71,6 +71,23 @@ def test_waiting_requests_fence_one_owned_stream():
     assert decision.start is None
 
 
+def test_account_handoff_drains_only_the_closed_account():
+    rl = MISTRAL.prefix + "rl-123456789abc"
+    data = MISTRAL.prefix + "data-56789abcdef0"
+    decision = decide_streams(
+        MISTRAL,
+        None,
+        (rl, data),
+        starting=True,
+        unclaimed_tasks=400,
+        headroom={Account.RL: 0, Account.DATA: 10},
+        handed_off=False,
+        closed_account_roots=(rl,),
+    )
+    assert decision.fence == (rl,)
+    assert decision.start is None
+
+
 def test_canary_runs_one_shard_and_preserves_the_approved_source():
     client = Mock()
     start_stream(

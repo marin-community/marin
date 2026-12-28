@@ -126,3 +126,8 @@ claimants leave their leases to expire and be reclaimed.
 When the coordinator signals the #188 handoff, run `feeder --cluster cw-rno2a --handoff-188` in an Interactive
 RNO2A CPU task with the fleet config. Its S3 marker drains both #188 feeder routes at their
 next claim boundary. The lead handles the handoff of any manually launched claimants.
+
+For a coordinator-directed Daytona RL closure, run `feeder --cluster cw-rno2a --handoff-rl` in an
+Interactive RNO2A CPU task. Each controller stops taking RL claims and drains its own RL children at
+shard boundaries. Keep the RNO2A sampler running while earlier regional deployments use its shared
+reservation to enforce the closure. DATA admissions continue under the normal reserve.
