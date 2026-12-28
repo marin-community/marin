@@ -54,6 +54,12 @@ ACTIVATIONS: dict[str, Callable[[jax.Array], jax.Array]] = {
     "hardtanh": lambda x: jnp.clip(x, -1.0, 1.0),
     "hardsigmoid01": lambda x: jnp.clip(x, 0.0, 1.0),
     "snake": lambda x: x + jnp.square(jnp.sin(x)),
+    "gauss_wide": lambda x: jnp.exp(-0.5 * jnp.square(x)),
+    "gauss_narrow": lambda x: jnp.exp(-2.0 * jnp.square(x)),
+    "gauss_odd": lambda x: x * jnp.exp(-jnp.square(x)),
+    "sech2": lambda x: jnp.square(1.0 / jnp.cosh(x)),
+    "cauchy": lambda x: 1.0 / (1.0 + jnp.square(x)),
+    "triangle": lambda x: jax.nn.relu(1.0 - jnp.abs(x)),
     "softmax": lambda x: jax.nn.softmax(x, axis=-1) * x.shape[-1],
     "topk8": lambda x: jnp.where(x >= jax.lax.top_k(x, max(1, x.shape[-1] // 8))[0][..., -1:], jax.nn.relu(x), 0.0),
 }
@@ -376,6 +382,21 @@ def sweep_specs(name: str) -> list[Spec]:
             dataclasses.replace(base, act=a, optimizer="lbfgs", **shape)
             for a in ("relu", "tanh", "sigmoid")
             for shape in ({}, {"depth": 2, "hidden": 64})
+        ]
+    if name == "bumps":
+        acts = ("gauss", "gauss_wide", "gauss_narrow", "gauss_odd", "sech2", "cauchy", "triangle")
+        return [dataclasses.replace(base, act=a) for a in acts]
+    if name == "bumps_deep":
+        return [
+            dataclasses.replace(base, act=a, depth=d, hidden=h)
+            for a in ("gauss", "sech2")
+            for d, h in ((2, 64), (3, 64))
+        ] + [dataclasses.replace(base, act="gauss", init_gain=g) for g in (0.5, 2.0)]
+    if name == "bumps_shapes":
+        return [
+            dataclasses.replace(base, act=a, d_in=d, hidden=h, outputs=c)
+            for a in ("gauss", "sech2")
+            for d, h, c in ((4, 128, 16), (16, 256, 16), (64, 32, 16), (64, 512, 16), (64, 128, 2), (64, 128, 256))
         ]
     if name == "smoke":
         return [dataclasses.replace(base, hidden=16, steps=2000)]
