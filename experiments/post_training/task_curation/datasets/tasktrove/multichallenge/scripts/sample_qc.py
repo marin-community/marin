@@ -8,8 +8,8 @@ Runs as an in-region Iris CPU task. It reads each private release back, draws a 
 (``deepseek-v4.1-flash-1214`` on the #155 teacher endpoint) whether any of the three defects remains,
 and writes both the summary counts and one finding per non-good task.
 
-A record is valid only when its reviewer is ``QC_JUDGE_SPEC_ID``; free-text reviewers and "unknown"
-are refused here, before a receipt is written.
+A record is valid only when its reviewer is ``QC_JUDGE_SPEC_ID``. A panel that returns more than 5%
+unknown verdicts fails the run, so no receipt is written from an unanswered review.
 """
 
 import argparse
@@ -24,10 +24,10 @@ import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rigging.secrets import get_secret
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import resource_bytes
 
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.artifacts import RNO2A_ARTIFACT_ROOT
 from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.qc import (
     QC_ENDPOINT,
     QC_JUDGE,
@@ -42,6 +42,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.r
 )
 from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.scripts.release import (
     RELEASE_REPOS,
+    hugging_face_token,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.sources import CONTEXT_FILE
 from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.teacher import TeacherPool
@@ -49,18 +50,9 @@ from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.t
 SAMPLE_SIZE = 100
 CONCURRENCY = 6
 MAX_ATTEMPTS = 3
-ARTIFACT_ROOT = "s3://marin-rno2a/marin/users/benfeuer/atlas-repair-multichallenge/20261227-v1"
-DEFAULT_ARTIFACT = f"{ARTIFACT_ROOT}/classifications.json"
+DEFAULT_ARTIFACT = f"{RNO2A_ARTIFACT_ROOT}/classifications.json"
 VERDICT_ORDER = ("unknown", "good", "some_issues", "bad")
 PATTERNS = frozenset(pattern.value for pattern in RepairPattern)
-
-
-def hugging_face_token() -> str:
-    for name in ("HF_RESTRICTED_WRITE_TOKEN", "HF_TOKEN"):
-        value = get_secret(name)
-        if value:
-            return value
-    raise RuntimeError("no Hugging Face token among HF_RESTRICTED_WRITE_TOKEN, HF_TOKEN")
 
 
 def panel(config: str, revisions: dict[str, str], token: str) -> list[TaskSpec]:
@@ -234,8 +226,8 @@ def main() -> None:
     parser.add_argument("--classifications", default=DEFAULT_ARTIFACT)
     parser.add_argument("--config", choices=tuple(RELEASE_REPOS), action="append", help="Review only these configs.")
     parser.add_argument("--endpoint", default=QC_ENDPOINT, help="Teacher endpoint name to review against.")
-    parser.add_argument("--receipts", default=f"{ARTIFACT_ROOT}/release-receipt.json")
-    parser.add_argument("--output", default=f"{ARTIFACT_ROOT}/qc-sample.json")
+    parser.add_argument("--receipts", default=f"{RNO2A_ARTIFACT_ROOT}/release-receipt.json")
+    parser.add_argument("--output", default=f"{RNO2A_ARTIFACT_ROOT}/qc-sample.json")
     args = parser.parse_args()
     configure_coreweave_s3()
     token = hugging_face_token()

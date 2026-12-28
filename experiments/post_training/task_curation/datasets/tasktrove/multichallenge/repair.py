@@ -213,7 +213,7 @@ def parse_classification(text: str, criteria_count: int) -> TaskClassification:
     return TaskClassification(missing_history_reason=reason if flag else None, findings=findings)
 
 
-def unclassified(path: str, reason: str) -> TaskClassification:
+def unclassified(reason: str) -> TaskClassification:
     """A classification the classifier could not produce, kept so the task is counted rather than dropped."""
     return TaskClassification(missing_history_reason=None, findings=(), unclassified_reason=reason)
 

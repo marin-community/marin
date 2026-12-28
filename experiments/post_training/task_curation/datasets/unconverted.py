@@ -6,7 +6,7 @@
 
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
+from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_INPUT, TASKTROVE_RELEASE
 from experiments.post_training.task_curation.source import (
     DEPRECATED_TAG,
     EXCLUDED_TAG,
@@ -15,17 +15,6 @@ from experiments.post_training.task_curation.source import (
     SourceOrigin,
     SourceReference,
     TaskFormat,
-)
-
-TASKTROVE_INPUT = SourceReference(
-    TASKTROVE_REPO,
-    TASKTROVE_REVISION,
-    f"https://huggingface.co/datasets/{TASKTROVE_REPO}/tree/{TASKTROVE_REVISION}",
-)
-TASKTROVE_RELEASE = SourceReference(
-    "open-athena/task-trove",
-    "ec049a4fb541ffbe5bbccb803e826563f5718dbf",
-    ("https://huggingface.co/datasets/open-athena/task-trove/tree/" "ec049a4fb541ffbe5bbccb803e826563f5718dbf"),
 )
 
 

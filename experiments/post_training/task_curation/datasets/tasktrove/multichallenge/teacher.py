@@ -3,10 +3,10 @@
 
 """Round-robin access to the live registrations of the #155 DeepSeek teacher endpoint.
 
-The endpoint name is registered by more than one teaching server, and they are not equally loaded:
+The endpoint name is registered by more than one teaching server, and they are not equally responsive:
 the ``autobalance``-owned registration answers in a few seconds while the older one can take a minute.
-This pool orders the registrations by owner, uses the least-loaded owner group, and rotates requests
-within it. Concurrency stays low because the pool only spreads the requests the caller already allows.
+This pool keeps the registrations the ``preferred`` owner serves and rotates requests across them.
+Concurrency stays low because the pool only spreads the requests the caller already allows.
 """
 
 import threading

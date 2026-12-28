@@ -15,6 +15,8 @@ from dataclasses import replace
 from finestore.rl.curation import IndependentQC, Verdict
 from finestore.rl.status_taxonomy import DataRestriction
 
+from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.artifacts import EAST_08A_EVIDENCE_ROOT
 from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.qc import (
     QC_JUDGE_SPEC_ID,
     QC_MODEL,
@@ -29,9 +31,7 @@ from experiments.post_training.task_curation.source import (
     TaskFormat,
 )
 
-TASKTROVE_REVISION = "02923004846e4e73862c20962f823a6d05100e7a"
 RECIPE_VERSION = "2026.12.27.1"
-QC_EVIDENCE_ROOT = "s3://marin-us-east-08a/marin/users/benfeuer/atlas-repair-multichallenge/20261227-v1"
 ADVANCED_REPO = "open-athena/tasktrove-multichallenge-advanced-v4-repaired-20261227-v1"
 ADVANCED_REVISION = "675258c156d9ad6d73cd4b36035b4f7663450ac3"
 ADVANCED_ROWS = 818
@@ -102,7 +102,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             _qc(
                 Verdict.GOOD,
                 "99 good, 1 some_issues, 0 bad, 0 unknown (issue_count=1; " "1 rubric_contradicts_user finding)",
-                f"{QC_EVIDENCE_ROOT}/qc-sample.json",
+                f"{EAST_08A_EVIDENCE_ROOT}/qc-sample.json",
             ),
         ),
         _source(
@@ -120,7 +120,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             _qc(
                 Verdict.GOOD,
                 "99 good, 1 some_issues, 0 bad, 0 unknown (issue_count=1; " "1 wrong_or_ambiguous_criterion finding)",
-                f"{QC_EVIDENCE_ROOT}/qc-sample.json",
+                f"{EAST_08A_EVIDENCE_ROOT}/qc-sample.json",
             ),
         ),
     ]

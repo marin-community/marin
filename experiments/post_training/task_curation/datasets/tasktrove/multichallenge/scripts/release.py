@@ -38,7 +38,12 @@ from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawR
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import unpack_task_binary
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.artifacts import RNO2A_ARTIFACT_ROOT
 from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.repair import TaskRepair
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.repaired import (
+    ADVANCED_REPO,
+    VANILLA_REPO,
+)
 from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.sources import (
     CONFIG,
     PIPELINE_NAMES,
@@ -49,12 +54,9 @@ from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.s
 from experiments.post_training.task_curation.pipeline import planned_lock_url
 
 CONFIGS = (CONFIG, VANILLA_CONFIG)
-ARTIFACT_ROOT = "s3://marin-rno2a/marin/users/benfeuer/atlas-repair-multichallenge/20261227-v1"
-DEFAULT_CLASSIFICATIONS = f"{ARTIFACT_ROOT}/classifications.json"
-RELEASE_REPOS = {
-    CONFIG: "open-athena/tasktrove-multichallenge-advanced-v4-repaired-20261227-v1",
-    VANILLA_CONFIG: "open-athena/tasktrove-multichallenge-vanilla-v3-repaired-20261227-v1",
-}
+DEFAULT_CLASSIFICATIONS = f"{RNO2A_ARTIFACT_ROOT}/classifications.json"
+RELEASE_REPOS = {CONFIG: ADVANCED_REPO, VANILLA_CONFIG: VANILLA_REPO}
+"""The private release each config publishes to, named by the cohort declaration that reads it back."""
 OUTPUT_COLUMNS = ("task_id", "path", "config", "task_spec", "task_sha256", "repair_action", "repair_pattern")
 REPAIR_NOTE = (
     "Dropped the criteria the final user turn contradicts or cannot grade; discarded tasks that "
@@ -241,7 +243,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--classifications", default=DEFAULT_CLASSIFICATIONS)
     parser.add_argument("--config", choices=CONFIGS, action="append", help="Build only these configs.")
-    parser.add_argument("--output", default=f"{ARTIFACT_ROOT}/release-receipt.json")
+    parser.add_argument("--output", default=f"{RNO2A_ARTIFACT_ROOT}/release-receipt.json")
     parser.add_argument("--upload", action="store_true")
     args = parser.parse_args()
     configure_coreweave_s3()

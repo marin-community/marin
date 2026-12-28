@@ -14,13 +14,14 @@ The ``vanilla-v3`` archive ships no ``conversation.txt``: its transcript and its
 requirements live inside ``tests/verifier_data.json``, and the reply context is the conversation
 embedded in ``instruction.md``.
 
-Ingestion applies one machine-generated repair per task (``multichallenge.repair``): criteria the
-final user turn contradicts, or that cannot be graded consistently, are dropped; a task that depends
-on absent history, or that keeps too few criteria, is rejected as a source defect.
+The repaired release applies one machine-generated repair per task (``multichallenge.repair``):
+criteria the final user turn contradicts, or that cannot be graded consistently, are dropped; a task
+that depends on absent history, or that keeps too few criteria, is rejected as a source defect.
 
-Both upstream pins are declared here. The converted ``advanced-v4`` pin keeps a recipe so the
-repaired release can be rebuilt; the ``vanilla-v3`` pin is inventory only, and both are deprecated
-because the repaired 2026-12-27 releases supersede them.
+Both upstream pins are declared here. The converted ``advanced-v4`` pin keeps a recipe, and its
+converter is what ``multichallenge.scripts.release`` applies the recorded repairs through; the
+``vanilla-v3`` pin is inventory only. Both are deprecated because the repaired 2026-12-27 releases
+supersede them.
 """
 
 import json
@@ -42,8 +43,7 @@ from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import (
-    TASKTROVE_REPO,
-    TASKTROVE_REVISION,
+    TASKTROVE_INPUT,
     TaskTroveConverter,
     tasktrove_source,
 )
@@ -56,18 +56,11 @@ from experiments.post_training.task_curation.source import (
     RlDataSource,
     SourceInfo,
     SourceOrigin,
-    SourceReference,
     TaskFormat,
 )
 
 CONFIG = "laion__nemotron-gym-multichallenge-advanced-v4"
 VANILLA_CONFIG = "laion__nemotron-gym-multichallenge-vanilla-v3"
-TASKTROVE_INPUT = SourceReference(
-    TASKTROVE_REPO,
-    TASKTROVE_REVISION,
-    f"https://huggingface.co/datasets/{TASKTROVE_REPO}/tree/{TASKTROVE_REVISION}",
-)
-"""The pinned TaskTrove archive payload the vanilla pin declares as its dataset."""
 
 CONTEXT_FILE = "conversation.txt"
 CONVERSATION_FILE = "tests/conversation.txt"
@@ -289,7 +282,7 @@ def sources() -> list[RlDataSource]:
                 notes=(
                     "Superseded by the repaired 2026-12-27 release, which drops the criteria the final user "
                     "turn contradicts or cannot grade and discards tasks that depend on absent history. "
-                    "This converter remains for rebuilding the repaired release."
+                    "This converter remains so that release can be rebuilt with its recorded repairs."
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),

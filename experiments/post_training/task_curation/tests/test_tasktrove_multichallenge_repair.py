@@ -186,7 +186,7 @@ def test_missing_history_discards_the_task_and_records_the_reason():
 
 
 def test_unclassified_tasks_are_left_unchanged():
-    decision = decide_repair("task", ("a", "b"), unclassified("task", "transport timeout"))
+    decision = decide_repair("task", ("a", "b"), unclassified("transport timeout"))
     assert decision is None
     assert apply_repair(("a", "b"), decision) == ("a", "b")
 

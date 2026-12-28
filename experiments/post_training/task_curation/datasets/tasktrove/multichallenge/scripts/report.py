@@ -14,8 +14,10 @@ import json
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
-DATA_ROOT = "s3://marin-us-east-08a/marin/users/benfeuer/atlas-repair-multichallenge/20261227-v1"
-RECEIPT_ROOT = "s3://marin-rno2a/marin/users/benfeuer/atlas-repair-multichallenge/20261227-v1"
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.artifacts import (
+    EAST_08A_EVIDENCE_ROOT,
+    RNO2A_ARTIFACT_ROOT,
+)
 
 
 def read(path: str) -> dict:
@@ -92,9 +94,9 @@ def qc_section(qc: dict) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--classifications", default=f"{DATA_ROOT}/classifications.json")
-    parser.add_argument("--releases", default=f"{RECEIPT_ROOT}/release-receipt.json")
-    parser.add_argument("--qc", default=f"{DATA_ROOT}/qc-sample.json")
+    parser.add_argument("--classifications", default=f"{EAST_08A_EVIDENCE_ROOT}/classifications.json")
+    parser.add_argument("--releases", default=f"{RNO2A_ARTIFACT_ROOT}/release-receipt.json")
+    parser.add_argument("--qc", default=f"{EAST_08A_EVIDENCE_ROOT}/qc-sample.json")
     args = parser.parse_args()
     configure_coreweave_s3()
     artifact, receipt, qc = read(args.classifications), read(args.releases), read(args.qc)

@@ -29,6 +29,7 @@ from taskcompendium.pipeline.models import ImportRejection
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import unpack_task_binary
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.artifacts import RNO2A_ARTIFACT_ROOT
 from experiments.post_training.task_curation.datasets.tasktrove.multichallenge.qc import (
     QC_ENDPOINT,
     QC_JUDGE_SPEC_ID,
@@ -58,7 +59,6 @@ REQUEST_TIMEOUT = 240.0
 MAX_COMPLETION_TOKENS = 1600
 RETRY_COMPLETION_TOKENS = 3200
 CHECKPOINT_EVERY = 100
-ARTIFACT_ROOT = "s3://marin-rno2a/marin/users/benfeuer/atlas-repair-multichallenge/20261227-v1"
 
 
 def classify(pool: TeacherPool, material: TaskMaterial) -> TaskClassification:
@@ -85,7 +85,7 @@ def classify(pool: TeacherPool, material: TaskMaterial) -> TaskClassification:
         except Exception as error:
             problem = f"transport {type(error).__name__}: {error}"
             time.sleep(min(30.0, 2.0**attempt))
-    return unclassified(material.path, problem)
+    return unclassified(problem)
 
 
 def config_rows(config: str) -> list[dict[str, Any]]:
@@ -180,7 +180,7 @@ def main() -> None:
     parser.add_argument("--config", choices=CONFIGS, action="append", help="Classify only these configs.")
     parser.add_argument("--endpoint", default=QC_ENDPOINT, help="Teacher endpoint name to classify against.")
     parser.add_argument("--merge", action="append", default=[], help="Merge these finished artifacts into --output.")
-    parser.add_argument("--output", default=f"{ARTIFACT_ROOT}/classifications.json")
+    parser.add_argument("--output", default=f"{RNO2A_ARTIFACT_ROOT}/classifications.json")
     args = parser.parse_args()
     configure_coreweave_s3()
     if args.merge:
