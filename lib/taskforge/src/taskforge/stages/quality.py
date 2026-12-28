@@ -244,6 +244,7 @@ class VisibleChoices:
 
 
 def read_choices(task: TaskSpec) -> VisibleChoices | None:
+    """Read lettered options for an MCQ grader, retaining empty or mismatched sets."""
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
     if not isinstance(spec, McqSpec):
         return None

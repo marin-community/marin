@@ -30,11 +30,12 @@ class CueFinding:
 CUE_FINDINGS = TypeAdapter(tuple[CueFinding, ...])
 
 
-async def semantic_cues(ctx: Context, task: TaskSpec, policy: Policy, client: InferenceClient | None) -> QualityResult:
+async def semantic_cues(
+    ctx: Context, task: TaskSpec, policy: Policy, client: InferenceClient | None, *, document_only: bool
+) -> QualityResult:
     if client is None:
         return unmeasured_cues("no_review_model")
     visible = visible_text(task)
-    document_only = policy.setting("quality.document_only", bool)
     prompt = policy.prompt("quality.cue_review").render(document_only=str(document_only).lower())
     request = InferenceRequest(
         (

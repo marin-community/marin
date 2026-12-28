@@ -6,13 +6,13 @@
 import asyncio
 import json
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from itertools import batched
 
-from rolloutengine.models import GradedRollout, TaskRolloutSpec
+from rolloutengine.models import TaskRolloutSpec
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
+    ANSWER_FIELD,
     CONVERSATION_ANSWERS,
     AnswerType,
     Boxed,
@@ -48,35 +48,10 @@ NONZERO_TOLERANCE = 0.01
 WORD = re.compile(r"\b[^\W_]{6,}\b")
 
 
-def first_prompt_tokens(rollout: GradedRollout) -> int | None:
-    """Use the first served solver prompt's measured length."""
-    if not rollout.rollout.conversations:
-        return None
-    first = rollout.rollout.conversations[0]
-    if first.prompt_token_ids:
-        return len(first.prompt_token_ids)
-    if first.steps and (usage := first.steps[0].turn.usage) is not None:
-        return usage.prompt_tokens or None
-    return None
-
-
-def context_check(observations: Sequence[int], floor: int) -> QualityResult:
-    if floor == 0:
-        return QualityResult(QualityCheck.CONTEXT_LENGTH, QualityStatus.NOT_APPLICABLE)
-    if not observations:
-        return QualityResult(QualityCheck.CONTEXT_LENGTH, QualityStatus.UNMEASURED)
-    findings = (
-        (QualityFinding("below_token_floor", f"first solver prompt ({min(observations)}/{floor} tokens)"),)
-        if min(observations) < floor
-        else ()
-    )
-    return checked(QualityCheck.CONTEXT_LENGTH, findings)
-
-
 def formatted(task: TaskSpec, text: str) -> str:
     answer = visible_format(task.answer_format)
     if isinstance(answer, JsonAnswer):
-        return json.dumps({"answer": text})
+        return json.dumps({ANSWER_FIELD: text})
     if isinstance(answer, JsonValueAnswer):
         return json.dumps(text)
     if isinstance(answer, Boxed):

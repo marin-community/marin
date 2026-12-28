@@ -53,9 +53,9 @@ async def test_semantic_judge_path_rejects_invalid_locations_and_respects_ground
         Completion('[{"index":5,"rule":"evaluation_cue"}]'),
     )
     judge = FakeInference(responses)
-    result = await semantic_cues(ctx, task, policy, judge)
+    result = await semantic_cues(ctx, task, policy, judge, document_only=True)
     different = arithmetic_task(context={"events": (user.model_copy(update={"content": "A new prompt."}),)})
-    missing = await semantic_cues(ctx, different, policy, judge)
+    missing = await semantic_cues(ctx, different, policy, judge, document_only=True)
     await ctx.drain()
     assert result.findings == (QualityFinding("evaluation_cue", "context.events[0]"),)
     assert missing.status is QualityStatus.UNMEASURED

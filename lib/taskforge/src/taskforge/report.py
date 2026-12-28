@@ -3,7 +3,6 @@
 
 import asyncio
 import math
-import posixpath
 import re
 import time
 from collections import Counter, defaultdict
@@ -11,6 +10,7 @@ from dataclasses import asdict
 
 from pydantic import TypeAdapter
 from rigging.filesystem.factory import open_url, url_to_fs
+from rigging.filesystem.storage_path import StoragePath
 
 from taskforge.cohort_quality import FAMILY_POLICIES, FAMILY_QUALITY, summarize_quality
 from taskforge.effects.events import Resolved, ScopeEntered, ScopeExited, StageCompleted
@@ -45,7 +45,7 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
     now = time.time()
     cutoff = now - since_hours * 3600 if since_hours is not None else -math.inf
     fs, prefix = url_to_fs(root.rstrip("/"))
-    paths = await asyncio.to_thread(fs.glob, posixpath.join(prefix, "**", "status.json"))
+    paths = await asyncio.to_thread(fs.glob, prefix + "/**/status.json")
     if not paths:
         raise ValueError(f"No workpiece status files at {root}")
     counts, reasons = Counter[str](), Counter[tuple[str, str]]()
@@ -89,7 +89,8 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
                         durations[f"event_gap={name}"].append(max(0, stamp - previous))
                     if isinstance(event.request, InferenceRequest):
                         adversary = any(v for k, v in scopes.items() if k.startswith("adversary:"))
-                        role = "judge" if scopes["judge"] else "adversary" if adversary else "author"
+                        judge = scopes["judge"] or scopes["quality-judge"]
+                        role = "judge" if judge else "adversary" if adversary else "author"
                         tokens[role].update(asdict(event.value.usage))
                     elif isinstance(event.request, SolverRollout):
                         for conversation in event.value.rollout.conversations:
@@ -130,19 +131,14 @@ async def quality_report(root: str, manifest: str | None) -> bytes:
     if manifest is not None:
         with open_url(manifest, "rb") as source:
             policies = FAMILY_POLICIES.validate_json(source.read())
-    fs, prefix = url_to_fs(root.rstrip("/"))
-    paths = await asyncio.to_thread(fs.glob, posixpath.join(prefix, "**", "workpiece.json"))
+    paths = await asyncio.to_thread((StoragePath(root) / "**/workpiece.json").glob)
     if not paths:
         raise ValueError(f"No workpiece files at {root}")
     gate = asyncio.Semaphore(REPORT_CONCURRENCY)
 
-    def read(path: str) -> Workpiece:
-        with fs.open(path, "rb") as source:
-            return WORKPIECE.validate_json(source.read())
-
-    async def collect(path: str) -> Workpiece:
+    async def collect(path: StoragePath) -> Workpiece:
         async with gate:
-            return await asyncio.to_thread(read, path)
+            return WORKPIECE.validate_json(await asyncio.to_thread(path.read_bytes))
 
-    workpieces = await asyncio.gather(*(collect(path) for path in sorted(paths)))
+    workpieces = await asyncio.gather(*(collect(path) for path in sorted(paths, key=str)))
     return FAMILY_QUALITY.dump_json(summarize_quality(workpieces, policies), indent=2)

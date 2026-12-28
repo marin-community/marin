@@ -5,10 +5,11 @@
 
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import PurePosixPath
 
-from rolloutengine.models import TaskRolloutSpec, TraceMode
+from rolloutengine.models import GradedRollout, TaskRolloutSpec, TraceMode
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.runtime.resources import resource_bytes
 
@@ -28,7 +29,7 @@ from taskforge.lowering import (
 from taskforge.model.controls import Control
 from taskforge.model.llm import Message, Role
 from taskforge.model.proposal import render
-from taskforge.model.quality import QualityCheck, QualityResult, QualityStatus
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityResult, QualityStatus
 from taskforge.model.review import (
     AdversaryFinding,
     AdversaryResult,
@@ -49,9 +50,9 @@ from taskforge.resources.rollouts import SolverRollout
 from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
-from taskforge.stages.quality import task_quality
+from taskforge.stages.quality import checked, task_quality
 from taskforge.stages.quality_cues import semantic_cues
-from taskforge.stages.quality_replay import context_check, first_prompt_tokens, replay_grader
+from taskforge.stages.quality_replay import replay_grader
 from taskforge.stages.summary import task_manifest
 
 NO_PROPOSAL = "None: the task came from another source without one."
@@ -77,6 +78,31 @@ async def control_result(ctx: Context, spec: TaskRolloutSpec, index: int, contro
     grade = await graded(ctx, GradeCandidate(spec, control.candidate))
     cause = grade_cause(grade, spec.task)
     return ControlResult(index, grade, cause is None and control.expected.met_by(grade), cause)
+
+
+def first_prompt_tokens(rollout: GradedRollout) -> int | None:
+    """Use the first served solver prompt's measured length."""
+    if not rollout.rollout.conversations:
+        return None
+    first = rollout.rollout.conversations[0]
+    if first.prompt_token_ids:
+        return len(first.prompt_token_ids)
+    if first.steps and (usage := first.steps[0].turn.usage) is not None:
+        return usage.prompt_tokens or None
+    return None
+
+
+def context_check(observations: Sequence[int], floor: int) -> QualityResult:
+    if floor == 0:
+        return QualityResult(QualityCheck.CONTEXT_LENGTH, QualityStatus.NOT_APPLICABLE)
+    if not observations:
+        return QualityResult(QualityCheck.CONTEXT_LENGTH, QualityStatus.UNMEASURED)
+    findings = (
+        (QualityFinding("below_token_floor", f"first solver prompt ({min(observations)}/{floor} tokens)"),)
+        if min(observations) < floor
+        else ()
+    )
+    return checked(QualityCheck.CONTEXT_LENGTH, findings)
 
 
 async def solver_result(ctx: Context, spec: TaskRolloutSpec, trial: int, attempt: int) -> TrialResult:
@@ -260,7 +286,9 @@ async def assess_quality(
     measured = tuple(trial.first_prompt_tokens for trial in evidence.solver if trial.first_prompt_tokens is not None)
     semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
     async with asyncio.TaskGroup() as group:
-        semantic = group.create_task(semantic_cues(ctx, submission.task, policy, semantic_client))
+        semantic = group.create_task(
+            semantic_cues(ctx, submission.task, policy, semantic_client, document_only=documents)
+        )
         replay = (
             group.create_task(replay_grader(ctx, spec))
             if spec is not None and policy.setting("quality.replay_grader", bool)

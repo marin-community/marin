@@ -118,6 +118,7 @@ FAMILY_QUALITY = TypeAdapter(tuple[FamilyQuality, ...])
 
 
 def modes(workpiece: Workpiece, assignment: SeedAssignment | None) -> tuple[tuple[Axis, str], ...]:
+    """Bucket the first-sentence hash, turn roles, seed rule and one-based option ranks."""
     if workpiece.submission is None:
         return ()
     result = []
