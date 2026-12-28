@@ -325,6 +325,14 @@
         "concurrency": 8
       },
       {
+        "name": "mistral-rno-0205",
+        "teacher": "mistral",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-mistral-rno-0205",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
         "name": "mistral-east",
         "teacher": "mistral",
         "cluster": "cw-us-east-02a",
