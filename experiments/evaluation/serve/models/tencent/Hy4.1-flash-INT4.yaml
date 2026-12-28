@@ -1,0 +1,61 @@
+# Tencent Hy4.1 Flash INT4 (W4A8 MoE on GB200): 220B-A12B multimodal MoE (155.5B backbone + 63.5B
+# Engram N-gram embeddings + 0.43B ViT + 0.85B DFly2.1 drafter, 42 layers with hybrid 1:3 DeepSeek
+# Sparse Attention / 512-token SWA, LatentMoE 512x16, 1M native context), tencent-hy-license (same
+# Tencent Hy License v1.0 as Hy4: Apache 2.0 derivative with Section 10 MaaS threshold and Section
+# 10.3 internal-use exemption). Compressed-tensors mixed-precision checkpoint (200.61 GiB on disk:
+# ~88 GB GPU weights with W4A8 group-128 INT4 MoE experts and FP8 attention projections, plus 127 GB
+# Engram host-RAM tables). Served text-only on one 4x GB200 NVL4 node at TP4 with Blackwell kernels,
+# DFly2.1 speculative decoding (7 draft tokens), and hy_v4 reasoning/tool-call parsers on an upstream
+# vLLM nightly (cu132) that includes vllm-project/vllm#77374. Replace the nightly pin once a vLLM
+# release ships HY4.1 Flash support.
+# Reasoning effort (source: tencent/Hy4.1-flash-INT4@511b3709fccd1889fbc2f5abb8b957fbdbaf1872
+# chat_template.jinja L38-44 and README.md L174-177): accepts no_think and high (default, maximum).
+# Recommended sampling: temperature=0.9, top_p=1.0.
+name: hy41-flash-int4
+location: tencent/Hy4.1-flash-INT4
+revision: 511b3709fccd1889fbc2f5abb8b957fbdbaf1872
+apply_chat_template: true
+generation:
+  chat_template_kwargs:
+    reasoning_effort: high
+  thinking_off_template_kwargs:
+    reasoning_effort: no_think
+resource_hint:
+  gpu:
+    GB200: 4
+  cpu: 64
+  memory: 512g
+  disk: 500g
+# Long reasoning at 262,144 tokens outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 4
+  max_model_len: 262144
+  # Capped at 2048 until upstream vllm-project/vllm#70588 merges: at 262,144 context with default
+  # VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=512 (134,217,728 floats) and IndexPool width <= 65,536,
+  # chunk = logits_budget // width >= 2048, keeping FlashCompressedIndexer.forward single-chunk
+  # (begin=0) so DeepGEMM paged MQA logits inputs stay 8-byte aligned across all context lengths.
+  # max_num_seqs=256 keeps DFly's query block (256 * 7 = 1,792) within max_num_batched_tokens.
+  max_num_batched_tokens: 2048
+  max_num_seqs: 256
+  limit_mm_per_prompt: '{"image":0,"video":0}'
+  object_store_load_mode: stage_local
+  reasoning_parser: hy_v4
+  tool_call_parser: hy_v4
+  vllm_source: upstream
+  vllm_version: 0.36.0rc1.dev968+g7e8f855cd
+  vllm_nightly:
+    commit: 7e8f855cd08588859790d3ba0ae602149aad6999
+    torch_backend: cu132
+    cuda_toolchain_version: 13.2.78
+  vllm_extra_args:
+  - --enable-prefix-caching
+  - --speculative-config
+  - '{"num_speculative_tokens":7,"method":"dfly"}'
+  - --default-chat-template-kwargs
+  - '{"reasoning_effort":"high"}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true
