@@ -459,6 +459,12 @@ def sweep_specs(name: str) -> list[Spec]:
         # Output features vs classes through a frozen readout, e.g. readout_64: 64 classes, out_dim 16..1024.
         classes = int(name.removeprefix("readout_"))
         return [dataclasses.replace(base, outputs=classes, out_dim=o) for o in (0, 16, 64, 256, 1024)]
+    if name.startswith("readoutlo_"):
+        # More classes than output features (the LM regime, vocab >> d_model), e.g. readoutlo_1024.
+        classes = int(name.removeprefix("readoutlo_"))
+        return [
+            dataclasses.replace(base, outputs=classes, out_dim=o) for o in (16, 32, 64, 128, 256, 512) if o < classes
+        ]
     if name == "smoke":
         return [dataclasses.replace(base, hidden=16, steps=2000)]
     raise ValueError(f"unknown sweep {name}")
