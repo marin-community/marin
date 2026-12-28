@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - eval-mini-grader
+          - chip-synthesis
 
 permissions:
   contents: read

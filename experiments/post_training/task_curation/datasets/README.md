@@ -89,6 +89,7 @@ ones stay out of `final/`.
 | [tasktrove/math.py](tasktrove/math.py) | TaskTrove math, graded by verifyit's `math` mode in the grader sandbox; source scorer parity is not guaranteed. |
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
 | [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge.py](tasktrove/multichallenge.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
+| [chip_sim/](chip_sim/) | Chip-synthesis P1 sources, each in its own subdirectory: riscv-formal's RV32I instruction models, Ibex's vendored SECDED assertion bundles, the EPFL combinational circuits and OpenABC-D's initial netlists. Formal tasks are graded by an SBY proof in the `chip-synthesis` image; synthesis tasks by an ABC equivalence check plus a required LUT-6 size or depth improvement. |
 
 ## Judge-graded sources
 

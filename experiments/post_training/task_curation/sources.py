@@ -60,6 +60,10 @@ from experiments.post_training.task_curation.datasets import (
 )
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
+from experiments.post_training.task_curation.datasets.chip_sim.epfl_combinational import tasks as epfl_combinational
+from experiments.post_training.task_curation.datasets.chip_sim.ibex_sva import tasks as ibex_sva
+from experiments.post_training.task_curation.datasets.chip_sim.openabc_d import tasks as openabc_d
+from experiments.post_training.task_curation.datasets.chip_sim.riscv_formal import tasks as riscv_formal
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
@@ -180,6 +184,10 @@ def all_sources() -> dict[str, RlDataSource]:
         *campaign_releases.sources(),
         *judged_sources.sources(),
         *rtl_single_rl_pool.sources(),
+        *riscv_formal.sources(),
+        *ibex_sva.sources(),
+        *epfl_combinational.sources(),
+        *openabc_d.sources(),
         *nemotron_math_proofs.sources(),
         *silicon_gym.sources(),
         *unconverted.sources(),
