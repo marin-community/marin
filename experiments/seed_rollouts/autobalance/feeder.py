@@ -32,6 +32,7 @@ from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
 from rigging import telemetry
 from rigging.filesystem.distributed_lock import DistributedLease, create_lock, lease_refresh
+from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
@@ -241,6 +242,15 @@ def refresh_hublot(shared: StoragePath, *, dry_run: bool) -> RateSample | None:
     if sample is not None and not dry_run:
         (shared / HUBLOT_SAMPLE_FILE).write_text(json.dumps(asdict(sample)))
     return sample
+
+
+def read_shared_snapshot(path: StoragePath) -> dict | None:
+    """Read a mutable snapshot with one whole-object request."""
+    fs, key = url_to_fs(str(path))
+    try:
+        return json.loads(fs.cat_file(key))
+    except FileNotFoundError:
+        return None
 
 
 def offline_discards(log: LogClient, now: int) -> tuple[dict[str, float], Counter[Account]]:
@@ -476,14 +486,13 @@ def run_pass(
 ) -> None:
     now = int(time.time())
     sample = None
-    sample_path = shared / HUBLOT_SAMPLE_FILE
     if cluster == "cw-rno2a":
         try:
             sample = refresh_hublot(shared, dry_run=dry_run)
         except httpx.HTTPError:
             logger.warning("Hublot overview is unavailable")
-    elif sample_path.exists():
-        sample = RateSample(**json.loads(sample_path.read_text()))
+    elif snapshot := read_shared_snapshot(shared / HUBLOT_SAMPLE_FILE):
+        sample = RateSample(**snapshot)
     if sample is not None and (not rate_window or sample.refreshed_at > rate_window[-1].refreshed_at):
         rate_window[:] = [*rate_window[-1:], sample]
     rates = rate_between(*rate_window) if len(rate_window) == 2 else {}
@@ -525,12 +534,10 @@ def run_pass(
     reservation_path = shared / "reservations" / f"{cluster}.json"
     peers = CLUSTER_REGIONS.keys() if dry_run else CLUSTER_REGIONS.keys() - {cluster}
     for peer in peers:
-        path = reservation_path.parent / f"{peer}.json"
-        if path.exists():
-            snapshot = json.loads(path.read_text())
-            if now - snapshot["time"] < REGIONAL_RESERVATION_TTL:
-                for account in available:
-                    available[account] -= snapshot["slots"].get(account, 0)
+        snapshot = read_shared_snapshot(reservation_path.parent / f"{peer}.json")
+        if snapshot is not None and now - snapshot["time"] < REGIONAL_RESERVATION_TTL:
+            for account in available:
+                available[account] -= snapshot["slots"].get(account, 0)
     for account in available:
         available[account] = (
             0 if account in spiking else max(0, available[account] - reserved[account] - legacy_reserved[account])
