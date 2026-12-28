@@ -21,7 +21,7 @@ HISTORY_WINDOW = "180 days ago"
 MAX_PRIOR_PULLS = 50
 MAX_CANDIDATES = 8
 # These people change code across the whole repository, so counts alone would suggest them for most PRs.
-FALLBACK_REVIEWERS = frozenset({"rjpower"})
+FALLBACK_REVIEWERS = frozenset({"dlwh", "rjpower"})
 COMMIT_MARK = "\x01"
 SQUASH_SUBJECT = re.compile(r"\(#(\d+)\)$")
 PRIOR_PULL_FIELDS = """
