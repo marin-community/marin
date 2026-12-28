@@ -1079,24 +1079,11 @@ def agent_machine_test_wrapper(
         "skipped=$(ctrf_count skipped)\n"
         "pending=$(ctrf_count pending)\n"
         "executed=$((total - ${skipped:-0} - ${pending:-0}))\n"
-        # The grader reads a source-written reward.json when reward.txt holds no valid number. Only a flat
-        # object with one "reward" key is read here; any other shape counts as unverified below.
-        'graded="$reward"\n'
-        'if [ "$receipt" -eq 0 ]; then\n'
-        "  graded=\n"
-        f"  {{ verdict=$(<{VERIFIER_RECEIPT_PATH}); }} 2>/dev/null\n"
-        "  number='-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?'\n"
-        '  flat="^[[:space:]]*\\{([^{}]*,)?[[:space:]]*\\"reward\\"[[:space:]]*:'
-        '[[:space:]]*($number)[[:space:]]*(,[^{}]*)?\\}[[:space:]]*\\$"\n'
-        '  if [[ "$verdict" =~ $flat ]] && [[ "${BASH_REMATCH[1]}${BASH_REMATCH[6]}" != *\'"reward"\'* ]]; then\n'
-        '    graded="${BASH_REMATCH[2]}"\n'
-        "  fi\n"
-        "fi\n"
-        # CTRF counts skipped and pending tests in its total. A report that executed no tests backs only a zero
-        # or negative reward. Otherwise both files the grader reads are set aside, and the grade becomes a
-        # missing-reward infrastructure error.
-        'if [ "$report" -eq 1 ] && [ "$executed" -le 0 ]'
-        " && ! printf '%s\\n' \"$graded\" | grep -Eq '^(-.+|0(\\.0+)?([eE][+-]?[0-9]+)?)$'; then\n"
+        # CTRF counts skipped and pending tests in its total. A report that executed no tests backs only a
+        # numeric zero or negative reward.txt. Any other verdict, including every reward.json the verifier wrote
+        # itself, is set aside so the grade becomes a missing-reward infrastructure error.
+        'if [ "$report" -eq 1 ] && [ "$executed" -le 0 ] && ! { [ "$receipt" -eq 1 ] && printf \'%s\\n\' "$reward"'
+        " | grep -Eq '^(-.*|0*(\\.0*)?([eE][+-]?[0-9]+)?)$'; }; then\n"
         "  receipt=0\n"
         f"  if [ -e {VERIFIER_REWARD_PATH} ] || [ -e {VERIFIER_RECEIPT_PATH} ]; then\n"
         f"    echo '{UNVERIFIED_REWARD_MESSAGE}' >> {VERIFIER_STDOUT_LOG}\n"
