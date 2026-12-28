@@ -303,6 +303,32 @@ def test_the_wrapper_withholds_a_positive_reward_backed_by_zero_executed_tests(t
         assert UNVERIFIED_REWARD_MESSAGE not in stdout
 
 
+@pytest.mark.parametrize(
+    ("source_receipt", "kept"),
+    [
+        ('{"reward": 0.0}', True),
+        ('{"reward": -0.25}', True),
+        ('{\n  "passed": 0,\n  "reward": 0,\n  "failed": 2\n}\n', True),
+        ('{"reward": 0.5}', False),
+        ('{"reward": 1, "detail": {"reward": 0}}', False),
+        ('{"reward": 0, "reward": 1}', False),
+        ("not json", False),
+    ],
+)
+def test_the_wrapper_keeps_only_a_nonpositive_reward_json_without_executed_tests(tmp_path, source_receipt, kept):
+    logs = tmp_path / "logs"
+    stub = (
+        "#!/bin/bash\n"
+        f"printf '%s' '{source_receipt}' > {logs}/reward.json\n"
+        f"printf '%s' '{ctrf_summary(tests=1, skipped=1)}' > {logs}/ctrf.json\n"
+    )
+    _, _, stdout = run_wrapper(staged_fixture(), stub, tmp_path)
+    receipt = logs / ("reward.json" if kept else "reward.unverified.json")
+    assert receipt.read_text() == source_receipt
+    assert (logs / "reward.json").exists() == kept
+    assert (UNVERIFIED_REWARD_MESSAGE in stdout) != kept
+
+
 @pytest.mark.parametrize("write_text_reward", [True, False])
 def test_the_wrapper_withholds_a_reward_json_the_verifier_wrote_without_executing_tests(tmp_path, write_text_reward):
     logs = tmp_path / "logs"
