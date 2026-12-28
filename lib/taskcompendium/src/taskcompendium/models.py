@@ -44,6 +44,15 @@ from verifyit.spec import (
 )
 
 SUBSET_LABEL = "subset_id"
+ORACLE_ABSENT_LABEL = "oracle_absent"
+"""A task label recording the converter's admission decision when it had no golden control.
+
+The label is not derivable from the TaskSpec alone: whether an oracle resource or a grader
+reference yields a usable golden submission is the converter's decision. An unlabelled task is
+one whose converter recorded no absence, not one with a verified oracle.
+"""
+ORACLE_ABSENT_VALUE = "true"
+"""The value of the ``oracle_absent`` label for an admitted task with no golden control."""
 
 SCHEMA_VERSION = "0.31"
 UPGRADABLE_SCHEMA_VERSION = "0.30"

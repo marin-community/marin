@@ -8,16 +8,25 @@ contract and binds the row's derived identity, recording the Taskforge task id a
 replaces. It rejects a task that needs a machine but declares no environment (Taskforge ran these
 in its ShellSim sandbox), since curation cannot provision one. A task's authored reference
 solution, in its ``oracle`` resources, is its golden control; without one, its in-process grader's
-reference answer is. The converter rejects a task whose solution files cannot produce a submission
-its grader reads, and a task with no golden control: the releases do not carry the controls that
-Taskforge authored, and an empty submission alone never shows that the grader gives credit. It
-rejects a task graded by an LLM judge, which these releases are meant to leave out.
+reference answer is. The converter stores a verified golden control with the task and its pinned
+provenance; when a task has neither, it admits the task and records the ``oracle_absent`` label.
+An absent oracle never rejects a task. The converter rejects a task whose solution files cannot
+produce a submission its grader reads (the release does not carry the controls Taskforge authored,
+and a partial oracle is a source defect) and a task graded by an LLM judge, which these releases
+are meant to leave out.
 """
 
 import json
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader, grades_with_judge
+from taskcompendium.models import (
+    CONVERSATION_ANSWERS,
+    ORACLE_ABSENT_LABEL,
+    ORACLE_ABSENT_VALUE,
+    TaskSpec,
+    VerifyitGrader,
+    grades_with_judge,
+)
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -41,7 +50,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-CONVERTER_VERSION = "4"
+CONVERTER_VERSION = "5"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 TAGS = ("rlvr", "synthetic", "taskforge")
@@ -49,8 +58,12 @@ IDENTITY_REASON = "release row identity replaces the Taskforge task identity"
 NO_ENVIRONMENT = "no_declared_environment"
 UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
 MACHINE_SHAPE = "machine_shape_not_carried"
-MISSING_GOLDEN = "missing_golden_control"
 JUDGE_GRADED = "judge_graded"
+ORACLE_ABSENCE_FIELD = f"labels.{ORACLE_ABSENT_LABEL}"
+ORACLE_ABSENCE_REASON = (
+    "The task has no solution files and no in-process reference answer; record the absent oracle "
+    "instead of rejecting the task"
+)
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
@@ -82,14 +95,8 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
         return ImportRejection(
             kind=ImportFailureKind.SOURCE_DEFECT, reason=UNBUILDABLE_GOLDEN, detail=f"{task.id}: {defect}"
         )
-    if reference_solution(task) is None:
-        return ImportRejection(
-            kind=ImportFailureKind.UNSUPPORTED,
-            reason=MISSING_GOLDEN,
-            detail=f"{task.id}: no solution files and no in-process reference answer",
-        )
     bound = task.model_copy(update={"id": row.id, "source": row.source})
-    changes = (
+    changes = [
         NormalizationChange(field="id", reason=IDENTITY_REASON, original=task.id, replacement=bound.id),
         NormalizationChange(
             field="source",
@@ -97,8 +104,18 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
             original=task.source.model_dump_json(),
             replacement=bound.source.model_dump_json(),
         ),
-    )
-    return NormalizedTask(bound, changes)
+    ]
+    if reference_solution(task) is None:
+        bound = bound.model_copy(update={"labels": {**task.labels, ORACLE_ABSENT_LABEL: ORACLE_ABSENT_VALUE}})
+        changes.append(
+            NormalizationChange(
+                field=ORACLE_ABSENCE_FIELD,
+                reason=ORACLE_ABSENCE_REASON,
+                original="",
+                replacement=ORACLE_ABSENT_VALUE,
+            )
+        )
+    return NormalizedTask(bound, tuple(changes))
 
 
 def canonical_task(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:

@@ -290,6 +290,15 @@ environment with its worker resources and setup commands and score each
 control against that untouched machine: golden and negative controls
 upload any workspace files or run the oracle in it before grading.
 
+A golden control is evidence, not an admission requirement. When a task supplies
+a verified oracle, conversion stores it with the task's pinned provenance and
+the trial scores it. When no golden or oracle answer exists, conversion admits
+the task instead of rejecting it; the Taskforge converter records that decision
+with the `oracle_absent` task label (`"true"`), and the trial grades an empty
+submission, which must score zero. An absent oracle never rejects a task or
+source. A solution that exists but cannot produce a graded submission is a
+source defect and remains a rejection.
+
 Judge controls require an explicit `JudgeConnection` and a remote verdict,
 even when a local check could reject the control input. Credentials stay on
 the host and out of task evidence. Verification does not reuse remote verdicts
@@ -301,9 +310,11 @@ calibration and replay results in a linked artifact.
 ## Sources without oracle solutions
 
 Some sources ship no oracle solution: every row has `has_solution` false, or its
-`solution_binary` is an empty archive. The controls above cannot run there, so
-execution is qualified by three checks that need no oracle. Apply them whenever a
-source is admitted without one, including every rebuilt cohort that inherits a
+`solution_binary` is an empty archive. Such a source is admitted without an
+oracle; the Taskforge converter records the absence on each admitted row with the
+`oracle_absent` label. The controls above cannot run a golden there, so execution
+is qualified by three checks that need no oracle. Apply them whenever a source is
+admitted without an oracle, including every rebuilt cohort that inherits a
 native source's missing oracles.
 
 **Payload preservation (offline).** For each rebuilt task, every file the native
