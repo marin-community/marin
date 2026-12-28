@@ -17,7 +17,6 @@ router, attention, latent projections, shared experts, and norms in BF16/FP32.
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import hashlib
 import json
 import logging
@@ -28,6 +27,7 @@ import time
 import traceback
 from dataclasses import dataclass
 from enum import StrEnum
+from multiprocessing.queues import Queue as MpQueue
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,7 @@ import torch
 import torch.multiprocessing as mp
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.transfer import copy as copy_storage_file
 from safetensors.torch import load_file, save_file
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,8 @@ FP8_E4M3_MAX = float(torch.finfo(MXFP8_VALUE_DTYPE).max)  # 448.0
 FP32_TINY = float(torch.finfo(torch.float32).tiny)
 E8M0_EXPONENT_BIAS = 127.0
 E8M0_MAX_FINITE_CODE = 254.0
-_IO_CHUNK_BYTES = 16 * 1024 * 1024
+_HASH_CHUNK_BYTES = 16 * 1024 * 1024
+_ZERO_DIVISION_FLOOR = 1e-30
 
 
 class ScaleMode(StrEnum):
@@ -106,7 +108,7 @@ _DENSE_COMPRESSED_TENSORS_IGNORE: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class QuantizationStats:
-    """Error and scale-selection statistics for one quantized tensor."""
+    """Error and scale-selection statistics for one tensor or an aggregated family."""
 
     sq_err: float
     sq_norm: float
@@ -114,6 +116,92 @@ class QuantizationStats:
     num_elements: int
     num_lower_scale_blocks: int
     num_blocks: int
+    num_tensors: int = 1
+
+    def merge(self, other: QuantizationStats) -> QuantizationStats:
+        return QuantizationStats(
+            sq_err=self.sq_err + other.sq_err,
+            sq_norm=self.sq_norm + other.sq_norm,
+            max_abs_err=max(self.max_abs_err, other.max_abs_err),
+            num_elements=self.num_elements + other.num_elements,
+            num_lower_scale_blocks=self.num_lower_scale_blocks + other.num_lower_scale_blocks,
+            num_blocks=self.num_blocks + other.num_blocks,
+            num_tensors=self.num_tensors + other.num_tensors,
+        )
+
+    def to_dict(self) -> dict[str, float | int]:
+        return {
+            "sq_err": self.sq_err,
+            "sq_norm": self.sq_norm,
+            "max_abs_err": self.max_abs_err,
+            "num_elements": self.num_elements,
+            "num_lower_scale_blocks": self.num_lower_scale_blocks,
+            "num_blocks": self.num_blocks,
+            "num_tensors": self.num_tensors,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> QuantizationStats:
+        return cls(
+            sq_err=float(data["sq_err"]),
+            sq_norm=float(data["sq_norm"]),
+            max_abs_err=float(data["max_abs_err"]),
+            num_elements=int(data["num_elements"]),
+            num_lower_scale_blocks=int(data["num_lower_scale_blocks"]),
+            num_blocks=int(data["num_blocks"]),
+            num_tensors=int(data["num_tensors"]),
+        )
+
+
+@dataclass(frozen=True)
+class ShardResult:
+    """Metadata and quantization metrics recorded for one processed safetensors shard."""
+
+    shard_name: str
+    scope: QuantizationScope
+    scale_mode: ScaleMode
+    src_file_bytes: int
+    dst_file_bytes: int
+    tensor_bytes_total: int
+    sha256: str
+    weight_keys: tuple[str, ...]
+    quantized_count: int
+    kept_count: int
+    family_stats: dict[str, QuantizationStats]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "shard_name": self.shard_name,
+            "scope": self.scope.value,
+            "scale_mode": self.scale_mode.value,
+            "src_file_bytes": self.src_file_bytes,
+            "dst_file_bytes": self.dst_file_bytes,
+            "tensor_bytes_total": self.tensor_bytes_total,
+            "sha256": self.sha256,
+            "weight_keys": list(self.weight_keys),
+            "quantized_count": self.quantized_count,
+            "kept_count": self.kept_count,
+            "family_stats": {fam: st.to_dict() for fam, st in self.family_stats.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ShardResult:
+        return cls(
+            shard_name=str(data["shard_name"]),
+            scope=QuantizationScope(data["scope"]),
+            scale_mode=ScaleMode(data["scale_mode"]),
+            src_file_bytes=int(data["src_file_bytes"]),
+            dst_file_bytes=int(data["dst_file_bytes"]),
+            tensor_bytes_total=int(data["tensor_bytes_total"]),
+            sha256=str(data["sha256"]),
+            weight_keys=tuple(data["weight_keys"]),
+            quantized_count=int(data["quantized_count"]),
+            kept_count=int(data["kept_count"]),
+            family_stats={fam: QuantizationStats.from_dict(st) for fam, st in data["family_stats"].items()},
+        )
+
+
+type _WorkerMessage = tuple[str, int, list[ShardResult] | str]
 
 
 def classify_tensor(name: str, scope: QuantizationScope = QuantizationScope.EXPERTS_ONLY) -> tuple[bool, str]:
@@ -198,28 +286,28 @@ def quantize_tensor_mxfp8(
     x_blocked = x_fp32.view(m, num_blocks, MXFP8_BLOCK_SIZE)
 
     amax = x_blocked.abs().amax(dim=-1).clamp(min=FP32_TINY)
-    sb_ceil = (torch.ceil(torch.log2(amax / FP8_E4M3_MAX)) + E8M0_EXPONENT_BIAS).clamp(0.0, E8M0_MAX_FINITE_CODE)
+    scale_exp_ceil = (torch.ceil(torch.log2(amax / FP8_E4M3_MAX)) + E8M0_EXPONENT_BIAS).clamp(0.0, E8M0_MAX_FINITE_CODE)
 
-    def _quant_with_sb(sb: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        rescale = torch.exp2(E8M0_EXPONENT_BIAS - sb).unsqueeze(-1)
-        descale = torch.exp2(sb - E8M0_EXPONENT_BIAS).unsqueeze(-1)
+    def _quantize_with_exponent(scale_exp: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        rescale = torch.exp2(E8M0_EXPONENT_BIAS - scale_exp).unsqueeze(-1)
+        descale = torch.exp2(scale_exp - E8M0_EXPONENT_BIAS).unsqueeze(-1)
         q = (x_blocked * rescale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(MXFP8_VALUE_DTYPE)
         dq = q.to(torch.float32) * descale
         return q, dq
 
-    q_ceil, dq_ceil = _quant_with_sb(sb_ceil)
+    q_ceil, dq_ceil = _quantize_with_exponent(scale_exp_ceil)
 
     if scale_mode is ScaleMode.CEIL:
-        q_best, dq_best, sb_best = q_ceil, dq_ceil, sb_ceil
+        q_best, dq_best, scale_exp_best = q_ceil, dq_ceil, scale_exp_ceil
         num_lower = 0
     elif scale_mode is ScaleMode.MSE:
-        sb_low = (sb_ceil - 1.0).clamp(0.0, E8M0_MAX_FINITE_CODE)
-        q_low, dq_low = _quant_with_sb(sb_low)
+        scale_exp_low = (scale_exp_ceil - 1.0).clamp(0.0, E8M0_MAX_FINITE_CODE)
+        q_low, dq_low = _quantize_with_exponent(scale_exp_low)
         err_ceil = (x_blocked - dq_ceil).square().sum(dim=-1)
         err_low = (x_blocked - dq_low).square().sum(dim=-1)
         use_low = err_low < err_ceil
         num_lower = int(use_low.sum().item())
-        sb_best = torch.where(use_low, sb_low, sb_ceil)
+        scale_exp_best = torch.where(use_low, scale_exp_low, scale_exp_ceil)
         q_best = torch.where(use_low.unsqueeze(-1), q_low, q_ceil)
         dq_best = torch.where(use_low.unsqueeze(-1), dq_low, dq_ceil)
     else:
@@ -231,7 +319,7 @@ def quantize_tensor_mxfp8(
     max_abs_err = float(diff.abs().amax().item())
 
     q_weight = q_best.view(m, k).contiguous()
-    scales = sb_best.to(MXFP8_SCALE_DTYPE).view(m, num_blocks).contiguous()
+    scales = scale_exp_best.to(MXFP8_SCALE_DTYPE).view(m, num_blocks).contiguous()
     stats = QuantizationStats(
         sq_err=sq_err,
         sq_norm=sq_norm,
@@ -255,23 +343,9 @@ def dequantize_mxfp8(q_weight: torch.Tensor, scales: torch.Tensor) -> torch.Tens
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
-        while chunk := f.read(_IO_CHUNK_BYTES):
+        while chunk := f.read(_HASH_CHUNK_BYTES):
             h.update(chunk)
     return h.hexdigest()
-
-
-def _download_file(src_url: str, local_path: Path) -> None:
-    fs, path = filesystem_for(src_url)
-    with fs.open(path, "rb") as rf, local_path.open("wb") as wf:
-        while chunk := rf.read(_IO_CHUNK_BYTES):
-            wf.write(chunk)
-
-
-def _upload_file(local_path: Path, dst_url: str) -> None:
-    fs, path = filesystem_for(dst_url)
-    with local_path.open("rb") as rf, fs.open(path, "wb") as wf:
-        while chunk := rf.read(_IO_CHUNK_BYTES):
-            wf.write(chunk)
 
 
 def _exists_with_size(url: str, expected_size: int | None = None) -> bool:
@@ -296,34 +370,6 @@ def _write_json(url: str, payload: dict[str, Any]) -> None:
         f.write((json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
-def _empty_family_aggregate() -> dict[str, float]:
-    return {
-        "sq_err": 0.0,
-        "sq_norm": 0.0,
-        "max_abs_err": 0.0,
-        "num_elements": 0.0,
-        "num_lower_scale_blocks": 0.0,
-        "num_blocks": 0.0,
-        "num_tensors": 0.0,
-    }
-
-
-def _accumulate_stats(agg: dict[str, float], stats: dict[str, float] | QuantizationStats) -> None:
-    if isinstance(stats, QuantizationStats):
-        values = dataclasses.asdict(stats)
-        num_tensors = 1.0
-    else:
-        values = stats
-        num_tensors = stats["num_tensors"]
-    agg["sq_err"] += values["sq_err"]
-    agg["sq_norm"] += values["sq_norm"]
-    agg["max_abs_err"] = max(agg["max_abs_err"], values["max_abs_err"])
-    agg["num_elements"] += values["num_elements"]
-    agg["num_lower_scale_blocks"] += values["num_lower_scale_blocks"]
-    agg["num_blocks"] += values["num_blocks"]
-    agg["num_tensors"] += num_tensors
-
-
 def process_shard(
     shard_name: str,
     src_dir: str,
@@ -332,17 +378,17 @@ def process_shard(
     scale_mode: ScaleMode,
     scope: QuantizationScope,
     tmp_dir: Path,
-) -> dict[str, Any]:
+) -> ShardResult:
     """Download, quantize on ``device``, upload, and return shard metadata and stats."""
     stats_url = prefix_join(dst_dir, f"_quant_stats/{shard_name}.json")
     dst_shard_url = prefix_join(dst_dir, shard_name)
 
     if _exists_with_size(stats_url):
-        cached = _read_json(stats_url)
+        cached = ShardResult.from_dict(_read_json(stats_url))
         if (
-            cached.get("scope") == scope.value
-            and cached.get("scale_mode") == scale_mode.value
-            and _exists_with_size(dst_shard_url, cached.get("dst_file_bytes"))
+            cached.scope is scope
+            and cached.scale_mode is scale_mode
+            and _exists_with_size(dst_shard_url, cached.dst_file_bytes)
         ):
             logger.info("Skipping already completed shard %s", shard_name)
             return cached
@@ -351,13 +397,13 @@ def process_shard(
     local_in = tmp_dir / f"in_{shard_name}"
     local_out = tmp_dir / f"out_{shard_name}"
     try:
-        _download_file(prefix_join(src_dir, shard_name), local_in)
+        copy_storage_file(prefix_join(src_dir, shard_name), str(local_in))
         t_dl = time.monotonic() - t0
         src_file_bytes = local_in.stat().st_size
 
         tensors = load_file(str(local_in), device="cpu")
         out_tensors: dict[str, torch.Tensor] = {}
-        family_stats: dict[str, dict[str, float]] = {}
+        family_stats: dict[str, QuantizationStats] = {}
         tensor_bytes_total = 0
         quantized_count = 0
         kept_count = 0
@@ -375,7 +421,8 @@ def process_shard(
                 tensor_bytes_total += q_w_cpu.numel() * q_w_cpu.element_size()
                 tensor_bytes_total += scales_cpu.numel() * scales_cpu.element_size()
                 quantized_count += 1
-                _accumulate_stats(family_stats.setdefault(family, _empty_family_aggregate()), stats)
+                existing = family_stats.get(family)
+                family_stats[family] = stats if existing is None else existing.merge(stats)
             else:
                 out_tensors[name] = tensor
                 tensor_bytes_total += tensor.numel() * tensor.element_size()
@@ -388,23 +435,23 @@ def process_shard(
         save_file(out_tensors, str(local_out), metadata={"format": "pt"})
         dst_file_bytes = local_out.stat().st_size
         sha256 = _sha256_file(local_out)
-        _upload_file(local_out, dst_shard_url)
+        copy_storage_file(str(local_out), dst_shard_url)
         t_total = time.monotonic() - t0
 
-        result = {
-            "shard_name": shard_name,
-            "scope": scope.value,
-            "scale_mode": scale_mode.value,
-            "src_file_bytes": src_file_bytes,
-            "dst_file_bytes": dst_file_bytes,
-            "tensor_bytes_total": tensor_bytes_total,
-            "sha256": sha256,
-            "weight_keys": sorted(out_tensors.keys()),
-            "quantized_count": quantized_count,
-            "kept_count": kept_count,
-            "family_stats": family_stats,
-        }
-        _write_json(stats_url, result)
+        result = ShardResult(
+            shard_name=shard_name,
+            scope=scope,
+            scale_mode=scale_mode,
+            src_file_bytes=src_file_bytes,
+            dst_file_bytes=dst_file_bytes,
+            tensor_bytes_total=tensor_bytes_total,
+            sha256=sha256,
+            weight_keys=tuple(sorted(out_tensors.keys())),
+            quantized_count=quantized_count,
+            kept_count=kept_count,
+            family_stats=family_stats,
+        )
+        _write_json(stats_url, result.to_dict())
         logger.info(
             "Shard %s done in %.1fs (dl=%.1fs quant=%.1fs): %.2f GB -> %.2f GB (%d quant, %d kept)",
             shard_name,
@@ -431,7 +478,7 @@ def _worker_main(
     scale_mode: ScaleMode,
     scope: QuantizationScope,
     use_cuda: bool,
-    result_queue: Any,
+    result_queue: MpQueue[_WorkerMessage],
 ) -> None:
     try:
         device = torch.device(f"cuda:{worker_idx}") if use_cuda else torch.device("cpu")
@@ -440,8 +487,7 @@ def _worker_main(
         with tempfile.TemporaryDirectory(prefix=f"mxfp8_w{worker_idx}_") as tmp:
             tmp_dir = Path(tmp)
             results = [
-                process_shard(shard_name, src_dir, dst_dir, device, scale_mode, scope, tmp_dir)
-                for shard_name in shards
+                process_shard(shard_name, src_dir, dst_dir, device, scale_mode, scope, tmp_dir) for shard_name in shards
             ]
             result_queue.put(("ok", worker_idx, results))
     except Exception:
@@ -449,138 +495,121 @@ def _worker_main(
         raise
 
 
-def quantize_checkpoint(
+def _run_shard_workers(
+    all_shards: list[str],
     src_dir: str,
     dst_dir: str,
     *,
-    scope: QuantizationScope = QuantizationScope.EXPERTS_ONLY,
-    scale_mode: ScaleMode = ScaleMode.MSE,
-    num_workers: int | None = None,
-    max_shards: int | None = None,
-) -> dict[str, Any]:
-    """Quantize a sharded BF16 GrugMoE checkpoint into a compressed-tensors MXFP8 checkpoint."""
-    t_start = time.monotonic()
-    src_fs, src_path = filesystem_for(src_dir)
-    dst_fs, dst_path = filesystem_for(dst_dir)
-    dst_fs.makedirs(dst_path, exist_ok=True)
-    dst_fs.makedirs(prefix_join(dst_path, "_quant_stats"), exist_ok=True)
-
-    index = _read_json(prefix_join(src_dir, "model.safetensors.index.json"))
-    all_shards = sorted(set(index["weight_map"].values()))
-    if max_shards is not None:
-        all_shards = all_shards[:max_shards]
-
-    use_cuda = torch.cuda.is_available()
-    if num_workers is None:
-        num_workers = torch.cuda.device_count() if use_cuda else 1
-    num_workers = max(1, min(num_workers, len(all_shards)))
-    logger.info(
-        "Quantizing %d shards from %s -> %s (scope=%s, scale_mode=%s, workers=%d, cuda=%s)",
-        len(all_shards),
-        src_dir,
-        dst_dir,
-        scope.value,
-        scale_mode.value,
-        num_workers,
-        use_cuda,
-    )
-
-    shard_results: list[dict[str, Any]] = []
+    scope: QuantizationScope,
+    scale_mode: ScaleMode,
+    num_workers: int,
+    use_cuda: bool,
+) -> list[ShardResult]:
     if num_workers == 1:
         device = torch.device("cuda:0") if use_cuda else torch.device("cpu")
         with tempfile.TemporaryDirectory(prefix="mxfp8_w0_") as tmp:
             tmp_dir = Path(tmp)
-            for shard_name in all_shards:
-                shard_results.append(process_shard(shard_name, src_dir, dst_dir, device, scale_mode, scope, tmp_dir))
-    else:
-        ctx = mp.get_context("spawn")
-        q = ctx.Queue()
-        buckets: list[list[str]] = [[] for _ in range(num_workers)]
-        for i, shard_name in enumerate(all_shards):
-            buckets[i % num_workers].append(shard_name)
-        procs = []
-        for w in range(num_workers):
-            p = ctx.Process(
-                target=_worker_main,
-                args=(w, buckets[w], src_dir, dst_dir, scale_mode, scope, use_cuda, q),
-                name=f"gpu-worker-{w}",
-            )
-            p.start()
-            procs.append(p)
-        for _ in range(num_workers):
-            status, w_idx, payload = q.get()
-            if status != "ok":
-                for p in procs:
-                    p.terminate()
-                raise RuntimeError(f"Worker gpu-worker-{w_idx} failed:\n{payload}")
-            shard_results.extend(payload)
-        for p in procs:
-            p.join()
-            if p.exitcode != 0:
-                raise RuntimeError(f"Worker {p.name} exited with code {p.exitcode}")
+            return [
+                process_shard(shard_name, src_dir, dst_dir, device, scale_mode, scope, tmp_dir)
+                for shard_name in all_shards
+            ]
 
-    shard_results.sort(key=lambda r: r["shard_name"])
+    ctx = mp.get_context("spawn")
+    result_queue: MpQueue[_WorkerMessage] = ctx.Queue()
+    buckets: list[list[str]] = [[] for _ in range(num_workers)]
+    for i, shard_name in enumerate(all_shards):
+        buckets[i % num_workers].append(shard_name)
 
-    new_weight_map: dict[str, str] = {}
-    total_tensor_bytes = 0
-    total_src_bytes = 0
-    total_dst_bytes = 0
-    agg_families: dict[str, dict[str, float]] = {}
+    procs = []
+    for worker_idx in range(num_workers):
+        proc = ctx.Process(
+            target=_worker_main,
+            args=(worker_idx, buckets[worker_idx], src_dir, dst_dir, scale_mode, scope, use_cuda, result_queue),
+            name=f"gpu-worker-{worker_idx}",
+        )
+        proc.start()
+        procs.append(proc)
 
-    for r in shard_results:
-        shard_name = r["shard_name"]
-        for key in r["weight_keys"]:
-            new_weight_map[key] = shard_name
-        total_tensor_bytes += int(r["tensor_bytes_total"])
-        total_src_bytes += int(r["src_file_bytes"])
-        total_dst_bytes += int(r["dst_file_bytes"])
-        for fam, st in r["family_stats"].items():
-            _accumulate_stats(agg_families.setdefault(fam, _empty_family_aggregate()), st)
+    shard_results: list[ShardResult] = []
+    for _ in range(num_workers):
+        status, worker_idx, payload = result_queue.get()
+        if status != "ok" or isinstance(payload, str):
+            for proc in procs:
+                proc.terminate()
+            raise RuntimeError(f"Worker gpu-worker-{worker_idx} failed:\n{payload}")
+        shard_results.extend(payload)
 
-    family_summary: dict[str, dict[str, float]] = {}
-    for fam, a in sorted(agg_families.items()):
-        rel_l2 = math.sqrt(a["sq_err"] / max(a["sq_norm"], 1e-30))
-        snr_db = 10.0 * math.log10(max(a["sq_norm"], 1e-30) / max(a["sq_err"], 1e-30))
-        rmse = math.sqrt(a["sq_err"] / max(a["num_elements"], 1.0))
-        lower_frac = a["num_lower_scale_blocks"] / max(a["num_blocks"], 1.0)
-        family_summary[fam] = {
-            "num_tensors": int(a["num_tensors"]),
-            "num_elements": int(a["num_elements"]),
-            "rmse": rmse,
-            "rel_l2_error": rel_l2,
-            "snr_db": snr_db,
-            "max_abs_err": a["max_abs_err"],
-            "lower_scale_block_frac": lower_frac,
+    for proc in procs:
+        proc.join()
+        if proc.exitcode != 0:
+            raise RuntimeError(f"Worker {proc.name} exited with code {proc.exitcode}")
+    return shard_results
+
+
+def _summarize_families(shard_results: list[ShardResult]) -> dict[str, dict[str, float | int]]:
+    agg_families: dict[str, QuantizationStats] = {}
+    for result in shard_results:
+        for family, stats in result.family_stats.items():
+            existing = agg_families.get(family)
+            agg_families[family] = stats if existing is None else existing.merge(stats)
+
+    summary: dict[str, dict[str, float | int]] = {}
+    for family, agg in sorted(agg_families.items()):
+        sq_norm = max(agg.sq_norm, _ZERO_DIVISION_FLOOR)
+        sq_err = max(agg.sq_err, _ZERO_DIVISION_FLOOR)
+        summary[family] = {
+            "num_tensors": agg.num_tensors,
+            "num_elements": agg.num_elements,
+            "rmse": math.sqrt(agg.sq_err / max(agg.num_elements, 1)),
+            "rel_l2_error": math.sqrt(agg.sq_err / sq_norm),
+            "snr_db": 10.0 * math.log10(sq_norm / sq_err),
+            "max_abs_err": agg.max_abs_err,
+            "lower_scale_block_frac": agg.num_lower_scale_blocks / max(agg.num_blocks, 1),
         }
+    return summary
 
-    new_index = {
-        "metadata": {"total_size": total_tensor_bytes},
-        "weight_map": new_weight_map,
-    }
-    _write_json(prefix_join(dst_dir, "model.safetensors.index.json"), new_index)
+
+def _copy_auxiliary_files(src_dir: str, dst_dir: str) -> list[str]:
+    src_fs, src_path = filesystem_for(src_dir)
+    skip_names = {"config.json", "model.safetensors.index.json"}
+    copied: list[str] = []
+    for entry in src_fs.ls(src_path, detail=True):
+        if entry.get("type") == "directory":
+            continue
+        name = entry["name"].rstrip("/").rsplit("/", 1)[-1]
+        if name in skip_names or name.endswith(".safetensors") or name.startswith("."):
+            continue
+        copy_storage_file(prefix_join(src_dir, name), prefix_join(dst_dir, name))
+        copied.append(name)
+    return sorted(copied)
+
+
+def _write_checkpoint_metadata(
+    src_dir: str,
+    dst_dir: str,
+    shard_results: list[ShardResult],
+    *,
+    scope: QuantizationScope,
+    scale_mode: ScaleMode,
+    aux_files_copied: list[str],
+    elapsed: float,
+) -> dict[str, Any]:
+    new_weight_map = {key: result.shard_name for result in shard_results for key in result.weight_keys}
+    total_tensor_bytes = sum(result.tensor_bytes_total for result in shard_results)
+    total_src_bytes = sum(result.src_file_bytes for result in shard_results)
+    total_dst_bytes = sum(result.dst_file_bytes for result in shard_results)
+    family_summary = _summarize_families(shard_results)
+
+    _write_json(
+        prefix_join(dst_dir, "model.safetensors.index.json"),
+        {"metadata": {"total_size": total_tensor_bytes}, "weight_map": new_weight_map},
+    )
 
     cfg = _read_json(prefix_join(src_dir, "config.json"))
     cfg["quantization_config"] = build_quantization_config(scope=scope)
     _write_json(prefix_join(dst_dir, "config.json"), cfg)
 
-    entries = src_fs.ls(src_path, detail=True)
-    skip_names = {"config.json", "model.safetensors.index.json"}
-    aux_copied: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="mxfp8_aux_") as tmp:
-        tmp_dir = Path(tmp)
-        for entry in entries:
-            if entry.get("type") == "directory":
-                continue
-            name = entry["name"].rstrip("/").rsplit("/", 1)[-1]
-            if name in skip_names or name.endswith(".safetensors") or name.startswith("."):
-                continue
-            local_aux = tmp_dir / name
-            _download_file(prefix_join(src_dir, name), local_aux)
-            _upload_file(local_aux, prefix_join(dst_dir, name))
-            aux_copied.append(name)
-
-    elapsed = time.monotonic() - t_start
-    manifest = {
+    manifest: dict[str, Any] = {
         "source": src_dir,
         "destination": dst_dir,
         "format": "compressed-tensors-mxfp8",
@@ -594,28 +623,86 @@ def quantize_checkpoint(
         "total_dst_bytes": total_dst_bytes,
         "compression_ratio": total_src_bytes / max(total_dst_bytes, 1),
         "elapsed_seconds": elapsed,
-        "aux_files_copied": sorted(aux_copied),
+        "aux_files_copied": aux_files_copied,
         "family_summary": family_summary,
         "shards": [
             {
-                "shard_name": r["shard_name"],
-                "dst_file_bytes": r["dst_file_bytes"],
-                "sha256": r["sha256"],
-                "quantized_count": r["quantized_count"],
-                "kept_count": r["kept_count"],
+                "shard_name": result.shard_name,
+                "dst_file_bytes": result.dst_file_bytes,
+                "sha256": result.sha256,
+                "quantized_count": result.quantized_count,
+                "kept_count": result.kept_count,
             }
-            for r in shard_results
+            for result in shard_results
         ],
     }
     _write_json(prefix_join(dst_dir, "mxfp8_quant_manifest.json"), manifest)
+    return manifest
+
+
+def quantize_checkpoint(
+    src_dir: str,
+    dst_dir: str,
+    *,
+    scope: QuantizationScope = QuantizationScope.EXPERTS_ONLY,
+    scale_mode: ScaleMode = ScaleMode.MSE,
+    num_workers: int | None = None,
+    max_shards: int | None = None,
+) -> dict[str, Any]:
+    """Quantize a sharded BF16 GrugMoE checkpoint into a compressed-tensors MXFP8 checkpoint."""
+    t_start = time.monotonic()
+    dst_fs, dst_path = filesystem_for(dst_dir)
+    dst_fs.makedirs(dst_path, exist_ok=True)
+    dst_fs.makedirs(prefix_join(dst_path, "_quant_stats"), exist_ok=True)
+
+    index = _read_json(prefix_join(src_dir, "model.safetensors.index.json"))
+    all_shards = sorted(set(index["weight_map"].values()))
+    if max_shards is not None:
+        all_shards = all_shards[:max_shards]
+
+    use_cuda = torch.cuda.is_available()
+    worker_count = torch.cuda.device_count() if (num_workers is None and use_cuda) else (num_workers or 1)
+    worker_count = max(1, min(worker_count, len(all_shards)))
+    logger.info(
+        "Quantizing %d shards from %s -> %s (scope=%s, scale_mode=%s, workers=%d, cuda=%s)",
+        len(all_shards),
+        src_dir,
+        dst_dir,
+        scope.value,
+        scale_mode.value,
+        worker_count,
+        use_cuda,
+    )
+
+    shard_results = _run_shard_workers(
+        all_shards,
+        src_dir,
+        dst_dir,
+        scope=scope,
+        scale_mode=scale_mode,
+        num_workers=worker_count,
+        use_cuda=use_cuda,
+    )
+    shard_results.sort(key=lambda result: result.shard_name)
+    aux_files = _copy_auxiliary_files(src_dir, dst_dir)
+    elapsed = time.monotonic() - t_start
+    manifest = _write_checkpoint_metadata(
+        src_dir,
+        dst_dir,
+        shard_results,
+        scope=scope,
+        scale_mode=scale_mode,
+        aux_files_copied=aux_files,
+        elapsed=elapsed,
+    )
     logger.info(
         "DONE in %.1fs: %d shards, %.2f GB -> %.2f GB (%.2fx). Family SNR (dB): %s",
         elapsed,
         len(shard_results),
-        total_src_bytes / 1e9,
-        total_dst_bytes / 1e9,
+        manifest["total_src_bytes"] / 1e9,
+        manifest["total_dst_bytes"] / 1e9,
         manifest["compression_ratio"],
-        {k: round(v["snr_db"], 2) for k, v in family_summary.items()},
+        {k: round(float(v["snr_db"]), 2) for k, v in manifest["family_summary"].items()},
     )
     return manifest
 

@@ -11,8 +11,6 @@ from pathlib import Path
 
 import pytest
 import torch
-from safetensors.torch import load_file, save_file
-
 from marin.export.mxfp8 import (
     E8M0_EXPONENT_BIAS,
     FP8_E4M3_MAX,
@@ -25,6 +23,7 @@ from marin.export.mxfp8 import (
     quantize_checkpoint,
     quantize_tensor_mxfp8,
 )
+from safetensors.torch import load_file, save_file
 
 
 def _matches_compressed_tensors_ignore(module_name: str, ignore_rules: list[str]) -> bool:
@@ -44,7 +43,7 @@ def test_mxfp8_quantize_dequantize_round_trip_and_mse_scale_selection() -> None:
     # Include an all-zero block to confirm no NaN/Inf from zero amax.
     weight[10, :MXFP8_BLOCK_SIZE] = 0.0
 
-    q_ceil, s_ceil, stats_ceil = quantize_tensor_mxfp8(weight, scale_mode=ScaleMode.CEIL)
+    _, _, stats_ceil = quantize_tensor_mxfp8(weight, scale_mode=ScaleMode.CEIL)
     q_mse, s_mse, stats_mse = quantize_tensor_mxfp8(weight, scale_mode=ScaleMode.MSE)
 
     assert q_mse.dtype == torch.float8_e4m3fn
@@ -139,9 +138,9 @@ def test_mxfp8_ignore_list_matches_kept_linear_tensors_by_scope(scope: Quantizat
         should_quant, _ = classify_tensor(tensor_name, scope=scope)
         module_name = tensor_name.removesuffix(".weight")
         is_ignored = _matches_compressed_tensors_ignore(module_name, ignore_rules)
-        assert is_ignored != should_quant, (
-            f"Mismatch for {tensor_name} under {scope}: should_quant={should_quant}, ignored={is_ignored}"
-        )
+        assert (
+            is_ignored != should_quant
+        ), f"Mismatch for {tensor_name} under {scope}: should_quant={should_quant}, ignored={is_ignored}"
 
     for tensor_name in non_linear_weights:
         should_quant, _ = classify_tensor(tensor_name, scope=scope)
@@ -212,7 +211,9 @@ def test_mxfp8_quantize_checkpoint_experts_only_and_scope_resume(tmp_path: Path)
     out_s1 = load_file(str(dst / "model-00001-of-00002.safetensors"))
     out_s2 = load_file(str(dst / "model-00002-of-00002.safetensors"))
     # Dense linear weights stay bit-identical BF16 under EXPERTS_ONLY.
-    assert torch.equal(out_s1["model.layers.0.self_attn.q_proj.weight"], shard1["model.layers.0.self_attn.q_proj.weight"])
+    assert torch.equal(
+        out_s1["model.layers.0.self_attn.q_proj.weight"], shard1["model.layers.0.self_attn.q_proj.weight"]
+    )
     assert torch.equal(
         out_s2["model.layers.0.shared_experts.0.gate_proj.weight"],
         shard2["model.layers.0.shared_experts.0.gate_proj.weight"],
