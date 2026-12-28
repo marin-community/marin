@@ -62,6 +62,11 @@ ACTIVATIONS: dict[str, Callable[[jax.Array], jax.Array]] = {
     "cauchy": lambda x: 1.0 / (1.0 + jnp.square(x)),
     "triangle": lambda x: jax.nn.relu(1.0 - jnp.abs(x)),
     "softmax": lambda x: jax.nn.softmax(x, axis=-1) * x.shape[-1],
+    "gauss_c1": lambda x: jnp.exp(-jnp.square(x - 1.0)),
+    "gauss_c2": lambda x: jnp.exp(-jnp.square(x - 2.0)),
+    "mix_relu2_gauss": lambda x: jnp.concatenate(
+        [jnp.square(jax.nn.relu(x[..., : x.shape[-1] // 2])), jnp.exp(-jnp.square(x[..., x.shape[-1] // 2 :]))], axis=-1
+    ),
     "topk8": lambda x: jnp.where(x >= jax.lax.top_k(x, max(1, x.shape[-1] // 8))[0][..., -1:], jax.nn.relu(x), 0.0),
 }
 LEARNING_RATES = (1e-3, 3e-3, 1e-2, 3e-2, 1e-1)
@@ -423,6 +428,10 @@ def sweep_specs(name: str) -> list[Spec]:
             for a in ("gauss", "sech2")
             for d, h, c in ((4, 128, 16), (16, 256, 16), (64, 32, 16), (64, 512, 16), (64, 128, 2), (64, 128, 256))
         ]
+    if name == "bump_nobias":
+        # Bias-free hidden layers, as in the LM's experts: a centered bump can only carve slabs through the origin.
+        acts = ("relu", "relu2", "gauss", "gauss_c1", "gauss_c2", "sech2", "mix_relu2_gauss")
+        return [dataclasses.replace(base, act=a, bias=bias) for a in acts for bias in (False, True)]
     if name == "smoke":
         return [dataclasses.replace(base, hidden=16, steps=2000)]
     raise ValueError(f"unknown sweep {name}")
