@@ -37,7 +37,7 @@ from experiments.marin_tokenizer import marin_tokenizer
 
 logger = logging.getLogger(__name__)
 
-SAMPLE_VERSION = "2026.12.28"
+SAMPLE_VERSION = "2026.12.28.1"
 SAMPLE_PATH = "raw/pretrainbench-sample"
 SAMPLE_BYTES = 6_000_000_000
 SHARD_BYTES = 128_000_000
