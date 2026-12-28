@@ -44,23 +44,28 @@ def check_reasons(checks: list[CheckResult]) -> tuple[list[str], list[str]]:
     return rejected, repair
 
 
-def check_filter_status(checks: list[CheckResult]) -> tuple[str, list[str]] | None:
-    """The filter status and reasons a row's checks impose, or ``None`` when they impose none."""
+def check_outcome(checks: list[CheckResult]) -> tuple[Disposition, list[str]] | None:
+    """The one row-level outcome its checks impose: rejection wins over repair, otherwise none."""
     rejected, repair = check_reasons(checks)
     if rejected:
-        return Disposition.REJECT.value, rejected
+        return Disposition.REJECT, rejected
     if repair:
-        return Disposition.DEFER.value, repair
+        return Disposition.DEFER, repair
     return None
+
+
+def check_filter_status(checks: list[CheckResult]) -> tuple[str, list[str]] | None:
+    """The filter status and reasons a row's checks impose, or ``None`` when they impose none."""
+    outcome = check_outcome(checks)
+    return None if outcome is None else (outcome[0].value, outcome[1])
 
 
 def task_decision(task_id: str, checks: list[CheckResult], review: ReviewRecord, policy: FilterPolicy) -> Decision:
     """Separate quality decisions from incomplete review evidence."""
-    failed, repair = check_reasons(checks)
-    if failed:
-        return Decision(task_id=task_id, disposition=Disposition.REJECT, reasons=failed)
-    if repair:
-        return Decision(task_id=task_id, disposition=Disposition.DEFER, reasons=repair)
+    outcome = check_outcome(checks)
+    if outcome is not None:
+        disposition, reasons = outcome
+        return Decision(task_id=task_id, disposition=disposition, reasons=reasons)
     if review.status != ReviewStatus.REVIEWED or review.verdict is None:
         return Decision(task_id=task_id, disposition=Disposition.DEFER, reasons=[f"review:{review.status}"])
     verdict = review.verdict

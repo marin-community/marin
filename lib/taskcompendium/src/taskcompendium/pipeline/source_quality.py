@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import NoGrader, ScriptGrader, VerifyitGrader, grader_environment
-from taskcompendium.pipeline.filtering import check_disposition
+from taskcompendium.pipeline.filtering import check_outcome
 from taskcompendium.pipeline.models import (
     Confidence,
     Disposition,
@@ -111,12 +111,10 @@ def quality_exclusion(audit: TaskAudit) -> str | None:
         return f"normalization:{audit.normalization_rejection.kind}"
     # A failed preparation check is a source defect, whatever decision it produced;
     # other decisions (duplicates, unsupported conversions) are neutral exclusions.
-    rejected = [check.check for check in audit.checks if check_disposition(check) is Disposition.REJECT]
-    if rejected:
-        return "check:failed"
-    repair = [check.check for check in audit.checks if check_disposition(check) is Disposition.DEFER]
-    if repair:
-        return f"check:{min(repair)}:repair"
+    outcome = check_outcome(audit.checks)
+    if outcome is not None:
+        disposition, reasons = outcome
+        return "check:failed" if disposition is Disposition.REJECT else f"{reasons[0]}:repair"
     if audit.decision is not None:
         return audit.decision.reasons[0]
     return None

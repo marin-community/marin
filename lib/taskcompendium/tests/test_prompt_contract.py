@@ -161,14 +161,16 @@ def test_the_runtime_written_answer_file_is_not_a_solver_output():
     assert contract.status is ContractStatus.PASS
 
 
-def test_a_join_names_the_file_it_reads_in_one_fixed_directory():
-    script = b'from pathlib import Path\nprint((Path("/workspace") / "solution.sql").read_text())\n'
-    contract = prompt_contract(script_task(SQL_PROMPT, script))
-    assert [item.value for item in contract.missing] == [SQL_PATH]
-
-
-def test_a_directory_variable_join_names_the_file_it_reads():
-    script = b'from pathlib import Path\nbase = Path("/workspace")\nprint((base / "solution.sql").read_text())\n'
+@pytest.mark.parametrize(
+    "script",
+    [
+        b'from pathlib import Path\nprint((Path("/workspace") / "solution.sql").read_text())\n',
+        b'from pathlib import Path\nbase = Path("/workspace")\nprint((base / "solution.sql").read_text())\n',
+        b'import os\nprint(open(os.path.join("/workspace", "solution.sql")).read())\n',
+    ],
+    ids=["inline", "directory-variable", "os-path-join"],
+)
+def test_a_join_names_the_file_it_reads_in_one_fixed_directory(script):
     contract = prompt_contract(script_task(SQL_PROMPT, script))
     assert [item.value for item in contract.missing] == [SQL_PATH]
 
@@ -278,25 +280,18 @@ def test_a_declared_json_schema_requires_its_required_keys():
     assert prompt_contract(named).status is ContractStatus.PASS
 
 
-def test_a_declared_xml_element_contract_requires_its_names():
-    spec = XmlElementsSpec(required=("route", "cost"))
-    assert prompt_contract(verifyit_task("Plan the trip.", spec)).status is ContractStatus.FAIL
-    named = verifyit_task("Wrap the plan in <route> and <cost> elements.", spec)
-    assert prompt_contract(named).status is ContractStatus.PASS
-
-
-def test_a_declared_csv_contract_requires_its_columns():
-    spec = CsvColumnsSpec(required=("name", "score"))
-    assert prompt_contract(verifyit_task("Score every entry.", spec)).status is ContractStatus.FAIL
-    named = verifyit_task("Return CSV with name and score columns.", spec)
-    assert prompt_contract(named).status is ContractStatus.PASS
-
-
-def test_a_boxed_math_profile_requires_a_boxed_answer_marker():
-    spec = MathSpec(expected="2", profile=MathProfile.BOXED)
-    assert prompt_contract(verifyit_task("How many apples?", spec)).status is ContractStatus.FAIL
-    named = verifyit_task("How many apples? Put the number in \\boxed{}.", spec)
-    assert prompt_contract(named).status is ContractStatus.PASS
+@pytest.mark.parametrize(
+    ("spec", "unnamed", "named"),
+    [
+        (XmlElementsSpec(required=("route", "cost")), "Plan the trip.", "Wrap the plan in <route> and <cost>."),
+        (CsvColumnsSpec(required=("name", "score")), "Score every entry.", "Return CSV with name and score columns."),
+        (MathSpec(expected="2", profile=MathProfile.BOXED), "How many apples?", "Put the count in \\boxed{}."),
+    ],
+    ids=["xml-elements", "csv-columns", "boxed-math"],
+)
+def test_a_declared_answer_contract_requires_what_the_spec_names(spec, unnamed, named):
+    assert prompt_contract(verifyit_task(unnamed, spec)).status is ContractStatus.FAIL
+    assert prompt_contract(verifyit_task(named, spec)).status is ContractStatus.PASS
 
 
 def test_a_pytest_grader_without_a_candidate_module_is_undecidable():

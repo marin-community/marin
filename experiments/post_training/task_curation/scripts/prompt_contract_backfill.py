@@ -26,12 +26,15 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.models import ScriptGrader, TaskSpec, VerifyitGrader
+from taskcompendium.pipeline.models import PROMPT_CONTRACT_CHECK
 from taskcompendium.pipeline.prompt_contract import (
     DYNAMIC_PATH,
     DYNAMIC_READ,
+    QC_CRITERION,
     ContractStatus,
     PromptContract,
     prompt_contract,
+    readable_text,
 )
 from taskcompendium.runtime.resources import resource_bytes
 
@@ -55,6 +58,16 @@ class RowResult:
     task_id: str
     status: str
     detail: str
+
+
+@dataclass(frozen=True)
+class CatalogRow:
+    """One live Atlas catalog row the scan covers."""
+
+    source_id: str
+    uri: str | None
+    declared_count: int | None
+    parent_source_id: str | None
 
 
 @dataclass
@@ -99,20 +112,20 @@ class SourceResult:
         return payload
 
 
-def read_sources(path: str) -> list[tuple[str, str | None, int | None, str | None]]:
+def read_sources(path: str) -> list[CatalogRow]:
     """Read the staged catalog rows: ``[source_id, final_tasks_uri, final_task_count, parent]``."""
     with open(path) as handle:
-        rows = [tuple(row) for row in json.load(handle)]
-    unique = {(row[0], row[1]): row for row in rows}
+        rows = [CatalogRow(*row) for row in json.load(handle)]
+    unique = {(row.source_id, row.uri): row for row in rows}
     if len(unique) != len(rows):
         raise SystemExit("The staged catalog rows repeat a source")
     return [unique[key] for key in sorted(unique, key=lambda key: (key[0], key[1] or ""))]
 
 
-def check_source(source: tuple[str, str | None, int | None, str | None], limit: int) -> SourceResult:
+def check_source(source: CatalogRow, limit: int) -> SourceResult:
     """Check the first ``limit`` retained rows of one source's task payload."""
-    source_id, uri, declared_count, parent_source_id = source
-    result = SourceResult(source_id, parent_source_id, uri, declared_count)
+    result = SourceResult(source.source_id, source.parent_source_id, source.uri, source.declared_count)
+    uri = source.uri
     if uri is None:
         return result
     try:
@@ -228,10 +241,10 @@ def _example(result: SourceResult, attribute: str) -> str:
     return " <br> ".join(f"`{row.task_id}`: {row.detail}" for row in rows) or "—"
 
 
-def dump_programs(sources: list[tuple[str, str | None, int | None, str | None]]) -> None:
+def dump_programs(sources: list[CatalogRow]) -> None:
     """Print one row's task text and grader programs so path extraction can be calibrated."""
     for source in sources:
-        source_id, uri, _declared, _parent = source
+        source_id, uri = source.source_id, source.uri
         if uri is None:
             continue
         with StoragePath(uri).open("rb") as handle:
@@ -256,17 +269,8 @@ def dump_programs(sources: list[tuple[str, str | None, int | None, str | None]])
                         print(f"    DYNAMIC-LINE {line.strip()[:300]}", flush=True)
 
 
-def _program_text(resource) -> str:
-    try:
-        payload = resource_bytes(resource)
-    except Exception:
-        return ""
-    if b"\0" in payload or len(payload) > 200_000:
-        return ""
-    try:
-        return payload.decode()
-    except UnicodeDecodeError:
-        return ""
+def _program_text(verifier_file) -> str:
+    return readable_text(resource_bytes(verifier_file), 200_000)
 
 
 def hitlist_markdown(results: list[SourceResult], rows_per_source: int, generated: str) -> str:
@@ -298,8 +302,7 @@ def hitlist_markdown(results: list[SourceResult], rows_per_source: int, generate
         f"| rows undecided | {undecided_rows} |",
         "",
         "A failing source goes to Pending for repair; it is never Excluded for this check.",
-        "An undecided source is routed to the QC rubric item: "
-        '"does the prompt specify every output the grader needs?"',
+        "An undecided source is routed to the QC rubric item: " f'"{QC_CRITERION}"',
         "",
     ]
     for status, title in (
@@ -335,6 +338,57 @@ def hitlist_markdown(results: list[SourceResult], rows_per_source: int, generate
     return "\n".join(lines)
 
 
+def scan(
+    sources: list[CatalogRow], rows_per_source: int, workers: int, *, compact: bool, probe: bool
+) -> list[SourceResult]:
+    """Check every source concurrently, printing progress and any requested per-source evidence."""
+    results: list[SourceResult] = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for index, result in enumerate(pool.map(lambda source: check_source(source, rows_per_source), sources)):
+            results.append(result)
+            if compact or probe or index % 5 == 0:
+                print(
+                    f"[{index + 1}/{len(sources)}] {result.source_id}: {result.status} "
+                    f"rows={result.rows_checked} fail={result.failed_rows} unknown={result.undecided_rows} "
+                    f"error={result.error} groups={result.row_groups} bytes={result.decoded_bytes} "
+                    f"rss_mb={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f}",
+                    flush=True,
+                )
+                if probe:
+                    for row in result.failures:
+                        print(f"    FAIL {row.task_id}: {row.detail}", flush=True)
+                    for row in result.undecided:
+                        print(f"    UNKNOWN {row.task_id}: {row.detail}", flush=True)
+    return results
+
+
+def build_report(results: list[SourceResult], rows_per_source: int, generated: str, seconds: float) -> dict:
+    """Assemble the immutable report: totals, per-source evidence, and the rendered hit list."""
+    totals = Counter(result.status for result in results)
+    return {
+        "revision": REPORT_REVISION,
+        "generated_at": generated,
+        "check": PROMPT_CONTRACT_CHECK,
+        "rows_per_source": rows_per_source,
+        "seconds": round(seconds, 1),
+        "totals": {
+            "sources": len(results),
+            "pass": totals["pass"],
+            "fail": totals["fail"],
+            "unknown": totals["unknown"],
+            "no_payload": totals["no_payload"],
+            "legacy": totals["legacy"],
+            "oversized": totals["oversized"],
+            "unreadable": totals["unreadable"],
+            "rows_checked": sum(result.rows_checked for result in results),
+            "rows_fail": sum(result.failed_rows for result in results),
+            "rows_unknown": sum(result.undecided_rows for result in results),
+        },
+        "sources": [result.to_dict() for result in results],
+        "hitlist_markdown": hitlist_markdown(results, rows_per_source, generated),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", required=True, help="JSON file of catalog rows staged with --include")
@@ -353,57 +407,19 @@ def main() -> None:
     if arguments.limit_sources:
         sources = sources[: arguments.limit_sources]
     started = time.monotonic()
-    results: list[SourceResult] = []
-    with ThreadPoolExecutor(max_workers=arguments.workers) as pool:
-        for index, result in enumerate(
-            pool.map(lambda source: check_source(source, arguments.rows_per_source), sources)
-        ):
-            results.append(result)
-            if arguments.compact or arguments.probe or index % 5 == 0:
-                print(
-                    f"[{index + 1}/{len(sources)}] {result.source_id}: {result.status} "
-                    f"rows={result.rows_checked} fail={result.failed_rows} unknown={result.undecided_rows} "
-                    f"error={result.error} groups={result.row_groups} bytes={result.decoded_bytes} "
-                    f"rss_mb={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f}",
-                    flush=True,
-                )
-                if arguments.probe:
-                    for row in result.failures:
-                        print(f"    FAIL {row.task_id}: {row.detail}", flush=True)
-                    for row in result.undecided:
-                        print(f"    UNKNOWN {row.task_id}: {row.detail}", flush=True)
+    results = scan(
+        sources, arguments.rows_per_source, arguments.workers, compact=arguments.compact, probe=arguments.probe
+    )
     if arguments.dump_programs:
         dump_programs(sources)
-    generated = datetime.now(UTC).isoformat(timespec="seconds")
-    markdown = hitlist_markdown(results, arguments.rows_per_source, generated)
-    totals = Counter(result.status for result in results)
-    report = {
-        "revision": REPORT_REVISION,
-        "generated_at": generated,
-        "check": "prompt_contract",
-        "rows_per_source": arguments.rows_per_source,
-        "seconds": round(time.monotonic() - started, 1),
-        "totals": {
-            "sources": len(results),
-            "pass": totals["pass"],
-            "fail": totals["fail"],
-            "unknown": totals["unknown"],
-            "no_payload": totals["no_payload"],
-            "legacy": totals["legacy"],
-            "oversized": totals["oversized"],
-            "unreadable": totals["unreadable"],
-            "rows_checked": sum(result.rows_checked for result in results),
-            "rows_fail": sum(result.failed_rows for result in results),
-            "rows_unknown": sum(result.undecided_rows for result in results),
-        },
-        "sources": [result.to_dict() for result in results],
-        "hitlist_markdown": markdown,
-    }
+    report = build_report(
+        results, arguments.rows_per_source, datetime.now(UTC).isoformat(timespec="seconds"), time.monotonic() - started
+    )
     payload = json.dumps(report, ensure_ascii=False, indent=1, sort_keys=True).encode()
     StoragePath(arguments.report_uri).write_bytes(payload)
     print(f"Wrote {arguments.report_uri} ({len(payload)} bytes, {report['seconds']}s)", flush=True)
     print("=== HITLIST MARKDOWN START ===", flush=True)
-    print(markdown, flush=True)
+    print(report["hitlist_markdown"], flush=True)
     print("=== HITLIST MARKDOWN END ===", flush=True)
 
 

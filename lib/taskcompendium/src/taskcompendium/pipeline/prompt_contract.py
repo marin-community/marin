@@ -154,6 +154,8 @@ JOINED_PATH = re.compile(
 )
 JOINED_DIRECTORY = re.compile(r"\b([A-Za-z_]\w*)\s*/\s*[\"']([^\"'\n]+)[\"']")
 """Path-join shapes graders use to name one file in a fixed workspace directory."""
+SCHEMA_FORMATS = {SchemaFormat.JSON: "json", SchemaFormat.YAML: "yaml", SchemaFormat.TOML: "toml"}
+"""The answer format each declared schema format demands by name."""
 """The answer format each declared schema format demands by name."""
 
 
@@ -217,7 +219,8 @@ def _path_named(text: str, token: str) -> bool:
     return re.search(rf"(?<![\w./-]){re.escape(token)}(?![\w/])", text) is not None
 
 
-def _text(payload: bytes, limit: int) -> str:
+def readable_text(payload: bytes, limit: int) -> str:
+    """Decode bounded text a program or instruction can be read from; binary content reads empty."""
     if len(payload) > limit or b"\0" in payload:
         return ""
     try:
@@ -230,7 +233,7 @@ def solver_text(task: TaskSpec) -> str:
     """All text the solver can read: the conversation and its mounted text resources."""
     parts = [event.content for event in task.context.events if isinstance(event, TextMessage)]
     for resource in (*task.resources.all, *task.resources.worker):
-        content = _text(resource_bytes(resource), MAX_INSTRUCTION_CHARS)
+        content = readable_text(resource_bytes(resource), MAX_INSTRUCTION_CHARS)
         if content:
             parts.append(content)
     return "\n".join(parts)
@@ -239,7 +242,7 @@ def solver_text(task: TaskSpec) -> str:
 def _verifier_texts(task: TaskSpec) -> dict[str, str]:
     texts = {}
     for resource in task.resources.verifier:
-        content = _text(resource_bytes(resource), MAX_PROGRAM_CHARS)
+        content = readable_text(resource_bytes(resource), MAX_PROGRAM_CHARS)
         if content:
             texts[resource.path] = content
     return texts
@@ -407,13 +410,17 @@ def _path_requirement(path: str, origin: str, roots: tuple[str, ...]) -> OutputC
     return _requirement(OutputContractKind.WORKSPACE_PATH, path, origin, tuple(matches))
 
 
-def _declared_keys(payload: str) -> tuple[str, ...]:
+def _declared_keys(payload: str) -> tuple[str, ...] | None:
+    """The schema's required keys, or ``None`` when the schema itself is unreadable."""
     try:
         parsed = yaml.safe_load(payload)
     except yaml.YAMLError:
-        return ()
-    if not isinstance(parsed, dict) or not isinstance(required := parsed.get("required"), list):
-        return ()
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    required = parsed.get("required", [])
+    if not isinstance(required, list):
+        return None
     keys = tuple(str(key) for key in required if isinstance(key, str) and 0 < len(key) <= 40)
     return keys[:MAX_DECLARED_KEYS]
 
@@ -445,12 +452,15 @@ def _declared_spec_contracts(task: TaskSpec, texts: dict[str, str]) -> tuple[lis
             )
         )
         schema = _resolve_program(spec.schema, texts)
+        keys = () if schema is None else _declared_keys(texts[schema])
         if schema is None:
             unknown.append(f"the JSON schema {spec.schema} is not a readable verifier resource")
+        elif keys is None:
+            unknown.append(f"the JSON schema {spec.schema} declares no readable required keys")
         else:
             contracts.extend(
                 _requirement(OutputContractKind.ANSWER_FORMAT, f"schema key {key}", "verifyit json-schema", (key,))
-                for key in _declared_keys(texts[schema])
+                for key in keys
             )
     elif isinstance(spec, XmlElementsSpec):
         contracts.extend(

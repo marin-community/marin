@@ -31,7 +31,7 @@ from zephyr.writers import DEFAULT_TARGET_BUFFER_BYTES, write_jsonl_file
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.audit_schema import TASK_SCHEMA, audit_columns
 from taskcompendium.pipeline.execution_telemetry import PhaseTelemetry, execute_phase
-from taskcompendium.pipeline.filtering import check_reasons, task_decision
+from taskcompendium.pipeline.filtering import check_outcome, task_decision
 from taskcompendium.pipeline.models import (
     CheckResult,
     Decision,
@@ -183,11 +183,10 @@ def task_checks(task: TaskSpec) -> list[CheckResult]:
 
 
 def _with_checks(audit: TaskAudit, checks: list[CheckResult]) -> dict[str, Any]:
-    rejected, repair = check_reasons(checks)
-    reasons = rejected or repair
-    if not reasons:
+    outcome = check_outcome(checks)
+    if outcome is None:
         return audit.model_copy(update={"checks": checks}).model_dump(mode="json")
-    disposition = Disposition.REJECT if rejected else Disposition.DEFER
+    disposition, reasons = outcome
     return audit.model_copy(
         update={
             "checks": checks,

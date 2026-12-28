@@ -309,9 +309,6 @@ runtime's own files (the captured answer, the conversation transcript,
 `judge.toml`, verifier resources under `/tests`) and any file the task mounts or
 its setup commands install are inputs, not solver outputs.
 
-Taskforge's submission-bound validation shares this extractor, so a prepared task
-and an ingested Atlas row answer the same question from one implementation.
-
 A row whose required output no visible text names reports `FAIL` and is deferred
 for repair; the source stays `Pending` and is never `Excluded` for this stage,
 because the repair is a prompt or converter edit rather than a source-quality
