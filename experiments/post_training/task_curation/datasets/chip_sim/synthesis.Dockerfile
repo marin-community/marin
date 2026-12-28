@@ -26,7 +26,7 @@ RUN uv pip install --system --no-cache click \
     && cd /tmp/sby-smoke \
     && printf 'module smoke(input clk, input a);\n`ifdef FORMAL\nalways @(posedge clk) assert(a == a);\n`endif\nendmodule\n' \
       > smoke.sv \
-    && printf '[options]\nmode prove\ndepth 1\n[engines]\nsmtbmc\n[files]\nsmoke.sv\n[script]\nread -formal /tmp/sby-smoke/smoke.sv\nprep -top smoke\n' \
+    && printf '[options]\nmode prove\ndepth 1\n[engines]\nsmtbmc z3\n[files]\nsmoke.sv\n[script]\nread -formal /tmp/sby-smoke/smoke.sv\nprep -top smoke\n' \
       > smoke.sby \
     && sby -f smoke.sby \
     && rm -rf /tmp/sby-smoke
