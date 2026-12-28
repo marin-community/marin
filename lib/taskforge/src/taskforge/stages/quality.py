@@ -1,0 +1,299 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Inspect the submitted task and its solver-visible content without runtime effects."""
+
+import re
+import unicodedata
+from collections.abc import Sequence
+from decimal import Decimal
+from pathlib import PurePosixPath
+
+from taskcompendium.grading import answer_submission
+from taskcompendium.grading_result import Outcome
+from taskcompendium.models import (
+    CONVERSATION_ANSWERS,
+    AssistantToolCalls,
+    ConversationTrace,
+    GradingAttempt,
+    ScriptGrader,
+    SubmissionFailure,
+    TaskSpec,
+    TextMessage,
+    ToolResult,
+    VerifyitGrader,
+    judge_spec,
+    verifyit_spec,
+)
+from taskcompendium.runtime.resources import resource_bytes
+from verifyit.spec import McqSpec, ScriptSpec
+
+from taskforge.model.controls import ControlKind
+from taskforge.model.quality import (
+    ChoiceObservation,
+    QualityCheck,
+    QualityFinding,
+    QualityResult,
+    QualityStatus,
+    TaskQuality,
+)
+from taskforge.model.review import ControlResult
+from taskforge.model.workpiece import Submission
+
+CANONICAL_REPLY = "solution/answer.txt"
+MIN_LEAK_WORDS = 7
+ANSWER_NGRAM_WORDS = 13
+MAX_FINDINGS = 20
+EVAL_CUES = re.compile(
+    r"\b(?:self[- ]contained|everything (?:you need|needed) is (?:here|in (?:this|the) (?:message|prompt))"
+    r"|this (?:is|serves as) (?:a |an )?(?:test|exercise|benchmark|control|evaluation)"
+    r"|you (?:will|are going to|are being) (?:be )?(?:graded|scored|evaluated|tested)"
+    r"|(?:the|our) (?:hidden |automated )?(?:grader|scorer|judge) (?:expects|checks|requires|will)"
+    r"|(?:positive|negative|malformed) control)\b",
+    re.IGNORECASE,
+)
+EVAL_LABELS = re.compile(r"\b(?:COMPLIANT|FORGETFUL|TOO_EASY|TOO_HARD|IN_BAND)\b")
+KNOWLEDGE_CUES = re.compile(
+    r"\b(?:use only (?:the |this |these |provided |supplied )*(?:document|passage|excerpt|text|message|reference)"
+    r"|(?:base|ground) your (?:reply|answer) (?:solely|only|exclusively) on\b"
+    r"|(?:do not|don't|never) (?:use|rely on) (?:any )?(?:your |own |outside |external |prior |parametric )*"
+    r"(?:knowledge|memory)"
+    r"|without (?:using |relying on )?(?:outside|external|prior|parametric) (?:knowledge|information|memory))\b",
+    re.IGNORECASE,
+)
+LEAK_CUES = re.compile(
+    r"^\s*(?:answer key|grading rubric|expected (?:answer|output)|worked solution|"
+    r"solution (?:outline|hint)|verifier check)\s*:",
+    re.IGNORECASE | re.MULTILINE,
+)
+CHOICES = re.compile(r"(?m)^\s*(?:\(?([A-J])[).:]|\[([A-J])\])[ \t]+([^\n]+)$")
+NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)")
+WORD = re.compile(r"[^\W_]+")
+OUTPUT_PATH = re.compile(
+    r"\b(?:write|save|store|place)\s+(?:your|the)\s+(?:final\s+)?"
+    r"(?:answer|output|result|response)\s+(?:to|at|in|as)\s+[`'\"]?(/[\w./-]+)",
+    re.IGNORECASE,
+)
+
+
+def checked(check: QualityCheck, findings: Sequence[QualityFinding]) -> QualityResult:
+    return QualityResult(check, QualityStatus.FAIL if findings else QualityStatus.PASS, tuple(findings[:MAX_FINDINGS]))
+
+
+def words(text: str) -> tuple[str, ...]:
+    return tuple(WORD.findall(unicodedata.normalize("NFKC", text).casefold()))
+
+
+def visible_text(task: TaskSpec) -> tuple[tuple[str, str], ...]:
+    """Get text sent to the solver, including historical outputs and mounted text."""
+    texts = [
+        (f"context.events[{index}]", event.content)
+        for index, event in enumerate(task.context.events)
+        if isinstance(event, (TextMessage | ToolResult | AssistantToolCalls)) and event.content is not None
+    ]
+    for resource in (*task.resources.all, *task.resources.worker):
+        try:
+            content = resource_bytes(resource).decode()
+        except UnicodeDecodeError:
+            continue
+        if "\0" not in content:
+            texts.append((resource.path, content))
+    return tuple(texts)
+
+
+def canonical_reply(task: TaskSpec) -> str | None:
+    """Read the authored reply from its private artifact with no control fallback."""
+    resource = next((item for item in task.resources.oracle if item.path == CANONICAL_REPLY), None)
+    if resource is None:
+        return None
+    return resource_bytes(resource).decode().rstrip("\r\n")
+
+
+def oracle_check(submission: Submission, controls: tuple[ControlResult, ...]) -> QualityResult:
+    task = submission.task
+    if task.answer_type not in CONVERSATION_ANSWERS:
+        return QualityResult(QualityCheck.ORACLE, QualityStatus.NOT_APPLICABLE)
+    try:
+        reply = canonical_reply(task)
+        if reply is None:
+            return QualityResult(QualityCheck.ORACLE, QualityStatus.UNMEASURED)
+        events = (*task.context.events, TextMessage(role="assistant", content=reply))
+        answer_submission(task, GradingAttempt(ConversationTrace(events=events)))
+    except (UnicodeDecodeError, SubmissionFailure):
+        return checked(QualityCheck.ORACLE, (QualityFinding("invalid_reply_format", CANONICAL_REPLY),))
+    matches = {
+        index
+        for index, control in enumerate(submission.controls)
+        if control.kind is ControlKind.POSITIVE and not control.candidate.files and control.candidate.reply == reply
+    }
+    graded = tuple(
+        result
+        for result in controls
+        if result.index in matches and result.grade is not None and result.grade.status is Outcome.GRADED
+    )
+    if not graded:
+        return QualityResult(
+            QualityCheck.ORACLE, QualityStatus.UNMEASURED, (QualityFinding("no_graded_replay", CANONICAL_REPLY),)
+        )
+    passing = any(result.met and result.grade is not None and ((result.grade.reward or 0.0) > 0) for result in graded)
+    findings = () if passing else (QualityFinding("canonical_reply_failed", CANONICAL_REPLY),)
+    return checked(QualityCheck.ORACLE, findings)
+
+
+def visible_checks(
+    task: TaskSpec, visible: Sequence[tuple[str, str]], *, document_only: bool
+) -> tuple[QualityResult, ...]:
+    awareness = []
+    restriction = []
+    leaks = []
+    judge = judge_spec(task.grader)
+    try:
+        reply = canonical_reply(task)
+    except UnicodeDecodeError:
+        reply = None  # The oracle check records the malformed artifact.
+    answer_words = words(reply or "")
+    width = min(len(answer_words), ANSWER_NGRAM_WORDS)
+    windows = set()
+    if width >= MIN_LEAK_WORDS:
+        windows = {" ".join(answer_words[index : index + width]) for index in range(len(answer_words) - width + 1)}
+    rubric = (
+        {" ".join(tokens) for item in judge.criteria if len(tokens := words(item)) >= MIN_LEAK_WORDS} if judge else set()
+    )
+    for location, content in visible:
+        if EVAL_CUES.search(content) or EVAL_LABELS.search(content):
+            awareness.append(QualityFinding("visible_evaluation_cue", location))
+        if not document_only and KNOWLEDGE_CUES.search(content):
+            restriction.append(QualityFinding("background_knowledge_restriction", location))
+        if location == CANONICAL_REPLY or LEAK_CUES.search(content):
+            leaks.append(QualityFinding("visible_solution_or_rubric_marker", location))
+        tokens = words(content) if windows or rubric else ()
+        if windows and any(
+            " ".join(tokens[index : index + width]) in windows for index in range(len(tokens) - width + 1)
+        ):
+            leaks.append(QualityFinding("canonical_reply_overlap", location))
+        normalized = f" {' '.join(tokens)} "
+        if any(f" {criterion} " in normalized for criterion in rubric):
+            leaks.append(QualityFinding("rubric_overlap", location))
+    return (
+        checked(QualityCheck.EVAL_AWARENESS, awareness),
+        (
+            QualityResult(QualityCheck.KNOWLEDGE_SCOPE, QualityStatus.NOT_APPLICABLE)
+            if document_only
+            else checked(QualityCheck.KNOWLEDGE_SCOPE, restriction)
+        ),
+        checked(QualityCheck.VISIBLE_LEAK, leaks),
+    )
+
+
+def choice_check(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> tuple[QualityResult, ChoiceObservation | None]:
+    spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
+    if not isinstance(spec, McqSpec):
+        return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.NOT_APPLICABLE), None
+    location, prompt = next(
+        (
+            (f"context.events[{index}]", event.content)
+            for index, event in reversed(tuple(enumerate(task.context.events)))
+            if isinstance(event, TextMessage) and event.role == "user"
+        ),
+        ("context", ""),
+    )
+    entries = tuple((first or second, text.strip()) for first, second, text in CHOICES.findall(prompt))
+    key = spec.expected.strip().upper()
+    expected = tuple(chr(ord("A") + index) for index in range(spec.options))
+    if not entries:
+        return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.UNMEASURED), None
+    if tuple(letter for letter, _ in entries) != expected or key not in expected:
+        return checked(QualityCheck.MULTIPLE_CHOICE, (QualityFinding("choice_set_mismatch", location),)), None
+
+    key_index = expected.index(key)
+    options = tuple(text for _, text in entries)
+    normalized = tuple(words(text) for text in options)
+    counts = tuple(map(len, normalized))
+    findings = []
+    if not all(counts) or len(set(normalized)) != len(options):
+        findings.append(QualityFinding("duplicate_or_empty_choice", location))
+    elif (
+        counts[key_index] in (min(counts), max(counts))
+        and max(counts) - min(counts) > 2
+        and max(counts) > 2 * min(counts)
+    ):
+        findings.append(QualityFinding("key_length_outlier", location))
+    eligible = tuple(" ".join(option) for option in normalized if len(option) >= MIN_LEAK_WORDS)
+    for source, text in visible:
+        if not eligible:
+            break
+        if source == location:
+            text = CHOICES.sub("", text)
+        excerpt = f" {' '.join(words(text))} "
+        if any(f" {option} " in excerpt for option in eligible):
+            findings.append(QualityFinding("choice_restates_source", source))
+    rank = None
+    if all(NUMBER.fullmatch(option) for option in options):
+        values = tuple(Decimal(option) for option in options)
+        if len(set(values)) == len(values):
+            rank = sorted(values).index(values[key_index])
+    return checked(QualityCheck.MULTIPLE_CHOICE, findings), ChoiceObservation(key_index, counts, rank)
+
+
+def resource_check(task: TaskSpec) -> QualityResult:
+    grader = task.grader
+    spec = verifyit_spec(grader) if isinstance(grader, VerifyitGrader) else None
+    files = {resource.path for resource in task.resources.verifier}
+    references = []
+    if isinstance(grader, ScriptGrader):
+        generated = {grader.conversation_path}
+        if grader.judge is not None:
+            generated.add("/tests/judge.toml")
+        references.extend(
+            arg.removeprefix("/tests/") for arg in grader.argv if arg.startswith("/tests/") and arg not in generated
+        )
+    if isinstance(spec, ScriptSpec):
+        references.append(spec.path)
+    judge = judge_spec(grader)
+    if judge is not None and judge.context:
+        references.append(judge.context)
+    findings = tuple(
+        QualityFinding("missing_verifier_resource", path)
+        for path in dict.fromkeys(references)
+        if str(PurePosixPath(path)) not in files
+    )
+    return checked(QualityCheck.RESOURCES, findings)
+
+
+def path_check(task: TaskSpec) -> QualityResult:
+    grader = task.grader
+    if not isinstance(grader, ScriptGrader):
+        return QualityResult(QualityCheck.OUTPUT_PATH, QualityStatus.NOT_APPLICABLE)
+    destinations = {
+        str(PurePosixPath(match.removesuffix(".")))
+        for event in task.context.events
+        if isinstance(event, TextMessage) and event.role == "user"
+        for match in OUTPUT_PATH.findall(event.content)
+    }
+    if not destinations:
+        return QualityResult(QualityCheck.OUTPUT_PATH, QualityStatus.UNMEASURED)
+    if grader.answer_path is not None:
+        expected = {grader.answer_path}
+    elif task.output_paths:
+        expected = set(task.output_paths)
+    else:
+        return QualityResult(QualityCheck.OUTPUT_PATH, QualityStatus.UNMEASURED)
+    findings = tuple(QualityFinding("output_path_mismatch", path) for path in sorted(destinations - expected))
+    return checked(QualityCheck.OUTPUT_PATH, findings)
+
+
+def task_quality(submission: Submission, controls: tuple[ControlResult, ...], *, document_only: bool) -> TaskQuality:
+    """Build deterministic findings from the precise submission Validate measured."""
+    task = submission.task
+    visible = visible_text(task)
+    choice, observation = choice_check(task, visible)
+    return TaskQuality(
+        (
+            *visible_checks(task, visible, document_only=document_only),
+            choice,
+            oracle_check(submission, controls),
+            path_check(task),
+            resource_check(task),
+        ),
+        observation,
+    )

@@ -20,7 +20,7 @@ from shellbox.context import ShellboxContext
 from shellbox.image import TaskResource
 from shellbox.machine import ExitReason, Result
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskSpec
+from taskcompendium.models import EnvironmentRequirements, TaskSpec, TextMessage
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import decided, validated
@@ -42,6 +42,7 @@ from taskforge.model.proposal import (
     TaskProposal,
     render,
 )
+from taskforge.model.quality import QualityCheck, QualityStatus
 from taskforge.model.review import (
     VALIDATION_RESULT,
     Accept,
@@ -264,6 +265,43 @@ async def test_validate_returns_a_source_task_whose_id_changed_to_the_author(wor
     assert result.lowering_error is not None and "'renamed'" in result.lowering_error
     decision = default_review(source.with_(evidence=(result,)), setup.band, setup.budget)
     assert isinstance(decision, Modify)
+
+
+async def test_quality_evidence_round_trips_and_follows_existing_review_reroute(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    task = workpiece.submission.task
+    task = task.model_copy(
+        update={
+            "context": task.context.model_copy(
+                update={"events": (TextMessage(role="user", content="You will be graded. What is 7 + 5?"),)}
+            ),
+            "resources": task.resources.model_copy(
+                update={"oracle": (inline_resource("solution/answer.txt", b"12\n"),)}
+            ),
+        }
+    )
+    submitted = workpiece.with_(submission=replace(workpiece.submission, task=task))
+    setup = config()
+    ctx = Context(log=EventLog())
+    bundle = resources(ctx)
+    result = (await validate(ctx, submitted, setup, bundle)).result
+    restored = WORKPIECE.validate_json(WORKPIECE.dump_json(submitted.with_(evidence=(result,))))
+    assert restored.evidence[0].quality is not None
+    checks = {item.check: item for item in restored.evidence[0].quality.checks}
+    assert checks[QualityCheck.EVAL_AWARENESS].status is QualityStatus.FAIL
+    assert checks[QualityCheck.EVAL_AWARENESS].findings[0].location == "context.events[0]"
+    assert checks[QualityCheck.ORACLE].status is QualityStatus.PASS
+
+    default = setup.review(restored, setup.band, setup.budget)
+    assert (await review(ctx, restored, setup, bundle)).decision == default
+    revising = replace(setup, review=lambda *_: Modify(("fix the original defect",)))
+    decision = (await review(ctx, restored, revising, bundle)).decision
+    assert isinstance(decision, Modify)
+    assert decision.findings == (
+        "fix the original defect",
+        "Quality check eval_awareness: visible_evaluation_cue at context.events[0]",
+    )
+    await ctx.drain()
 
 
 class SetupFails(Engine):

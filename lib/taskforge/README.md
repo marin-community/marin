@@ -43,6 +43,18 @@ submission's `task.json`, `controls.json` and resources, and any validation resu
 its own files, such as reference data, with `TaskforgeConfig.workspace` (a `WorkspaceHydration`; the
 default adds none). Only the author sees them; a file reaches solvers or graders only through the task.
 
+## Task quality evidence
+
+Validation records mechanical quality checks alongside the solver and grader evidence for the
+submission digest. Each check records pass, fail, unmeasured or not applicable. Findings identify
+the rule and the solver-visible turn, resource or contract involved. Review includes failed
+checks when it sends the task to the author for another pass.
+
+For document-grounding runs, set `quality.document_only` in the policy overlay to permit
+instructions limiting the answer to the supplied material. Put the canonical conversation reply
+in the private oracle resource `solution/answer.txt` in the task's submission format. Validation
+checks the format and records the result of a matching positive replay when one is present.
+
 ## Repairing tasks from another source
 
 A workpiece starts from a proposal or from an existing `TaskSpec` written elsewhere (the conversion

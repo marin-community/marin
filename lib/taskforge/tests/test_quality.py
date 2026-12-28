@@ -1,0 +1,91 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+from rolloutengine.test_support import arithmetic_task
+from taskcompendium.grading_result import Outcome
+from taskcompendium.models import (
+    AgentMachine,
+    JsonAnswer,
+    ResourceGroups,
+    ScriptGrader,
+    TextMessage,
+    VerifyitGrader,
+)
+from taskcompendium.runtime.resources import inline_resource
+
+from taskforge.model.controls import Candidate, Control, ControlKind, RewardBand
+from taskforge.model.quality import QualityCheck, QualityStatus
+from taskforge.model.workpiece import Submission
+from taskforge.stages.quality import task_quality
+
+
+def test_script_paths_checked_against_runtime_mounts() -> None:
+    task = arithmetic_task()
+    prompt = TextMessage(role="user", content="Write your answer to /tmp/answer.txt.")
+    task = task.model_copy(
+        update={
+            "context": task.context.model_copy(update={"events": (prompt,)}),
+            "grader": ScriptGrader(argv=("python", "/tests/check.py"), placement=AgentMachine()),
+            "resources": ResourceGroups(all=(inline_resource("check.py", b"print(1)"),)),
+        }
+    )
+    checks = {item.check: item for item in task_quality(Submission(task, (), ""), (), document_only=False).checks}
+    assert checks[QualityCheck.OUTPUT_PATH].status is QualityStatus.FAIL
+    assert checks[QualityCheck.OUTPUT_PATH].findings[0].location == "/tmp/answer.txt"
+    assert checks[QualityCheck.RESOURCES].status is QualityStatus.FAIL
+    assert checks[QualityCheck.RESOURCES].findings[0].location == "check.py"
+
+
+def test_choice_restatement_and_numeric_bias_are_recorded() -> None:
+    task = arithmetic_task()
+    prompt = (
+        "The calculation yields a value exceeding the instrument's highest range. Which result applies?\n"
+        "A. less than expected\nB. a value exceeding the instrument's highest range\nC. beyond its lowest range"
+    )
+    task = task.model_copy(
+        update={
+            "context": task.context.model_copy(update={"events": (TextMessage(role="user", content=prompt),)}),
+            "grader": VerifyitGrader(mode="mcq", parameters={"expected": "B", "options": 3}),
+        }
+    )
+    quality = task_quality(Submission(task, (), ""), (), document_only=False)
+    choices = next(item for item in quality.checks if item.check is QualityCheck.MULTIPLE_CHOICE)
+    assert choices.status is QualityStatus.FAIL
+    assert [finding.rule for finding in choices.findings] == ["choice_restates_source"]
+    assert quality.choice is not None and quality.choice.key_index == 1
+    numeric = TextMessage(role="user", content="Select the result.\nA. 20\nB. 30\nC. 10")
+    task = task.model_copy(update={"context": task.context.model_copy(update={"events": (numeric,)})})
+    quality = task_quality(Submission(task, (), ""), (), document_only=False)
+    assert quality.choice is not None and quality.choice.numeric_key_rank == 2
+
+
+def test_oracle_uses_authored_reply_and_checks_the_format() -> None:
+    task = arithmetic_task()
+    control = Control(Candidate("12"), RewardBand(Outcome.GRADED, reward_min=1), ControlKind.POSITIVE)
+    task = task.model_copy(update={"answer_format": JsonAnswer()})
+    missing = task_quality(Submission(task, (control,), ""), (), document_only=False)
+    check = next(item for item in missing.checks if item.check is QualityCheck.ORACLE)
+    assert check.status is QualityStatus.UNMEASURED
+
+    for reply, expected in [
+        (b"12", QualityStatus.FAIL),
+        (b'{"answer":"12"}', QualityStatus.UNMEASURED),
+    ]:
+        task = task.model_copy(
+            update={"resources": ResourceGroups(oracle=(inline_resource("solution/answer.txt", reply),))}
+        )
+        quality = task_quality(Submission(task, (control,), ""), (), document_only=False)
+        check = next(item for item in quality.checks if item.check is QualityCheck.ORACLE)
+        assert check.status is expected
+
+
+def test_document_only_is_a_run_policy_and_visible_inputs_are_screened() -> None:
+    task = arithmetic_task()
+    worker = inline_resource("brief.txt", b"Use only the supplied document. This is an evaluation.")
+    task = task.model_copy(update={"resources": ResourceGroups(worker=(worker,))})
+
+    for document_only, expected in [(False, QualityStatus.FAIL), (True, QualityStatus.NOT_APPLICABLE)]:
+        quality = task_quality(Submission(task, (), ""), (), document_only=document_only)
+        by_check = {item.check: item for item in quality.checks}
+        assert by_check[QualityCheck.KNOWLEDGE_SCOPE].status is expected
+        assert by_check[QualityCheck.EVAL_AWARENESS].findings[0].location == "brief.txt"
