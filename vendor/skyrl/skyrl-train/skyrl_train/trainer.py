@@ -102,6 +102,7 @@ from skyrl_train.group_admission import (
 from marinskyrl.checkpoint_paths import (
     GLOBAL_STEP_PREFIX,
     LATEST_CHECKPOINT_FILE,
+    mix_transition_digest,
     selected_export_checkpoint,
 )
 from marinskyrl.process_diagnostics import write_exception_receipt
@@ -256,7 +257,17 @@ def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None
     pinned, previous = sources(current), sources(saved)
     if any(not rows or any(not source or not source[1] for source in rows) for rows in (pinned, previous)):
         return "no provenance"
-    if pinned != previous:
+    transition = current.trainer.get("levanter_mix_transition")
+    if transition is not None:
+        # Levanter still needs the writer's ledger to validate and account for discarded work.
+        if current.trainer.strategy != "levanter" or transition != mix_transition_digest(
+            [tuple(item) for item in previous],
+            saved.trainer.rollout_buffer.groups_per_family,
+            [tuple(item) for item in pinned],
+            current.trainer.rollout_buffer.groups_per_family,
+        ):
+            raise ValueError("Levanter mix transition does not match training inputs and quotas")
+    elif pinned != previous:
         return "data.train_data"
     keys = (
         "trainer.seed",
@@ -274,6 +285,11 @@ def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None
         "environment.task_sessions.task_spec",
     )
     for key in keys:
+        if transition is not None and key in (
+            "trainer.rollout_buffer.groups_per_family",
+            "environment.task_sessions.task_spec",
+        ):
+            continue
         value, earlier = OmegaConf.select(current, key), OmegaConf.select(saved, key)
         if key == "runtime.tokenizer_source" and (not value or not earlier):
             return "no provenance"
@@ -350,6 +366,10 @@ class RayPPOTrainer:
         self.colocate_pg = colocate_pg
 
         self.resume_mode = ResumeMode(cfg.trainer.resume_mode)
+        if cfg.trainer.get("levanter_mix_transition") is not None and (
+            self.resume_mode != ResumeMode.LATEST or cfg.trainer.strategy != "levanter"
+        ):
+            raise ValueError("Mix transitions require Levanter with latest recovery")
 
         self.all_metrics = {}
         self.all_timings = {}
@@ -2990,6 +3010,9 @@ class RayPPOTrainer:
             global_step: The global step to resume from.
             checkpoint_path: The path to the checkpoint.
         """
+        # A failed restore must not supply the writer or ledger to a later load.
+        self._restored_rollout_state = None
+        self._resume_checkpoint = None
         checkpoint_path = None
         recovering_own_checkpoint = False
         # Check if resumption is enabled
@@ -3013,6 +3036,8 @@ class RayPPOTrainer:
                     "Ignoring unfinished checkpoint folders in {} above step {}: {}", root, ckpt_iteration, unfinished
                 )
             if not recovering_own_checkpoint and not self.cfg.trainer.get("resume_path"):
+                if self.cfg.trainer.get("levanter_mix_transition") is not None:
+                    raise ValueError("Mix transitions require an explicit imported checkpoint")
                 logger.warning(
                     f"resume_mode=latest found no checkpoint marker at {latest_checkpoint_file}; "
                     "starting training from global_step 0"
@@ -3074,6 +3099,8 @@ class RayPPOTrainer:
             self._domain_balancer.load_state_dict(balance_state)
         logger.info("Successfully loaded trainer state")
         if saved_global_step != global_step:
+            if self.cfg.trainer.get("levanter_mix_transition") is not None:
+                raise ValueError("Mix transition checkpoint step differs from its trainer state")
             logger.warning(f"Global step mismatch: path={global_step}, saved={saved_global_step}. Using path value.")
 
         # 2. Load rollout state if requested and available
@@ -3103,7 +3130,9 @@ class RayPPOTrainer:
 
         # 3. Load policy checkpoint
         logger.info(f"Loading policy checkpoint from {policy_ckpt_dir}")
-        self._restore_policy_checkpoint(policy_ckpt_dir, global_step)
+        self._restore_policy_checkpoint(
+            policy_ckpt_dir, global_step, source_config=None if recovering_own_checkpoint else saved_config
+        )
         logger.info("Successfully loaded policy checkpoint")
 
         logger.info(f"Successfully loaded complete checkpoint state from global_step_{global_step}")
@@ -3114,7 +3143,9 @@ class RayPPOTrainer:
             global_step = 0
         return global_step, str(checkpoint_path)
 
-    def _restore_policy_checkpoint(self, policy_ckpt_dir: str, _global_step: int) -> None:
+    def _restore_policy_checkpoint(
+        self, policy_ckpt_dir: str, _global_step: int, *, source_config: DictConfig | None
+    ) -> None:
         ray.get(
             self.policy_model.async_run_ray_method(
                 "pass_through", "load_checkpoint", ckpt_dir=policy_ckpt_dir, load_training_state=True

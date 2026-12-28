@@ -548,6 +548,8 @@ class Trainer(Section):
     resume_mode: Literal["none", "latest", "from_path"] = field("latest")
     resume_path: str | None = field(None)
     restore_dataloader_state: bool = field(True)
+    levanter_mix_transition: str | None = field(None)
+    "Pin the old and new selections and quotas to start fresh Levanter cursors on import."
     distillation_token_budget: PositiveInt | None = field(None)
     """Optional OPD stage boundary. Stops after the first optimizer batch whose cumulative teacher-scored tokens
     reach the budget."""

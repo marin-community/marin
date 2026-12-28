@@ -130,6 +130,7 @@ TYPES = MappingProxyType(
         "data.val_data": "tuple[str, ...] | None",
         "trainer.max_steps": "NonNegativeInt | None",
         "trainer.resume_path": "str | None",
+        "trainer.levanter_mix_transition": "str | None",
         "trainer.eval_num_prompts": "PositiveInt | None",
         "trajectory_runner.max_concurrent_training_machine_tasks": "PositiveInt | None",
         "trainer.callbacks": "tuple[Callback, ...] | None",

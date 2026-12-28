@@ -296,7 +296,7 @@ class TrainingWorker:
             self.continuation = ContinuationCheck(checkpoint, self.config, self.provenance)
         return {"rank": self.sender.rank, "step": step, "path": checkpoint}
 
-    def _restore(self, path: str) -> dict:
+    def _restore(self, path: str, buffer_identity: str, data_identity: str) -> dict:
         assert self.sender is not None and self.state is not None
         # Release the previous optimizer and model before allocating replacements.
         jax.tree.map(lambda x: x.delete(), self.state)
@@ -304,7 +304,11 @@ class TrainingWorker:
         self.sender.sent_version = None
         self.continuation = None
         self.state = restore_learner(
-            path, self.sender.mesh, self.config, provenance=self.provenance, model_config=MOCHI_MODEL
+            path,
+            self.sender.mesh,
+            self.config,
+            provenance={**self.provenance, "buffer": buffer_identity, "data": data_identity},
+            model_config=MOCHI_MODEL,
         )
         return {"rank": self.sender.rank, "step": int(self.state.step)}
 
@@ -349,7 +353,7 @@ class TrainingWorker:
                 case "save":
                     return self._save(payload["path"], verify_continuation=payload["verify_continuation"])
                 case "restore":
-                    return self._restore(payload["path"])
+                    return self._restore(**payload)
                 case "train_batch":
                     return self._train_batch(payload)
         raise ValueError(f"Unexpected learner request {method}")

@@ -1,6 +1,8 @@
 """Shared checkpoint and export path contracts."""
 
+import hashlib
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from rigging.filesystem.storage_path import StoragePath
@@ -13,6 +15,23 @@ HF_EXPORT_REQUEST_FILENAME = "hf_export_request.json"
 BEST_CHECKPOINT_FILENAME = "best_checkpoint.json"
 POLICY_CHECKPOINT_SUBDIRECTORY = "policy"
 CHECKPOINT_SCORES_DIRECTORY = "checkpoint-scores"
+
+
+def mix_transition_digest(
+    source_inputs: Sequence[tuple[str, str]],
+    source_groups: Mapping[str, int],
+    destination_inputs: Sequence[tuple[str, str]],
+    destination_groups: Mapping[str, int],
+) -> str:
+    """Pin ordered (training URI, artifact identity) pairs and per-update quotas on both sides of a restart."""
+    sides = []
+    for inputs, groups in ((source_inputs, source_groups), (destination_inputs, destination_groups)):
+        if not inputs or not groups or any(not uri or not identity for uri, identity in inputs):
+            raise ValueError("A mix transition requires pinned training inputs and family quotas")
+        sides.append({"inputs": list(inputs), "groups_per_family": dict(groups)})
+    if sides[0] == sides[1]:
+        raise ValueError("A mix transition requires a different training selection or quotas")
+    return hashlib.sha256(json.dumps(sides, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def read_latest_checkpoint_step(checkpoint_root: str | StoragePath) -> int:
