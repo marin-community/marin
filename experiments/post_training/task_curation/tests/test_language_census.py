@@ -19,6 +19,30 @@ from experiments.post_training.task_curation.tests.language_rows import frozen_e
 from experiments.post_training.task_curation.tests.language_rows import patch
 
 
+def test_the_census_digest_changes_when_a_shard_is_rewritten_in_place(tmp_path):
+    root = tmp_path / "normalize"
+    before = census(
+        parquet_shards(exported(root, [{"task_id": "one", "raw": {"patch": patch("a.py")}}])),
+        [LanguageRole.TRAIN],
+        source_id="fixture:source",
+    )
+
+    rewritten = exported(root, [{"task_id": "one", "raw": {"patch": patch("main.go")}}])
+
+    after = census(parquet_shards(rewritten), [LanguageRole.TRAIN], source_id="fixture:source")
+    assert before.task_digest != after.task_digest
+
+
+def test_the_census_digest_is_stable_for_the_same_rows(tmp_path):
+    rows = [{"task_id": "one", "raw": {"patch": patch("a.py")}}]
+    first = census(parquet_shards(exported(tmp_path / "first", rows)), [LanguageRole.TRAIN], source_id="fixture:source")
+    second = census(
+        parquet_shards(exported(tmp_path / "second", rows)), [LanguageRole.TRAIN], source_id="fixture:source"
+    )
+
+    assert first.task_digest == second.task_digest
+
+
 def test_the_census_measures_only_the_rows_a_source_retained(tmp_path):
     root = exported(
         tmp_path / "normalize",

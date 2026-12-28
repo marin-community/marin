@@ -247,6 +247,11 @@ def test_a_declaration_without_a_census_keeps_its_authored_facets():
     assert project_language_tags(["language:python"], None) == ["language:python"]
 
 
+def test_a_stale_authored_slug_is_replaced_by_the_measured_facet():
+    tags = project_language_tags(["language:fsharp", "language:object-pascal", "rlvr"], receipt(FSharp=3))
+    assert tags == ["rlvr", "language:fsharp"]
+
+
 def test_projected_facets_are_ordered_by_count_then_language():
     tags = project_language_tags([], receipt(Python=2, TypeScript=5, Java=2))
     assert tags == ["language:typescript", "language:java", "language:python"]

@@ -162,6 +162,9 @@ TAG_SLUGS: dict[str, str] = {
 }
 """Canonical languages whose Atlas tag is not the lower-cased language name."""
 
+SLUG_LANGUAGES: dict[str, str] = {slug: language for language, slug in TAG_SLUGS.items()}
+"""Canonical languages keyed by their Atlas tag slug, so an authored ``language:*`` tag resolves back."""
+
 LANGUAGE_ALIASES: dict[str, str] = {
     "sh": "Shell",
     "shell": "Shell",
@@ -308,8 +311,9 @@ class TaskLanguage:
 
 
 def canonical_language(value: str) -> str | None:
-    """Normalize a language name or file extension onto the Atlas vocabulary."""
-    return LANGUAGE_ALIASES.get(value.strip().lower())
+    """Normalize a language name, Atlas tag slug or file extension onto the Atlas vocabulary."""
+    name = value.strip().lower()
+    return LANGUAGE_ALIASES.get(name) or SLUG_LANGUAGES.get(name)
 
 
 def language_tag(language: str) -> str:

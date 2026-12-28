@@ -57,30 +57,33 @@ def census(
 ) -> LanguageFacetReceipt:
     """Census a published export into one receipt covering each requested role.
 
-    Without a caller-supplied digest the receipt records the digest of the export
-    shards and roles it read: the census measures only admitted rows, so the same
-    export and roles always produce the same digest.
+    Without a caller-supplied digest the receipt records the digest of the rows
+    it measured: the census measures only admitted rows, so the same export
+    always produces the same digest and a shard rewritten in place does not.
     """
     requested = list(roles)
     shards = list(paths)
-    digest = task_digest or export_digest(shards, requested)
+    measured = [(role, row) for row in admitted_rows(shards) for role in requested]
     return build_language_receipt(
-        [(role, row) for row in admitted_rows(shards) for role in requested],
+        measured,
         source_id=source_id,
         upstream=upstream,
-        task_digest=digest,
+        task_digest=task_digest or export_digest(measured),
     )
 
 
-def export_digest(shards: Iterable[str], roles: Iterable[LanguageRole]) -> str:
-    """The digest of the export shards and roles a receipt covers.
+def export_digest(rows: Iterable[tuple[LanguageRole, dict[str, Any]]]) -> str:
+    """The digest of the rows a receipt measured, each under the role it was measured in.
 
-    The census reads only admitted rows, so the digest names the export it
-    measured rather than each task identity inside it.
+    The digest names the measured population rather than the paths it was read
+    from, so replacing a shard in place with the same path and a different row
+    set changes it.
     """
     digest = hashlib.sha256()
-    for name in sorted(f"{path}:{role.value}" for path in shards for role in roles):
-        digest.update(name.encode("utf-8"))
+    for role, row in rows:
+        digest.update(role.value.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(json.dumps(row, sort_keys=True, default=str).encode("utf-8"))
         digest.update(b"\n")
     return digest.hexdigest()
 
