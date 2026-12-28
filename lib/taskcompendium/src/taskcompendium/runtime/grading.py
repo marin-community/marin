@@ -119,11 +119,22 @@ def _verifyit_answer_bytes(submission: Submission) -> bytes:
     raise TypeError(f"A {type(submission).__name__} cannot be written as an answer file")
 
 
-def _script_answer_bytes(submission: Submission) -> bytes:
-    """The answer file a script grader reads: a verifyit answer file, or a native action's final message as JSON."""
+def _script_submission_bytes(submission: Submission) -> bytes:
+    """A submission as bytes for a script grader's answer file: text as text, JSON as JSON, a final message as JSON."""
     if isinstance(submission, ActionSubmission):
         return submission.message.model_dump_json().encode()
     return _verifyit_answer_bytes(submission)
+
+
+def _script_answer_bytes(task: TaskSpec, attempt: GradingAttempt, answer_path: str) -> bytes:
+    """The file a script grader reads at ``answer_path``.
+
+    A captured file the agent wrote is the graded artifact the task defines; the extracted
+    conversation answer is staged only when the attempt carries no captured file at that path.
+    """
+    if answer_path in attempt.files:
+        return attempt.files[answer_path]
+    return _script_submission_bytes(answer_submission(task, attempt))
 
 
 def _captured_files(task: TaskSpec, attempt: GradingAttempt, paths: tuple[str, ...]) -> list[StagedFile]:
@@ -636,7 +647,10 @@ def _answer_files(task: TaskSpec, attempt: GradingAttempt, grading: _SandboxGrad
                 return terminal
             return [StagedFile(answer_file, _verifyit_answer_bytes(submission))]
         if isinstance(grading.grader, ScriptGrader) and grading.grader.answer_path is not None:
-            return [StagedFile(grading.grader.answer_path, _script_answer_bytes(answer_submission(task, attempt)))]
+            # A verifyit grader grades the extracted conversation answer by declaration; only a script
+            # grader's own prompt can name a file as the artifact, so only that path prefers the file.
+            answer_path = grading.grader.answer_path
+            return [StagedFile(answer_path, _script_answer_bytes(task, attempt, answer_path))]
     except SubmissionFailure as error:
         if not gradeable_empty_text(task, attempt, grading.spec):
             return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, str(error))

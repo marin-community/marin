@@ -184,6 +184,7 @@ class SourceOrigin(StrEnum):
     MARIN = "Marin"
     MARIN_COMMUNITY = "marin-community"
     NEMOTRON = "Nemotron"
+    NUPRL = "nuprl"
     NVIDIA = "Nvidia"
     OPEN_R1 = "Open-R1"
     OPENAI = "OpenAI"
@@ -220,6 +221,7 @@ class SourceOrigin(StrEnum):
     HAL = "HAL"
     MAI_GYM = "MAI-Gym"
     MIROVERSE = "MiroVerse"
+    MULTILINGUAL_MULTIMODAL_NLP = "Multilingual-Multimodal-NLP"
     OPENGCUA = "OpenGCUA"
     PAFITIS = "pafitis"
     DLAB_SPP = "dlab-spp"
@@ -249,6 +251,9 @@ class SourceOrigin(StrEnum):
     FACEBOOK = "facebook"
     OPENSTELLARTEAM = "OpenStellarTeam"
     RICDOMOLM = "ricdomolm"
+    ENVCOMMONS = "EnvCommons"
+    ZHANLI_LI = "Zhanli-Li"
+    WEBUNIVERSE_NSL = "WebUniverse-NSL"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:

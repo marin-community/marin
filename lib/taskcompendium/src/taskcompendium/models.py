@@ -587,9 +587,10 @@ class ScriptGrader(BaseModel):
 
     Before ``argv`` runs in ``cwd``, or in the machine's own working directory when ``cwd`` is ``None``
     (an image's ``WORKDIR``, for example), a grading machine collects its inputs from the agent's machine,
-    verifier resources are installed under ``/tests``, the extracted answer is written to
-    ``answer_path`` (``None`` when the agent's files are the result), and the conversation is
-    written to ``conversation_path`` as JSON chat messages.
+    verifier resources are installed under ``/tests``, the answer file is written to ``answer_path``
+    (``None`` when the agent's files are the result), and the conversation is written to
+    ``conversation_path`` as JSON chat messages. The answer file is the attempt's captured file at
+    ``answer_path`` when the agent wrote one, and otherwise the extracted conversation answer.
 
     ``judge`` declares a required service contract, staged as ``/tests/judge.toml``. The runtime
     supplies endpoint credentials only to the grading command's machine. ``empty_output`` permits scripts
@@ -818,7 +819,12 @@ ANSWER_FIELD = "answer"
 
 
 class ToolCallArgument(BaseAnswerFormat):
-    """A string argument of the last terminal function call with a named tool."""
+    """A string argument of the last terminal function call to a named tool.
+
+    A source that makes its own submission tool the answer contract, such as a finance agent
+    instructed to call ``submit_final_result`` with its answer, keeps that tool's name and
+    argument instead of the reserved answer call.
+    """
 
     kind: Literal["tool_call_argument"] = "tool_call_argument"
     tool_name: str = Field(min_length=1)
@@ -938,7 +944,8 @@ class AnswerCall(BaseAnswerFormat):
 
 
 NormalAnswerFormat = Annotated[
-    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | ToolCallArgument,
+    Field(discriminator="kind"),
 ]
 
 
