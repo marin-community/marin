@@ -25,7 +25,10 @@ def prior_pull(number, author, *reviews):
 @pytest.mark.parametrize(
     ("changed", "expected"),
     [
-        (["lib/a.py", "lib/new/created_here.py"], [("expert", [2], [1], 2), ("neighbor", [], [3], 1)]),
+        (
+            ["lib/a.py", "lib/new/created_here.py"],
+            [("expert", [2], [1], 2), ("neighbor", [], [3], 1), ("rjpower", [], [1, 3], 0)],
+        ),
         # Only the author has touched this file, so its directory supplies the candidate.
         (["solo/mine.py"], [("colleague", [5], [], 0)]),
     ],
@@ -53,9 +56,11 @@ def test_candidates_are_eligible_humans_with_history_near_the_changed_code(tmp_p
         git("commit", "-m", f"Change something (#{number})")
 
     pulls = {
-        1: prior_pull(1, person("author"), review("expert"), review("weaverbot"), review("app", kind="Bot")),
+        1: prior_pull(
+            1, person("author"), review("expert"), review("rjpower"), review("weaverbot"), review("app", kind="Bot")
+        ),
         2: prior_pull(2, person("expert"), review("outsider"), review("agent-user", inline="🤖 nit")),
-        3: prior_pull(3, None, review("neighbor", body="Looks right")),
+        3: prior_pull(3, None, review("neighbor", body="Looks right"), review("rjpower")),
         4: prior_pull(4, person("unrelated")),
         5: prior_pull(5, person("colleague")),
         6: prior_pull(6, person("author")),

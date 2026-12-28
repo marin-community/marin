@@ -20,6 +20,8 @@ from scripts.ops.pr_review_reminders import AGENT_MARKER, REPO, has_write_access
 HISTORY_WINDOW = "180 days ago"
 MAX_PRIOR_PULLS = 50
 MAX_CANDIDATES = 8
+# These people change code across the whole repository, so counts alone would suggest them for most PRs.
+FALLBACK_REVIEWERS = frozenset({"rjpower"})
 COMMIT_MARK = "\x01"
 SQUASH_SUBJECT = re.compile(r"\(#(\d+)\)$")
 PRIOR_PULL_FIELDS = """
@@ -40,6 +42,8 @@ class Candidate:
     """Prior pull requests on the changed paths that this person reviewed."""
     open_requests: int
     """Open pull requests that already wait for this person's review."""
+    fallback: bool
+    """Whether to choose this person only when no other candidate knows the code."""
 
 
 @dataclass(frozen=True)
@@ -109,7 +113,9 @@ def rank_candidates(pulls: Iterable[PriorPull], author: str, open_requests: Coun
         for login in pull.reviewers:
             reviewed.setdefault(login, []).append(pull.number)
     candidates = [
-        Candidate(login, authored.get(login, []), reviewed.get(login, []), open_requests[login])
+        Candidate(
+            login, authored.get(login, []), reviewed.get(login, []), open_requests[login], login in FALLBACK_REVIEWERS
+        )
         for login in authored.keys() | reviewed.keys()
         if login.casefold() != author.casefold()
     ]
@@ -141,7 +147,9 @@ def candidates_for_paths(paths: list[str], base: str, author: str, open_requests
         return []
     log = run("git", "log", base, f"--since={HISTORY_WINDOW}", "--name-only", f"--format={COMMIT_MARK}%s", "--", *paths)
     ranked = rank_candidates(fetch_pulls(prior_pulls(log)), author, open_requests)
-    return list(islice((candidate for candidate in ranked if has_write_access(candidate.login)), MAX_CANDIDATES))
+    regular = (c for c in ranked if not c.fallback and has_write_access(c.login))
+    fallbacks = (c for c in ranked if c.fallback and has_write_access(c.login))
+    return [*islice(regular, MAX_CANDIDATES), *fallbacks]
 
 
 def reviewer_candidates(number: int, base: str) -> list[Candidate]:

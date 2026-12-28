@@ -72,6 +72,8 @@ single candidate knows:
   PRs when the counts do not settle it.
 - When more than one candidate knows that part, choose the one with the fewest
   open requests. Choose a person with more than 10 only when nobody else does.
+- Choose an entry marked `fallback` only when no other candidate knows that
+  part. These people change code everywhere, so high counts say little.
 - Skip agent accounts that the script did not recognize.
 - Choose only from the list. If it is empty, or nobody on it fits, say so and
   ask the author to name a reviewer.
