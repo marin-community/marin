@@ -37,9 +37,7 @@ def assistant_text(messages: object) -> str:
             return content
         if isinstance(content, list):
             return "".join(
-                str(part.get("text") or part.get("content") or "")
-                for part in content
-                if isinstance(part, dict)
+                str(part.get("text") or part.get("content") or "") for part in content if isinstance(part, dict)
             )
     return ""
 
@@ -83,7 +81,7 @@ def harness(config: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def proof(config: dict, workdir: Path, decoder: str, candidate: str) -> bool:
+def proof(config: dict, workdir: Path, decoder: str, candidate: str) -> str:
     workdir.mkdir(parents=True, exist_ok=True)
     for name, text in config["macros"].items():
         (workdir / name).write_text(text, encoding="utf-8")
@@ -92,9 +90,7 @@ def proof(config: dict, workdir: Path, decoder: str, candidate: str) -> bool:
     (workdir / "decoder.sv").write_text(decoder, encoding="utf-8")
     (workdir / "candidate.sv").write_text(candidate, encoding="utf-8")
     (workdir / "harness.sv").write_text(harness(config), encoding="utf-8")
-    reads = "\n".join(
-        f"read -formal -sv -DYOSYS -DFPV_ON {workdir / name}" for name in config["macros"]
-    )
+    reads = "\n".join(f"read -formal -sv -DYOSYS -DFPV_ON {workdir / name}" for name in config["macros"])
     (workdir / "proof.sby").write_text(
         "[options]\nmode prove\ndepth 3\n[engines]\nsmtbmc z3\n[script]\n"
         f"{reads}\n"
@@ -114,21 +110,24 @@ def proof(config: dict, workdir: Path, decoder: str, candidate: str) -> bool:
             timeout=PROOF_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
-        return False
+        return "error"
     output = result.stdout.decode("utf-8", errors="replace") + result.stderr.decode("utf-8", errors="replace")
     if "Status: FAILED" in output:
-        return False
-    return result.returncode == 0 and "Status: PASSED" in output
+        return "failed"
+    if result.returncode == 0 and "Status: PASSED" in output:
+        return "passed"
+    return "error"
 
 
 def grade(config: dict, messages: object, workdir: Path) -> bool:
     code = submission(assistant_text(messages), config["module"])
     if not re.search(rf"\bmodule\s+{re.escape(config['module'])}\b", code):
         return False
-    if not proof(config, workdir / "golden", config["decoder"], code):
+    if proof(config, workdir / "golden", config["decoder"], code) != "passed":
         return False
     for index, (label, decoder) in enumerate(config["mutants"]):
-        if proof(config, workdir / f"mutant-{index}-{label}", decoder, code):
+        # Only a counterexample kills a mutant: an undecided proof must not read as one.
+        if proof(config, workdir / f"mutant-{index}-{label}", decoder, code) != "failed":
             return False
     return True
 

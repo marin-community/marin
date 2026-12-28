@@ -157,4 +157,3 @@ def read_records(root: Path) -> list[dict]:
 def config(name: str, metric: str) -> dict:
     """The grader's hidden configuration for one row; the netlist is a separate resource."""
     return {"name": name, "metric": metric, "improvement_percent": IMPROVEMENT_PERCENT}
-

@@ -26,8 +26,10 @@ MAX_WIDTH = 76
 """Largest SECDED word a task ships: the 137-bit pair is left out so a proof stays bounded."""
 ASSERT_FILE = re.compile(r"^(?P<stem>prim_secded_(?:inv_)?(?:hamming_)?(?P<data>\d+)_(?P<code>\d+))_assert_fpv\.sv$")
 STEM = re.compile(r"^prim_secded_(?:inv_)?(?:hamming_)?(?P<data>\d+)_(?P<code>\d+)$")
-CORRECTION_LINE = re.compile(r"^(?P<indent>\s*)data_o\[0\]\s*=\s*\(syndrome_o == (?P<syndrome>[0-9]+'h[0-9A-Fa-f]+)\) \^ data_i\[0\];",
-                             re.MULTILINE)
+CORRECTION_LINE = re.compile(
+    r"^(?P<indent>\s*)data_o\[0\]\s*=\s*\(syndrome_o == (?P<syndrome>[0-9]+'h[0-9A-Fa-f]+)\) \^ data_i\[0\];",
+    re.MULTILINE,
+)
 DOUBLE_LINE = re.compile(r"^(?P<indent>\s*)err_o\[1\]\s*=.*$", re.MULTILINE)
 MACROS = (
     "prim_assert.sv",
@@ -132,9 +134,7 @@ def design(root: Path, stem: str) -> Design:
             "testbench": testbench,
             "encoder": encoder,
             "decoder": decoder,
-            "macros": {
-                macro: (root / PRIM / "rtl" / macro).read_text(encoding="utf-8") for macro in MACROS
-            },
+            "macros": {macro: (root / PRIM / "rtl" / macro).read_text(encoding="utf-8") for macro in MACROS},
         },
         mutants=(
             ("uncorrected_first_data_bit", uncorrected(decoder)),

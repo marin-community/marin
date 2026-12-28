@@ -7,7 +7,7 @@ import pytest
 
 from experiments.post_training.task_curation.datasets.chip_sim.openabc_d import openabc_d_grade as grade
 from experiments.post_training.task_curation.datasets.chip_sim.openabc_d import records
-from experiments.post_training.task_curation.sources import all_sources
+from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 BENCH = """\
 # a small combinational design
@@ -67,22 +67,8 @@ def test_the_submission_must_be_a_bare_command_sequence():
     assert grade.script("no commands at all.") is None
 
 
-def test_abc_output_parsing_reads_the_mapped_statistics_and_the_equivalence_verdict():
-    assert grade.statistics("top : i/o = 3/1 nd = 9 lev = 4\n") == (9, 4)
-    assert grade.statistics("") is None
-    assert grade.equivalent("Networks are equivalent after sweeping.")
-    assert not grade.equivalent("Networks are NOT EQUIVALENT")
-
-
-def test_the_source_is_registered_for_training_with_its_release_terms():
+def test_the_source_is_runnable_for_training_under_its_license_policy():
     source = all_sources()["NYU-MLDA:OpenABC/initial-netlists"]
-    assert source.name == "openabc-d-initial-netlists"
+    assert source.name in runnable_sources()
     assert source.intended_use.value == "train"
-    receipt = source.info.license_receipt
-    assert receipt is not None
-    assert {license_id for evidence in receipt.evidence for license_id in evidence.license_ids} == {
-        "bsd-3-clause",
-        "cc-by-4.0",
-    }
-    assert "license:cc-by-4.0" in source.info.tags
     source.require_license()

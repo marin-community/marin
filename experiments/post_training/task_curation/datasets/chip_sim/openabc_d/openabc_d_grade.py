@@ -38,9 +38,7 @@ def assistant_text(messages: object) -> str:
             return content
         if isinstance(content, list):
             return "".join(
-                str(part.get("text") or part.get("content") or "")
-                for part in content
-                if isinstance(part, dict)
+                str(part.get("text") or part.get("content") or "") for part in content if isinstance(part, dict)
             )
     return ""
 
@@ -74,7 +72,7 @@ def abc(commands: str, cwd: Path) -> str | None:
             capture_output=True,
             timeout=ABC_TIMEOUT,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         return None
     return result.stdout.decode("utf-8", errors="replace") + result.stderr.decode("utf-8", errors="replace")
 
@@ -102,8 +100,7 @@ def grade(config: dict, messages: object, workdir: Path) -> bool:
         raise RuntimeError("ABC could not read the initial netlist")
     candidate = statistics(
         abc(
-            f"read_bench initial.bench; strash; {commands}; strash; write_aiger candidate.aig; "
-            "if -K 6; print_stats",
+            f"read_bench initial.bench; strash; {commands}; strash; write_aiger candidate.aig; " "if -K 6; print_stats",
             workdir,
         )
     )

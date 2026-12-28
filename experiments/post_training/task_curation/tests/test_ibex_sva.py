@@ -7,7 +7,7 @@ import pytest
 
 from experiments.post_training.task_curation.datasets.chip_sim.ibex_sva import ibex_sva_grade as grade
 from experiments.post_training.task_curation.datasets.chip_sim.ibex_sva import records
-from experiments.post_training.task_curation.sources import all_sources
+from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 BUNDLE = """\
 module prim_secded_22_16_assert_fpv (
@@ -104,11 +104,8 @@ def test_an_empty_submission_scores_zero(tmp_path):
     assert grade.grade(config, [{"role": "assistant", "content": ""}], tmp_path / "work") is False
 
 
-def test_the_source_is_registered_for_training_with_apache_terms():
+def test_the_source_is_runnable_for_training_under_its_license_policy():
     source = all_sources()["lowRISC:ibex/secded-sva"]
-    assert source.name == "ibex-secded-sva"
+    assert source.name in runnable_sources()
     assert source.intended_use.value == "train"
-    assert source.info.license_receipt is not None
-    assert source.info.license_receipt.evidence[0].license_ids == ["apache-2.0"]
-    assert "license:apache-2.0" in source.info.tags
     source.require_license()

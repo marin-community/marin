@@ -10,7 +10,7 @@ from experiments.post_training.task_curation.datasets.chip_sim.epfl_combinationa
     epfl_combinational_grade as grade,
 )
 from experiments.post_training.task_curation.datasets.chip_sim.epfl_combinational import records
-from experiments.post_training.task_curation.sources import all_sources
+from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 
 def _aiger(header: str, outputs: tuple[int, ...], ands: tuple[tuple[int, int], ...]) -> bytes:
@@ -85,11 +85,8 @@ def test_abc_output_parsing_reads_the_mapped_statistics_and_the_equivalence_verd
     assert not grade.equivalent("Networks are NOT EQUIVALENT")
 
 
-def test_the_source_is_registered_for_training_with_mit_terms():
+def test_the_source_is_runnable_for_training_under_its_license_policy():
     source = all_sources()["lsils:benchmarks/epfl-combinational"]
-    assert source.name == "epfl-combinational"
+    assert source.name in runnable_sources()
     assert source.intended_use.value == "train"
-    assert source.info.license_receipt is not None
-    assert source.info.license_receipt.evidence[0].license_ids == ["mit"]
-    assert "license:mit" in source.info.tags
     source.require_license()

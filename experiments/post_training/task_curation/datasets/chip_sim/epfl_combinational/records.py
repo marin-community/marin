@@ -65,7 +65,7 @@ def _mixed_table(body: bytes, outputs: int, ands: int) -> tuple[list[int], list[
         while index < len(body) and body[index] in b" \t\r\n":
             index += 1
         start = index
-        if index < len(body) and body[index:index + 1] == b"-":
+        if index < len(body) and body[index : index + 1] == b"-":
             index += 1
         while index < len(body) and 48 <= body[index] <= 57:
             index += 1
@@ -127,10 +127,7 @@ def _table(body: bytes, inputs: int, outputs: int, ands: int) -> tuple[list[int]
         except ValueError as error:
             errors.append(f"{attempt.__name__}: {error}")
             continue
-        if all(
-            lhs >> 1 <= inputs + index and rhs >> 1 <= inputs + index
-            for index, (lhs, rhs) in enumerate(gates)
-        ):
+        if all(lhs >> 1 <= inputs + index and rhs >> 1 <= inputs + index for index, (lhs, rhs) in enumerate(gates)):
             return keys, gates
         errors.append(f"{attempt.__name__}: AND table is not topologically ordered")
     raise ValueError("; ".join(errors))
@@ -218,4 +215,3 @@ def read_records(root: Path) -> list[dict]:
 def config(name: str, metric: str) -> dict:
     """The grader's hidden configuration for one row; the netlist is a separate resource."""
     return {"name": name, "metric": metric, "improvement_percent": IMPROVEMENT_PERCENT}
-

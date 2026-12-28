@@ -150,13 +150,10 @@ BRANCHES = {
 R_ENCODING = "opcode [6:0] = 0110011 (R-type); funct3 = {funct3}; funct7 [31:25] = {funct7}"
 I_ENCODING = "opcode [6:0] = 0010011 (I-type); funct3 = {funct3}; imm = signed insn[31:20]"
 SHIFT_ENCODING = (
-    "opcode [6:0] = 0010011; funct3 = {funct3}; insn[31:26] = {funct6}; "
-    "shamt = insn[24:20]; insn[25] = 0"
+    "opcode [6:0] = 0010011; funct3 = {funct3}; insn[31:26] = {funct6}; " "shamt = insn[24:20]; insn[25] = 0"
 )
 LOAD_ENCODING = "opcode [6:0] = 0000011 (load); funct3 = {funct3}; imm = signed insn[31:20]"
-STORE_ENCODING = (
-    "opcode [6:0] = 0100011 (store); funct3 = {funct3}; imm = signed bits insn[31:25] and insn[11:7]"
-)
+STORE_ENCODING = "opcode [6:0] = 0100011 (store); funct3 = {funct3}; imm = signed bits insn[31:25] and insn[11:7]"
 BRANCH_ENCODING = (
     "opcode [6:0] = 1100011 (branch); funct3 = {funct3}; "
     "imm = signed {{insn[31], insn[7], insn[30:25], insn[11:8], 1'b0}}"

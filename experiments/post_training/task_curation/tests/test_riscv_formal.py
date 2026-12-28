@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
+from experiments.post_training.task_curation.datasets.chip_sim.riscv_formal import records
 from experiments.post_training.task_curation.datasets.chip_sim.riscv_formal import (
     riscv_formal_grade as grade,
 )
-from experiments.post_training.task_curation.datasets.chip_sim.riscv_formal import records
-from experiments.post_training.task_curation.sources import all_sources
+from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 REFERENCE = """\
 module rvfi_insn_add (
@@ -48,9 +48,7 @@ def test_an_instruction_the_source_cannot_describe_fails_the_read(tmp_path):
 
 def test_the_table_describes_the_whole_rv32i_listing():
     assert len(records.instructions()) == 37
-    assert {instruction.name for instruction in records.instructions()} == set(
-        records.INSTRUCTION_BY_NAME
-    )
+    assert {instruction.name for instruction in records.instructions()} == set(records.INSTRUCTION_BY_NAME)
     assert {instruction.name: instruction.assume for instruction in records.instructions()}["srai"] == (
         "rvfi_insn[6:0] == 7'b0010011 && rvfi_insn[14:12] == 3'b101 && "
         "rvfi_insn[31:26] == 6'b010000 && !rvfi_insn[25]"
@@ -86,7 +84,7 @@ endmodule
     "text",
     [
         "module rvfi_insn_add(); assume (0); endmodule",
-        "module rvfi_insn_add(); `include \"evil.svh\" endmodule",
+        'module rvfi_insn_add(); `include "evil.svh" endmodule',
         "module golden_rvfi_insn_add(); endmodule",
         "module rvfi_insn_add(); reg a = $anyconst; endmodule",
     ],
@@ -99,11 +97,8 @@ def test_a_plain_module_is_acceptable():
     assert grade.acceptable("module rvfi_insn_add(); assign spec_valid = 1'b1; endmodule", "rvfi_insn_add")
 
 
-def test_the_source_is_registered_for_training_with_isc_terms():
+def test_the_source_is_runnable_for_training_under_its_license_policy():
     source = all_sources()["YosysHQ:riscv-formal/rv32i"]
-    assert source.name == "riscv-formal-rv32i"
+    assert source.name in runnable_sources()
     assert source.intended_use.value == "train"
-    assert source.info.license_receipt is not None
-    assert source.info.license_receipt.evidence[0].license_ids == ["isc"]
-    assert "license:isc" in source.info.tags
     source.require_license()

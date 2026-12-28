@@ -57,9 +57,7 @@ def assistant_text(messages: object) -> str:
             return content
         if isinstance(content, list):
             return "".join(
-                str(part.get("text") or part.get("content") or "")
-                for part in content
-                if isinstance(part, dict)
+                str(part.get("text") or part.get("content") or "") for part in content if isinstance(part, dict)
             )
     return ""
 
@@ -81,7 +79,7 @@ def acceptable(code: str, module: str) -> bool:
         return False
     if BANNED.search(code):
         return False
-    if re.search(rf"\bmodule\s+golden_", code):
+    if re.search(r"\bmodule\s+golden_", code):
         return False
     return re.search(rf"\bmodule\s+{re.escape(module)}\b", code) is not None
 
@@ -95,10 +93,10 @@ def miter(config: dict) -> str:
         lines.append(f"  wire {width} g_{name};")
         lines.append(f"  wire {width} c_{name};")
     golden_connections = ", ".join(
-        [f".rvfi_valid(rvfi_valid)", *(f".{name}({name})" for name, _ in INPUTS), *(f".{n}(g_{n})" for n, _ in OUTPUTS)]
+        [".rvfi_valid(rvfi_valid)", *(f".{name}({name})" for name, _ in INPUTS), *(f".{n}(g_{n})" for n, _ in OUTPUTS)]
     )
     candidate_connections = ", ".join(
-        [f".rvfi_valid(rvfi_valid)", *(f".{name}({name})" for name, _ in INPUTS), *(f".{n}(c_{n})" for n, _ in OUTPUTS)]
+        [".rvfi_valid(rvfi_valid)", *(f".{name}({name})" for name, _ in INPUTS), *(f".{n}(c_{n})" for n, _ in OUTPUTS)]
     )
     lines.append(f"  golden_{module} gold({golden_connections});")
     lines.append(f"  {module} cand({candidate_connections});")
