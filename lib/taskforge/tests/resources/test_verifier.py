@@ -24,6 +24,7 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     Command,
+    ExitReason,
     Machine,
     MachineSpec,
     MachineTerminated,
@@ -463,6 +464,35 @@ async def test_machine_pool_reuses_a_clean_workspace() -> None:
     finally:
         await pool.close()
     assert all(machine.closed for machine in factory.machines)
+
+
+async def test_machine_pool_leases_a_fresh_guest_when_its_fingerprint_command_cannot_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_run = CountedMachine.run
+
+    async def without_python(self: CountedMachine, command: Command) -> Result:
+        if command.argv[:2] == ("python3", "-c"):
+            return Result(127, b"", b"python3: not found", False, False, ExitReason.EXITED)
+        return await original_run(self, command)
+
+    monkeypatch.setattr(CountedMachine, "run", without_python)
+    factory = CountedFactory()
+    request = machine_spec(requirements(image=None), machine_runtime())
+    pool = MachinePool(factory, 1)
+    try:
+        first = await pool.create(request)
+        assert len(factory.machines) == 1
+        assert (await first.run(Command(("touch", "/workspace/leftover")))).exit_code == 0
+        await first.close()
+
+        second = await pool.create(request)
+        assert len(factory.machines) == 2
+        assert factory.machines[0].closed
+        assert (await second.run(Command(("test", "!", "-e", "/workspace/leftover")))).exit_code == 0
+        await second.close()
+    finally:
+        await pool.close()
 
 
 async def test_solver_machines_run_concurrently_before_shared_grading() -> None:

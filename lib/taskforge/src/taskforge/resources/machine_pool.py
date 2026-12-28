@@ -12,6 +12,7 @@ from typing import override
 from shellbox.machine import (
     Backend,
     Command,
+    ExitReason,
     Machine,
     MachineSpec,
     MachineTerminated,
@@ -44,10 +45,16 @@ print(digest.hexdigest())
 """
 
 
+class _WorkdirFingerprintUnavailable(RuntimeError):
+    """The guest completed the fingerprint command without producing a digest."""
+
+
 async def _workdir_digest(machine: Machine, workdir: str) -> bytes:
     result = await machine.run(Command(("python3", "-c", WORKDIR_DIGEST, workdir), cwd="/"))
     if result.exit_code != 0:
-        raise MachineTerminated("Cannot fingerprint the reusable workdir")
+        if result.reason is ExitReason.EXITED and result.exit_code is not None:
+            raise _WorkdirFingerprintUnavailable("Cannot fingerprint the reusable workdir")
+        raise MachineTerminated("Workdir fingerprint did not complete")
     return result.stdout
 
 
@@ -140,16 +147,20 @@ class MachinePool(MachineFactory):
             self._created += 1
             baseline = None
             if spec.workdir != "/":
+                pristine = None
                 try:
                     pristine = await _workdir_digest(machine, spec.workdir)
                     if not await machine.reset() or await _workdir_digest(machine, spec.workdir) != pristine:
                         raise MachineTerminated("Reset changed the pristine workdir")
-                except (MachineTerminated, MachineUnavailable) as error:
+                except (MachineTerminated, MachineUnavailable, _WorkdirFingerprintUnavailable) as error:
                     self._reset_failures += 1
-                    logger.warning("Using a fresh machine after baseline check failure: %s", error)
-                    await machine.close()
-                    machine = await self._factory.create(spec)
-                    self._created += 1
+                    if pristine is None and isinstance(error, _WorkdirFingerprintUnavailable):
+                        logger.warning("Using an unpooled machine after fingerprint failure: %s", error)
+                    else:
+                        logger.warning("Using a fresh machine after baseline check failure: %s", error)
+                        await machine.close()
+                        machine = await self._factory.create(spec)
+                        self._created += 1
                 else:
                     baseline = pristine
             return MachineLease(self, _WarmMachine(spec, machine, baseline))
@@ -176,7 +187,7 @@ class MachinePool(MachineFactory):
                 and await _workdir_digest(entry.machine, entry.spec.workdir) == entry.baseline
             ):
                 return True
-        except (MachineTerminated, MachineUnavailable) as error:
+        except (MachineTerminated, MachineUnavailable, _WorkdirFingerprintUnavailable) as error:
             logger.warning("Discarding machine after reset failure: %s", error)
         self._reset_failures += 1
         return False
