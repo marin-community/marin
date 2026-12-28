@@ -144,7 +144,6 @@ def run_config(
     concurrency: int,
     backend: str = "daytona",
     max_tokens: int = DEFAULT_MAX_TOKENS,
-    claimant: str | None = None,
 ) -> EvaluationRunConfig:
     """The run's identity and limits for one teacher, one sandbox account and one replica's rate.
 
@@ -152,7 +151,6 @@ def run_config(
     local bwrap backend on the runner's own CPU host for an image whose disk needs pass Daytona's 10 GB
     cap (the Lean grader's Mathlib image does not fit in a Daytona sandbox).
     """
-    labels = {SANDBOX_CLAIMANT_LABEL: sandbox_claimant_id(claimant)} if claimant else None
     return EvaluationRunConfig(
         model=ModelIdentity(
             name=teacher.served_model,
@@ -202,7 +200,6 @@ def run_config(
                     Backend.DAYTONA: {
                         "api_key_env": SANDBOX_ORG_KEYS[Account(org)],
                         "image_build": "declarative",
-                        "labels": labels,
                     }
                 },
             )
@@ -372,7 +369,6 @@ def run_one(
             concurrency=concurrency,
             backend=backend,
             max_tokens=max_tokens,
-            claimant=claimant,
         )
     )
     tokenizer = load_tokenizer(
@@ -398,7 +394,21 @@ def run_one(
                 default_model=config.model.name,
             )
         )
-        deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
+        deployment_config = config.deployment
+        if claimant and backend == "daytona":
+            daytona = deployment_config.options[Backend.DAYTONA]
+            deployment_config = deployment_config.model_copy(
+                update={
+                    "options": {
+                        **deployment_config.options,
+                        Backend.DAYTONA: {
+                            **daytona,
+                            "labels": {SANDBOX_CLAIMANT_LABEL: sandbox_claimant_id(claimant)},
+                        },
+                    }
+                }
+            )
+        deployment = deployment_config.context(cleanup_timeout=config.limits.cleanup_timeout)
         http_client = httpx.AsyncClient(
             transport=EndpointRefreshingTransport(endpoint_name),
             timeout=config.limits.model_turn_timeout,
