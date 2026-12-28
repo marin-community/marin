@@ -609,18 +609,14 @@ def test_assessment_cross_claimed_coercion_does_not_stick_to_the_other_task(cont
     assert all(row["coercions"] == [] for row in rows)
 
 
-def test_bound_evidence_records_interior_spans_of_a_long_value() -> None:
-    needle = "NEEDLE"
-    text = "head " + "filler " * 20_000 + f" {needle} " + "trailer " * 20_000 + " tail"
+def test_bound_evidence_keeps_both_ends_of_a_long_value() -> None:
+    text = "Operation: find the parents of node abc123\n" + "edge " * 40_000 + "\nFinal Answer: [nodes]"
     bounded = bound_evidence({"prompt": text}, 8_000)
 
     preview = bounded["prompt"]
-    assert preview["text"].startswith("head")
-    assert preview["suffix"].endswith("tail")
-    assert len(preview["sampled_spans"]) == 4
-    offsets = [span["offset"] for span in preview["sampled_spans"]]
-    assert offsets == sorted(offsets)
-    assert all(span["text"] for span in preview["sampled_spans"])
+    assert preview["text"].startswith("Operation: find the parents of node abc123")
+    assert preview["suffix"].endswith("Final Answer: [nodes]")
+    assert preview["character_count"] == len(text)
 
 
 def test_bound_evidence_keeps_a_short_value_whole() -> None:

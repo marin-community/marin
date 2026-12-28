@@ -11,6 +11,7 @@ from typing import Any, Protocol
 
 from finestore.rl.curation import Cohort, SourceQualityResult, Verdict
 from marin.inference.openai_chat import OpenAIChatClient
+from pydantic import ValidationError
 from taskcompendium.models import TaskSpec as CompendiumTaskSpec
 from taskcompendium.pipeline.assessment import (
     TaskJudgment,
@@ -97,11 +98,21 @@ def qc_task_evidence(task: TaskSpec, budget: int = QC_PACKET_BUDGET_CHARACTERS) 
     spec = task.grader_config.get(TASKCOMPENDIUM_SPEC_KEY)
     omissions: list[str] = []
     if spec is not None:
-        task_spec = CompendiumTaskSpec.model_validate(spec)
-        evidence: dict[str, Any] = {
-            "task": review_payload(task_spec),
-            "submission": asdict(submission_contract(task_spec)),
-        }
+        try:
+            task_spec = CompendiumTaskSpec.model_validate(spec)
+        except ValidationError:
+            # A published release can carry a TaskSpec shape this schema no longer parses. Its
+            # recorded text still quotes the public contract, so send it whole and say so.
+            evidence = {"task": {"task_id": task.task_id, "prompt": task.prompt, "converted_task_spec": spec}}
+            omissions.append(
+                "task: the retained TaskSpec predates the current schema and is quoted as recorded, "
+                "so resource roles and previews are unavailable"
+            )
+        else:
+            evidence = {
+                "task": review_payload(task_spec),
+                "submission": asdict(submission_contract(task_spec)),
+            }
     else:
         evidence = {"task": {"task_id": task.task_id, "prompt": task.prompt}}
         omissions.append("task: retained row carries no converted TaskSpec; the prompt is the public contract")

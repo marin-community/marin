@@ -241,17 +241,6 @@ def _evidence_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True)
 
 
-def _sampled_spans(value: str, span_characters: int, spans: int = 4) -> list[dict[str, Any]]:
-    """Evenly spaced interior excerpts, so a needle in a long context is not always omitted."""
-    if len(value) <= span_characters * (spans + 1):
-        return []
-    step = len(value) // (spans + 1)
-    return [
-        {"offset": offset, "text": value[offset : offset + span_characters]}
-        for offset in (step * index for index in range(1, spans + 1))
-    ]
-
-
 def _evidence_preview(value: Any, *, text_characters: int, entries: int) -> Any:
     if isinstance(value, str):
         if len(value) <= text_characters:
@@ -259,7 +248,6 @@ def _evidence_preview(value: Any, *, text_characters: int, entries: int) -> Any:
         prefix = text_characters // 2
         summary = private_evidence_summary(value, "Full value retained in curation audit", prefix)
         summary["suffix"] = value[-(text_characters - prefix) :]
-        summary["sampled_spans"] = _sampled_spans(value, max(prefix // 2, 1))
         return summary
     if isinstance(value, list):
         if len(value) <= entries:

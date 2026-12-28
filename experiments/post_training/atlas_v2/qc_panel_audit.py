@@ -85,7 +85,7 @@ def image_resource_count(task_json: str | None) -> int:
     except json.JSONDecodeError:
         return 0
     groups = spec.get("resources") or {}
-    resources = [entry for role in groups.values() for entry in (role or ())]
+    resources = [entry for role in groups.values() for entry in role or ()]
     return sum(str(entry.get("path", "")).lower().endswith(IMAGE_SUFFIXES) for entry in resources)
 
 

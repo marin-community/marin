@@ -28,6 +28,7 @@ from experiments.post_training.atlas_v2.adapters.llm_judges import QC_PACKET_BUD
 from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
 from experiments.post_training.atlas_v2.models import (
     ExecutionMode,
+    GraderType,
     QcTier,
     TaskSpec,
     seeded_sample,
@@ -48,6 +49,9 @@ TASK_COLUMNS = (
     "metadata_json",
     "has_golden_control",
 )
+RELEASE_COLUMNS = ("id", "task_spec")
+RELEASE_GRADER_KINDS = {"none": GraderType.NO_GRADER, "judge": GraderType.LLM_JUDGE}
+"""The published-release grader kinds the Atlas row enum names; every script grader is a unit test."""
 DEFAULT_LLM_BASE_URL = "https://api.together.xyz/v1"
 DEFAULT_JUDGE_PROFILE = "atlas-qc-together-glm-5.3-flash"
 ID_SCAN_BATCH_ROWS = 16_384
@@ -75,22 +79,52 @@ def row_location(starts: tuple[int, ...], position: int) -> tuple[int, int]:
     raise ValueError(f"Row position {position} precedes the first row group")
 
 
-def retained_positions(parquet: pq.ParquetFile, dropped: set[str]) -> list[int]:
+def retained_positions(parquet: pq.ParquetFile, dropped: set[str], *, column: str = "task_id") -> list[int]:
     """File positions of every retained task, in file order."""
     positions: list[int] = []
     offset = 0
-    for batch in parquet.iter_batches(batch_size=ID_SCAN_BATCH_ROWS, columns=["task_id"]):
-        for index, value in enumerate(batch.column("task_id").to_pylist()):
+    for batch in parquet.iter_batches(batch_size=ID_SCAN_BATCH_ROWS, columns=[column]):
+        for index, value in enumerate(batch.column(column).to_pylist()):
             if str(value) not in dropped:
                 positions.append(offset + index)
         offset += batch.num_rows
     return positions
 
 
-def read_positions(parquet: pq.ParquetFile, positions: list[int]) -> dict[int, dict[str, Any]]:
+def release_row_to_task_row(task_id: str, task_spec: str) -> dict[str, Any]:
+    """Project one published-release row onto the Atlas retained-task row the judge reads.
+
+    Legacy sources publish ``id/path/task_spec`` rows rather than converted Atlas rows; the
+    TaskCompendium spec is the same evidence, so the lane reads it directly instead of
+    replaying the whole ingestion.
+    """
+    spec = json.loads(task_spec)
+    events = spec["context"]["events"]
+    prompt = next(
+        (
+            event["content"]
+            for event in reversed(events)
+            if event.get("type") == "message" and event.get("role") == "user"
+        ),
+        "",
+    )
+    kind = str((spec.get("grader") or {}).get("kind") or "")
+    grader_type = RELEASE_GRADER_KINDS.get(kind, GraderType.UNIT_TEST)
+    return {
+        "task_id": task_id,
+        "prompt": prompt,
+        "grader_type": grader_type.value,
+        "task_json": task_spec,
+        "grader_config_json": "{}",
+    }
+
+
+def read_positions(
+    parquet: pq.ParquetFile, positions: list[int], *, columns: tuple[str, ...] = TASK_COLUMNS
+) -> dict[int, dict[str, Any]]:
     """Read only the named file positions, decoding one row group at a time."""
     starts = first_rows_by_group(parquet)
-    columns = [name for name in TASK_COLUMNS if name in parquet.schema_arrow.names]
+    columns = [name for name in columns if name in parquet.schema_arrow.names]
     by_group: dict[int, list[int]] = {}
     for position in positions:
         group, index = row_location(starts, position)
@@ -113,11 +147,18 @@ def review_source(
 ) -> dict[str, Any]:
     """Draw and review one source's SAMPLE panel, returning its receipt record."""
     dropped = set(entry.get("dropped_task_ids") or ())
+    release = entry.get("task_format") == "release"
     with open_parquet(entry["tasks_uri"]) as parquet:
-        positions = retained_positions(parquet, dropped)
+        positions = retained_positions(parquet, dropped, column="id" if release else "task_id")
         sampled = seeded_sample(positions, n=min(sample_size, len(positions)), seed=0)
-        rows = read_positions(parquet, sampled)
-    panel = [TaskSpec.from_row(rows[position]) for position in sampled]
+        rows = read_positions(parquet, sampled, columns=RELEASE_COLUMNS if release else TASK_COLUMNS)
+    if release:
+        panel = [
+            TaskSpec.from_row(release_row_to_task_row(str(rows[position]["id"]), str(rows[position]["task_spec"])))
+            for position in sampled
+        ]
+    else:
+        panel = [TaskSpec.from_row(rows[position]) for position in sampled]
     judgment = judge.review_panel(panel)
     record = build_qc_record(
         store=store,
