@@ -20,7 +20,7 @@ from uuid import uuid4
 import httpx
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from daytona import DaytonaConnectionError
+from daytona import DaytonaConnectionError, DaytonaTimeoutError
 from finelog.client.log_client import LogClient
 from iris.client.client import IrisClient, iris_ctx
 from iris.client.workload import JobStatus
@@ -364,7 +364,7 @@ async def daytona_capacity(accounts: tuple[Account, ...]) -> dict[Account, Dayto
         for attempt in range(INVENTORY_ATTEMPTS):
             try:
                 usage = await account_usage(connection, ACCOUNT_LIMITS[account], allocation_label=SANDBOX_CLAIMANT_LABEL)
-            except (InventoryChangedError, DaytonaConnectionError):
+            except (InventoryChangedError, DaytonaConnectionError, DaytonaTimeoutError):
                 if attempt + 1 == INVENTORY_ATTEMPTS:
                     raise
                 logger.info("Retrying Daytona inventory for %s", account)
@@ -1168,7 +1168,7 @@ def run_controller(
                     raise
                 logger.warning("Feeder admission ownership changed during this pass")
                 delay = CONTROLLER_LOCK_RETRY
-            except (InventoryChangedError, DaytonaConnectionError):
+            except (InventoryChangedError, DaytonaConnectionError, DaytonaTimeoutError):
                 if args.once:
                     raise
                 logger.warning("Daytona inventory unavailable this pass")

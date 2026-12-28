@@ -9,13 +9,14 @@ import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from daytona import DaytonaTimeoutError
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
 from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
 from rigging.filesystem import distributed_lock
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import Account
-from shellbox.backends.daytona.usage import SandboxProfile
+from shellbox.backends.daytona.usage import AccountUsage, RegionUsage, ResourceCapacity, SandboxProfile
 
 from experiments.seed_rollouts.agentic.runner import sandbox_claimant_id
 from experiments.seed_rollouts.autobalance import feeder
@@ -42,6 +43,34 @@ MISTRAL = Route("mistral-west", "mistral", "cw-us-west-01a", "/serve/teacher-mis
 WEST_LOAD = AliasLoad(
     workers=2, running=6, waiting=0, kv_cache_usage=0.056, broker_queue=0, queue_time_share=0, generated_tokens=0
 )
+
+
+@pytest.mark.asyncio
+async def test_daytona_inventory_recovers_headroom_after_a_listing_timeout(monkeypatch):
+    timed_out = False
+
+    async def account_usage(_connection, limits, **_kwargs):
+        nonlocal timed_out
+        if not timed_out:
+            timed_out = True
+            raise DaytonaTimeoutError("Sandbox listing timed out")
+        region = RegionUsage(
+            region=feeder.DAYTONA_TARGET,
+            sandboxes=10,
+            compute_sandboxes=10,
+            disk_sandboxes=10,
+            cpu=ResourceCapacity(quota=100, used=40),
+            memory_gib=ResourceCapacity(quota=10_000, used=100),
+            disk_gib=ResourceCapacity(quota=10_000, used=100),
+        )
+        return AccountUsage("test-org", limits, (region,), (("started", 10),), "2026-12-28T19:44:27Z")
+
+    monkeypatch.setattr(feeder, "require_secret", lambda _name: "unused-by-test")
+    monkeypatch.setattr(feeder, "account_usage", account_usage)
+    capacity = await feeder.daytona_capacity((Account.DATA,))
+
+    assert capacity[Account.DATA].headroom == 10
+    assert capacity[Account.DATA].counts["compute_charged"] == 10
 
 
 def test_reservation_credit_matches_claimant_and_all_quota_dimensions():
