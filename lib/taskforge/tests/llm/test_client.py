@@ -131,6 +131,13 @@ def test_request_fields_reach_the_wire(fake_glm: FakeGlm, fast_provider: LLMProv
     assert request["chat_template_kwargs"] == {"reasoning_effort": "high"}
 
 
+def test_tool_free_request_omits_empty_tool_list(fake_glm: FakeGlm, fast_provider: LLMProviderConfig) -> None:
+    fake_glm.stream(content="42")
+    result = complete(FixedEndpoint(endpoint(fake_glm.base_url)), fast_provider, request_fields={"tools": []})
+    assert result.content == "42"
+    assert "tools" not in fake_glm.requests[0]
+
+
 def test_tool_call_deltas_are_joined(fake_glm: FakeGlm, run: Run) -> None:
     fake_glm.stream(tool_calls=(("answer", '{"city": "Paris"}'),))
     completion = run()

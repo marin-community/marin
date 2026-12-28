@@ -245,6 +245,8 @@ def request_kwargs(
             key: value for key, value in request_fields.items() if key not in ("max_tokens", "max_completion_tokens")
         }
     sdk_fields = {key: value for key, value in request_fields.items() if key in SDK_REQUEST_FIELDS}
+    if sdk_fields.get("tools") in ([], ()):
+        del sdk_fields["tools"]
     extra_fields = {key: value for key, value in request_fields.items() if key not in SDK_REQUEST_FIELDS}
     fields = extra_fields.pop("chat_template_kwargs", {})
     if not isinstance(fields, Mapping):
