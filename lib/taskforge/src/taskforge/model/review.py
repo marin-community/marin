@@ -123,6 +123,7 @@ class TrialResult:
     trial: int
     grade: GradeResult | None
     cause: Cause | None = None
+    first_prompt_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

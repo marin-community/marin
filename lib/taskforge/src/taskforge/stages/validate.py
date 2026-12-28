@@ -5,6 +5,7 @@
 
 
 import asyncio
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 from rolloutengine.models import TaskRolloutSpec, TraceMode
@@ -27,6 +28,7 @@ from taskforge.lowering import (
 from taskforge.model.controls import Control
 from taskforge.model.llm import Message, Role
 from taskforge.model.proposal import render
+from taskforge.model.quality import QualityCheck, QualityResult, QualityStatus
 from taskforge.model.review import (
     AdversaryFinding,
     AdversaryResult,
@@ -47,6 +49,8 @@ from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
 from taskforge.stages.quality import task_quality
+from taskforge.stages.quality_cues import semantic_cues
+from taskforge.stages.quality_replay import context_check, first_prompt_tokens, replay_grader
 from taskforge.stages.summary import task_manifest
 
 NO_PROPOSAL = "None: the task came from another source without one."
@@ -87,7 +91,7 @@ async def solver_result(ctx: Context, spec: TaskRolloutSpec, trial: int, attempt
         if setup is not None:
             return TrialResult(trial, setup, Cause.INVALID_TASK)
         if result is not None:
-            return TrialResult(trial, result.grade, trial_cause(result, spec.task))
+            return TrialResult(trial, result.grade, trial_cause(result, spec.task), first_prompt_tokens(result))
     return TrialResult(trial, GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, "output budget exhausted"))
 
 
@@ -245,10 +249,26 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         raise ValueError("Validation requires a submission")
     settings = lowering_settings(config.policy)
     task = submission.task
-    document_only = config.policy.setting("quality.document_only", bool)
+    policy = config.policy
+    document_only = policy.setting("quality.document_only", bool)
+    floor = policy.setting("quality.context_min_tokens", int)
+    if floor < 0:
+        raise ValueError("The quality context token floor cannot be negative")
+    semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
     try:
         spec = lower(task, settings, resources.machines).model_copy(update={"trace": TraceMode.MESSAGES})
     except (ValueError, NotImplementedError) as error:
+        basic = task_quality(submission, (), document_only=document_only)
+        cues = await semantic_cues(ctx, task, policy, semantic_client)
+        quality = replace(
+            basic,
+            checks=(
+                *basic.checks,
+                cues,
+                context_check((), floor),
+                QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.UNMEASURED),
+            ),
+        )
         return Validated(
             ValidationResult(
                 submission.digest,
@@ -257,7 +277,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 (),
                 lowering_error=str(error),
                 lowering_cause=Cause.INVALID_TASK if isinstance(error, InvalidTaskSpec) else Cause.GRADER_INFRA,
-                quality=task_quality(submission, (), document_only=document_only),
+                quality=quality,
             )
         )
     k = config.policy.setting("solver.k", int)
@@ -275,13 +295,29 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name))
                 for name in config.policy.setting("adversary.roster", tuple)
             ]
-        control_results = tuple(control.result() for control in controls)
-        return Validated(
-            ValidationResult(
-                submission.digest,
-                tuple(trial.result() for trial in solver),
-                control_results,
-                tuple(result.result() for result in adversary),
-                quality=task_quality(submission, control_results, document_only=document_only),
-            )
+    control_results = tuple(control.result() for control in controls)
+    solver_results = tuple(trial.result() for trial in solver)
+    base_quality = task_quality(submission, control_results, document_only=document_only)
+    observations = tuple(
+        result.first_prompt_tokens for result in solver_results if result.first_prompt_tokens is not None
+    )
+    async with asyncio.TaskGroup() as group:
+        semantic = group.create_task(semantic_cues(ctx, task, policy, semantic_client))
+        replay = group.create_task(replay_grader(ctx, spec)) if policy.setting("quality.replay_grader", bool) else None
+    replay_check, probe_grades = (
+        replay.result() if replay else (QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.UNMEASURED), ())
+    )
+    return Validated(
+        ValidationResult(
+            submission.digest,
+            solver_results,
+            control_results,
+            tuple(result.result() for result in adversary),
+            quality=replace(
+                base_quality,
+                checks=(*base_quality.checks, semantic.result(), context_check(observations, floor), replay_check),
+                replay=probe_grades,
+                first_prompt_tokens=observations,
+            ),
         )
+    )

@@ -15,6 +15,9 @@ class QualityCheck(StrEnum):
     ORACLE = "oracle"
     OUTPUT_PATH = "output_path"
     RESOURCES = "resources"
+    GRADER_REPLAY = "grader_replay"
+    SEMANTIC_CUES = "semantic_cues"
+    CONTEXT_LENGTH = "context_length"
 
 
 class QualityStatus(StrEnum):
@@ -47,6 +50,15 @@ class ChoiceObservation:
 
 
 @dataclass(frozen=True, slots=True)
+class ReplayObservation:
+    probe: str
+    status: QualityStatus
+    reward: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class TaskQuality:
     checks: tuple[QualityResult, ...]
     choice: ChoiceObservation | None = None
+    replay: tuple[ReplayObservation, ...] = ()
+    first_prompt_tokens: tuple[int, ...] = ()

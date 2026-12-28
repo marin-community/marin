@@ -1,0 +1,289 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Reduce completed validation receipts and pinned seed evidence by task family."""
+
+import re
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from pydantic import TypeAdapter
+from taskcompendium.models import TextMessage
+
+from taskforge.model.content_hash import digest
+from taskforge.model.quality import QualityStatus, TaskQuality
+from taskforge.model.workpiece import Workpiece
+from taskforge.stages.quality import words
+
+MIN_SEED_CAPACITY = 50_000
+MIN_DUPLICATE_SAMPLE = 1_000
+FIRST_SENTENCE = re.compile(r"(?<=[.?!])\s+|\n")
+
+
+class Axis(StrEnum):
+    FIRST_SENTENCE = "first_sentence"
+    TURN_ROLES = "turn_roles"
+    RULE = "rule"
+    KEY_POSITION = "key_position"
+    NUMERIC_KEY_RANK = "numeric_key_rank"
+    KEY_LENGTH_RANK = "key_length_rank"
+
+
+@dataclass(frozen=True, slots=True)
+class SeedAssignment:
+    """Immutable selection recorded by the program's proposal driver."""
+
+    task_id: str
+    seed_id: str
+    category: str
+    rule: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class SeedPoolEvidence:
+    """Aggregates from the licensed, holdout-screened corpus and its duplicate sample."""
+
+    distinct_eligible: int
+    eligible_by_category: Mapping[str, int]
+    sample_size: int
+    near_duplicate_seeds: int
+    method: str
+    evidence_uri: str
+
+
+@dataclass(frozen=True, slots=True)
+class FamilyPolicy:
+    family: str
+    assignments: tuple[SeedAssignment, ...]
+    category_quota: Mapping[str, int]
+    seed_pool: SeedPoolEvidence
+    max_mode_share: Mapping[Axis, float] = field(default_factory=dict)
+    near_duplicate_limit: float | None = None
+
+    def __post_init__(self) -> None:
+        if not self.family or any(not assignment.seed_id for assignment in self.assignments):
+            raise ValueError("A family manifest requires its family and seed identifiers")
+        if len({assignment.task_id for assignment in self.assignments}) != len(self.assignments):
+            raise ValueError(f"Repeated task ID in {self.family}")
+        if any(category not in self.category_quota for category in self.seed_pool.eligible_by_category):
+            raise ValueError(f"Seed census for {self.family} includes an undeclared category")
+        if any(needed < 0 for needed in self.category_quota.values()):
+            raise ValueError(f"Negative category quota for {self.family}")
+        if any(not 0 < share <= 1 for share in self.max_mode_share.values()):
+            raise ValueError(f"Invalid maximum mode share for {self.family}")
+        if self.near_duplicate_limit is not None and not 0 <= self.near_duplicate_limit <= 1:
+            raise ValueError(f"Invalid near-duplicate limit for {self.family}")
+        pool = self.seed_pool
+        if (
+            not 0 <= pool.near_duplicate_seeds <= pool.sample_size <= pool.distinct_eligible
+            or sum(pool.eligible_by_category.values()) != pool.distinct_eligible
+            or any(count < 0 for count in pool.eligible_by_category.values())
+            or not pool.method
+            or not pool.evidence_uri
+        ):
+            raise ValueError(f"Inconsistent seed census for {self.family}")
+
+
+@dataclass(frozen=True, slots=True)
+class CheckReport:
+    status: QualityStatus
+    counts: Mapping[QualityStatus, int]
+    offending_task_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CohortFinding:
+    check: str
+    status: QualityStatus
+    detail: str
+    offending_task_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FamilyQuality:
+    family: str
+    task_count: int
+    checks: Mapping[str, CheckReport]
+    cohort_findings: tuple[CohortFinding, ...]
+    mode_histograms: Mapping[Axis, Mapping[str, int]]
+    category_counts: Mapping[str, int]
+    seed_pool: SeedPoolEvidence | None = None
+    near_duplicate_rate: float | None = None
+
+
+FAMILY_POLICIES = TypeAdapter(tuple[FamilyPolicy, ...])
+FAMILY_QUALITY = TypeAdapter(tuple[FamilyQuality, ...])
+
+
+def modes(workpiece: Workpiece, assignment: SeedAssignment | None) -> tuple[tuple[Axis, str], ...]:
+    if workpiece.submission is None:
+        return ()
+    result = []
+    events = workpiece.submission.task.context.events
+    if events:
+        result.append(
+            (
+                Axis.TURN_ROLES,
+                "|".join(event.role if isinstance(event, TextMessage) else event.type for event in events),
+            )
+        )
+    prompt = next((event.content for event in events if isinstance(event, TextMessage) and event.role == "user"), "")
+    first_sentence = FIRST_SENTENCE.split(prompt.strip(), maxsplit=1)[0]
+    tokens = tuple("#" if word.isnumeric() else word for word in words(first_sentence)[:16])
+    if tokens:
+        result.append((Axis.FIRST_SENTENCE, digest(tokens)[:16]))
+    if assignment is not None and assignment.rule:
+        result.append((Axis.RULE, assignment.rule))
+
+    quality = final_quality(workpiece)
+    if quality is not None and (choice := quality.choice) is not None:
+        result.append((Axis.KEY_POSITION, str(choice.key_index + 1)))
+        if choice.numeric_key_rank is not None:
+            result.append((Axis.NUMERIC_KEY_RANK, str(choice.numeric_key_rank + 1)))
+        key_words = choice.word_counts[choice.key_index]
+        position = (
+            "tied" if choice.word_counts.count(key_words) > 1 else str(sorted(choice.word_counts).index(key_words) + 1)
+        )
+        result.append((Axis.KEY_LENGTH_RANK, position))
+    return tuple(result)
+
+
+def final_quality(workpiece: Workpiece) -> TaskQuality | None:
+    submission = workpiece.submission
+    if submission is None:
+        return None
+    submission_digest = submission.digest
+    latest = next((item for item in reversed(workpiece.evidence) if item.task_digest == submission_digest), None)
+    return latest.quality if latest is not None else None
+
+
+def check_reports(workpieces: Sequence[Workpiece]) -> dict[str, CheckReport]:
+    receipts = tuple((workpiece.id, final_quality(workpiece)) for workpiece in workpieces)
+    names = sorted({check.check.value for _, quality in receipts if quality is not None for check in quality.checks})
+    counts: dict[str, Counter[QualityStatus]] = {name: Counter() for name in names}
+    failed: dict[str, list[str]] = defaultdict(list)
+    for task_id, quality in receipts:
+        results = {check.check.value: check.status for check in quality.checks} if quality is not None else {}
+        for name in names:
+            status = results.get(name, QualityStatus.UNMEASURED)
+            counts[name][status] += 1
+            if status is QualityStatus.FAIL:
+                failed[name].append(task_id)
+    if not names:
+        return {
+            "validation_receipt": CheckReport(QualityStatus.UNMEASURED, {QualityStatus.UNMEASURED: len(receipts)}, ())
+        }
+
+    def status(count: Counter[QualityStatus]) -> QualityStatus:
+        for value in (QualityStatus.FAIL, QualityStatus.UNMEASURED, QualityStatus.PASS):
+            if count[value]:
+                return value
+        return QualityStatus.NOT_APPLICABLE
+
+    return {name: CheckReport(status(count), dict(count), tuple(sorted(failed[name]))) for name, count in counts.items()}
+
+
+def cohort_finding(check: str, passed: bool, detail: str, ids: Iterable[str] = ()) -> CohortFinding:
+    return CohortFinding(
+        check,
+        QualityStatus.PASS if passed else QualityStatus.FAIL,
+        detail,
+        tuple(sorted(set(ids))) if not passed else (),
+    )
+
+
+def pool_findings(policy: FamilyPolicy, category: Mapping[str, Sequence[str]]) -> tuple[CohortFinding, ...]:
+    pool = policy.seed_pool
+
+    def sample_finding() -> CohortFinding:
+        enough = pool.sample_size >= MIN_DUPLICATE_SAMPLE
+        within = (
+            policy.near_duplicate_limit is None
+            or pool.near_duplicate_seeds <= policy.near_duplicate_limit * pool.sample_size
+        )
+        return cohort_finding(
+            "seed_near_duplicates",
+            enough and within,
+            f"{pool.near_duplicate_seeds}/{pool.sample_size} sampled seeds ({pool.method})",
+        )
+
+    deficient = tuple(
+        name
+        for name, quota in policy.category_quota.items()
+        if pool.eligible_by_category.get(name, 0) < quota or len(category.get(name, ())) < quota
+    )
+    return (
+        cohort_finding("seed_capacity", pool.distinct_eligible >= MIN_SEED_CAPACITY, str(pool.distinct_eligible)),
+        cohort_finding(
+            "category_quotas",
+            not deficient,
+            ", ".join(sorted(deficient)),
+            (task for name in deficient for task in category.get(name, ())),
+        ),
+        sample_finding(),
+    )
+
+
+def summarize_family(family: str, workpieces: Sequence[Workpiece], policy: FamilyPolicy | None) -> FamilyQuality:
+    assignments = {assignment.task_id: assignment for assignment in policy.assignments} if policy else {}
+    measures: dict[Axis, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    categories: dict[str, list[str]] = defaultdict(list)
+    for workpiece in workpieces:
+        assignment = assignments.get(workpiece.id)
+        if assignment is not None and workpiece.submission is not None:
+            categories[assignment.category].append(workpiece.id)
+        for axis, value in modes(workpiece, assignment):
+            measures[axis][value].append(workpiece.id)
+    findings = (CohortFinding("seed_pool", QualityStatus.UNMEASURED, "no seed manifest", ()),)
+    if policy is not None:
+        missing = set(assignments) - {workpiece.id for workpiece in workpieces}
+        concentration = []
+        for axis, limit in sorted(policy.max_mode_share.items()):
+            values = measures.get(axis, {})
+            total = sum(map(len, values.values()))
+            if not total:
+                concentration.append(CohortFinding(f"{axis}_concentration", QualityStatus.UNMEASURED, "no modes", ()))
+                continue
+            over = {value for value, ids in values.items() if len(ids) / total > limit}
+            concentration.append(
+                cohort_finding(
+                    f"{axis}_concentration",
+                    not over,
+                    f"maximum share {limit:.3f}",
+                    (task for value in over for task in values[value]),
+                )
+            )
+        findings = (
+            cohort_finding("covered_assignments", not missing, f"{len(missing)} missing receipts", missing),
+            *pool_findings(policy, categories),
+            *concentration,
+        )
+    pool = policy.seed_pool if policy is not None else None
+    return FamilyQuality(
+        family,
+        len(workpieces),
+        check_reports(workpieces),
+        findings,
+        {axis: {value: len(ids) for value, ids in sorted(values.items())} for axis, values in sorted(measures.items())},
+        {name: len(ids) for name, ids in sorted(categories.items())},
+        pool,
+        pool.near_duplicate_seeds / pool.sample_size if pool is not None and pool.sample_size else None,
+    )
+
+
+def summarize_quality(workpieces: Iterable[Workpiece], policies: Sequence[FamilyPolicy]) -> tuple[FamilyQuality, ...]:
+    by_family = {policy.family: policy for policy in policies}
+    by_id = {assignment.task_id: policy.family for policy in policies for assignment in policy.assignments}
+    if len(by_family) != len(policies) or len(by_id) != sum(len(policy.assignments) for policy in policies):
+        raise ValueError("A quality manifest must cover each family and workpiece at most once")
+    grouped: dict[str, list[Workpiece]] = {family: [] for family in by_family}
+    seen = set()
+    for workpiece in workpieces:
+        if workpiece.id in seen:
+            raise ValueError(f"Duplicate workpiece receipt: {workpiece.id}")
+        seen.add(workpiece.id)
+        source = workpiece.submission.task.source.dataset if workpiece.submission is not None else "unsubmitted"
+        grouped.setdefault(by_id.get(workpiece.id, source), []).append(workpiece)
+    return tuple(summarize_family(family, items, by_family.get(family)) for family, items in sorted(grouped.items()))

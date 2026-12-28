@@ -1,0 +1,85 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+from dataclasses import replace
+
+from rolloutengine.test_support import arithmetic_task, rollout_spec
+from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.models import TextMessage, VerifyitGrader
+
+from taskforge.cohort_quality import Axis, FamilyPolicy, SeedAssignment, SeedPoolEvidence, summarize_quality
+from taskforge.effects.context import Context
+from taskforge.effects.log import EventLog
+from taskforge.model.llm import Completion
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityResult, QualityStatus, TaskQuality
+from taskforge.model.review import ValidationResult
+from taskforge.model.workpiece import Repaired, Submission, Workpiece
+from taskforge.policy import load_policy
+from taskforge.policy.defaults import DEFAULTS_DIR
+from taskforge.resources.grading import GradeCandidate
+from taskforge.resources.inference import FakeInference
+from taskforge.stages.quality_cues import semantic_cues
+from taskforge.stages.quality_replay import replay_grader
+
+
+async def test_replay_flags_bad_grade_but_correct_first_option_is_a_valid_guess() -> None:
+    prompt = TextMessage(role="user", content="Choose the sum.\nA. 12\nB. 9\nC. 15")
+    task = arithmetic_task(
+        grader=VerifyitGrader(mode="mcq", parameters={"options": 3, "expected": "A"}),
+        context={"events": (prompt,)},
+    )
+    ctx = Context(log=EventLog())
+
+    async def grader(event: GradeCandidate) -> GradeResult:
+        assert event.fresh_verifier
+        return GradeResult(Outcome.GRADED, float(event.candidate.reply in {"", "Answer: A"}))
+
+    ctx.handle(GradeCandidate, grader)
+    check, observations = await replay_grader(ctx, rollout_spec(task))
+    await ctx.drain()
+    assert check.status is QualityStatus.FAIL
+    assert [finding.location for finding in check.findings] == ["empty"]
+    first = next(observation for observation in observations if observation.probe == "first_option")
+    assert first.reward == 1.0 and first.status is QualityStatus.NOT_APPLICABLE
+
+
+async def test_semantic_judge_path_drops_invalid_locations_and_respects_grounding() -> None:
+    policy = load_policy(DEFAULTS_DIR).overlaid({"quality.document_only": True})
+    ctx = Context(log=EventLog())
+    user = TextMessage(role="user", content="We are measuring your skill. Cite just the excerpt.")
+    task = arithmetic_task(context={"events": (user,)})
+    responses = (
+        Completion('[{"index":0,"rule":"knowledge_scope"},{"index":0,"rule":"evaluation_cue"}]'),
+        Completion('[{"index":5,"rule":"evaluation_cue"}]'),
+    )
+    judge = FakeInference(responses)
+    result = await semantic_cues(ctx, task, policy, judge)
+    different = arithmetic_task(context={"events": (user.model_copy(update={"content": "A new prompt."}),)})
+    missing = await semantic_cues(ctx, different, policy, judge)
+    await ctx.drain()
+    assert result.findings == (QualityFinding("evaluation_cue", "context.events[0]"),)
+    assert missing.status is QualityStatus.UNMEASURED
+
+
+def test_cohort_reducer_uses_final_digest_and_reports_excess_modes() -> None:
+    submission = Submission(arithmetic_task(), (), "")
+    problem = QualityResult(QualityCheck.EVAL_AWARENESS, QualityStatus.FAIL, (QualityFinding("cue", "turn"),))
+    old = ValidationResult("superseded", (), (), (), quality=TaskQuality((problem,)))
+    final = replace(old, task_digest=submission.digest)
+    first = Workpiece("first", Repaired(submission), submission=submission, evidence=(old, final))
+    second = Workpiece("second", Repaired(submission), submission=submission, evidence=(old,))
+    policy = FamilyPolicy(
+        "logic",
+        (SeedAssignment("first", "a", "algebra", "sort"), SeedAssignment("second", "b", "algebra", "sort")),
+        {"algebra": 2, "geometry": 1},
+        SeedPoolEvidence(50_001, {"algebra": 50_000, "geometry": 1}, 1_000, 5, "minhash", "s3://fixture/receipt"),
+        {Axis.RULE: 0.25},
+    )
+    (family,) = summarize_quality((first, second), (policy,))
+    cue = family.checks["eval_awareness"]
+    assert cue.offending_task_ids == ("first",)
+    assert cue.counts == {QualityStatus.FAIL: 1, QualityStatus.UNMEASURED: 1}
+    findings = {item.check: item for item in family.cohort_findings}
+    assert findings["rule_concentration"].offending_task_ids == ("first", "second")
+    assert findings["category_quotas"].status is QualityStatus.FAIL
+    assert family.near_duplicate_rate == 0.005
