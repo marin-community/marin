@@ -26,6 +26,41 @@ from levanter.analysis.backward_flow import (
     trace_backward_activation,
     trace_grads,
 )
+from levanter.utils.profiling import named_call
+
+
+class _TraceLayer:
+    @named_call
+    def __call__(self, x):
+        return self.project(x) + 1
+
+    @named_call()
+    def project(self, x):
+        return x * 2
+
+
+def test_named_call_preserves_qualified_scopes_in_jaxpr():
+    @named_call(name="encoder")
+    def forward(x):
+        return _TraceLayer()(x)
+
+    equations = jax.make_jaxpr(forward)(1.0).jaxpr.eqns
+    assert [str(eqn.source_info.name_stack) for eqn in equations] == [
+        "encoder/_TraceLayer/_TraceLayer.project",
+        "encoder/_TraceLayer",
+    ]
+
+
+def test_named_call_uses_runtime_class_for_bound_calls():
+    class Projection:
+        def __call__(self, x):
+            return x * 2
+
+    project = Projection().__call__
+    inferred = jax.make_jaxpr(named_call(project))(1.0)
+    overridden = jax.make_jaxpr(named_call(project, "custom"))(1.0)
+    assert str(inferred.jaxpr.eqns[0].source_info.name_stack) == "Projection"
+    assert str(overridden.jaxpr.eqns[0].source_info.name_stack) == "custom"
 
 
 def test_summary_stats_computes_tensor_metrics():

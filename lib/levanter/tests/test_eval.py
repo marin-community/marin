@@ -17,13 +17,8 @@ from jax._src import config as jax_config
 from levanter.callbacks import ProgressEvent
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.passthrough_tokenizer import PassthroughTokenizer
-from levanter.data.text.examples import (
-    GrugLmExample,
-    LabeledLmExample,
-    LossLabelSpan,
-    loss_labels_from_spans,
-    named_lm_example_from_grug,
-)
+from levanter.data.text.examples import GrugLmExample, LabeledLmExample, LossLabelSpan, loss_labels_from_spans
+from levanter.data.text.named_examples import named_lm_example_from_grug
 from levanter.eval import (
     EvalResult,
     LabeledEvaluator,

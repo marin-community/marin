@@ -18,7 +18,7 @@ from levanter.compat.hf_checkpoints import DEFAULT_MAX_SHARD_SIZE, _shard_hf_che
 from levanter.compat.hf_export import save_host_hf_shards
 from levanter.compat.hf_generation_config import GenerationConfigDict
 from levanter.tensorstore_serialization import ARRAY_DRIVER, KVSTORE_DRIVER, build_kvstore_spec
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 from rigging.filesystem.cross_region import record_transfer
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath

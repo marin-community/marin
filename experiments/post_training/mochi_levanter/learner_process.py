@@ -126,17 +126,15 @@ def serve(handler: Callable[[str, dict], object]) -> None:
 
 
 class LearnerProcess:
-    """Own a learner subprocess and bound the complete request/response exchange."""
+    """Serialize exchanges with one learner subprocess on behalf of its host."""
 
     def __init__(
         self,
         python_executable: str,
         *,
         environment: Mapping[str, str],
-        timeout_seconds: float,
         runtime_module: str,
     ):
-        self.timeout_seconds = timeout_seconds
         response_read, response_write = os.pipe()
         try:
             self._responses = os.fdopen(response_read, "rb")
@@ -166,15 +164,6 @@ class LearnerProcess:
         finally:
             os.close(response_write)
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="levanter-child")
-
-    def request(self, method: str, payload: dict, *, timeout_seconds: float | None = None):
-        timeout = self.timeout_seconds if timeout_seconds is None else timeout_seconds
-        future = self.submit(method, pickle.dumps({"method": method, "payload": payload}, protocol=_PICKLE_PROTOCOL))
-        try:
-            return future.result(timeout=timeout)
-        except concurrent.futures.TimeoutError as error:
-            self.close()
-            raise TimeoutError(f"Levanter learner {method} exceeded {timeout} seconds") from error
 
     def submit(self, method: str, frame: bytes) -> concurrent.futures.Future:
         return self._executor.submit(self._exchange, method, frame)
@@ -224,7 +213,6 @@ class LearnerHost:
                 child = LearnerProcess(
                     learner_python,
                     environment=native_environment(learner_python, device),
-                    timeout_seconds=timeout_seconds,
                     runtime_module=runtime_module,
                 )
                 stack.callback(child.close)

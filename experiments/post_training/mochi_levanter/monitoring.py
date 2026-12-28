@@ -26,7 +26,7 @@ def policy_metrics(
     rollout_logprobs_enabled: bool,
 ) -> dict[str, float]:
     """Compare learner and rollout scores in SkyRL's original padded response coordinates."""
-    observed = data.select(["loss_mask", "rollout_logprobs"])
+    observed = data.select(["loss_mask", "response_mask", "rollout_logprobs"])
     mask = observed["loss_mask"]
     valid = mask > 0
     if actions.shape != (int(valid.sum()),) or not np.isfinite(actions).all():
@@ -72,7 +72,9 @@ def policy_metrics(
     chunk_size = max(1, _DRIFT_CELLS // mask.shape[-1])
     for start in range(0, len(current), chunk_size):
         rows = slice(start, start + chunk_size)
-        monitor.add(current[rows], observed["action_log_probs"][rows], mask[rows])
+        monitor.add(
+            current[rows], observed["action_log_probs"][rows], mask[rows], response_mask=observed["response_mask"][rows]
+        )
     metrics.update({f"policy/{key}": value for key, value in monitor.metrics().items()})
     metrics["policy/single_forward"] = float(old is None)
     return metrics

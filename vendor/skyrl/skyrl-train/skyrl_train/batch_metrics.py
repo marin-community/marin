@@ -260,6 +260,7 @@ def forward_metrics(
                 batch["rollout_logprobs"],
                 batch["loss_mask"],
                 staleness,
+                response_mask=batch["response_mask"],
                 eps_clip_low=algorithm.eps_clip_low,
                 eps_clip_high=algorithm.eps_clip_high,
                 reduction=reduction,
