@@ -277,13 +277,9 @@ class RuntimeFailureTriageJudge:
 class QcPanelJudge:
     """Review a panel of retained Atlas tasks with the pinned ``JudgeSpec`` it declares.
 
-    Every request carries the retained task's own review evidence, not just its prompt: the
-    TaskCompendium TaskSpec (answer contract, resource roles and previews, grader) when the
-    row kept one, otherwise the grader configuration, the reference and the whole prompt that
-    survived retention. Evidence larger than the packet budget degrades into head/tail
-    previews with recorded omissions, so a reviewer never mistakes a packet bound for a task
-    defect. Failed or unparseable responses are re-requested at a larger completion budget
-    before a row is reported unavailable.
+    One judgment per task, each from that task's retained evidence, and a row for every task in
+    the panel. An unparseable response is re-requested at the larger of the task's budget and
+    ``QC_RETRY_MAX_TOKENS``; after ``attempts`` rounds the task is reported unavailable.
     """
 
     def __init__(
