@@ -192,7 +192,12 @@ def read_slice(manifest: str, labels: tuple[str, ...], stream: int) -> set[str]:
 
 
 def read_reserved_task_keys(
-    manifest: str, teacher: str, stream: int, *, shard_ids: Collection[str] | None = None
+    manifest: str,
+    teacher: str,
+    stream: int,
+    *,
+    region: str | None = None,
+    shard_ids: Collection[str] | None = None,
 ) -> set[str]:
     """Read the exact key reservation of a legacy manifest owner."""
     labels = [teacher, *(short for short, full in SHORT_LABELS.items() if full == teacher)]
@@ -201,7 +206,9 @@ def read_reserved_task_keys(
         filters.append(("shard_id", "in", list(shard_ids)))
     with StoragePath(manifest).open("rb") as handle:
         schema = pq.read_schema(handle)
-        if stream and "runner_stream" in schema.names:
+        if region is not None and "region" in schema.names:
+            filters.append(("region", "=", region))
+        if (stream or region is not None) and "runner_stream" in schema.names:
             filters.append(("runner_stream", "=", stream))
         rows = pq.read_table(handle, columns=["task_keys"], filters=filters).column("task_keys")
     return {key for keys in rows.to_pylist() for key in keys}

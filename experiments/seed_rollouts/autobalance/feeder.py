@@ -754,10 +754,18 @@ def hublot_reserved_keys(config: dict, route: Route, queue: TeacherQueue, client
     """Read standing ownership before deriving fresh stock from the index."""
     settings = config["feeder"]["canonical_refill"]
     unavailable = set()
-    if not StoragePath(settings["active_slots"]).exists():
+    inventory = read_shared_snapshot(StoragePath(settings["active_slots"]))
+    if inventory is None:
         logger.warning("No current legacy ownership inventory for canonical refill of %s", queue.teacher)
         return None
-    for slot, teacher, stream, owner in read_active_slots(settings["active_slots"], None, only_live_roots=False):
+    if isinstance(inventory, dict) and "roots" in inventory:
+        slots = [
+            (row["manifest"], row["teacher"], int(row["stream"]), row["root"], row["region"])
+            for row in inventory["roots"]
+        ]
+    else:
+        slots = [(*slot, None) for slot in read_active_slots(settings["active_slots"], None, only_live_roots=False)]
+    for slot, teacher, stream, owner, region in slots:
         if teacher not in (route.teacher, queue.teacher):
             continue
         protected_shards = None
@@ -775,7 +783,9 @@ def hublot_reserved_keys(config: dict, route: Route, queue: TeacherQueue, client
             if terminal and retirement["task_terminal"]:
                 protected_shards = retirement["protected_shards"]
                 unavailable.update(retirement.get("packed_task_keys", ()))
-        unavailable.update(read_reserved_task_keys(slot, queue.teacher, stream, shard_ids=protected_shards))
+        unavailable.update(
+            read_reserved_task_keys(slot, queue.teacher, stream, region=region, shard_ids=protected_shards)
+        )
 
     # Every existing plan is a reservation, including standalone releases in other regions.
     queue_roots = {queue.root}

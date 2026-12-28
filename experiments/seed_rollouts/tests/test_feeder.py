@@ -38,7 +38,11 @@ from experiments.seed_rollouts.autobalance.feeder import (
     teacher_sources,
     update_saturation,
 )
-from experiments.seed_rollouts.autobalance.queue_build import PLAN_COLUMNS, hublot_remainder_rows
+from experiments.seed_rollouts.autobalance.queue_build import (
+    PLAN_COLUMNS,
+    hublot_remainder_rows,
+    read_reserved_task_keys,
+)
 
 MISTRAL = Route("mistral-west", "mistral", "cw-us-west-01a", "/serve/teacher-mistral-west", 16, 6)
 WEST_LOAD = AliasLoad(
@@ -640,6 +644,23 @@ def test_legacy_handoff_keeps_interrupted_parent_reserved(tmp_path, task_termina
     client.job_state.return_value = JobState.KILLED
     expected = {"pending", "archived"} if task_terminal else {"pending", "ready"}
     assert feeder.hublot_reserved_keys(config, MISTRAL, queue, client) == expected
+
+
+def test_verified_legacy_slot_reserves_exact_region_and_stream_zero(tmp_path):
+    manifest = tmp_path / "legacy.parquet"
+    pq.write_table(
+        pa.Table.from_pydict(
+            {
+                "teacher": ["mistral"] * 3,
+                "region": ["cw-rno2a", "cw-rno2a", "cw-us-west-01a"],
+                "runner_stream": [0, 1, 0],
+                "task_keys": [["rno-zero"], ["rno-one"], ["west-zero"]],
+            }
+        ),
+        manifest,
+    )
+    assert read_reserved_task_keys(str(manifest), "mistral", 0, region="cw-rno2a") == {"rno-zero"}
+    assert read_reserved_task_keys(str(manifest), "mistral", 0) == {"rno-zero", "rno-one", "west-zero"}
 
 
 def test_source_priority_falls_back_when_the_earlier_pool_is_leased(tmp_path):
