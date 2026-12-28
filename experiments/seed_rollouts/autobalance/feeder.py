@@ -59,6 +59,7 @@ OWNER = "benfeuer"
 CLUSTER_REGIONS = {"cw-rno2a": "RNO2A", "cw-us-east-02a": "US-EAST-02A", "cw-us-west-01a": "US-WEST-01A"}
 HUBLOT_ROUTE = "/benfeuer/hublot-155/hublot-155"
 HUBLOT_ROOT = "/benfeuer/hublot-155-main-overlay"
+HUBLOT_CANONICAL_PREFIX = "/benfeuer/hublot-155-canonical-production-"
 HANDOFF_188_FILE = "handoff-188.json"
 HANDOFF_RL_FILE = "handoff-rl.json"
 HUBLOT_SAMPLE_FILE = "hublot.json"
@@ -228,11 +229,16 @@ async def daytona_headroom(accounts: tuple[Account, ...]) -> dict[Account, int]:
 
 def hublot_sample() -> RateSample | None:
     endpoints = iris_ctx().resolver.resolve(HUBLOT_ROUTE).endpoints
-    for endpoint in endpoints:
-        if endpoint.metadata.get("job_id") != HUBLOT_ROOT:
+    canonical = [ep for ep in endpoints if ep.metadata.get("job_id", "").startswith(HUBLOT_CANONICAL_PREFIX)]
+    legacy = [ep for ep in endpoints if ep.metadata.get("job_id") == HUBLOT_ROOT]
+    failure = None
+    for endpoint in (*canonical, *legacy):
+        try:
+            result = httpx.get(endpoint.url.rstrip("/") + "/api/overview?mode=agentic", timeout=30)
+            result.raise_for_status()
+        except httpx.TransportError as error:
+            failure = error
             continue
-        result = httpx.get(endpoint.url.rstrip("/") + "/api/overview?mode=agentic", timeout=30)
-        result.raise_for_status()
         payload = result.json()
         if refreshed_at := payload["refresh"]["last_refresh_at"]:
             return RateSample(
@@ -240,6 +246,8 @@ def hublot_sample() -> RateSample | None:
                 {row["teacher"]: row["indexed_rows"] for row in payload["teachers"]},
                 {row["teacher"]: row["graded_rows"] for row in payload["teachers"]},
             )
+    if failure is not None:
+        raise failure
     return None
 
 

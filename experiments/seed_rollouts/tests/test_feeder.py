@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 from unittest.mock import Mock
 
+import httpx
 import pyarrow as pa
 import pytest
 from iris.cluster.types import JobName
@@ -13,6 +14,7 @@ from rigging.filesystem import distributed_lock
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import Account
 
+from experiments.seed_rollouts.autobalance import feeder
 from experiments.seed_rollouts.autobalance.autoscaler import AliasLoad, TelemetrySnapshot
 from experiments.seed_rollouts.autobalance.feeder import (
     ApprovedManifest,
@@ -258,6 +260,29 @@ def test_refill_uses_index_refresh_interval_and_approval_order():
     assert next_refill((manifest, later), set(), 1440, rate) is None
     assert next_refill((manifest, later), set(), 1439, rate) == manifest
     assert next_refill((manifest, later), {manifest.release}, 0, None) == later
+
+
+def test_hublot_sample_follows_the_canonical_production_registration(monkeypatch):
+    context = Mock()
+    overlay = Mock(url="http://overlay", metadata={"job_id": "/benfeuer/hublot-155-main-overlay"})
+    production = Mock(url="http://production", metadata={"job_id": "/benfeuer/hublot-155-canonical-production-0205-v2"})
+    context.resolver.resolve.return_value.endpoints = [overlay, production]
+    monkeypatch.setattr(feeder, "iris_ctx", lambda: context)
+
+    def overview(url, **_):
+        indexed = 2240 if url.startswith(production.url) else 1000
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={
+                "refresh": {"last_refresh_at": "2026-12-28T07:35:14Z"},
+                "teachers": [{"teacher": "mistral", "indexed_rows": indexed, "graded_rows": 970}],
+            },
+        )
+
+    monkeypatch.setattr(feeder.httpx, "get", overview)
+
+    assert feeder.hublot_sample() == RateSample("2026-12-28T07:35:14Z", {"mistral": 2240}, {"mistral": 970})
 
 
 def test_held_shard_does_not_block_an_appended_successor(tmp_path, monkeypatch):
