@@ -4,6 +4,8 @@
 import json
 import subprocess
 
+import pytest
+
 from scripts.ops import reviewer_candidates
 
 
@@ -20,7 +22,15 @@ def prior_pull(number, author, *reviews):
     return {"number": number, "author": author, "reviews": {"nodes": list(reviews)}}
 
 
-def test_candidates_are_eligible_humans_with_history_on_the_changed_code(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        (["lib/a.py", "lib/new/created_here.py"], [("expert", [2], [1], 2), ("neighbor", [], [3], 1)]),
+        # Only the author has touched this file, so its directory supplies the candidate.
+        (["solo/mine.py"], [("colleague", [5], [], 0)]),
+    ],
+)
+def test_candidates_are_eligible_humans_with_history_near_the_changed_code(tmp_path, monkeypatch, changed, expected):
     monkeypatch.chdir(tmp_path)
     run = subprocess.run
 
@@ -28,7 +38,14 @@ def test_candidates_are_eligible_humans_with_history_on_the_changed_code(tmp_pat
         run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True)
 
     git("init", "-b", "main")
-    for number, path in [(1, "lib/a.py"), (2, "lib/a.py"), (3, "lib/new/b.py"), (4, "docs/other.md")]:
+    for number, path in [
+        (1, "lib/a.py"),
+        (2, "lib/a.py"),
+        (3, "lib/new/b.py"),
+        (4, "docs/other.md"),
+        (5, "solo/theirs.py"),
+        (6, "solo/mine.py"),
+    ]:
         file = tmp_path / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(str(number))
@@ -40,6 +57,8 @@ def test_candidates_are_eligible_humans_with_history_on_the_changed_code(tmp_pat
         2: prior_pull(2, person("expert"), review("outsider"), review("agent-user", inline="🤖 nit")),
         3: prior_pull(3, None, review("neighbor", body="Looks right")),
         4: prior_pull(4, person("unrelated")),
+        5: prior_pull(5, person("colleague")),
+        6: prior_pull(6, person("author")),
     }
 
     def fake_run(command, **kwargs):
@@ -53,7 +72,7 @@ def test_candidates_are_eligible_humans_with_history_on_the_changed_code(tmp_pat
         elif endpoint.endswith("/permission"):
             output = "read" if "/outsider/" in endpoint else "write"
         elif "/files" in endpoint:
-            output = '{"path": "lib/a.py"}\n{"path": "lib/new/created_here.py"}'
+            output = "\n".join(json.dumps({"path": path}) for path in changed)
         elif "state=open" in endpoint:
             output = '["expert", "neighbor"]\n["expert"]\n[]'
         else:
@@ -62,7 +81,5 @@ def test_candidates_are_eligible_humans_with_history_on_the_changed_code(tmp_pat
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    assert reviewer_candidates.reviewer_candidates(99, "main") == [
-        reviewer_candidates.Candidate("expert", authored=[2], reviewed=[1], open_requests=2),
-        reviewer_candidates.Candidate("neighbor", authored=[], reviewed=[3], open_requests=1),
-    ]
+    found = reviewer_candidates.reviewer_candidates(99, "main")
+    assert [(c.login, c.authored, c.reviewed, c.open_requests) for c in found] == expected

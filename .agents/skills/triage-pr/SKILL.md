@@ -30,16 +30,20 @@ Human review is `REQUIRED` when the PR does any of these:
 - **Changes what agents may do.** `AGENTS.md`, skills that authorize actions,
   Loom profiles, or review policy.
 - **Changes live shared systems.** Deployment code or configuration, or the
-  runtime behavior of Iris, Finelog, Zephyr, Fray, or Marina.
+  runtime behavior of Iris, Finelog, Zephyr, Fray, or the Marina platform. A
+  read-only Marina app counts only when it changes access or stored data.
 - **Can lose or corrupt data.** Deletion, retention, checkpoint formats,
   storage schemas, or migrations.
-- **Can silently change results.** Training math, optimizers, data mixing,
-  tokenization, loss masking, graders, or evaluation scoring used by existing
-  runs or reported numbers.
-- **Sets a contract others build on.** A new subsystem, a public interface in
-  `lib/`, or a new dependency.
-- **Is too large to judge from its description.** Consider the hand-written
-  lines and ignore lockfiles, generated files, and fixtures.
+- **Can change results.** Training math, optimizers, data mixing, tokenization,
+  loss masking, graders, or evaluation scoring that an existing preset, task
+  source, or benchmark uses. This includes a new pin that swaps a grader or
+  dataset. You do not need to prove that a run is active.
+- **Sets a contract others build on.** A new subsystem, a new or changed public
+  interface in `lib/`, or a new dependency. An optional field whose default
+  keeps current behavior does not count alone.
+- **Is too large to judge from its description.** As a guide, more than about
+  500 hand-written lines of logic. Ignore lockfiles, generated files, fixtures,
+  and repeated declarations.
 
 It is `NOT REQUIRED` when none of these apply and a mistake would be cheap to
 notice and revert. Typical cases are prose fixes, isolated experiment files,
@@ -59,29 +63,35 @@ uv run python -m scripts.ops.reviewer_candidates <N>
 ```
 
 The script lists people with write access who recently wrote or reviewed the
-changed code, with the prior PR numbers and the number of open PRs already
-waiting on them. Choose one person, or two when the change spans areas that no
+changed files, or their directories when only the author has touched the files.
+Each entry has the prior PR numbers and the number of open PRs already waiting
+on that person. Choose one person, or two when the change spans areas that no
 single candidate knows:
 
 - Prefer experience with the part that made review necessary. Open the listed
   PRs when the counts do not settle it.
-- Between similar candidates, choose the one with fewer open requests.
+- When more than one candidate knows that part, choose the one with the fewest
+  open requests. Choose a person with more than 10 only when nobody else does.
 - Skip agent accounts that the script did not recognize.
 - Choose only from the list. If it is empty, or nobody on it fits, say so and
   ask the author to name a reviewer.
 
 ## 4. Report
 
-Keep reviewers who are already requested or have reviewed the PR, and add one
-only for an area they do not cover. Otherwise request the chosen people once
-the PR leaves draft:
+Keep people the author already requested, listed or not, and humans other than
+the author who already reviewed. Add someone only for an area they do not cover.
+
+Request reviewers when the PR is ready for review. For a draft, name them in
+the comment and make the request when `ready_for_review` fires in `manage-pr`
+monitoring.
 
 ```bash
 gh pr edit <N> --add-reviewer <login>
 ```
 
-Post one comment. On a later triage, edit your existing comment instead of
-adding another. State the verdict, the specific behavior that decided it, and
+Post one comment when the verdict is `REQUIRED`. For `NOT REQUIRED`, report it
+only in the conversation, unless an earlier triage comment needs correcting. On
+a later triage, edit the existing comment instead of adding another. State the verdict, the specific behavior that decided it, and
 why each reviewer fits:
 
 ```markdown
@@ -90,6 +100,7 @@ why each reviewer fits:
 Changes how Iris validates task tokens, so a mistake could admit stale callers.
 
 Suggested reviewer: @<login>, who wrote #<prior> and reviewed #<prior> in this code.
+<!-- Or: "No candidate found. @<author>, please name a reviewer." -->
 
 <!-- marin-review-triage:<head sha> -->
 ```

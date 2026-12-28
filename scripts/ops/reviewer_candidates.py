@@ -10,8 +10,10 @@ import subprocess
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from itertools import islice
 from pathlib import PurePosixPath
 
+from infra.codehealth.github_review_corpus import is_non_human_author
 from infra.codehealth.review_tables import DEFAULT_BOT_LOGINS
 from scripts.ops.pr_review_reminders import AGENT_MARKER, REPO, has_write_access, records
 
@@ -40,16 +42,25 @@ class Candidate:
     """Open pull requests that already wait for this person's review."""
 
 
+@dataclass(frozen=True)
+class PriorPull:
+    number: int
+    author: str | None
+    """The human author, or None for an agent or deleted account."""
+    reviewers: frozenset[str]
+
+
 def run(*command: str) -> str:
     return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
 def history_paths(changed: Iterable[str], tracked: set[str]) -> list[str]:
-    """Map each changed path to itself, or to its nearest tracked directory when the path is new."""
+    """Map each file or directory to itself, or to its nearest tracked directory when it is new."""
     directories = {str(parent) for path in tracked for parent in PurePosixPath(path).parents}
+    known = tracked | directories
     paths = set()
     for path in changed:
-        if path in tracked:
+        if path in known:
             paths.add(path)
             continue
         parent = next(str(p) for p in PurePosixPath(path).parents if str(p) in directories)
@@ -70,44 +81,54 @@ def prior_pulls(log: str) -> list[int]:
     return [number for number, _ in overlap.most_common(MAX_PRIOR_PULLS)]
 
 
-def is_human(account: dict | None) -> bool:
-    # Agent accounts such as weaverbot are ordinary GitHub users.
-    return account is not None and account["__typename"] == "User" and account["login"].lower() not in DEFAULT_BOT_LOGINS
+def human_login(account: dict | None) -> str | None:
+    if account is None or is_non_human_author(account, DEFAULT_BOT_LOGINS):
+        return None
+    return account["login"]
 
 
-def is_human_review(review: dict) -> bool:
-    if not is_human(review["author"]):
-        return False
-    bodies = [review["body"], *(comment["body"] for comment in review["comments"]["nodes"])]
-    return not any(body.lstrip().startswith(AGENT_MARKER) for body in bodies)
+def parse_prior_pull(pull: dict) -> PriorPull:
+    author = human_login(pull["author"])
+    reviewers = set()
+    for review in pull["reviews"]["nodes"]:
+        bodies = [review["body"], *(comment["body"] for comment in review["comments"]["nodes"])]
+        login = human_login(review["author"])
+        # Agents also review through people's own accounts and mark what they post.
+        if login and not any(body.lstrip().startswith(AGENT_MARKER) for body in bodies):
+            reviewers.add(login)
+    return PriorPull(pull["number"], author, frozenset(reviewers - {author}))
 
 
-def rank_candidates(pulls: Iterable[dict], author: str, open_requests: Counter[str]) -> list[Candidate]:
-    """Rank people by the number of prior pull requests they wrote or reviewed, excluding `author` and agents."""
+def rank_candidates(pulls: Iterable[PriorPull], author: str, open_requests: Counter[str]) -> list[Candidate]:
+    """Rank people other than `author` by prior pull requests written or reviewed, then by the newest one."""
     authored: dict[str, list[int]] = {}
     reviewed: dict[str, list[int]] = {}
     for pull in pulls:
-        writer = pull["author"]
-        if is_human(writer):
-            authored.setdefault(writer["login"], []).append(pull["number"])
-        reviewers = {review["author"]["login"] for review in pull["reviews"]["nodes"] if is_human_review(review)}
-        for login in reviewers - {writer["login"] if writer else None}:
-            reviewed.setdefault(login, []).append(pull["number"])
+        if pull.author:
+            authored.setdefault(pull.author, []).append(pull.number)
+        for login in pull.reviewers:
+            reviewed.setdefault(login, []).append(pull.number)
     candidates = [
         Candidate(login, authored.get(login, []), reviewed.get(login, []), open_requests[login])
         for login in authored.keys() | reviewed.keys()
         if login.casefold() != author.casefold()
     ]
-    return sorted(candidates, key=lambda c: (-len(c.authored) - len(c.reviewed), c.login.casefold()))
+
+    def experience(candidate: Candidate) -> tuple[int, int]:
+        numbers = candidate.authored + candidate.reviewed
+        return len(numbers), max(numbers)
+
+    return sorted(candidates, key=experience, reverse=True)
 
 
-def fetch_pulls(numbers: list[int]) -> list[dict]:
+def fetch_pulls(numbers: list[int]) -> list[PriorPull]:
     if not numbers:
         return []
     owner, name = REPO.split("/")
     fields = " ".join(f"p{number}: pullRequest(number: {number}) {{ {PRIOR_PULL_FIELDS} }}" for number in numbers)
     query = f'{{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}'
-    return list(json.loads(run("gh", "api", "graphql", "-f", f"query={query}"))["data"]["repository"].values())
+    pulls = json.loads(run("gh", "api", "graphql", "-f", f"query={query}"))["data"]["repository"]
+    return [parse_prior_pull(pull) for pull in pulls.values()]
 
 
 def open_review_requests() -> Counter[str]:
@@ -115,20 +136,25 @@ def open_review_requests() -> Counter[str]:
     return Counter(login for reviewers in pulls for login in reviewers)
 
 
-def reviewer_candidates(number: int, base: str) -> list[Candidate]:
-    author = run("gh", "api", f"repos/{REPO}/pulls/{number}", "--jq", ".user.login").strip()
-    changed = [file["path"] for file in records(f"pulls/{number}/files", "{path: (.previous_filename // .filename)}")]
-    paths = history_paths(changed, set(run("git", "ls-tree", "-r", "--name-only", base).splitlines()))
+def candidates_for_paths(paths: list[str], base: str, author: str, open_requests: Counter[str]) -> list[Candidate]:
     if not paths:
         return []
     log = run("git", "log", base, f"--since={HISTORY_WINDOW}", "--name-only", f"--format={COMMIT_MARK}%s", "--", *paths)
-    candidates = []
-    for candidate in rank_candidates(fetch_pulls(prior_pulls(log)), author, open_review_requests()):
-        if has_write_access(candidate.login):
-            candidates.append(candidate)
-        if len(candidates) == MAX_CANDIDATES:
-            break
-    return candidates
+    ranked = rank_candidates(fetch_pulls(prior_pulls(log)), author, open_requests)
+    return list(islice((candidate for candidate in ranked if has_write_access(candidate.login)), MAX_CANDIDATES))
+
+
+def reviewer_candidates(number: int, base: str) -> list[Candidate]:
+    """Return candidates for the changed files, or for their directories when only the author knows the files."""
+    author = run("gh", "api", f"repos/{REPO}/pulls/{number}", "--jq", ".user.login").strip()
+    changed = [file["path"] for file in records(f"pulls/{number}/files", "{path: (.previous_filename // .filename)}")]
+    tracked = set(run("git", "ls-tree", "-r", "--name-only", base).splitlines())
+    open_requests = open_review_requests()
+    paths = history_paths(changed, tracked)
+    if candidates := candidates_for_paths(paths, base, author, open_requests):
+        return candidates
+    directories = {str(PurePosixPath(path).parent) for path in changed} - {"."}
+    return candidates_for_paths(history_paths(directories, tracked), base, author, open_requests)
 
 
 if __name__ == "__main__":
