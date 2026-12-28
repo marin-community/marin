@@ -421,6 +421,16 @@ def validate_mcq(spec: McqSpec) -> None:
     expected = spec.expected.strip().upper()
     if expected not in letters:
         raise InvalidTask(f"mcq expected {spec.expected!r} is not one of {letters!r}")
+    if spec.abstention is None:
+        if isinstance(spec.abstention_reward, bool) or spec.abstention_reward != 0.0:
+            raise InvalidTask("mcq abstention reward requires an abstention option")
+    else:
+        if not isinstance(spec.abstention, str) or spec.abstention.strip().upper() not in letters:
+            raise InvalidTask(f"mcq abstention {spec.abstention!r} is not one of {letters!r}")
+        if spec.abstention.strip().upper() == expected:
+            raise InvalidTask("mcq abstention must be another option than the expected answer")
+        if isinstance(spec.abstention_reward, bool) or not 0.0 <= spec.abstention_reward < 1.0:
+            raise InvalidTask(f"mcq abstention reward must be in [0, 1), got {spec.abstention_reward!r}")
     if spec.extraction is McqExtraction.SUPERGPQA_BENCHMARK:
         if spec.options > len(SUPERGPQA_LETTERS):
             raise InvalidTask(f"SuperGPQA reference extraction supports at most {len(SUPERGPQA_LETTERS)} options")
@@ -431,6 +441,19 @@ def validate_mcq(spec: McqSpec) -> None:
     if spec.extraction is McqExtraction.FINAL_CHOICE and spec.option_texts:
         if len(spec.option_texts) != spec.options or not all(isinstance(text, str) for text in spec.option_texts):
             raise InvalidTask("final_choice extraction requires one option text per option when option_texts is set")
+
+
+def mcq_reward(spec: McqSpec, answer: str | None) -> float:
+    """The credit an extracted letter earns: full for the key, the declared share for abstention.
+
+    The abstention option is compared without regard to case; the key's comparison keeps the exact
+    answer the extraction produced, as the reference modes require.
+    """
+    if answer is None:
+        return 0.0
+    if spec.abstention is not None and answer.strip().upper() == spec.abstention.strip().upper():
+        return spec.abstention_reward
+    return float(answer == spec.expected.strip().upper())
 
 
 def grade_mcq_choice(spec: McqSpec, choice: str) -> Reward:
@@ -447,7 +470,7 @@ def grade_mcq_choice(spec: McqSpec, choice: str) -> Reward:
         return scored(0.0, reason="no_choice", expected=expected)
     if extracted.upper() not in letters:
         return scored(0.0, reason="out_of_range", extracted=extracted, expected=expected)
-    return scored(float(extracted.upper() == expected), extracted=extracted.upper(), expected=expected)
+    return scored(mcq_reward(spec, extracted.upper()), extracted=extracted.upper(), expected=expected)
 
 
 def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
@@ -457,13 +480,13 @@ def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
     expected = spec.expected.strip().upper()
     if spec.extraction is McqExtraction.SUPERGPQA_BENCHMARK:
         answer = supergpqa_reference_answer(final_text(candidate), spec.option_texts)
-        return scored(float(answer == expected), extracted=answer, expected=expected)
+        return scored(mcq_reward(spec, answer), extracted=answer, expected=expected)
     if spec.extraction is McqExtraction.MEDMCQA_BENCHMARK:
         match = MEDMCQA_FINAL_ANSWER.search(final_text(candidate))
         answer = match.group(1) if match else None
-        return scored(float(answer == expected), extracted=answer, expected=expected)
+        return scored(mcq_reward(spec, answer), extracted=answer, expected=expected)
     answer = extract_final_choice(final_text(candidate), letters, spec.option_texts)
-    return scored(float(answer == expected), extracted=answer, expected=expected)
+    return scored(mcq_reward(spec, answer), extracted=answer, expected=expected)
 
 
 def grade(spec: McqSpec, tests_dir: Path, workspace: Path) -> Reward:
