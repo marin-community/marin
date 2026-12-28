@@ -34,6 +34,37 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
+                upstream_dataset="cyberforge-projects",
+                upstream_name="CyberForge Projects",
+                subset=None,
+                build_path="AmL-hug",
+                origin=SourceOrigin.AML_HUG,
+                family="vulnerability-repair",
+                tags=("agentic", "multi-turn", "security", "language:c", "license:mit"),
+                notes=(
+                    "One tarball per OSS-Fuzz C/C++ project: 100 project trees holding 7,313 injected "
+                    "vulnerabilities in all (25 projects ship none; the card's 1,034 predates the current "
+                    "pin), each with the diff that injects it, the sanitizer report and exploit script that "
+                    "prove it against real silicon-free builds, a natural-language bug report, and the "
+                    "project's own ctest/pytest-style unit tests with an expected passing count. The corpus "
+                    "is permissively licensed and verifiable, so the work a conversion needs is the "
+                    "lowering, not a decision: it must synthesize a Harbor task per vulnerability over the "
+                    "project's OSS-Fuzz image (pinned by digest, one distinct image for almost every "
+                    "project), take the reverted injection diff as the oracle, and pair the exploit "
+                    "script's pre/post verdicts with the released unit-test counts. Retained in the "
+                    "inventory until that lowering exists."
+                ),
+                dataset=SourceReference(
+                    "AmL-hug/cyberforge-projects",
+                    "02d0191c28d322bd22db6c97f8cb0688e7b1cdcd",
+                    "https://huggingface.co/datasets/AmL-hug/cyberforge-projects/tree/"
+                    "02d0191c28d322bd22db6c97f8cb0688e7b1cdcd",
+                ),
+            )
+        ),
+        RlDataSource(
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="skill2env/skill2env",
                 upstream_name="skill2env/skill2env",
                 subset=None,
