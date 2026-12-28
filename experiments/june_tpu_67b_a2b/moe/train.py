@@ -136,7 +136,7 @@ def build_train_dataset(
     batch_schedule: BatchSchedule,
     key: PRNGKeyArray,
 ) -> MixtureDataset[LmExample]:
-    return data_config.train_mixture(Axis("position", max_seq_len), batch_schedule, key=key)
+    return data_config.train_mixture(max_seq_len, batch_schedule, key=key)
 
 
 _BATCH_AXES: tuple[str, ...] = ("replica_dcn", "data", "expert")
@@ -169,7 +169,7 @@ def build_tagged_evaluator(
     eval_cfg: GrugEvalConfig,
 ) -> TaggedEvaluator[LmExample, Transformer] | None:
     pos = Axis("position", max_seq_len)
-    tagged_eval_sets = data_config.tagged_eval_sets(pos)
+    tagged_eval_sets = data_config.tagged_eval_sets(pos.size)
     if len(tagged_eval_sets) == 0:
         logger.warning("No evaluation datasets provided.")
         return None

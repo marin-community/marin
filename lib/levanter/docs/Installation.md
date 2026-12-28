@@ -13,8 +13,10 @@ pip install "marin-levanter[named]"
 ```
 
 For the [Native Llama array APIs](reference/Native-Llama.md), install
-`marin-levanter` without extras. This environment runs the model, array data loader,
-`Trainer`, Adam optimizer and checkpoint APIs without Haliax. Add the appropriate accelerator
+`marin-levanter` without extras. This environment runs the model, `LmDataConfig`, array data loader,
+`Trainer`, `TaggedEvaluator`, Adam optimizer and checkpoint APIs without Haliax.
+Pass the sequence length as an integer to `train_mixture` and `tagged_eval_sets`.
+An integer evaluation batch size selects the JAX array loader. Add the appropriate accelerator
 extra for your platform. For example, use `marin-levanter[gpu]` for the array
 APIs on NVIDIA GPUs or `marin-levanter[gpu,named]` for CLI training.
 

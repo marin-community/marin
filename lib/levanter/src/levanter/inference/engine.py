@@ -35,7 +35,8 @@ from levanter.layers.attention import AttentionMask
 from levanter.layers.kv_cache import PageCache
 from levanter.layers.sampler import LogprobMode, Sampler
 from levanter.models.lm_model import LmHeadModel
-from levanter.utils.jax_utils import estimated_free_device_memory, sharded_tree_size
+from levanter.utils.named_sharding import sharded_tree_size
+from levanter.utils.jax_utils import estimated_free_device_memory
 
 logger = logging.getLogger(__name__)
 

@@ -178,6 +178,7 @@ TEST_DIRS: dict[str, tuple[str, ...]] = {
 # see these reads, so a change to one runs the whole scope.
 EXTERNAL_TEST_INPUTS: dict[str, frozenset[str]] = {
     "levanter": frozenset({"lib/levanter/scripts/check_native_llama.py"}),
+    "marin": frozenset({"experiments/grug/check_array_training.py"}),
     "iac": frozenset(
         {
             ".github/actions/launch-loom-run/action.yaml",

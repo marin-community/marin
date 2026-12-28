@@ -18,19 +18,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from einops import rearrange
-from haliax import Axis
-from haliax.jax_utils import named_call, tree_checkpoint_name
 from jax import core, random
 from jax.sharding import NamedSharding, get_abstract_mesh, reshard
 from jax.sharding import PartitionSpec as P
-from levanter.layers.stacked import ArrayStacked
+from levanter.layers.stacked import ArrayStacked, tree_checkpoint_name
+from levanter.utils.profiling import named_call
+from levanter.utils.types import NamedAxis
 
 try:
     from jax.shard_map import shard_map
 except ModuleNotFoundError:
     from jax.experimental.shard_map import shard_map
 from jaxtyping import Array, Bool, Float, Int, Integer, PRNGKeyArray
-from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.grug._moe.common import (
     _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS,
     _zero_dropped_assignments,
@@ -440,7 +439,9 @@ class GrugModelConfig:
         validate_moe_implementation(self.moe_implementation)
 
     @property
-    def Embed(self) -> Axis:
+    def Embed(self) -> NamedAxis:
+        from haliax import Axis  # noqa: PLC0415 - optional named model interface
+
         return Axis("embed", self.hidden_dim)
 
     @property
@@ -463,14 +464,16 @@ class GrugModelConfig:
             return self.num_kv_heads
         return max(self.local_kv_heads, self.global_kv_heads)
 
-    def build(self, Vocab: Axis, *, key: PRNGKeyArray) -> "Transformer":
+    def build(self, Vocab: NamedAxis, *, key: PRNGKeyArray) -> "Transformer":
         cfg = self if Vocab.size == self.vocab_size else dataclasses.replace(self, vocab_size=Vocab.size)
         return Transformer.init(cfg, key=key)
 
     def hf_checkpoint_converter(
         self,
         ref_checkpoint: str | None = None,
-    ) -> HfLmCheckpointConverter["GrugModelConfig"]:  # type: ignore[type-var]
+    ):
+        from levanter.compat.hf_checkpoints import HfLmCheckpointConverter  # noqa: PLC0415 - optional HF export
+
         return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=ref_checkpoint,
@@ -1392,12 +1395,12 @@ class Transformer(eqx.Module):
 
     @staticmethod
     def init(
-        cfg_or_vocab: GrugModelConfig | Axis,
+        cfg_or_vocab: GrugModelConfig | NamedAxis,
         config: GrugModelConfig | None = None,
         *,
         key: PRNGKeyArray,
     ) -> "Transformer":
-        if isinstance(cfg_or_vocab, Axis):
+        if not isinstance(cfg_or_vocab, GrugModelConfig):
             if config is None:
                 raise ValueError("config must be provided when initializing with a Vocab axis")
             cfg = (
@@ -1430,7 +1433,9 @@ class Transformer(eqx.Module):
         )
 
     @property
-    def Vocab(self) -> Axis:
+    def Vocab(self) -> NamedAxis:
+        from haliax import Axis  # noqa: PLC0415 - optional named model interface
+
         return Axis("vocab", self.config.vocab_size)
 
     @named_call

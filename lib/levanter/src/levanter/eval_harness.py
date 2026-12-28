@@ -89,7 +89,8 @@ from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.models.lm_model import LmConfig, LmHeadModel, split_activations
 from levanter.data.text.examples import LmExample
 from levanter.trainer import TrainerConfig
-from levanter.utils.jax_utils import broadcast_shard, parameter_count
+from levanter.utils.named_sharding import broadcast_shard
+from levanter.utils.jax_utils import parameter_count
 from levanter.utils.py_utils import FailSafeJSONEncoder
 from levanter.utils.tree_utils import inference_mode
 
@@ -1674,7 +1675,7 @@ def _pack_requests(
     packed_iterator = _iterate_tokenized_requests(requests, tokenizer, Pos.size, batch_size=128)
     # TODO: use a better packing algorithm?
     return greedy_pack_prompt_completions(
-        Pos,
+        Pos.size,
         packed_iterator,
         max_segments_per_example=max_pack_size,
         pad_token=pad_token_id,

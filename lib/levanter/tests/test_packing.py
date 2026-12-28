@@ -594,7 +594,7 @@ def test_greedy_pack_prompt_completions_simple():
         PromptCompletion(ids=[6, 7, 8], prompt_length=1),
     ]
 
-    results = list(greedy_pack_prompt_completions(Pos, sequences, pad_token, max_segments_per_example))
+    results = list(greedy_pack_prompt_completions(Pos.size, sequences, pad_token, max_segments_per_example))
 
     assert len(results) == 2  # Expect two packed LmExamples
 
@@ -630,7 +630,7 @@ def test_greedy_pack_prompt_completions_max_segments():
         PromptCompletion(ids=[6, 7, 8], prompt_length=1),
     ]
 
-    results = list(greedy_pack_prompt_completions(Pos, sequences, pad_token, max_segments_per_example))
+    results = list(greedy_pack_prompt_completions(Pos.size, sequences, pad_token, max_segments_per_example))
 
     assert len(results) == 3  # Each sequence should be in its own pack
 
@@ -675,7 +675,7 @@ def test_greedy_pack_prompt_completions_too_long():
         PromptCompletion(ids=[7, 8], prompt_length=1),
     ]
 
-    results = greedy_pack_prompt_completions(Pos, sequences, pad_token, max_segments_per_example)
+    results = greedy_pack_prompt_completions(Pos.size, sequences, pad_token, max_segments_per_example)
 
     assert len(results) == 2  # Each sequence should be in its own pack due to length
 
@@ -706,14 +706,14 @@ def test_greedy_pack_prompt_completions_empty():
     max_segments_per_example = 2
 
     # Empty sequence list
-    results = list(greedy_pack_prompt_completions(Pos, [], pad_token, max_segments_per_example))
+    results = list(greedy_pack_prompt_completions(Pos.size, [], pad_token, max_segments_per_example))
     assert len(results) == 0
 
     # Single empty sequence (should raise error due to PromptCompletion validation)
     with pytest.raises(ValueError, match="PromptCompletion must have at least one token"):
         list(
             greedy_pack_prompt_completions(
-                Pos, [PromptCompletion(ids=[], prompt_length=0)], pad_token, max_segments_per_example
+                Pos.size, [PromptCompletion(ids=[], prompt_length=0)], pad_token, max_segments_per_example
             )
         )
 
