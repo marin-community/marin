@@ -779,23 +779,6 @@ def overlay_qc_fields(row: dict[str, Any], qc_ref: dict[str, Any], *, source_id:
     row["assessment"] = {**(assessment if isinstance(assessment, dict) else {}), "status": "complete"}
 
 
-def qc_projection_for_source(connection: Connection, v2_load: dict[str, Any], source_id: str) -> dict[str, Any] | None:
-    """The frozen ``qc_review`` projection a load pins for one source, or None when it has none.
-
-    The catalogue's own detail record predates the v2 receipts, so its QC fields are stale by
-    construction; a page that serves them overlays this projection instead.
-    """
-    by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
-    v2 = by_id.get(source_id)
-    if v2 is None:
-        return None
-    receipts = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
-    qc_ref = _parse_json_obj((receipts.get(source_id) or {}).get("qc_review"))
-    if not qc_ref:
-        return None
-    return _qc_projection(qc_ref, source_id=source_id)
-
-
 def v2_assessment_response(
     connection: Connection,
     v2_load: dict[str, Any],

@@ -20,7 +20,6 @@ from rl_data_catalog.server.atlas_v2_bridge import (
     active_v2_load,
     apply_atlas_v2_schema,
     overlay_v2_sources_payload,
-    qc_projection_for_source,
     v2_assessment_response,
     v2_source_response,
 )
@@ -325,19 +324,6 @@ def test_overlay_fills_a_quick_row_from_the_qc_receipt(qc_engine: Engine) -> Non
     assert row["review_coverage"]["required"] == 100
     assert row["independent_qc"]["evidence_url"] == GRAPH_WALKS_PANEL
     assert row["assessment"] == {"status": "complete"}
-
-
-def test_detail_record_serves_the_frozen_receipt_for_one_source(qc_engine: Engine) -> None:
-    """A catalogue detail record's stale QC fields are replaced by the receipt the load pins."""
-    with qc_engine.connect() as connection:
-        v2_load = active_v2_load(connection)
-        frozen = qc_projection_for_source(connection, v2_load, GRAPH_WALKS)
-        absent = qc_projection_for_source(connection, v2_load, "Org:absent")
-    assert absent is None
-    assert frozen is not None
-    assert frozen["quality_result"]["issue_count"] == 1
-    assert [finding["task_id"] for finding in frozen["quality_result"]["issues"]] == ["task-0"]
-    assert frozen["independent_qc"]["reviewer"]["spec_id"] == ATLAS_QC_JUDGE.spec_id
 
 
 def test_overlay_replaces_stale_stored_qc_fields_with_the_receipt(qc_engine: Engine) -> None:
