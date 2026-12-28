@@ -522,6 +522,13 @@ class GrugModelConfig:
     """With ``ungated_activation=bump``: pre-activation multiplier (sets the bump width in weight units)."""
     bump_center: float = 0.0
     """With ``ungated_activation=bump``: bump center in scaled pre-activation units."""
+    dense_ungated: bool = False
+    """With ``dense_mlp``: each block's MLP is ungated, ``W_down act(x W_up)`` with ``act`` from
+    ``ungated_activation`` (``bump_scale`` / ``bump_center`` included for both activations), in place of SwiGLU."""
+    dense_unit_params: bool = False
+    """With ``dense_ungated``: every hidden unit learns its own width and center, ``act(exp(w_j) bump_scale u_j -
+    (bump_center + c_j))`` with ``w_j`` and ``c_j`` zero-initialized (for ReLU^2, ``c_j`` is a bias and ``w_j`` a
+    gain). Weight decay pulls them back to the shared ``bump_scale`` / ``bump_center``."""
     expert_activation: str = "silu"
     """Gate activation of the routed and shared GLU experts (an ``ActivationFunctionEnum`` value, e.g.
     ``relu2`` for ReLU^2-GLU as in Primer / ReMoE)."""
@@ -551,6 +558,10 @@ class GrugModelConfig:
     results as off, where the one train step chooses inside itself. Needs ``bigram_sparse_rows``."""
 
     def __post_init__(self) -> None:
+        if self.dense_ungated and not self.dense_mlp:
+            raise ValueError("dense_ungated needs dense_mlp")
+        if self.dense_unit_params and not self.dense_ungated:
+            raise ValueError("dense_unit_params needs dense_ungated")
         if self.global_mixer == GlobalMixer.ARK:
             if self.local_mixer != LocalMixer.KDA:
                 raise ValueError("global_mixer=ark needs local_mixer=kda (so only the global layers are Ark)")
@@ -1422,21 +1433,38 @@ class GatedNorm(eqx.Module):
 
 
 class DenseMLP(eqx.Module):
-    w_gate: jax.Array | None  # None: an ungated ReLU^2 shared expert (cfg.shared_ungated_relu2)
+    w_gate: jax.Array | None  # None: ungated (cfg.shared_ungated_relu2 / cfg.dense_ungated)
     w_up: jax.Array
     w_down: jax.Array
+    # cfg.dense_unit_params: per-unit log-width and center offsets of the ungated activation.
+    unit_log_width: jax.Array | None = None
+    unit_center: jax.Array | None = None
 
     @staticmethod
-    def init(hidden_dim: int, intermediate_dim: int, initializer_std: float, *, key: PRNGKeyArray) -> "DenseMLP":
+    def init(
+        hidden_dim: int,
+        intermediate_dim: int,
+        initializer_std: float,
+        *,
+        key: PRNGKeyArray,
+        gated: bool = True,
+        unit_params: bool = False,
+    ) -> "DenseMLP":
         k_gate, k_up, k_down = random.split(key, 3)
+        unit = reshard(jnp.zeros((intermediate_dim,), jnp.float32), P("model")) if unit_params else None
+        w_gate = (
+            reshard(_init_weight(k_gate, (hidden_dim, intermediate_dim), initializer_std), P(_FSDP_AXES, "model"))
+            if gated
+            else None
+        )
         return DenseMLP(
-            w_gate=reshard(
-                _init_weight(k_gate, (hidden_dim, intermediate_dim), initializer_std), P(_FSDP_AXES, "model")
-            ),
+            w_gate=w_gate,
             w_up=reshard(_init_weight(k_up, (hidden_dim, intermediate_dim), initializer_std), P(_FSDP_AXES, "model")),
             w_down=reshard(
                 _init_weight(k_down, (intermediate_dim, hidden_dim), initializer_std), P("model", _FSDP_AXES)
             ),
+            unit_log_width=unit,
+            unit_center=unit,
         )
 
     @named_call
@@ -1452,6 +1480,27 @@ class DenseMLP(eqx.Module):
         # Pin the token axis to the batch spec so XLA can infer w_down's output sharding, and so the residual
         # add matches on multi-node.
         out_flat = jnp.einsum("tm,md->td", activation_fn(gate) * up, self.w_down, out_sharding=_batch_spec())
+        return _batch_reshard(rearrange(out_flat, "(b s) d -> b s d", b=b, s=s))
+
+    def ungated(self, x: Float[Array, "B S D"], cfg: "GrugModelConfig") -> Float[Array, "B S D"]:
+        """``cfg.dense_ungated``: ``W_down act(scale_j u_j - center_j)`` with ``u = x W_up``."""
+        assert self.w_gate is None
+        b, s, _ = x.shape
+        x_flat = rearrange(x, "b s d -> (b s) d")
+        up = jnp.einsum("td,dm->tm", x_flat, self.w_up).astype(jnp.float32)
+        scale, center = cfg.bump_scale, cfg.bump_center
+        if self.unit_log_width is not None:
+            assert self.unit_center is not None
+            pre = up * (scale * jnp.exp(self.unit_log_width)) - (center + self.unit_center)
+        else:
+            pre = scale * up - center
+        if cfg.ungated_activation == "relu2":
+            hidden = jnp.square(jax.nn.relu(pre))
+        elif cfg.ungated_activation == "bump":
+            hidden = jnp.exp(-jnp.square(pre))
+        else:
+            raise ValueError(f"ungated_activation must be one of {UNGATED_ACTIVATIONS}, got {cfg.ungated_activation!r}")
+        out_flat = jnp.einsum("tm,md->td", hidden.astype(x.dtype), self.w_down, out_sharding=_batch_spec())
         return _batch_reshard(rearrange(out_flat, "(b s) d -> b s d", b=b, s=s))
 
 
@@ -1689,7 +1738,14 @@ class Block(eqx.Module):
         shared = None
         if cfg.dense_mlp:
             # Dense block: one SwiGLU DenseMLP(hidden, intermediate_dim), no MoE and no shared experts.
-            mlp = DenseMLP.init(cfg.hidden_dim, cfg.intermediate_dim, cfg.initializer_std, key=mlp_key)
+            mlp = DenseMLP.init(
+                cfg.hidden_dim,
+                cfg.intermediate_dim,
+                cfg.initializer_std,
+                key=mlp_key,
+                gated=not cfg.dense_ungated,
+                unit_params=cfg.dense_unit_params,
+            )
         else:
             mlp = MoEMLP.init(cfg, key=mlp_key)
             if cfg.shared_expert_intermediate_dim > 0:
@@ -1768,7 +1824,7 @@ class Block(eqx.Module):
         stats: dict[str, jax.Array] = {}
         if isinstance(self.mlp, DenseMLP):
             assert active_k is None, "active_k needs routed experts"
-            out = self.mlp(mlp_in)
+            out = self.mlp.ungated(mlp_in, self.attn.cfg) if self.mlp.w_gate is None else self.mlp(mlp_in)
         elif self.shared is not None:
             out, stats = moe_and_shared_fused(self.mlp, self.shared, mlp_in, active_k)
         else:
