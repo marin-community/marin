@@ -1362,12 +1362,12 @@ def create_api(services: AppletServices) -> FastAPI:
             if v2_load is not None:
                 frozen = qc_projection_for_source(connection, v2_load, source_id)
                 if frozen is not None:
-                    # The catalogue record's own QC fields predate the frozen receipt it serves.
-                    source["declaration"] = {
-                        **source["declaration"],
-                        "quality_result": frozen["quality_result"],
-                        "independent_qc": frozen["independent_qc"],
-                    }
+                    # The catalogue record's own reviewer predates the frozen receipt it serves.
+                    # Only the reviewer descriptor is replaced: the detail record validates its
+                    # `quality_result` against finestore's `SourceQualityResult`, whose issues are
+                    # notes rather than per-task records, so the receipt's findings stay on
+                    # /api/sources and the receipt pointer here names the same evidence.
+                    source["declaration"] = {**source["declaration"], "independent_qc": frozen["independent_qc"]}
             counts = selected_count_evidence(connection, source["load_id"])
             withheld = content_is_withheld(source["declaration"])
             assessment = None
