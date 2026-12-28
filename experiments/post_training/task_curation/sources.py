@@ -60,6 +60,9 @@ from experiments.post_training.task_curation.datasets import (
 )
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
+from experiments.post_training.task_curation.datasets.chip_sim.mujoco_control import tasks as mujoco_control
+from experiments.post_training.task_curation.datasets.chip_sim.openmm_md import tasks as openmm_md
+from experiments.post_training.task_curation.datasets.chip_sim.pyscf_chemistry import tasks as pyscf_chemistry
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
@@ -182,6 +185,9 @@ def all_sources() -> dict[str, RlDataSource]:
         *rtl_single_rl_pool.sources(),
         *nemotron_math_proofs.sources(),
         *silicon_gym.sources(),
+        *mujoco_control.sources(),
+        *pyscf_chemistry.sources(),
+        *openmm_md.sources(),
         *unconverted.sources(),
     ]
     identifiers = [source.info.id for source in sources]
