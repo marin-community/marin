@@ -19,8 +19,10 @@ RUN git init -q /opt/sby/src \
     && chmod -R a+rX /opt/sby
 # One proof keeps a Yosys install without yosys-smtbmc, a missing solver, or a broken SBY checkout
 # out of the image instead of out of a grading run. The property is a tautology, so a solver that
-# fails to prove it is broken, not unlucky.
-RUN mkdir -p /tmp/sby-smoke \
+# fails to prove it is broken, not unlucky. SBY imports click, which the lock sync installs at the
+# pinned version after this fragment; the smoke proof only needs a click, so it installs one here.
+RUN uv pip install --system --no-cache click \
+    && mkdir -p /tmp/sby-smoke \
     && cd /tmp/sby-smoke \
     && printf 'module smoke(input clk, input a);\n`ifdef FORMAL\nalways @(posedge clk) assert(a == a);\n`endif\nendmodule\n' \
       > smoke.sv \
