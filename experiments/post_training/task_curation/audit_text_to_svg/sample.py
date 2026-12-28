@@ -22,11 +22,12 @@ from concurrent.futures import ThreadPoolExecutor
 import fsspec
 from finestore.reader import ReadView
 from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, RolloutAttempt
-
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 STORE = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic-v2"
-CORPUS_PARQUET = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.mode.graded.all.v19.parquet"
+CORPUS_PARQUET = (
+    "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.mode.graded.all.v19.parquet"
+)
 OUTPUT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/audit-text-to-svg/20261228/samples.jsonl"
 CRAWLSHARK = "crawlshark_text_to_svg"
 ALEA = "alea_institute_alea_web_svg"
@@ -37,7 +38,16 @@ SCAN_LIMIT = 4000
 ARCHIVE_WORKERS = 16
 HEX_NAME = re.compile(r"[0-9a-f]{64}")
 SHARD_TEACHER = re.compile(r"__(?P<teacher>[a-z0-9.\-]+)__[^_]+")
-ATTEMPT_COLUMNS = ("task_id", "source_row", "trial", "retry", "outcome", "stop_reason", "prompt_tokens", "completion_tokens")
+ATTEMPT_COLUMNS = (
+    "task_id",
+    "source_row",
+    "trial",
+    "retry",
+    "outcome",
+    "stop_reason",
+    "prompt_tokens",
+    "completion_tokens",
+)
 SAMPLE_COLUMNS = ("doc_id", "grading", "output")
 DROPPED = collections.Counter()
 
@@ -117,9 +127,16 @@ def legacy_pool(view: ReadView) -> list[dict]:
                 "graded": attempt.outcome.reward is not None,
                 "pass": attempt.outcome.reward == 1.0,
                 "output": None,
-                "grading": {"method": "campaign:rollouts", "score": attempt.outcome.reward, "reason": attempt.outcome.reason},
+                "grading": {
+                    "method": "campaign:rollouts",
+                    "score": attempt.outcome.reward,
+                    "reason": attempt.outcome.reason,
+                },
                 "schema": "rollout",
-                "artifacts": [{"path": artifact.path, "uri": artifact.uri, "size": artifact.size_bytes} for artifact in attempt.artifacts],
+                "artifacts": [
+                    {"path": artifact.path, "uri": artifact.uri, "size": artifact.size_bytes}
+                    for artifact in attempt.artifacts
+                ],
                 "grades": [grade.model_dump() for grade in attempt.grades],
             }
         )
@@ -129,11 +146,11 @@ def legacy_pool(view: ReadView) -> list[dict]:
 def archive_pool(root: str) -> list[dict] | None:
     try:
         view = ReadView(f"s3://{root}")
-    except Exception:  # noqa: BLE001 - an unreadable archive is counted and skipped
+    except Exception:
         return None
     try:
         pool = modern_pool(view)
-    except Exception:  # noqa: BLE001 - a schema mismatch falls back to the rollout tables
+    except Exception:
         pool = None
     if pool is None:
         pool = legacy_pool(view)
@@ -314,7 +331,9 @@ def read_campaign_records(archive: str, rows: list[dict]) -> list[dict]:
 
 def read_rollout_records(archive: str, rows: list[dict]) -> list[dict]:
     view = ReadView(f"s3://{archive}")
-    conversations = view.scan("rollout_conversations", columns=["attempt_id", "rollout_id", "conversation_index", "messages"])
+    conversations = view.scan(
+        "rollout_conversations", columns=["attempt_id", "rollout_id", "conversation_index", "messages"]
+    )
     by_attempt: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)
     for row in ([] if conversations is None else conversations.to_pylist()):
         by_attempt[(row["attempt_id"], row["rollout_id"])].append(row)
@@ -330,10 +349,17 @@ def read_rollout_records(archive: str, rows: list[dict]) -> list[dict]:
             payload = resolve_artifact(view, artifact)
             if payload:
                 answers.append(
-                    {"blob": artifact["uri"], "where": "artifact", "length": len(payload), "text": payload.decode("utf-8", "replace")}
+                    {
+                        "blob": artifact["uri"],
+                        "where": "artifact",
+                        "length": len(payload),
+                        "text": payload.decode("utf-8", "replace"),
+                    }
                 )
         for conversation in by_attempt.get((attempt_id, rollout_id), []):
-            for where, text in svg_strings(conversation["messages"], f"conversation[{conversation['conversation_index']}]"):
+            for where, text in svg_strings(
+                conversation["messages"], f"conversation[{conversation['conversation_index']}]"
+            ):
                 answers.append({"blob": f"{attempt_id}/{rollout_id}", "where": where, "length": len(text), "text": text})
         record["answer_candidates"] = answers
         record["attempt_blobs"] = [artifact["uri"] for artifact in artifacts]
@@ -357,7 +383,9 @@ def main() -> None:
     configure_coreweave_s3()
     filesystem = fsspec.filesystem("s3")
     store = STORE.removeprefix("s3://")
-    archives = [entry for entry in sorted(filesystem.ls(f"{store}/archives")) if HEX_NAME.fullmatch(entry.rsplit("/", 1)[-1])]
+    archives = [
+        entry for entry in sorted(filesystem.ls(f"{store}/archives")) if HEX_NAME.fullmatch(entry.rsplit("/", 1)[-1])
+    ]
     random.Random(SEED).shuffle(archives)
     print(f"archives={len(archives)}", flush=True)
     pool = scan_campaign(archives)
@@ -383,7 +411,10 @@ def main() -> None:
         for record in records:
             if not record["spec"]:
                 record["spec"] = specs.get(record["task_id"])
-        print(f"corpus_specs_filled={len(missing) - sum(1 for record in records if not record['spec'])} of {len(missing)}", flush=True)
+        print(
+            f"corpus_specs_filled={len(missing) - sum(1 for record in records if not record['spec'])} of {len(missing)}",
+            flush=True,
+        )
     records.sort(key=lambda record: (source_of(record["task_id"]), record["teacher"], record["task_id"]))
     for index, record in enumerate(records):
         record["index"] = index
@@ -391,7 +422,8 @@ def main() -> None:
     with filesystem.open(OUTPUT.removeprefix("s3://"), "wb") as handle:
         handle.write(("\n".join(lines) + "\n").encode())
     summary = collections.Counter(
-        f"{source_of(record['task_id'])}|{record['teacher']}|{'pass' if record['pass'] else ('fail' if record['graded'] else 'ungraded')}" for record in records
+        f"{source_of(record['task_id'])}|{record['teacher']}|{'pass' if record['pass'] else ('fail' if record['graded'] else 'ungraded')}"
+        for record in records
     )
     print("SAMPLE_SUMMARY " + json.dumps(dict(sorted(summary.items())), indent=1))
     population = collections.Counter()
@@ -404,7 +436,11 @@ def main() -> None:
     print("POPULATION_SUMMARY " + json.dumps(dict(sorted(population.items())), indent=1))
     print("REASON_SUMMARY " + json.dumps(dict(sorted(reasons.items())), indent=1))
     with filesystem.open(OUTPUT.replace("samples.jsonl", "population.json"), "wb") as handle:
-        handle.write(json.dumps({"counts": dict(sorted(population.items())), "reasons": dict(sorted(reasons.items()))}, indent=1).encode())
+        handle.write(
+            json.dumps(
+                {"counts": dict(sorted(population.items())), "reasons": dict(sorted(reasons.items()))}, indent=1
+            ).encode()
+        )
     print(f"WROTE {OUTPUT} rows={len(records)}")
     print(
         "ANSWER_COVERAGE "

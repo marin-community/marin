@@ -11,7 +11,6 @@ reference (how much geometric and color drift the metric tolerates), and another
 wrong drawing. `rsvg-convert` is installed here so the rasterizer matches the task image.
 """
 
-import base64
 import collections
 import gzip
 import json
@@ -23,7 +22,6 @@ import sys
 from pathlib import Path
 
 import fsspec
-
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 SAMPLES = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/audit-text-to-svg/20261228/samples.jsonl"
@@ -53,7 +51,7 @@ def wrap(svg: str, transform: str) -> str:
     closing = svg.lower().rfind("</svg>")
     if opening < 0 or closing < 0:
         return svg
-    return f"{svg[: opening + 1]}<g transform=\"{transform}\">{svg[opening + 1 : closing]}</g>{svg[closing:]}"
+    return f'{svg[: opening + 1]}<g transform="{transform}">{svg[opening + 1 : closing]}</g>{svg[closing:]}'
 
 
 def recolor(svg: str) -> str:
@@ -134,8 +132,7 @@ def main() -> None:
     references = {
         record["task_id"]: (record.get("spec") or {}).get("reference_svg")
         for record in records
-        if record["source"] == "crawlshark_text_to_svg"
-        and (record.get("spec") or {}).get("reference_svg")
+        if record["source"] == "crawlshark_text_to_svg" and (record.get("spec") or {}).get("reference_svg")
     }
     results = []
     for record in records:
@@ -158,7 +155,11 @@ def main() -> None:
             "grader_env": (spec.get("grader") or {}).get("env"),
             "grader_source_chars": len(((spec.get("grader") or {}).get("argv") or ["", "", ""])[2] or ""),
             "reference_chars": len(reference or ""),
-            "answer_source": None if answer is None else {"where": answer["where"], "blob": answer["blob"], "length": answer["length"]},
+            "answer_source": (
+                None
+                if answer is None
+                else {"where": answer["where"], "blob": answer["blob"], "length": answer["length"]}
+            ),
             "output": (record.get("output") or "")[:600],
             "has_answer": answer is not None,
         }
@@ -205,9 +206,7 @@ def print_report(results: list[dict]) -> None:
         (entry.get("replay") or {}).get("reason") or ("no_answer" if not entry["has_answer"] else "no_reason")
         for entry in crawlshark
     )
-    replay_reason = collections.Counter(
-        (entry.get("replay") or {}).get("reason") or "none" for entry in crawlshark
-    )
+    replay_reason = collections.Counter((entry.get("replay") or {}).get("reason") or "none" for entry in crawlshark)
     oracle = [entry for entry in crawlshark if entry.get("oracle", {}).get("reward") is not None]
     oracle_reasons = collections.Counter(entry["oracle"].get("reason") for entry in oracle)
     similarities = [
