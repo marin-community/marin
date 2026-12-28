@@ -30,11 +30,6 @@ No package ships a ``solution/``, so no oracle exists. An empty submission is th
 release admits, and it needs a machine built from the package's verifier build context, which the Iris
 sandbox backend cannot build: the empty-submission control is pending until a Docker-capable backend
 grades it.
-
-``experiments/datakit/decontam/pinned_references.py`` is not extended with this release: its
-reference corpus republishes the benchmark problem text for contamination keys, which the gate
-forbids, and its extractor reads a ``problem_statement`` or ``task_spec`` column that this release's
-``task_cards.parquet`` does not carry. The card and task-card digests are pinned here instead.
 """
 
 from finestore.rl.curation import huggingface_dataset_url, source_identifier

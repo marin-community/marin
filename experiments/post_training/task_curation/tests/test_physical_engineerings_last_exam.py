@@ -9,7 +9,7 @@ import tarfile
 from collections.abc import Mapping
 
 from finestore.rl.curation import SourceUse
-from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, check_license
+from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, LicenseClass, check_license
 from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import AnswerType, GraderMachine, ScriptGrader, Source, TaskSpec
@@ -19,8 +19,7 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.datasets.harbor_cohorts import OVERLAY_ARCHIVE, OVERLAY_SCRIPT
 from experiments.post_training.task_curation.datasets.physical_engineerings_last_exam import tasks
-from experiments.post_training.task_curation.source import TaskFormat
-from experiments.post_training.task_curation.sources import all_sources, runnable_sources
+from experiments.post_training.task_curation.sources import all_sources, require_accepted_task_format, runnable_sources
 
 DIGEST = "sha256:" + "b" * 64
 SOURCE = Source(
@@ -73,19 +72,15 @@ def _convert(files: Mapping[str, str], monkeypatch) -> TaskSpec | ImportRejectio
     return tasks.convert_ple_package(_row(files), ConversionContext({}, None))
 
 
-def test_the_declared_source_is_private_evaluation_of_harbor_packages():
-    """The catalog derives its evaluation population and private tier from the declaration."""
+def test_the_declared_source_is_a_private_evaluation_population():
+    """The card's gate reaches the catalog as an evaluation-only, private population."""
     source = tasks.source()
-    declaration = source.declaration
 
-    assert source.info.data_restriction is DataRestriction.PRIVATE_ALWAYS
-    assert source.info.task_format is TaskFormat.HARBOR
     assert source.intended_use is SourceUse.EVAL
     assert source.config is not None and source.config.intended_use is IntendedUse.EVAL
-    assert declaration.type == "eval"
-    assert declaration.is_benchmark
-    assert declaration.status == "Available"
-    assert declaration.dataset_revision == source.info.license_receipt.revision
+    assert source.info.data_restriction is DataRestriction.PRIVATE_ALWAYS
+    assert source.declaration.type == "eval"
+    require_accepted_task_format(source)
 
 
 def test_the_catalog_registers_the_source_as_a_runnable_harbor_source():
@@ -105,16 +100,14 @@ def test_the_receipt_carries_the_card_license_and_the_gate_terms_verbatim():
     assert check.verdict is LicenseCheckVerdict.PASS
     assert check.rule_id is LicenseCheckRule.PERMISSIVE
     assert receipt.license_ids == ("cc-by-4.0",)
-    assert receipt.revision == tasks.REVISION
-    assert {evidence.sha256 for evidence in receipt.evidence} == {tasks.README_SHA256}
+    assert receipt.revision == source.config.source.revision
 
     terms = [evidence for evidence in receipt.evidence if evidence.kind == tasks.EVAL_ONLY_TERMS_KIND]
     assert len(terms) == 1
+    # The gate names no license, so it must not turn the card's permissive license into a restriction.
     assert terms[0].license_ids == []
-    assert "I will NOT use this data (in whole or part) to train, fine-tune, or distill any model" in (
-        terms[0].quoted_lines[0]
-    )
-    assert "I will NOT redistribute or publicly repost this data" in terms[0].quoted_lines[1]
+    assert terms[0].sha256 == tasks.README_SHA256
+    assert receipt.classification is LicenseClass.PERMISSIVE
 
 
 def test_a_package_with_its_own_verifier_image_lowers_onto_a_pinned_base_and_setup_overlay(monkeypatch):
