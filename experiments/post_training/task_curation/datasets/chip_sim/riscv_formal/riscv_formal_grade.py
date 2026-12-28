@@ -18,6 +18,7 @@ import json
 import re
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 CONFIG = Path("/tests/config.json")
@@ -160,6 +161,7 @@ def main() -> int:
         config = json.loads(CONFIG.read_text())
         messages = json.loads(CONVERSATION.read_text())
     except (OSError, json.JSONDecodeError):
+        traceback.print_exc()
         return 1
     reward = grade(config, messages, Path("/tmp/riscv-formal-grade"))
     print("1" if reward else "0", flush=True)

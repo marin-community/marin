@@ -17,16 +17,16 @@ import os
 import re
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 CONFIG = Path("/tests/config.json")
 CONVERSATION = Path("/tests/conversation.json")
-PROOF_TIMEOUT = 600
+PROOF_TIMEOUT = 60
 DEBUG = os.environ.get("CHIP_GRADE_DEBUG") == "1"
 SYNTAX = re.compile(r"^\s*(?:input|output|inout)\s*(?:\[(?P<width>\d+):0\])?\s*(?P<name>\w+)")
 MACRO_CALL = re.compile(r"`(ASSERT|ASSUME|ASSUME_FPV)\s*\(")
 FREED = frozenset({"data_i", "error_inject_i"})
-CONSTANT = frozenset({"rst_ni"})
 
 
 def _split_arguments(text: str) -> list[str]:
@@ -212,6 +212,7 @@ def main() -> int:
         config = json.loads(CONFIG.read_text())
         messages = json.loads(CONVERSATION.read_text())
     except (OSError, json.JSONDecodeError):
+        traceback.print_exc()
         return 1
     reward = grade(config, messages, Path("/tmp/ibex-sva-grade"))
     print("1" if reward else "0", flush=True)
