@@ -92,6 +92,36 @@ coverage. The leading curriculum domain links directly to that source's coverage
 within the domain. On small screens, the table keeps name, count and quality
 visible; source details contain the remaining fields.
 
+## Untracked candidates
+
+**Untracked candidates** lists sources that no Atlas catalog row holds in any
+status, so Pending, Excluded and Deprecated rows also count as tracked. Each row
+carries the source name, its origin link, the use an input proposes, its priority
+(`P0`–`P3` or unprioritized), and the inputs that name it: the Source queue app
+(`fd307791`), the seed-task rollouts and the ingest queue in `CANDIDATES.md`. A
+source that several inputs name is one row with every input recorded. Every row
+points at exactly one concrete dataset: the build drops tools, harnesses, issues,
+papers, collections and multi-dataset rows, expands FineEnvs list rows to their
+dataset repositories, and validates that no candidate overlaps an Atlas catalog
+row in any status. The per-input counts reconcile each input: how many rows it
+contributed, how many already have an Atlas row, and how many are candidates.
+
+The list is a seeded snapshot, not a live diff, so it records the Atlas load it
+was diffed against. `seed_untracked_candidates.py` rebuilds it: it reads the three
+inputs and the served catalog, writes the candidate rows and the per-input counts,
+and prints the load commands to review and run. The view serves only the newest
+load, so a rebuild switches after every candidate row is loaded. Priority starts
+from the #12649 Source queue priority; the inline priority selector saves to a
+dedicated override table that a re-seed preserves, so catalog refreshes never
+clobber human priority edits.
+
+Atlas serves the catalog and has no declaration write path, so the page shows the
+declaration step instead of a button: declare the source on main in
+`experiments/post_training/task_curation/datasets/`, registered through
+`sources.py::all_sources`, then run
+`uv run python -m experiments.post_training.atlas_v2.cli spec-sync --on-main --dsn "$ATLAS_DSN"`
+against the Atlas database, which registers it Pending.
+
 ## Updating Atlas
 
 Source code lives in `infra/marina/apps/rl_data_catalog/`. Its migration

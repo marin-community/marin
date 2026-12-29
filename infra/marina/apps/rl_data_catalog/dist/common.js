@@ -1,4 +1,5 @@
 /* Copyright The Marin Authors. SPDX-License-Identifier: Apache-2.0 */
+const ATLAS_BUILD_DATE = '2026-12-26';
 const $ = id => document.getElementById(id);
 function node(tag, value, className) {
   const item = document.createElement(tag);
@@ -17,6 +18,7 @@ const ATLAS_VIEWS = [
   {label: 'By source', href: './', pages: ['', 'index.html', 'source.html', 'assessment.html', 'review.html', 'defects.html', 'backends.html']},
   {label: 'By curriculum', href: 'curriculum.html', pages: ['curriculum.html']},
   {label: 'Difficulty', href: 'difficulty.html', pages: ['difficulty.html', 'attempts.html', 'rollout.html']},
+  {label: 'Untracked candidates', href: 'candidates.html', pages: ['candidates.html']},
   {label: 'Getting started', href: 'guide.html', pages: ['guide.html']},
 ];
 
@@ -29,6 +31,9 @@ for (const navigation of document.querySelectorAll('.atlas-tabs')) {
     if (view.pages.includes(filename)) link.setAttribute('aria-current', 'page');
     return link;
   }));
+}
+for (const dateNode of document.querySelectorAll('#metric-date')) {
+  dateNode.textContent = ATLAS_BUILD_DATE;
 }
 
 function qualityExplanationText(explanation) {
