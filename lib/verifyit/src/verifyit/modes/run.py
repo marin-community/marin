@@ -74,10 +74,9 @@ def name_only_outcomes(outcomes: Mapping[str, bool], required: Sequence[str]) ->
     that carries a prefix must still match the report's id, and a bare name the report repeats across
     packages or classes passes only when every reported occurrence passed.
 
-    A prefix ends in a dot, so every suffix after one of a reported id's dots is the id as it looks
-    without that prefix; a ``go test`` case whose own name holds dots, such as
-    ``TestLookup/module github.com/x/y``, therefore resolves against
-    ``example.com/m/pkg.TestLookup/module github.com/x/y``.
+    A prefix ends in a dot, so a released ``go test`` case whose own name holds dots, such as
+    ``TestLookup/module github.com/x/y``, resolves against the same case in a report that prefixes its
+    package.
     """
     reported = dict(outcomes)
     for test_id, passed in outcomes.items():
