@@ -46,6 +46,8 @@ from experiments.evaluation.models import models
 logger = logging.getLogger(__name__)
 
 AIPERF_REQUIREMENT = "aiperf==0.15.0"
+# The Python both the AIPerf tool and the vendored preparation script run under.
+AIPERF_PYTHON = "3.12"
 # The nvidia/SPEED-Bench commit AIPerf 0.15's own loader pins.
 SPEED_BENCH_REVISION = "fa4e669bee2a4393c56aa8ed05a7c667897f9590"
 # One fixed home for the resolved split: ``mirror://`` does not copy between CoreWeave regions, and a 1.3 MB read
@@ -58,7 +60,7 @@ SPEED_BENCH_TURNS = 1138
 SPEED_BENCH_ROW_FIELDS = ("question_id", "category", "messages")
 BASELINE_ARM = "no-draft"
 DRAFT_ARM = "dspark"
-# Written with the no-draft arm; --baseline-from checks a later run against it.
+# Written before either arm runs; --baseline-from checks a later run against it.
 SETTINGS_FILE = "settings.json"
 SERVER_METRICS_FILE = "server_metrics.json"
 REPORT_FILE = "speed_bench_report.csv"
@@ -137,7 +139,9 @@ def qualitative_jsonl(rows: list[dict]) -> str:
 
 
 def _aiperf(*args: str) -> None:
-    subprocess.run(["uv", "tool", "run", "--python", "3.12", "--from", AIPERF_REQUIREMENT, "aiperf", *args], check=True)
+    subprocess.run(
+        ["uv", "tool", "run", "--python", AIPERF_PYTHON, "--from", AIPERF_REQUIREMENT, "aiperf", *args], check=True
+    )
 
 
 def _profile(
@@ -284,7 +288,7 @@ def prepare() -> None:
                 "run",
                 "--no-project",
                 "--python",
-                "3.12",
+                AIPERF_PYTHON,
                 "--with",
                 AIPERF_REQUIREMENT,
                 "python",
