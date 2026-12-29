@@ -86,6 +86,22 @@ def test_the_swe_gym_components_stay_available():
         assert declaration.name in runnable, source_id
 
 
+SUPERSEDED_MULTICHALLENGE_PINS = (
+    "TaskTrove:laion__nemotron-gym-multichallenge-advanced-v4",
+    "TaskTrove:laion__nemotron-gym-multichallenge-vanilla-v3",
+)
+"""The upstream MultiChallenge pins, which the repaired-20261227 variant supersedes."""
+
+
+def test_the_superseded_multichallenge_pins_stay_declared_and_unselectable():
+    """Each upstream pin stays on the Atlas and out of selection after moving beside its repaired family."""
+    sources = all_sources()
+    runnable_ids = {source.info.id for source in runnable_sources().values()}
+    for source_id in SUPERSEDED_MULTICHALLENGE_PINS:
+        assert sources[source_id].declaration.status == "Deprecated", source_id
+        assert source_id not in runnable_ids, source_id
+
+
 def test_a_resolved_task_trove_pointer_is_non_runnable_and_names_a_runnable_replacement():
     """Each resolved pointer is terminal, never selected, and names a declared, runnable replacement when one exists."""
     sources = all_sources()
