@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -33,6 +34,7 @@ from pydantic import BaseModel, Field
 from rigging.connect import proxy_path
 from rigging.port_lease import allocate_tcp_port
 
+from experiments.seed_rollouts.hublot.checklist import Checklist, checklist_payload
 from experiments.seed_rollouts.hublot.store import (
     DEFAULT_AGENTIC_ROOT,
     DEFAULT_NONAGENTIC_ROOT,
@@ -51,8 +53,28 @@ class TaskCoverageRequest(BaseModel):
     keys: Annotated[list[Annotated[str, Field(min_length=1, max_length=512)]], Field(max_length=MAX_COVERAGE_KEYS)]
 
 
-def create_app(store: SeedRolloutStore, dist_dir: Path) -> FastAPI:
-    app = FastAPI(title="Hublot #155 Seed-Task Rollouts", openapi_url=None)
+def create_app(store: SeedRolloutStore, dist_dir: Path, *, checklist: Checklist | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if checklist is not None:
+            checklist.start()
+        try:
+            yield
+        finally:
+            if checklist is not None:
+                checklist.close()
+
+    app = FastAPI(title="Hublot #155 Seed-Task Rollouts", openapi_url=None, lifespan=lifespan)
+
+    @app.get("/api/checklist")
+    def get_checklist(mode: Literal["all", "chat", "agentic"] = "all", include_shards: bool = False) -> JSONResponse:
+        view = checklist.display() if checklist is not None else None
+        return JSONResponse(checklist_payload(view, mode, include_shards=include_shards), headers=NO_STORE)
+
+    @app.get("/api/checklist/source")
+    def get_checklist_source() -> JSONResponse:
+        live = checklist.read_source() if checklist is not None else None
+        return JSONResponse(checklist_payload(live, "all", include_shards=True), headers=NO_STORE)
 
     @app.get("/api/health")
     def get_health() -> JSONResponse:
@@ -405,7 +427,7 @@ def main() -> None:
     logger.info("Hublot #155 serving at %s (Iris proxy URL: https://iris.oa.dev%s/)", address, public)
     try:
         uvicorn.run(
-            create_app(store, args.dist_dir),
+            create_app(store, args.dist_dir, checklist=Checklist(store)),
             host=os.environ.get("IRIS_BIND_HOST", "0.0.0.0"),
             port=port,
             log_level="info",

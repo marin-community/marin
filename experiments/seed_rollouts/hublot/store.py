@@ -1014,6 +1014,12 @@ def _init_db(db_path: Path) -> None:
                 PRIMARY KEY (parquet_path, row_index)
             );
 
+            CREATE TABLE IF NOT EXISTS checklist_archive_read (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                read_at REAL NOT NULL,
+                readable INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS rollouts (
                 pool_task_key TEXT NOT NULL,
                 teacher TEXT NOT NULL,
@@ -1328,6 +1334,7 @@ class SeedRolloutStore:
         self._manifest_info: dict[str, Any] = {}
         self._last_manifest_signature: tuple[Any, ...] | None = None
         self._shard_json_cache: dict[StoragePath, tuple[str, dict[str, Any]]] = {}
+        self._checklist_shard_json_cache: dict[StoragePath, tuple[str, dict[str, Any]]] = {}
         self._source_sample_checks: dict[str, dict[str, Any]] = {}
         self._status = RefreshStatus()
         self._stop_event = threading.Event()
@@ -1393,11 +1400,13 @@ class SeedRolloutStore:
             if self._status.last_refresh_at is not None:
                 self._stop_event.wait(self.refresh_interval)
             while not self._stop_event.is_set():
+                started = time.monotonic()
                 try:
                     self.refresh()
                 except Exception as err:
                     logger.exception("Background refresh failed: %s", err)
-                self._stop_event.wait(self.refresh_interval)
+                delay = min(self.refresh_interval, max(0, 300 - (time.monotonic() - started)))
+                self._stop_event.wait(delay)
 
         self._bg_thread = threading.Thread(target=_loop, name="hublot155-refresh", daemon=True)
         self._bg_thread.start()
@@ -1491,7 +1500,7 @@ class SeedRolloutStore:
             return None
 
     def _read_shard_json(
-        self, path: StoragePath, listed_version: str | None
+        self, path: StoragePath, listed_version: str | None, *, strict: bool = False
     ) -> tuple[dict[str, Any] | None, str | None]:
         if listed_version is not None:
             try:
@@ -1501,10 +1510,17 @@ class SeedRolloutStore:
                     return json.loads(value.data), value.version
                 return None, None
             except Exception as err:
+                if strict:
+                    raise
                 logger.debug("Could not read versioned shard state %s: %s", path, err)
+        if strict:
+            try:
+                return json.loads(path.read_text()), None
+            except FileNotFoundError:
+                return None, None
         return self._read_json_safe(path), None
 
-    def _collect_shard_states(self) -> dict[str, dict[str, Any]]:
+    def _collect_shard_states(self, *, strict: bool = False) -> dict[str, dict[str, Any]]:
         """Merge chat state and agentic ledger documents, reusing unchanged object versions."""
         shards_by_id: dict[str, dict[str, Any]] = {}
         files: list[tuple[StoragePath, str | None, str]] = []
@@ -1517,14 +1533,20 @@ class SeedRolloutStore:
                 try:
                     files.extend((path, version, "chat") for path, version in _list_shard_json_versions(slot_dir))
                 except Exception as err:
+                    if strict:
+                        raise
                     logger.debug("Could not list chat slot state %s: %s", slot_dir, err)
         except Exception as err:
+            if strict:
+                raise
             logger.warning("Could not list nonagentic state dir: %s", err)
 
         ag_ledger_dir = StoragePath(self.agentic_root) / "ledger"
         try:
             files.extend((path, version, "agentic") for path, version in _list_shard_json_versions(ag_ledger_dir))
         except Exception as err:
+            if strict:
+                raise
             logger.warning("Could not list agentic ledger dir: %s", err)
 
         def _merge(doc: dict[str, Any], mode: str) -> None:
@@ -1566,16 +1588,17 @@ class SeedRolloutStore:
             if new_key >= prev_key:
                 shards_by_id[shard_id] = entry
 
+        previous_cache = self._checklist_shard_json_cache if strict else self._shard_json_cache
         cache = {}
         with ThreadPoolExecutor(max_workers=12) as pool:
             pending = {}
             for path, version, mode in files:
-                cached = self._shard_json_cache.get(path)
+                cached = previous_cache.get(path)
                 if cached is not None and cached[0] == version:
                     cache[path] = cached
                     _merge(cached[1], mode)
                 else:
-                    pending[pool.submit(self._read_shard_json, path, version)] = (path, mode)
+                    pending[pool.submit(self._read_shard_json, path, version, strict=strict)] = (path, mode)
             for future in as_completed(pending):
                 path, mode = pending[future]
                 doc, version = future.result()
@@ -1584,7 +1607,10 @@ class SeedRolloutStore:
                     if version is not None:
                         cache[path] = (version, doc)
 
-        self._shard_json_cache = cache
+        if strict:
+            self._checklist_shard_json_cache = cache
+        else:
+            self._shard_json_cache = cache
         logger.info("Shard state scan: %d listed, %d object reads", len(files), len(pending))
         return shards_by_id
 
@@ -1689,7 +1715,7 @@ class SeedRolloutStore:
                 logger.debug("Skipping regrade report %s: %s", fname, err)
         return out
 
-    def _collect_manifest_shards(self) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    def _collect_manifest_shards(self, *, strict: bool = False) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
         """Read production queue manifests for chat and agentic (latest manifest.v<N>.parquet).
 
         Returns (manifest_shards_by_id, manifest_info).
@@ -1725,6 +1751,8 @@ class SeedRolloutStore:
                 else:
                     chat_manifest = fallback_chat
         except Exception as err:
+            if strict:
+                raise
             logger.warning("Could not scan chat manifests in %s: %s", chat_root, err)
 
         try:
@@ -1792,6 +1820,8 @@ class SeedRolloutStore:
                 info["chat_manifest_tasks"] = chat_tasks
                 logger.info("Loaded chat manifest %s: %d shards, %d tasks", chat_manifest, n, chat_tasks)
         except Exception as err:
+            if strict:
+                raise
             logger.warning("Could not read chat manifest %s: %s", chat_manifest, err)
 
         # 2. Agentic manifest: highest manifest.v<N>.parquet (fallback: manifest.parquet)
@@ -1821,6 +1851,8 @@ class SeedRolloutStore:
                 else:
                     ag_manifest = fallback
         except Exception as err:
+            if strict:
+                raise
             logger.warning("Could not scan agentic manifests in %s: %s", ag_root, err)
 
         ag_manifests_to_load: list[tuple[StoragePath, int]] = []
@@ -1833,6 +1865,8 @@ class SeedRolloutStore:
                     if name.startswith("manifest.") and name.endswith(".parquet"):
                         ag_manifests_to_load.append((p, r_ver))
             except Exception as err:
+                if strict:
+                    raise
                 logger.debug("Skipping extra agentic manifest dir %s: %s", edir, err)
 
         extra_manifest_entries: list[dict[str, Any]] = []
@@ -1916,12 +1950,20 @@ class SeedRolloutStore:
                     )
                 logger.info("Loaded agentic manifest %s: %d shards (%d new), %d tasks", mp, n, added_shards, added_tasks)
             except Exception as err:
+                if strict:
+                    raise
                 logger.warning("Could not read agentic manifest %s: %s", mp, err)
 
         info["agentic_manifest_shards"] = total_ag_shards
         info["agentic_manifest_tasks"] = total_ag_tasks
         info["extra_manifests"] = extra_manifest_entries
 
+        if strict and (
+            not info["chat_manifest"]
+            or not info["agentic_manifest"]
+            or any(not shard["task_keys"] for shard in manifest_shards.values())
+        ):
+            raise ValueError("Canonical manifests are missing shard assignments or task keys")
         return manifest_shards, info
 
     def _read_grade_overlay(self) -> tuple[str | None, list[tuple[Any, ...]]] | None:
@@ -2173,7 +2215,9 @@ class SeedRolloutStore:
                         "state": "superseded" if mode_has_manifest else live["state"],
                     }
 
-            # 2. List rollout parquets in both roots.
+            # Timestamp the input scan, so a slow commit does not make old input look fresh.
+            archive_read_at = time.time()
+            archive_readable = True
             parquet_jobs: list[tuple[StoragePath, str, int, float]] = []
             for root_str, mode in ((self.nonagentic_root, "chat"), (self.agentic_root, "agentic")):
                 directory = StoragePath(root_str) / "rollouts"
@@ -2230,6 +2274,7 @@ class SeedRolloutStore:
                             try:
                                 path_str, shard_id, read_size, read_mtime, rows = fut.result()
                             except Exception as err:
+                                archive_readable = False
                                 logger.warning("Failed to index parquet %s: %s", path, err)
                                 continue
                             if read_size != size or int(read_mtime) != int(mtime):
@@ -2379,6 +2424,10 @@ class SeedRolloutStore:
                     self._materialize_rollouts(conn)
                     conn.execute("UPDATE indexed_files SET indexed_at = ? WHERE indexed_at = 0", (time.time(),))
                 self._reconcile_checklist(conn, shards_by_id)
+                conn.execute(
+                    "INSERT OR REPLACE INTO checklist_archive_read VALUES (1, ?, ?)",
+                    (archive_read_at, archive_readable),
+                )
                 conn.commit()
 
             self._last_manifest_signature = manifest_signature
@@ -2404,6 +2453,8 @@ class SeedRolloutStore:
             return self.status_dict()
         except Exception as err:
             self._status.last_error = f"{type(err).__name__}: {err}"
+            with self._connect() as conn:
+                conn.execute("UPDATE checklist_archive_read SET readable = 0")
             logger.exception("Refresh failed: %s", err)
             raise
         finally:

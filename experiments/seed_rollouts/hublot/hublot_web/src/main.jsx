@@ -519,10 +519,29 @@ function OverviewPage({ params, navigate }) {
     return () => ctrl.abort();
   }, [mode]);
 
-  if (error) return <div className="error-banner">{error}</div>;
+  const [checklist, setChecklist] = useState(null);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setChecklist(null);
+    const poll = () => {
+      apiGet('checklist', { mode }, ctrl.signal)
+        .then((result) => { if (!ctrl.signal.aborted) setChecklist({ ...result, mode }); })
+        .catch(() => { if (!ctrl.signal.aborted) setChecklist({ status: 'stale', mode }); });
+    };
+    poll();
+    const timer = setInterval(poll, 45_000);
+    const clock = setInterval(() => setNow(Date.now()), 1_000);
+    return () => { ctrl.abort(); clearInterval(timer); clearInterval(clock); };
+  }, [mode]);
+
+  if (error) return <div className="error-banner">STALE · Checklist counts unavailable. {error}</div>;
   if (!data) return <div className="card">Loading overview…</div>;
 
   const { totals, teachers, sources, production_roots } = data;
+  const live = checklist?.mode === mode && checklist.status === 'fresh' && now < Date.parse(checklist.expires_at);
+  const counts = live ? checklist.totals : null;
+  const showCount = (value) => live ? num.format(value ?? 0) : '—';
   return (
     <>
       <div className="filter-bar">
@@ -538,17 +557,17 @@ function OverviewPage({ params, navigate }) {
         ))}
       </div>
 
+      {live
+        ? <p className="muted">Checklist as of {new Date(checklist.as_of).toLocaleString()} · {checklist.source}</p>
+        : <div className="error-banner" role="status">STALE · Checklist counts unavailable</div>}
       <div className="kpi-grid">
         <div className="kpi-card" title={`${num.format(totals.indexed_rows)} indexed${totals.tasks_planned > 0 ? ` · ${num.format(totals.tasks_planned)} queued` : ''}`}>
           <div className="kpi-label">Rows written</div>
           <div className="kpi-value">{num.format(totals.rows_written)}</div>
         </div>
-        <div
-          className="kpi-card"
-          title={`${num.format(totals.shards_running)} running · ${num.format(totals.shards_partial)} partial · ${num.format(totals.shards_not_started || 0)} not started · ${num.format(totals.shards_failed)} failed${(totals.shards_excluded || 0) > 0 ? ` · ${num.format(totals.shards_excluded)} excluded` : ''}`}
-        >
-          <div className="kpi-label">Shards complete</div>
-          <div className="kpi-value">{num.format(totals.shards_complete)} / {num.format(totals.shards_total - totals.shards_excluded)}</div>
+        <div className="kpi-card" title={live ? `${num.format(counts.leased)} leased · ${num.format(counts.partial)} partial · ${num.format(counts.remaining)} remaining · ${num.format(counts.excluded)} excluded` : undefined}>
+          <div className="kpi-label">Shards finished</div>
+          <div className="kpi-value">{live ? `${num.format(counts.finished)} / ${num.format(counts.total - counts.excluded)}` : '—'}</div>
         </div>
         <div className="kpi-card" title={totals.completion_tok_per_s != null ? `${num.format(totals.completion_tok_per_s)} tok/s aggregate` : undefined}>
           <div className="kpi-label">Completion tokens</div>
@@ -573,14 +592,11 @@ function OverviewPage({ params, navigate }) {
             <thead>
               <tr>
                 <th>Teacher</th>
-                <th className="num">Complete</th>
-                <th className="num">Running</th>
+                <th className="num">Finished</th>
                 <th className="num">Partial</th>
-                <th className="num">Not started</th>
-                <th className="num">Failed</th>
                 <th className="num">Remaining</th>
+                <th className="num">Leased</th>
                 <th className="num">Excluded</th>
-                <th className="num">Superseded</th>
                 <th className="num">Rows written</th>
                 <th className="num">Pass / Fail / Ungraded</th>
                 <th className="num">Pass rate</th>
@@ -600,14 +616,9 @@ function OverviewPage({ params, navigate }) {
                     <strong>{t.display_name}</strong>
                     <div className="muted" style={{ fontSize: 11 }}>{t.teacher}</div>
                   </td>
-                  <td className="num"><span className="badge badge-green">{num.format(t.shards_complete)}</span></td>
-                  <td className="num"><span className="badge badge-blue">{num.format(t.shards_running)}</span></td>
-                  <td className="num">{t.shards_partial > 0 ? <span className="badge badge-amber">{num.format(t.shards_partial)}</span> : '0'}</td>
-                  <td className="num"><span className="badge badge-gray">{num.format(t.shards_not_started || 0)}</span></td>
-                  <td className="num">{t.shards_failed > 0 ? <span className="badge badge-red">{num.format(t.shards_failed)}</span> : '0'}</td>
-                  <td className="num"><strong>{num.format(t.shards_remaining)}</strong></td>
-                  <td className="num">{num.format(t.shards_excluded)}</td>
-                  <td className="num">{(t.shards_superseded || 0) > 0 ? <span className="badge badge-purple">{num.format(t.shards_superseded)}</span> : '0'}</td>
+                  {['finished', 'partial', 'remaining', 'leased', 'excluded'].map((state) => (
+                    <td className="num" key={state}>{showCount(checklist?.teachers?.[t.teacher]?.[state])}</td>
+                  ))}
                   <td className="num"><strong>{num.format(t.rows_written)}</strong></td>
                   <td className="num">
                     <span className="badge badge-green">{num.format(t.passed_rows || 0)}</span>{' '}
@@ -624,14 +635,9 @@ function OverviewPage({ params, navigate }) {
             <tfoot>
               <tr>
                 <td>Total</td>
-                <td className="num">{num.format(totals.shards_complete)}</td>
-                <td className="num">{num.format(totals.shards_running)}</td>
-                <td className="num">{num.format(totals.shards_partial)}</td>
-                <td className="num">{num.format(totals.shards_not_started || 0)}</td>
-                <td className="num">{num.format(totals.shards_failed)}</td>
-                <td className="num">{num.format(totals.shards_remaining)}</td>
-                <td className="num">{num.format(totals.shards_excluded)}</td>
-                <td className="num">{num.format(totals.shards_superseded || 0)}</td>
+                {['finished', 'partial', 'remaining', 'leased', 'excluded'].map((state) => (
+                  <td className="num" key={state}>{showCount(counts?.[state])}</td>
+                ))}
                 <td className="num">{num.format(totals.rows_written)}</td>
                 <td className="num">
                   {num.format(totals.passed_rows || 0)} / {num.format(totals.failed_rows || 0)} / {num.format(totals.ungraded_rows || 0)}
@@ -722,7 +728,7 @@ function OverviewPage({ params, navigate }) {
                 <th>Modes</th>
                 <th className="num">Tool-use %</th>
                 <th className="num">Queue</th>
-                <th className="num">Shards (done / started / planned)</th>
+                <th className="num">Shards (finished / partial / remaining / excluded)</th>
                 <th className="num">Teachers (graded / rep / plan)</th>
                 <th className="num">Rows (written / planned)</th>
                 <th className="num">Pass / Fail / Ungraded</th>
@@ -803,12 +809,9 @@ function OverviewPage({ params, navigate }) {
                     ) : '—'}
                   </td>
                   <td className="num">
-                    <span className={`badge ${s.shards_complete > 0 ? 'badge-green' : 'badge-gray'}`}>{num.format(s.shards_complete || 0)}</span>
-                    {' / '}
-                    <span className={`badge ${s.shards_started > 0 ? 'badge-blue' : 'badge-gray'}`}>{num.format(s.shards_started || 0)}</span>
-                    {' / '}
-                    <strong>{num.format(s.shards_planned || 0)}</strong>
-                    {(s.shards_failed || 0) > 0 && <> <span className="badge badge-red">{s.shards_failed} fail</span></>}
+                    {['finished', 'partial', 'remaining', 'excluded'].map((state) => (
+                      <span className="badge badge-gray" key={state} title={state}>{showCount(checklist?.sources?.[s.source]?.[state])}</span>
+                    ))}
                   </td>
                   <td className="num">
                     {s.graded_teachers ?? 0} / {s.teachers} / {s.planned_teachers}

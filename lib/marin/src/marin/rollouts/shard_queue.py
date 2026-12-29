@@ -357,6 +357,11 @@ class TeacherQueue:
                 resumes.add(shard_id)
         return _PartialState(counts, resumes)
 
+    def partial_shard_ids(self) -> set[str]:
+        """Return shards with a partial receipt or archive resume request."""
+        partial = self._partial_state()
+        return set(partial.attempts) | partial.archive_resumes
+
     def _done_ids(self, partial: _PartialState, snapshots: dict[str, set[str]] | None = None) -> set[str]:
         exhausted = {shard_id for shard_id, count in partial.attempts.items() if count >= MAX_SHARD_ATTEMPTS}
         return self.receipt_ids() | (self._completed_ids(snapshots) - partial.archive_resumes) | exhausted

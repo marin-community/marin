@@ -1,0 +1,123 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+from fastapi.testclient import TestClient
+from marin.rollouts.shard_queue import TeacherQueue
+
+from experiments.seed_rollouts.hublot import checklist
+from experiments.seed_rollouts.hublot.hublot_viewer import create_app
+from experiments.seed_rollouts.hublot.reconcile_checklist import reconcile
+from experiments.seed_rollouts.hublot.store import SeedRolloutStore
+
+TEACHER = "inkling-2-small-h100"
+OPENMED = "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B"
+
+
+def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path: Path, monkeypatch) -> None:
+    agentic, chat, log = (tmp_path / name for name in ("agentic", "chat", "log"))
+    for directory in (agentic, chat, log / "feeder"):
+        directory.mkdir(parents=True)
+    pq.write_table(
+        pa.table({"shard_id": ["openmed"], "teacher": [TEACHER], "source": [OPENMED], "task_keys": [["held"]]}),
+        chat / "shards.chat.graded.v97.parquet",
+    )
+    parents = [
+        {"shard_id": "split-parent", "teacher": TEACHER, "source": "work", "task_keys": ["a", "b"]},
+        {"shard_id": "missing-key", "teacher": TEACHER, "source": "work", "task_keys": ["c", "d"]},
+        {"shard_id": "imported-partial", "teacher": TEACHER, "source": "work", "task_keys": ["e"]},
+        {"shard_id": "unstarted", "teacher": TEACHER, "source": "work", "task_keys": ["f"]},
+    ]
+    pq.write_table(pa.Table.from_pylist(parents), agentic / "manifest.v96.parquet")
+    landed = tmp_path / "imported"
+    landed.mkdir()
+    (landed / "imported-partial.parquet").touch()
+    queue_root = str(tmp_path / "queue-root")
+    queue = TeacherQueue(queue_root, TEACHER)
+    queue.publish(
+        [*parents, {**parents[1], "shard_id": "split-retry", "task_keys": ["d"]}],
+        release="fixture",
+        source="work",
+        completed_root=str(landed),
+    )
+    queue.request_archive_resume("imported-partial")
+    claimed = queue.claim_next(owner="test", eligible=lambda entry: entry.shard_id == "split-retry")
+    assert claimed is not None
+    pinned = {
+        "log_root": str(log),
+        "queue_root": queue_root,
+        "feeder": {"queues": {"inkling": {"queue": TEACHER}}, "routes": []},
+    }
+    fleet = log / "feeder/fleet.json"
+    fleet.write_text(json.dumps(pinned))
+    monkeypatch.setattr(checklist, "FLEET_FILE", fleet)
+    (agentic / "ledger").mkdir()
+    (agentic / "ledger/missing-key.json").write_text(
+        json.dumps({"shard_id": "missing-key", "state": "complete", "teacher": TEACHER, "source": "work"})
+    )
+    store = SeedRolloutStore(
+        db_path=tmp_path / "index.sqlite3", agentic_root=str(agentic), nonagentic_root=str(chat), configure_s3=False
+    )
+    with store._connect() as db:
+        db.execute("INSERT INTO checklist_archive_read VALUES (1, ?, 1)", (time.time(),))
+        db.executemany(
+            """
+            INSERT INTO rollouts (pool_task_key, teacher, mode, shard_id, task_id, source, harness, parquet_path,
+                                  row_index, grade, outcome)
+            VALUES (?, ?, 'agentic', ?, 'task', 'work', 'pi', 'fixture.parquet', ?, ?, 'graded')
+            """,
+            [
+                ("a", TEACHER, "child-1", 0, 1.0),
+                ("b", TEACHER, "child-2", 1, 0.0),
+                ("c", TEACHER, "missing-key", 2, 1.0),
+                ("e", TEACHER, "imported-partial", 3, None),
+            ],
+        )
+    view = checklist.Checklist(store)
+    try:
+        view._view = view.read_source()
+        assert view._view is not None
+        assert view._view.shards == {
+            "split-parent": checklist.ShardStatus(TEACHER, "agentic", "work", "finished", False),
+            "missing-key": checklist.ShardStatus(TEACHER, "agentic", "work", "partial", True),
+            "imported-partial": checklist.ShardStatus(TEACHER, "agentic", "work", "partial", False),
+            "unstarted": checklist.ShardStatus(TEACHER, "agentic", "work", "unstarted", False),
+            "openmed": checklist.ShardStatus(TEACHER, "chat", OPENMED, "excluded", False),
+        }
+        client = TestClient(create_app(store, tmp_path / "dist", checklist=view))
+        presented = client.get("/api/checklist?include_shards=true").json()
+        reference = client.get("/api/checklist/source").json()
+        assert presented["totals"] == {
+            "finished": 1,
+            "partial": 2,
+            "unstarted": 1,
+            "remaining": 3,
+            "excluded": 1,
+            "leased": 1,
+            "total": 5,
+        }
+        assert reconcile(presented, reference)["mismatches"] == 0
+        assert not reconcile(presented, reference)["alert"]
+        corrupted = {**presented, "totals": {**presented["totals"], "finished": 0}}
+        assert reconcile(corrupted, reference)["alert"]
+        assert client.get("/api/checklist?mode=chat").json()["totals"]["excluded"] == 1
+
+        previous = view._view
+        view._view = replace(previous, queue_at=time.time() - checklist.STALE_AFTER - 1)
+        assert client.get("/api/checklist").json() == {"status": "stale", "source": checklist.COUNT_SOURCE}
+        view._view = previous
+        fleet.unlink()
+        assert client.get("/api/checklist/source").json()["status"] == "stale"
+        assert "totals" not in client.get("/api/checklist").json()
+        view._view = previous
+        with store._connect() as db:
+            db.execute("UPDATE checklist_archive_read SET readable = 0")
+        assert "totals" not in client.get("/api/checklist").json()
+    finally:
+        claimed.lease.release()
