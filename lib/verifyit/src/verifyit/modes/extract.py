@@ -112,6 +112,27 @@ def extract_boxed(text: str) -> str | None:
     return None if end < 0 else text[body:end].strip()
 
 
+def boxed_spans(text: str) -> list[tuple[int, int]]:
+    """Start and end index of each outermost brace-balanced ``\\boxed{...}`` in ``text``, in order."""
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while (start := text.find(BOXED, pos)) >= 0:
+        end = brace_end(text, start + len(BOXED))
+        if end < 0:
+            break
+        spans.append((start, end + 1))
+        pos = end + 1
+    return spans
+
+
+def boxed_expressions(text: str) -> tuple[str, ...]:
+    """Read each outermost box, using an empty entry for an unterminated final box."""
+    spans = boxed_spans(text)
+    expressions = tuple(text[start + len(BOXED) : end - 1].strip() for start, end in spans)
+    offset = spans[-1][1] if spans else 0
+    return (*expressions, "") if text.find(BOXED, offset) >= 0 else expressions
+
+
 def last_line(text: str) -> str | None:
     """The last non-empty line, stripped, or ``None`` when the text is blank."""
     for line in reversed(text.splitlines()):
