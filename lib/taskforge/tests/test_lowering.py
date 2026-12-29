@@ -211,7 +211,9 @@ async def test_authored_interface_errors_return_tool_feedback(
         ),
     ],
 )
-def test_verifyit_policy_rejects_noncompliant_drafts_before_lowering(spec, resources, finding) -> None:
+def test_verifyit_policy_rejects_noncompliant_drafts_before_lowering(
+    spec: JudgeSpec | MathSpec, resources: ResourceGroups, finding: str
+) -> None:
     task = arithmetic_task(grader=verifyit_package(spec).grader, resources=resources)
     settings = LoweringSettings(machine_runtime(), rollout_limits(), verifyit_modes=("math", "judge"))
     with pytest.raises(InvalidTaskSpec, match=finding):
