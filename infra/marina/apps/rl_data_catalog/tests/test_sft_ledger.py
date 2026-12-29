@@ -279,6 +279,15 @@ def test_every_sft_decision_is_served_with_its_typed_decision(sft_load_engine: E
             assert row["filtration"]["state"] == "excluded"
 
 
+def test_an_excluded_sft_candidate_is_served_in_the_sources_payload(sft_load_engine: Engine) -> None:
+    """An excluded candidate has no catalog row, so the load's declaration is its only served source."""
+    with sft_load_engine.connect() as connection:
+        rows = served_rows(connection)
+    excluded = [row for row in rows.values() if row["type"] == "SFT" and row["status"] == "Excluded"]
+    assert len(excluded) == 9
+    assert all(row["exclusion_claims"] for row in excluded)
+
+
 def test_the_sft_detail_record_carries_the_registration_and_the_catalog_identity(sft_load_engine: Engine) -> None:
     with sft_load_engine.connect() as connection:
         load = active_v2_load(connection)

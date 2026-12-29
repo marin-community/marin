@@ -1478,13 +1478,18 @@ def overlay_v2_sources_payload(
     stage_receipts_by_source = _v2_frozen_stage_receipts_by_source(connection, by_id)
     dup_groups = _v2_duplicate_groups(connection)
     for sid, v2 in by_id.items():
-        if sid in seen_ids or str(v2["status"]) not in _USABLE_STATUS_VALUES:
+        if sid in seen_ids:
             continue
         declaration = _declaration_object(v2.get("declaration"))
         if declaration is not None:
+            # A frozen SFT decision has no catalog row, so the load row carries its
+            # declaration and the projection serves it at any status: an excluded
+            # candidate is a served source with its typed claims.
             row = sft_source_row(declaration, v2_load)
-        else:
+        elif str(v2["status"]) in _USABLE_STATUS_VALUES:
             row = _synthesize_usable_v2_source(sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid))
+        else:
+            continue
         if sid in dup_groups:
             row["duplicate_group"] = dup_groups[sid]
         patched_sources.append(row)
