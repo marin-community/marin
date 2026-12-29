@@ -710,33 +710,32 @@ def test_command_exec_carries_the_command_deadline(tmp_path):
     asyncio.run(machine.close())
 
 
-def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
-    # Rewrite Python literals before reset shell-quotes the script.
-    reset = iris_backend.RESET.replace("Path('/proc')", f"Path({str(tmp_path / 'proc')!r})")
-    reset = reset.replace("os.listdir('/')", f"os.listdir({str(tmp_path)!r})")
-    reset = reset.replace("roots.update('/' + name", f"roots.update({str(tmp_path)!r} + '/' + name")
-    monkeypatch.setattr(iris_backend, "RESET", reset)
+def test_reset_preserves_mounts_and_capture_files(tmp_path: Path) -> None:
     stat_fields = "S 0 " + "0 " * 17 + "1"
 
     class SandboxRpc(LocalRpc):
         def exec_in_container(self, request, timeout_ms):
-            # Hide paths already under tmp_path (itself under /tmp on Linux) from the rewrite.
-            root, marker = str(tmp_path), "\0tmp_path\0"
-            command = [
-                re.sub(
-                    r"/(tmp|workspace|tests|app)(?=/|[\s'\"]|$)",
-                    lambda m: str(tmp_path / m[1]),
-                    part.replace(root, marker),
-                ).replace(marker, root)
-                for part in request.command
-            ]
-            # Expose only the exec's own timer to the controlled process table.
-            process_dir = shlex.quote(str(tmp_path / "proc")) + '/"$_sb_tpid"'
-            metadata = (
-                f"mkdir -p {process_dir}; "
-                f"printf '%s (timer) %s\\n' \"$_sb_tpid\" {shlex.quote(stat_fields)} > {process_dir}/stat; "
-            )
-            command[-1] = command[-1].replace('_sb_run_in_session "$@"', metadata + '_sb_run_in_session "$@"')
+            command = list(request.command)
+            if command[2:3] == [iris_backend.RESET]:
+                command[-2:] = [str(tmp_path / "proc"), str(tmp_path)]
+            else:
+                # Hide paths already under tmp_path (itself under /tmp on Linux) from the rewrite.
+                root, marker = str(tmp_path), "\0tmp_path\0"
+                command = [
+                    re.sub(
+                        r"/(tmp|workspace|tests|app)(?=/|[\s'\"]|$)",
+                        lambda m: str(tmp_path / m[1]),
+                        part.replace(root, marker),
+                    ).replace(marker, root)
+                    for part in command
+                ]
+                # Expose only the exec's own timer to the controlled process table.
+                process_dir = shlex.quote(str(tmp_path / "proc")) + '/"$_sb_tpid"'
+                metadata = (
+                    f"mkdir -p {process_dir}; "
+                    f"printf '%s (timer) %s\\n' \"$_sb_tpid\" {shlex.quote(stat_fields)} > {process_dir}/stat; "
+                )
+                command[-1] = command[-1].replace('_sb_run_in_session "$@"', metadata + '_sb_run_in_session "$@"')
             previous_records = set((tmp_path / "proc").iterdir())
             try:
                 result = subprocess.run(command, capture_output=True, text=True, timeout=30)
@@ -749,23 +748,28 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
 
     for name in ("tmp", "workspace", "tests", "app", "proc"):
         (tmp_path / name).mkdir()
+    (tmp_path / "proc/1").mkdir()
+    (tmp_path / "proc/1/stat").write_text(f"1 (init) {stat_fields}\n")
     inodes = {name: (tmp_path / name).stat().st_ino for name in ("tmp", "workspace", "tests", "app")}
     runtime = tmp_path / "tmp/.shellbox-state"
     runtime.write_text("keep")
+    baseline_file = tmp_path / "baseline file\nwith newline"
+    baseline_file.write_text("keep")
+    new_file = tmp_path / "new file\nwith newline"
     machine, job = local_machine(tmp_path, rpc=SandboxRpc())
-    machine.spec = replace(machine.spec, workdir="/app")
+    machine.spec = replace(machine.spec, workdir="/workspace/nested")
 
-    async def scenario():
+    async def scenario() -> None:
         try:
             assert await machine.reset()
             for name in inodes:
                 (tmp_path / name / "residue").write_text("old candidate")
-            (tmp_path / "new-file").write_text("old candidate")
+            new_file.write_text("old candidate")
             child = subprocess.Popen(("sleep", "60"))
             proc_stat = tmp_path / "proc" / str(child.pid) / "stat"
             try:
                 proc_stat.parent.mkdir()
-                proc_stat.write_text(f"{child.pid} (sleep) {stat_fields}\n")
+                proc_stat.write_text(f"{child.pid} (sleep ) with spaces) {stat_fields}\n")
                 await machine.reset()
                 assert child.wait(timeout=5) == -signal.SIGKILL
             finally:
@@ -779,7 +783,9 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
                 assert (await machine.run(Command(("printf", "after reset"), timeout=1))).stdout == b"after reset"
                 assert all((tmp_path / name).stat().st_ino == inode for name, inode in inodes.items())
                 assert all(not (tmp_path / name / "residue").exists() for name in inodes)
-                assert not (tmp_path / "new-file").exists()
+                assert not new_file.exists()
+                assert baseline_file.read_text() == "keep"
+                assert (tmp_path / "workspace/nested").is_dir()
                 assert runtime.read_text() == "keep"
                 assert not job.cancelled
         finally:
