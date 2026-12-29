@@ -4,7 +4,7 @@ This stack runs one [Loom](https://github.com/marin-community/loom) for each own
 namespace on `cw-us-east-02a`. An owner opens it in a browser, for example at
 <https://loom-rav.oa.dev>, and signs in to Claude, Codex, and Antigravity (`agy`) there with a
 personal subscription. Owners need no Kubernetes access. The stack holds no login or access token.
-It has no GitHub App, Slack integration, or Iris access.
+It has no GitHub App or Slack integration.
 
 ## Security model
 
@@ -21,6 +21,8 @@ It has no GitHub App, Slack integration, or Iris access.
 - **Network.** `infra/control-plane` owns the `NetworkPolicy` of the namespace. Loom pods accept
   connections only from Traefik, to the proxy. They reach only DNS and public HTTPS. Services with a
   public name, such as `iris.oa.dev`, stay reachable and depend on their own authentication.
+- **Iris.** Agents use Iris only after the owner signs in. They then have the owner's Iris role, which is
+  `admin` for `openathena.ai` accounts, and their jobs run outside the VM.
 - **Cluster admins** can use every Loom and read its logins through `kubectl exec`.
 
 ## Limits
@@ -29,8 +31,12 @@ It has no GitHub App, Slack integration, or Iris access.
   Loom waits. Production Iris jobs can evict a Loom.
 - All sessions of one owner share 16 GiB of memory. Loom's limit for each session does not work in
   Kata.
-- The home volume is network storage without a backup, and it holds Loom's SQLite database. Push the
-  work that you want to keep.
+- Only `/home/app` survives a pod restart. It is
+  [CoreWeave Distributed File Storage](https://docs.coreweave.com/products/storage/distributed-file-storage/about),
+  which encrypts data at rest but not between the node and the storage. It also holds Loom's SQLite
+  database. Push the work that you want to keep.
+- `/home/app/.snapshot/` holds a snapshot for every 6 hours of the last 72 hours. Snapshots are on the
+  same storage, so they are not a backup. They also keep deleted logins for that time.
 - Agents cannot use `sudo`.
 
 ## Use your Loom
@@ -46,6 +52,16 @@ It has no GitHub App, Slack integration, or Iris access.
 
    Claude's sandbox is off by default. If you turn it on, also set `sandbox.enableWeakerNestedSandbox`
    to `true` in `~/.claude/settings.json`.
+
+To let the agents use Iris, sign in from **Shell** and open the link that the command prints. The
+sign-in ends after 24 hours, and jobs continue to run:
+
+```bash
+cloudflared access login https://iris.oa.dev
+```
+
+Agents run Iris from a Marin checkout with `uv run iris --cluster=marin`. Codex's sandbox blocks the
+Iris CLI, so give a Codex session that uses Iris full access.
 
 After a pod restart, open each session and select **Adopt** to resume it. Keep the
 `server.auto_adopt` setting off: Loom then resumes sessions before it answers requests, but Claude's

@@ -36,9 +36,22 @@ SOURCE_REPOSITORY = "https://github.com/marin-community/loom"
 IMAGE_REPOSITORY = "ghcr.io/marin-community/loom"
 GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
 
-# The Loom image installs pinned versions of Claude and Codex at boot and leaves other runtimes to
-# this hook. The Antigravity installer offers only the latest version.
-INSTALL_ANTIGRAVITY = "command -v agy || curl -fsSL https://antigravity.google/cli/install.sh | bash"
+# The Loom image installs pinned versions of Claude and Codex at boot and leaves other tools to this
+# hook. The Antigravity installer offers only the latest version. The Iris CLI gets its sign-in from
+# cloudflared.
+INSTALL_TOOLS = """\
+command -v agy || curl -fsSL https://antigravity.google/cli/install.sh | bash
+version=2026.12.2
+checksum=758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2
+target=$HOME/.local/bin/cloudflared
+if ! echo "$checksum  $target" | sha256sum --check --status 2>/dev/null; then
+  curl -fsSL -o "$target.new" \\
+    "https://github.com/cloudflare/cloudflared/releases/download/$version/cloudflared-linux-amd64" &&
+    echo "$checksum  $target.new" | sha256sum --check --status &&
+    chmod +x "$target.new" &&
+    mv "$target.new" "$target"
+fi
+"""
 
 
 @dataclass(frozen=True)
@@ -144,7 +157,7 @@ def pod_spec(
                 env=[
                     k8s.core.v1.EnvVarArgs(name="LOOM_OWNER_GITHUB", value=github_login),
                     k8s.core.v1.EnvVarArgs(name="LOOM_RUNNER", value="local"),
-                    k8s.core.v1.EnvVarArgs(name="LOOM_INSTALL_CMD", value=INSTALL_ANTIGRAVITY),
+                    k8s.core.v1.EnvVarArgs(name="LOOM_INSTALL_CMD", value=INSTALL_TOOLS),
                 ],
                 security_context=k8s.core.v1.SecurityContextArgs(
                     allow_privilege_escalation=False,
