@@ -343,10 +343,10 @@ async def replay_one(ctx: Context, spec: TaskRolloutSpec, probe: GraderProbe) ->
 
 
 async def replay_grader(
-    ctx: Context, spec: TaskRolloutSpec, profile: QualityProfile = QualityProfile.DEFAULT
+    ctx: Context, spec: TaskRolloutSpec, authored_task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT
 ) -> tuple[QualityResult, tuple[ReplayObservation, ...]]:
     """Grade each reply and retain one observation per named reward expectation."""
-    candidates = replay_candidates(spec.task, profile)
+    candidates = replay_candidates(authored_task, profile)
     if not candidates:
         return QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.NOT_APPLICABLE), ()
     unique = {(probe.reply, probe.expectation): probe for probe in candidates}

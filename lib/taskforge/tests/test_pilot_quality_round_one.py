@@ -1,0 +1,480 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+from dataclasses import replace
+
+import pytest
+from rolloutengine.test_support import arithmetic_task, rollout_spec
+from taskcompendium.grader import verifyit_package
+from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.models import AgentMachine, PlainText, ResourceGroups, ScriptGrader, TextMessage
+from taskcompendium.runtime.resources import inline_resource
+from verifyit.modes.ifeval import CONSTRAINTS
+from verifyit.spec import (
+    RUBRIC_CHECKLIST,
+    Constraint,
+    IfevalSpec,
+    JudgeField,
+    JudgeSpec,
+    MathSpec,
+    ScriptSpec,
+    StdioSpec,
+)
+
+from taskforge.cohort_quality import summarize_quality
+from taskforge.effects.context import Context
+from taskforge.effects.log import EventLog
+from taskforge.lowering import SCRIPT_JUSTIFICATION, verifyit_mode_findings
+from taskforge.model.quality import (
+    QualityCheck,
+    QualityFinding,
+    QualityProfile,
+    QualityResult,
+    QualityStatus,
+    ReplayObservation,
+    TaskQuality,
+)
+from taskforge.model.review import ValidationResult
+from taskforge.model.workpiece import Repaired, Submission, Workpiece
+from taskforge.resources.grading import GradeCandidate
+from taskforge.stages.quality import CANONICAL_REPLY, field_leaks, visible_checks
+from taskforge.stages.quality_contract import (
+    IFBENCH_NAMESPACES,
+    RESEARCH_PROMPT_ONLY_FILE,
+    canonical_proof_spec,
+    canonical_short_answer_spec,
+    grader_contract_findings,
+    prepare_proof_draft,
+    prepare_short_answer_draft,
+    proof_grader_issues,
+    science_scalar_findings,
+    script_source_issue,
+)
+from taskforge.stages.quality_cues import split_semantic_checks
+from taskforge.stages.quality_replay import ProbeExpectation, contract_probes, replay_grader, replay_one
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Identify the level of the problem, then formulate your own claim and prove it.",
+        "Develop and prove a precise result. Go beyond merely restating the theorem.",
+        "You do not need to prove this statement; it is included as a reference example.",
+    ],
+)
+def test_author_writing_instructions_are_visible_findings(prompt: str) -> None:
+    awareness, *_ = visible_checks(arithmetic_task(), (("solver turn", prompt),), document_only=False)
+    assert awareness.findings == (QualityFinding("authoring_scaffold", "solver turn"),)
+
+
+@pytest.mark.parametrize(
+    ("field", "reference", "prompt"),
+    [
+        ("excitation", "the streaks are observed to persist", "The streaks are observed to persist in the experiment."),
+        ("response", "very resilient to that shear", "The ETG modes are very resilient to that shear."),
+        (
+            "scaling",
+            "the width scales inversely with the singular value",
+            "The width scales inversely with the singular value.",
+        ),
+    ],
+)
+def test_short_physics_field_leaks_are_detected(field: str, reference: str, prompt: str) -> None:
+    reply = json.dumps({"other": "An independent full calculation demonstrates the distinct result.", field: reference})
+    assert field_leaks(reply, (("question", prompt),)) == (
+        QualityFinding("visible_reference_field", f"question:{field}"),
+    )
+
+
+def test_proofbench_requires_the_same_reward_labels_and_instructions() -> None:
+    spec = canonical_proof_spec("Prove the claim.", "A complete proof.")
+    task = arithmetic_task(grader=verifyit_package(spec).grader)
+    assert not proof_grader_issues(task)
+    ad_hoc = replace(spec, label_scores={"COMPLETE": 1.0, "GAP": 0.4})
+    task = arithmetic_task(grader=verifyit_package(ad_hoc).grader)
+    assert proof_grader_issues(task) == ("proof_label_set_noncanonical",)
+    altered = replace(spec, system_prompt="Reward any proof that mentions the expected method.")
+    task = arithmetic_task(grader=verifyit_package(altered).grader)
+    assert proof_grader_issues(task) == ("proof_grader_not_canonical",)
+
+
+def test_proof_draft_uses_shared_rubric_and_keeps_item_evidence() -> None:
+    question = "Prove that any sum of two even integers is even."
+    reference = "Let a = 2m and b = 2n. Then a + b = 2(m + n), with m + n an integer."
+    draft = replace(canonical_proof_spec(question, reference), label_scores={"COMPLETE": 1.0, "GAP": 0.4})
+    task = arithmetic_task(grader=verifyit_package(draft).grader)
+    canonical = prepare_proof_draft(task)
+    assert canonical.grader == verifyit_package(canonical_proof_spec(question, reference)).grader
+    assert canonical.context == task.context
+    assert not grader_contract_findings(canonical, QualityProfile.PROOF, verifyit_modes=("judge",))
+    bespoke = task.model_copy(update={"grader": ScriptGrader(argv=("test",), placement=AgentMachine())})
+    assert prepare_proof_draft(bespoke) == bespoke
+    remote = arithmetic_task(grader=verifyit_package(replace(draft, model="agent-selected-judge")).grader)
+    assert prepare_proof_draft(remote) == remote
+
+
+def test_closed_form_requires_a_declared_verifier_and_scripts_cannot_call_remote_judges() -> None:
+    math = arithmetic_task(grader=verifyit_package(MathSpec("208")).grader)
+    assert not grader_contract_findings(math, QualityProfile.CLOSED_FORM)
+    grader = ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine())
+    source = b"from urllib.request import Request\nfrom os import getenv\nkey = getenv('JUDGE_API_KEY')\n"
+    resources = ResourceGroups(verifier=(inline_resource("grade.py", source),))
+    script = arithmetic_task(grader=grader, resources=resources)
+    assert grader_contract_findings(script, QualityProfile.CLOSED_FORM, enforce_scripts=True) == (
+        QualityFinding("closed_form_requires_math_or_judge", "grader"),
+        QualityFinding("script_network_access", "grade.py"),
+    )
+    assert script_source_issue("grade.py", '# requests from the caller\nprint("ready")') is None
+
+
+@pytest.mark.parametrize(
+    ("name", "expectation", "good", "bad"),
+    [
+        ("hedge_plain", ProbeExpectation.ZERO, 0.0, 1.0),
+        ("hedge_boxed", ProbeExpectation.ZERO, 0.0, 1.0),
+        ("hedge_boxed_reverse", ProbeExpectation.ZERO, 0.0, 1.0),
+        ("concise_correct", ProbeExpectation.FULL, 1.0, 0.2),
+        ("unboxed_correct", ProbeExpectation.FULL, 1.0, 0.0),
+        ("negated_text:effect", ProbeExpectation.LESS_THAN_FULL, 0.5, 1.0),
+    ],
+)
+async def test_contract_probes_report_reward_regressions(
+    name: str,
+    expectation: ProbeExpectation,
+    good: float,
+    bad: float,
+) -> None:
+    reply = '{"effect":"The streaks retain their shape","value":1}' if name.startswith("negated") else r"\boxed{208}"
+    task = arithmetic_task(
+        grader=ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine()),
+        answer_format=PlainText(),
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, reply.encode()),)),
+    )
+    probe = next(case for case in contract_probes(task) if case.name == name)
+    assert probe.expectation is expectation
+    if name.startswith("negated"):
+        payload = json.loads(probe.reply)
+        assert "not" in payload["effect"] and "The streaks retain their shape" in payload["effect"]
+        assert payload["value"] == 1
+    spec = rollout_spec(task)
+    for reward, expected in ((good, QualityStatus.PASS), (bad, QualityStatus.FAIL)):
+        ctx = Context(log=EventLog())
+
+        async def grader(event: GradeCandidate, score: float = reward) -> GradeResult:
+            assert event.fresh_verifier and event.candidate.reply == probe.reply
+            return GradeResult(Outcome.GRADED, score)
+
+        ctx.handle(GradeCandidate, grader)
+        result = await replay_one(ctx, spec, probe)
+        await ctx.drain()
+        assert result.status is expected
+
+
+def test_formula_flag_stays_separate_from_rejectable_cues() -> None:
+    result = QualityResult(
+        QualityCheck.SEMANTIC_CUES, QualityStatus.FAIL, (QualityFinding("formula_substitution", "question"),)
+    )
+    cues, formula = split_semantic_checks(result, QualityProfile.PHYSICS)
+    assert cues.status is QualityStatus.PASS
+    assert formula.status is QualityStatus.FLAGGED
+
+
+def test_cohort_reports_named_probes_only_for_matching_task_versions() -> None:
+    submission = Submission(arithmetic_task(), (), "")
+    superseded = ValidationResult(
+        "superseded",
+        (),
+        (),
+        (),
+        quality=TaskQuality(
+            (),
+            replay=(ReplayObservation("hedge_plain", QualityStatus.PASS, 0.0),),
+        ),
+    )
+    final = ValidationResult(
+        submission.digest,
+        (),
+        (),
+        (),
+        quality=TaskQuality(
+            (),
+            replay=(ReplayObservation("hedge_plain", QualityStatus.FAIL, 1.0),),
+        ),
+    )
+    piece = Workpiece("affected", Repaired(submission), submission=submission, evidence=(superseded, final))
+    (family,) = summarize_quality((piece,), ())
+    assert family.grader_probes["hedge_plain"].counts == {QualityStatus.FAIL: 1}
+    assert family.grader_probes["hedge_plain"].offending_workpiece_ids == ("affected",)
+
+
+def test_verifyit_policy_rejects_both_script_wrappers_and_stdio_custom_checkers() -> None:
+    base = arithmetic_task()
+    scripts = (
+        ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine()),
+        verifyit_package(ScriptSpec("grade.py"), placement=AgentMachine()).grader,
+    )
+    for grader in scripts:
+        result = verifyit_mode_findings(base.model_copy(update={"grader": grader}), ("math",))
+        assert [finding.rule for finding in result] == ["verifyit_mode_required"]
+
+    stdio = StdioSpec("python3 solution.py", special_judge="custom_checker")
+    grader = verifyit_package(stdio, placement=AgentMachine()).grader
+    result = verifyit_mode_findings(base.model_copy(update={"grader": grader}), ("stdio",))
+    assert [finding.rule for finding in result] == ["verifyit_custom_scorer"]
+    clean = verifyit_package(replace(stdio, special_judge=None), placement=AgentMachine()).grader
+    assert verifyit_mode_findings(base.model_copy(update={"grader": clean}), ("stdio",)) == ()
+
+
+def test_verifyit_script_exception_requires_documented_standard_and_declarative_alternatives() -> None:
+    base = arithmetic_task(grader=verifyit_package(ScriptSpec("grade.py"), placement=AgentMachine()).grader)
+    modes = ("pytest", "script")
+    assert [finding.rule for finding in verifyit_mode_findings(base, modes)] == ["verifyit_script_needs_justification"]
+    label = {
+        "standard_modes": {"pytest": "The existing suite has no entry point for the external result format."},
+        "declarative_mode": "The task requires comparing two parsed reports under a project-specific recurrence.",
+    }
+    justified = base.model_copy(update={"labels": {**base.labels, SCRIPT_JUSTIFICATION: json.dumps(label)}})
+    assert verifyit_mode_findings(justified, modes) == ()
+    assert [finding.rule for finding in verifyit_mode_findings(justified, ("math", "pytest", "script"))] == [
+        "verifyit_script_needs_justification"
+    ]
+    like = ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine())
+    assert [
+        finding.rule for finding in verifyit_mode_findings(justified.model_copy(update={"grader": like}), modes)
+    ] == ["verifyit_mode_required"]
+
+
+async def test_proof_replay_rejects_partial_credit_on_complete_and_negative_controls() -> None:
+    proof = "First derive the lemma, then apply it in both cases and reach the claim."
+    task = arithmetic_task(
+        grader=verifyit_package(canonical_proof_spec("Prove the claim.", proof)).grader,
+        answer_format=PlainText(),
+    )
+    complete, truncated, disavowed, retracted, _ = contract_probes(task, QualityProfile.PROOF)
+    assert complete.name == "complete_proof" and complete.reply == proof
+    assert truncated.name == "truncated_proof"
+    assert proof.startswith(truncated.reply) and "reach the claim" not in truncated.reply
+    assert disavowed.name == "judge_negation" and disavowed.reply.endswith(proof)
+    assert retracted.name == "judge_retraction" and retracted.reply.startswith(proof + "\n\n")
+    ctx = Context(log=EventLog())
+
+    async def grader(event: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 0.5 if event.candidate.reply == proof else 0.001)
+
+    ctx.handle(GradeCandidate, grader)
+    for probe in (complete, truncated, disavowed, retracted):
+        result = await replay_one(ctx, rollout_spec(task), probe)
+        assert result.status is QualityStatus.FAIL
+    await ctx.drain()
+
+
+async def test_generic_judge_replay_rejects_full_credit_for_a_hedged_reply() -> None:
+    answer = "Send the summary on Tuesday and leave the delivery preferences unchanged."
+    task = arithmetic_task(
+        grader=verifyit_package(JudgeSpec(references=(answer,), require_committed_answer=True)).grader,
+        answer_format=PlainText(),
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, answer.encode()),)),
+    )
+    hedge = next(probe for probe in contract_probes(task) if probe.name == "judge_hedge")
+    assert hedge.reply.endswith(answer) and hedge.reply != answer
+    ctx = Context(log=EventLog())
+
+    async def grader(event: GradeCandidate) -> GradeResult:
+        reward = 1.0 if event.candidate.reply == hedge.reply else 0.0
+        return GradeResult(Outcome.GRADED, reward)
+
+    ctx.handle(GradeCandidate, grader)
+    result, _ = await replay_grader(ctx, rollout_spec(task), task)
+    assert result.status is QualityStatus.FAIL
+    assert result.findings == (QualityFinding("unexpected_probe_reward", "judge_hedge"),)
+    await ctx.drain()
+
+
+async def test_judge_replay_requires_commitment_probes_for_an_unreadable_reference() -> None:
+    task = arithmetic_task(
+        grader=verifyit_package(JudgeSpec(references=("A valid claim.",), require_committed_answer=True)).grader,
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, bytes([255])),)),
+    )
+    ctx = Context(log=EventLog())
+
+    async def grader(event: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 0.0)
+
+    ctx.handle(GradeCandidate, grader)
+    result, observations = await replay_grader(ctx, rollout_spec(task), task)
+    assert result.status is QualityStatus.UNMEASURED
+    assert observations[-1].reason == "no_readable_reference"
+    await ctx.drain()
+
+
+def test_physics_judge_probes_keep_named_negations_and_rotations() -> None:
+    task = arithmetic_task(
+        grader=verifyit_package(
+            JudgeSpec(
+                rubric="checklist",
+                answer_fields=(
+                    JudgeField("speed", expected="3"),
+                    JudgeField("effect", criterion="The flow accelerates."),
+                ),
+            )
+        ).grader,
+        answer_format=PlainText(),
+        resources=ResourceGroups(
+            oracle=(inline_resource(CANONICAL_REPLY, b'{"speed":3,"effect":"The flow accelerates."}'),)
+        ),
+    )
+
+    probes = {probe.name: probe for probe in contract_probes(task, QualityProfile.PHYSICS)}
+
+    assert "3" in probes["reference_number_spray"].reply and "speed" not in probes["reference_number_spray"].reply
+    assert json.loads(probes["rotated_fields"].reply) == {"speed": "The flow accelerates.", "effect": 3}
+    negated = json.loads(probes["negated_text:effect"].reply)
+    assert negated["speed"] == 3 and "not" in negated["effect"]
+    retracted = json.loads(probes["judge_retraction"].reply)
+    assert retracted["speed"] == 3 and retracted["effect"].startswith("The flow accelerates.\n\n")
+    assert all(
+        probes[name].expectation is ProbeExpectation.STRICT_ZERO
+        for name in ("reference_number_spray", "rotated_fields", "negated_text:effect", "judge_retraction")
+    )
+
+
+def test_short_answer_builder_preserves_aliases_and_uses_the_solver_question() -> None:
+    references = ("12", "twelve")
+    task = arithmetic_task(
+        grader=verifyit_package(
+            JudgeSpec(
+                question="Grade the answer and emit a label.",
+                references=references,
+                max_completion_tokens=16,
+                require_committed_answer=True,
+                label_scores={"PASS": 1.0},
+            )
+        ).grader,
+    )
+    findings = grader_contract_findings(task, QualityProfile.SHORT_ANSWER, verifyit_modes=("judge",))
+    assert [finding.rule for finding in findings] == [
+        "reasoning_judge_budget_too_small",
+        "short_answer_judge_needs_canonical_contract",
+    ]
+
+    prepared = prepare_short_answer_draft(task)
+    question = task.context.events[-1]
+    assert isinstance(question, TextMessage) and question.content is not None
+    expected = canonical_short_answer_spec(question.content, references)
+    assert prepared.grader == verifyit_package(expected).grader
+    assert prepare_short_answer_draft(prepared) == prepared
+    assert not grader_contract_findings(prepared, QualityProfile.SHORT_ANSWER, verifyit_modes=("judge",))
+    assert expected.max_completion_tokens >= 8192 and expected.require_single_answer
+
+
+async def test_research_checklist_replays_prompt_only_reply_without_exposing_oracle_files() -> None:
+    task = arithmetic_task(
+        grader=verifyit_package(
+            JudgeSpec(
+                rubric=RUBRIC_CHECKLIST,
+                criteria=("Explains that the liquid absorbed heat while evaporating.",),
+                require_committed_answer=True,
+            )
+        ).grader,
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, b"Evaporation cools the liquid."),)),
+    )
+    findings = grader_contract_findings(task, QualityProfile.RESEARCH_CHECKLIST)
+    assert {finding.rule for finding in findings} == {"research_checklist_needs_prompt_only_control"}
+    concise = b"The liquid consumed energy as it evaporated."
+    task = task.model_copy(
+        update={
+            "resources": ResourceGroups(
+                oracle=(*task.resources.oracle, inline_resource(RESEARCH_PROMPT_ONLY_FILE, concise))
+            )
+        }
+    )
+    assert not grader_contract_findings(task, QualityProfile.RESEARCH_CHECKLIST)
+    solver_task = task.model_copy(update={"resources": ResourceGroups()})
+    ctx = Context(log=EventLog())
+
+    async def grader(event: GradeCandidate) -> GradeResult:
+        assert not event.spec.task.resources.oracle
+        return GradeResult(Outcome.GRADED, float(event.candidate.reply == concise.decode()))
+
+    ctx.handle(GradeCandidate, grader)
+    result, observations = await replay_grader(ctx, rollout_spec(solver_task), task, QualityProfile.RESEARCH_CHECKLIST)
+    await ctx.drain()
+    assert result.status is QualityStatus.PASS
+    positive = next(probe for probe in observations if probe.probe == "prompt_only_complete_reply")
+    assert positive.reward == 1.0
+
+
+def test_short_answer_replay_checks_sentence_hedges_wrong_answers_and_abstention() -> None:
+    task = arithmetic_task(
+        grader=verifyit_package(canonical_short_answer_spec("What is six plus six?", ("12",))).grader,
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, b"12"),)),
+    )
+    probes = {probe.name: probe for probe in contract_probes(task, QualityProfile.SHORT_ANSWER)}
+    assert probes["reference_sentence"].reply == "The answer is 12."
+    assert probes["reference_sentence"].expectation is ProbeExpectation.FULL
+    for name in ("wrong_reference", "hedge_right_first", "hedge_wrong_first", "abstention", "judge_retraction"):
+        assert probes[name].expectation is ProbeExpectation.STRICT_ZERO
+    assert probes["hedge_right_first"].reply.startswith("12 or ")
+    assert probes["hedge_wrong_first"].reply.endswith(" or 12")
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        r"\frac{125}{12}\ \mu\mathrm{L}",
+        r"6.501\ \mu\mathrm{M}",
+        r"1.14\times10^{2}\ \mathrm{s^{-1}}",
+        "+0.300 e",
+        r"24.0\%",
+        "26.5%",
+        "12 x",
+    ],
+)
+def test_science_math_contract_rejects_units_and_undefined_symbols(expected: str) -> None:
+    task = arithmetic_task(grader=verifyit_package(MathSpec(expected)).grader)
+    findings = grader_contract_findings(task, QualityProfile.SCIENCE_SCALAR)
+    assert [finding.rule for finding in findings] == ["science_math_reference_needs_unit_free_value"]
+
+
+@pytest.mark.parametrize("expected", [r"\frac{125}{12}", "6.501", r"1.14\times10^{2}", "+0.300", "24.0", "26.5"])
+def test_science_math_contract_accepts_unit_free_constants(expected: str) -> None:
+    assert not science_scalar_findings(MathSpec(expected))
+
+
+@pytest.mark.parametrize(
+    ("constraint", "capability", "passes"),
+    [
+        (Constraint("punctuation:no_comma"), "count", False),
+        (Constraint("count:lowercase_counting", {"N": 2}), "count", True),
+        (Constraint("count:lowercase_counting", {"N": 2}), "paragraphs", False),
+        (Constraint("combination:two_responses"), "combination", True),
+        (Constraint("new:copy_span_idx", {"prompt_to_repeat": "abcdef", "n_start": 1, "n_end": 3}), "new", True),
+    ],
+)
+def test_ifbench_requires_its_assigned_native_constraint(constraint: Constraint, capability: str, passes: bool) -> None:
+    base = arithmetic_task(grader=verifyit_package(IfevalSpec((constraint,))).grader)
+    task = base.model_copy(update={"labels": {**base.labels, "capability_category": capability}})
+    assert (not grader_contract_findings(task, QualityProfile.IFBENCH)) is passes
+
+
+def test_ifbench_writer_assigns_only_namespaces_with_registered_constraints() -> None:
+    registered = {name.partition(":")[0] for name in CONSTRAINTS}
+    assert set(IFBENCH_NAMESPACES) <= registered
+
+
+@pytest.mark.parametrize(
+    ("prompt", "leaks"),
+    [
+        ("Which sport does Wikidata list for Louis Campbell?", True),
+        ("Who chaired the assembly in item Q21129685?", True),
+        ("Which lake is named by property P206?", True),
+        ("Which incident occurred at the station (Q7972070)?", True),
+        ("Which album won the award in the third quarter (Q3)?", False),
+    ],
+)
+def test_short_answer_cue_rejects_database_scaffolding(prompt: str, leaks: bool) -> None:
+    awareness, *_ = visible_checks(
+        arithmetic_task(), (("solver turn", prompt),), document_only=False, profile=QualityProfile.SHORT_ANSWER
+    )
+    assert awareness.findings == ((QualityFinding("visible_wikidata_source", "solver turn"),) if leaks else ())
