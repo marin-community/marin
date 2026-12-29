@@ -565,6 +565,7 @@ class LocalDaytona:
             id="fixture",
             state=SandboxState.STARTED,
             runner_id=None,
+            network_allow_list=None,
             fs=LocalFiles(),
             process=LocalProcess(),
             network_updates=[],
@@ -583,6 +584,7 @@ class LocalDaytona:
             assert isinstance(params, CreateSandboxFromImageParams)
         self.params = params
         self.timeout = timeout
+        self.sandbox.network_allow_list = params.network_allow_list
         return self.sandbox
 
     async def get(self, name):

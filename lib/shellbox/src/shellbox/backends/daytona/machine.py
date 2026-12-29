@@ -355,12 +355,14 @@ def _declarative_image(source: RegistryImage | DockerfileSource, retry_token: st
 async def _log_open_egress(client: AsyncDaytona, sandbox: AsyncSandbox, name: str, *, deadline: float) -> None:
     """Log the runner that left an offline sandbox open, refreshing the sandbox record when possible."""
     runner_id = sandbox.runner_id
+    allow_list_matches = None
     refresh_timeout = min(INTERRUPT_TIMEOUT, deadline - asyncio.get_running_loop().time())
     if refresh_timeout > 0:
         try:
             async with asyncio.timeout(refresh_timeout):
                 refreshed = await client.get(name)
             runner_id = refreshed.runner_id
+            allow_list_matches = refreshed.network_allow_list == CUTOFF_ALLOW_LIST
         except (DaytonaError, TimeoutError) as lookup_error:
             logger.warning(
                 "Could not refresh runner_id for open Daytona sandbox=%s (%s): %s",
@@ -374,7 +376,16 @@ async def _log_open_egress(client: AsyncDaytona, sandbox: AsyncSandbox, name: st
         runner_id,
         PROBE_OPEN,
     )
-    telemetry.event(OFFLINE_DISCARD_EVENT, EventBody({"sandbox_id": sandbox.id, "runner_id": runner_id or "unknown"}))
+    telemetry.event(
+        OFFLINE_DISCARD_EVENT,
+        EventBody(
+            {
+                "sandbox_id": sandbox.id,
+                "runner_id": runner_id or "unknown",
+                "offline_allow_list_matches": allow_list_matches,
+            }
+        ),
+    )
 
 
 async def _delete_named_sandbox(
