@@ -156,6 +156,10 @@ class MegatronWorker:
         flash_attn = flash_attn or (bf16 and getattr(hf_config, "model_type", None) == GRUG_MOE_MODEL_TYPE)
         transformer_config_kwargs = OmegaConf.to_container(transformer_config_kwargs, resolve=True)
         transformer_config_kwargs["attention_backend"] = AttnBackend.flash if flash_attn else AttnBackend.auto
+        if transformer_config_kwargs.pop("grug_h3_orth", False):
+            if hf_config.model_type != GRUG_MOE_MODEL_TYPE:
+                raise ValueError("H3-orth is specific to Grug MoE")
+            transformer_config_kwargs["grug_h3_orth_model_path"] = model_path
 
         if not self.cfg.trainer.gradient_checkpointing:
             for key in ("recompute_granularity", "recompute_method", "recompute_num_layers"):

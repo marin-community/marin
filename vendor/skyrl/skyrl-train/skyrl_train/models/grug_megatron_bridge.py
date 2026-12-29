@@ -58,6 +58,7 @@ class GrugModelProvider(GPTModelProvider):
     grug_checkpoint_cpu_offload: bool = False
     grug_bounded_sliding_attention: bool = False
     grug_batch_invariant_experts: bool = False
+    grug_h3_orth_model_path: str | None = None
 
     def provide(self, pre_process=None, post_process=None, vp_stage=None) -> GrugGPTModel:
         if self.virtual_pipeline_model_parallel_size:
@@ -97,6 +98,10 @@ class GrugModelProvider(GPTModelProvider):
                 "Bounded sliding attention requires BF16 Hero CP4 TP1, a 2048-token causal window, "
                 "plain softmax, zero dropout and no attention logit tracking or clipping"
             )
+        if self.grug_h3_orth_model_path is not None and (
+            self.tensor_model_parallel_size != 1 or "mlp" not in self.grug_sconv_sites
+        ):
+            raise ValueError("H3-orth requires the Mochi layer spec with TP1")
         if self.grug_sconv_sites and self.mlp_chunks_for_training != 1:
             raise ValueError("ShortConv requires an unchunked MLP sequence")
         long_flags = grug_long_layer_flags(self.num_layers, self.grug_global_every)

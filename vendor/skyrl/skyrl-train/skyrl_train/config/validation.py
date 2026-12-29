@@ -4,7 +4,7 @@ from collections.abc import Mapping
 
 from omegaconf import DictConfig
 from marinskyrl.inference_placement import validate_expert_block_transport
-from marinskyrl.runtime_options import R3Transport, reference_model_required
+from marinskyrl.runtime_options import H3_ORTH_VLLM_WORKER, R3Transport, reference_model_required
 from skyrl_train.config.placement_geometry import num_rollout_gpus, validate_colocated_engine_geometry
 from skyrl_train.config.utils import generation_context_limit
 
@@ -37,6 +37,19 @@ def validate_megatron_config(cfg: DictConfig):
     assert cfg.generator.weight_sync_backend == "nccl", "only nccl is supported for megatron weight sync"
 
     policy = cfg.trainer.policy
+    trainer_h3 = policy.megatron_config.transformer_config_kwargs.get("grug_h3_orth", False)
+    rollout_h3 = cfg.generator.engine_init_kwargs.get("worker_cls") == H3_ORTH_VLLM_WORKER
+    if trainer_h3 != rollout_h3:
+        raise ValueError("H3-orth must be enabled in both the Megatron policy and the vLLM worker")
+    if trainer_h3:
+        ref_h3 = cfg.trainer.ref.megatron_config.transformer_config_kwargs.get("grug_h3_orth", False)
+        if reference_model_required(cfg.trainer.algorithm) and not ref_h3:
+            raise ValueError("H3-orth requires the same hook on the reference model")
+        if policy.megatron_config.tensor_model_parallel_size != 1 or (
+            cfg.generator.inference_engine_tensor_parallel_size != 1
+            or cfg.generator.inference_engine_pipeline_parallel_size != 1
+        ):
+            raise ValueError("H3-orth requires trainer TP1 and rollout TP1/PP1")
     if policy.megatron_config.get("offload_master_weights_during_backward", False):
         if str(policy.optimizer_config.optimizer).lower() != "muonh":
             raise ValueError("offload_master_weights_during_backward requires MuonH")

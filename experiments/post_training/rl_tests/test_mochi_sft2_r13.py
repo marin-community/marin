@@ -26,6 +26,22 @@ def preset():
     return MOCHI.by_name["mochi-sft2-rl-r13"]
 
 
+def test_r14_only_changes_the_model_and_enables_the_same_hook_in_both_backends(preset):
+    r14 = MOCHI.by_name["mochi-sft2-rl-r14"]
+    assert r14.tasks == preset.tasks
+    assert r14.batch_mix == preset.batch_mix
+    assert r14.model.step != preset.model.step
+    assert r14.recipe.layout == preset.recipe.layout
+
+    base = preset.recipe.config.to_skyrl()
+    hooked = r14.recipe.config.to_skyrl()
+    for role in ("policy", "ref"):
+        overrides = hooked["trainer"][role]["megatron_config"]["transformer_config_kwargs"]
+        assert overrides.pop("grug_h3_orth") is True
+    assert hooked["generator"]["engine_init_kwargs"].pop("worker_cls").endswith(".H3OrthWorker")
+    assert hooked == base
+
+
 def test_r13_scales_checkpoint_compatible_training_without_resizing_rollouts(preset):
     baseline = MOCHI.by_name["big-mochi"].recipe
     old_layout = baseline.layout

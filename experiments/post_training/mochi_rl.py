@@ -43,6 +43,7 @@ from experiments.post_training.rl_presets import (
 from experiments.post_training.task_curation.selection import VALIDATION_FILENAME
 from experiments.post_training.task_sets import task_set_ref
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
+from vendor.skyrl.marinskyrl.runtime_options import H3_ORTH_VLLM_WORKER
 
 _MODEL = ArtifactHfModel(
     ArtifactStep.adopt(
@@ -623,6 +624,47 @@ _SFT2_R13 = replace(
 )
 
 
+_SFT2_R14_NAME = "mochi-sft2-rl-r14"
+_SFT2_H3_ORTH_POLICY_URI = (
+    "s3://marin-us-east-08a/marin/experiments/mochi-loop-v2/exports/mochi-sft2-step404731-armH3-orth/hf"
+)
+_SFT2_R14_RECIPE = replace(
+    _SFT2_R13_RECIPE,
+    config=_SFT2_R13_RECIPE.config.merge(
+        RecipePatch(
+            trainer=sections.Trainer(
+                policy=sections.Policy(
+                    megatron_config=sections.PolicyMegatronConfig(transformer_config_kwargs={"grug_h3_orth": True})
+                ),
+                ref=sections.Ref(
+                    megatron_config=sections.RefMegatronConfig(transformer_config_kwargs={"grug_h3_orth": True})
+                ),
+            ),
+            generator=sections.Generator(
+                engine_init_kwargs={
+                    "worker_cls": H3_ORTH_VLLM_WORKER,
+                },
+            ),
+        ),
+    ),
+)
+_SFT2_R14 = replace(
+    _SFT2_R13,
+    name=_SFT2_R14_NAME,
+    model=replace(
+        _MODEL,
+        step=ArtifactStep.adopt(
+            "models/mochi-sft2/step-404731-arm-h3-orth",
+            "2026.12.29",
+            _SFT2_H3_ORTH_POLICY_URI,
+            read_only=True,
+        ),
+    ),
+    recipe=_SFT2_R14_RECIPE,
+    rack_recipes={_SFT2_R13_RACKS: _SFT2_R14_RECIPE},
+)
+
+
 _RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"
 _RL_ABLATIONS_MOCHI_DEFAULT = _mochi_agentic_preset(
     _BIG_MOCHI_CORE,
@@ -641,6 +683,7 @@ MOCHI = ModelPresets(
     presets=(
         _BIG_MOCHI,
         _SFT2_R13,
+        _SFT2_R14,
         _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,
