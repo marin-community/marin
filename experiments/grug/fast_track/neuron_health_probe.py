@@ -14,8 +14,9 @@ Also each unit's weight norms in float32: its input column of ``w_up`` (``up_nor
 (``down_norm``), routed ``[L, E, I]`` and shared ``[L, J]``.
 
 A unit is dead if its ``max_pre`` stays at or below zero on every token it saw (ReLU^2 gives it no gradient) or if
-either weight norm is below ``ZERO_NORM`` of its layer's median (it reads or writes nothing). On the host it prints per-layer counts of dead, rare (firing on under ``RARE`` of its tokens) and always-on
-(over ``ALWAYS``) units, and of experts that received no tokens. Uploads the arrays as a W&B artifact.
+either weight norm is below ``ZERO_NORM`` of its layer's median (it reads or writes nothing). On the host it prints
+per-layer counts of dead, rare (firing on under ``RARE`` of its tokens) and always-on (over ``ALWAYS``) units, and of
+experts that received no tokens. Uploads the arrays as a W&B artifact.
 
     python -m experiments.grug.fast_track.neuron_health_probe --checkpoint <ckpt dir> --artifact <name>
 """
@@ -59,8 +60,9 @@ MIN_TOKENS = 1000
 
 
 def routed_sums(x: jax.Array, sel: jax.Array, w_up: jax.Array) -> dict[str, jax.Array]:
-    """Per-unit sums for one layer: ``x [T, R]`` routed inputs, ``sel [T, K]`` experts (< 0: none), ``w_up [E, R, I]``."""
-    num_experts, _, inter = w_up.shape
+    """Per-unit sums for one layer: ``x [T, R]`` routed inputs, ``sel [T, K]`` experts (< 0: none) and
+    ``w_up [E, R, I]``."""
+    num_experts = w_up.shape[0]
     k = sel.shape[-1]
     flat = sel.reshape(-1)
     ids = jnp.where(flat < 0, num_experts, flat)
@@ -167,11 +169,13 @@ def summarize(acc: dict) -> dict[str, np.ndarray]:
         med = np.median(n, axis=1, keepdims=True)
         print(
             f"{name}: min/median per layer {np.round((n.min(axis=1, keepdims=True) / med).ravel(), 3).tolist()}; "
-            f"units under 0.1x median {int((n < 0.1 * med).sum())}, under {ZERO_NORM}x {int((n < ZERO_NORM * med).sum())}",
+            f"units under 0.1x median {int((n < 0.1 * med).sum())}, "
+            f"under {ZERO_NORM}x {int((n < ZERO_NORM * med).sum())}",
             flush=True,
         )
     print(
-        f"routed dead by firing {int(dead_fire.sum())}, by zero weight {int(zero_w.sum())}, both {int((dead_fire & zero_w).sum())}; "
+        f"routed dead by firing {int(dead_fire.sum())}, by zero weight {int(zero_w.sum())}, "
+        f"both {int((dead_fire & zero_w).sum())}; "
         f"shared zero weight {int(s_zero_w.sum())}",
         flush=True,
     )
