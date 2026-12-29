@@ -239,22 +239,34 @@ async def test_authored_interface_errors_return_tool_feedback(
 
 
 @pytest.mark.parametrize(
-    ("input_path", "artifact_source", "stage_input", "expected"),
+    ("input_path", "artifact_source", "worker_path", "expected"),
     [
-        ("/workspace/data.txt", "/workspace", True, set()),
-        ("/app/data.txt", "/workspace", True, {"workspace_prompt_outside_worker_root", "workspace_input_not_staged"}),
-        ("/workspace/data.txt", "/workspace/results", True, {"workspace_artifact_must_cover_worker_root"}),
-        ("/workspace/data.txt", "/workspace", False, {"workspace_input_not_staged"}),
+        ("/workspace/data.txt", "/workspace", "workspace/data.txt", set()),
+        (
+            "/app/data.txt",
+            "/workspace",
+            "workspace/data.txt",
+            {"workspace_prompt_outside_worker_root", "workspace_input_not_staged"},
+        ),
+        (
+            "/workspace/data.txt",
+            "/workspace/results",
+            "workspace/data.txt",
+            {"workspace_artifact_must_cover_worker_root"},
+        ),
+        ("/workspace/data.txt", "/workspace", None, {"workspace_input_not_staged"}),
+        ("/workspace/data.txt", "/workspace", "data.txt", {"workspace_input_not_staged"}),
+        ("data.txt", "/workspace", "workspace/data.txt", {"workspace_input_not_staged"}),
     ],
 )
 def test_workspace_quality_matches_the_prompt_inputs_and_artifact_source(
-    input_path: str, artifact_source: str, stage_input: bool, expected: set[str]
+    input_path: str, artifact_source: str, worker_path: str | None, expected: set[str]
 ) -> None:
     placement = GraderMachine(
         environment=requirements(image=GRADER_BASE_IMAGE, workdir="/workspace/results"),
         artifacts=(VerifierArtifact(source=artifact_source, target="/workspace/results", kind=ArtifactKind.DIRECTORY),),
     )
-    worker = (inline_resource("workspace/data.txt", b"seed"),) if stage_input else ()
+    worker = (inline_resource(worker_path, b"seed"),) if worker_path is not None else ()
     task = arithmetic_task(
         context=ConversationInput(
             events=(TextMessage(role="user", content=f"Read {input_path} and write /workspace/result.json."),)
