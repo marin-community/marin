@@ -2082,11 +2082,7 @@ class SeedRolloutStore:
     @staticmethod
     def _reconcile_checklist(conn: sqlite3.Connection, shards: dict[str, dict[str, Any]]) -> None:
         """Reconcile each manifest's exact assignment against canonical rollout rows."""
-        checklist = {
-            shard_id: shard
-            for shard_id, shard in shards.items()
-            if shard.get("task_keys") and shard["source"] not in AGGREGATE_ONLY_SOURCES
-        }
+        checklist = {shard_id: shard for shard_id, shard in shards.items() if shard.get("task_keys")}
         if not checklist:
             return
 
@@ -2938,7 +2934,7 @@ class SeedRolloutStore:
                 "failed_rows",
                 "ungraded_rows",
             ):
-                totals[k] += rec[k]
+                totals[k] = int(totals[k]) + int(rec[k])
             totals["wall_seconds"] += wall_s
 
         totals["length_stop_rate"] = (
