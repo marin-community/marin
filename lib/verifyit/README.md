@@ -47,6 +47,10 @@ process exit after a verdict has been written.
 `success` in the details still report the region on its own.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
 
+`verifyit.modes.ifeval_satisfiability.contradictory_constraints` reports the constraint sets no
+response can satisfy under the shared `ifeval` checks, so an importer can reject a row instead of
+shipping a task that always scores zero.
+
 `verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
 violations by decoding prefixes of the sampled token IDs. It requires the `schema` extra and
 checks raw JSON submissions only when given an explicit schema. It reports EOF violations only
