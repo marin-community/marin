@@ -35,6 +35,7 @@ from marin.evaluation.hardware import AcceleratorChoice, Platform
 from marin.evaluation.inference_metrics import InferenceMetricWindow
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.serving_config import inference_build_spec, inference_config_for_model
+from marin.execution.fingerprint import canonical_json
 from marin.inference.config import ResolvedModelLocator, SpeculativeMethod, SpeculativeServingConfig
 from marin.inference.iris import remote_inference
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -264,7 +265,7 @@ def _json_value(value: dict) -> dict:
 def _reuse_baseline(source: StoragePath, settings: dict, scratch: Path) -> ArmResult:
     """Copy the no-draft arm of an earlier run in ``source`` after checking every baseline setting matches."""
     earlier = json.loads((source / SETTINGS_FILE).read_text())
-    mismatched = [key for key, value in settings.items() if earlier[key] != value]
+    mismatched = [key for key, value in settings.items() if earlier.get(key) != value]
     if mismatched:
         raise click.BadParameter(f"{source} ran with different {', '.join(mismatched)}", param_hint="--baseline-from")
     scratch.mkdir(parents=True, exist_ok=True)
@@ -388,6 +389,10 @@ def run(
     settings = _json_value(
         {
             "model": model_name,
+            # The resolved no-draft model, so a changed checkpoint, tokenizer or serving setting under the same
+            # catalog name refuses an earlier baseline.
+            "baseline_model": json.loads(canonical_json(baseline)),
+            "prompts_sha256": SPEED_BENCH_SHA256,
             "accelerator": accelerator.label,
             "sampling": asdict(sampling),
             "aiperf": AIPERF_REQUIREMENT,
