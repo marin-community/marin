@@ -27,6 +27,7 @@ wherever it stands, after any closing quotes or brackets that follow it. Only
 
 import json
 import re
+import threading
 import unicodedata
 from collections import Counter
 from collections.abc import Callable
@@ -36,6 +37,8 @@ Check = Callable[[str, dict], tuple[bool, str]]
 
 CONSTRAINTS: dict[str, Check] = {}
 LANGUAGE_DETECTOR_SEED = 0
+LANGUAGE_DETECTOR_LOCK = threading.Lock()
+"""langdetect loads its profiles on first use, and a second thread would detect with a partial set."""
 
 PARAGRAPH_SEPARATOR = re.compile(r"\n\s*\n+")
 SENTENCE_FINAL = ".!?\u2026"
@@ -983,15 +986,16 @@ def response_language(text: str, params: dict) -> tuple[bool, str]:
 
 @constraint("harness:response_language")
 def harness_response_language(text: str, params: dict) -> tuple[bool, str]:
-    """Grade harness language instructions with the grader image's seeded detector."""
+    """Grade harness language instructions with the seeded detector."""
     language = params.get("language")
     if not isinstance(language, str) or not language:
         return False, "missing language"
     from langdetect import DetectorFactory, LangDetectException, detect  # noqa: PLC0415
 
     try:
-        DetectorFactory.seed = LANGUAGE_DETECTOR_SEED
-        detected = detect(text)
+        with LANGUAGE_DETECTOR_LOCK:
+            DetectorFactory.seed = LANGUAGE_DETECTOR_SEED
+            detected = detect(text)
     except LangDetectException:
         return False, "language detection failed"
     return detected == language.lower(), f"expected={language.lower()} detected={detected}"

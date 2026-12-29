@@ -760,6 +760,15 @@ def test_ifeval_grades_the_detected_response_language(language, right, wrong):
     assert grade_reply(task, answer_reply(task, wrong)) == 0.0
 
 
+def test_ifeval_rejects_a_language_with_too_few_letters_to_detect_it():
+    names = ["language:response_language", "letters:letter_counting"]
+    row = ifeval_row("Describe autumn.", names, [{"language": "es"}, {"N": 3, "relation": "less than"}])
+    assert rejection_of("tasktrove-ifeval", row).reason == "undetectable_language"
+    row = ifeval_row("Describe autumn.", names, [{"language": "es"}, {"N": 3, "relation": "at least"}])
+    task = task_of("tasktrove-ifeval", row)
+    assert grade_reply(task, answer_reply(task, "Las hojas caen al suelo.")) == 1.0
+
+
 def test_ifeval_rejects_unknown_constraints():
     row = ifeval_row("Describe autumn.", ["made_up:constraint"], [{}])
     assert rejection_of("tasktrove-ifeval", row).reason == "invalid_constraints"

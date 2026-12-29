@@ -41,6 +41,8 @@ NON_LATIN_LANGUAGES = frozenset({"ar", "bg", "bn", "he", "hi", "ja", "ko", "ne",
 SOURCE_LANGUAGE_CONSTRAINT = "language:response_language"
 DETECTED_LANGUAGE_CONSTRAINT = "harness:response_language"
 """The source's own name selects a check that one hint word or any non-ASCII script passes."""
+MIN_DETECTABLE_LETTERS = 3
+"""The source also asks for fewer than 2 or 3 letters, where the detector rejects most right answers."""
 LATIN_WORD = re.compile(r"[A-Za-z]+")
 POSITIONAL_WORDS = {
     "first_word:first_word_answer": "first_word",
@@ -164,6 +166,16 @@ def language_conflicts(prompt: str, constraints: tuple[Constraint, ...]) -> list
     return [word for word in words if isinstance(word, str) and LATIN_WORD.fullmatch(word)]
 
 
+def language_undetectable(constraints: tuple[Constraint, ...]) -> bool:
+    """Whether a reply short enough for its letter limit is too short to detect its language."""
+    return any(constraint.name == DETECTED_LANGUAGE_CONSTRAINT for constraint in constraints) and any(
+        constraint.name == "letters:letter_counting"
+        and constraint.params.get("relation") == "less than"
+        and constraint.params["N"] <= MIN_DETECTABLE_LETTERS
+        for constraint in constraints
+    )
+
+
 def convert_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     instruction, data = row.data["instruction"], row.data.get("verifier_data")
     if not instruction.strip() or not isinstance(data, dict):
@@ -194,6 +206,8 @@ def convert_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | Norma
             "exclusive_language_positional_word",
             f"Exclusive non-Latin response language conflicts with mandatory Latin words {conflicts!r}",
         )
+    if language_undetectable(constraints):
+        return unsupported("undetectable_language", "The letter limit is too low to detect the response language")
     task = ifeval_task(row, prompt=prompt.strip(), constraints=constraints)
     if isinstance(task, ImportRejection):
         return task
