@@ -28,7 +28,7 @@ from experiments.post_training.atlas_v2.models import (
 from experiments.post_training.atlas_v2.stages.license_check import LicenseEvidence
 from experiments.post_training.task_curation.images.build import identity_digest
 from experiments.post_training.task_curation.pipeline import CurationRecipe
-from experiments.post_training.task_curation.source import RlDataSource
+from experiments.post_training.task_curation.source import RlDataSource, UndeclaredSourceUseError
 from experiments.post_training.task_curation.sources import all_sources
 
 
@@ -78,6 +78,22 @@ def _infer_grader_type(decl: dict[str, Any]) -> GraderType:
     if "code" in family or "swe" in family or "agentic" in tags or "sandbox" in src_type:
         return GraderType.UNIT_TEST
     return GraderType.RULE_BASED
+
+
+def declared_intended_use(source: RlDataSource[Any]) -> str:
+    """Read the use the source declaration states, refusing a source that states none."""
+    try:
+        return source.intended_use.value
+    except UndeclaredSourceUseError as error:
+        raise UndeclaredSourceUseError(
+            f"{source.info.id}: the catalog declaration states no intended use; "
+            "Atlas never promotes a source whose use it has to guess"
+        ) from error
+
+
+def declared_source_tags(source: RlDataSource[Any]) -> tuple[str, ...]:
+    """Read the tags the source declaration states; an untagged declaration states none."""
+    return tuple(source.declaration.tags)
 
 
 def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -> RLSource:
@@ -152,9 +168,7 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
         config=grader_config,
     )
 
-    intended_use = "eval" if decl.get("is_benchmark") else "train"
-    if isinstance(source.config, CurationRecipe) or (source.config is None and info.intended_use is not None):
-        intended_use = source.intended_use.value
+    intended_use = declared_intended_use(source)
     license_receipt = info.license_receipt
     return RLSource(
         source_id=source_id,
@@ -163,6 +177,7 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
         grader=grader,
         spec_commit_sha=spec_commit_sha,
         intended_use=intended_use,
+        declared_tags=declared_source_tags(source),
         env_spec=env_spec,
         license_sha256=sha256_json(license_receipt.model_dump(mode="json")) if license_receipt is not None else None,
     )
@@ -208,16 +223,28 @@ def load_checkout_sources(
     source_ids: Sequence[str] | None = None,
     include_benchmarks: bool = True,
 ) -> list[RLSource]:
-    """Convert the checkout's RlDataSource declarations to Atlas v2 specs."""
+    """Convert the checkout's RlDataSource declarations to Atlas v2 specs.
+
+    A declaration that states no intended use has no spec: every undeclared source
+    is reported together so the catalog author can declare it (or narrow the
+    request to specific ``source_ids``) instead of the release quietly promoting
+    it as training data.
+    """
     raw_sources = all_sources()
     selected_ids = set(source_ids) if source_ids is not None else None
 
     specs: list[RLSource] = []
+    undeclared: list[str] = []
     for sid in sorted(raw_sources.keys()):
         if selected_ids is not None and sid not in selected_ids:
             continue
         src = raw_sources[sid]
         if not include_benchmarks and src.declaration.is_benchmark:
             continue
-        specs.append(convert_rl_data_source(src, spec_commit_sha=spec_commit_sha))
+        try:
+            specs.append(convert_rl_data_source(src, spec_commit_sha=spec_commit_sha))
+        except UndeclaredSourceUseError as error:
+            undeclared.append(str(error))
+    if undeclared:
+        raise ValueError(f"{len(undeclared)} catalog declaration(s) state no intended use: " + "; ".join(undeclared))
     return specs

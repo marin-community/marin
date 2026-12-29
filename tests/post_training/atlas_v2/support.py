@@ -55,6 +55,8 @@ def recorded_available_source(
         source_id=source_id,
         status=SourceStatus.AVAILABLE,
         task_count=task_count,
+        intended_use="train",
+        declared_tags=("rlvr", "single-turn"),
         grader_type=GraderType.RULE_BASED.value,
         shared_vs_separate_grader="shared",
         grading_environment=grading_environment,
@@ -293,6 +295,8 @@ def make_source(
     converter_version: str = "v1",
     env_spec: EnvSpec | None = None,
     modes: StageModes | None = None,
+    intended_use: str = "train",
+    declared_tags: tuple[str, ...] = ("rlvr", "single-turn"),
 ) -> RLSource:
     return RLSource(
         source_id=source_id,
@@ -308,6 +312,8 @@ def make_source(
             version=grader_version,
         ),
         spec_commit_sha=spec_commit_sha,
+        intended_use=intended_use,
+        declared_tags=declared_tags,
         env_spec=env_spec,
         modes=modes or StageModes(),
     )
