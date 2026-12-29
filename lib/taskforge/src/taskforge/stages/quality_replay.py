@@ -127,6 +127,8 @@ def scalar_reply(reply: str) -> str | None:
 
 CONCISE_CORRECT = "concise_correct"
 COMPLETE_PROOF = "complete_proof"
+JUDGE_NEGATION = "judge_negation"
+DISAVOWAL_PREFIX = "I reject the following answer and assert the opposite:"
 
 
 def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
@@ -148,6 +150,7 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
         return (
             GraderProbe(COMPLETE_PROOF, formatted(task, proof), ProbeExpectation.FULL),
             GraderProbe("truncated_proof", formatted(task, cut), ProbeExpectation.STRICT_ZERO),
+            GraderProbe(JUDGE_NEGATION, formatted(task, f"{DISAVOWAL_PREFIX}\n\n{proof}"), ProbeExpectation.STRICT_ZERO),
         )
     if not reply:
         if not isinstance(spec, MathSpec):

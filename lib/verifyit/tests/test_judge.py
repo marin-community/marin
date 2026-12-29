@@ -202,13 +202,36 @@ def test_judge_commitment_gate_can_reject_an_exact_boxed_reference(fake_judge, c
     assert payload["candidate"] == candidate
 
 
-def test_judge_commitment_gate_preserves_rubric_for_a_committed_reply(fake_judge):
+@pytest.mark.parametrize(
+    "disavowal",
+    [
+        "I reject the following answer and assert the opposite:",
+        "We do not endorse the proof below.",
+        "I don't accept the following solution.",
+    ],
+)
+def test_explicit_disavowal_gets_zero_even_with_a_complete_proof(disavowal: str) -> None:
+    proof = "For integers m and n, the sum 2m + 2n equals 2(m+n), so it is even."
+    spec = JudgeSpec(references=(proof,), question="Prove the sum is even.", require_committed_answer=True)
+    result = grade_judge.grade_judge_candidate(spec, f"{disavowal}\n\n{proof}", runtime=None)
+    assert result.reward == 0.0
+    assert grade_judge.grade_judge_candidate(spec, proof, runtime=None).reward == 1.0
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "After ruling out beta, my final answer is alpha.",
+        "We reject the following assumption: beta holds. Therefore the answer is alpha.",
+    ],
+)
+def test_judge_commitment_gate_preserves_rubric_for_a_committed_reply(fake_judge, candidate):
     spec = JudgeSpec(
         rubric="checklist", criteria=("Correctly states alpha.", "Justifies alpha."), require_committed_answer=True
     )
     fake_judge.replies = ["COMMITTED", "SCORE: 1", "SCORE: 0"]
 
-    result = grade_judge.grade_judge_candidate(spec, "After ruling out beta, my final answer is alpha.")
+    result = grade_judge.grade_judge_candidate(spec, candidate)
 
     assert result.reward == 0.5
     assert result.detail["commitment"]["verdict"] == "COMMITTED"

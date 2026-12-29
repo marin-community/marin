@@ -236,17 +236,18 @@ async def test_proof_replay_rejects_partial_credit_for_both_controls() -> None:
         grader=verifyit_package(canonical_proof_spec("Prove the claim.", proof)).grader,
         answer_format=PlainText(),
     )
-    complete, truncated = contract_probes(task, QualityProfile.PROOF)
+    complete, truncated, disavowed = contract_probes(task, QualityProfile.PROOF)
     assert complete.name == "complete_proof" and complete.reply == proof
     assert truncated.name == "truncated_proof"
     assert proof.startswith(truncated.reply) and "reach the claim" not in truncated.reply
+    assert disavowed.name == "judge_negation" and disavowed.reply.endswith(proof)
     ctx = Context(log=EventLog())
 
     async def grader(event: GradeCandidate) -> GradeResult:
         return GradeResult(Outcome.GRADED, 0.5 if event.candidate.reply == proof else 0.001)
 
     ctx.handle(GradeCandidate, grader)
-    for probe in (complete, truncated):
+    for probe in (complete, truncated, disavowed):
         result = await replay_one(ctx, rollout_spec(task), probe)
         assert result.status is QualityStatus.FAIL
     await ctx.drain()
