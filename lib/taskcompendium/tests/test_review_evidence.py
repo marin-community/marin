@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import sqlite3
 
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
@@ -19,7 +20,7 @@ from taskcompendium.models import (
     TaskSpec,
 )
 from taskcompendium.pipeline.models import RawRow
-from taskcompendium.pipeline.review import completion_body
+from taskcompendium.pipeline.review import completion_body, review_payload
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 from .pipeline_stages import SVAMP_RUBRIC, svamp_row_task
@@ -153,3 +154,37 @@ def test_large_public_files_do_not_hide_later_oracle_and_test_prefixes():
     assert previews["tests/binary.bin"]["text"] is None
     assert previews["tests/binary.bin"]["byte_count"] == 2
     assert task.resources == resources
+
+
+def test_review_payload_extracts_text_from_a_sqlite_fixture():
+    source = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
+    task = svamp_row_task(
+        RawRow("fixture", source, {"Body": "I have 2 apples.", "Question": "How many?", "Answer": "2"})
+    )
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE invoices(id INTEGER, customer TEXT, amount REAL)")
+    connection.executemany("INSERT INTO invoices VALUES (?, ?, ?)", [(1, "acme", 10.5), (2, "globex", 99.0)])
+    state = bytes(connection.serialize())
+    connection.close()
+    task = task.model_copy(update={"resources": ResourceGroups(worker=(inline_resource("workspace/state.db", state),))})
+
+    payload = review_payload(task)
+    preview = next(entry for entry in payload["resources"] if entry["path"] == "workspace/state.db")
+    assert preview["encoding"] == "extracted"
+    assert "invoices" in preview["text"]
+    assert "acme" in preview["text"]
+
+
+def test_review_payload_keeps_an_unreadable_container_as_a_digest():
+    source = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
+    task = svamp_row_task(
+        RawRow("fixture", source, {"Body": "I have 2 apples.", "Question": "How many?", "Answer": "2"})
+    )
+    task = task.model_copy(
+        update={"resources": ResourceGroups(worker=(inline_resource("workspace/blob.bin", b"\xff\xfe\x00"),))}
+    )
+
+    payload = review_payload(task)
+    preview = next(entry for entry in payload["resources"] if entry["path"] == "workspace/blob.bin")
+    assert preview["encoding"] == "binary"
+    assert preview["text"] is None

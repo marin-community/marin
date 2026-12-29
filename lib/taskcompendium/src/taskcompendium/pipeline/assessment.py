@@ -3,11 +3,13 @@
 
 """Prepare bounded samples from TaskSpecs and recorded curation stages."""
 
+import base64
 import json
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass
 from functools import partial
+from pathlib import PurePosixPath
 from typing import Any
 
 import pyarrow as pa
@@ -36,6 +38,7 @@ from taskcompendium.pipeline.execution_telemetry import SourceTelemetry, execute
 from taskcompendium.pipeline.models import Admission
 from taskcompendium.pipeline.review import private_evidence_summary, review_payload
 from taskcompendium.pipeline.sampling import merge_sample_rows, seeded_order, seeded_sample
+from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.submission import submission_compatibility, submission_instruction
 
 PACKET_SCHEMA = pa.schema(
@@ -48,6 +51,20 @@ PACKET_SCHEMA = pa.schema(
     ]
 )
 AUDIT_PREVIEW_CHARACTERS = 2048
+MAX_EVIDENCE_IMAGES = 4
+"""The most image resources one reviewer request carries."""
+MAX_EVIDENCE_IMAGE_BYTES = 2 * 1024 * 1024
+"""The largest single image a reviewer request carries inline."""
+MAX_EVIDENCE_IMAGES_BYTES = 4 * 1024 * 1024
+"""The total inline image payload one reviewer request carries."""
+EVIDENCE_IMAGE_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+"""Resource suffixes a multimodal reviewer can inspect, with their media types."""
 AUDIT_FIELD_OWNERS = {"task_json": "normalize", "normalization_changes": "normalize"}
 PARQUET_READ_BLOCK_BYTES = 4 * 1024 * 1024
 EVIDENCE_VIEWS = ("normalize", "review", "verify")
@@ -187,6 +204,33 @@ def submission_contract(task: TaskSpec) -> SubmissionContract:
     )
 
 
+def task_image_parts(task: TaskSpec) -> list[dict[str, Any]]:
+    """Render a task's image resources as chat image parts for a multimodal reviewer.
+
+    Only resources the solver or its build sees are attached, and each is capped so one
+    oversized drawing cannot exhaust the request budget; the caller records an omission for
+    every image this leaves out.
+    """
+    parts: list[dict[str, Any]] = []
+    total = 0
+    for resource in (*task.resources.all, *task.resources.worker):
+        suffix = PurePosixPath(resource.path).suffix.lower()
+        if suffix not in EVIDENCE_IMAGE_MEDIA_TYPES or len(parts) == MAX_EVIDENCE_IMAGES:
+            continue
+        data = resource_bytes(resource)
+        if len(data) > MAX_EVIDENCE_IMAGE_BYTES or total + len(data) > MAX_EVIDENCE_IMAGES_BYTES:
+            continue
+        media_type = EVIDENCE_IMAGE_MEDIA_TYPES[suffix]
+        parts.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"},
+            }
+        )
+        total += len(data)
+    return parts
+
+
 def _audit_preview(value: str) -> tuple[str | dict[str, Any], bool]:
     if len(value) <= AUDIT_PREVIEW_CHARACTERS:
         return value, False
@@ -223,7 +267,12 @@ def _evidence_preview(value: Any, *, text_characters: int, entries: int) -> Any:
     return value
 
 
-def _bounded_evidence(value: dict[str, Any], budget: int) -> dict[str, Any]:
+def bound_evidence(value: dict[str, Any], budget: int) -> dict[str, Any]:
+    """Shrink evidence to a character budget with explicit head/tail previews.
+
+    Reviewers receive these previews as quoted evidence, so the caller records an omission for
+    every section this rewrites; a truncated preview is never a task defect.
+    """
     if len(_evidence_json(value)) <= budget:
         return value
     # Shrink from the original on each pass so nested previews never become evidence.
@@ -383,7 +432,7 @@ def _packet(
         # Reserve most of the packet for the task; audits must not crowd it out.
         available = sampling.max_packet_characters - 256
         if "task" in evidence:
-            bounded_task = _bounded_evidence(evidence["task"], available * 3 // 4)
+            bounded_task = bound_evidence(evidence["task"], available * 3 // 4)
             if bounded_task != evidence["task"]:
                 omissions.append("task: bounded preview; full evidence retained in curation audit")
             evidence["task"] = bounded_task
@@ -392,7 +441,7 @@ def _packet(
         audit_budget = available // max(len(other_sections), 1)
         for section in other_sections:
             value = evidence[section]
-            bounded = _bounded_evidence(value, audit_budget)
+            bounded = bound_evidence(value, audit_budget)
             if bounded != value:
                 omissions.append(f"{section}: bounded preview; full evidence retained in curation audit")
             evidence[section] = bounded

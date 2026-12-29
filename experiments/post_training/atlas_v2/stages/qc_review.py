@@ -53,6 +53,79 @@ class QcJudgeClient(Protocol):
     def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment: ...
 
 
+def qc_panel(retained: list[TaskSpec], *, qc_tier: QcTier, sample_size: int = DEFAULT_QC_SAMPLE_SIZE) -> list[TaskSpec]:
+    """Select the reviewed panel: the whole retained set for FULL, a seeded SAMPLE otherwise."""
+    if qc_tier == QcTier.FULL:
+        return retained
+    return seeded_sample(retained, n=min(sample_size, len(retained)), seed=0)
+
+
+def build_qc_record(
+    *,
+    store: ObjectStore,
+    judge: QcJudgeClient,
+    source_id: str,
+    panel: list[TaskSpec],
+    judgment: QcPanelJudgment,
+    run_id: UUID,
+    qc_tier: QcTier,
+    qc_mode: ExecutionMode,
+    storage_root: str,
+) -> dict[str, Any]:
+    """Assemble the QC record and evidence panel for one reviewed panel, with its completeness gate.
+
+    Shared by the ingestion stage and the QC repair lane so a repaired receipt is byte-for-byte
+    the record the stage would have written for the same panel.
+    """
+    qc_result = normalize_qc_result(judgment.verdict)
+    defective_unique = sorted(set(judgment.defective_task_ids))
+    reviewed = len(panel) - judgment.unavailable_count - judgment.uncertain_count
+    if reviewed <= 0 or len(defective_unique) > reviewed:
+        raise ValueError(f"Invalid QC review counts for {source_id!r}")
+    if not judgment.rows:
+        raise ValueError(f"qc_review for {source_id!r} requires one findings row per reviewed task")
+    evidence_rows = [
+        {
+            **row,
+            "task_key": format_task_key(source_id, str(row["task_id"])),
+        }
+        for row in judgment.rows
+    ]
+    # One finding per non-good reviewed task, with the reviewer's note; the record gate
+    # below refuses a panel whose rows do not account for every defective task.
+    findings = [finding.to_dict() for finding in qc_findings(evidence_rows)]
+    issue_rate = round(len(defective_unique) / reviewed, 6)
+    panel_path = str(
+        StoragePath.parse(storage_root) / "qc" / slug(source_id) / qc_tier.value.lower() / f"{run_id}.parquet"
+    )
+    panel_uri, panel_sha256 = store.write_parquet_immutable(panel_path, evidence_rows)
+
+    dropped_ids = defective_unique if qc_mode == ExecutionMode.STRICT else []
+
+    record = {
+        "disposition": "pass",
+        "qc_tier": qc_tier.value,
+        "qc_mode": qc_mode.value,
+        "verdict": judgment.verdict,
+        "qc_result": qc_result,
+        "issue_rate": issue_rate,
+        "judge_model": judge.model_id,
+        "judge_spec": judge.judge_spec_id,
+        "panel_size": len(panel),
+        "reviewed": reviewed,
+        "issue_count": len(defective_unique),
+        "findings": findings,
+        "unavailable_count": judgment.unavailable_count,
+        "uncertain_count": judgment.uncertain_count,
+        "defect_counts": judgment.defect_counts,
+        "dropped_task_ids": dropped_ids,
+        "panel_uri": panel_uri,
+        "panel_sha256": panel_sha256,
+    }
+    require_complete_qc_record(record, source_id=source_id)
+    return record
+
+
 def run_qc_review(
     *,
     db: AtlasDb,
@@ -95,62 +168,24 @@ def run_qc_review(
             rt.output_ref.get("dropped_task_ids") or ()
         )
         retained = [TaskSpec.from_row(r) for r in raw_rows if str(r["task_id"]) not in prior_dropped]
-        panel = (
-            retained if qc_tier == QcTier.FULL else seeded_sample(retained, n=min(sample_size, len(retained)), seed=0)
-        )
+        panel = qc_panel(retained, qc_tier=qc_tier, sample_size=sample_size)
         if not panel:
             raise ValueError(f"qc_review for {source_id!r} requires a non-empty retained task panel")
         if not judge.model_id or not judge.model_id.strip():
             raise ValueError(f"qc_review for {source_id!r} requires a non-empty judge.model_id")
 
         judgment = judge.review_panel(panel)
-        qc_result = normalize_qc_result(judgment.verdict)
-        defective_unique = sorted(set(judgment.defective_task_ids))
-        reviewed = len(panel) - judgment.unavailable_count - judgment.uncertain_count
-        if reviewed <= 0 or len(defective_unique) > reviewed:
-            raise ValueError(f"Invalid QC review counts for {source_id!r}")
-        if not judgment.rows:
-            raise ValueError(f"qc_review for {source_id!r} requires one findings row per reviewed task")
-        evidence_rows = [
-            {
-                **row,
-                "task_key": format_task_key(source_id, str(row["task_id"])),
-            }
-            for row in judgment.rows
-        ]
-        # One finding per non-good reviewed task, with the reviewer's note; the record gate
-        # below refuses a panel whose rows do not account for every defective task.
-        findings = [finding.to_dict() for finding in qc_findings(evidence_rows)]
-        issue_rate = round(len(defective_unique) / reviewed, 6)
-        panel_path = str(
-            StoragePath.parse(storage_root) / "qc" / slug(source_id) / qc_tier.value.lower() / f"{run_id}.parquet"
+        record = build_qc_record(
+            store=store,
+            judge=judge,
+            source_id=source_id,
+            panel=panel,
+            judgment=judgment,
+            run_id=run_id,
+            qc_tier=qc_tier,
+            qc_mode=qc_mode,
+            storage_root=storage_root,
         )
-        panel_uri, panel_sha256 = store.write_parquet_immutable(panel_path, evidence_rows)
-
-        dropped_ids = defective_unique if qc_mode == ExecutionMode.STRICT else []
-
-        record = {
-            "disposition": "pass",
-            "qc_tier": qc_tier.value,
-            "qc_mode": qc_mode.value,
-            "verdict": judgment.verdict,
-            "qc_result": qc_result,
-            "issue_rate": issue_rate,
-            "judge_model": judge.model_id,
-            "judge_spec": judge.judge_spec_id,
-            "panel_size": len(panel),
-            "reviewed": reviewed,
-            "issue_count": len(defective_unique),
-            "findings": findings,
-            "unavailable_count": judgment.unavailable_count,
-            "uncertain_count": judgment.uncertain_count,
-            "defect_counts": judgment.defect_counts,
-            "dropped_task_ids": dropped_ids,
-            "panel_uri": panel_uri,
-            "panel_sha256": panel_sha256,
-        }
-        require_complete_qc_record(record, source_id=source_id)
-
         with db.transaction() as tx:
             if existing is not None:
                 tx.revoke_stages(

@@ -3,6 +3,7 @@
 
 """Tests for Atlas v2 production adapters (origin/main RLSource, S3, LLM judges, Daytona, Marina)."""
 
+import base64
 import io
 import json
 from collections.abc import AsyncIterator, Mapping
@@ -24,7 +25,7 @@ from finestore.rl.licenses import (
 from finestore.rl.licenses import LicenseEvidence as PinnedLicenseEvidence
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.models import Source
-from taskcompendium.pipeline.assessment_specs import ATLAS_QC_JUDGE
+from taskcompendium.pipeline.assessment_specs import ATLAS_QC_JUDGE, AssessmentJudgeSpec
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.task_key import TaskKey, parse_task_key
 from verifyit.spec import EmptyOutputPolicy, ExactSpec
@@ -41,6 +42,7 @@ from experiments.post_training.atlas_v2.adapters.llm_judges import (
     OpenAICompatibleLlmClient,
     QcPanelJudge,
     RuntimeFailureTriageJudge,
+    qc_task_evidence,
 )
 from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
@@ -737,6 +739,145 @@ def test_openai_compatible_llm_client_with_triage_failsafe_and_qc_panel() -> Non
     )
     assert len(summary.decisions) == 1
     assert summary.decisions[0].classification == TriageClassification.INFRA_OR_NON_SOURCE
+
+
+class _ScriptedChatTransport:
+    """Chat transport that answers each request from a per-task script, then from a default."""
+
+    def __init__(self, script: dict[str, list[dict[str, Any]]], default: dict[str, Any]) -> None:
+        self._script = {task_id: list(responses) for task_id, responses in script.items()}
+        self._default = default
+        self.seen_bodies: list[Mapping[str, Any]] = []
+
+    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        self.seen_bodies.append(body)
+        content = body["messages"][1]["content"]
+        text = content if isinstance(content, str) else content[-1]["text"]
+        task_id = str(json.loads(text)["task_id"])
+        queued = self._script.get(task_id)
+        return queued.pop(0) if queued else self._default
+
+
+def _converted_task_row(
+    task_id: str,
+    *,
+    prompt: str = "Do the thing",
+    verifier_source: str = "print('ok')",
+    image_base64: str | None = None,
+) -> dict[str, Any]:
+    """A retained Atlas row whose grader config carries a converted TaskCompendium TaskSpec."""
+    resources: dict[str, list[dict[str, Any]]] = {
+        "verifier": [
+            {
+                "path": "tests/verifier.py",
+                "source": {"content_base64": base64.b64encode(verifier_source.encode("utf-8")).decode("ascii")},
+            }
+        ]
+    }
+    if image_base64 is not None:
+        resources["worker"] = [{"path": "reference_drawing.png", "source": {"content_base64": image_base64}}]
+    spec = {
+        "id": task_id,
+        "context": {"events": [{"type": "message", "role": "user", "content": prompt}]},
+        "environment_requirements": {},
+        "answer_type": "text",
+        "answer_format": {"kind": "plain_text"},
+        "grader": {"kind": "none", "reason": "declared source contract"},
+        "source": {"dataset": "demo", "revision": "abc", "row": "0", "importer_revision": "1"},
+        "resources": resources,
+    }
+    return {
+        "task_id": task_id,
+        "prompt": prompt,
+        "grader_type": GraderType.RULE_BASED.value,
+        "grader_config_json": json.dumps({"recipe_name": "demo", TASKCOMPENDIUM_SPEC_KEY: spec}),
+    }
+
+
+def _request_evidence(body: Mapping[str, Any]) -> dict[str, Any]:
+    content = body["messages"][1]["content"]
+    text = content if isinstance(content, str) else content[-1]["text"]
+    return json.loads(text)
+
+
+def test_qc_panel_judge_sends_the_converted_task_and_its_verifier_evidence() -> None:
+    transport = _ScriptedChatTransport({}, _assess_task_response(task_id="t1", verdict="good", evidence_ids="task"))
+    judge = QcPanelJudge(transport, judge=ATLAS_QC_JUDGE, max_concurrent=1)
+    task = TaskSpec.from_row(
+        _converted_task_row("t1", verifier_source="assert answer == '42'\n", prompt="Compute the answer")
+    )
+
+    judge.review_panel([task])
+
+    request = _request_evidence(transport.seen_bodies[0])
+    assert sorted(request["evidence"]) == ["grader", "submission", "task"]
+    assert request["evidence"]["task"]["resources"][0]["path"] == "tests/verifier.py"
+    assert "assert answer == '42'" in request["evidence"]["task"]["resources"][0]["text"]
+    assert request["evidence"]["submission"]["answer_type"] == "text"
+    assert set(request["allowed_evidence_ids"]) == {"curation", "grader", "submission", "task"}
+
+
+def test_qc_panel_judge_keeps_the_end_of_a_long_prompt() -> None:
+    operation = "Operation: find the parents of node abc123"
+    prompt = f"{'edge-u v\n' * 20_000}{operation}"
+    transport = _ScriptedChatTransport({}, _assess_task_response(task_id="t1", verdict="good"))
+    judge = QcPanelJudge(transport, judge=ATLAS_QC_JUDGE, max_concurrent=1)
+
+    judge.review_panel([TaskSpec(task_id="t1", prompt=prompt, grader_type=GraderType.UNIT_TEST)])
+
+    request = _request_evidence(transport.seen_bodies[0])
+    sent = request["evidence"]["task"]["prompt"]
+    assert len(prompt) > 128_000
+    assert operation in (sent if isinstance(sent, str) else sent["suffix"])
+
+
+def test_qc_task_evidence_names_the_missing_converted_spec_and_keeps_retained_evidence() -> None:
+    evidence, omissions = qc_task_evidence(
+        TaskSpec(
+            task_id="t1",
+            prompt="Read data.csv in the workspace and report the total",
+            grader_type=GraderType.UNIT_TEST,
+            grader_config={"kind": "script", "answer_path": "/app/answer.txt"},
+            reference_solution="total = 42",
+        )
+    )
+
+    assert evidence["task"]["prompt"].startswith("Read data.csv")
+    assert evidence["grader"]["kind"] == "script"
+    assert evidence["reference"]["reference_solution"] == "total = 42"
+    assert any(omission.startswith("task:") for omission in omissions)
+    assert any(omission.startswith("submission:") for omission in omissions)
+
+
+def test_qc_panel_judge_retries_a_truncated_response_before_reporting_it_unavailable() -> None:
+    transport = _ScriptedChatTransport(
+        {"t1": [{"choices": []}]},
+        _assess_task_response(task_id="t1", verdict="some_issues", explanation="truncated prompt"),
+    )
+    judge = QcPanelJudge(transport, judge=ATLAS_QC_JUDGE, max_concurrent=1)
+
+    judgment = judge.review_panel([TaskSpec(task_id="t1", prompt="2+2?", grader_type=GraderType.RULE_BASED)])
+
+    assert judgment.unavailable_count == 0
+    assert judgment.defective_task_ids == ["t1"]
+    assert len(transport.seen_bodies) == 2
+    assert transport.seen_bodies[1]["max_tokens"] > transport.seen_bodies[0]["max_tokens"]
+
+
+def test_qc_panel_judge_attaches_image_parts_only_for_a_vision_reviewer() -> None:
+    task = TaskSpec.from_row(_converted_task_row("t1", image_base64=base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()))
+    vision_judge = AssessmentJudgeSpec(
+        name="demo-vision", revision="demo", spec=ATLAS_QC_JUDGE.spec, accepts_images=True
+    )
+    transport = _ScriptedChatTransport({}, _assess_task_response(task_id="t1", verdict="good"))
+    QcPanelJudge(transport, judge=vision_judge, max_concurrent=1).review_panel([task])
+    vision_content = transport.seen_bodies[0]["messages"][1]["content"]
+    assert vision_content[0]["type"] == "image_url"
+    assert vision_content[0]["image_url"]["url"].startswith("data:image/png;base64,")
+
+    text_transport = _ScriptedChatTransport({}, _assess_task_response(task_id="t1", verdict="good"))
+    QcPanelJudge(text_transport, judge=ATLAS_QC_JUDGE, max_concurrent=1).review_panel([task])
+    assert isinstance(text_transport.seen_bodies[0]["messages"][1]["content"], str)
 
 
 def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_db: LocalAtlasDb) -> None:

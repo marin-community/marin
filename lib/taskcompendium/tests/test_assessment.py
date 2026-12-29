@@ -16,6 +16,7 @@ from taskcompendium.pipeline.assessment import (
     AssessmentSampling,
     assessment_inputs,
     assessment_judgments,
+    bound_evidence,
     prepare_assessment,
 )
 from taskcompendium.pipeline.assessment_review import (
@@ -606,3 +607,19 @@ def test_assessment_cross_claimed_coercion_does_not_stick_to_the_other_task(cont
     assert len(rows) == 2
     assert all(row["status"] == "reviewed" for row in rows)
     assert all(row["coercions"] == [] for row in rows)
+
+
+def test_bound_evidence_keeps_both_ends_of_a_long_value() -> None:
+    text = "Operation: find the parents of node abc123\n" + "edge " * 40_000 + "\nFinal Answer: [nodes]"
+    bounded = bound_evidence({"prompt": text}, 8_000)
+
+    preview = bounded["prompt"]
+    assert preview["text"].startswith("Operation: find the parents of node abc123")
+    assert preview["suffix"].endswith("Final Answer: [nodes]")
+    assert preview["character_count"] == len(text)
+
+
+def test_bound_evidence_keeps_a_short_value_whole() -> None:
+    bounded = bound_evidence({"prompt": "Compute the answer"}, 8_000)
+
+    assert bounded["prompt"] == "Compute the answer"
