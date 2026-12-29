@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from functools import partial
 from pathlib import Path
 
@@ -17,18 +18,22 @@ from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
+    ConversationInput,
     EnvironmentRequirements,
     FinalAction,
     FunctionDefinition,
     GraderMachine,
     NoGrader,
     PlainText,
+    ResourceGroups,
     ScriptGrader,
     ShellToolBinding,
     StdoutReward,
+    TextMessage,
     VerifierArtifact,
     grader_environment,
 )
+from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import JudgeSpec, WorkspaceStateSpec
 
 from taskforge.effects.context import Context
@@ -45,8 +50,10 @@ from taskforge.lowering import (
     requirements,
 )
 from taskforge.model.controls import CONTROLS, Candidate, Control, ControlKind, RewardBand
+from taskforge.model.quality import QualityProfile
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy
 from taskforge.resources.env import ReadFile
+from taskforge.stages.quality_contract import grader_contract_findings
 from taskforge.wiring import submit_gate
 
 SOURCE_IMAGE = "docker.io/swerebench/sweb.eval.x86_64.astropy_1776_astropy-12907@sha256:" + "b" * 64
@@ -229,3 +236,34 @@ async def test_authored_interface_errors_return_tool_feedback(
     result = await tool(ctx, {})
     assert isinstance(result, ToolResult) and message in result.content
     await ctx.drain()
+
+
+@pytest.mark.parametrize(
+    ("input_path", "artifact_source", "stage_input", "expected"),
+    [
+        ("/workspace/data.txt", "/workspace", True, set()),
+        ("/app/data.txt", "/workspace", True, {"workspace_prompt_outside_worker_root", "workspace_input_not_staged"}),
+        ("/workspace/data.txt", "/workspace/results", True, {"workspace_artifact_must_cover_worker_root"}),
+        ("/workspace/data.txt", "/workspace", False, {"workspace_input_not_staged"}),
+    ],
+)
+def test_workspace_quality_matches_the_prompt_inputs_and_artifact_source(
+    input_path, artifact_source, stage_input, expected
+):
+    placement = GraderMachine(
+        environment=requirements(image=GRADER_BASE_IMAGE, workdir="/workspace/results"),
+        artifacts=(VerifierArtifact(source=artifact_source, target="/workspace/results", kind=ArtifactKind.DIRECTORY),),
+    )
+    worker = (inline_resource("workspace/data.txt", b"seed"),) if stage_input else ()
+    task = arithmetic_task(
+        context=ConversationInput(
+            events=(TextMessage(role="user", content=f"Read {input_path} and write /workspace/result.json."),)
+        ),
+        environment_requirements=EnvironmentRequirements(working_directory="/workspace", network=NetworkPolicy.DENY),
+        labels={"workspace_inputs": json.dumps([input_path])},
+        resources=ResourceGroups(worker=worker, oracle=(inline_resource("solution/oracle.sh", b"exit 0"),)),
+        grader=verifyit_package(WorkspaceStateSpec(workspace="/workspace/results"), placement=placement).grader,
+        answer_type=AnswerType.WORKSPACE_STATE,
+    )
+    findings = grader_contract_findings(task, QualityProfile.WORKSPACE_STATE)
+    assert {finding.rule for finding in findings} == expected

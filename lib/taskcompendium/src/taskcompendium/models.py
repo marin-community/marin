@@ -508,6 +508,9 @@ def verifyit_answer_file(spec: Spec) -> str | None:
     return spec.output
 
 
+WORKSPACE_STATE_ROOTS = frozenset({DEFAULT_WORKSPACE, "/workspace"})
+
+
 class VerifyitGrader(BaseModel):
     """A verifyit mode and its configuration table, without the ``mode`` key.
 
@@ -528,7 +531,7 @@ class VerifyitGrader(BaseModel):
         if isinstance(spec, WorkspaceStateSpec) and isinstance(self.placement, GraderMachine):
             workspace = PurePosixPath(spec.workspace)
             if (
-                not any(workspace.is_relative_to(root) for root in (DEFAULT_WORKSPACE, "/workspace"))
+                not any(workspace.is_relative_to(root) for root in WORKSPACE_STATE_ROOTS)
                 or ".." in workspace.parts
                 or self.placement.collect
                 or not self.placement.artifacts
