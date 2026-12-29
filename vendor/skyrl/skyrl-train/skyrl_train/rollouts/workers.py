@@ -81,7 +81,7 @@ class RolloutWorkerResources:
     num_workers: int
     cpus_per_worker: int
     executor_threads: int
-    progress_timeout_seconds: float
+    progress_timeout_seconds: float | None
     start_interval_seconds: float
     placement: RolloutWorkerPlacement = RolloutWorkerPlacement.DRIVER
 
@@ -93,7 +93,7 @@ class RolloutWorkerResources:
             num_workers=int(workers.num_workers),
             cpus_per_worker=int(workers.cpus_per_worker),
             executor_threads=int(workers.executor_threads),
-            progress_timeout_seconds=float(workers.progress_timeout_seconds),
+            progress_timeout_seconds=workers.progress_timeout_seconds,
             start_interval_seconds=float(workers.start_interval_seconds),
         )
 
@@ -370,10 +370,13 @@ class RolloutWorkerPool:
         loop = asyncio.get_running_loop()
         result = asyncio.ensure_future(request)
         try:
+            timeout = self._resources.progress_timeout_seconds
+            if timeout is None:
+                return await result
             while True:
                 observed = self._last_progress[index]
                 assert observed is not None
-                deadline = asyncio.timeout_at(observed + self._resources.progress_timeout_seconds)
+                deadline = asyncio.timeout_at(observed + timeout)
                 try:
                     async with deadline:
                         output = await asyncio.shield(result)
@@ -386,7 +389,7 @@ class RolloutWorkerPool:
                     # Cancel the remote request too, so the runner unwinds its work instead of leaving it detached.
                     ray.cancel(request, force=False, recursive=True)
                     raise RolloutWorkerStalledError(
-                        f"rollout worker {index} completed no request for {self._resources.progress_timeout_seconds:g}s"
+                        f"rollout worker {index} completed no request for {timeout:g}s"
                     ) from error
                 self._last_progress[index] = loop.time()
                 return output

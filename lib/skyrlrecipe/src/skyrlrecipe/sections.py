@@ -330,9 +330,9 @@ class DynamicSampling(Section):
 
 
 class GroupAdmission(Section):
-    stall_timeout: int | float | None = field(None)
+    stall_timeout: int | float | Literal["disabled"] | None = field(None)
     """Null uses a shared adaptive sync/async deadline: 30 minutes before timing exists, then max(5 x recent median
-    step time, 10 minutes)."""
+    step time, 10 minutes). Use ``disabled`` to let the batch wait for trial results."""
 
 
 class ClipCov(Section):
@@ -856,14 +856,14 @@ class RolloutWorkers(Section):
     cpus_per_worker: int = field(8)
     executor_threads: int = field(256)
     "Default thread pool for blocking task operations."
-    progress_timeout_seconds: int = field(21600)
-    "fail a worker's requests when none of them completes for this long"
+    progress_timeout_seconds: int | None = field(21600)
+    "Fail a worker's requests when none completes for this long. Null lets requests finish under their own deadlines."
     start_interval_seconds: int | float = field(0.0)
     "Zero starts workers together; a positive interval staggers their imports and tokenizer loads."
 
 
 class TrajectoryRunner(Section):
-    command_timeout: int = field(120)
+    command_timeout: int | None = field(120)
     cleanup_timeout: int = field(30)
     shutdown_timeout: int = field(45)
     max_concurrent_tasks: int = field(1024)

@@ -613,6 +613,43 @@ _SFT2_R9 = replace(
     checkpoint_every=1,
 )
 
+_SFT2_R12_TRIAL_TIMEOUT = 30 * 60
+_SFT2_R12_DAYTONA_TTL_MINUTES = 60
+_SFT2_R12_TURN_TIMEOUTS = {
+    "model_turn_timeout": None,
+    "tool_turn_timeout": None,
+    "total_turn_timeout": None,
+    "command_timeout": None,
+    "verifier_timeout": None,
+}
+_SFT2_R12_RECIPE = replace(
+    _SFT2_R9_RECIPE,
+    config=_SFT2_R9_RECIPE.config.merge(
+        RecipePatch(
+            environment=sections.Environment(
+                task_sessions={
+                    "daytona": {"ttl_minutes": _SFT2_R12_DAYTONA_TTL_MINUTES},
+                    "session": _SFT2_R12_TURN_TIMEOUTS,
+                    "task_spec": {"session": {**_SFT2_R12_TURN_TIMEOUTS, "attempt_timeout": _SFT2_R12_TRIAL_TIMEOUT}},
+                }
+            ),
+            trainer=sections.Trainer(
+                algorithm=sections.Algorithm(group_admission=sections.GroupAdmission(stall_timeout="disabled"))
+            ),
+            trajectory_runner=sections.TrajectoryRunner(
+                command_timeout=None,
+                rollout_workers=sections.RolloutWorkers(progress_timeout_seconds=None),
+            ),
+        )
+    ),
+)
+_SFT2_R12 = replace(
+    _SFT2_R9,
+    name="mochi-sft2-rl-r12",
+    recipe=_SFT2_R12_RECIPE,
+    rack_recipes={_SFT2_R9_RACKS: _SFT2_R12_RECIPE},
+)
+
 
 _RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"
 _RL_ABLATIONS_MOCHI_DEFAULT = _mochi_agentic_preset(
@@ -632,6 +669,7 @@ MOCHI = ModelPresets(
     presets=(
         _BIG_MOCHI,
         _SFT2_R9,
+        _SFT2_R12,
         _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,

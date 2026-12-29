@@ -316,7 +316,8 @@ class PromptLoader:
         for family, order in self._family_orders.items():
             if family in saved_families:
                 order.load_state_dict(saved_families[family])
-        self._retries = collections.deque(state.retries)
+        # Bind saved retry identities to the current dataset's lowered prompt and runtime limits.
+        self._retries = collections.deque(self._offer(self._uid_rows[prompt["uid"]]) for prompt in state.retries)
 
     def _log_name(self, uid: str) -> str:
         label = self._dataset.label(self._uid_rows[uid])

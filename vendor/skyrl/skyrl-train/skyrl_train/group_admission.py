@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Mapping, Protocol, Sequence
+from typing import Literal, Mapping, Protocol, Sequence
 
 import numpy as np
 from loguru import logger
@@ -53,12 +53,16 @@ class GroupAdmissionStalledError(RuntimeError):
     """Admission made no progress before its shared deadline."""
 
 
-def admission_stall_timeout(*, recent_step_times: Sequence[float], timeout_override: float | None) -> float:
+def admission_stall_timeout(
+    *, recent_step_times: Sequence[float], timeout_override: float | Literal["disabled"] | None
+) -> float | None:
     """Seconds admission may go without progress before training fails.
 
-    An explicit override is returned unchanged. Otherwise the deadline is a multiple of the recent median step
-    time, at least 10 minutes; before any step has been timed, it is 30 minutes.
+    A numeric override sets the deadline. ``disabled`` leaves the wait open. The default uses a multiple of the recent
+    median step time with a 10-minute floor and starts at 30 minutes.
     """
+    if timeout_override == "disabled":
+        return None
     if timeout_override is not None:
         if timeout_override <= 0:
             raise ValueError(f"group admission stall_timeout must be positive, got {timeout_override}")

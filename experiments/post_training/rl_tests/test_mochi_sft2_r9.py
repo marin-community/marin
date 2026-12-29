@@ -16,6 +16,7 @@ from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, _canonical_task_prompt
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.rollouts.buffer import RolloutBuffer, RolloutBufferConfig
+from skyrl_train.rollouts.loader import PromptLoader, PromptLoaderState, SeededPasses
 from skyrl_train.task_error_handling import ErrorHandlingConfig, effective_failure_treatment
 
 from experiments.post_training.mochi_rl import MOCHI
@@ -49,6 +50,7 @@ def test_r9_scales_checkpoint_compatible_training_without_resizing_rollouts(pres
     assert new_workers.placement == "spread"
 
 
+@pytest.mark.parametrize(("preset_name", "attempt_timeout"), [("mochi-sft2-rl-r9", 9000), ("mochi-sft2-rl-r12", 1800)])
 @pytest.mark.parametrize(
     ("family", "dataset"),
     [
@@ -60,7 +62,8 @@ def test_r9_scales_checkpoint_compatible_training_without_resizing_rollouts(pres
         ("systemverilog", "AI-Institute-BSC/SystemVerilog-RL-12k"),
     ],
 )
-def test_r9_canonical_trial_has_one_fail_closed_deadline(preset, family, dataset):
+def test_canonical_trial_has_one_fail_closed_deadline(preset_name, attempt_timeout, family, dataset):
+    preset = MOCHI.by_name[preset_name]
     defaults = get_default_config()
     OmegaConf.set_struct(defaults, False)
     composed = OmegaConf.merge(defaults, preset.recipe.config.to_skyrl())
@@ -76,7 +79,7 @@ def test_r9_canonical_trial_has_one_fail_closed_deadline(preset, family, dataset
     worker_overrides.pop("max_tokens", None)
     limits = spec.limits.model_copy(update=worker_overrides)
 
-    assert limits.attempt_timeout == 9000
+    assert limits.attempt_timeout == attempt_timeout
     assert limits.model_turn_timeout is None
     assert limits.tool_turn_timeout is None
     assert limits.total_turn_timeout is None
@@ -90,6 +93,42 @@ def test_r9_canonical_trial_has_one_fail_closed_deadline(preset, family, dataset
     assert effective_failure_treatment(TRIAL_TIMEOUT_ERROR, handling) is ErrorTreatment.ZERO
     timeout = ErrorIdentity(exception_type=TRIAL_TIMEOUT_ERROR, retry_disposition=RetryDisposition.TRANSIENT)
     assert retry_delay(timeout, RetrySettings.model_validate(sessions["retry"]), 0) is None
+
+
+def test_resume_relowers_saved_prompts_with_current_trial_limits():
+    task = arithmetic_task()
+
+    def lowered(preset_name):
+        preset = MOCHI.by_name[preset_name]
+        defaults = get_default_config()
+        OmegaConf.set_struct(defaults, False)
+        config = OmegaConf.merge(defaults, preset.recipe.config.to_skyrl())
+        sessions = OmegaConf.to_container(config.environment.task_sessions, resolve=True)
+        prompt = _canonical_task_prompt(
+            {FAMILY_COLUMN: "polaris", TASK_SPEC_COLUMN: task.model_dump_json()}, 0, environment_configs=sessions
+        )
+        return {"uid": "0", **prompt}
+
+    class Prompts(list):
+        def uid(self, index):
+            return self[index]["uid"]
+
+        def collate_fn(self, rows):
+            return rows
+
+    old_prompt = lowered("mochi-sft2-rl-r9")
+    loader = PromptLoader(
+        Prompts([lowered("mochi-sft2-rl-r12")]),
+        SeededPasses(1, seed=0, shuffle=False),
+        batch_size=1,
+        minimum_pool_size=1,
+        max_stale_retries=1,
+        max_unusable_groups=3,
+    )
+    loader.load_state_dict(PromptLoaderState({"epoch": 0, "position": 0}, [old_prompt]))
+    restored = loader.next_prompt(live=set())
+    assert restored["uid"] == old_prompt["uid"]
+    assert TaskRolloutSpec.from_artifact(restored[TASK_ROLLOUT_COLUMN]).limits.attempt_timeout == 1800
 
 
 @pytest.mark.asyncio
