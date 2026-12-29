@@ -49,6 +49,8 @@ def _transcoded_member(info: zipfile.ZipInfo) -> str:
     try:
         return info.filename.encode("cp437").decode("utf-8")
     except (UnicodeEncodeError, UnicodeDecodeError):
+        # The name was not mangled UTF-8: a name that cp437 cannot encode, or whose bytes are not
+        # UTF-8, is already the spelling zipfile decoded from the archive's cp437 bytes.
         return info.filename
 
 

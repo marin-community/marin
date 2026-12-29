@@ -3,6 +3,7 @@
 
 import csv
 import io
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -129,14 +130,13 @@ def test_ruler_metric_matching_is_case_insensitive():
     assert grade_ruler("string_match_all", ("Worried-Colt",), "WORRIED-COLt").reward == 1.0
 
 
-def test_a_ruler_task_without_references_is_invalid():
-    with pytest.raises(InvalidTask):
-        grade_ruler("string_match_all", (), "anything")
-
-
-def test_an_unknown_ruler_metric_is_invalid():
-    with pytest.raises(InvalidTask):
-        grade_ruler("find_common_words", ("a",), "a")
+@pytest.mark.parametrize(
+    ("metric", "expected", "message"),
+    [("string_match_all", (), "at least one reference"), ("find_common_words", ("a",), "Unknown RULER metric")],
+)
+def test_grading_rejects_a_task_it_cannot_score(metric, expected, message):
+    with pytest.raises(InvalidTask, match=message):
+        grade_ruler(metric, expected, "anything")
 
 
 def aa_lcr_archive(path: Path, documents: dict[str, dict[str, str]]) -> None:
@@ -188,18 +188,18 @@ def test_archive_member_names_are_transcoded_and_grouped_by_set(tmp_path):
 
 
 def test_document_matching_normalizes_precomposed_and_decomposed_names(tmp_path):
-    """The archive stores one name as ``s`` plus a combining cedilla; the CSV stores ``ş``."""
-    stored = "402813954 Ba\u015fev.txt"
-    published = "402813954 Ba\u015fev.txt".encode().decode("cp437")
+    """The archive stores ``s`` plus a combining cedilla; the CSV stores the precomposed ``ş``."""
+    stored = "402813954 Bas\u0327ev.txt"
+    published = "402813954 Ba\u015fev.txt"
+    assert stored != published
+    assert unicodedata.normalize("NFC", stored) == unicodedata.normalize("NFC", published)
     context = aa_lcr_context(tmp_path, {"legal_eu_ai": {stored: "text"}})
     csv_path = tmp_path / "AA-LCR_Dataset.csv"
-    write_csv(csv_path, [aa_lcr_row(data_source_filenames="402813954 Ba\u015fev.txt")])
+    write_csv(csv_path, [aa_lcr_row(data_source_filenames=published)])
 
     rows = list(read_aa_lcr(StoragePath(str(csv_path)), context))
 
-    assert rows[0]["documents"] == [("402813954 Ba\u015fev.txt", "text")]
-    # The archive member is the decomposed spelling; both normalize to the published name.
-    assert published != stored
+    assert rows[0]["documents"] == [(published, "text")]
 
 
 def test_reader_pairs_each_question_with_its_declared_documents(tmp_path):
@@ -216,30 +216,24 @@ def test_reader_pairs_each_question_with_its_declared_documents(tmp_path):
     assert rows[0]["category"] == "Legal"
 
 
-def test_reader_rejects_a_question_naming_a_missing_document(tmp_path):
-    context = aa_lcr_context(tmp_path, {"legal_eu_ai": {"The-AI-Act.txt": "Article 99 caps fines."}})
+@pytest.mark.parametrize(
+    ("documents", "row", "message"),
+    [
+        ({"legal_eu_ai": {"The-AI-Act.txt": "Article 99 caps fines."}}, {}, "absent from legal_eu_ai"),
+        ({"other_set": {"The-AI-Act.txt": "text"}}, {}, "unknown document set"),
+        (
+            {"legal_eu_ai": {"The-AI-Act.txt": "a", "notes.txt": "b"}},
+            {"input_tokens": "1048576"},
+            "reserved context window",
+        ),
+    ],
+)
+def test_reader_rejects_a_row_the_pinned_archive_cannot_serve(tmp_path, documents, row, message):
+    context = aa_lcr_context(tmp_path, documents)
     csv_path = tmp_path / "AA-LCR_Dataset.csv"
-    write_csv(csv_path, [aa_lcr_row()])
+    write_csv(csv_path, [aa_lcr_row(**row)])
 
-    with pytest.raises(ValueError, match="absent from legal_eu_ai"):
-        list(read_aa_lcr(StoragePath(str(csv_path)), context))
-
-
-def test_reader_rejects_an_unknown_document_set(tmp_path):
-    context = aa_lcr_context(tmp_path, {"other_set": {"The-AI-Act.txt": "text"}})
-    csv_path = tmp_path / "AA-LCR_Dataset.csv"
-    write_csv(csv_path, [aa_lcr_row()])
-
-    with pytest.raises(ValueError, match="unknown document set"):
-        list(read_aa_lcr(StoragePath(str(csv_path)), context))
-
-
-def test_reader_rejects_a_set_beyond_the_reserved_context_window(tmp_path):
-    context = aa_lcr_context(tmp_path, {"legal_eu_ai": {"The-AI-Act.txt": "a", "notes.txt": "b"}})
-    csv_path = tmp_path / "AA-LCR_Dataset.csv"
-    write_csv(csv_path, [aa_lcr_row(input_tokens="1048576")])
-
-    with pytest.raises(ValueError, match="reserved context window"):
+    with pytest.raises(ValueError, match=message):
         list(read_aa_lcr(StoragePath(str(csv_path)), context))
 
 
@@ -326,6 +320,10 @@ def test_ruler_conversion_keeps_the_haystack_out_of_task_evidence():
 
     assert task.context.events[0].content == "A variable is set to 1234. Answer:"
     assert task.labels["ruler.task"] == "vt"
+    # The haystack is the prompt, not a task resource: only the reference answers are evidence.
+    evidence = str(source_evidence(task))
+    assert "A variable is set to 1234." not in evidence
+    assert LLAMA_USER not in evidence
 
 
 def test_zip_without_documents_is_rejected(tmp_path):
@@ -337,12 +335,13 @@ def test_zip_without_documents_is_rejected(tmp_path):
         documents_by_set(StoragePath(str(path)))
 
 
-def test_zip_member_reading_is_safe_for_untranscodable_names(tmp_path):
+def test_zip_member_reading_keeps_a_name_that_is_not_mangled_utf8(tmp_path):
+    """``café.txt`` is stored as cp437 bytes, so transcoding back to UTF-8 fails and the name stands."""
     path = tmp_path / "docs.zip"
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("lcr/Legal/set_a/notes.txt", "text")
+        archive.writestr("lcr/Legal/set_a/caf\u00e9.txt", "text")
 
-    assert documents_by_set(StoragePath(str(path))) == {"set_a": {"notes.txt": "text"}}
+    assert documents_by_set(StoragePath(str(path))) == {"set_a": {"caf\u00e9.txt": "text"}}
 
 
 def test_csv_reader_uses_utf8_text(tmp_path):

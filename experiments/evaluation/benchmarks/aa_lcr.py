@@ -29,6 +29,7 @@ from taskcompendium.evaluation.spec import (
 )
 from taskcompendium.importers.aa_lcr import (
     ARCHIVE_FILENAME,
+    MAX_EXPECTED_INPUT_TOKENS,
     aa_lcr_item,
     convert_aa_lcr,
     read_aa_lcr,
@@ -50,9 +51,9 @@ AA_LCR_DOCUMENTS_URL = (
 )
 VERSION = "2026.12.22"
 # Every question carries a ~100k-token document set. The pinned CSV's largest ``input_tokens`` is
-# 114,563, so a 131,072 window fits every item with room for a short answer, and the benchmark stays
-# available to a 128k-served model rather than only to a 262k one.
-AA_LCR_CONTEXT_WINDOW = 131_072
+# 114,563, so fit that bound and the benchmark stays available to a 128k-served model rather than
+# only to a 262k one. The reader rejects any row over the same bound.
+AA_LCR_CONTEXT_WINDOW = MAX_EXPECTED_INPUT_TOKENS
 
 
 def aa_lcr_source() -> RlDataSource[EvaluationCorpusRecipe]:

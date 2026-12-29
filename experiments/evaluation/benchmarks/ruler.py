@@ -32,7 +32,15 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.importers.evalchemy.grader import scorer_revision
-from taskcompendium.importers.ruler import RULER_METRICS, convert_ruler, read_ruler, ruler_item
+from taskcompendium.importers.ruler import (
+    LENGTH_SUFFIX_TOKENS,
+    RULER_LENGTH_LABEL,
+    RULER_METRICS,
+    RULER_TASK_LABEL,
+    convert_ruler,
+    read_ruler,
+    ruler_item,
+)
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.models import IntendedUse
 
@@ -45,12 +53,12 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 RULER_REVISION = "5da49e4000224d3289ffb14fc32cbd20211765ed"
 RULER_TASKS = tuple(RULER_METRICS)
 RULER_LENGTHS = ("32k", "64k", "128k", "256k")
-RULER_LENGTH_TOKENS = {"32k": 32_768, "64k": 65_536, "128k": 131_072, "256k": 262_144}
+RULER_LENGTH_TOKENS = {length: LENGTH_SUFFIX_TOKENS[length] for length in RULER_LENGTHS}
 RULER_CONTEXT_WINDOW = 262_144
 RULER_RESOURCE_BYTES = 64 * 1024 * 1024
 VERSION = "2026.12.22"
-# The rendered rows pin one shard per task and length. A 256k reply cap keeps a looping model from
-# burning the whole budget on one haystack read.
+# The rendered rows pin one shard per task and length. A 512-token reply cap keeps a looping model
+# from spending the whole window re-reading its haystack.
 RULER_SAMPLING = Sampling(
     temperature=0.0,
     top_p=None,
@@ -70,7 +78,7 @@ def ruler_cohort(lengths: tuple[str, ...] = RULER_LENGTHS) -> CohortPolicy:
     return CohortPolicy(
         groups=tuple(
             TaskGroup(
-                labels={"ruler.task": task, "ruler.length": str(RULER_LENGTH_TOKENS[length])},
+                labels={RULER_TASK_LABEL: task, RULER_LENGTH_LABEL: str(RULER_LENGTH_TOKENS[length])},
                 minimum_context=RULER_LENGTH_TOKENS[length],
             )
             for length in lengths

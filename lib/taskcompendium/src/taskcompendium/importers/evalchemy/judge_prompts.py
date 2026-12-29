@@ -489,7 +489,11 @@ Reply as JSON, with a verdict of CORRECT or INCORRECT."""
 
 
 def aa_lcr_spec(question: str, answer: str) -> JudgeSpec:
-    """Grade with the publisher's equality checker; the judge sees the whole response."""
+    """Grade with the publisher's equality checker over the answer the reply commits to.
+
+    The candidate is the response's final answer, not its reasoning: the prompt tells the model to
+    reason first and end with a ``Final answer:`` line, and the checker grades that commitment.
+    """
     return JudgeSpec(
         question=question,
         references=(answer,),

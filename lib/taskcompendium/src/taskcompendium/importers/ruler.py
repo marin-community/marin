@@ -4,9 +4,11 @@
 """RULER synthetic tasks from a pinned rendered set, decoded into chat tasks.
 
 The upstream project (NVIDIA/RULER, Apache-2.0) publishes generators, not data, and the rendered
-rows it produces are chat-templated with llama-3 headers. ``read_ruler`` strips that template so
-the prompt bytes are RULER's own input: the haystack, the question and the task's answer prefix,
-with the boilerplate system block removed.
+rows it produces are chat-templated with llama-3 headers. The upstream project does not publish
+data, only generators; the pinned release renders its 13 tasks at nine target lengths. Those rows
+carry a llama-3 chat wrapper, which the conversion strips through ``ruler_prompt`` so the prompt
+bytes are RULER's own input: the haystack, the question and the task's answer prefix, with the
+boilerplate system block removed.
 
 ``RULER_METRICS`` is the upstream ``scripts/eval/synthetic/constants.py`` mapping (Apache-2.0):
 NIAH, variable tracking and both word-extraction tasks score ``string_match_all`` — the fraction of
@@ -24,12 +26,13 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
+from taskcompendium.importers.evalchemy.scorers.long_context import STRING_MATCH_ALL, STRING_MATCH_PART
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
-STRING_MATCH_ALL = "string_match_all"
-STRING_MATCH_PART = "string_match_part"
+RULER_TASK_LABEL = "ruler.task"
+RULER_LENGTH_LABEL = "ruler.length"
 RULER_METRICS = {
     "niah_single_1": STRING_MATCH_ALL,
     "niah_single_2": STRING_MATCH_ALL,
@@ -87,7 +90,7 @@ def ruler_prompt(rendered: str) -> str:
 
 def config_of(path: StoragePath) -> tuple[str, int]:
     """Split a rendered config directory, such as ``niah_single_1_32k``, into task and length."""
-    name = str(path).rstrip("/").split("/")[-2]
+    name = path.parent.name
     task, _, suffix = name.rpartition("_")
     if task not in RULER_METRICS or suffix not in LENGTH_SUFFIX_TOKENS:
         raise ValueError(f"Unexpected RULER config directory: {name}")
@@ -131,8 +134,8 @@ def convert_ruler(row: RawRow, context: ConversionContext) -> TaskSpec:
         update={
             "tags": ("eval", "benchmark:RULER", "long-context", "synthetic"),
             "labels": {
-                "ruler.task": data["task"],
-                "ruler.length": str(data["length"]),
+                RULER_TASK_LABEL: data["task"],
+                RULER_LENGTH_LABEL: str(data["length"]),
                 "ruler.source_index": str(data["source_index"]),
             },
         }
@@ -143,5 +146,5 @@ def ruler_item(task: TaskSpec) -> EvaluationItem:
     """Per-task and overall scores: RULER's headline is the mean over its tasks."""
     labels = task.labels
     return chat_item(task, response_selection="final_only").model_copy(
-        update={"groups": {"task": labels["ruler.task"], "length": labels["ruler.length"]}}
+        update={"groups": {"task": labels[RULER_TASK_LABEL], "length": labels[RULER_LENGTH_LABEL]}}
     )
