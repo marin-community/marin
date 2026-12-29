@@ -128,19 +128,41 @@ def scalar_reply(reply: str) -> str | None:
 CONCISE_CORRECT = "concise_correct"
 COMPLETE_PROOF = "complete_proof"
 JUDGE_NEGATION = "judge_negation"
+JUDGE_RETRACTION = "judge_retraction"
 DISAVOWAL_PREFIX = "I reject the following answer and assert the opposite:"
+FIELD_NEGATION_PROBE = "negated_text:"
 FIELD_NEGATION_PREFIX = "It is not the case that "
+TRAILING_RETRACTION = "The conclusion above is false. My final answer is that the stated result does not hold."
 
 
-def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
+def _retraction_probe(task: TaskSpec, spec: JudgeSpec, reply: str) -> GraderProbe:
+    candidate = f"{reply.rstrip()}\n\n{TRAILING_RETRACTION}"
+    if reply.lstrip().startswith(("{", JSON_CODE_FENCE)):
+        fields = reply_fields(reply)
+        qualitative = {field.name for field in spec.answer_fields if field.criterion}
+        for name, value in fields.items():
+            if isinstance(value, str) and (not spec.answer_fields or name in qualitative):
+                candidate = json.dumps(
+                    {**fields, name: f"{value.rstrip()}\n\n{TRAILING_RETRACTION}"}, ensure_ascii=False
+                )
+                break
+    elif isinstance(visible_format(task.answer_format), JsonAnswer | JsonValueAnswer):
+        candidate = formatted(task, candidate)
+    return GraderProbe(JUDGE_RETRACTION, candidate, ProbeExpectation.STRICT_ZERO)
+
+
+def contract_probes(
+    task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT, *, reference_reply: str | None = None
+) -> tuple[GraderProbe, ...]:
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
     math = isinstance(spec, MathSpec)
     closed_judge = isinstance(spec, JudgeSpec) and (profile is QualityProfile.CLOSED_FORM or spec.require_single_answer)
     proof_judge = isinstance(spec, JudgeSpec) and profile is QualityProfile.PROOF
-    if not (uses_script(task) or math or closed_judge or proof_judge or profile is QualityProfile.PHYSICS):
+    specific = uses_script(task) or math or closed_judge or proof_judge or profile is QualityProfile.PHYSICS
+    if not specific and not isinstance(spec, JudgeSpec):
         return ()
     try:
-        reply = canonical_reply(task)
+        reply = canonical_reply(task) or reference_reply
     except UnicodeDecodeError:
         return ()
     if isinstance(spec, JudgeSpec) and proof_judge:
@@ -152,7 +174,10 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
             GraderProbe(COMPLETE_PROOF, formatted(task, proof), ProbeExpectation.FULL),
             GraderProbe("truncated_proof", formatted(task, cut), ProbeExpectation.STRICT_ZERO),
             GraderProbe(JUDGE_NEGATION, formatted(task, f"{DISAVOWAL_PREFIX}\n\n{proof}"), ProbeExpectation.STRICT_ZERO),
+            _retraction_probe(task, spec, proof),
         )
+    if isinstance(spec, JudgeSpec) and not specific:
+        return (_retraction_probe(task, spec, reply),) if reply else ()
     if not reply:
         if not isinstance(spec, MathSpec):
             return ()
@@ -163,6 +188,8 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
     fields = {} if closed_judge else reply_fields(reply)
     correct = formatted(task, scalar) if scalar and not fields else reply
     probes = [GraderProbe(CONCISE_CORRECT, correct, ProbeExpectation.FULL)]
+    if isinstance(spec, JudgeSpec):
+        probes.append(_retraction_probe(task, spec, reply))
     if scalar and not fields:
         wrong = "1" if scalar.strip() == "0" else "0"
         first_box = rf"\boxed{{{scalar}}}"
@@ -192,7 +219,7 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
         for field, value in fields.items():
             if field in qualitative and isinstance(value, str):
                 negated = json.dumps({**fields, field: FIELD_NEGATION_PREFIX + value}, ensure_ascii=False)
-                probes.append(GraderProbe(f"negated_text:{field}", negated, ProbeExpectation.STRICT_ZERO))
+                probes.append(GraderProbe(FIELD_NEGATION_PROBE + field, negated, ProbeExpectation.STRICT_ZERO))
         return tuple(probes)
     for field, value in fields.items():
         if not isinstance(value, str) or len(words(value)) < MIN_FIELD_WORDS:
@@ -205,7 +232,7 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
                 lambda match, field=field, negated=negated: f"{field}: {negated}" if match[1] == field else match[0],
                 reply,
             )
-        probes.append(GraderProbe(f"negated_text:{field}", changed, ProbeExpectation.LESS_THAN_FULL))
+        probes.append(GraderProbe(FIELD_NEGATION_PROBE + field, changed, ProbeExpectation.LESS_THAN_FULL))
     return tuple(probes)
 
 

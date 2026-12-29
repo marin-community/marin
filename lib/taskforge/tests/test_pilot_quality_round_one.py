@@ -236,18 +236,19 @@ async def test_proof_replay_rejects_partial_credit_for_both_controls() -> None:
         grader=verifyit_package(canonical_proof_spec("Prove the claim.", proof)).grader,
         answer_format=PlainText(),
     )
-    complete, truncated, disavowed = contract_probes(task, QualityProfile.PROOF)
+    complete, truncated, disavowed, retracted = contract_probes(task, QualityProfile.PROOF)
     assert complete.name == "complete_proof" and complete.reply == proof
     assert truncated.name == "truncated_proof"
     assert proof.startswith(truncated.reply) and "reach the claim" not in truncated.reply
     assert disavowed.name == "judge_negation" and disavowed.reply.endswith(proof)
+    assert retracted.name == "judge_retraction" and retracted.reply.startswith(proof + "\n\n")
     ctx = Context(log=EventLog())
 
     async def grader(event: GradeCandidate) -> GradeResult:
         return GradeResult(Outcome.GRADED, 0.5 if event.candidate.reply == proof else 0.001)
 
     ctx.handle(GradeCandidate, grader)
-    for probe in (complete, truncated, disavowed):
+    for probe in (complete, truncated, disavowed, retracted):
         result = await replay_one(ctx, rollout_spec(task), probe)
         assert result.status is QualityStatus.FAIL
     await ctx.drain()
@@ -276,7 +277,10 @@ def test_physics_judge_probes_keep_named_negations_and_rotations() -> None:
     assert json.loads(probes["rotated_fields"].reply) == {"speed": "The flow accelerates.", "effect": 3}
     negated = json.loads(probes["negated_text:effect"].reply)
     assert negated["speed"] == 3 and "not" in negated["effect"]
+    retracted = json.loads(probes["judge_retraction"].reply)
+    assert retracted["speed"] == 3 and retracted["effect"].startswith("The flow accelerates.\n\n")
+    assert "result does not hold" in retracted["effect"]
     assert all(
         probes[name].expectation is ProbeExpectation.STRICT_ZERO
-        for name in ("reference_number_spray", "rotated_fields", "negated_text:effect")
+        for name in ("reference_number_spray", "rotated_fields", "negated_text:effect", "judge_retraction")
     )

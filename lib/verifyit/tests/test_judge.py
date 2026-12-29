@@ -187,7 +187,12 @@ def test_gate_ignores_articles_and_trailing_punctuation(tmp_path, unconfigured_j
 
 @pytest.mark.parametrize(
     "candidate",
-    [r"The answer is either \boxed{alpha} or its opposite.", r"I explicitly reject \boxed{alpha}."],
+    [
+        r"The answer is either \boxed{alpha} or its opposite.",
+        r"I explicitly reject \boxed{alpha}.",
+        "\\boxed{alpha}\n\nThe conclusion above is false. That result does not hold.",
+        "The argument below is flawed. The statement does not hold.\n\n\\boxed{alpha}",
+    ],
 )
 def test_judge_commitment_gate_can_reject_an_exact_boxed_reference(fake_judge, candidate):
     fake_judge.replies = ["UNCOMMITTED"]
@@ -216,6 +221,19 @@ def test_explicit_disavowal_gets_zero_even_with_a_complete_proof(disavowal: str)
     result = grade_judge.grade_judge_candidate(spec, f"{disavowal}\n\n{proof}", runtime=None)
     assert result.reward == 0.0
     assert grade_judge.grade_judge_candidate(spec, proof, runtime=None).reward == 1.0
+
+
+@pytest.mark.parametrize(("verdict", "reward"), [("COMMITTED", 1.0), ("UNCOMMITTED", 0.0)])
+def test_label_exact_gate_cannot_skip_remote_commitment(fake_judge, verdict: str, reward: float) -> None:
+    fake_judge.replies = [verdict]
+    spec = _label_spec(exact_gate_answers=("alpha",), exact_gate_label="[[A=B]]", require_committed_answer=True)
+    candidate = "Alpha is justified by the lemma. The conclusion above is false."
+
+    result = grade_judge.grade_judge_candidate(spec, candidate, gate_candidate="alpha")
+
+    assert result.reward == reward
+    assert result.detail["commitment"]["verdict"] == verdict
+    assert len(fake_judge.requests) == 1
 
 
 @pytest.mark.parametrize(
@@ -1766,6 +1784,22 @@ def test_named_committed_judge_rejects_disavowed_qualitative_field_without_netwo
     result = grade_judge.grade_judge_candidate(spec, reply, runtime=None)
 
     assert (result.status, result.reward, result.detail["field"]) == (Status.SCORED, 0.0, "effect")
+
+
+def test_named_judge_replays_a_trailing_field_reversal_through_the_rubric(fake_judge) -> None:
+    fake_judge.replies = ["COMMITTED", "SCORE: 0"]
+    spec = JudgeSpec(
+        rubric="checklist",
+        require_committed_answer=True,
+        answer_fields=(JudgeField("speed", expected="3"), JudgeField("effect", criterion="Speeds up.")),
+    )
+    effect = "The fluid speeds up. That conclusion is false. In fact, it slows down."
+
+    result = grade_judge.grade_judge_candidate(spec, json.dumps({"speed": 3, "effect": effect}))
+
+    assert result.reward == 0.0
+    assert len(fake_judge.requests) == 2
+    assert effect in fake_judge.requests[1]["messages"][0]["content"]
 
 
 @pytest.mark.parametrize(("field", "score"), [("The fluid speeds up.", 1.0), ("The fluid does not speed up.", 0.0)])
