@@ -55,6 +55,7 @@ from rolloutengine.models import (
     ModelTurn,
     RolloutContractError,
     CLEANUP_ERRORS_DIAGNOSTIC,
+    SETUP_COMPLETED_METRIC,
     RolloutOperation,
     TaskRolloutSpec,
 )
@@ -302,6 +303,13 @@ def _interruption_identity(interruption: GradedRolloutInterrupted) -> ErrorIdent
         else provider_failure.model_copy(update={"operation": operation})
     )
     exception_type, diagnostics = _failure_diagnostics(error, interruption)
+    cause_type = failure.cause_type or (failure.exception_type if exception_type != failure.exception_type else None)
+    if exception_type == TRIAL_TIMEOUT_ERROR and interruption.rollout.metrics.get(SETUP_COMPLETED_METRIC) == 0:
+        # Charge the trial clock as a startup failure when the agent never got a machine.
+        # Keep the clock as the cause so retry exclusions still apply.
+        exception_type = ENVIRONMENT_START_TIMEOUT_ERROR
+        operation = RolloutOperation.START.value
+        cause_type = TRIAL_TIMEOUT_ERROR
     disposition = failure.retry_disposition
     if disposition is not RetryDisposition.PERMANENT and isinstance(error, TimeoutError):
         disposition = retry_disposition_from_record(exception_type, None, failure.provider_status_code)
@@ -310,8 +318,8 @@ def _interruption_identity(interruption: GradedRolloutInterrupted) -> ErrorIdent
             "exception_type": exception_type,
             "category": error_category(exception_type, categories=ERROR_CATEGORIES),
             "diagnostics": diagnostics,
-            "cause_type": failure.cause_type
-            or (failure.exception_type if exception_type != failure.exception_type else None),
+            "cause_type": cause_type,
+            "operation": operation,
             "retry_disposition": disposition,
         }
     )
@@ -352,7 +360,7 @@ def _failed_rollout(
     if isinstance(error, MachineOperationFailed) and error.__cause__ is not None:
         cause = error.__cause__
         detail = f"{exception_type} ({type(cause).__name__}: {redact_string(str(cause))})"
-    logger.warning("Task {} interrupted during {}: {}", task.id, interruption.operation, detail)
+    logger.warning("Task {} interrupted during {}: {}", task.id, failure.operation, detail)
     return replace(
         rollout,
         grade=grade,
