@@ -61,6 +61,7 @@ from levanter.compat.hf_generation_config import (
     GENERATION_CONFIG_FILENAME,
     GenerationConfigDict,
     export_generation_config,
+    validate_generation_config_eos,
     write_generation_config,
 )
 from levanter.field_dtype_overrides import FieldDtypes, cast_with_field_dtypes, sorted_field_dtypes
@@ -1429,36 +1430,53 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         Shard and metadata writer failures propagate to every process through matched collectives.
         """
 
-        def save_extra_metadata(local_path: str) -> None:
-            if save_tokenizer and self.tokenizer is not None:
-                _save_tokenizer_pretrained(self.tokenizer, local_path, chat_template=chat_template)
-            if save_feature_extractor and self.feature_extractor is not None:
-                self.feature_extractor.save_pretrained(local_path)
+        hf_config_dict = self._build_hf_config_dict(model)
+
+        def resolve_generation_config() -> GenerationConfigDict:
             preserved_generation_config = generation_config
             if preserved_generation_config is None:
                 preserved_generation_config = self._load_reference_generation_config()
             if self.tokenizer is None:
                 if preserved_generation_config is None:
-                    logger.warning(
-                        "No tokenizer or reference generation config; not writing %s", GENERATION_CONFIG_FILENAME
-                    )
-                else:
-                    write_generation_config(local_path, preserved_generation_config)
-            else:
-                shipped_template = chat_template if chat_template is not None else self.tokenizer.chat_template
-                completed = export_generation_config(
-                    self.tokenizer,
-                    chat_template=shipped_template,
-                    explicit=preserved_generation_config,
-                    sampling_defaults=generation_config_defaults,
-                )
-                logger.info("Writing %s: %s", GENERATION_CONFIG_FILENAME, completed)
-                write_generation_config(local_path, completed)
+                    if hf_config_dict.get("eos_token_id") is None:
+                        raise ValueError(
+                            f"Cannot export without {GENERATION_CONFIG_FILENAME}: provide a tokenizer, "
+                            "explicit generation_config with eos_token_id, or a model config with eos_token_id"
+                        )
+                    derived: GenerationConfigDict = {
+                        "eos_token_id": validate_generation_config_eos(hf_config_dict, vocab_size=model.Vocab.size)
+                    }
+                    if hf_config_dict.get("bos_token_id") is not None:
+                        derived["bos_token_id"] = hf_config_dict["bos_token_id"]
+                    if generation_config_defaults:
+                        for key, value in generation_config_defaults.items():
+                            derived.setdefault(key, value)
+                    return derived
+                validate_generation_config_eos(preserved_generation_config, vocab_size=model.Vocab.size)
+                return dict(preserved_generation_config)
+            shipped_template = chat_template if chat_template is not None else self.tokenizer.chat_template
+            return export_generation_config(
+                self.tokenizer,
+                chat_template=shipped_template,
+                explicit=preserved_generation_config,
+                sampling_defaults=generation_config_defaults,
+            )
+
+        resolved_generation_config = run_on_export_writer(resolve_generation_config)
+
+        def save_extra_metadata(local_path: str) -> None:
+            if save_tokenizer and self.tokenizer is not None:
+                _save_tokenizer_pretrained(self.tokenizer, local_path, chat_template=chat_template)
+            if save_feature_extractor and self.feature_extractor is not None:
+                self.feature_extractor.save_pretrained(local_path)
+            assert resolved_generation_config is not None
+            logger.info("Writing %s: %s", GENERATION_CONFIG_FILENAME, resolved_generation_config)
+            write_generation_config(local_path, resolved_generation_config)
 
         self._save_pretrained(
             model,
             path,
-            self._build_hf_config_dict(model),
+            hf_config_dict,
             upload_to_hf=upload_to_hf,
             save_reference_code=save_reference_code,
             max_shard_size=max_shard_size,

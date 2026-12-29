@@ -20,7 +20,7 @@ from levanter.compat.hf_checkpoints import (
     build_generation_config,
     save_hf_checkpoint_callback,
 )
-from levanter.compat.hf_generation_config import export_generation_config
+from levanter.compat.hf_generation_config import export_generation_config, write_generation_config
 
 QWEN_STYLE_TEMPLATE = "{% for m in messages %}<|im_start|>{{ m['content'] }}<|im_end|>{% endfor %}"
 SAMPLING_DEFAULTS = {"do_sample": True, "temperature": 0.6, "top_p": 0.95}
@@ -105,13 +105,41 @@ def test_export_generation_config_keeps_greedy_sampling():
         sampling_defaults=SAMPLING_DEFAULTS,
     )
 
-    assert config == {"do_sample": False, "eos_token_id": [7], "bos_token_id": 1}
+    assert config == {"do_sample": False, "eos_token_id": [5, 6, 7], "bos_token_id": 1}
 
 
 def test_export_generation_config_requires_caller_sampling_policy():
     config = export_generation_config(_FakeTokenizer(eos_token_id=7), chat_template=None)
 
-    assert config == {"eos_token_id": [7], "bos_token_id": 1}
+    assert config == {"eos_token_id": [5, 6, 7], "bos_token_id": 1}
+
+
+def test_export_generation_config_base_export_includes_llama3_turn_stop_tokens():
+    class _Llama3BaseTokenizer(_FakeTokenizer):
+        def get_vocab(self) -> dict[str, int]:
+            return {"<|begin_of_text|>": 128000, "<|end_of_text|>": 128001, "<|eom_id|>": 128008, "<|eot_id|>": 128009}
+
+    config = export_generation_config(
+        _Llama3BaseTokenizer(vocab_size=128256, eos_token_id=128001, bos_token_id=128000),
+        chat_template=None,
+    )
+
+    assert config == {"bos_token_id": 128000, "eos_token_id": [128001, 128008, 128009]}
+
+
+def test_export_and_write_generation_config_reject_missing_eos_token_id(tmp_path):
+    class _NoEosTokenizer(_FakeTokenizer):
+        def get_vocab(self) -> dict[str, int]:
+            return {"hello": 0, "world": 1}
+
+    with pytest.raises(ValueError, match="eos_token_id"):
+        export_generation_config(_NoEosTokenizer(eos_token_id=None), chat_template=None)
+
+    with pytest.raises(ValueError, match="eos_token_id"):
+        write_generation_config(str(tmp_path), {"temperature": 0.6})
+
+    with pytest.raises(ValueError, match="eos_token_id"):
+        write_generation_config(str(tmp_path), {"eos_token_id": []})
 
 
 class _CapturingConverter:

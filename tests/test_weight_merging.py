@@ -95,6 +95,7 @@ def test_checkpoint_merge_handles_different_sharding_and_publishes_verified_mani
     for folder in (anchor_dir, donor_dir):
         folder.mkdir()
         (folder / "config.json").write_text('{"model_type":"fixture"}')
+        (folder / "generation_config.json").write_text('{"eos_token_id":[2,3]}')
         (folder / "tokenizer_config.json").write_text('{"eos_token":"end"}')
     anchor_weights = {"a": torch.tensor([1.0, 2.0]), "b": torch.tensor([[3.0]])}
     donor_weights = {"a": torch.tensor([5.0, 6.0]), "b": torch.tensor([[7.0]])}
@@ -163,6 +164,7 @@ def test_checkpoint_row_merges_preserve_other_experts_and_router(tmp_path):
             json.dumps({"weight_map": {name: "weights.safetensors" for name in tensors}})
         )
         (folder / "config.json").write_text('{"model_type":"fixture"}')
+        (folder / "generation_config.json").write_text('{"eos_token_id":[2,3]}')
         sources.append(CheckpointSource(str(folder), str(source_index)))
         weights.append(tensors)
     output = tmp_path / "merged"
@@ -271,6 +273,7 @@ def test_calibrated_checkpoint_round_trip_matches_materialized_updates(tmp_path,
         (folder / "model.safetensors.index.json").write_text(
             json.dumps({"weight_map": {"weight": "weights.safetensors", "fixed": "weights.safetensors"}})
         )
+        (folder / "generation_config.json").write_text('{"eos_token_id":[2]}')
         sources.append(CheckpointSource(str(folder), label))
     if method == "chunks":
         calibration = ChunkMerge({"weight": ((0.25,), (0.75,))}, 1, "trained.json", "fixture")
@@ -307,6 +310,7 @@ def test_invalid_protected_rows_leave_no_partial_checkpoint(tmp_path, shape, row
     (anchor / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {name: "all.safetensors" for name in weights}})
     )
+    (anchor / "generation_config.json").write_text('{"eos_token_id":[2]}')
     output = tmp_path / "output"
     source = CheckpointSource(str(anchor), "revision")
     with pytest.raises(ValueError):
@@ -361,6 +365,7 @@ def test_checkpoint_merge_widens_allowlisted_router_bias_and_records_policy(
         (folder / "model.safetensors.index.json").write_text(
             json.dumps({"weight_map": {key: "weights.safetensors" for key in tensors}})
         )
+        (folder / "generation_config.json").write_text('{"eos_token_id":[2]}')
         sources.append(CheckpointSource(str(folder), label))
     donor_shard = tmp_path / "donor" / "weights.safetensors"
     original_donor_shard = donor_shard.read_bytes()
@@ -409,6 +414,7 @@ def test_checkpoint_merge_rejects_dtype_mismatch_outside_allowlist(tmp_path, key
         folder.mkdir()
         safetensors.torch.save_file({key: torch.ones(256, dtype=dtype)}, folder / "weights.safetensors")
         (folder / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {key: "weights.safetensors"}}))
+        (folder / "generation_config.json").write_text('{"eos_token_id":[2]}')
         sources.append(CheckpointSource(str(folder), label, allowlist if label == "donor" else {}))
     with pytest.raises(ValueError):
         merge_checkpoint(
@@ -431,3 +437,27 @@ def test_checkpoint_reader_rejects_misdeclared_widening_dtype(tmp_path):
 
     with pytest.raises(ValueError):
         CheckpointReader(source).tensor(key)
+
+
+@pytest.mark.parametrize("gen_content", [None, "{}", '{"eos_token_id": []}'])
+def test_checkpoint_merge_rejects_anchor_without_eos_token_id(tmp_path, gen_content):
+    anchor = tmp_path / "anchor"
+    anchor.mkdir()
+    safetensors.torch.save_file({"a": torch.ones(2)}, anchor / "all.safetensors")
+    (anchor / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": "all.safetensors"}}))
+    if gen_content is not None:
+        (anchor / "generation_config.json").write_text(gen_content)
+    output = tmp_path / "output"
+    source = CheckpointSource(str(anchor), "revision")
+    with pytest.raises(ValueError, match="eos_token_id"):
+        merge_checkpoint(
+            source,
+            [source],
+            str(output),
+            MergeParameters(MergeMethod.AVERAGE, (0.5,), 1, 1, 0),
+            code_revision="code-revision",
+            preserve_rows={},
+            tensor_coefficients={},
+            row_overrides={},
+        )
+    assert not output.exists()

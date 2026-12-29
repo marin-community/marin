@@ -12,6 +12,7 @@ from typing import Any
 
 import safetensors.torch
 import torch
+from levanter.compat.hf_generation_config import GENERATION_CONFIG_FILENAME, validate_generation_config_eos
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import prefix_join
 
@@ -128,6 +129,13 @@ def merge_checkpoint(
     overrides merge first-axis slices independently and cannot overlap protected rows.
     """
     readers = [CheckpointReader(source) for source in [anchor, *donors]]
+    anchor_gen_path = prefix_join(readers[0].path, GENERATION_CONFIG_FILENAME)
+    if not readers[0].fs.exists(anchor_gen_path):
+        raise ValueError(
+            f"Anchor checkpoint is missing {GENERATION_CONFIG_FILENAME}; merged exports require eos_token_id: "
+            f"{anchor.path}"
+        )
+    validate_generation_config_eos(json.loads(readers[0].fs.cat_file(anchor_gen_path)))
     names = set(readers[0].weight_map)
     if any(set(reader.weight_map) != names for reader in readers[1:]):
         raise ValueError("Checkpoint tensor keys differ")

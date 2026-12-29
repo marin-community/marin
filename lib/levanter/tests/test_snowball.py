@@ -274,8 +274,15 @@ def test_snowball_export_preserves_banked_weights_and_overwrites_existing_output
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(4))
         expected = to_torch_compatible_state_dict(model)
-        options = dict(save_tokenizer=False, save_reference_code=False, max_shard_size=4096, dtype=jnp.bfloat16)
+        options = dict(
+            save_tokenizer=False,
+            save_reference_code=False,
+            max_shard_size=4096,
+            dtype=jnp.bfloat16,
+            generation_config={"eos_token_id": [2, 3]},
+        )
         converter.save_pretrained(model, str(tmp_path), **options)
+        assert json.loads((tmp_path / "generation_config.json").read_text()) == {"eos_token_id": [2, 3]}
         index = json.loads((tmp_path / "model.safetensors.index.json").read_text())
         tensors = {}
         for filename in set(index["weight_map"].values()):
