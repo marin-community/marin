@@ -57,7 +57,7 @@ def test_candidates_are_eligible_humans_with_history_near_the_changed_code(tmp_p
 
     pulls = {
         1: prior_pull(
-            1, person("author"), review("expert"), review("rjpower"), review("weaverbot"), review("app", kind="Bot")
+            1, person("author"), review("expert"), review("rjpower"), review("expert-agent"), review("app", kind="Bot")
         ),
         2: prior_pull(2, person("expert"), review("outsider"), review("agent-user", inline="🤖 nit")),
         3: prior_pull(3, None, review("neighbor", body="Looks right"), review("rjpower")),

@@ -43,9 +43,8 @@ DEFAULT_BOT_LOGINS = frozenset(
         "claude-review",
         "dependabot",
         "github-actions",
+        "hrl9000",
         "loom-oa-dev",
-        "mcwitt-agent",
-        "ravwojdyla-agent",
         "renovate",
         "weaverbot",
     }
