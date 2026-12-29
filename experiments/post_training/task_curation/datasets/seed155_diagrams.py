@@ -22,9 +22,9 @@ from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.models import (
-    AgentMachine,
     AnswerType,
     ConversationInput,
+    GraderMachine,
     PlainText,
     ResourceGroups,
     ScriptGrader,
@@ -46,7 +46,7 @@ from experiments.post_training.task_curation.datasets.seed155_pin_release import
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-RELEASE_VERSION = "2026.12.26.1"
+RELEASE_VERSION = "2026.12.29.1"
 RESOLVED_AT = "2026-12-26T16:00:00+00:00"
 BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 
@@ -127,7 +127,10 @@ def convert_crawlshark(row: RawRow, _context: ConversionContext) -> TaskSpec | I
         argv=("python3", "-c", CRAWLSHARK_GRADER_SOURCE),
         cwd="/workspace",
         env={"VERIFY_TASK_CONFIG": json.dumps(config, sort_keys=True)},
-        placement=AgentMachine(),
+        # The judge credential must never reach the task machine: an agent can leave a
+        # same-user process behind, and that process can read the grader's environment.
+        # A grader machine receives only the captured ``output_paths``.
+        placement=GraderMachine(environment=docker_environment(CRAWLSHARK_DOCKERFILE)),
         answer_path=None,
         timeout=1800.0,
         judge=svg_vl_judge.judge_spec(task),

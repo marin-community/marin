@@ -44,6 +44,8 @@ JUDGE_BASE_URL = "https://api.together.ai/v1"
 JUDGE_SECRET = "TOGETHER_API_KEY"
 SEED = 20261228
 SAMPLES_PER_TEACHER = 24
+VALID_VOTES = frozenset({"PASS", "FAIL"})
+"""The votes a judge call casts; an unavailable call casts none."""
 REPEAT_ROWS = 32
 REFERENCE_ROWS = 32
 WORKERS = 8
@@ -361,7 +363,7 @@ def summarize(results: list[dict]) -> dict:
     return {
         "answers": len(answers),
         "answers_judged": len(judged),
-        "answers_unavailable": sum(1 for result in results if result["reason"] == "judge_unavailable"),
+        "answers_unavailable": sum(1 for result in answers if result["reason"] == "judge_unavailable"),
         "replay_agreement": sum(1 for result in answers if result["replay"] == result["recorded_pass"]),
         "ink_agreement": sum(
             1
@@ -457,16 +459,24 @@ def stability(rows: list[Row], models: list[str], votes: int, endpoint) -> dict:
             labels[model] = votes_for_model
         report_rows.append({"task_id": row.task_id, "teacher": row.teacher, "labels": labels})
         print("STABILITY_ROW " + json.dumps(report_rows[-1]), flush=True)
-    summary = {
-        model: {
-            "rows": len(report_rows),
-            "unanimous": sum(1 for row in report_rows if len(set(row["labels"][model])) == 1),
+
+    def scored_votes(row: dict, model: str) -> list[str]:
+        """The PASS/FAIL votes for one row; an unavailable call is not a vote."""
+        return [vote for vote in row["labels"][model] if vote in VALID_VOTES]
+
+    summary = {}
+    for model in models:
+        scored = [row for row in report_rows if scored_votes(row, model)]
+        summary[model] = {
+            "rows": len(scored),
+            "unscored": len(report_rows) - len(scored),
+            "unanimous": sum(1 for row in scored if len(set(scored_votes(row, model))) == 1),
             "majority_rate": sum(
-                1 for row in report_rows if collections.Counter(row["labels"][model]).most_common(1)[0][1] * 2 > votes
+                1
+                for row in scored
+                if collections.Counter(scored_votes(row, model)).most_common(1)[0][1] * 2 > len(scored_votes(row, model))
             ),
         }
-        for model in models
-    }
     print("STABILITY_SUMMARY " + json.dumps(summary, indent=1), flush=True)
     return summary
 
