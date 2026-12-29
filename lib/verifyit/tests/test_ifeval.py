@@ -1352,3 +1352,17 @@ def test_fraction_aggregation_round_trips_through_the_spec_table():
     table = spec_to_table(spec)
     assert table["aggregation"] == "fraction"
     assert spec_from_table(table) == spec
+
+
+@pytest.mark.parametrize(
+    "constraints",
+    [
+        "punctuation:no_comma",
+        ["punctuation:no_comma"],
+        [{"id": "punctuation:no_comma"}],
+        [{"name": "punctuation:no_comma", "params": []}],
+    ],
+)
+def test_malformed_ifeval_constraint_specs_return_validation_errors(constraints: object) -> None:
+    with pytest.raises(ValueError, match="expects a list of constraint tables"):
+        spec_from_table({"mode": "ifeval", "constraints": constraints})
