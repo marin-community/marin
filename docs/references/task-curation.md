@@ -263,7 +263,8 @@ distillation clauses, attribution, user or revenue caps, acceptable-use policies
 security-review clauses each bind a different use. [`finestore.rl.model_licenses`][model-licenses]
 holds one pinned record per model: the repository and revision, or a dated terms snapshot for a
 closed-API model, with the weights license and the output terms pinned separately by URL,
-SHA-256 of the fetched text and the exact quoted lines.
+SHA-256 of the fetched text and the exact quoted lines. The records live in
+`lib/finestore/src/finestore/rl/model_licenses.yaml`.
 
 A weights license on the Blue Oak Council permissive list, or OpenMDW, passes automatically.
 Every other model — closed API, custom license, missing or unclear terms — escalates until a

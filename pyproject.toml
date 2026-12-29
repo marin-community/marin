@@ -432,9 +432,6 @@ ignore = ["F722", "B008", "UP015", "UP046", "UP047", "A005", "E741"]
 # The NeMo source scorers match multilingual answer labels and punctuation by design;
 # their "ambiguous" Unicode characters are the very thing they recognize.
 "lib/verifyit/src/verifyit/modes/cascade_scorers/*.py" = ["RUF001"]
-# The model-license registry quotes non-English terms documents verbatim, so their full-width
-# punctuation is the exact source text and must not be normalized.
-"lib/finestore/src/finestore/rl/model_licenses.py" = ["RUF001"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["experiments"]

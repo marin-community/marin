@@ -188,14 +188,6 @@ def test_no_model_fails_without_a_recorded_denial():
             assert check.verdict is not LicenseCheckVerdict.FAIL, (record.model_id, use)
 
 
-def test_output_terms_share_their_weights_evidence_digest():
-    for record in MODEL_LICENSE_RECORDS.values():
-        weights_digests = {item.url: item.sha256 for item in record.weights_evidence}
-        for item in record.output_terms.evidence:
-            if item.url in weights_digests:
-                assert item.sha256 == weights_digests[item.url], record.model_id
-
-
 def test_every_record_pins_evidence_at_its_own_revision():
     for record in MODEL_LICENSE_RECORDS.values():
         if record.repository is None:

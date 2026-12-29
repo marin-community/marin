@@ -1,0 +1,1062 @@
+# Pinned model-license records, loaded by finestore.rl.model_licenses.
+#
+# A family holds one upstream license once: its name, the card ids its weights carry, the
+# quoted lines that establish it per evidence kind, and its output-terms summary and clauses.
+# A model names its family and pins only what is model-specific: its ids and aliases, its
+# provider, its repository revision or terms snapshot date, and one document per cited file.
+#
+# A document is a file at the record's revision, or a URL, plus the SHA-256 of the fetched
+# text. Its URL, license ids and quoted lines come from the record's pin and the family, so a
+# model that ships the upstream license text cites only the file name and its digest. A model
+# whose card only declares a license takes its output terms from the canonical text in
+# `texts` and says so with `output: {text: <name>}`.
+
+families:
+# The permissive upstream texts: a weights license on the Blue Oak Council list, or
+# OpenMDW, passes automatically.
+  mit:
+    license_name: "MIT"
+    weights_license_ids: ["mit"]
+    evidence:
+      weights_license:
+        - "Permission is hereby granted, free of charge, to any person obtaining a copy"
+        - "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software."
+      model_card_license: ["license: mit"]
+    output_summary: "MIT conditions only the copyright notice; the license restricts no use of the outputs."
+    output_quotes:
+      - "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software."
+    output_terms:
+      - clause: "attribution"
+        quoted_lines:
+          - "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software."
+  apache-2.0:
+    license_name: "Apache-2.0"
+    weights_license_ids: ["apache-2.0"]
+    evidence:
+      weights_license:
+        - "Work or Derivative Works thereof in any medium, with or without"
+        - "that You distribute, all copyright, patent, trademark, and"
+      model_card_license: ["license: apache-2.0"]
+    output_summary: "Apache-2.0 conditions only attribution and NOTICE retention; outputs carry no use restriction."
+    output_quotes:
+      - "that You distribute, all copyright, patent, trademark, and"
+      - "attribution notices from the Source form of the Work,"
+    output_terms:
+      - clause: "attribution"
+        quoted_lines:
+          - "that You distribute, all copyright, patent, trademark, and"
+          - "attribution notices from the Source form of the Work,"
+  openmdw-1.1:
+    license_name: "OpenMDW-1.1"
+    weights_license_ids: ["openmdw-1.1"]
+    evidence:
+      weights_license:
+        - "free of charge, to deal in the Model Materials without restriction, including"
+        - "If you distribute any portion of the Model Materials, you shall retain in your"
+      model_card_license:
+        - "license_name: openmdw-1.1"
+        - "**Governing Download Terms:** Use of this model is governed by the [OpenMDW License Agreement, version 1.1](https://openmdw.ai/license/1-1/)."
+    output_summary: "OpenMDW-1.1 keeps the notices and states that outputs carry no restriction or obligation."
+    output_quotes:
+      - "free of charge, to deal in the Model Materials without restriction, including"
+      - "If you distribute any portion of the Model Materials, you shall retain in your"
+    output_terms:
+      - clause: "attribution"
+        quoted_lines:
+          - "free of charge, to deal in the Model Materials without restriction, including"
+          - "If you distribute any portion of the Model Materials, you shall retain in your"
+# Vendor licenses on the model's own weights: each escalates until a person records a
+# judgment for it.
+  amazon-ergo:
+    license_name: "Amazon Ergo Open-Weights License"
+    weights_license_ids: ["other"]
+    evidence:
+      weights_license:
+        - "to use, run, deploy, copy, fine-tune or otherwise modify, merge, publish, distribute, sublicense, and/or sell"
+        - "and the aggregate gross revenue of Licensee and its affiliates exceeds US$20,000,000"
+    output_summary: "Custom license: fine-tuning and sublicensing are granted, a Model-as-a-Service business above $20M revenue needs a separate Amazon agreement, the Exhibit A acceptable-use policy applies, and reconstructing the training data is forbidden. Outputs for training other models are not addressed."
+    output_quotes:
+      - "2. Licensee's use of the Model must comply with all applicable laws, rules, and regulations and adhere to the Acceptable Use Policy attached as Exhibit A."
+      - "Licensee may not use, or facilitate or allow others to use, Amazon Ergo:"
+    output_terms:
+      - clause: "training_other_models"
+        quoted_lines:
+          - "to use, run, deploy, copy, fine-tune or otherwise modify, merge, publish, distribute, sublicense, and/or sell"
+      - clause: "attribution"
+        quoted_lines:
+          - "1. Licensee shall include this license in all copies or substantial portions of the Model."
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "and the aggregate gross revenue of Licensee and its affiliates exceeds US$20,000,000"
+      - clause: "acceptable_use"
+        quoted_lines: ["Licensee may not use, or facilitate or allow others to use, Amazon Ergo:"]
+  glm-5.3:
+    license_name: "GLM-5.3 License"
+    weights_license_ids: ["other"]
+    evidence:
+      weights_license:
+        - "to run, deploy, fine-tune, or otherwise modify the Software and create derivative works from it"
+        - "the Licensee must pass Z.AI's security review before using the Software or its derivative works for any"
+    output_summary: "The GLM-5.3 License reads like MIT but adds a Model-as-a-Service gate: a MaaS business above $10B revenue must pass Z.AI's security review before any commercial use. No distillation or competing-model clause."
+    output_quotes:
+      - "the Licensee must pass Z.AI's security review before using the Software or its derivative works for any"
+      - "The above copyright notice and this permission notice shall be included in all copies or substantial"
+    output_terms:
+      - clause: "training_other_models"
+        quoted_lines:
+          - "to run, deploy, fine-tune, or otherwise modify the Software and create derivative works from it"
+      - clause: "service_or_security_review"
+        quoted_lines:
+          - "the Licensee must pass Z.AI's security review before using the Software or its derivative works for any"
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "exceeds 10 billion US dollars (or the equivalent in other currencies) in total"
+      - clause: "attribution"
+        quoted_lines:
+          - "The above copyright notice and this permission notice shall be included in all copies or substantial"
+  kimi-k3.1-pro:
+    license_name: "Kimi K3.1-Pro License"
+    weights_license_ids: ["other"]
+    evidence:
+      weights_license:
+        - "and the aggregate revenue of the Licensee and its affiliates exceeds 20 million"
+        - "12 months, the Licensee must enter into a separate agreement with Moonshot AI"
+      weights_license_scope:
+        - "The weights are distributed under the"
+        - "[Kimi K3.1 Pro License](LICENSE.Kimi-K3.1-Pro). The [OpenMDW 1.1 license](LICENSE) covers"
+    output_summary: "The served REAP50 checkpoint keeps the upstream Kimi K3.1-Pro License for its weights; the checkpoint's OpenMDW-1.1 LICENSE covers only Marin's pruning contribution. A MaaS business above $20M revenue needs a separate Moonshot agreement, and products above 100M monthly users or $20M monthly revenue must display \"Kimi K3.1-Pro\"."
+    output_quotes:
+      - "12 months, the Licensee must enter into a separate agreement with Moonshot AI"
+      - "\"Kimi K3.1-Pro\" must be prominently displayed on the"
+    output_terms:
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "and the aggregate revenue of the Licensee and its affiliates exceeds 20 million"
+          - "12 months, the Licensee must enter into a separate agreement with Moonshot AI"
+      - clause: "attribution"
+        quoted_lines: ["\"Kimi K3.1-Pro\" must be prominently displayed on the"]
+  mistral-5:
+    license_name: "Mistral 5 Ecosystem Open-Weight License"
+    weights_license_ids: ["other"]
+    evidence:
+      weights_license:
+        - "This license is a modified version of the MIT license."
+        - "must enter into a separate commercial license with Mistral before using the Model or its derivative works"
+    output_summary: "Modified MIT with a commercial gate: a Model-as-a-Service business, or any licensee above $1B revenue, must sign a commercial license with Mistral before any purpose. Internal evaluation is exempt and no distillation clause exists."
+    output_quotes:
+      - "must enter into a separate commercial license with Mistral before using the Model or its derivative works"
+      - "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Model."
+    output_terms:
+      - clause: "training_other_models"
+        quoted_lines:
+          - "deploy, further train or otherwise modify the Model and create derivative works from it"
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "the aggregate revenue of the Licensee and its affiliates exceeds 1 billion US dollars"
+      - clause: "attribution"
+        quoted_lines:
+          - "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Model."
+  muse-spark:
+    license_name: "Muse Model License (Muse Spark Open)"
+    weights_license_ids: ["other"]
+    evidence:
+      weights_license:
+        - "create derivative works, distill, merge, publish, distribute, sublicense, and/or sell copies of the Software"
+        - "the aggregate gross revenue of the Licensee and its affiliates exceeds twenty (20) million US dollars"
+    output_summary: "Custom Muse license: distillation and derivative models are allowed, every product and derivative must display \"Built with Muse Spark Open\", a MaaS business above $20M revenue must sign with Meta, and the Exhibit A usage policy (including an ITAR and military ban) applies."
+    output_quotes:
+      - "Licensee shall prominently display \"Built with Muse Spark Open\" in the user interface of each product"
+      - "Meta claims no ownership of outputs generated by the Software."
+    output_terms:
+      - clause: "training_other_models"
+        quoted_lines:
+          - "any AI model created, trained, modified (including fine-tuned), distilled, or otherwise improved using the Software"
+      - clause: "competing_models_or_distillation"
+        quoted_lines:
+          - "create derivative works, distill, merge, publish, distribute, sublicense, and/or sell copies of the Software"
+      - clause: "attribution"
+        quoted_lines:
+          - "Licensee shall prominently display \"Built with Muse Spark Open\" in the user interface of each product"
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "the aggregate gross revenue of the Licensee and its affiliates exceeds twenty (20) million US dollars"
+      - clause: "acceptable_use"
+        quoted_lines:
+          - "Military, warfare, nuclear industries or applications, espionage, use for materials or activities that are subject"
+  moonshot-kimi:
+    license_name: "Kimi K3 / K3.1-Pro / Modified MIT (K2.5 and earlier)"
+    weights_license_ids: ["other"]
+    output_summary: "The Kimi family splits by version: K3 and K3.1-Pro are custom licenses with a $20M Model-as-a-Service agreement and 100M-MAU or $20M-monthly-revenue attribution, while K2.5 and earlier are modified MIT with only the 100M-MAU attribution condition."
+    output_quotes:
+      - "12 months, the Licensee must enter into a separate agreement with Moonshot AI"
+      - "\"Kimi K3.1-Pro\" must be prominently displayed on the"
+    output_terms:
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "12 months, the Licensee must enter into a separate agreement with Moonshot AI"
+          - "and the aggregate revenue of the Licensee and its affiliates exceeds 20 million"
+      - clause: "attribution"
+        quoted_lines:
+          - "\"Kimi K3.1-Pro\" must be prominently displayed on the"
+          - "shall prominently display \"Kimi K2.5\" on the user interface"
+  stepfun-1.0:
+    license_name: "StepFun Model License 1.0"
+    weights_license_ids: ["other"]
+    evidence:
+      weights_license:
+        - "A model trained to a material extent on outputs of the Model is deemed to reproduce or contain"
+        - "use the Model or any Derivative Work for any commercial purpose while You or any of Your affiliates"
+    output_summary: "StepFun Model License 1.0 treats a model trained materially on the Model's outputs as a Derivative Work, so distillation stays inside the license: it needs attribution above 100M users or $20M monthly revenue and a commercial agreement for hardware or a $20M MaaS business."
+    output_quotes:
+      - "A model trained to a material extent on outputs of the Model is deemed to reproduce or contain"
+      - "Powered by StepFun AI"
+    output_terms:
+      - clause: "training_other_models"
+        quoted_lines:
+          - "A model trained to a material extent on outputs of the Model is deemed to reproduce or contain"
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "use the Model or any Derivative Work for any commercial purpose while You or any of Your affiliates"
+      - clause: "attribution"
+        quoted_lines: ["Powered by StepFun AI"]
+  glm-5.4:
+    license_name: "GLM-5.4 License and GLM-5.3 License"
+    weights_license_ids: ["other"]
+    output_summary: "GLM-5.4 and GLM-5.3 are custom licenses that read like MIT but add a Model-as-a-Service revenue gate ($1B for 5.4, $10B for 5.3) before Z.AI's security review; neither bans distillation."
+    output_quotes:
+      - "the Licensee must pass Z.AI's security review before using the Software or its derivative works for any"
+    output_terms:
+      - clause: "service_or_security_review"
+        quoted_lines:
+          - "the Licensee must pass Z.AI's security review before using the Software or its derivative works for any"
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "exceeds 1 billion US dollars (or the equivalent in other currencies) in total"
+          - "exceeds 10 billion US dollars (or the equivalent in other currencies) in total"
+  minimax-community:
+    license_name: "MiniMax Community License and Non-Commercial License"
+    weights_license_ids: ["other"]
+    output_summary: "MiniMax's M3 community license grants non-commercial use and requires an attribution line plus prior written authorization above $20M yearly revenue; the M2.7 license forbids commercial use outright, and both append a prohibited-use policy."
+    output_quotes:
+      - "you shall obtain a separate, prior written authorization from MiniMax by contacting api@minimax.io"
+      - "Assist with, engage in or otherwise support any military purpose."
+    output_terms:
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "you shall obtain a separate, prior written authorization from MiniMax by contacting api@minimax.io"
+          - "Any Commercial Use of the Software or any derivative work thereof is prohibited without obtaining"
+      - clause: "attribution"
+        quoted_lines: ["Built with MiniMax M3", "Built with MiniMax M2.7"]
+      - clause: "acceptable_use"
+        quoted_lines: ["Assist with, engage in or otherwise support any military purpose."]
+  qwen-community-1.0:
+    license_name: "Qwen Community License 1.0"
+    weights_license_ids: ["other"]
+    evidence:
+      weights_license:
+        - "conducts a Model as a Service or AI Work Assistant business, the licensee shall obtain a separate license from Qwen"
+    output_summary: "Qwen Community License 1.0 is MIT-like for internal use but requires a separate Qwen license for a Model-as-a-Service or AI-work-assistant business, plus a model-name display above 100M monthly users or $20M monthly revenue."
+    output_quotes:
+      - "respective model name must be prominently displayed on the user interface of such product or service"
+      - "conducts a Model as a Service or AI Work Assistant business, the licensee shall obtain a separate license from Qwen"
+    output_terms:
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "conducts a Model as a Service or AI Work Assistant business, the licensee shall obtain a separate license from Qwen"
+      - clause: "attribution"
+        quoted_lines:
+          - "respective model name must be prominently displayed on the user interface of such product or service"
+  tencent-hy-1.0:
+    license_name: "Tencent Hy License 1.0"
+    weights_license_ids: ["other"]
+    evidence:
+      weights_license:
+        - "business, You must obtain a separate written license to use the"
+        - "if Your aggregate worldwide gross revenue exceeds"
+    output_summary: "The Tencent Hy License is Apache-2.0 plus Section 10: a MaaS business above $50M gross revenue or 100M monthly users needs a separate written license, while internal use stays free."
+    output_quotes:
+      - "business, You must obtain a separate written license to use the"
+      - "if Your aggregate worldwide gross revenue exceeds"
+    output_terms:
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "business, You must obtain a separate written license to use the"
+          - "if Your aggregate worldwide gross revenue exceeds"
+      - clause: "attribution"
+        quoted_lines: ["that You distribute, all copyright, patent, trademark, and"]
+# Closed-API terms: no model weights, so the provider's service terms are the evidence.
+  anthropic-terms:
+    license_name: "Anthropic Consumer Terms (no open weights)"
+    weights_license_ids: ["other"]
+    weights_kind: "provider_terms"
+    evidence:
+      provider_terms:
+        - "including to develop or train any artificial intelligence or machine learning algorithms or models"
+    output_summary: "Closed API with no weights release. The usage policy forbids using the service to develop or train competing models or machine-learning algorithms, so reused outputs carry no training grant."
+    output_quotes:
+      - "including to develop or train any artificial intelligence or machine learning algorithms or models"
+    output_terms:
+      - clause: "competing_models_or_distillation"
+        quoted_lines:
+          - "including to develop or train any artificial intelligence or machine learning algorithms or models"
+  openai-terms:
+    license_name: "OpenAI Terms of Use (no open weights)"
+    weights_license_ids: ["other"]
+    weights_kind: "provider_terms"
+    evidence:
+      provider_terms: ["Use Output to develop models that compete with OpenAI."]
+    output_summary: "Closed API with no weights release. The terms assign Output to the user but forbid using it to develop competing models, so training another model on these outputs is not licensed."
+    output_quotes: ["Use Output to develop models that compete with OpenAI."]
+    output_terms:
+      - clause: "competing_models_or_distillation"
+        quoted_lines: ["Use Output to develop models that compete with OpenAI."]
+  google-terms:
+    license_name: "Google Terms of Service (no open weights)"
+    weights_license_ids: ["other"]
+    weights_kind: "provider_terms"
+    evidence:
+      provider_terms:
+        - "using AI-generated content from our services to develop machine learning models or related AI technology"
+    output_summary: "Closed API with no weights release. Google's terms forbid using AI-generated content from its services to develop machine-learning models, so reused outputs carry no training grant."
+    output_quotes:
+      - "using AI-generated content from our services to develop machine learning models or related AI technology"
+    output_terms:
+      - clause: "training_other_models"
+        quoted_lines:
+          - "using AI-generated content from our services to develop machine learning models or related AI technology"
+  cursor-terms:
+    license_name: "Cursor Terms of Service (no open weights)"
+    weights_license_ids: ["other"]
+    weights_kind: "provider_terms"
+    evidence:
+      provider_terms:
+        - "use the Service or any Suggestions to develop or train a model that is competitive with the Service"
+    output_summary: "Closed API with no weights release. Suggestions may not be used to develop or train a competitive model, and no rights to Suggestions are granted beyond the service."
+    output_quotes:
+      - "use the Service or any Suggestions to develop or train a model that is competitive with the Service"
+    output_terms:
+      - clause: "competing_models_or_distillation"
+        quoted_lines:
+          - "use the Service or any Suggestions to develop or train a model that is competitive with the Service"
+  cognition-terms:
+    license_name: "Cognition Platform Terms of Service (no open weights)"
+    weights_license_ids: ["other"]
+    weights_kind: "provider_terms"
+    evidence:
+      provider_terms:
+        - "use the Services to create or develop any competing products or services, including to train competing"
+    output_summary: "Closed API with no weights release. The platform terms forbid using the service to create competing products, including training competing models, without Cognition's written approval."
+    output_quotes:
+      - "use the Services to create or develop any competing products or services, including to train competing"
+    output_terms:
+      - clause: "competing_models_or_distillation"
+        quoted_lines:
+          - "use the Services to create or develop any competing products or services, including to train competing"
+  xai-terms:
+    license_name: "xAI Consumer Terms of Service (no open weights)"
+    weights_license_ids: ["other"]
+    weights_kind: "provider_terms"
+    evidence:
+      provider_terms:
+        - "you are required to obtain our permission and attribute your generation of the Output to the Service"
+    output_summary: "Closed API with no weights release. Using Output requires xAI's permission and attribution, the acceptable-use policy applies, and API use is governed by separate enterprise terms that grant no reuse for training."
+    output_quotes:
+      - "you are required to obtain our permission and attribute your generation of the Output to the Service"
+      - "You may not access or use our Services to engage in, or help another person engage in, or promote any illegal, harmful, or abusive activities"
+    output_terms:
+      - clause: "attribution"
+        quoted_lines:
+          - "you are required to obtain our permission and attribute your generation of the Output to the Service"
+      - clause: "acceptable_use"
+        quoted_lines:
+          - "You may not access or use our Services to engage in, or help another person engage in, or promote any illegal, harmful, or abusive activities"
+  alibaba-terms:
+    license_name: "Alibaba Cloud Model Studio product terms (no open weights)"
+    weights_license_ids: ["other"]
+    weights_kind: "provider_terms"
+    evidence:
+      provider_terms:
+        - "to train or develop products or services that compete with Alibaba Cloud and/or its affiliates"
+    output_summary: "Closed API with no open weights for the Max models. Alibaba grants use of Input and Output but forbids using Model Studio Output to train products or services that compete with Alibaba Cloud."
+    output_quotes:
+      - "to train or develop products or services that compete with Alibaba Cloud and/or its affiliates"
+    output_terms:
+      - clause: "competing_models_or_distillation"
+        quoted_lines:
+          - "to train or develop products or services that compete with Alibaba Cloud and/or its affiliates"
+  sensetime-terms:
+    license_name: "SenseTime ModelHub user agreement (no open weights)"
+    weights_license_ids: ["other"]
+    weights_kind: "provider_terms"
+    evidence:
+      provider_terms: ["使用服务时，应遵守适用法律法规、知识产权规则及平台正式公布的使用要求。"]
+    output_summary: "Closed API with no weights release. The agreement grants a revocable, non-exclusive right to use the service, requires lawful use, and leaves model and output rights to the applicable agreement; it grants no reuse of outputs for training and names no competing-model clause."
+    output_quotes:
+      - "使用服务时，应遵守适用法律法规、知识产权规则及平台正式公布的使用要求。"
+      - "平台、模型、文档及其标识的权利归属，依适用法律、本协议、具体模型规则和实际交易约定确定。"
+    output_terms:
+      - clause: "acceptable_use"
+        quoted_lines: ["使用服务时，应遵守适用法律法规、知识产权规则及平台正式公布的使用要求。"]
+  meta-muse:
+    license_name: "Muse Model License and Meta Model API (no reuse grant)"
+    weights_license_ids: ["other"]
+    evidence:
+      weights_license:
+        - "the aggregate gross revenue of the Licensee and its affiliates exceeds twenty (20) million US dollars"
+    output_summary: "The hosted Muse Spark and Ember models carry no reuse grant. The open weights use the custom Muse license with attribution and a $20M Model-as-a-Service cap, and the upstream repository is gated."
+    output_quotes:
+      - "Licensee shall prominently display \"Built with Muse Spark Open\" in the user interface of each product"
+    output_terms:
+      - clause: "attribution"
+        quoted_lines:
+          - "Licensee shall prominently display \"Built with Muse Spark Open\" in the user interface of each product"
+      - clause: "user_or_revenue_cap"
+        quoted_lines:
+          - "the aggregate gross revenue of the Licensee and its affiliates exceeds twenty (20) million US dollars"
+  hosted-api:
+    license_name: "Hosted API (no published model terms)"
+    weights_license_ids: ["other"]
+    weights_kind: "provider_terms"
+    evidence:
+      provider_terms: ["it doesn't break the terms of the model provider or agent that produced it"]
+    output_summary: "A hosted proprietary model with no published model terms and no weights release. The hosting platform dedicates only the contributor's own rights and defers to the model provider's terms."
+    output_quotes: ["it doesn't break the terms of the model provider or agent that produced it"]
+    output_terms:
+      - clause: "acceptable_use"
+        quoted_lines: ["it doesn't break the terms of the model provider or agent that produced it"]
+# Identities that name no model: placeholders, ambiguous aliases and router endpoints.
+  unidentified-placeholder:
+    license_name: "No model identified"
+    weights_license_ids: ["missing"]
+    weights_kind: "no_model_identified"
+    evidence:
+      no_model_identified:
+        - "it doesn't break the terms of the model provider or agent that produced it"
+    output_summary: "The trace names no model: the raw string is null, <synthetic>, mixed, default, auto or a generic placeholder, so no weights or output terms exist to read."
+    output_quotes: ["it doesn't break the terms of the model provider or agent that produced it"]
+    output_terms:
+      - clause: "acceptable_use"
+        quoted_lines: ["it doesn't break the terms of the model provider or agent that produced it"]
+  ambiguous-deepseek-alias:
+    license_name: "Ambiguous DeepSeek alias"
+    weights_license_ids: ["unknown"]
+    weights_kind: "no_model_identified"
+    evidence:
+      no_model_identified:
+        - "it doesn't break the terms of the model provider or agent that produced it"
+    output_summary: "The raw string is an unversioned or proxied DeepSeek alias, which could be any checkpoint, including ones under different terms."
+    output_quotes: ["it doesn't break the terms of the model provider or agent that produced it"]
+    output_terms:
+      - clause: "acceptable_use"
+        quoted_lines: ["it doesn't break the terms of the model provider or agent that produced it"]
+  ambiguous-glm-alias:
+    license_name: "Ambiguous GLM alias"
+    weights_license_ids: ["unknown"]
+    weights_kind: "no_model_identified"
+    evidence:
+      no_model_identified:
+        - "it doesn't break the terms of the model provider or agent that produced it"
+    output_summary: "The raw string is an unversioned GLM alias, an auto-routed entry or an unverified GLM variant, so it may be MIT (GLM-5.2, GLM-5.3-Flash) or the custom GLM-5.3 license."
+    output_quotes: ["it doesn't break the terms of the model provider or agent that produced it"]
+    output_terms:
+      - clause: "acceptable_use"
+        quoted_lines: ["it doesn't break the terms of the model provider or agent that produced it"]
+  ambiguous-qwen-alias:
+    license_name: "Ambiguous Qwen alias or unverified finetune"
+    weights_license_ids: ["unknown"]
+    weights_kind: "no_model_identified"
+    evidence:
+      no_model_identified:
+        - "it doesn't break the terms of the model provider or agent that produced it"
+    output_summary: "The raw string is an unversioned Qwen name or an unverified third-party finetune, so the base model's license cannot be established from it."
+    output_quotes: ["it doesn't break the terms of the model provider or agent that produced it"]
+    output_terms:
+      - clause: "acceptable_use"
+        quoted_lines: ["it doesn't break the terms of the model provider or agent that produced it"]
+  unidentified-router:
+    license_name: "Unidentified stealth or router endpoint"
+    weights_license_ids: ["missing"]
+    weights_kind: "no_model_identified"
+    evidence:
+      no_model_identified:
+        - "it doesn't break the terms of the model provider or agent that produced it"
+    output_summary: "The raw string is a stealth codename, meta-router or preset alias with no verified model identity or terms."
+    output_quotes: ["it doesn't break the terms of the model provider or agent that produced it"]
+    output_terms:
+      - clause: "acceptable_use"
+        quoted_lines: ["it doesn't break the terms of the model provider or agent that produced it"]
+texts:
+  mit:
+    url: "https://raw.githubusercontent.com/spdx/license-list-data/main/text/MIT.txt"
+    sha256: "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+  apache-2.0:
+    url: "https://www.apache.org/licenses/LICENSE-2.0.txt"
+    sha256: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  openmdw-1.1:
+    url: "https://openmdw.ai/license/1-1/"
+    sha256: "08f011aa9d3b5c358723a41545033734ecbaa18a3d250e5dd488bd6237123701"
+models:
+# The seed teachers Marin serves for rollout generation, at the revisions their serving
+# configs name.
+  - model_id: "amazon-ergo-1.0"
+    aliases: ["amazon-ergo", "amazon-fmr/ergo"]
+    provider: "Amazon"
+    family: "amazon-ergo"
+    repository: "Amazon-FMR/Ergo"
+    revision: "6c3135eb42c8ef2ae46eb693e1a503f57432ff26"
+    weights:
+      - file: "LICENSE.md"
+        sha256: "8d5d4e7df1df6709a71c014875ea1b773ca4f896ac485f1c82ea2a26f7354fb9"
+    notes: "Escalates: not Blue Oak and not OpenMDW. The license caps a Model-as-a-Service business at $20M revenue without a separate Amazon agreement."
+  - model_id: "deepseek-v4.1-flash-1214"
+    aliases: ["deepseek/deepseek-v4.1-flash-1214", "deepseek-ai/deepseek-v4.1-flash-1214"]
+    provider: "DeepSeek"
+    family: "mit"
+    repository: "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+    revision: "1589ebaad349c28fa53ee02584ff0b48c1728522"
+    weights:
+      - file: "LICENSE"
+        sha256: "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040"
+    notes: "Passes automatically: MIT is on the Blue Oak permissive list."
+  - model_id: "glm-5.3-awq-int4"
+    aliases: ["cyankiwi/glm-5.3-awq-int4", "zai-org/glm-5.3", "glm-5.3"]
+    provider: "Z.AI (Zhipu AI)"
+    family: "glm-5.3"
+    repository: "cyankiwi/GLM-5.3-AWQ-INT4"
+    revision: "d56665c74c8d6bf64e96197eb46318b62a38d184"
+    weights:
+      - file: "LICENSE"
+        sha256: "96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c"
+    notes: "Escalates: custom license, quantized checkpoint of zai-org/GLM-5.3 with the same LICENSE text. The security-review gate attaches to a MaaS business, which Marin is not."
+  - model_id: "inkling-2-small"
+    aliases: ["inkling-2-small-h100", "thinkingmachines/inkling-2-small"]
+    provider: "Thinking Machines Lab"
+    family: "apache-2.0"
+    repository: "thinkingmachines/Inkling-2-Small"
+    revision: "885d78bfca61a7e9a498e33cfa7ad35850533b8c"
+    weights:
+      - file: "README.md"
+        sha256: "1512f8d8ffe1a8622d0f487a9817e8f4c776bfb56a335fc4d6029670b5697723"
+        kind: "model_card_license"
+        quoted_lines:
+          - "license: apache-2.0"
+          - "license_link: https://www.apache.org/licenses/LICENSE-2.0"
+    output:
+      text: "apache-2.0"
+    notes: "Passes automatically: the card declares Apache-2.0, which is on the Blue Oak permissive list."
+  - model_id: "kimi-k3.1-pro"
+    aliases:
+      - "kimi-k3.1-pro-reap50-h100"
+      - "penfever/kimi-k3.1-pro-reap50"
+      - "moonshotai/kimi-k3.1-pro"
+    provider: "Moonshot AI"
+    family: "kimi-k3.1-pro"
+    repository: "penfever/Kimi-K3.1-Pro-REAP50"
+    revision: "c584c8fbee992c928998ada12efc605a34d0927e"
+    weights:
+      - file: "LICENSE.Kimi-K3.1-Pro"
+        sha256: "da05c356f773d22a0e1c6de390f280304d7cee6eb56fa161aa789d30dedba63b"
+      - file: "README.md"
+        sha256: "4caff9041920a696cdf006ed8c47b9b27ecfb9202687490fb0cab3c424ae71e8"
+        kind: "weights_license_scope"
+    notes: "Escalates: the checkpoint's own card says openmdw-1.1, but its weights are distributed under the custom upstream license, so the OpenMDW auto-pass does not apply."
+  - model_id: "mistral-5-flash"
+    aliases: ["mistral-5-flash-preview", "mistralai/nemochonk-flash-422b-a24b-preview"]
+    provider: "Mistral AI"
+    family: "mistral-5"
+    repository: "mistralai/NemoChonk-Flash-422B-A24B-Preview"
+    revision: "418b84aa0a1f4c912fe220f544f515a44b259389"
+    weights:
+      - file: "LICENSE.md"
+        sha256: "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b"
+    notes: "Escalates: modified MIT with revenue and MaaS conditions, so it is not on the Blue Oak list."
+  - model_id: "muse-spark-open"
+    aliases:
+      - "muse-spark-open-816b-a42b-nvfp4-h100"
+      - "unsloth/muse-spark-open-816b-a42b-nvfp4"
+      - "meta-models/muse-spark-open-816b-a42b"
+    provider: "Meta"
+    family: "muse-spark"
+    repository: "unsloth/Muse-Spark-Open-816B-A42B-NVFP4"
+    revision: "fc6908f53c6882d4ec48fca5ba144e41d21e1f92"
+    weights:
+      - file: "LICENSE.md"
+        sha256: "458a5c57d8e622e395eb0e59799ba5bba1ea7524ffd120ee6e3018688d7d6ace"
+    notes: "Escalates: custom license. The upstream meta-models repository is gated; the pinned unsloth mirror carries the same license text at this revision."
+# The teachers the CommonTraces SFT ingestion catalogs, at their pinned checkpoints and
+# dated terms snapshots.
+  - model_id: "deepseek-v4.1-flash"
+    aliases: ["deepseek-ai/deepseek-v4.1-flash", "deepseek-v4.1-flash-free"]
+    provider: "DeepSeek"
+    family: "mit"
+    repository: "deepseek-ai/DeepSeek-V4.1-Flash"
+    revision: "314113f8a7dadb388215396ba5fbee2c610a04d6"
+    weights:
+      - file: "LICENSE"
+        sha256: "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040"
+    notes: "Passes automatically: the base V4.1 Flash repository ships an unmodified MIT LICENSE."
+  - model_id: "deepseek-v4-flash"
+    aliases: ["deepseek-ai/deepseek-v4-flash", "deepseek-v4-flash-free"]
+    provider: "DeepSeek"
+    family: "mit"
+    repository: "deepseek-ai/DeepSeek-V4-Flash"
+    revision: "60d8d70770c6776ff598c94bb586a859a38244f1"
+    weights:
+      - file: "LICENSE"
+        sha256: "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040"
+    notes: "Passes automatically: unmodified MIT LICENSE in the primary repository."
+  - model_id: "deepseek-v4-pro"
+    aliases: ["deepseek-ai/deepseek-v4-pro", "deepseek-ai/deepseek-v4-pro-0813"]
+    provider: "DeepSeek"
+    family: "mit"
+    repository: "deepseek-ai/DeepSeek-V4-Pro"
+    revision: "b5968e9190ef611bbf34a7229255be88a0e937c1"
+    weights:
+      - file: "LICENSE"
+        sha256: "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040"
+    notes: "Passes automatically: unmodified MIT LICENSE in the primary repository."
+  - model_id: "qwen4-35b-a3b"
+    aliases: ["qwen/qwen4-35b-a3b", "qwen4-35b-a3b-128k"]
+    provider: "Alibaba Qwen"
+    family: "apache-2.0"
+    repository: "Qwen/Qwen4-35B-A3B"
+    revision: "c93e56b88723044caa5fb44d752795e41f7a0cc8"
+    weights:
+      - file: "LICENSE"
+        sha256: "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+    notes: "Passes automatically: unmodified Apache-2.0 LICENSE in the primary repository."
+  - model_id: "qwen3.8-27b"
+    aliases: ["qwen/qwen3.8-27b", "qwen3.8-27b-128k", "swift-qwen3.8-27b-nvfp4"]
+    provider: "Alibaba Qwen"
+    family: "apache-2.0"
+    repository: "Qwen/Qwen3.8-27B"
+    revision: "37561816e66b5b9153b1b64c10968c18c1e6f4a0"
+    weights:
+      - file: "LICENSE"
+        sha256: "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+    notes: "Passes automatically: the card's front matter names no license but the repository ships an unmodified Apache-2.0 LICENSE."
+  - model_id: "qwen3.6-27b"
+    aliases: ["qwen/qwen3.6-27b", "qwen3.6-27b-awq"]
+    provider: "Alibaba Qwen"
+    family: "apache-2.0"
+    repository: "Qwen/Qwen3.6-27B"
+    revision: "1cda14dd71a3f47115850eb790f416f165da1cb5"
+    weights:
+      - file: "LICENSE"
+        sha256: "50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32"
+    notes: "Passes automatically: Apache-2.0 LICENSE in the primary repository."
+  - model_id: "qwen3.5-9b"
+    aliases: ["qwen/qwen3.5-9b", "qwen3.5:9b"]
+    provider: "Alibaba Qwen"
+    family: "apache-2.0"
+    repository: "Qwen/Qwen3.5-9B"
+    revision: "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
+    weights:
+      - file: "LICENSE"
+        sha256: "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+    notes: "Passes automatically: Apache-2.0 LICENSE in the primary repository."
+  - model_id: "glm-5.2"
+    aliases: ["z-ai/glm-5.2"]
+    provider: "Z.AI (Zhipu AI)"
+    family: "mit"
+    repository: "zai-org/GLM-5.2"
+    revision: "cf457fa734ab149ffef225f80893eb38c6ff5cdc"
+    weights:
+      - file: "LICENSE"
+        sha256: "f4a18c6ae40b0a8e7d2b7667f52f6e1994e54a46430d2e172b73cb8c9b5eb0d7"
+    notes: "Passes automatically: unmodified MIT LICENSE in the primary repository."
+  - model_id: "glm-5.3-flash"
+    aliases: ["z-ai/glm-5.3-flash", "glm-5.3-flash-free", "zai-org/glm-5.3-flash"]
+    provider: "Z.AI (Zhipu AI)"
+    family: "mit"
+    repository: "zai-org/GLM-5.3-Flash"
+    revision: "46a050bec13002ad29ee795c16e61cf4fa3c4a9c"
+    weights:
+      - file: "LICENSE"
+        sha256: "30b85b6b9659f2e78aa259f8faf5d920a68dee7c9ced3fa6dba1f19f2bc4fca1"
+    notes: "Passes automatically: unmodified MIT LICENSE in the primary repository."
+  - model_id: "glm-4.7"
+    aliases: ["z-ai/glm-4.7", "glm-4.7-free"]
+    provider: "Z.AI (Zhipu AI)"
+    family: "mit"
+    repository: "zai-org/GLM-4.7"
+    revision: "602d01efcdd332c5238ca4bcede555defbe83eb7"
+    weights:
+      - file: "README.md"
+        sha256: "ad072cbe81374f18149a107f2e1cbed93f27a6b220409a6bb34ba97a4d36757e"
+        kind: "model_card_license"
+    output:
+      text: "mit"
+    notes: "Passes automatically: the card declares MIT; the repository ships no LICENSE file."
+  - model_id: "glm-4.7-flash"
+    aliases: ["z-ai/glm-4.7-flash", "glm-4.7-flash-free"]
+    provider: "Z.AI (Zhipu AI)"
+    family: "mit"
+    repository: "zai-org/GLM-4.7-Flash"
+    revision: "7dd20894a642a0aa287e9827cb1a1f7f91386b67"
+    weights:
+      - file: "README.md"
+        sha256: "7bfcbced42741ceb3fff8809f8d6c84ada9696850e257c4e53e6c2fe9ef4f9bf"
+        kind: "model_card_license"
+    output:
+      text: "mit"
+    notes: "Passes automatically: the card declares MIT; the repository ships no LICENSE file."
+  - model_id: "inkling-2-mini"
+    aliases: ["thinkingmachines/inkling-2-mini", "inkling-2-mini-free"]
+    provider: "Thinking Machines Lab"
+    family: "apache-2.0"
+    repository: "thinkingmachines/Inkling-2-Mini"
+    revision: "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c"
+    weights:
+      - file: "README.md"
+        sha256: "5e284e6124b3a60831f68f05d97a8d550e4a51a3f1149bcf8c5e300ab1a0a460"
+        kind: "model_card_license"
+        quoted_lines:
+          - "license: apache-2.0"
+          - "license_link: https://www.apache.org/licenses/LICENSE-2.0"
+    output:
+      text: "apache-2.0"
+    notes: "Passes automatically: the card declares Apache-2.0; the repository ships no LICENSE file."
+  - model_id: "inkling"
+    aliases: ["thinkingmachines/inkling"]
+    provider: "Thinking Machines Lab"
+    family: "apache-2.0"
+    repository: "thinkingmachines/Inkling"
+    revision: "828496eeae4c243ff1a22f7f28ff83694f2f7bc9"
+    weights:
+      - file: "README.md"
+        sha256: "8c976e47c2a9faa71436c0668a5daf8bc5d9a8bd5ecbca51c669d3b8ce98fe9a"
+        kind: "model_card_license"
+        quoted_lines:
+          - "license: apache-2.0"
+          - "license_link: https://www.apache.org/licenses/LICENSE-2.0"
+    output:
+      text: "apache-2.0"
+    notes: "Passes automatically: the card declares Apache-2.0; the repository ships no LICENSE file."
+  - model_id: "muse-glimmer-1.5-30b"
+    aliases: ["meta/muse-glimmer-1.5-30b", "meta-models/muse-glimmer-1.5-30b"]
+    provider: "Meta"
+    family: "apache-2.0"
+    repository: "meta-models/Muse-Glimmer-1.5-30B"
+    revision: "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa"
+    weights:
+      - file: "LICENSE"
+        sha256: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    notes: "Passes automatically: unmodified Apache-2.0 LICENSE in the primary repository."
+  - model_id: "nex-n2.6"
+    aliases: ["nex-agi/nex-n2.6"]
+    provider: "Nex-AGI"
+    family: "apache-2.0"
+    repository: "nex-agi/Nex-N2.6"
+    revision: "987472298e7867721576ac49a253a6f5b526013e"
+    weights:
+      - file: "README.md"
+        sha256: "1a17e486eb1212f9bf4c19afa4288aea79ec208b39bf3839f00553548dff52f8"
+        kind: "model_card_license"
+    output:
+      text: "apache-2.0"
+    notes: "Passes automatically: the card declares Apache-2.0; the repository ships no LICENSE file."
+  - model_id: "dots3-note-prev"
+    aliases: ["dots-studio/dots3-note-prev", "dots-studio/dots-3-note-preview:free"]
+    provider: "Dots Studio"
+    family: "apache-2.0"
+    repository: "dots-studio/dots3-note-prev"
+    revision: "1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b"
+    weights:
+      - file: "LICENSE"
+        sha256: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    notes: "Passes automatically: unmodified Apache-2.0 LICENSE in the primary repository."
+  - model_id: "xing4.1-preview"
+    aliases: ["xingchen-agi/xing4.1-preview"]
+    provider: "China Telecom AI (XingChen-AGI)"
+    family: "apache-2.0"
+    repository: "XingChen-AGI/Xing4.1-Preview"
+    revision: "0b056837dd19d4348e8d71395b340e7af0236382"
+    weights:
+      - file: "LICENSE"
+        sha256: "b57e12ce9b9129b792539c7b1c259ea1d5c058a63866f16296787a1aaf80e2a6"
+    notes: "Passes automatically: the repository ships the unmodified Apache-2.0 text with its own copyright line."
+  - model_id: "nemotron-3.5-super-vl"
+    aliases: ["nvidia/nvidia-nemotron-3.5-super-vl-120b-a12b-bf16", "nemotron-3.5-super-vl-free"]
+    provider: "NVIDIA"
+    family: "openmdw-1.1"
+    repository: "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16"
+    revision: "fb0ee0bc6b3f70342afd8d84cb80dbadbaa8a1fe"
+    weights:
+      - file: "README.md"
+        sha256: "5314d0e464ebb95a4e84a29736b0297a32a0c9eea814a65d8f1791e4cb3f91fb"
+        kind: "model_card_license"
+    output:
+      text: "openmdw-1.1"
+      quoted_lines:
+        - "If you distribute any portion of the Model Materials, you shall retain in your"
+        - "any use, modification, or sharing of any outputs generated by using the Model"
+      terms:
+        - clause: "attribution"
+          quoted_lines:
+            - "If you distribute any portion of the Model Materials, you shall retain in your"
+            - "any use, modification, or sharing of any outputs generated by using the Model"
+    notes: "Passes automatically: the card declares OpenMDW-1.1, which is on the model pass set."
+  - model_id: "nemotron-3.5-lightning"
+    aliases: ["nvidia/nvidia-nemotron-3.5-lightning-30b-a3b-bf16", "nemotron-3.5-lightning-free"]
+    provider: "NVIDIA"
+    family: "openmdw-1.1"
+    repository: "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
+    revision: "a9904d24bcc1d289a1950fa9d2b978c47cf903b9"
+    weights:
+      - file: "LICENSE"
+        sha256: "d7c8a9e5d1896d0a9588319cc7b1433e64645ad6d9e55632c30b78d8c038c23b"
+    notes: "Passes automatically: the repository ships the OpenMDW-1.1 text with NVIDIA's copyright line."
+  - model_id: "mimo-v2.6-pro"
+    aliases: ["xiaomi/mimo-v2.6-pro", "xiaomimimo/mimo-v2.6-pro-rl"]
+    provider: "Xiaomi MiMo"
+    family: "mit"
+    repository: "XiaomiMiMo/MiMo-V2.6-Pro-RL"
+    revision: "c8cea722e6b03e0358b9e0ae3684b6d9c6fa01e8"
+    weights:
+      - file: "README.md"
+        sha256: "7a5de73b1d980271cdf66ccdaa1a60fb2197ae5e14e0b55a16b78c7ccc9bbcbb"
+        kind: "model_card_license"
+    output:
+      text: "mit"
+    notes: "Passes automatically: the card declares MIT; the repository ships no LICENSE file."
+  - model_id: "anthropic-claude"
+    aliases: ["claude", "anthropic"]
+    provider: "Anthropic"
+    family: "anthropic-terms"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://www.anthropic.com/legal/consumer-terms"
+        sha256: "7858cc35861d5427e26644e7b4fd88caf4e4e82a50544f34c52f1fb877618e8d"
+    notes: "Escalates: proprietary service terms, no open-weight license and no output-training grant."
+  - model_id: "openai-gpt-codex"
+    aliases: ["gpt", "codex", "openai"]
+    provider: "OpenAI"
+    family: "openai-terms"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://openai.com/policies/terms-of-use/"
+        sha256: "9a11fdc609c81e106ec7bae9715e9c46ac5569e24c811af7b7544b8087c3b14f"
+    notes: "Escalates: proprietary service terms with an explicit competing-model ban on Output."
+  - model_id: "google-gemini"
+    aliases: ["gemini", "google"]
+    provider: "Google"
+    family: "google-terms"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://policies.google.com/terms?hl=en"
+        sha256: "2ae8e1282433128d0b1b35b2aedce59561a1d1e89e285a21a43d8802dbbb881d"
+    notes: "Escalates: the consumer terms name the AI-output training ban directly; the Gemini API terms are an addition."
+  - model_id: "cursor-composer"
+    aliases: ["composer", "anysphere"]
+    provider: "Anysphere (Cursor)"
+    family: "cursor-terms"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://www.cursor.com/terms-of-service"
+        sha256: "6277eb2d3cb01e153d2a293534382ff22867fcd81c78b70ee562d544a4d4dae3"
+    notes: "Escalates: proprietary service terms with an explicit competing-model ban on Suggestions."
+  - model_id: "cognition-devin-swe"
+    aliases: ["devin", "cognition"]
+    provider: "Cognition AI"
+    family: "cognition-terms"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://cognition.ai/legal/platform-terms-of-service"
+        sha256: "52ce05d5f72215a65a197b75179826c5600147cb56aa7ff8d82980c6b02ef90c"
+    notes: "Escalates: the platform terms govern the service; the website terms the catalog cited do not."
+  - model_id: "xai-grok"
+    aliases: ["grok", "xai"]
+    provider: "xAI"
+    family: "xai-terms"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://x.ai/legal/terms-of-service"
+        sha256: "6b4725105f72096f25b4f2bb29897fdb18a3be7a3515a37d4a77731047ab4e7d"
+    notes: "Escalates: consumer terms require permission plus attribution for any use of Output."
+  - model_id: "alibaba-qwen-max"
+    aliases: ["qwen-max", "qwen3.8-max-preview", "qwen4-max"]
+    provider: "Alibaba Cloud"
+    family: "alibaba-terms"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-product-terms-of-service-v-3-8-0"
+        sha256: "98c1ad854e5fd04dfa92bc8176ee47a235a6bdc5d94cb78ef3b3f0fc85fbba1a"
+    notes: "Escalates: proprietary Model Studio terms; the open-weight Qwen models have their own records."
+  - model_id: "sensetime-sensenova"
+    aliases: ["sensenova", "sensetime"]
+    provider: "SenseTime"
+    family: "sensetime-terms"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://token.sensetime.com/docs/guides/agreement/user"
+        sha256: "e2fccd9f7f1f404226954812b05064621393a1530fd44203fcc6e90b6353414c"
+    notes: "Escalates: proprietary service agreement. The rights clause is silent on training other models, so only a recorded judgment can approve reuse."
+  - model_id: "meta-muse-proprietary"
+    aliases: ["muse-spark", "muse-ember"]
+    provider: "Meta"
+    family: "meta-muse"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://huggingface.co/unsloth/Muse-Spark-Open-816B-A42B-NVFP4/raw/fc6908f53c6882d4ec48fca5ba144e41d21e1f92/LICENSE.md"
+        sha256: "458a5c57d8e622e395eb0e59799ba5bba1ea7524ffd120ee6e3018688d7d6ace"
+    notes: "Escalates: the hosted service grants nothing for reuse, and the open-weight copy is gated with a custom license. The unsloth mirror carries the same text publicly."
+  - model_id: "subquadratic-savant"
+    aliases: ["subq-savant", "savant"]
+    provider: "Subquadratic"
+    family: "hosted-api"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://commontraces.org/terms"
+        sha256: "d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4"
+    notes: "Escalates: no model license or terms page exists to read, so the record cannot pass on evidence."
+  - model_id: "moonshot-kimi"
+    aliases: ["kimi", "moonshot"]
+    provider: "Moonshot AI"
+    family: "moonshot-kimi"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://huggingface.co/moonshotai/Kimi-K3.1-Pro/raw/c51ef0766d2cef8b78c972f97710245f9866c939/LICENSE"
+        sha256: "da05c356f773d22a0e1c6de390f280304d7cee6eb56fa161aa789d30dedba63b"
+        quoted_lines:
+          - "12 months, the Licensee must enter into a separate agreement with Moonshot AI"
+      - url: "https://huggingface.co/moonshotai/Kimi-K3/raw/0352df43ab9ad7b90c37b473adbcdda2d4a7a66b/LICENSE"
+        sha256: "20c797ce19af0c17de52c6afb144644768a591c521655f5ebf5712c9850f2887"
+        quoted_lines:
+          - "and the aggregate revenue of the Licensee and its affiliates exceeds 20 million"
+      - url: "https://huggingface.co/moonshotai/Kimi-K2.5/raw/94b44e57fb4797fde1c1872bed70aef3c93a07f6/LICENSE"
+        sha256: "c524b41658421b8b143c5b50637ef008909da56013ad12ccaba0536139ee35b0"
+        quoted_lines: ["shall prominently display \"Kimi K2.5\" on the user interface"]
+    notes: "Escalates: every Kimi version adds a condition beyond the Blue Oak texts, so no version passes automatically."
+  - model_id: "stepfun-step-5"
+    aliases: ["stepfun/step-5-preview", "stepfun-ai/step-5-preview"]
+    provider: "StepFun AI"
+    family: "stepfun-1.0"
+    repository: "stepfun-ai/Step-5-Preview"
+    revision: "364b3b03fed2477aa0953fe855a2c4c8c48ee3cc"
+    weights:
+      - file: "LICENSE.txt"
+        sha256: "01aa781a1a68a9007cb01dadf93ead44a31ee0dcd49e13c854c4129b4a894b83"
+    notes: "Escalates: a custom license whose distillation clause converts output-trained models into Derivative Works."
+  - model_id: "zai-glm-5.3-5.4"
+    aliases: ["glm-5.4", "zai-org/glm-5.4"]
+    provider: "Z.AI (Zhipu AI)"
+    family: "glm-5.4"
+    repository: "zai-org/GLM-5.4"
+    revision: "e123c583d8cea643b7fec941d9b4b925a4ca4c2b"
+    weights:
+      - file: "LICENSE"
+        sha256: "12802fe4b47b1bf247a923efa228ae1ccff067430685800e29c5690aa0eb8c04"
+        quoted_lines:
+          - "the Licensee must pass Z.AI's security review before using the Software or its derivative works for any"
+          - "exceeds 1 billion US dollars (or the equivalent in other currencies) in total"
+      - url: "https://huggingface.co/zai-org/GLM-5.3/raw/ba32f8c19c8738e2c57c71798c601d477a7bf844/LICENSE"
+        sha256: "96e1622099fc9d6b70c9760f007d99e66d7497eec636b63c60fe208401e9170c"
+        quoted_lines:
+          - "exceeds 10 billion US dollars (or the equivalent in other currencies) in total"
+    notes: "Escalates: custom licenses with revenue-gated security review; GLM-5.3-Flash ships plain MIT instead."
+  - model_id: "minimax-m2.7-m3-m4"
+    aliases: ["minimax", "minimaxai/minimax-m3", "minimaxai/minimax-m2.7"]
+    provider: "MiniMax"
+    family: "minimax-community"
+    repository: "MiniMaxAI/MiniMax-M3"
+    revision: "8f11016727d9e05be3ca12d45ce8ad88ccb2bafe"
+    weights:
+      - file: "LICENSE"
+        sha256: "b53f2fdda3049b0e9013207be51efc2d372cda1fcfdd8bb4bb8b22658ca5db9c"
+        quoted_lines:
+          - "to deal in the Software for non-commercial purposes"
+          - "you shall obtain a separate, prior written authorization from MiniMax by contacting api@minimax.io"
+      - url: "https://huggingface.co/MiniMaxAI/MiniMax-M2.7/raw/0a6536713b0b03f3be97494e5cf8d22f668a3164/LICENSE"
+        sha256: "6373a886779a26e56af8070699ebaa8f90104cadcc7bbf6897037f72017bedfe"
+        quoted_lines:
+          - "Any Commercial Use of the Software or any derivative work thereof is prohibited without obtaining"
+    notes: "Escalates: non-commercial by default, so a commercial use needs MiniMax's written authorization."
+  - model_id: "qwen3.8-flash-next"
+    aliases: ["qwen/qwen3.8-flash-next"]
+    provider: "Alibaba Qwen"
+    family: "qwen-community-1.0"
+    repository: "Qwen/Qwen3.8-Flash-Next"
+    revision: "812d96e10a0dd82b69d749e68693698cf6c36daa"
+    weights:
+      - file: "LICENSE"
+        sha256: "a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf676c08"
+    notes: "Escalates: a custom license, unlike the Apache-2.0 Qwen repositories."
+  - model_id: "tencent-hunyuan-hy"
+    aliases: ["tencent/hy4-flash", "hy4-flash", "hunyuan"]
+    provider: "Tencent"
+    family: "tencent-hy-1.0"
+    repository: "tencent/Hy4-flash"
+    revision: "2c4299ecfbd53930f020d0ce4068d6682bf6e41d"
+    weights:
+      - file: "LICENSE"
+        sha256: "52755a6786f2f4b83b48cd7246aa9e34f7aac98563e4e60808ab02390799fdbd"
+    notes: "Escalates: a modified Apache-2.0 with commercial terms, so it is not the Blue Oak Apache-2.0."
+  - model_id: "mistral-5"
+    aliases: ["mistral5-nano", "mistralai/nemochonk-nano-95b-a7b-preview"]
+    provider: "Mistral AI"
+    family: "mistral-5"
+    repository: "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+    revision: "001e8a39c5a0559a4da5683056bcc5547f0a2a18"
+    weights:
+      - file: "LICENSE.md"
+        sha256: "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b"
+    output:
+      quoted_lines:
+        - "must enter into a separate commercial license with Mistral before using the Model or its derivative works"
+      summary: "The Nano preview shares the Mistral 5 license with the Flash checkpoint: modified MIT with a commercial gate for a MaaS business or a licensee above $1B revenue."
+      terms:
+        - clause: "user_or_revenue_cap"
+          quoted_lines:
+            - "the aggregate revenue of the Licensee and its affiliates exceeds 1 billion US dollars"
+        - clause: "attribution"
+          quoted_lines:
+            - "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Model."
+    notes: "Escalates: modified MIT. Catalog raw strings for the Flash preview resolve to the mistral-5-flash record instead."
+# Raw CommonTraces strings that name no model a record can resolve.
+  - model_id: "excluded-synthetic-placeholder"
+    aliases: ["<synthetic>", "mixed", "default", "auto"]
+    provider: "Unknown"
+    family: "unidentified-placeholder"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://commontraces.org/terms"
+        sha256: "d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4"
+    notes: "Escalates: a placeholder cannot be resolved to a model, and a person would have to identify the real model before any judgment."
+  - model_id: "excluded-ambiguous-deepseek-alias"
+    aliases: ["deepseek-flash", "deepseek_pro", "excluded-ambiguous-deepseek"]
+    provider: "Unknown / Proxy"
+    family: "ambiguous-deepseek-alias"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://commontraces.org/terms"
+        sha256: "d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4"
+    notes: "Escalates: an alias that does not name a checkpoint cannot inherit the MIT records for DeepSeek."
+  - model_id: "excluded-ambiguous-glm-alias"
+    aliases: ["glm-flash", "auto/glm-5.2", "glm-5.3-deveco"]
+    provider: "Unknown / Z.AI"
+    family: "ambiguous-glm-alias"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://commontraces.org/terms"
+        sha256: "d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4"
+    notes: "Escalates: the GLM family mixes MIT and custom licenses, so an alias cannot be resolved to either."
+  - model_id: "excluded-ambiguous-qwen-or-finetune"
+    aliases: ["qwen", "unbound", "excluded-ambiguous-qwen"]
+    provider: "Unknown / Third-Party"
+    family: "ambiguous-qwen-alias"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://commontraces.org/terms"
+        sha256: "d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4"
+    notes: "Escalates: a third-party finetune's terms are the finetuner's, so it needs its own record."
+  - model_id: "excluded-unidentified-stealth-router"
+    aliases: ["stealth", "router", "preset"]
+    provider: "Unknown / Router"
+    family: "unidentified-router"
+    terms_snapshot_date: "2026-12-28"
+    weights:
+      - url: "https://commontraces.org/terms"
+        sha256: "d30c854ec60834de8df6fb4ac79b89732680cb4addc13c8e1739316a0b7504b4"
+    notes: "Escalates: an unidentified endpoint has no license to read; a person must name the model first."
+

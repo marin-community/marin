@@ -142,11 +142,16 @@ def require_timezone_timestamp(value: str, what: str) -> str:
     return value
 
 
-def _registry_issue_url(value: str) -> str:
-    """Require a blocked-source registry issue link, optionally with an anchor."""
-    if value.split("#")[0] != LICENSE_REGISTRY_ISSUE:
-        raise ValueError("License decisions must link to the blocked-source registry")
+def require_issue_url(value: str, issue_url: str, message: str) -> str:
+    """Require a registry issue link, optionally anchored to one of its comments."""
+    if value.split("#")[0] != issue_url:
+        raise ValueError(message)
     return value
+
+
+def _require_registry_issue(value: str) -> str:
+    """Require a decision's blocked-source registry link, optionally anchored to a comment."""
+    return require_issue_url(value, LICENSE_REGISTRY_ISSUE, "License decisions must link to the blocked-source registry")
 
 
 class LicenseDecision(BaseModel):
@@ -174,7 +179,7 @@ class LicenseDecision(BaseModel):
     @field_validator("issue_url")
     @classmethod
     def validate_issue(cls, value: str) -> str:
-        return _registry_issue_url(value)
+        return _require_registry_issue(value)
 
 
 class LicenseSourcePin(BaseModel):
@@ -267,7 +272,7 @@ class LicenseBan(BaseModel):
     @field_validator("issue_url")
     @classmethod
     def validate_issue(cls, value: str) -> str:
-        return _registry_issue_url(value)
+        return _require_registry_issue(value)
 
 
 class LicenseCheckVerdict(StrEnum):
