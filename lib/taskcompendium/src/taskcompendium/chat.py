@@ -4,17 +4,20 @@
 """Convert OpenAI chat messages to typed conversation evidence."""
 
 import json
+from hashlib import sha256
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 from verifyit.json_objects import unique_object
 
 from taskcompendium.models import (
+    IMAGE_URL_BLOCK,
     AssistantToolCalls,
     ConversationEvent,
     ConversationInput,
     ConversationToolCall,
     ConversationTrace,
+    ImageEvidence,
     TextMessage,
     ToolResult,
 )
@@ -91,13 +94,48 @@ def assistant_message(message: dict[str, Any]) -> TextMessage | AssistantToolCal
 
 def conversation_event(message: dict[str, Any]) -> ConversationEvent:
     """Convert one chat message to typed conversation evidence."""
-    role = message.get("role")
-    if role == "assistant":
+    if message.get("role") == "assistant":
         return assistant_message(message)
+    return _message_event(message)
+
+
+def graded_conversation_event(message: dict[str, Any]) -> ConversationEvent:
+    """Convert one provider transcript message, recording its image blocks as evidence.
+
+    A grading attempt ingests the provider's raw transcript, where an image block is the only record of
+    what the model observed, so the block's position and URL digest are kept as evidence.
+    """
+    if message.get("role") == "assistant":
+        return assistant_message(message)
+    content = message.get("content")
+    if message.get("role") not in {"user", "tool"} or not isinstance(content, list):
+        return _message_event(message)
+    text, evidence = _split_image_blocks(content)
+    if not evidence:
+        return _message_event(message)
+    return _message_event({**message, "content": message_text(text)}, evidence)
+
+
+def _message_event(message: dict[str, Any], evidence: tuple[ImageEvidence, ...] = ()) -> ConversationEvent:
     message = _normalize_text_blocks(message)
-    if role == "tool":
-        return ToolResult(call_id=message["tool_call_id"], content=message["content"])
-    return TextMessage.model_validate(message)
+    if message.get("role") == "tool":
+        return ToolResult(call_id=message["tool_call_id"], content=message["content"], image_evidence=evidence)
+    return TextMessage.model_validate({**message, "image_evidence": evidence})
+
+
+def _split_image_blocks(blocks: list[Any]) -> tuple[list[Any], tuple[ImageEvidence, ...]]:
+    """Separate image blocks from the text blocks of one message's content."""
+    text: list[Any] = []
+    evidence: list[ImageEvidence] = []
+    for index, block in enumerate(blocks):
+        if block.get("type") != IMAGE_URL_BLOCK:
+            text.append(block)
+            continue
+        url = block["image_url"]["url"]
+        if not isinstance(url, str) or not url:
+            raise ValueError("Image evidence requires an image URL")
+        evidence.append(ImageEvidence(block_index=index, url_sha256=sha256(url.encode()).hexdigest()))
+    return text, tuple(evidence)
 
 
 def _conversation_events(messages: list[dict[str, Any]]) -> tuple[ConversationEvent, ...]:

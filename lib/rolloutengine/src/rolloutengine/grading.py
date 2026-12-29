@@ -15,7 +15,7 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import Machine
 from shellbox.requirements import machine_spec
 from shellbox.users import without_user
-from taskcompendium.chat import assistant_message, conversation_event
+from taskcompendium.chat import assistant_message, graded_conversation_event
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
@@ -79,7 +79,7 @@ def _grading_attempt(
     model_indices = set(model_message_indices)
     for index, message in enumerate(messages):
         if index not in model_indices:
-            events[index] = conversation_event(message)
+            events[index] = graded_conversation_event(message)
     invalid_model_message: str | None = None
     for index in model_message_indices:
         try:
