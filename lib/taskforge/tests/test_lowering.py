@@ -15,6 +15,7 @@ from shellbox.requirements import machine_spec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
+    ArtifactKind,
     EnvironmentRequirements,
     FinalAction,
     FunctionDefinition,
@@ -24,6 +25,7 @@ from taskcompendium.models import (
     ScriptGrader,
     ShellToolBinding,
     StdoutReward,
+    VerifierArtifact,
     grader_environment,
 )
 from verifyit.spec import JudgeSpec, WorkspaceStateSpec
@@ -106,12 +108,15 @@ def test_workspace_state_admits_only_the_pinned_fresh_grader_without_changing_th
     settings = LoweringSettings(machine_runtime(), rollout_limits(), source_images=frozenset({SOURCE_IMAGE}))
     machines = ShellboxContext((GvisorMachineFactory(),))
     solver = requirements(image=SOURCE_IMAGE, workdir="/testbed")
-    shared_image = verifyit_package(spec, placement=GraderMachine(environment=solver)).grader
+    artifacts = (VerifierArtifact(source="/testbed/results", target="/workspace/results", kind=ArtifactKind.DIRECTORY),)
+    shared_image = verifyit_package(spec, placement=GraderMachine(environment=solver, artifacts=artifacts)).grader
     task = arithmetic_task(environment_requirements=solver, grader=shared_image)
     with pytest.raises(InvalidTaskSpec, match="requires a fresh grader"):
         lower(task, settings, machines)
 
-    placement = GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE, workdir="/workspace/results"))
+    placement = GraderMachine(
+        environment=requirements(image=GRADER_BASE_IMAGE, workdir="/workspace/results"), artifacts=artifacts
+    )
     approved = task.model_copy(update={"grader": verifyit_package(spec, placement=placement).grader})
     lowered = lower(approved, settings, machines)
     assert lowered.task.environment_requirements.docker_image == SOURCE_IMAGE
