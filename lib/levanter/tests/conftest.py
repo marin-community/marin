@@ -13,6 +13,7 @@ from tokenizers import Tokenizer as HfBaseTokenizer
 from tokenizers.processors import TemplateProcessing
 from transformers import PreTrainedTokenizerFast
 
+import levanter.tracker.tracker_fns as tracker_fns
 from levanter.testing.chat_templates import MULTI_TOOL_TEMPLATE
 from levanter.testing.tokenizer import stage_gpt2_tokenizer
 from levanter.tokenizers import HfMarinTokenizer, load_tokenizer
@@ -122,3 +123,9 @@ def _configure_marin_prefix():
         os.environ["MARIN_PREFIX"] = temp_dir
         yield
         del os.environ["MARIN_PREFIX"]
+
+
+# The training entry points install a process-global tracker through `levanter.trainer.initialize`.
+@pytest.fixture(autouse=True)
+def _isolate_global_tracker(monkeypatch):
+    monkeypatch.setattr(tracker_fns, "_global_tracker", None)

@@ -63,7 +63,8 @@ class LocalGraderFactory:
         return DockerMachineFactory().matches(spec)
 
     async def create(self, spec: MachineSpec) -> DockerMachine:
-        return await DockerMachineFactory().create(replace(spec, source=DockerImage(self.image)))
+        # The test image already lives on the host. Docker's optional quota covers only its writable layer.
+        return await DockerMachineFactory().create(replace(spec, source=DockerImage(self.image), storage_mb=None))
 
 
 @dataclass(frozen=True)

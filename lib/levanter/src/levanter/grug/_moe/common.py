@@ -9,12 +9,12 @@ from typing import Literal, NamedTuple, TypeAlias, cast, get_args
 
 import jax
 import jax.numpy as jnp
-from haliax.jax_utils import named_call
 from jax.sharding import PartitionSpec as P
 from jaxtyping import Array, Bool, Float, Int, Key
 
 from levanter.grug.sharding import _current_sharding
 from levanter.utils.activation import ActivationFunctionEnum
+from levanter.utils.profiling import named_call
 
 _DEFAULT_EP_CAPACITY_FACTOR = 1.25
 # #2710 used 1.25 as the practical EP ring default to avoid over/under-packing.
@@ -97,6 +97,7 @@ PspecAxis: TypeAlias = str | tuple[str, ...] | None
 MoeActivation: TypeAlias = ActivationFunctionEnum | Callable[[jax.Array], jax.Array]
 MoeImplementation: TypeAlias = Literal[
     "ring",  # Expert-parallel all-gather + psum-scatter backend.
+    "selected_ep_decode",  # Small EP decode with resident expert matrices.
     "ring_gather_combine",  # `ring` moving activations only by gather; the default on GPUs.
     "ring_filtered",  # Expert-parallel all-to-all sending each token only to shards that own its experts.
     "ragged_all_to_all",  # Expert-parallel ragged all-to-all backend.

@@ -401,6 +401,17 @@ the preset’s batch mix and batch size.
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.
 
+With `trainer.rollout_spans` and telemetry enabled, SkyRL records the buffer when the trainer
+starts waiting, when it takes a batch and every 15 seconds between reads. Each family has one
+outstanding lease count across all batches and policy steps. In `full_batch` mode this total
+includes reservations for later batches. In `rolling` mode the batch can change when the
+group finishes. Only completed groups are broken down by assigned batch and policy step at
+dispatch. Only those assigned to the current batch count toward its quota.
+
+The selection snapshot includes the batch being taken. Counts start fresh on restart.
+SkyRL omits the family breakdown when the window exceeds 4,096 groups or the breakdown exceeds
+4,096 bytes.
+
 ## Artifact and runtime boundaries
 
 Identity-bearing inputs belong in `SkyRLSpec`: model and tokenizer,

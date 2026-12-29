@@ -642,9 +642,10 @@ guide](../../../infra/pulumi/README.md) for infrastructure, and
 ### Sandbox runtime
 
 SANDBOX pods use the RuntimeClass named by `kubernetes_provider.sandbox_runtime_class`;
-CoreWeave owns these classes and their handlers. Every CoreWeave cluster uses the
-`gvisor` class, which CoreWeave has deprecated;
-[#11343](https://github.com/marin-community/marin/issues/11343) tracks its replacement.
+CoreWeave owns these classes and their handlers. The older CoreWeave clusters use the
+`gvisor` class, which CoreWeave has deprecated. New CKS clusters have only `cw-gvisor`,
+which uses the same handler, so their configs set `sandbox_runtime_class: cw-gvisor`.
+[#11343](https://github.com/marin-community/marin/issues/11343) tracks the replacement.
 
 ## Source map
 

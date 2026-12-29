@@ -9,7 +9,7 @@ import {
   canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution, toolArguments,
 } from '../src/display.js';
 import { driverPhases, driverSetup } from '../src/phases.js';
-import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLink } from '../src/rolloutLinks.js';
+import { attemptLink, latestLink, listParams, matchesRolloutPage, rolloutRequest, taskLink, tasksLink } from '../src/rolloutLinks.js';
 
 test('tool arguments show multiline commands and preserve incomplete payloads', () => {
   const command = 'cd /tmp\nprintf "done"';
@@ -427,4 +427,13 @@ test('a failed update keeps the last complete curve and retries from the first m
   const first = retainDetails({ inference: [pending, oldest] }, window, 15_000);
   const next = retainDetails(first, { from: 0, to: 65_000 }, 60_000);
   assert.deepEqual(next.inference, [{ ...oldest, cached: true, since: 15_000 }]);
+});
+
+test('returning to a pinned rollout page reuses only its own archive and filters', () => {
+  const request = { path: 'rollouts', page: 'run=a&offset=0', data: { commit_id: 'saved' } };
+  assert.ok(matchesRolloutPage(request, 'rollouts', request.page, 'saved'));
+  assert.ok(!matchesRolloutPage(request, 'rollouts', request.page, 'new'));
+  assert.ok(!matchesRolloutPage(request, 'rollouts', 'run=a&offset=25', 'saved'));
+  assert.ok(!matchesRolloutPage(request, 'rollouts', 'run=b&offset=0', 'saved'));
+  assert.ok(!matchesRolloutPage(request, 'rollout-tasks', request.page, 'saved'));
 });

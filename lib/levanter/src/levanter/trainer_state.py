@@ -8,17 +8,14 @@ import equinox as eqx
 import jax
 import jmp
 
-import haliax
-from haliax.quantization import QuantizationConfig, apply_updates, partition_for_grad_overwrite, quantize_linear_layers
-from haliax.types import IntScalar, Scalar
 from jax import numpy as jnp
 from jaxtyping import PRNGKeyArray, PyTree
 from optax import GradientTransformation, OptState
 
 from levanter.optim.model_averaging import ModelAveraging, ModelAveragingConfig
-from levanter.utils.jax_utils import is_inexact_arrayish
+from levanter.gradients import apply_updates, is_arrayish, is_inexact_arrayish, partition_for_grad_overwrite
 from levanter.utils.tree_utils import inference_mode
-from levanter.utils.types import FilterTree
+from levanter.utils.types import FilterTree, Scalar
 
 M = TypeVar("M", bound=PyTree)
 S = TypeVar("S")
@@ -39,7 +36,7 @@ class TrainerState(eqx.Module, Generic[M]):
     """
     This is the state of the trainer. It contains the model, optimizer state, and random key.
     It is an equinox Module because it is a PyTree that gets passed to the core `train_step` method
-    of the Trainer. This unfortunately means that `step` is an Array and not an int, hence the IntScalar.
+    of the Trainer. The step counter is a scalar JAX array.
 
     It's designed to be extended by subclasses. Alternatively, you can implement your own trainer state
     that doesn't inherit from this class.
@@ -47,7 +44,7 @@ class TrainerState(eqx.Module, Generic[M]):
 
     # I might be reinventing Flax.
 
-    step: IntScalar = eqx.field(converter=_ensure_int_is_array)
+    step: int | jax.Array = eqx.field(converter=_ensure_int_is_array)
     model: M
     optimizer: GradientTransformation = eqx.field(static=True)
     opt_state: OptState
@@ -90,7 +87,7 @@ class TrainerState(eqx.Module, Generic[M]):
         key: PRNGKeyArray,
         is_trainable: FilterTree = True,
         mp: Optional[jmp.Policy] = None,
-        quantization: Optional[QuantizationConfig] = None,
+        quantize: Callable[[M], M] | None = None,
         model_averaging: ModelAveragingConfig[M] | None = None,
         **kwargs,
     ) -> "TrainerState[M]":
@@ -99,8 +96,8 @@ class TrainerState(eqx.Module, Generic[M]):
         else:
             mp = jmp.get_policy("f32")
 
-        if quantization is not None:
-            model = quantize_linear_layers(model, quantization)
+        if quantize is not None:
+            model = quantize(model)
 
         trainable_model = trainables_only(model, is_trainable)
 
@@ -185,7 +182,7 @@ def _partition_trainable_params(model, filter):
         trainable, non-trainable
     """
     filter = make_floating_point_trainable_filter(filter)
-    return eqx.partition(model, filter, is_leaf=lambda x: isinstance(x, haliax.NamedArray))
+    return eqx.partition(model, filter, is_leaf=is_arrayish)
 
 
 def trainables_only(model, filter):
@@ -205,7 +202,7 @@ def cast_params_by_trainability(model, mp, is_trainable):
     trainable, non_trainable = _partition_trainable_params(model, is_trainable)
     trainable = mp.cast_to_param(trainable)
     non_trainable = mp.cast_to_compute(non_trainable)
-    return eqx.combine(trainable, non_trainable, is_leaf=lambda x: isinstance(x, haliax.NamedArray))
+    return eqx.combine(trainable, non_trainable, is_leaf=is_arrayish)
 
 
 def saveable_training_mask(trainer_state: S, is_trainable_param: FilterTree = True) -> FilterTree:
@@ -276,4 +273,4 @@ def make_floating_point_trainable_filter(is_trainable: FilterTree) -> FilterTree
         else:
             return lambda y: is_inexact_arrayish(y) and x(y)
 
-    return haliax.tree_util.tree_map(is_trainable_and_floating_point, is_trainable)
+    return jax.tree.map(is_trainable_and_floating_point, is_trainable, is_leaf=is_arrayish)

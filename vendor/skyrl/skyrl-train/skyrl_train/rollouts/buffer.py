@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import repeat
-from typing import Protocol
+from typing import Literal, NamedTuple, Protocol
 
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy, Refill, dispatch_window
 from skyrl_train.dynamic_sampling import DynamicSamplingType, GroupSelectionPolicy, GroupSelectionResult
@@ -429,6 +429,32 @@ class AdmittedRollout:
     row_facts: RowFacts | None = None
 
 
+# Bound the work and the actor reply independently of the training configuration.
+_MAX_OBSERVED_GROUPS = 4096
+_MAX_LABEL_CHARACTERS = 8192
+
+
+class FamilyCounts(NamedTuple):
+    quota: int
+    leased: int
+    # Assigned batch, policy at dispatch and number of groups.
+    completed: list[tuple[int, int, int]]
+
+
+@dataclass(frozen=True)
+class BufferReading:
+    """One atomic view of the unconsumed batches, ordered within this buffer's lifetime."""
+
+    epoch: str
+    ordinal: int
+    time_ms: int
+    stage: Literal["wait", "sample", "take"]
+    step: int
+    limit: int
+    stale: int
+    families: dict[str, FamilyCounts] | None
+
+
 @dataclass(frozen=True)
 class Admission:
     """Progress toward the current batch since the previous ``admit`` call.
@@ -444,6 +470,7 @@ class Admission:
     dispositions: list[GroupDisposition]
     ready_count: int
     selection: BatchSelection | None
+    readings: tuple[BufferReading, ...] = ()
 
 
 @dataclass
@@ -678,6 +705,10 @@ class RolloutBuffer:
         self._dispositions: list[GroupDisposition] = []
         self._stats: collections.defaultdict[int, _SelectionStats] = collections.defaultdict(_SelectionStats)
         self._changed = asyncio.Condition()
+        self._epoch = uuid.uuid4().hex
+        self._ordinal = 0
+        self._stale = 0
+        self._waiting = False
 
     def _has_generation_capacity(self) -> bool:
         if self.config.refill is Refill.COMPLETION:
@@ -779,6 +810,7 @@ class RolloutBuffer:
             self._admitted.pop(self._policy_step, None)
             for counts in self._admitted_counts.values():
                 counts.pop(self._policy_step, None)
+            self._waiting = False
             self._policy_step = policy_step
             self._last_step = last_step
             self._unreported = list(self._admitted[policy_step])
@@ -801,8 +833,47 @@ class RolloutBuffer:
             refs.append(ref)
         return refs
 
-    async def admit(self, timeout: float) -> Admission:
+    def _family_counts(self, step: int) -> dict[str, FamilyCounts] | None:
+        """Count outstanding leases and groups awaiting training, or omit an oversized snapshot."""
+        if (
+            self.config.max_untrained_groups > _MAX_OBSERVED_GROUPS
+            or sum(map(len, self.config.groups_per_family)) > _MAX_LABEL_CHARACTERS
+        ):
+            return None
+        leased = collections.Counter(lease.family for lease in self._leases.values())
+        counts = {family: collections.Counter[tuple[int, int]]() for family in self._policies}
+        for batch, groups in self._admitted.items():
+            if batch < step:
+                continue
+            for group in groups:
+                family = group.prompt[FAMILY_COLUMN] if self.config.groups_per_family else None
+                counts[family][batch, group.policy_step] += 1
+        families = {}
+        for family, cells in counts.items():
+            quota = self.config.groups_per_family[family] if family is not None else self.config.batch_size
+            families[family or "All groups"] = FamilyCounts(
+                quota, leased[family], [(batch, policy, n) for (batch, policy), n in cells.items()]
+            )
+        return families
+
+    def _reading(self, stage: Literal["wait", "sample", "take"]) -> BufferReading:
+        step = self._policy_step + int(self._batch_taken)
+        self._ordinal += 1
+        return BufferReading(
+            self._epoch, self._ordinal, time.time_ns() // 1_000_000, stage, step,
+            self.config.max_staleness_steps, self._stale, self._family_counts(step),
+        )
+
+    async def sample(self) -> BufferReading | None:
+        """Report groups that still await training, excluding the last batch taken."""
+        async with self._changed:
+            return self._reading("sample") if self._policy_step else None
+
+    async def admit(self, timeout: float, *, observe: bool = False) -> Admission:
         """Wait up to ``timeout`` seconds for the current batch to progress.
+
+        With observation enabled, the first call for each batch returns the wait reading immediately,
+        even if no group has arrived.
 
         Returns newly admitted group metadata, prompts to regenerate, and groups that left the buffer. The call that
         completes the batch also returns how the batch was selected; the batch then counts as taken until the next
@@ -816,10 +887,15 @@ class RolloutBuffer:
         async with self._changed:
             if self._batch_taken:
                 raise RuntimeError("the current batch was already taken; publish the next policy step first")
+            readings = []
+            if observe and not self._waiting:
+                readings.append(self._reading("wait"))
+                self._waiting = True
             try:
                 await asyncio.wait_for(
                     self._changed.wait_for(
-                        lambda: self._unreported
+                        lambda: readings
+                        or self._unreported
                         or self._retries
                         or self._dispositions
                         or self._batch_complete()
@@ -848,6 +924,8 @@ class RolloutBuffer:
                         raise RuntimeError(f"Rollout batch does not meet {GROUPS_PER_FAMILY_KEY}")
                     metrics.update(self.take_expiry_metrics())
                 selection = BatchSelection(metrics, stats.judged)
+                if observe:
+                    readings.append(self._reading("take"))
                 self._batch_taken = True
             elif (batch_id := self._over_budget_batch()) is not None:
                 raise RuntimeError(
@@ -877,6 +955,7 @@ class RolloutBuffer:
                     len(groups) for batch_id, groups in self._admitted.items() if batch_id > self._policy_step
                 ),
                 selection=selection,
+                readings=tuple(readings),
             )
             self._unreported, self._retries, self._generated, self._dispositions = [], [], [], []
             self._changed.notify_all()
@@ -987,6 +1066,7 @@ class RolloutBuffer:
             admitted = self._admitted_counts[family]
             slot = self._policies[family].train_batch(rollout, open_batch, admitted)
             if isinstance(slot, _ExpiredSlot):
+                self._stale += 1
                 if family is not None:
                     reason = slot.reason(self._policy_step, self._last_step)
                     self._expiry_counts[f"async/stale_count/{family}/{reason}"] += 1
