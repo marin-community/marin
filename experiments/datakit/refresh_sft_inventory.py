@@ -16,6 +16,7 @@ and the inventory digest.
 """
 
 import argparse
+import hashlib
 import json
 from collections.abc import Iterable
 from typing import Any
@@ -31,8 +32,8 @@ from experiments.datakit.register_sft import refresh_sft_receipt
 from infra.marina.apps.rl_data_catalog.sft_inventory import (
     AtlasSftSource,
     datakit_sft_inventory,
+    excluded_sft_sources,
     read_sft_receipts,
-    sft_inventory_digest,
 )
 
 DEFAULT_SCRATCH_PREFIX = "s3://marin-us-east-02a/marin/scratch/atlas-manager/sft-phase2c/20261229"
@@ -103,6 +104,11 @@ def archive_receipt(name: str, receipt: SftPreparationReceipt, scratch_prefix: s
     )
 
 
+def inventory_digest(rows: list[dict[str, Any]]) -> str:
+    """The digest of the SFT rows a frozen load publishes."""
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
 def row_payload(source: AtlasSftSource) -> dict[str, Any]:
     """One Atlas source row as the loader inserts it into a frozen load."""
     row = source.row()
@@ -146,8 +152,12 @@ def main(argv: list[str] | None = None) -> int:
     registrations = all_sft_registrations()
     receipts = read_sft_receipts(registrations, lambda uri: StoragePath(uri).read_bytes())
     sources = datakit_sft_inventory(receipts)
-    digest = sft_inventory_digest(sources)
+    if len(sources) != len(registrations) + len(excluded_sft_sources()):
+        raise ValueError("The SFT inventory does not cover every Datakit SFT decision")
     rows = [row_payload(source) for source in sources]
+    # The load's identity hashes exactly the rows the loader writes, so the loader
+    # re-derives this digest from the rows it received and refuses a mismatch.
+    digest = inventory_digest(rows)
     for row in rows:
         print(ROW_PREFIX + json.dumps(row, sort_keys=True), flush=True)
     print(INVENTORY_PREFIX + json.dumps({"sft_inventory_sha256": digest, "count": len(rows)}), flush=True)
