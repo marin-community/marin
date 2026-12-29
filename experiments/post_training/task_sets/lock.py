@@ -37,7 +37,6 @@ from experiments.post_training.task_curation.selection import (
     eval_lite_step,
     task_selection_step,
 )
-from experiments.post_training.task_curation.task_edits import TASK_EDITS_PREFIX, TaskEditsPin, pin_edits
 from experiments.post_training.task_curation.task_health import SKIP_FILENAME, SKIP_PREFIX, published_skip_lists
 from experiments.post_training.task_sets import (
     TASK_SETS_DIRECTORY,
@@ -66,8 +65,8 @@ class LockRequest:
 def _recipe[Recipe: SelectionRecipe | EvalLiteRecipe](
     name: str, version: str, document: dict, model: type[Recipe]
 ) -> Recipe:
-    if document.keys() & {"name", "version", "parent", "edits"}:
-        raise ValueError(f"{name} definition sets name, version, parent or edits")
+    if document.keys() & {"name", "version", "parent"}:
+        raise ValueError(f"{name} definition sets name, version or parent")
     ignored = ("kind", "held_out_sets") if model is SelectionRecipe else ("kind",)
     fields = {key: value for key, value in document.items() if key not in ignored}
     return canonical_recipe(model.model_validate({**fields, "name": name, "version": version}))
@@ -166,14 +165,6 @@ def _build(step: ArtifactStep, recipe: SelectionRecipe | EvalLiteRecipe, root: S
     return _stored(root, recipe, recipe.version, files)[0]
 
 
-def _edits(root: StoragePath, recipe: SelectionRecipe, previous: TaskSetLock | None) -> TaskEditsPin | None:
-    """Pin the sources' current edits, keeping the locked commit while those edits are the same."""
-    source_ids = {*recipe.sources, *(release.source_id for release in recipe.released)}
-    pin = pin_edits(str(root / TASK_EDITS_PREFIX), source_ids)
-    locked = previous.edits if previous is not None else None
-    return locked if pin is not None and locked is not None and pin.sha256 == locked.sha256 else pin
-
-
 def _selection(request: LockRequest) -> Resolved:
     name, root, previous, adopt = request.name, request.root, request.previous, request.adopt
     recipe = _recipe(name, "dev", request.document, SelectionRecipe)
@@ -188,7 +179,6 @@ def _selection(request: LockRequest) -> Resolved:
     if adopt is None:
         carried = previous.sources if previous else {}
         pins = _pins(name, set(recipe.sources), request.corpora, carried, population="admitted")
-        edits = _edits(root, recipe, previous)
         skips = tuple(
             HeldoutSource(
                 uri=str(child / SKIP_FILENAME), rows=manifest["rows"], version=child.name, format=PanelFormat.TASK_DIGEST
@@ -201,7 +191,6 @@ def _selection(request: LockRequest) -> Resolved:
             canonical_source_id(source["source_id"]): {"root": source["root"], "source_key": source_key(source["root"])}
             for source in summary["sources"]
         }
-        edits = stored.edits
         if pins.keys() != stored.sources.keys():
             raise ValueError("Stored source pins differ from the recipe's sources")
         panels = {str(root / SELECTION_PREFIX / held): held for held in held_out}
@@ -232,7 +221,7 @@ def _selection(request: LockRequest) -> Resolved:
             for held, pinned in sorted(held_out.items())
             for panel in (root / SELECTION_PREFIX / held / pinned,)
         )
-        update = {"version": version, "exclusions": (*recipe.exclusions, *evaluation, *skips), "edits": edits}
+        update = {"version": version, "exclusions": (*recipe.exclusions, *evaluation, *skips)}
         resolved = recipe.model_copy(update=update)
         if adopt is None:
             built = _build(task_selection_step(_curated(name, version, pins), resolved), resolved, root)
@@ -242,19 +231,10 @@ def _selection(request: LockRequest) -> Resolved:
         skipped = built.get("skipped_task_ids", ())
         for task_id in sorted(recipe.skip.keys() - set(skipped)):
             click.echo(f"Skip id was not sampled: {task_id}")
-        for source, outcomes in built.get("task_edits", {}).items():
-            counts = ", ".join(f"{len(task_ids)} {outcome}" for outcome, task_ids in sorted(outcomes.items()))
-            click.echo(f"Edits of {source}: {counts}")
         rows = {"train": built["training_rows"], "skipped": len(skipped)}
         return {"rows": rows, "content_sha256": content_sha256(root / SELECTION_PREFIX / name / version)}
 
-    inputs = {
-        "sources": pins,
-        "held_out": held_out,
-        "skip_lists": [skip.version for skip in skips],
-        "edits": edits.model_dump() if edits is not None else None,
-    }
-    return inputs, build, {}
+    return {"sources": pins, "held_out": held_out, "skip_lists": [skip.version for skip in skips]}, build, {}
 
 
 def _eval_lite(request: LockRequest) -> Resolved:

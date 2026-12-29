@@ -6,7 +6,8 @@
 import hashlib
 import io
 import json
-from collections import Counter
+import logging
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass
 from enum import StrEnum
@@ -66,13 +67,7 @@ from zephyr.writers import write_parquet_file
 
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
-from experiments.post_training.task_curation.task_edits import (
-    LEFT_OUT,
-    EditOutcome,
-    SourceEdits,
-    TaskEditsPin,
-    pinned_edits,
-)
+from experiments.post_training.task_curation.task_edits import EditOutcome, MatchedEdits, TaskEditsPin, pinned_edits
 
 SELECTION_PREFIX = "rl-data/task-selection"
 SELECTION_INPUT_PREFIX = "rl-data/selection-inputs"
@@ -123,6 +118,7 @@ FAMILY_CATEGORIES = MappingProxyType(
 )
 TASK_MANIFEST_SCHEMA = arrow_schema(SelectionTaskRow)
 TRAINING_HOLDOUT_VERSION = "2026.11.25.1"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -201,7 +197,6 @@ class SelectionRecipe(BaseModel):
     skip: dict[str, Annotated[str, Field(min_length=1)]] = Field(
         default_factory=dict, max_length=50, exclude_if=lambda skip: not skip
     )
-    edits: TaskEditsPin | None = Field(default=None, exclude_if=lambda edits: edits is None)
 
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
@@ -213,10 +208,6 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
         fields.pop("released")
     if not recipe.skip:
         fields.pop("skip")
-    if recipe.edits is None:
-        fields.pop("edits")
-    else:
-        fields["edits"] = recipe.edits.model_dump()
     recipe_type = type(recipe)
     return {"__repr__": f"{recipe_type.__module__}.{recipe_type.__qualname__}", "vars": fields}
 
@@ -340,7 +331,6 @@ class Candidate:
     source_id: str
     # Semantic deduplication key, including private grader inputs for opaque contracts.
     contract: str
-    left_out: bool
 
 
 @dataclass
@@ -642,11 +632,6 @@ def _grader_counts(path: Path) -> dict[str, int]:
     return {kind.value: counts[kind] for kind in GraderKind}
 
 
-def _source_edits(source: TaskSource, pin: TaskEditsPin | None) -> SourceEdits:
-    edits = pinned_edits(pin, (source.source_id,)) if pin is not None else ()
-    return SourceEdits.match(edits, source.records() if edits else ())
-
-
 def write_training(
     config: SelectionConfig,
     heldout: tuple[TaskSpec, ...],
@@ -654,8 +639,8 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
-) -> tuple[dict[str, SourceCounts], list[str], dict[str, int], dict[str, dict[EditOutcome, list[str]]]]:
-    """Sample admitted training tasks, with their edits, after excluding panel overlaps and duplicates."""
+) -> tuple[dict[str, SourceCounts], list[str], dict[str, int]]:
+    """Sample admitted training tasks after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
     excluded_keys = {key for task in exclusions for key in _panel_keys(task).exclusion}
     selected_ids: set[str] = set()
@@ -666,15 +651,12 @@ def write_training(
     inputs: tuple[TaskSource, ...] = (*config.sources, *config.recipe.released)
     counts = {source.source_id: SourceCounts() for source in inputs}
     families = {source.source_id: source.family for source in inputs}
-    edits = {source.source_id: _source_edits(source, config.recipe.edits) for source in inputs}
 
     def candidates(sources: tuple[TaskSource, ...]) -> Iterator[Candidate]:
         seen_ids: set[str] = set()
         seen_contracts: set[str] = set()
         for source in sources:
-            for published, published_json in source.records():
-                record = edits[source.source_id].apply(published, published_json)
-                task, outcome = record.task, record.outcome
+            for task, task_json in source.records():
                 source_counts = counts[source.source_id]
                 source_counts.input += 1
                 unknown_skip_ids.discard(task.id)
@@ -684,9 +666,6 @@ def write_training(
                 if grader == GraderKind.HARNESS and "harbor" not in task.tags:
                     raise ValueError(f"Training task with a harness grader requires the harbor tag: {task.id}")
                 exclusion = _panel_keys(task).exclusion
-                if outcome is not None:
-                    excluded = not (heldout_keys.isdisjoint(exclusion) and excluded_keys.isdisjoint(exclusion))
-                    edits[source.source_id].outcomes[EditOutcome.EXCLUDED if excluded else outcome].append(task.id)
                 if not heldout_keys.isdisjoint(exclusion):
                     source_counts.heldout_overlap += 1
                     continue
@@ -705,7 +684,7 @@ def write_training(
                 seen_ids.add(task.id)
                 seen_contracts.add(contract)
                 source_counts.eligible += 1
-                yield Candidate(task.id, record.task_json, source.source_id, contract, outcome in LEFT_OUT)
+                yield Candidate(task.id, task_json, source.source_id, contract)
 
     def selected_records() -> Iterator[dict[str, Any]]:
         groups = (
@@ -728,10 +707,8 @@ def write_training(
             for row in sample:
                 selected_ids.add(row.task_id)
                 selected_contracts.add(row.contract)
-                if (
-                    row.left_out
-                    or row.task_id in config.recipe.skip
-                    or (excluded_digests and stored_task_digest(row.task_json) in excluded_digests)
+                if row.task_id in config.recipe.skip or (
+                    excluded_digests and stored_task_digest(row.task_json) in excluded_digests
                 ):
                     counts[row.source_id].skipped += 1
                     skipped_ids.append(row.task_id)
@@ -757,8 +734,7 @@ def write_training(
     family_counts = dict.fromkeys(sorted(config.recipe.family_limits), 0)
     for source, count in counts.items():
         family_counts[families[source]] += count.selected
-    outcomes = {source: dict(source_edits.outcomes) for source, source_edits in edits.items() if source_edits.outcomes}
-    return counts, skipped_ids, family_counts, outcomes
+    return counts, skipped_ids, family_counts
 
 
 def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
@@ -788,7 +764,7 @@ def prepare(config: SelectionConfig) -> None:
                 digests.update(stored_task_digest(row[TASK_SPEC_COLUMN]) for row in rows)
             else:
                 excluded.extend(_panel_source_tasks(source, environments))
-        counts, skipped_ids, training_families, edit_outcomes = write_training(
+        counts, skipped_ids, training_families = write_training(
             config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
         )
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
@@ -838,8 +814,6 @@ def prepare(config: SelectionConfig) -> None:
             "validation_family_counts": selection.family_counts,
             "validation_task_ids": [task.id for task in selection.sample],
         }
-        if edit_outcomes:
-            summary["task_edits"] = edit_outcomes
         if harness_datasets:
             summary["harness_graded_datasets"] = sorted(harness_datasets)
         task_files = (TRAIN_FILENAME, VALIDATION_FILENAME, FULL_VALIDATION_FILENAME)
@@ -950,6 +924,118 @@ def curriculum_holdout_step(selection: ArtifactStep, holdout: TrainingHoldout) -
         holdout=holdout,
         parent_identity=identity,
         selection_name=name,
+    )
+
+
+@dataclass(frozen=True)
+class EditedTrainingConfig:
+    """A locked selection and the task edits to apply to its training rows."""
+
+    selection: str
+    output_path: str
+    name: str
+    version: str
+    # Source ID by the value of a row's ``source`` column.
+    source_ids: dict[str, str]
+    edits_sha256: str
+    edits_root: str
+    edits_commit_id: str
+
+
+def publish_edited_training(config: EditedTrainingConfig) -> None:
+    """Publish the selection with its training tasks replaced or left out as their edits say."""
+    source = StoragePath(config.selection)
+    summary = json.loads((source / SUMMARY_FILENAME).read_text())
+    definition = SelectionDefinition.model_validate(summary["selection_strata"])
+    pin = TaskEditsPin(root=config.edits_root, commit_id=config.edits_commit_id, sha256=config.edits_sha256)
+    edits = pinned_edits(pin, set(config.source_ids.values()))
+    edited_sources = {edit.source_id for edit in edits}
+    task_files = tuple(dict.fromkeys((*definition.task_files, *definition.active_files)))
+    outcomes: defaultdict[str, list[str]] = defaultdict(list)
+    changed: dict[str, SelectionTaskRow | None] = {}
+    training_families = dict.fromkeys(summary["training_family_counts"], 0)
+    with TemporaryDirectory(prefix="edited-training-") as temporary:
+        directory = Path(temporary)
+        for filename in (*task_files, TASK_MANIFEST_FILENAME):
+            (source / filename).download_to(str(directory / filename))
+        locked = StoragePath(str((directory / TRAIN_FILENAME).rename(directory / "locked.parquet")))
+        matched = MatchedEdits.match(
+            edits,
+            (
+                (source_id, TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]))
+                for row in _parquet_rows(locked, TASK_SPEC_COLUMN, "source")
+                if (source_id := config.source_ids.get(row["source"])) in edited_sources
+            ),
+        )
+
+        def training_rows() -> Iterator[dict[str, Any]]:
+            for row in _parquet_rows(locked, *TASK_SCHEMA.names):
+                task_id = json.loads(row[TASK_SPEC_COLUMN])["id"]
+                if task_id in matched.by_task_id:
+                    outcome, task = matched.apply(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]))
+                    outcomes[outcome].append(task_id)
+                    if task is None:
+                        changed[task_id] = None
+                        continue
+                    if outcome == EditOutcome.REPLACED:
+                        row = {**row, TASK_SPEC_COLUMN: task.model_dump_json()}
+                        changed[task_id] = _active_selection_row(row)
+                training_families[row["family"]] += 1
+                yield row
+
+        write_parquet_file(training_rows(), str(directory / TRAIN_FILENAME), schema=TASK_SCHEMA)
+        annotations = pq.read_table(directory / TASK_MANIFEST_FILENAME).to_pylist()
+
+        def manifest_rows() -> Iterator[dict[str, Any]]:
+            for value in annotations:
+                row = changed.get(value["task_id"], SelectionTaskRow.model_validate(value))
+                if row is not None:
+                    yield row.model_dump(mode="json")
+
+        write_parquet_file(manifest_rows(), str(directory / TASK_MANIFEST_FILENAME), schema=TASK_MANIFEST_SCHEMA)
+        if matched.not_in_set:
+            outcomes[EditOutcome.NOT_IN_SET].extend(matched.not_in_set)
+        logger.info("Task edits of %s: %s", config.name, {key: len(value) for key, value in outcomes.items()})
+        edited = definition.model_copy(
+            update={
+                "name": config.name,
+                "version": config.version,
+                "parent": SelectionParent(root=config.selection, name=definition.name, version=definition.version),
+            }
+        )
+        summary |= {
+            "selection_strata": edited.model_dump(mode="json"),
+            "training_rows": sum(training_families.values()),
+            "training_family_counts": training_families,
+            "task_edits": {**pin.model_dump(), "outcomes": dict(outcomes)},
+        }
+        _publish_selection(directory, config.output_path, task_files, summary)
+
+
+def edited_training_step(selection: ArtifactStep, source_ids: dict[str, str], edits: TaskEditsPin) -> ArtifactStep:
+    """Bind a locked selection and pinned task edits as one selection, identified by what the edits say."""
+    name = f"{selection.name}-edited-{edits.sha256[:12]}"
+
+    def build_config(context: StepContext) -> EditedTrainingConfig:
+        return EditedTrainingConfig(
+            selection=context.artifact_path(selection),
+            output_path=context.output_path,
+            name=name.rsplit("/", 1)[-1],
+            version=selection.version,
+            source_ids=source_ids,
+            edits_sha256=edits.sha256,
+            edits_root=context.runtime_arg("edits_root"),
+            edits_commit_id=context.runtime_arg("edits_commit_id"),
+        )
+
+    return ArtifactStep(
+        name=name,
+        version=selection.version,
+        artifact_type=Artifact,
+        run=publish_edited_training,
+        build_config=build_config,
+        deps=(selection,),
+        runtime_args={"edits_root": edits.root, "edits_commit_id": edits.commit_id},
     )
 
 

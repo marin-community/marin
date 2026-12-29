@@ -1,23 +1,23 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Store fixes to single tasks and apply them to the tasks a source publishes.
+"""Store fixes to single tasks and match them to the tasks of a training set.
 
-A source's published tasks never change. An edit is one row in a FineStore table that names a task by
-where its raw row came from, and either disables the task or replaces some of its fields:
+A locked task set never changes. An edit is one row in a FineStore table that names a task by where its raw
+row came from, and either disables the task or replaces some of its fields:
 
     with TaskEdits.open(root) as edits:
         edits.replace(source_id, task, fix_answer, reason="the smallest n is 100000")
         edits.disable(source_id, other, reason="the text does not fix the area ratio")
 
 A task has at most one edit. A later edit supersedes it, so disabling a replaced task withdraws a bad fix.
-``pin_edits`` fixes the edits a task set reads, and ``SourceEdits`` applies them.
+``pin_edits`` fixes the edits a training run reads, and ``MatchedEdits`` applies them.
 """
 
 import hashlib
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
@@ -46,23 +46,18 @@ class EditAction(StrEnum):
 
 
 class EditOutcome(StrEnum):
-    """What happened to one edit when its source was read."""
+    """What happened to one edit when a training set was read."""
 
     REPLACED = "replaced"
     DISABLED = "disabled"
     # The task is disabled, but its source changed it after the edit. The defect may be gone.
     DISABLED_CHANGED_TASK = "disabled_changed_task"
-    # The source already holds every new value, so the edit can be withdrawn.
+    # The set already holds every new value, so the edit can be withdrawn.
     ALREADY_FIXED = "already_fixed"
     # The source changed an edited field to a third value. The task is left out.
     CONFLICT = "conflict"
-    # No task, or more than one, matches the edit. Nothing is changed.
-    UNMATCHED = "unmatched"
-    # The task has an edit, but a held-out panel or a drop list of the task set removes it.
-    EXCLUDED = "excluded"
-
-
-LEFT_OUT = frozenset((EditOutcome.DISABLED, EditOutcome.DISABLED_CHANGED_TASK, EditOutcome.CONFLICT))
+    # The set holds no such task, or more than one task with its prompt.
+    NOT_IN_SET = "not_in_set"
 
 
 class TaskEdit(BaseModel):
@@ -87,7 +82,11 @@ TASK_EDITS_SCHEMA = pa.schema([pa.field(name, pa.string(), nullable=name == "fix
 
 
 class TaskEditsPin(BaseModel):
-    """The edits one task set reads: a FineStore commit and the hash of the rows for its sources."""
+    """The edits one training run reads: a FineStore commit and the hash of the rows for its sources.
+
+    ``commit_id`` also advances for edits to other sources and for FineStore maintenance, so ``sha256``
+    identifies the edits and ``commit_id`` only locates them.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -174,13 +173,13 @@ class TaskEdits:
         self._store.close()
 
     def disable(self, source_id: str, task: TaskSpec, *, reason: str) -> TaskEdit:
-        """Leave the task out of every task set that is locked after this."""
+        """Leave the task out of every training run that starts after this."""
         return self._write(source_id, task, EditAction.DISABLE, reason, lambda _: None)
 
     def replace(self, source_id: str, task: TaskSpec, fix: Callable[[TaskSpec], TaskSpec], *, reason: str) -> TaskEdit:
         """Replace the task with ``fix(task)``.
 
-        ``task`` is the task its source publishes. ``fix`` receives it with an earlier replacement applied, and
+        ``task`` is the task in the locked set. ``fix`` receives it with an earlier replacement applied, and
         runs again when another writer edits the task first, so it must be safe to repeat.
         """
 
@@ -197,7 +196,7 @@ class TaskEdits:
         return self._write(source_id, task, EditAction.REPLACE, reason, fixed)
 
     def withdraw(self, source_id: str, task: TaskSpec, *, reason: str) -> TaskEdit:
-        """Return the task to what its source publishes."""
+        """Return the task to what the locked set holds."""
         return self._write(source_id, task, EditAction.WITHDRAWN, reason, lambda _: None)
 
     def _write(
@@ -251,30 +250,32 @@ def _read(view: ReadView, source_ids: Iterable[str]) -> tuple[TaskEdit, ...]:
     return tuple(edit for edit in edits if edit.action != EditAction.WITHDRAWN)
 
 
+def _edits_sha256(edits: Iterable[TaskEdit]) -> str:
+    return canonical_sha256({"edits": [edit.model_dump(mode="json") for edit in edits]})
+
+
 def current_edits(root: str, source_ids: Iterable[str]) -> tuple[TaskEdit, ...]:
     """The active edits of the given sources at this moment."""
     return _read(ReadView(root), source_ids)
 
 
-def pin_edits(root: str, source_ids: Iterable[str]) -> TaskEditsPin | None:
-    """Pin the active edits of the given sources, or return ``None`` when they have none.
+def pin_edits(root: str, source_ids: Iterable[str], commit_id: str | None = None) -> TaskEditsPin | None:
+    """Pin the active edits of the given sources at a commit, or at this moment when it is ``None``.
 
-    ``commit_id`` also advances for edits to other sources and for FineStore maintenance. Compare ``sha256`` to
-    find out whether these sources' edits changed.
+    Returns ``None`` when the sources have no active edit.
     """
-    view = ReadView(root)
+    view = ReadView(root) if commit_id is None else ReadView.at(root, commit_id)
     edits = _read(view, source_ids)
     if not edits:
         return None
-    return TaskEditsPin(
-        root=root,
-        commit_id=view.token.commit_id,
-        sha256=canonical_sha256({"edits": [edit.model_dump(mode="json") for edit in edits]}),
-    )
+    return TaskEditsPin(root=root, commit_id=view.token.commit_id, sha256=_edits_sha256(edits))
 
 
 def pinned_edits(pin: TaskEditsPin, source_ids: Iterable[str]) -> tuple[TaskEdit, ...]:
-    return _read(ReadView.at(pin.root, pin.commit_id), source_ids)
+    edits = _read(ReadView.at(pin.root, pin.commit_id), source_ids)
+    if _edits_sha256(edits) != pin.sha256:
+        raise ValueError(f"The task edits at {pin.commit_id} in {pin.root} differ from their pin")
+    return edits
 
 
 def _statement(task: TaskSpec) -> str | None:
@@ -284,62 +285,48 @@ def _statement(task: TaskSpec) -> str | None:
 
 
 @dataclass(frozen=True)
-class EditedRecord:
-    task: TaskSpec
-    task_json: str
-    outcome: EditOutcome | None = None
-
-
-@dataclass
-class SourceEdits:
-    """One source's edits, matched to the tasks it publishes now."""
+class MatchedEdits:
+    """The edits whose tasks a training set holds, by task ID, and the task IDs of the other edits."""
 
     by_task_id: Mapping[str, TaskEdit]
-    # Task IDs by outcome. ``match`` records unmatched edits, and the caller records the outcome of each task.
-    outcomes: dict[EditOutcome, list[str]] = field(default_factory=lambda: defaultdict(list))
+    not_in_set: tuple[str, ...] = ()
 
     @classmethod
-    def match(cls, edits: Iterable[TaskEdit], records: Iterable[tuple[TaskSpec, str]]) -> "SourceEdits":
-        """Find each edit's task.
+    def match(cls, edits: Iterable[TaskEdit], tasks: Iterable[tuple[str, TaskSpec]]) -> "MatchedEdits":
+        """Find each edit's task among ``(source ID, task)`` pairs.
 
         A row of the same source revision is the same raw row, so it matches directly. In a new revision the row
-        number means nothing, and the edit matches the only task with its old or new prompt.
+        number means nothing, and the edit matches the only task of its source with its old or new prompt.
         """
-        by_row = {(edit.source_revision, edit.source_row): edit for edit in edits}
-        if not by_row:
-            return cls({})
+        by_row = {(edit.source_id, edit.source_revision, edit.source_row): edit for edit in edits}
         by_task_id: dict[str, TaskEdit] = {}
-        statements: dict[str, list[str]] = defaultdict(list)
-        for task, _ in records:
-            if (edit := by_row.pop((task.source.revision, task.source.row), None)) is not None:
+        statements: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for source_id, task in tasks:
+            if (edit := by_row.pop((source_id, task.source.revision, task.source.row), None)) is not None:
                 by_task_id[task.id] = edit
             elif (statement := _statement(task)) is not None:
-                statements[statement].append(task.id)
-        matched = cls(by_task_id)
+                statements[source_id, statement].append(task.id)
+        not_in_set = []
         for edit in by_row.values():
             versions = [TaskSpec.model_validate_json(raw) for raw in (edit.original, edit.fixed) if raw is not None]
-            candidates = {task_id for task in versions for task_id in statements.get(_statement(task) or "", ())}
+            candidates = {
+                task_id for task in versions for task_id in statements.get((edit.source_id, _statement(task) or ""), ())
+            }
             if len(candidates) == 1 and (task_id := candidates.pop()) not in by_task_id:
                 by_task_id[task_id] = edit
             else:
-                matched.outcomes[EditOutcome.UNMATCHED].append(edit.task_id)
-        return matched
+                not_in_set.append(edit.task_id)
+        return cls(by_task_id, tuple(not_in_set))
 
-    def apply(self, task: TaskSpec, task_json: str) -> EditedRecord:
-        """Apply the task's edit. A task without one keeps its exact stored JSON."""
-        edit = self.by_task_id.get(task.id)
-        if edit is None:
-            return EditedRecord(task, task_json)
+    def apply(self, task: TaskSpec) -> tuple[EditOutcome, TaskSpec | None]:
+        """Apply the edit of a matched task. ``None`` leaves the task out of the set."""
+        edit = self.by_task_id[task.id]
         if edit.action == EditAction.DISABLE:
             original = TaskSpec.model_validate_json(edit.original)
             unchanged = task.model_copy(update={"id": original.id, "source": original.source}) == original
-            outcome = EditOutcome.DISABLED if unchanged else EditOutcome.DISABLED_CHANGED_TASK
-            return EditedRecord(task, task_json, outcome)
-        published = TaskSpec.model_validate_json(task_json)
+            return EditOutcome.DISABLED if unchanged else EditOutcome.DISABLED_CHANGED_TASK, None
         try:
-            fixed = apply_replacement(edit, published)
+            fixed = apply_replacement(edit, task)
         except EditConflict:
-            return EditedRecord(task, task_json, EditOutcome.CONFLICT)
-        if fixed == published:
-            return EditedRecord(task, task_json, EditOutcome.ALREADY_FIXED)
-        return EditedRecord(fixed, fixed.model_dump_json(), EditOutcome.REPLACED)
+            return EditOutcome.CONFLICT, None
+        return EditOutcome.ALREADY_FIXED if fixed == task else EditOutcome.REPLACED, fixed

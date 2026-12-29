@@ -4,8 +4,11 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from pathlib import Path
 
 import pytest
+from finestore.rl.strata import read_selection_manifest
+from marin.execution.lazy import ArtifactStep, run
 from taskcompendium.models import (
     AnswerType,
     Boxed,
@@ -17,19 +20,25 @@ from taskcompendium.models import (
     VerifyitGrader,
 )
 
-from experiments.post_training.task_curation.selection import SELECTION_PREFIX, TRAIN_FILENAME
+from experiments.post_training.task_curation.selection import (
+    SELECTION_PREFIX,
+    SUMMARY_FILENAME,
+    TRAIN_FILENAME,
+    edited_training_step,
+)
 from experiments.post_training.task_curation.task_edits import (
-    TASK_EDITS_PREFIX,
     EditOutcome,
-    SourceEdits,
+    MatchedEdits,
     TaskEdits,
     current_edits,
+    pin_edits,
 )
 from experiments.post_training.task_curation.tests.test_selection import (
     _write_corpus,
     admitted_source,
     read_tasks,
 )
+from experiments.post_training.task_sets import training_source_ids
 from experiments.post_training.task_sets.lock import lock_task_set
 
 
@@ -58,15 +67,20 @@ def prompt(text: str):
     return lambda task: task.model_copy(update={"context": context})
 
 
-def edited(root: str, tasks: list[TaskSpec]) -> tuple[dict[str, TaskSpec], dict[EditOutcome, list[str]]]:
-    """Apply the stored edits to a new publication of the source."""
-    records = [(task, task.model_dump_json()) for task in tasks]
-    edits = SourceEdits.match(current_edits(root, ("math",)), records)
-    applied = {task.id: edits.apply(task, raw) for task, raw in records}
-    for task_id, record in applied.items():
-        if record.outcome is not None:
-            edits.outcomes[record.outcome].append(task_id)
-    return {task_id: record.task for task_id, record in applied.items()}, dict(edits.outcomes)
+def edited(root: str, tasks: list[TaskSpec]) -> tuple[dict[EditOutcome, list[str]], dict[str, TaskSpec]]:
+    """Apply the stored edits to a training set that holds these tasks of the source."""
+    edits = MatchedEdits.match(current_edits(root, ("math",)), [("math", task) for task in tasks])
+    outcomes = {EditOutcome.NOT_IN_SET: list(edits.not_in_set)} if edits.not_in_set else {}
+    kept = {}
+    for task in tasks:
+        if task.id in edits.by_task_id:
+            outcome, result = edits.apply(task)
+            outcomes.setdefault(outcome, []).append(task.id)
+        else:
+            result = task
+        if result is not None:
+            kept[task.id] = result
+    return outcomes, kept
 
 
 @pytest.fixture
@@ -85,7 +99,7 @@ def test_concurrent_fixes_to_one_task_keep_every_field(root):
     with ThreadPoolExecutor(2) as executor:
         list(executor.map(write, (answer("15"), prompt("Better problem 1?"))))
 
-    tasks, outcomes = edited(root, [task])
+    outcomes, tasks = edited(root, [task])
     assert outcomes == {EditOutcome.REPLACED: [task.id]}
     assert tasks[task.id] == prompt("Better problem 1?")(answer("15")(task))
 
@@ -96,28 +110,29 @@ def test_concurrent_fixes_to_one_task_keep_every_field(root):
         pytest.param(math_task(1, prompt="Problem 1? Box it."), "15", EditOutcome.REPLACED, id="new-prompt-format"),
         pytest.param(math_task(7, revision="r2", prompt="Problem 1?"), "15", EditOutcome.REPLACED, id="row-moved"),
         pytest.param(math_task(1, expected="15"), "15", EditOutcome.ALREADY_FIXED, id="fixed-upstream"),
-        pytest.param(math_task(1, expected="20"), "20", EditOutcome.CONFLICT, id="other-answer-upstream"),
-        pytest.param(math_task(1, revision="r2", prompt="New?"), "12", EditOutcome.UNMATCHED, id="row-reused"),
+        pytest.param(math_task(1, expected="20"), None, EditOutcome.CONFLICT, id="other-answer-upstream"),
+        pytest.param(math_task(1, revision="r2", prompt="New?"), "12", EditOutcome.NOT_IN_SET, id="row-reused"),
     ],
 )
 def test_a_fix_follows_its_task_into_a_new_import(root, republished, expected, outcome):
     with TaskEdits.open(root) as edits:
         edits.replace("math", math_task(1), answer("15"), reason="the answer is 15")
 
-    tasks, outcomes = edited(root, [republished, math_task(2, revision=republished.source.revision)])
+    outcomes, tasks = edited(root, [republished, math_task(2, revision=republished.source.revision)])
     assert list(outcomes) == [outcome]
-    assert tasks[republished.id].grader.parameters["expected"] == expected
+    task = tasks.get(republished.id)
+    assert (task.grader.parameters["expected"] if task is not None else None) == expected
 
 
 def test_a_disable_reports_a_task_that_its_source_changed(root):
     task = math_task(1)
     with TaskEdits.open(root) as edits:
         edits.disable("math", task, reason="wrong answer")
-    assert edited(root, [task])[1] == {EditOutcome.DISABLED: [task.id]}
-    assert edited(root, [answer("15")(task)])[1] == {EditOutcome.DISABLED_CHANGED_TASK: [task.id]}
+    assert edited(root, [task]) == ({EditOutcome.DISABLED: [task.id]}, {})
+    assert edited(root, [answer("15")(task)]) == ({EditOutcome.DISABLED_CHANGED_TASK: [task.id]}, {})
 
 
-def test_lock_applies_edits_and_rebuilds_only_when_its_sources_edits_change(tmp_path, root):
+def test_edited_training_replaces_and_leaves_out_tasks_of_a_locked_set(tmp_path, root):
     directory = tmp_path / "definitions"
     directory.mkdir()
     definition = {
@@ -134,28 +149,45 @@ def test_lock_applies_edits_and_rebuilds_only_when_its_sources_edits_change(tmp_
     corpus = tmp_path / "corpus.json"
     _write_corpus({"math": str(tmp_path / "math")}, [], str(tmp_path / "report.json"), "admitted")
     artifacts = tmp_path / "artifacts"
-    options = {"directory": directory, "artifact_root": str(artifacts), "day": date(2026, 12, 29)}
+    lock = lock_task_set(
+        "fixture", (str(corpus),), directory=directory, artifact_root=str(artifacts), day=date(2026, 12, 29)
+    )
+    panel = artifacts / SELECTION_PREFIX / "fixture" / lock.version
+    locked = ArtifactStep.adopt(f"{SELECTION_PREFIX}/fixture", lock.version, str(panel), read_only=True)
+    source_ids = training_source_ids("fixture", json.loads((panel / SUMMARY_FILENAME).read_text())["recipe"], directory)
 
-    def answers(version: str) -> dict[str, str]:
-        tasks = read_tasks(artifacts / SELECTION_PREFIX / "fixture" / version / TRAIN_FILENAME)
-        return {task.id: task.grader.parameters["expected"] for task in tasks}
+    def step() -> ArtifactStep:
+        pin = pin_edits(root, source_ids.values())
+        assert pin is not None
+        return edited_training_step(locked, source_ids, pin)
 
-    before = lock_task_set("fixture", (str(corpus),), **options)
-    assert before.edits is None
-    with TaskEdits.open(str(artifacts / TASK_EDITS_PREFIX)) as edits:
+    with TaskEdits.open(root) as edits:
         edits.replace("math", published[0], answer("15"), reason="the answer is 15")
         edits.disable("math", published[1], reason="ambiguous")
-        fixed = lock_task_set("fixture", (), **options)
-        assert answers(fixed.version) == {published[0].id: "15", published[2].id: "12"}
-        assert len(answers(before.version)) == 3
-
-        edits.disable("another-source", published[2], reason="not read by this set")
-        assert lock_task_set("fixture", (), **options) == fixed
-
+        first = step()
+        edits.disable("another-source", published[2], reason="not a source of this set")
+        assert (step().name, step().fingerprint()) == (first.name, first.fingerprint())
         edits.disable("math", published[0], reason="the fix is wrong")
-        assert answers(lock_task_set("fixture", (), **options).version) == {published[2].id: "12"}
-        for task in published[:2]:
-            edits.withdraw("math", task, reason="the source is correct")
-    withdrawn = lock_task_set("fixture", (), **options)
-    assert withdrawn.edits is None
-    assert withdrawn.content_sha256 == before.content_sha256
+        assert step().name != first.name
+
+    # The first step still reads the edits that it was pinned to.
+    (built,) = run(first)
+    tasks = read_tasks(Path(built.path) / TRAIN_FILENAME)
+    assert {task.id: task.grader.parameters["expected"] for task in tasks} == {
+        published[0].id: "15",
+        published[2].id: "12",
+    }
+    manifest = read_selection_manifest(built.path)
+    assert manifest is not None and manifest.tasks.keys() == {published[0].id, published[2].id}
+    summary = json.loads((Path(built.path) / SUMMARY_FILENAME).read_text())
+    assert (summary["training_rows"], summary["training_family_counts"]) == (2, {"math_tir": 2})
+    assert summary["task_edits"]["outcomes"] == {"replaced": [published[0].id], "disabled": [published[1].id]}
+    assert len(read_tasks(panel / TRAIN_FILENAME)) == 3
+
+
+def test_releases_locked_by_uri_get_the_source_id_of_the_definition(tmp_path):
+    release = {"uri": "hf://datasets/owner/release@1/tasks.parquet", "source_id": "owner:release"}
+    (tmp_path / "fixture.json").write_text(json.dumps({"released": [release]}))
+    unnamed = {"uri": "hf://datasets/owner/other@1/tasks.parquet"}
+    recipe = {"sources": {"math": "math_tir"}, "released": [{"uri": release["uri"]}, unnamed]}
+    assert training_source_ids("fixture", recipe, tmp_path) == {"math": "math", release["uri"]: "owner:release"}

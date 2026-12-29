@@ -130,7 +130,8 @@ that run’s output. For the full run, omit `--tasks big-mochi-pilot`.
 
 After a crash or the five-day job limit, repeat the identical launch command from the same checkout with
 the same login. The run loads its latest recovery checkpoint when one exists, including the saved
-rollout position when present. Use the source artifact name and immutable version from the plan for a new
+rollout position when present. It keeps the
+[task edits](../references/task-curation.md#fix-or-disable-single-tasks) that it started with. Use the source artifact name and immutable version from the plan for a new
 run segment.
 
 ```bash

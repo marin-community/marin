@@ -16,7 +16,7 @@ from experiments.post_training.task_curation.selection import TRAIN_FILENAME
 
 def selection_summary(full_rows: int) -> dict:
     return {
-        "recipe": {"heldout": [{"version": "2026.10.23.1", "rows": 910}]},
+        "recipe": {"sources": {}, "heldout": [{"version": "2026.10.23.1", "rows": 910}]},
         "training_rows": 100000,
         "validation_rows": 100,
         "full_validation_rows": full_rows,

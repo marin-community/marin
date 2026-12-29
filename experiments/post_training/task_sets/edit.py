@@ -1,9 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Disable or fix single tasks of a task set's sources.
+"""Disable or fix single tasks of a locked training set.
 
-An edit belongs to the task's source, so every set that reads the source gets it at its next ``lock``.
+An edit belongs to the task's source, so it also applies to the other sets that hold the task. A training run
+gets the latest edits when it is launched.
 
     edit show big-mochi TASK_ID
     edit disable big-mochi TASK_ID --reason "the text does not fix the area ratio"
@@ -11,18 +12,25 @@ An edit belongs to the task's source, so every set that reads the source gets it
 """
 
 import json
-from collections.abc import Iterator
+from dataclasses import dataclass
 from functools import reduce
 from pathlib import Path
 
 import click
+import pyarrow.parquet as pq
 from pydantic import JsonValue
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.models import TaskSpec
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
-from experiments.post_training.task_curation.selection import ReleasedSource, SelectionInput, TaskSource
+from experiments.post_training.task_curation.selection import (
+    PARQUET_BATCH_ROWS,
+    SELECTION_PREFIX,
+    SUMMARY_FILENAME,
+    TASK_SPEC_COLUMN,
+    TRAIN_FILENAME,
+)
 from experiments.post_training.task_curation.task_edits import (
     TASK_EDITS_PREFIX,
     TaskEdit,
@@ -31,26 +39,53 @@ from experiments.post_training.task_curation.task_edits import (
     field_changes,
     update_field,
 )
-from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, read_lock
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, read_lock, training_source_ids
 
 
-def set_sources(name: str, directory: Path) -> Iterator[TaskSource]:
-    """The locked sources of a task set."""
-    lock = read_lock(name, directory)
-    definition = json.loads((directory / f"{name}.json").read_text())
-    for release in definition.get("released", ()):
-        yield ReleasedSource.model_validate(release)
-    for source_id, pin in lock.sources.items():
-        yield SelectionInput(source_id, definition["sources"][source_id], pin.root)
+@dataclass(frozen=True)
+class LockedSet:
+    name: str
+    root: StoragePath
+    source_ids: dict[str, str]
+
+    @classmethod
+    def read(cls, name: str, artifact_root: str, directory: Path) -> "LockedSet":
+        lock = read_lock(name, directory)
+        if lock.kind != "selection":
+            raise click.ClickException(f"{name} is not a training set")
+        root = StoragePath(artifact_root) / SELECTION_PREFIX / name / lock.version
+        recipe = json.loads((root / SUMMARY_FILENAME).read_text())["recipe"]
+        return cls(name, root, training_source_ids(name, recipe, directory))
+
+    def find(self, task_id: str) -> tuple[str, TaskSpec]:
+        """Return the task and its source ID."""
+        with (self.root / TRAIN_FILENAME).open("rb") as stream:
+            for batch in pq.ParquetFile(stream).iter_batches(PARQUET_BATCH_ROWS, columns=[TASK_SPEC_COLUMN, "source"]):
+                for row in batch.to_pylist():
+                    if task_id not in row[TASK_SPEC_COLUMN]:
+                        continue
+                    task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
+                    if task.id != task_id:
+                        continue
+                    if (source_id := self.source_ids.get(row["source"])) is None:
+                        raise click.ClickException(
+                            f"The definition of {self.name} gives no source ID to {row['source']}"
+                        )
+                    return source_id, task
+        raise click.ClickException(f"{self.name} holds no training task {task_id}")
 
 
-def find_task(name: str, task_id: str, directory: Path) -> tuple[str, TaskSpec]:
-    """Return the source ID and the unedited task."""
-    for source in set_sources(name, directory):
-        for task, _ in source.records():
-            if task.id == task_id:
-                return source.source_id, task
-    raise click.ClickException(f"No source of {name} holds {task_id}")
+@dataclass(frozen=True)
+class EditContext:
+    artifact_root: str
+    directory: Path
+
+    @property
+    def edits_root(self) -> str:
+        return str(StoragePath(self.artifact_root) / TASK_EDITS_PREFIX)
+
+    def locked(self, name: str) -> LockedSet:
+        return LockedSet.read(name, self.artifact_root, self.directory)
 
 
 def with_value(document: JsonValue, assignment: str) -> JsonValue:
@@ -79,19 +114,18 @@ def describe(edit: TaskEdit) -> str:
 @click.pass_context
 def main(context: click.Context, artifact_root: str, directory: Path) -> None:
     configure_coreweave_s3()
-    context.obj = (str(StoragePath(artifact_root) / TASK_EDITS_PREFIX), directory)
+    context.obj = EditContext(artifact_root, directory)
 
 
 @main.command()
 @click.argument("name")
 @click.argument("task_id")
 @click.pass_obj
-def show(obj: tuple[str, Path], name: str, task_id: str) -> None:
-    """Print a task as its source publishes it, then its edit."""
-    root, directory = obj
-    source_id, task = find_task(name, task_id, directory)
+def show(edits_context: EditContext, name: str, task_id: str) -> None:
+    """Print a task as the locked set holds it, then its edit."""
+    source_id, task = edits_context.locked(name).find(task_id)
     click.echo(task.model_dump_json(indent=2))
-    for edit in current_edits(root, (source_id,)):
+    for edit in current_edits(edits_context.edits_root, (source_id,)):
         if edit.task_id == task_id:
             click.echo(describe(edit))
 
@@ -99,10 +133,9 @@ def show(obj: tuple[str, Path], name: str, task_id: str) -> None:
 @main.command("list")
 @click.argument("name")
 @click.pass_obj
-def list_edits(obj: tuple[str, Path], name: str) -> None:
+def list_edits(edits_context: EditContext, name: str) -> None:
     """Print the active edits of a task set's sources."""
-    root, directory = obj
-    for edit in current_edits(root, [source.source_id for source in set_sources(name, directory)]):
+    for edit in current_edits(edits_context.edits_root, edits_context.locked(name).source_ids.values()):
         click.echo(describe(edit))
 
 
@@ -111,11 +144,10 @@ def list_edits(obj: tuple[str, Path], name: str) -> None:
 @click.argument("task_id")
 @click.option("--reason", required=True)
 @click.pass_obj
-def disable(obj: tuple[str, Path], name: str, task_id: str, reason: str) -> None:
-    """Leave a task out of every set that reads its source."""
-    root, directory = obj
-    source_id, task = find_task(name, task_id, directory)
-    with TaskEdits.open(root) as edits:
+def disable(edits_context: EditContext, name: str, task_id: str, reason: str) -> None:
+    """Leave a task out of training."""
+    source_id, task = edits_context.locked(name).find(task_id)
+    with TaskEdits.open(edits_context.edits_root) as edits:
         click.echo(describe(edits.disable(source_id, task, reason=reason)))
 
 
@@ -125,15 +157,14 @@ def disable(obj: tuple[str, Path], name: str, task_id: str, reason: str) -> None
 @click.option("--set", "assignments", multiple=True, required=True, metavar="PATH=VALUE")
 @click.option("--reason", required=True)
 @click.pass_obj
-def replace(obj: tuple[str, Path], name: str, task_id: str, assignments: tuple[str, ...], reason: str) -> None:
+def replace(edits_context: EditContext, name: str, task_id: str, assignments: tuple[str, ...], reason: str) -> None:
     """Replace fields of a task."""
-    root, directory = obj
-    source_id, task = find_task(name, task_id, directory)
+    source_id, task = edits_context.locked(name).find(task_id)
 
     def fix(current: TaskSpec) -> TaskSpec:
         return TaskSpec.model_validate(reduce(with_value, assignments, current.model_dump(mode="json")))
 
-    with TaskEdits.open(root) as edits:
+    with TaskEdits.open(edits_context.edits_root) as edits:
         click.echo(describe(edits.replace(source_id, task, fix, reason=reason)))
 
 
@@ -142,11 +173,10 @@ def replace(obj: tuple[str, Path], name: str, task_id: str, assignments: tuple[s
 @click.argument("task_id")
 @click.option("--reason", required=True)
 @click.pass_obj
-def withdraw(obj: tuple[str, Path], name: str, task_id: str, reason: str) -> None:
-    """Return a task to what its source publishes."""
-    root, directory = obj
-    source_id, task = find_task(name, task_id, directory)
-    with TaskEdits.open(root) as edits:
+def withdraw(edits_context: EditContext, name: str, task_id: str, reason: str) -> None:
+    """Return a task to what the locked set holds."""
+    source_id, task = edits_context.locked(name).find(task_id)
+    with TaskEdits.open(edits_context.edits_root) as edits:
         click.echo(describe(edits.withdraw(source_id, task, reason=reason)))
 
 

@@ -9,13 +9,12 @@ from pathlib import Path
 from typing import Literal
 
 import pyarrow.parquet as pq
+from finestore.rl.source_identity import canonical_source_id
 from finestore.rl.strata import SELECTION_MANIFEST_FILENAME
 from marin.execution.artifact import CALVER_RE
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
-
-from experiments.post_training.task_curation.task_edits import TaskEditsPin
 
 TASK_SETS_DIRECTORY = Path(__file__).parent
 _SHA256 = r"^[0-9a-f]{64}$"
@@ -40,13 +39,12 @@ class TaskSetLock(BaseModel):
     sources: dict[str, SourcePin] = {}
     held_out: dict[str, str] = {}
     skip_lists: tuple[str, ...] = ()
-    edits: TaskEditsPin | None = None
     rows: dict[str, NonNegativeInt] = {}
 
 
 def validate_task_set_name(name: str) -> None:
     """Accept one path segment that no derived copy of a set uses."""
-    if not re.fullmatch(r"\w[\w.-]*", name) or name.endswith("-pi-native") or "-holdout-" in name:
+    if not re.fullmatch(r"\w[\w.-]*", name) or name.endswith("-pi-native") or re.search("-(holdout|edited)-", name):
         raise ValueError(f"Invalid task set name: {name}")
 
 
@@ -63,6 +61,24 @@ def read_lock(name: str, directory: Path | None = None) -> TaskSetLock:
     if digest != lock.definition_sha256:
         raise ValueError(f"{name} definition differs from its lock. Run `lock {name}`.")
     return lock
+
+
+def training_source_ids(name: str, recipe: dict, directory: Path | None = None) -> dict[str, str]:
+    """Map each value of a published set's ``source`` column to its source ID.
+
+    A set published before releases carried a source ID names a release by its URI. The checked-in definition
+    gives the ID of the same pinned file, and a release it does not name is left out.
+    """
+    definition = (directory or TASK_SETS_DIRECTORY) / f"{name}.json"
+    released = json.loads(definition.read_text()).get("released", ()) if definition.exists() else ()
+    by_uri = {release["uri"]: release["source_id"] for release in released}
+    source_ids = {source: canonical_source_id(source) for source in recipe["sources"]}
+    for release in recipe.get("released", ()):
+        if (source_id := release.get("source_id")) is not None:
+            source_ids[source_id] = canonical_source_id(source_id)
+        elif release["uri"] in by_uri:
+            source_ids[release["uri"]] = canonical_source_id(by_uri[release["uri"]])
+    return source_ids
 
 
 def content_sha256(panel: StoragePath) -> str:

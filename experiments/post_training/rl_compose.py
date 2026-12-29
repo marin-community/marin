@@ -78,12 +78,15 @@ from experiments.post_training.task_curation.selection import (
     TASK_SPEC_COLUMN,
     GraderKind,
     curriculum_holdout_step,
+    edited_training_step,
 )
 from experiments.post_training.task_curation.swesmith_training import SWESMITH_DATASET, native_swesmith_selection
-from experiments.post_training.task_sets import check_content
+from experiments.post_training.task_curation.task_edits import TASK_EDITS_PREFIX, TaskEditsPin, pin_edits
+from experiments.post_training.task_sets import check_content, training_source_ids
 
 REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
+TASK_EDITS_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / TASK_EDITS_PREFIX)
 # Version of the stored run artifact. Preset versions are composed configuration hashes.
 RUN_ARTIFACT_VERSION = "2026.11.25"
 
@@ -154,6 +157,18 @@ def selection_summary(selection: ArtifactStep) -> dict:
             raise click.BadParameter(str(error)) from error
         checked.add(key)
     return json.loads((panel / SUMMARY_FILENAME).read_text())
+
+
+def _source_ids(selection: ArtifactStep) -> dict[str, str]:
+    return training_source_ids(selection.name.rsplit("/", 1)[-1], selection_summary(selection)["recipe"])
+
+
+def selection_edits(selection: ArtifactStep, commit_id: str | None = None) -> TaskEditsPin | None:
+    """Pin the task edits of a selection's sources at a commit, or at this moment."""
+    try:
+        return pin_edits(TASK_EDITS_ROOT, _source_ids(selection).values(), commit_id)
+    except FileNotFoundError as error:
+        raise click.BadParameter(f"no task edits commit {commit_id}", param_hint="--task-edits") from error
 
 
 def evaluation_answer_count(evaluation: Evaluation, tasks: ArtifactStep) -> int:
@@ -306,7 +321,7 @@ def published_model(value: str, *, preset: Preset) -> SkyRLModelSource:
     name, separator, version = value.rpartition("@")
     if not separator or is_mutable_version(version):
         raise click.BadParameter("use NAME@VERSION with an immutable model version")
-    root = _source_run_path(preset, name, version, RESOLVED_LAUNCH_FILENAME, RECORD_FILENAME)
+    root = source_run_path(preset, name, version, RESOLVED_LAUNCH_FILENAME, RECORD_FILENAME)
     record = read_record(root)
     if (StoragePath(root) / RESOLVED_LAUNCH_FILENAME).exists() or (
         record is not None and record.result_type == result_type_name(SkyRLRun)
@@ -340,7 +355,7 @@ def recovery_checkpoint(value: str, *, preset: Preset) -> presets.StoredResume:
         validate_path_segment("version", version)
     except ValueError as error:
         raise click.BadParameter(str(error)) from error
-    output = _source_run_path(preset, name, version, RESOLVED_LAUNCH_FILENAME)
+    output = source_run_path(preset, name, version, RESOLVED_LAUNCH_FILENAME)
     try:
         config = read_skyrl_launch_config(output)
         root = StoragePath(config["artifacts"]["checkpoint_root"])
@@ -425,7 +440,7 @@ def run_path(preset: Preset, name: str, version: str) -> str:
     return str(StoragePath(run_prefix(preset)) / name / version)
 
 
-def _source_run_path(preset: Preset, name: str, version: str, *record_names: str) -> str:
+def source_run_path(preset: Preset, name: str, version: str, *record_names: str) -> str:
     output = StoragePath(run_path(preset, name, version))
     ttl = preset.output_ttl_days
     if ttl is None or any((output / record).exists() for record in record_names):
@@ -547,7 +562,11 @@ def _refuse_judged(summary: dict, filename: str) -> None:
         raise click.BadParameter("task selections must contain no AI-judge-graded tasks")
 
 
-def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) -> ArtifactStep:
+def _training_selection(
+    selection: ArtifactStep, summary: dict, authored: dict, edits: TaskEditsPin | None
+) -> ArtifactStep:
+    """Apply task edits to the locked rows, then lower SWESmith wrappers."""
+    edited = edited_training_step(selection, _source_ids(selection), edits) if edits is not None else selection
     legacy = set(summary.get("harness_graded_datasets", ()))
     if not legacy:
         if selection.name.endswith("-pi") and summary.get("selection_strata", {}).get("parent"):
@@ -555,14 +574,14 @@ def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) 
                 "This SWESmith Pi selection predates the required execution user. "
                 "Use its parent selection to regenerate it."
             )
-        return selection
+        return edited
     if unsupported := legacy - {SWESMITH_DATASET}:
         raise click.BadParameter(f"Unsupported training datasets with harness graders: {', '.join(sorted(unsupported))}")
     spec_path = "environment.task_sessions.task_spec"
     harness = get_path(authored, f"{spec_path}.harness_by_dataset.{SWESMITH_DATASET}")
     if harness != PI_HARNESS:
         raise click.BadParameter("SWESmith training requires the Pi harness")
-    return native_swesmith_selection(selection)
+    return native_swesmith_selection(edited)
 
 
 def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:
@@ -599,6 +618,7 @@ def run_spec(
     settings: tuple[str, ...] = (),
     draft: str | None = None,
     model_family: str | None = None,
+    task_edits: TaskEditsPin | None = None,
 ) -> SkyRLSpec:
     """Build the complete default recipe with explicit candidate inputs and settings."""
     model = (resume.model if resume is not None else None) or init or preset.model
@@ -631,7 +651,7 @@ def run_spec(
     default, selection = task_selections(preset, tasks)
     summary = selection_summary(selection)
     _refuse_judged(summary, "train")
-    training_selection = _training_selection(selection, summary, authored)
+    training_selection = _training_selection(selection, summary, authored, task_edits)
     holdout = preset.training_holdout
     if holdout is not None:
         training_selection = curriculum_holdout_step(training_selection, holdout)

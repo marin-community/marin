@@ -110,6 +110,8 @@ def run_label(inputs: RunInputs) -> str:
         parts.append(f"init={inputs.init.artifact_name}@{inputs.init.artifact_version}")
     if inputs.draft:
         parts.append(f"draft={inputs.draft}")
+    if inputs.task_edits:
+        parts.append(f"task_edits={inputs.task_edits.sha256[:12]}")
     return " ".join(parts)
 
 

@@ -172,7 +172,7 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
 
     def submit(job, kwargs):
         command = kwargs["entrypoint"].command
-        assert command == ["python", "-m", coordinator_module, *arguments]
+        assert command == ["python", "-m", coordinator_module, *arguments, "--task-edits", "none"]
         environment = kwargs["environment"].env_vars
         if mode != "overlapping-environment-mismatch":
             assert environment["HF_TEST_KEY"] == "test-initializer-credential"

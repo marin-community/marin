@@ -413,6 +413,10 @@ def _validate_launch_family_pools(
     for source in sources:
         uri = join_resource_path(source.uri, source.relative_path)
         filesystem, path = filesystem_and_path(uri)
+        if not filesystem.exists(path):
+            # A plan can name a derived set that its coordinator builds. The coordinator composes the launch
+            # again after that build, and before it submits the training job.
+            return
         with filesystem.open(path, "rb") as stream:
             rows = parquet.ParquetFile(stream)
             if FAMILY_COLUMN not in rows.schema_arrow.names:
