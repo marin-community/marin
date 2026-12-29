@@ -950,6 +950,7 @@ def _loss_and_grads(
     z_loss: float | None,
     layer_skip: LayerSkipRule | None = None,
     extra_mlp_active: jax.Array | bool = True,
+    aux_lm_scale: jax.Array | None = None,
 ):
     def loss_fn(model):
         compute_params = _cast_to_compute(mp, model)
@@ -964,6 +965,7 @@ def _loss_and_grads(
             train_terms=True,
             layer_skip=skip,
             extra_mlp_active=extra_mlp_active,
+            aux_lm_scale=aux_lm_scale,
         )
         if skip is not None:
             metrics = {**metrics, "train/aux/layer_skip_frac": jnp.mean(1.0 - skip.keep.astype(jnp.float32))}
@@ -982,6 +984,7 @@ def _accumulated_loss_and_grads(
     z_loss,
     layer_skip: LayerSkipRule | None = None,
     extra_mlp_active: jax.Array | bool = True,
+    aux_lm_scale: jax.Array | None = None,
 ):
     """``_loss_and_grads`` over ``num_microbatches`` equal slices of ``batch``, one at a time: the loss, gradients
     and float metrics are averaged, integer metrics (counts) summed. Every microbatch runs in one ``lax.scan``
@@ -990,7 +993,7 @@ def _accumulated_loss_and_grads(
     micro = reshape_batch_into_microbatches(batch, num_microbatches)
 
     def one(microbatch):
-        return _loss_and_grads(params, microbatch, mp, z_loss, layer_skip, extra_mlp_active)
+        return _loss_and_grads(params, microbatch, mp, z_loss, layer_skip, extra_mlp_active, aux_lm_scale)
 
     shapes = jax.eval_shape(one, jax.tree.map(lambda x: x[0], micro))
     zeros = jax.tree.map(lambda s: jnp.zeros(s.shape, s.dtype, out_sharding=getattr(s.sharding, "spec", None)), shapes)
@@ -1050,8 +1053,10 @@ def _make_train_step(
     master_param_mode: MasterParamMode = MasterParamMode.DEVICE,
     layer_skip: LayerSkipRule | None = None,
     extra_mlp_start_step: int = 0,
+    aux_lm: tuple[float, int] | None = None,
 ):
-    """``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
+    """``aux_lm``: (weight at step 0, steps to decay to 0) of the ``aux_lm_layers`` loss.
+    ``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
     ``grad_accum_microbatches`` > 1 averages gradients over that many microbatches
     (``_accumulated_loss_and_grads``). ``opt_state_offload`` picks the optimizer-state leaves kept on pinned host
     memory between steps; ``master_param_mode`` picks where the authoritative weights live (``MasterParamMode``)."""
@@ -1071,13 +1076,19 @@ def _make_train_step(
         with jax.named_scope("qb_apply"):
             qb_params = _apply_qb_betas(state.params, state.pending_qb_betas)
         extra_active = state.step >= extra_mlp_start_step
+        aux_lm_scale = None
+        if aux_lm is not None:
+            aux_weight, aux_steps = aux_lm
+            aux_lm_scale = aux_weight * jnp.maximum(1.0 - state.step.astype(jnp.float32) / aux_steps, 0.0)
 
         if grad_accum_microbatches > 1:
             (loss, summarized_metrics), grads = _accumulated_loss_and_grads(
-                grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active
+                grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active, aux_lm_scale
             )
         else:
-            (loss, summarized_metrics), grads = _loss_and_grads(qb_params, batch, mp, z_loss, layer_skip, extra_active)
+            (loss, summarized_metrics), grads = _loss_and_grads(
+                qb_params, batch, mp, z_loss, layer_skip, extra_active, aux_lm_scale
+            )
         metrics = {"train/loss": loss, **summarized_metrics}
         opt_state_in = _opt_state_to_memory_kind(state.opt_state, opt_state_offload, "device")
         if os.environ.get("GRUG_SKIP_OPTIMIZER"):
@@ -1951,6 +1962,11 @@ def _build_train_step(config: GrugRunConfig, optimizer):
         layer_skip=config.trainer.layer_skip,
         # Late by default, once the entropy head has learned something.
         extra_mlp_start_step=int(trainer.num_train_steps * config.trainer.extra_mlp_start_frac),
+        aux_lm=(
+            (config.model.aux_lm_weight, max(1, round(trainer.num_train_steps * config.model.aux_lm_frac)))
+            if config.model.aux_lm_layers
+            else None
+        ),
     )
     return train_step_fn, diagnostic_watch_step
 

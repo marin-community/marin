@@ -85,7 +85,7 @@ from experiments.grug.fast_track.sparse_attention import (
     mla_sparse_attention,
 )
 from experiments.grug.moe.kda import chunk_kda, doc_starts, kda_fused
-from experiments.grug.moe.kda_prep_pallas import EraseInput, GateFn, GateKind, gate_log_decay
+from experiments.grug.moe.kda_prep_pallas import DEFLATE_EXP_CAP, EraseInput, GateFn, GateKind, gate_log_decay
 from experiments.grug.moe.kda_state_pallas import StateGrads
 
 _GATED_NORM_RANK = 128
@@ -123,6 +123,8 @@ _SKIP_PROBE_LOGITS = "skip_probe_logits"
 _FINAL_CONF_LOGITS = "final_conf_logits"
 # The stream entering ``mid_head_layer``, for the mid lm_head and its confidence head.
 _MID_HIDDEN = "mid_head_hidden"
+# With ``aux_lm_layers``: the residual stream after the first ``aux_lm_layers`` layers, [B, S, D].
+AUX_LM_HIDDEN_KEY = "_aux_lm_hidden"
 _NITP_TARGET = "nitp_target"
 _LM_HEAD_EXTRA = "lm_head_extra"
 # Metrics-dict key that carries the raw (pre-norm) token embeddings from the forward to the MTP loss.
@@ -828,6 +830,19 @@ class GrugModelConfig:
     kda_chunk_size: int = 16
     """Chunk length of the fused (GPU) KDA kernels, one of ``KDA_CHUNK_TILES``: 32 runs the same exact
     math ~20% faster per layer on H100 (fwd+bwd 4.25 vs 5.36 ms at d512) via mid-referenced decay tiles."""
+    aux_lm_layers: int = 0
+    """Transient early LM loss (LLAL, arXiv 2612.17604): next-token cross-entropy of the RMS-normed residual stream
+    (the plain sum of the AttnRes history) after this many layers, through the lm_head (its gradient into the head
+    stopped), weighted ``aux_lm_weight * (1 - step / T)`` with T = ``aux_lm_frac`` of the training steps, then
+    off. Under ``scan_layers`` the first layers are recomputed unrolled for it, only while the weight is positive.
+    0: off."""
+    aux_lm_weight: float = 0.1
+    """With ``aux_lm_layers``: the aux loss weight at step 0."""
+    aux_lm_frac: float = 0.02
+    """With ``aux_lm_layers``: the fraction of training steps over which the aux weight decays linearly to 0."""
+    kda_min_log_decay: float = KDA_MIN_LOG_DECAY
+    """Per-token log-decay floor ``f``: ``g = -f sigmoid(...)``. Above 5 the fused kernels use smaller
+    mid-referenced decay tiles (``_kda_sub_chunk``) to stay exact; GPU only."""
     kda_onchip_decay_gate: bool = False
     """Form the KDA log-decay ``-5 sigmoid(exp(A_log) (a + dt_bias))`` inside the fused kernels from the bf16
     projection ``a`` instead of materializing it in fp32 (same math)."""
@@ -1175,6 +1190,13 @@ class GrugModelConfig:
             raise ValueError("scan_layers needs attn_res with attn_res_layer_backward=recompute")
         if self.kda_chunk_size not in KDA_CHUNK_TILES:
             raise ValueError(f"kda_chunk_size must be one of {list(KDA_CHUNK_TILES)}, got {self.kda_chunk_size}")
+        if self.kda_min_log_decay <= 0:
+            raise ValueError("kda_min_log_decay must be positive")
+        if self.aux_lm_layers and (not self.attn_res or not 0 < self.aux_lm_layers < self.num_layers):
+            raise ValueError("aux_lm_layers needs attn_res and must be between 1 and num_layers - 1")
+        if self.aux_lm_layers and not (self.aux_lm_weight > 0 and 0 < self.aux_lm_frac <= 1):
+            raise ValueError("aux_lm_layers needs a positive aux_lm_weight and aux_lm_frac in (0, 1]")
+        _kda_sub_chunk(self.kda_chunk_size, self.kda_min_log_decay)
         if self.moe_drop_renorm and self.moe_implementation != "fixed_pooled_wave_all_to_all":
             raise ValueError("moe_drop_renorm needs moe_implementation=fixed_pooled_wave_all_to_all")
         if self.extra_mlp_layers and self.extra_mlp_dim <= 0:
@@ -1975,11 +1997,26 @@ def _qk_mult_init(cfg: GrugModelConfig, num_heads: int) -> jax.Array | None:
 
 
 def _kda_dt_bias_init(cfg: GrugModelConfig, key: PRNGKeyArray, shape: tuple[int, int]) -> jax.Array:
-    """``dt_bias`` such that ``|g| = KDA_MIN_LOG_DECAY * sigmoid(dt_bias)`` (zero gate input, ``A_log = 0``)
+    """``dt_bias`` such that ``|g| = kda_min_log_decay * sigmoid(dt_bias)`` (zero gate input, ``A_log = 0``)
     is log-uniform in ``kda_dt_range``."""
     lo, hi = cfg.kda_dt_range
     decay = jnp.exp(random.uniform(key, shape, minval=math.log(lo), maxval=math.log(hi)))
-    return jax.scipy.special.logit(decay / KDA_MIN_LOG_DECAY)
+    return jax.scipy.special.logit(decay / cfg.kda_min_log_decay)
+
+
+def _kda_sub_chunk(chunk_size: int, floor: float) -> int | None:
+    """Decay tile of the fused kernels for ``chunk_size`` that keeps the intra-chunk products exact at the
+    per-token log-decay floor ``-floor``: ``KDA_CHUNK_TILES`` at the -5 floor, else the largest power-of-two
+    mid-referenced tile (>= 16) with ``floor * tile / 2 <= DEFLATE_EXP_CAP``."""
+    tile = KDA_CHUNK_TILES[chunk_size]
+    if floor * (tile // 2 if tile else chunk_size) <= DEFLATE_EXP_CAP:
+        return tile
+    sub = chunk_size
+    while sub >= 16:
+        if floor * sub / 2 <= DEFLATE_EXP_CAP:
+            return sub
+        sub //= 2
+    raise ValueError(f"no exact KDA decay tile for chunk {chunk_size} at log-decay floor {floor}")
 
 
 def _kda_rot_omega(head_dim: int) -> jax.Array:
@@ -2029,6 +2066,7 @@ class KdaKernelOptions(NamedTuple):
     prep_chunks: int
     state_saved_bf16: bool
     state_grads_chunks: int
+    min_log_decay: float  # per-token log-decay floor (``kda_min_log_decay``)
 
 
 def _kda_kernel_rotating(q, k, v, g, beta, extras: dict[str, jax.Array], *, options: KdaKernelOptions):
@@ -2042,10 +2080,10 @@ def _kda_kernel(q, k, v, g, beta, extras: dict[str, jax.Array], *, options: KdaK
     """KDA on the model layout ``(B, S, H, d)``: the fused Pallas kernels on GPU, else the XLA ``chunk_kda``
     (heads-first layout, ``KDA_CHUNK_SIZE``). ``extras`` optionally holds ``segment_ids``, the erase gate
     ``erase`` or its logits ``erase_logits``, and ``gate_p`` / ``gate_bias`` (``kda_onchip_decay_gate``:
-    ``g`` is then the gate pre-activation of ``-KDA_MIN_LOG_DECAY * sigmoid(gate_p * (g + gate_bias))``)."""
+    ``g`` is then the gate pre-activation of ``-kda_min_log_decay * sigmoid(gate_p * (g + gate_bias))``)."""
     segment_ids = extras.get("segment_ids")
     gate = (extras["gate_p"], extras["gate_bias"]) if "gate_p" in extras else None
-    gate_fn = GateFn(GateKind.SIGMOID, KDA_MIN_LOG_DECAY)
+    gate_fn = GateFn(GateKind.SIGMOID, options.min_log_decay)
     erase, erase_input = extras.get("erase"), EraseInput.GATE
     if "erase_logits" in extras:
         erase, erase_input = extras["erase_logits"], EraseInput.LOGITS
@@ -2062,7 +2100,7 @@ def _kda_kernel(q, k, v, g, beta, extras: dict[str, jax.Array], *, options: KdaK
             erase=erase,
             erase_input=erase_input,
             chunk_size=options.chunk_size,
-            sub_chunk_size=KDA_CHUNK_TILES[options.chunk_size],
+            sub_chunk_size=_kda_sub_chunk(options.chunk_size, options.min_log_decay),
             save_chunk_states=options.save_chunk_states,
             state_grads=options.state_grads,
             state_block_v=options.state_block_v,
@@ -2074,6 +2112,8 @@ def _kda_kernel(q, k, v, g, beta, extras: dict[str, jax.Array], *, options: KdaK
             state_grads_chunks=options.state_grads_chunks,
             state_grads_num_stages=2 if options.state_grads_chunks > 1 else 1,
         )
+    if options.min_log_decay * KDA_CHUNK_SIZE > DEFLATE_EXP_CAP:
+        raise ValueError(f"the XLA KDA path is exact only for kda_min_log_decay <= {DEFLATE_EXP_CAP / KDA_CHUNK_SIZE}")
     if gate is not None:
         g = gate_log_decay(gate_fn, g.astype(jnp.float32), gate[0], gate[1])
     if erase is not None and erase_input == EraseInput.LOGITS:
@@ -2224,7 +2264,9 @@ class KimiDeltaAttention(eqx.Module):
         if onchip_gate:  # the kernels form -5 sigmoid(scale (a + dt_bias)) from the bf16 projection
             g = a
         else:
-            g = -KDA_MIN_LOG_DECAY * jax.nn.sigmoid(scale * (a.astype(jnp.float32) + self.dt_bias.astype(jnp.float32)))
+            g = -cfg.kda_min_log_decay * jax.nn.sigmoid(
+                scale * (a.astype(jnp.float32) + self.dt_bias.astype(jnp.float32))
+            )
         assert self.w_beta is not None
         beta_logits = jnp.einsum("bsd,dn->bsn", x, self.w_beta)
         beta = jax.nn.sigmoid(beta_logits.astype(jnp.float32))
@@ -2275,6 +2317,7 @@ class KimiDeltaAttention(eqx.Module):
             cfg.kda_prep_chunks,
             cfg.kda_state_saved_bf16,
             cfg.kda_state_grads_chunks,
+            cfg.kda_min_log_decay,
         )
         run = functools.partial(kernel_fn, options=options)
         args = (q, k, v, g, beta, extras)
@@ -5300,15 +5343,30 @@ def _accumulate_source_grads(
     layer_index: jax.Array,
     fused: bool = False,
     static_boundary: bool | None = None,
+    normalized_sources: jax.Array | None = None,
+    eps: float = 1e-6,
 ) -> tuple[jax.Array, jax.Array]:
     """Add one layer's gate cotangents to the history's source cotangent: ``weights[n] * d_mix`` per gate;
     ``fused`` (``attn_res_fused_source_grads``) runs the stack update as one Pallas kernel.
+
+    ``normalized_sources`` (``attn_res_normalize_values``: the history the gates mixed as ``rms_norm(source)``) maps
+    each gate's cotangent through the RMS norm's VJP: with ``r = 1 / rms(v)``, ``d v = r A - v r^3 mean(v A)`` for
+    ``A = sum_g weights_g d_mix_g``, i.e. the weights scaled by ``r`` plus a per-token multiple of the source.
 
     At a block boundary the slot was written from the incoming partial, so its cotangent moves onto
     ``d_partial`` and the slot's (overwritten) previous value gets none."""
     boundary, slot = _roll_slot(schedule, layer_index)
     if static_boundary is not None:
         boundary = static_boundary
+    if normalized_sources is not None:
+        src = normalized_sources.astype(jnp.float32)
+        inv = _inv_rms(normalized_sources, eps)  # [N, B, S]
+        dots = sum(
+            weights * jnp.mean(src * d_mix[None].astype(jnp.float32), axis=-1)
+            for weights, d_mix in zip(gate_weights, d_mixes, strict=True)
+        )
+        d_sources = (d_sources.astype(jnp.float32) - (inv**3 * dots)[..., None] * src).astype(d_sources.dtype)
+        gate_weights = tuple(weights * inv for weights in gate_weights)
     if fused:
         block = layer_index // schedule.seg_size
         num_valid = schedule.num_extra + jnp.minimum(block + 1, schedule.block_cap)
@@ -5731,6 +5789,8 @@ def _scan_layers_bwd(residuals, grad_out, perturbed, diff, args: _ScanArgs):
                     layer_index,
                     fused=layer_static.attn.cfg.attn_res_fused_source_grads,
                     static_boundary=unit_layer.boundary,
+                    normalized_sources=sources if layer_static.attn.cfg.attn_res_normalize_values else None,
+                    eps=args.eps,
                 )
                 d_history = _AttnResHistory(d_sources, d_logits, d_partial)
                 if args.release_weight_grads and pending is None:
@@ -5885,6 +5945,8 @@ def _planned_scan_bwd(sources, logits, store, d_history, units_diff, queries, ar
                     layer_index,
                     fused=layer_static.attn.cfg.attn_res_fused_source_grads,
                     static_boundary=unit_layer.boundary,
+                    normalized_sources=sources if layer_static.attn.cfg.attn_res_normalize_values else None,
+                    eps=args.eps,
                 )
                 d_history = _AttnResHistory(d_sources, d_logits, d_partial)
                 d_layer, d_history, d_q = jax.lax.optimization_barrier((d_layer, d_history, d_q))
@@ -6183,8 +6245,10 @@ class Transformer(eqx.Module):
         router_tie_active: bool | None = None,
         layer_skip: "LayerSkip | None" = None,
         extra_mlp_active: jax.Array | bool = True,
+        aux_lm_active: jax.Array | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         """``extra_mlp_active`` (traced bool) turns on the ``extra_mlp_layers`` MLPs (off: no token reaches them).
+        ``aux_lm_active`` (traced bool, with ``aux_lm_layers``) adds the early stream as ``AUX_LM_HIDDEN_KEY``.
         ``layer_skip`` (an eval ablation, AttnRes only) drops the listed layers' attention and MLP outputs for
         the tokens it marks.
         ``loop_active`` (static, with ``loop_grow_step``) selects one pass (False) or all ``loop_passes``
@@ -6271,6 +6335,7 @@ class Transformer(eqx.Module):
                 (None),
                 layer_skip,
                 extra_mlp_active,
+                aux_lm_active,
             )
         else:
             if layer_skip is not None:
@@ -6365,6 +6430,7 @@ class Transformer(eqx.Module):
         ple_rows: jax.Array | None = None,
         layer_skip: "LayerSkip | None" = None,
         extra_mlp_active: jax.Array | bool = True,
+        aux_lm_active: jax.Array | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array], dict[str, jax.Array]]:
         """Block AttnRes over the layers, unrolled so each gate reads only its valid sources.
 
@@ -6475,6 +6541,8 @@ class Transformer(eqx.Module):
                     partial = None
                 use_long = _is_long_layer(i, num_layers, cfg.global_every, (None))
                 partial_before = partial
+                if aux_lm_active is not None and i == cfg.aux_lm_layers and pass_index == 0:
+                    extra_state["aux_lm"] = functools.reduce(jnp.add, [*blocks, *([] if partial is None else [partial])])
                 layer_extras = logit_bias
                 if ple_rows is not None:
                     ple_i = rms_norm(ple_rows[..., i * (0) : (i + 1) * (0)], eps)
@@ -6594,8 +6662,46 @@ class Transformer(eqx.Module):
             z_total = (sum(z_terms) + z_final) / (len(z_terms) + 1)
             return mixed, merge_passes(per_pass_stats), z_total, max_weight, entropy
 
+        def aux_lm_side_stream() -> jax.Array:
+            """The stream after the first ``aux_lm_layers`` (scanned) layers, recomputed unrolled."""
+            assert scan is not None
+            blocks = extra_sources
+            block_logits = tuple(_attn_res_source_logits(src, queries, eps, (False)) for src in extra_sources)
+            partial = hidden
+            for i in range(cfg.aux_lm_layers):
+                if schedule.is_boundary(i):
+                    assert partial is not None
+                    blocks = (*blocks, partial)
+                    block_logits = (
+                        *block_logits,
+                        _logit_rows(_attn_res_source_logits(partial, queries[2 * i :], eps, (False))),
+                    )
+                    partial = None
+                unit_layer = scan.unit[i]
+                block = jax.tree.map(
+                    lambda x, j=unit_layer.index: _index_leading(_index_leading(x, 0), j), units[unit_layer.is_kda]
+                )
+                use_long = _is_long_layer(i, num_layers, cfg.global_every, (None))
+                partial, blocks, block_logits, _ = layer_fn(
+                    (_cast_floats(block, dtype), blocks, block_logits, partial, queries, logit_bias),
+                    long_layer_mask if use_long else short_layer_mask,
+                    token_ids,
+                    use_long,
+                    i,
+                    eps,
+                    None if route_key is None else jax.random.fold_in(route_key, i),
+                )
+            stream = functools.reduce(jnp.add, [*blocks, *([] if partial is None else [partial])])
+            return reshard(stream.astype(hidden.dtype), _batch_spec())
+
         if units:
             assert scan is not None
+            if aux_lm_active is not None and cfg.aux_lm_layers < scan.num_layers:
+                extra_state["aux_lm"] = jax.lax.cond(
+                    aux_lm_active,
+                    aux_lm_side_stream,
+                    lambda: reshard(jnp.zeros_like(hidden), _batch_spec()),
+                )
             history, unit_stats = self._run_scanned_units(
                 scan, units, queries, hidden, extra_sources, long_layer_mask, short_layer_mask, token_ids, route_key
             )
@@ -6625,6 +6731,8 @@ class Transformer(eqx.Module):
             skipped = (~layer_skip.keep)[..., None].astype(mixed.dtype)
             mixed = mixed + skipped * adapted.astype(mixed.dtype)
         final_stats = {"attn_res_final_max_weight": max_weight, "attn_res_final_entropy": entropy}
+        if "aux_lm" in extra_state:
+            final_stats[AUX_LM_HIDDEN_KEY] = extra_state["aux_lm"]
         if "pred" in extra_state:
             final_stats[_ENTROPY_PRED] = extra_state["pred"]
         if "mid" in extra_state:
@@ -7099,9 +7207,12 @@ class Transformer(eqx.Module):
         future_aux_weight: jax.Array | None = None,
         layer_skip: "LayerSkip | None" = None,
         extra_mlp_active: jax.Array | bool = True,
+        aux_lm_scale: jax.Array | None = None,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
         """``train_terms`` adds the training-only objectives (MTP, AttnRes z-loss, the mid head); evals leave it off
-        so they score the plain next-token loss."""
+        so they score the plain next-token loss. ``aux_lm_scale`` (with ``train_terms``) weights the
+        ``aux_lm_layers`` loss; at 0 that loss and its stream are skipped (``lax.cond``)."""
+        use_aux_lm = bool(self.config.aux_lm_layers) and train_terms and aux_lm_scale is not None
         hidden, router_metrics = self(
             token_ids,
             mask=mask,
@@ -7110,7 +7221,9 @@ class Transformer(eqx.Module):
             router_tie_active=router_tie_active,
             layer_skip=layer_skip,
             extra_mlp_active=extra_mlp_active,
+            aux_lm_active=jnp.asarray(aux_lm_scale) > 0 if use_aux_lm else None,
         )
+        aux_lm_hidden = router_metrics.pop(AUX_LM_HIDDEN_KEY, None)
         mid_hidden = router_metrics.pop(_MID_HIDDEN, None)
         final_conf_logits = router_metrics.pop(_FINAL_CONF_LOGITS, None)
         skip_probe_logits = router_metrics.pop(_SKIP_PROBE_LOGITS, None)
@@ -7162,6 +7275,27 @@ class Transformer(eqx.Module):
             )
         # Router z-loss is logged for monitoring only; it is not added to the training loss.
         loss = cross_entropy_loss
+        aux_lm_metrics: dict[str, jax.Array] = {}
+        if use_aux_lm and aux_lm_hidden is not None:
+
+            def aux_lm_loss(h: jax.Array) -> jax.Array:
+                head_in, lm_head = self._lm_head_operands(rms_norm(h, self.config.layer_norm_eps), None)
+                return fused_linear_softmax_cross_entropy_loss(
+                    head_in,
+                    jax.lax.stop_gradient(lm_head),
+                    labels,
+                    weight=loss_weight,
+                    reduction=reduction,
+                    dtype=loss_dtype,
+                    implementation="xla_fast_bwd",
+                    block_sizes=_ce_block_sizes(),
+                    logit_soft_cap=_logit_cap(self.config),
+                ).astype(loss_dtype)
+
+            scale = jnp.asarray(aux_lm_scale, loss_dtype)
+            aux = jax.lax.cond(scale > 0, aux_lm_loss, lambda h: jnp.zeros((), loss_dtype), aux_lm_hidden)
+            loss = loss + scale * aux
+            aux_lm_metrics = {"train/aux/aux_lm_loss": jax.lax.stop_gradient(aux), "train/aux/aux_lm_scale": scale}
         mid_metrics: dict[str, jax.Array] = {}
         if skip_probe_logits is not None and train_terms:
             head_in, lm_head = self._lm_head_operands(hidden, token_ids)
@@ -7251,11 +7385,13 @@ class Transformer(eqx.Module):
                     "train/cross_entropy_loss": cross_entropy_loss,
                     **final_gate_metrics,
                     **entropy_metrics,
+                    **aux_lm_metrics,
                     **mid_metrics,
                 }
             summarized_metrics = summarize_router_metrics(router_metrics)
             summarized_metrics.update(final_gate_metrics)
             summarized_metrics.update(entropy_metrics)
+            summarized_metrics.update(aux_lm_metrics)
             summarized_metrics.update(mid_metrics)
             if NEWTON_GRAM_KEY in router_metrics:
                 summarized_metrics[NEWTON_GRAM_KEY] = router_metrics[NEWTON_GRAM_KEY]

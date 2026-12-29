@@ -6,7 +6,9 @@
 On top of run 4: no MoE latent (experts read the full hidden state), 512 routed experts at width ``3 * HIDDEN / 8``
 with 12 active and no shared expert, GQA (16 query heads, 4 KV heads, qk-norm, qk_mult 1.3) in place of MLA on the
 global layers, no gated norms, RMS-normalized AttnRes values, AttnRes queries at 0.05x the Adam LR, and a matrix LR
-warmup that ramps into the AIR peak. The global gradient-norm clip stays 1.0.
+warmup that ramps into the AIR peak, a KDA log-decay floor of -8 (was -5), a transient early LM loss after layer 2
+(weight 0.1 annealed to 0 over the first 2,000 steps; LLAL, arXiv 2612.17604), and 8-step Polar Express
+Newton-Schulz. The global gradient-norm clip stays 1.0.
 
     # plan only
     uv run python -m experiments.grug.fast_track.mvb_d2048_run5 --run-id <id>
@@ -23,6 +25,8 @@ from experiments.grug.fast_track import mvb_d2048, mvb_d2048_run4
 
 EXPERT_WIDTH = 3 * mvb_d2048.HIDDEN // 8
 KV_HEADS = 4
+# The early LM aux loss decays to zero over the first 2,000 steps (~2.5% of the run).
+AUX_LM_STEPS = 2000
 
 RUN5_MODEL_SETTINGS = (
     "latent_dim=none",
@@ -38,10 +42,16 @@ RUN5_MODEL_SETTINGS = (
     "embed_gated_norm=false",
     "final_gated_norm=false",
     "attn_res_normalize_values=true",
+    "kda_min_log_decay=8",
+    "aux_lm_layers=2",
+    "aux_lm_weight=0.1",
+    f"aux_lm_frac={AUX_LM_STEPS / mvb_d2048.NUM_STEPS}",
 )
 RUN5_OPT_SETTINGS = (
     "attn_res_query_lr_scale=0.05",
     "muonc_anneal_air_warmup_to_peak=true",
+    "coefficient_type=polar_express",
+    "backend_steps=8",
 )
 
 
