@@ -204,3 +204,50 @@ def test_rounding_outside_the_supported_range_is_an_invalid_task(rounding, tmp_p
     _answer(tmp_path, "42")
     spec = NumericSpec("42", tolerance_abs=0, tolerance_rel=0, rounding=rounding)
     assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK
+
+
+@pytest.mark.parametrize(
+    "expected,candidate,scale,want",
+    [
+        ("-4.95861", "-5.95", 3.0, 0.8436),
+        ("10.0", "10.0", 3.0, 1.0),
+        ("10.0", "11.0", 3.0, 0.9566),
+        ("10.0", "15.0", 3.0, 0.4251),
+        ("10.0", "20.0", 3.0, 0.0993),
+        ("0", "0.5", 3.0, 0.4251),
+        ("1.0", "1e9", 3.0, 0.0),
+        # A tiny but nonzero reference keeps the relative branch, and a huge literal keeps an exact error.
+        ("1e-1000", "0", 3.0, 0.0993),
+        ("1.0", "1e3000", 3.0, 0.0),
+    ],
+)
+def test_numeric_sech_scale_matches_envcommons_adme(tmp_path, expected, candidate, scale, want):
+    spec = NumericSpec(expected, tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=scale)
+    _answer(tmp_path, candidate)
+    result = dispatch(spec, tmp_path, tmp_path)
+    assert result.status == Status.SCORED
+    assert result.reward == pytest.approx(want, abs=1e-6)
+
+
+@pytest.mark.parametrize("expected", ["42", "0", "1e-1000", "1e3000"])
+def test_numeric_sech_scale_negative_candidate_scores_zero(tmp_path, expected):
+    spec = NumericSpec(expected, tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=3.0)
+    candidate = negative_candidate(spec)
+    assert candidate is not None
+    _answer(tmp_path, candidate)
+    assert grade_math.grade(spec, tmp_path, tmp_path).reward == 0
+
+
+@pytest.mark.parametrize("scale", [1e-308, 5e-324, 1e308])
+def test_numeric_sech_scale_negative_candidate_survives_extreme_scales(scale):
+    spec = NumericSpec("42", tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=scale)
+    candidate = negative_candidate(spec)
+
+    assert candidate is not None
+
+
+@pytest.mark.parametrize("bad_scale", [0.0, -3.0, float("inf"), float("nan")])
+def test_numeric_sech_scale_rejects_nonpositive_or_nonfinite(tmp_path, bad_scale):
+    spec = NumericSpec("1.0", tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=bad_scale)
+    _answer(tmp_path, "1.0")
+    assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK
