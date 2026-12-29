@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,28 @@ def publish(queue: TeacherQueue, shard_ids: list[str], **kwargs) -> None:
         source="s3://bucket/manifest.test.parquet",
         **kwargs,
     )
+
+
+def test_batch_reports_share_external_completions_and_read_live_leases(tmp_path: Path) -> None:
+    completed = tmp_path / "rollouts"
+    completed.mkdir()
+    (completed / "a.parquet").touch()
+    first = make_queue(tmp_path)
+    second = make_queue(tmp_path, teacher="mistral")
+    publish(first, ["a"], completed_root=str(completed))
+    publish(second, ["b", "c"], completed_root=str(completed))
+    claim = second.claim_next(owner="/root/mistral")
+    assert claim is not None and claim.shard_id == "b"
+
+    completions: dict[str, set[str]] = {}
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert first.report(completion_snapshots=completions, claim_executor=executor).done == 1
+        (completed / "c.parquet").touch()
+        same_pass = second.report(completion_snapshots=completions, claim_executor=executor)
+        next_pass = second.report(completion_snapshots={}, claim_executor=executor)
+
+    assert (same_pass.done, same_pass.claimed, same_pass.unclaimed) == (0, 1, 1)
+    assert (next_pass.done, next_pass.claimed, next_pass.unclaimed) == (1, 1, 0)
 
 
 def test_two_runners_claim_distinct_shards_in_plan_order(tmp_path: Path) -> None:

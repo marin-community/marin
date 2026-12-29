@@ -26,6 +26,7 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -321,17 +322,19 @@ class TeacherQueue:
             return set()
         return {path.name.removesuffix(RECEIPT_SUFFIX) for path in directory.ls() if path.name.endswith(RECEIPT_SUFFIX)}
 
-    def _completed_ids(self) -> set[str]:
+    def _completed_ids(self, snapshots: dict[str, set[str]] | None = None) -> set[str]:
         """Shards another producer marked complete in ``completed_root``, keyed by file stem."""
         completed_root = self.plan.completed_root
         if completed_root is None:
             return set()
+        if snapshots is not None and completed_root in snapshots:
+            return snapshots[completed_root]
         directory = StoragePath(completed_root)
-        if not directory.exists():
-            return set()
-        planned = {entry.shard_id for entry in self.entries()}
         # A shard id may itself contain dots, so only the marker's final suffix is removed.
-        return {path.name.rsplit(".", 1)[0] for path in directory.ls() if path.name.rsplit(".", 1)[0] in planned}
+        ids = {path.name.rsplit(".", 1)[0] for path in directory.ls()} if directory.exists() else set()
+        if snapshots is not None:
+            snapshots[completed_root] = ids
+        return ids
 
     def request_archive_resume(self, shard_id: str) -> None:
         """Keep a shard with restored rows claimable until it receives a completion receipt."""
@@ -354,27 +357,30 @@ class TeacherQueue:
                 resumes.add(shard_id)
         return _PartialState(counts, resumes)
 
-    def _done_ids(self, partial: _PartialState) -> set[str]:
+    def _done_ids(self, partial: _PartialState, snapshots: dict[str, set[str]] | None = None) -> set[str]:
         exhausted = {shard_id for shard_id, count in partial.attempts.items() if count >= MAX_SHARD_ATTEMPTS}
-        return self.receipt_ids() | (self._completed_ids() - partial.archive_resumes) | exhausted
+        return self.receipt_ids() | (self._completed_ids(snapshots) - partial.archive_resumes) | exhausted
 
     def _finished_since_snapshot(self, shard_id: str) -> bool:
         """Check a single completion receipt again after acquiring a claim."""
         return self._receipt_file(shard_id).exists()
 
-    def live_claims(self) -> dict[str, str]:
+    def live_claims(self, *, executor: Executor | None = None) -> dict[str, str]:
         """Return the current lease owner for each claimed shard."""
         directory = self._file(CLAIMS_DIR)
         if not directory.exists():
             return {}
-        claims: dict[str, str] = {}
-        for path in directory.ls():
-            if not path.name.endswith(RECEIPT_SUFFIX):
-                continue
-            holder = create_lock(str(path)).active_holder_id()
-            if holder is not None:
-                claims[path.name.removesuffix(RECEIPT_SUFFIX)] = holder
-        return claims
+        paths = [path for path in directory.ls() if path.name.endswith(RECEIPT_SUFFIX)]
+
+        def active_holder(path: StoragePath) -> str | None:
+            return create_lock(str(path)).active_holder_id()
+
+        read = executor.map if executor is not None else map
+        return {
+            path.name.removesuffix(RECEIPT_SUFFIX): holder
+            for path, holder in zip(paths, read(active_holder, paths), strict=True)
+            if holder is not None
+        }
 
     def _cursor(self, total: int) -> int:
         # Read the complete object in one request so an S3 overwrite cannot expire a streaming read.
@@ -508,13 +514,19 @@ class TeacherQueue:
         *,
         owners: bool = False,
         eligible: Callable[[QueueEntry], bool] | None = None,
+        completion_snapshots: dict[str, set[str]] | None = None,
+        claim_executor: Executor | None = None,
     ) -> QueueReport:
-        """Count planned, finished and still-claimed shards, optionally attributing them to owners."""
+        """Count planned, finished and still-claimed shards, optionally attributing them to owners.
+
+        A caller can share external completion listings across reports in one admission pass.
+        Current completion receipts and claim leases are read for every report.
+        """
         entries = [entry for entry in self.entries() if eligible is None or eligible(entry)]
         planned = {entry.shard_id for entry in entries}
         partial = self._partial_state()
-        done_ids = self._done_ids(partial) & planned
-        live_claims = self.live_claims()
+        done_ids = self._done_ids(partial, completion_snapshots) & planned
+        live_claims = self.live_claims(executor=claim_executor)
         claimed_ids = (set(live_claims) & planned) - done_ids
         done_by_owner: Counter[str] = Counter()
         claimed_by_owner: Counter[str] = Counter()

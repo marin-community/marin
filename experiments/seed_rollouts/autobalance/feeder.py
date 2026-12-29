@@ -13,6 +13,7 @@ import re
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
+from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -1221,6 +1222,7 @@ def reconcile_queues(
     dry_run: bool,
     source_selection: dict[str, frozenset[str]],
     lease: DistributedLease | None,
+    claim_executor: Executor | None = None,
 ) -> dict[str, QueueRunway]:
     """Read approved queue runway and publish a pending manifest when work runs low."""
     feeder = config["feeder"]
@@ -1232,6 +1234,7 @@ def reconcile_queues(
     for route in routes:
         queue_routes.setdefault(route.queue_key, []).append(route)
     queue_reports: dict[str, QueueRunway] = {}
+    completion_snapshots: dict[str, set[str]] = {}
     for queue_key, assignments in queue_routes.items():
         route = assignments[0]
         teacher = route.teacher
@@ -1308,7 +1311,9 @@ def reconcile_queues(
                 and not should_skip(row.row)
             )
 
-        queue_report = queue.report(eligible=eligible)
+        queue_report = queue.report(
+            eligible=eligible, completion_snapshots=completion_snapshots, claim_executor=claim_executor
+        )
         rate = rates.get(queue.teacher)
         total_unclaimed = queue_report.unclaimed_tasks + sum(
             report.unclaimed_tasks for report in queue_reports.values() if report.queue == queue.teacher
@@ -1329,7 +1334,9 @@ def reconcile_queues(
                 canonical_shards.update(snapshot.get("shards", ()))
                 sources = tuple(dict.fromkeys((*snapshot.get("sources", ()), *sources, *next_sources)))
                 accepted.update(sources)
-                queue_report = queue.report(eligible=eligible)
+                queue_report = queue.report(
+                    eligible=eligible, completion_snapshots=completion_snapshots, claim_executor=claim_executor
+                )
         refill = next_refill(backlog, set(published), total_unclaimed, rate)
         if refill is not None and can_publish:
             publish = {"action": "publish", "teacher": teacher, **asdict(refill)}
@@ -1348,7 +1355,9 @@ def reconcile_queues(
                 publish["receipt"] = asdict(queue.append(rows, release=refill.release, source=refill.manifest))
                 accepted.add(refill.source)
                 sources = tuple(dict.fromkeys((*sources, refill.source)))
-                queue_report = queue.report(eligible=eligible)
+                queue_report = queue.report(
+                    eligible=eligible, completion_snapshots=completion_snapshots, claim_executor=claim_executor
+                )
             record(directory, "actions", publish, dry_run=dry_run)
         hours = queue_report.unclaimed_tasks / rate if rate else None
         queue_reports[queue_key] = QueueRunway(
@@ -1414,17 +1423,19 @@ def run_pass(
             if route.teacher in configured and route.teacher not in reconciliation_sources and not route.handoff:
                 reconciliation_sources[route.teacher] = frozenset()
                 reconciliation_routes += (replace(route, cluster=RNO_CLUSTER, queue_receipt=None),)
-    queue_reports = reconcile_queues(
-        config,
-        reconciliation_routes,
-        {candidate for route in handed_off for candidate in candidates[route]}
-        - {candidate for route in routes if route not in handed_off for candidate in candidates[route]},
-        rates,
-        directory,
-        dry_run=dry_run,
-        source_selection=reconciliation_sources,
-        lease=lease,
-    )
+    with ThreadPoolExecutor(max_workers=8) as claim_executor:
+        queue_reports = reconcile_queues(
+            config,
+            reconciliation_routes,
+            {candidate for route in handed_off for candidate in candidates[route]}
+            - {candidate for route in routes if route not in handed_off for candidate in candidates[route]},
+            rates,
+            directory,
+            dry_run=dry_run,
+            source_selection=reconciliation_sources,
+            lease=lease,
+            claim_executor=claim_executor,
+        )
     resume_queues = {key for key, runway in queue_reports.items() if runway.unclaimed_archive_resumes}
     route_queues: dict[Route, str] = {}
     for route, choices in candidates.items():
