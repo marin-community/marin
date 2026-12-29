@@ -256,6 +256,8 @@ def test_overview_headline_totals_reconcile_with_teacher_table(tmp_path: Path, m
         "shards_running",
         "shards_partial",
         "shards_not_started",
+        "shards_excluded",
+        "shards_remaining",
         "shards_failed",
         "shards_total",
         "shards_superseded",
@@ -278,8 +280,10 @@ def test_overview_headline_totals_reconcile_with_teacher_table(tmp_path: Path, m
         + totals["shards_partial"]
         + totals["shards_not_started"]
         + totals["shards_failed"]
+        + totals["shards_excluded"]
         == totals["shards_total"]
     )
+    assert totals["shards_remaining"] == totals["shards_total"] - totals["shards_complete"] - totals["shards_excluded"]
     assert totals["passed_rows"] + totals["failed_rows"] == totals["graded_rows"]
     assert totals["graded_rows"] + totals["ungraded_rows"] == totals["indexed_rows"]
 

@@ -545,10 +545,10 @@ function OverviewPage({ params, navigate }) {
         </div>
         <div
           className="kpi-card"
-          title={`${num.format(totals.shards_running)} running · ${num.format(totals.shards_partial)} partial · ${num.format(totals.shards_not_started || 0)} not started · ${num.format(totals.shards_failed)} failed${(totals.shards_superseded || 0) > 0 ? ` · ${num.format(totals.shards_superseded)} superseded` : ''}`}
+          title={`${num.format(totals.shards_running)} running · ${num.format(totals.shards_partial)} partial · ${num.format(totals.shards_not_started || 0)} not started · ${num.format(totals.shards_failed)} failed${(totals.shards_excluded || 0) > 0 ? ` · ${num.format(totals.shards_excluded)} excluded` : ''}`}
         >
           <div className="kpi-label">Shards complete</div>
-          <div className="kpi-value">{num.format(totals.shards_complete)} / {num.format(totals.shards_total)}</div>
+          <div className="kpi-value">{num.format(totals.shards_complete)} / {num.format(totals.shards_total - totals.shards_excluded)}</div>
         </div>
         <div className="kpi-card" title={totals.completion_tok_per_s != null ? `${num.format(totals.completion_tok_per_s)} tok/s aggregate` : undefined}>
           <div className="kpi-label">Completion tokens</div>
@@ -578,7 +578,8 @@ function OverviewPage({ params, navigate }) {
                 <th className="num">Partial</th>
                 <th className="num">Not started</th>
                 <th className="num">Failed</th>
-                <th className="num">Queued shards</th>
+                <th className="num">Remaining</th>
+                <th className="num">Excluded</th>
                 <th className="num">Superseded</th>
                 <th className="num">Rows written</th>
                 <th className="num">Pass / Fail / Ungraded</th>
@@ -604,7 +605,8 @@ function OverviewPage({ params, navigate }) {
                   <td className="num">{t.shards_partial > 0 ? <span className="badge badge-amber">{num.format(t.shards_partial)}</span> : '0'}</td>
                   <td className="num"><span className="badge badge-gray">{num.format(t.shards_not_started || 0)}</span></td>
                   <td className="num">{t.shards_failed > 0 ? <span className="badge badge-red">{num.format(t.shards_failed)}</span> : '0'}</td>
-                  <td className="num"><strong>{num.format(t.shards_total)}</strong></td>
+                  <td className="num"><strong>{num.format(t.shards_remaining)}</strong></td>
+                  <td className="num">{num.format(t.shards_excluded)}</td>
                   <td className="num">{(t.shards_superseded || 0) > 0 ? <span className="badge badge-purple">{num.format(t.shards_superseded)}</span> : '0'}</td>
                   <td className="num"><strong>{num.format(t.rows_written)}</strong></td>
                   <td className="num">
@@ -627,7 +629,8 @@ function OverviewPage({ params, navigate }) {
                 <td className="num">{num.format(totals.shards_partial)}</td>
                 <td className="num">{num.format(totals.shards_not_started || 0)}</td>
                 <td className="num">{num.format(totals.shards_failed)}</td>
-                <td className="num">{num.format(totals.shards_total)}</td>
+                <td className="num">{num.format(totals.shards_remaining)}</td>
+                <td className="num">{num.format(totals.shards_excluded)}</td>
                 <td className="num">{num.format(totals.shards_superseded || 0)}</td>
                 <td className="num">{num.format(totals.rows_written)}</td>
                 <td className="num">

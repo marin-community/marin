@@ -33,15 +33,19 @@ def _write_rollout_parquet(
     outcome: str,
     error_class: str | None = None,
     completion_tokens: int = 200,
+    keys: list[str] | None = None,
+    source: str = SOURCE,
+    harness: str = "pi",
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    n = len(KEYS)
+    keys = KEYS if keys is None else keys
+    n = len(keys)
     tbl = pa.table(
         {
-            "pool_task_key": pa.array(KEYS, type=pa.string()),
-            "task_id": pa.array(KEYS, type=pa.string()),
-            "source": pa.array([SOURCE] * n, type=pa.string()),
-            "harness": pa.array(["pi"] * n, type=pa.string()),
+            "pool_task_key": pa.array(keys, type=pa.string()),
+            "task_id": pa.array(keys, type=pa.string()),
+            "source": pa.array([source] * n, type=pa.string()),
+            "harness": pa.array([harness] * n, type=pa.string()),
             "shard_id": pa.array([shard_id] * n, type=pa.string()),
             "teacher_repo": pa.array([TEACHER] * n, type=pa.string()),
             "stop_reason": pa.array(["stop"] * n, type=pa.string()),
@@ -276,3 +280,112 @@ def test_shard_state_cache_tracks_reads_overwrites_and_removals(tmp_path, monkey
 
     visible.clear()
     assert st._collect_shard_states() == {}
+
+
+def test_checklist_requires_complete_key_coverage_for_split_and_direct_shards(tmp_path: Path) -> None:
+    agentic = tmp_path / "agentic"
+    chat = tmp_path / "chat"
+    agentic.mkdir()
+    ledger = agentic / "ledger"
+    ledger.mkdir()
+    parents = ["v96-split-parent", "v96-missing-key-parent", "v96-ungraded-parent"]
+    assignments = [["split-a", "split-b"], ["missing-a", "missing-b"], ["ungraded-a", "ungraded-b"]]
+    pq.write_table(
+        pa.table({"shard_id": parents, "teacher": [TEACHER] * 3, "source": [SOURCE] * 3, "task_keys": assignments}),
+        agentic / "manifest.v96.parquet",
+    )
+    direct, missing = parents[1], assignments[1]
+    (ledger / f"{direct}.json").write_text(
+        json.dumps({"shard_id": direct, "teacher": TEACHER, "source": SOURCE, "state": "complete"})
+    )
+    parquet = agentic / "rollouts"
+    _write_rollout_parquet(
+        parquet / "v96-split-parent--s001.parquet",
+        shard_id="v96-split-parent--s001",
+        grade=0.0,
+        outcome="graded",
+        keys=[assignments[0][0]],
+    )
+    second = parquet / "v96-split-parent--s002.parquet"
+    _write_rollout_parquet(
+        second,
+        shard_id=second.stem,
+        grade=None,
+        outcome="infra_error",
+        completion_tokens=0,
+        keys=[assignments[0][1]],
+    )
+    _write_rollout_parquet(
+        parquet / f"{direct}.parquet", shard_id=direct, grade=1.0, outcome="graded", keys=[missing[0]]
+    )
+    _write_rollout_parquet(
+        parquet / "v96-ungraded-parent--s001.parquet",
+        shard_id="v96-ungraded-parent--s001",
+        grade=None,
+        outcome="graded",
+        keys=assignments[2],
+    )
+
+    index = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(chat),
+        agentic_root=str(agentic),
+        configure_s3=False,
+    )
+    index.refresh()
+    assert index.get_overview()["totals"]["shards_complete"] == 0
+    assert {row["shard_id"]: row["state"] for row in index.claimable_agentic_shards(TEACHER, 96)} == {
+        parent: "partial" for parent in parents
+    }
+
+    _write_rollout_parquet(second, shard_id=second.stem, grade=1.0, outcome="graded", keys=[assignments[0][1]])
+    index.refresh()
+    totals = index.get_overview()["totals"]
+    assert totals["shards_complete"] == 1
+    assert totals["shards_remaining"] == 2
+    assert {row["shard_id"] for row in index.claimable_agentic_shards(TEACHER, 96)} == set(parents[1:])
+
+
+def test_checklist_excludes_held_openmed_and_keeps_completed_history(tmp_path: Path) -> None:
+    source = "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B"
+    chat = tmp_path / "chat"
+    slot = chat / "state" / "test-slot"
+    slot.mkdir(parents=True)
+    complete, held = "v97-openmed-history", "v97-openmed-held"
+    pq.write_table(
+        pa.table(
+            {
+                "shard_id": [complete, held],
+                "teacher": [TEACHER] * 2,
+                "source": [source] * 2,
+                "task_keys": [["old-key"], ["held-key"]],
+            }
+        ),
+        chat / "shards.chat.graded.v97.parquet",
+    )
+    (slot / f"{complete}.json").write_text(
+        json.dumps({"shard_id": complete, "teacher": TEACHER, "source": source, "state": "complete"})
+    )
+    for name, key in ((complete, "old-key"), (held, "held-key")):
+        _write_rollout_parquet(
+            chat / "rollouts" / f"{name}.parquet",
+            shard_id=name,
+            grade=None,
+            outcome="graded",
+            keys=[key],
+            source=source,
+            harness="chat",
+        )
+
+    index = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(chat),
+        agentic_root=str(tmp_path / "agentic"),
+        configure_s3=False,
+    )
+    index.refresh()
+    totals = index.get_overview(mode="chat")["totals"]
+    assert totals["shards_complete"] == 1
+    assert totals["shards_excluded"] == 1
+    assert totals["shards_remaining"] == 0
+    assert totals["indexed_rows"] == 2

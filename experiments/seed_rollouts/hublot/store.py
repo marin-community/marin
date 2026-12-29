@@ -18,7 +18,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -35,7 +35,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.seed_rollouts.agentic.teachers import RETIRED_TEACHERS
-from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
+from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES, CHAT_ADMISSION_BLOCKED_SOURCES
 
 logger = logging.getLogger("hublot155.store")
 
@@ -1739,6 +1739,7 @@ class SeedRolloutStore:
                             "teacher",
                             "teacher_repo",
                             "source",
+                            "task_keys",
                             "n_tasks",
                             "region",
                             "pass",
@@ -1757,7 +1758,8 @@ class SeedRolloutStore:
                     t_raw = c_data.get("teacher", [None] * n)[i] or c_data.get("teacher_repo", [None] * n)[i]
                     teacher = normalize_teacher(t_raw, sid)
                     source = str(c_data.get("source", [""] * n)[i] or _source_from_shard_id(sid, self.shard_sources))
-                    nt = int(c_data.get("n_tasks", [0] * n)[i] or 0)
+                    task_keys = c_data["task_keys"][i] if "task_keys" in c_data else None
+                    nt = len(task_keys) if task_keys is not None else int(c_data.get("n_tasks", [0] * n)[i] or 0)
                     qp = c_data.get("queue_position", [None] * n)[i]
                     chat_tasks += nt
                     manifest_shards[sid] = {
@@ -1775,6 +1777,7 @@ class SeedRolloutStore:
                         "failures": 0,
                         "pending": nt,
                         "n_tasks": nt,
+                        "task_keys": task_keys,
                         "pass_num": int(c_data.get("pass", [1] * n)[i] or 1),
                         "queue_position": int(qp) if qp is not None else None,
                         "wall_seconds": 0.0,
@@ -1887,6 +1890,7 @@ class SeedRolloutStore:
                         "failures": 0,
                         "pending": nt,
                         "n_tasks": nt,
+                        "task_keys": tk,
                         "pass_num": int(a_data.get("pass", [1] * n)[i] or 1),
                         "queue_position": int(qp) if qp is not None else None,
                         "wall_seconds": 0.0,
@@ -2074,6 +2078,50 @@ class SeedRolloutStore:
                OR (CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END) IS NOT NULL
             """
         )
+
+    @staticmethod
+    def _reconcile_checklist(conn: sqlite3.Connection, shards: dict[str, dict[str, Any]]) -> None:
+        """Reconcile each manifest's exact assignment against canonical rollout rows."""
+        checklist = {
+            shard_id: shard
+            for shard_id, shard in shards.items()
+            if shard.get("task_keys") and shard["source"] not in AGGREGATE_ONLY_SOURCES
+        }
+        if not checklist:
+            return
+
+        # A null value identifies a numeric grade. An ungraded row can establish
+        # completion of its own shard and supplies presence for historical checkmarks.
+        observed: dict[tuple[str, str], dict[str, str | None]] = defaultdict(dict)
+        for row in conn.execute(
+            """
+            SELECT teacher, mode, pool_task_key, shard_id,
+                   typeof(grade) IN ('integer', 'real') AS graded
+            FROM rollouts
+            WHERE outcome IS NULL OR outcome NOT IN ('infra_error', 'unavailable')
+            """
+        ):
+            observed[row["teacher"], row["mode"]][row["pool_task_key"]] = None if row["graded"] else row["shard_id"]
+
+        excluded_sources = SFT_ONLY_SOURCES.intersection(CHAT_ADMISSION_BLOCKED_SOURCES)
+        updates = []
+        for shard_id, shard in checklist.items():
+            state = shard["state"]
+            coverage = observed.get((shard["teacher"], shard["mode"]), {})
+            matched = [coverage[key] for key in shard["task_keys"] if key in coverage]
+            fully_present = len(matched) == len(shard["task_keys"])
+            held_chat = shard["mode"] == "chat" and shard["source"] in excluded_sources
+            if held_chat and not (state == "complete" and fully_present):
+                next_state = "excluded"
+            elif fully_present and (state == "complete" or all(owner in (None, shard_id) for owner in matched)):
+                next_state = "complete"
+            elif state == "complete" or (state == "not_started" and matched):
+                next_state = "partial" if matched else "not_started"
+            else:
+                continue
+            if next_state != state:
+                updates.append((next_state, shard_id))
+        conn.executemany("UPDATE shards SET state = ? WHERE shard_id = ?", updates)
 
     def refresh(self) -> dict[str, Any]:
         """Incrementally refresh shard states and rollout parquets from S3."""
@@ -2263,7 +2311,7 @@ class SeedRolloutStore:
                         }
                     else:
                         s = shards_by_id[sid]
-                        if s.get("state") == "not_started" and pq_info["rows_written"] > 0:
+                        if s.get("state") == "not_started" and not s.get("task_keys") and pq_info["rows_written"] > 0:
                             s["state"] = "complete"
                         if not s["completion_tokens"] and pq_info["completion_tokens"]:
                             s["completion_tokens"] = pq_info["completion_tokens"]
@@ -2334,6 +2382,7 @@ class SeedRolloutStore:
                 ):
                     self._materialize_rollouts(conn)
                     conn.execute("UPDATE indexed_files SET indexed_at = ? WHERE indexed_at = 0", (time.time(),))
+                self._reconcile_checklist(conn, shards_by_id)
                 conn.commit()
 
             self._last_manifest_signature = manifest_signature
@@ -2668,6 +2717,9 @@ class SeedRolloutStore:
                        SUM(CASE WHEN in_manifest = 1 AND state = 'failed' THEN 1 ELSE 0 END) AS shards_failed,
                        SUM(CASE WHEN in_manifest = 1 AND state = 'partial' THEN 1 ELSE 0 END) AS shards_partial,
                        SUM(CASE WHEN in_manifest = 1 AND state = 'not_started' THEN 1 ELSE 0 END) AS shards_not_started,
+                       SUM(CASE WHEN in_manifest = 1 AND state = 'excluded' THEN 1 ELSE 0 END) AS shards_excluded,
+                       SUM(CASE WHEN in_manifest = 1 AND state NOT IN ('complete', 'excluded') THEN 1 ELSE 0 END)
+                           AS shards_remaining,
                        SUM(CASE WHEN in_manifest = 0 THEN 1 ELSE 0 END) AS shards_superseded,
                        SUM(CASE WHEN in_manifest = 1 THEN n_tasks ELSE 0 END) AS tasks_planned,
                        SUM(CASE WHEN in_manifest = 1 THEN rows_written ELSE 0 END) AS ledger_rows,
@@ -2802,6 +2854,8 @@ class SeedRolloutStore:
             "shards_failed": 0,
             "shards_partial": 0,
             "shards_not_started": 0,
+            "shards_excluded": 0,
+            "shards_remaining": 0,
             "shards_superseded": 0,
             "shards_total": 0,
             "tasks_planned": 0,
@@ -2844,6 +2898,8 @@ class SeedRolloutStore:
                 "shards_failed": int(plan.get("shards_failed") or 0),
                 "shards_partial": int(plan.get("shards_partial") or 0),
                 "shards_not_started": int(plan.get("shards_not_started") or 0),
+                "shards_excluded": int(plan.get("shards_excluded") or 0),
+                "shards_remaining": int(plan.get("shards_remaining") or 0),
                 "shards_superseded": int(s.get("shards_superseded") or 0),
                 "shards_total": int(plan.get("shards_total") or 0),
                 "tasks_planned": int(plan.get("tasks_planned") or 0),
@@ -2868,6 +2924,8 @@ class SeedRolloutStore:
                 "shards_failed",
                 "shards_partial",
                 "shards_not_started",
+                "shards_excluded",
+                "shards_remaining",
                 "shards_superseded",
                 "shards_total",
                 "tasks_planned",
