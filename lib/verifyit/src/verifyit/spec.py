@@ -103,6 +103,12 @@ JUNIT_AND_GOTEST_ID_MATCHING = frozenset({TestIdMatching.EXACT, TestIdMatching.N
 """The JUnit and go test modes' id matchings, which grade the ids a framework itself reported."""
 
 
+def _require_id_matching(mode: str, id_matching: TestIdMatching, supported: frozenset[TestIdMatching]) -> None:
+    """Refuse a matching the mode never acts on, which would otherwise grade the ids as exact."""
+    if id_matching not in supported:
+        raise ValueError(f"The {mode} mode does not implement id_matching {id_matching!r}")
+
+
 class EmptyOutputPolicy(StrEnum):
     """Whether a present empty answer is scored zero or passed to its grader."""
 
@@ -345,8 +351,7 @@ class PytestSpec:
     id_matching: TestIdMatching = TestIdMatching.EXACT
 
     def __post_init__(self) -> None:
-        if self.id_matching not in PYTEST_ID_MATCHING:
-            raise ValueError(f"A pytest spec does not implement id_matching {self.id_matching!r}")
+        _require_id_matching("pytest", self.id_matching, PYTEST_ID_MATCHING)
 
 
 @dataclass(frozen=True)
@@ -365,8 +370,7 @@ class JunitSpec:
     """``NAME_ONLY`` grades a released id that omits the report's ``classname`` prefix or its ``()``."""
 
     def __post_init__(self) -> None:
-        if self.id_matching not in JUNIT_AND_GOTEST_ID_MATCHING:
-            raise ValueError(f"A JUnit spec does not implement id_matching {self.id_matching!r}")
+        _require_id_matching("JUnit", self.id_matching, JUNIT_AND_GOTEST_ID_MATCHING)
 
 
 @dataclass(frozen=True)
@@ -385,8 +389,7 @@ class GotestSpec:
     """``NAME_ONLY`` grades a released id that omits the package import path, such as ``TestAdd``."""
 
     def __post_init__(self) -> None:
-        if self.id_matching not in JUNIT_AND_GOTEST_ID_MATCHING:
-            raise ValueError(f"A go test spec does not implement id_matching {self.id_matching!r}")
+        _require_id_matching("go test", self.id_matching, JUNIT_AND_GOTEST_ID_MATCHING)
 
 
 RUBRIC_REFERENCE = "reference"
