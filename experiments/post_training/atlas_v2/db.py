@@ -32,6 +32,7 @@ from sqlalchemy import (
     delete,
     func,
     insert,
+    inspect,
     select,
     text,
     update,
@@ -75,6 +76,7 @@ from experiments.post_training.atlas_v2.models import (
     UpstreamPin,
     expand_cascade,
     normalize_qc_result,
+    require_declaration,
     sha256_json,
 )
 
@@ -119,6 +121,8 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("final_tasks_sha256", Text),
         Column("final_task_count", Integer),
         Column("commit_receipt_id", String(36)),
+        Column("intended_use", Text),
+        Column("declared_tags_json", Text),
         Column("updated_at", Text, nullable=False),
     )
 
@@ -233,6 +237,8 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("qc_issue_rate", Float),
         Column("qc_panel_uri", Text),
         Column("qc_panel_sha256", Text),
+        Column("intended_use", Text),
+        Column("declared_tags_json", Text),
     )
 
     release_receipts = Table(
@@ -356,6 +362,30 @@ def _from_json(value: Any) -> Any:
     if isinstance(value, str):
         return json.loads(value)
     return value
+
+
+DECLARATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("atlas_v2_source_registry", "intended_use"),
+    ("atlas_v2_source_registry", "declared_tags_json"),
+    ("atlas_v2_load_sources", "intended_use"),
+    ("atlas_v2_load_sources", "declared_tags_json"),
+)
+"""Declaration columns added to databases created before an Atlas source published them."""
+
+
+def _add_declaration_columns(engine: Engine) -> None:
+    """Add the declaration columns to tables that predate them, leaving every other column alone."""
+    inspector = inspect(engine)
+    existing: dict[str, set[str]] = {}
+    for table_name, _ in DECLARATION_COLUMNS:
+        if table_name not in existing:
+            existing[table_name] = {column["name"] for column in inspector.get_columns(table_name)}
+    with engine.begin() as conn:
+        for table_name, column_name in DECLARATION_COLUMNS:
+            if column_name in existing[table_name]:
+                continue
+            conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} TEXT"))
+            existing[table_name].add(column_name)
 
 
 def _decode_stage_receipt(row: RowMapping) -> StageReceipt:
@@ -528,6 +558,14 @@ class AtlasTx(Protocol):
         on_main: bool,
     ) -> None: ...
 
+    def update_registry_declaration(
+        self,
+        *,
+        source_id: str,
+        intended_use: str,
+        declared_tags: Sequence[str],
+    ) -> None: ...
+
     def promote_registry_available(
         self,
         *,
@@ -536,6 +574,8 @@ class AtlasTx(Protocol):
         final_tasks_sha256: str,
         final_task_count: int,
         commit_receipt_id: UUID,
+        intended_use: str,
+        declared_tags: Sequence[str],
     ) -> None: ...
 
     def revoke_stages(
@@ -682,6 +722,8 @@ class AtlasDb(Protocol):
 
     def get_registry_digests(self, source_ids: Sequence[str]) -> dict[str, RegistryDigests]: ...
 
+    def get_registry_declarations(self, source_ids: Sequence[str]) -> dict[str, tuple[str | None, tuple[str, ...]]]: ...
+
     def lookup_repackager_origin(self, source_id: str, upstream_repo: str) -> UpstreamPin | None: ...
 
     def list_ingest_action_items(self, run_id: UUID) -> list[InfraActionItem]: ...
@@ -806,6 +848,8 @@ class _SqlAtlasTx:
             spec_commit_sha=source.spec_commit_sha,
             on_main=on_main,
             upstream_json=_to_json(source.upstream.to_dict()),
+            intended_use=source.intended_use,
+            declared_tags_json=_to_json(list(source.declared_tags)),
             updated_at=_to_iso(self._now()),
         )
         self._conn.execute(statement.on_conflict_do_nothing(index_elements=[table.c.source_id]))
@@ -1008,6 +1052,29 @@ class _SqlAtlasTx:
             )
         )
 
+    def update_registry_declaration(
+        self,
+        *,
+        source_id: str,
+        intended_use: str,
+        declared_tags: Sequence[str],
+    ) -> None:
+        """Refresh a registry row's declared use and tags without touching stage validity.
+
+        A declaration change is catalog metadata, not an input to any stage: the
+        artifacts a source published stay valid when its declared use or tags change.
+        """
+        t = TABLES["registry"]
+        self._conn.execute(
+            update(t)
+            .where(t.c.source_id == source_id)
+            .values(
+                intended_use=intended_use,
+                declared_tags_json=_to_json(list(declared_tags)),
+                updated_at=_to_iso(self._now()),
+            )
+        )
+
     def promote_registry_available(
         self,
         *,
@@ -1016,6 +1083,8 @@ class _SqlAtlasTx:
         final_tasks_sha256: str,
         final_task_count: int,
         commit_receipt_id: UUID,
+        intended_use: str,
+        declared_tags: Sequence[str],
     ) -> None:
         t = TABLES["registry"]
         result = self._conn.execute(
@@ -1028,6 +1097,8 @@ class _SqlAtlasTx:
                 final_tasks_sha256=final_tasks_sha256,
                 final_task_count=final_task_count,
                 commit_receipt_id=str(commit_receipt_id),
+                intended_use=intended_use,
+                declared_tags_json=_to_json(list(declared_tags)),
                 updated_at=_to_iso(self._now()),
             )
         )
@@ -1306,6 +1377,8 @@ class _SqlAtlasTx:
                     qc_issue_rate=qc.issue_rate,
                     qc_panel_uri=qc.panel_uri,
                     qc_panel_sha256=qc.panel_sha256,
+                    intended_use=row["intended_use"],
+                    declared_tags=tuple(_from_json(row["declared_tags_json"])) if row["declared_tags_json"] else (),
                 )
             )
         return SnapshotInputs(tuple(inputs), tuple(_open_action_items(self._conn)))
@@ -1342,6 +1415,12 @@ class _SqlAtlasTx:
         load_sources = TABLES["load_sources"]
         for source in sources:
             if source.status == SourceStatus.AVAILABLE:
+                require_declaration(
+                    source_id=source.source_id,
+                    status=SourceStatus(source.status),
+                    intended_use=source.intended_use,
+                    declared_tags=source.declared_tags,
+                )
                 if source.grader_type is None or source.shared_vs_separate_grader is None:
                     raise PrerequisiteMissingError(
                         f"Available source {source.source_id!r} cannot be snapshotted without Stage 4 dedup "
@@ -1365,6 +1444,8 @@ class _SqlAtlasTx:
             row["receipts_json"] = _to_json(row.pop("valid_receipts"))
             grading_environment = row.pop("grading_environment")
             row["grading_environment_json"] = _to_json(grading_environment) if grading_environment is not None else None
+            declared_tags = tuple(row.pop("declared_tags"))
+            row["declared_tags_json"] = _to_json(list(declared_tags)) if declared_tags else None
             self._conn.execute(insert(load_sources).values(load_id=load_id, **row))
         return counts
 
@@ -1523,6 +1604,7 @@ class SqlAtlasDb:
 
     def ensure_schema(self) -> None:
         METADATA.create_all(self._engine)
+        _add_declaration_columns(self._engine)
 
     @contextmanager
     def transaction(self) -> Iterator[AtlasTx]:
@@ -1753,6 +1835,30 @@ class SqlAtlasDb:
                     for r in rows
                 }
 
+    def get_registry_declarations(self, source_ids: Sequence[str]) -> dict[str, tuple[str | None, tuple[str, ...]]]:
+        """Read the declared use and tags each registry row carries, keyed by source_id."""
+        if not source_ids:
+            return {}
+        t = TABLES["registry"]
+        with self._mutex:
+            with self._engine.connect() as conn:
+                rows = (
+                    conn.execute(
+                        select(t.c.source_id, t.c.intended_use, t.c.declared_tags_json).where(
+                            t.c.source_id.in_(list(source_ids))
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                return {
+                    str(r["source_id"]): (
+                        r["intended_use"],
+                        tuple(_from_json(r["declared_tags_json"])) if r["declared_tags_json"] else (),
+                    )
+                    for r in rows
+                }
+
     def lookup_repackager_origin(self, source_id: str, upstream_repo: str) -> UpstreamPin | None:
         t = TABLES["repackager"]
         with self._mutex:
@@ -1889,6 +1995,8 @@ class SqlAtlasDb:
                         qc_issue_rate=float(r["qc_issue_rate"]) if r["qc_issue_rate"] is not None else None,
                         qc_panel_uri=r["qc_panel_uri"],
                         qc_panel_sha256=r["qc_panel_sha256"],
+                        intended_use=r["intended_use"],
+                        declared_tags=tuple(_from_json(r["declared_tags_json"])) if r["declared_tags_json"] else (),
                     )
                     for r in rows
                 ]

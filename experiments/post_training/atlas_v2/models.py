@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Any, TypeVar
 from uuid import UUID
 
+from finestore.rl.curation import SourceUse
 from finestore.rl.status_taxonomy import SourceStatus
 
 _T = TypeVar("_T")
@@ -312,17 +313,58 @@ class StageModes:
         return sha256_json(self.to_dict())
 
 
+ATLAS_V2_TAG = "atlas-v2"
+"""The provenance tag Atlas v2 derives for every source it publishes."""
+
+DECLARED_USE_VALUES: frozenset[str] = frozenset({SourceUse.TRAIN.value, SourceUse.EVAL.value})
+"""The uses a catalog declaration can state; a source has no other use."""
+
+PUBLISHING_STATUSES: frozenset[SourceStatus] = frozenset({SourceStatus.AVAILABLE})
+"""The statuses whose rows publish curated tasks, and so must state their declaration."""
+
+
+def served_tags(declared_tags: Sequence[str]) -> list[str]:
+    """Every tag Atlas serves for a source: its declared tags plus the derived provenance tag."""
+    return sorted({*(tag for tag in declared_tags if tag), ATLAS_V2_TAG})
+
+
 @dataclass(frozen=True)
 class RLSource:
+    """One ingest spec bound to the declaration facts its catalog entry states.
+
+    ``intended_use`` and ``declared_tags`` travel from the source declaration
+    (``all_sources()``). Neither carries a fallback: an Atlas v2 release never
+    invents a use the catalog did not declare.
+    """
+
     source_id: str
     upstream: UpstreamPin
     converter: ConverterSpec
     grader: GraderSpec
     spec_commit_sha: str
-    intended_use: str = "rl"
+    intended_use: str
+    declared_tags: tuple[str, ...]
     env_spec: EnvSpec | None = None
     modes: StageModes = field(default_factory=StageModes)
     license_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.intended_use not in DECLARED_USE_VALUES:
+            raise ValueError(
+                f"{self.source_id}: intended_use must be one of {sorted(DECLARED_USE_VALUES)}, "
+                f"got {self.intended_use!r}"
+            )
+        if [tag for tag in self.declared_tags if not isinstance(tag, str) or not tag]:
+            raise ValueError(f"{self.source_id}: declared_tags must be the declaration's tag strings")
+
+    @property
+    def tags(self) -> list[str]:
+        """The tags Atlas serves for this source: its declared tags plus the derived provenance tag."""
+        return served_tags(self.declared_tags)
+
+    @property
+    def is_benchmark(self) -> bool:
+        return "benchmark" in self.declared_tags
 
     def component_digests(self) -> "RegistryDigests":
         upstream = self.upstream.to_dict()
@@ -519,9 +561,38 @@ class SnapshotSourceInput:
     qc_issue_rate: float | None = None
     qc_panel_uri: str | None = None
     qc_panel_sha256: str | None = None
+    intended_use: str | None = None
+    declared_tags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+class DeclarationMissingError(ValueError):
+    """A source reached a release step without the declaration facts its catalog entry states."""
+
+
+def require_declaration(
+    *,
+    source_id: str,
+    status: SourceStatus,
+    intended_use: str | None,
+    declared_tags: Sequence[str],
+) -> tuple[str | None, list[str]]:
+    """Return one source's declared use and served tags, refusing a published source without them.
+
+    Only a publishing status (``Available``) releases curated tasks, so only that
+    status must state the declaration the row came from. Any other status may
+    still be un-declared inventory, and its projection reports it as such.
+    """
+    if status not in PUBLISHING_STATUSES:
+        return intended_use, served_tags(declared_tags)
+    if intended_use is None or intended_use not in DECLARED_USE_VALUES:
+        raise DeclarationMissingError(
+            f"{source_id}: {status.value} source declares no intended use; "
+            "a missing declaration never defaults to train"
+        )
+    return intended_use, served_tags(declared_tags)
 
 
 @dataclass(frozen=True)
@@ -679,3 +750,5 @@ class LoadSourceRecord:
     qc_issue_rate: float | None = None
     qc_panel_uri: str | None = None
     qc_panel_sha256: str | None = None
+    intended_use: str | None = None
+    declared_tags: tuple[str, ...] = ()
