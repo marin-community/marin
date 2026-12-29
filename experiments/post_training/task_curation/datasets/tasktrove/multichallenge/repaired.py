@@ -30,6 +30,7 @@ from experiments.post_training.task_curation.source import (
     SourceOrigin,
     TaskFormat,
 )
+from taskcompendium.pipeline.models import IntendedUse
 
 RECIPE_VERSION = "2026.12.27.1"
 ADVANCED_REPO = "open-athena/tasktrove-multichallenge-advanced-v4-repaired-20261227-v1"
@@ -62,7 +63,16 @@ def _source(
     notes: str,
     qc: IndependentQC,
 ) -> RlDataSource[PrebuiltCohort]:
-    cohort = PrebuiltCohort(name=name, version=RECIPE_VERSION, repo=repo, revision=revision, expected_rows=rows)
+    # The repaired release supersedes an upstream pin declared IntendedUse.TRAIN, and a locator
+    # carries no use of its own, so the use travels with the cohort declaration.
+    cohort = PrebuiltCohort(
+        name=name,
+        version=RECIPE_VERSION,
+        repo=repo,
+        revision=revision,
+        expected_rows=rows,
+        intended_use=IntendedUse.TRAIN,
+    )
     info = SourceInfo(
         data_restriction=DataRestriction.OPEN,
         upstream_dataset=config,
