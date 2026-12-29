@@ -131,8 +131,6 @@ def _service_for(
     model = load_model_config(model_config_path)
     if is_retired_teacher(model.name) or model.name.lower().startswith("hy4-"):
         raise ValueError(f"Teacher {model.name} is retired")
-    if cluster == "cw-rno2a":
-        raise ValueError("The #162 hold blocks new rno2a GPU serving")
     if model_location is not None:
         # Same pinned snapshot, read from a region-local copy: a storage choice, not a serving one.
         model = replace(model, location=model_location)
