@@ -127,6 +127,19 @@ def megatron_grug_parameter_banks(model_chunks: Iterable[torch.nn.Module]) -> di
     }
 
 
+def _ordered_expert_norm_sum(local: Tensor, group: dist.ProcessGroup | None) -> Tensor:
+    if group is None:
+        return local
+    # Matching expert shards have the same logical group order across replicas.
+    # Reduce in that order so physical GPU placement cannot change FP32 rounding.
+    shards = [torch.empty_like(local) for _ in range(dist.get_world_size(group))]
+    dist.all_gather(shards, local, group=group)
+    total = shards[0]
+    for shard in shards[1:]:
+        total.add_(shard)
+    return total
+
+
 def _expert_bank_step_(
     matrices: list[tuple[Tensor, Tensor]], *, lr: float, expert_parallel_group: dist.ProcessGroup | None
 ) -> None:
@@ -138,15 +151,12 @@ def _expert_bank_step_(
             torch.stack([_matrix_norm(direction).square().sum() for _, direction in matrices]).sum(),
         ]
     )
-    if expert_parallel_group is not None:
-        dist.all_reduce(norms, group=expert_parallel_group)
-    parameter_norm, direction_norm = norms.sqrt().unbind()
+    parameter_norm, direction_norm = _ordered_expert_norm_sum(norms, expert_parallel_group).sqrt().unbind()
     scale = parameter_norm / direction_norm.clamp_min(_HYPERBALL_EPS)
     for parameter, direction in matrices:
         direction.mul_(scale).mul_(-lr).add_(parameter)
     candidate_norm = torch.stack([_matrix_norm(direction).square().sum() for _, direction in matrices]).sum()
-    if expert_parallel_group is not None:
-        dist.all_reduce(candidate_norm, group=expert_parallel_group)
+    candidate_norm = _ordered_expert_norm_sum(candidate_norm, expert_parallel_group)
     scale = parameter_norm / candidate_norm.sqrt().clamp_min_(_HYPERBALL_EPS)
     for parameter, direction in matrices:
         parameter.copy_(direction.mul_(scale))

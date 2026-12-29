@@ -11,6 +11,7 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 from skyrl_train.distributed.megatron.grug_muonh import (
     MegatronGrugMuonH,
+    _expert_bank_step_,
     megatron_grug_expert_bank,
     megatron_grug_parameter_banks,
     megatron_grug_route,
@@ -196,6 +197,45 @@ def test_hero_expert_parallel_bank_matches_jax_with_unequal_local_banks(tmp_path
     for rank in range(2):
         error, name, step = torch.load(tmp_path / f"rank-{rank}.pt", weights_only=True)
         assert error < 1e-3, (rank, name, step, error)
+
+
+@pytest.mark.parametrize("order_sensitive_norm", ["initial", "candidate"])
+def test_expert_bank_replicas_use_the_same_norm_with_different_collective_orders(monkeypatch, order_sensitive_norm):
+    group = object()
+    monkeypatch.setattr(dist, "get_world_size", lambda _: 4)
+
+    def update(reduction_order):
+        parameter = torch.tensor([[1.0, 0.0]])
+        direction = torch.tensor([[0.0, 1.0]])
+
+        def shards(local):
+            peer = torch.zeros_like(local)
+            # Three experts each contribute half an FP32 ULP to the selected norm.
+            if local.numel() == 2 and order_sensitive_norm == "initial":
+                peer[0] = 2**-24
+            elif local.numel() == 1 and order_sensitive_norm == "candidate":
+                peer.fill_(2**-24)
+            return local.clone(), peer, peer, peer
+
+        def all_reduce(local, *, group):
+            values = shards(local)
+            local.copy_(values[reduction_order[0]])
+            for index in reduction_order[1:]:
+                local.add_(values[index])
+
+        def all_gather(outputs, local, *, group):
+            for output, value in zip(outputs, shards(local), strict=True):
+                output.copy_(value)
+
+        monkeypatch.setattr(dist, "all_reduce", all_reduce)
+        monkeypatch.setattr(dist, "all_gather", all_gather)
+        _expert_bank_step_([(parameter, direction)], lr=0.5, expert_parallel_group=group)
+        return parameter
+
+    first = update((0, 1, 2, 3))
+    second = update((1, 2, 3, 0))
+    assert first[0, 1] < 0
+    torch.testing.assert_close(first, second, rtol=0, atol=0)
 
 
 def test_whole_bank_rejects_unrecognized_routed_expert_names():
