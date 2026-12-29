@@ -34,7 +34,10 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
         {"shard_id": "imported-partial", "teacher": TEACHER, "source": "work", "task_keys": ["e"]},
         {"shard_id": "unstarted", "teacher": TEACHER, "source": "work", "task_keys": ["f"]},
     ]
-    pq.write_table(pa.Table.from_pylist(parents), agentic / "manifest.v96.parquet")
+    pq.write_table(
+        pa.Table.from_pylist([*parents, {**parents[-1], "shard_id": "retired", "teacher": "glm-5.3-awq-int4"}]),
+        agentic / "manifest.v96.parquet",
+    )
     landed = tmp_path / "imported"
     landed.mkdir()
     (landed / "imported-partial.parquet").touch()
@@ -60,6 +63,9 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
     (agentic / "ledger").mkdir()
     (agentic / "ledger/missing-key.json").write_text(
         json.dumps({"shard_id": "missing-key", "state": "complete", "teacher": TEACHER, "source": "work"})
+    )
+    (agentic / "ledger/imported-partial.json").write_text(
+        json.dumps({"shard_id": "imported-partial", "state": "complete", "teacher": TEACHER, "source": "work"})
     )
     store = SeedRolloutStore(
         db_path=tmp_path / "index.sqlite3", agentic_root=str(agentic), nonagentic_root=str(chat), configure_s3=False

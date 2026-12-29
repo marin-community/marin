@@ -25,6 +25,7 @@ from iris.resources.state import JobState
 from marin.rollouts.shard_queue import TeacherQueue
 from rigging.filesystem.factory import url_to_fs
 
+from experiments.seed_rollouts.agentic.teachers import RETIRED_TEACHERS
 from experiments.seed_rollouts.hublot.store import SFT_ONLY_SOURCES, SeedRolloutStore, normalize_teacher
 from experiments.seed_rollouts.source_holds import CHAT_ADMISSION_BLOCKED_SOURCES
 
@@ -214,14 +215,19 @@ class Checklist:
         with self._read_lock:
             try:
                 queue_at = time.time()
-                manifests, _ = self.store._collect_manifest_shards(strict=True)
+                all_manifests, _ = self.store._collect_manifest_shards(strict=True)
+                manifests = {
+                    shard_id: shard
+                    for shard_id, shard in all_manifests.items()
+                    if shard["teacher"] not in RETIRED_TEACHERS
+                }
                 records = self.store._collect_shard_states(strict=True)
                 leased, partial, terminal = _queue_status(manifests)
                 chat_roots = {}
                 for shard_id, record in records.items():
                     if shard_id not in manifests:
                         continue
-                    if record["state"] == "complete":
+                    if record["state"] == "complete" and shard_id not in partial:
                         terminal.add(shard_id)
                     elif record["state"] == "partial":
                         partial.add(shard_id)
