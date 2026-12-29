@@ -13,9 +13,10 @@ The verifier grades the released ids with verifyit's ``junit`` or ``gotest`` mod
 from the released image. It restores every tracked test file from the bug commit before it runs the
 repository's own suite, so an edited test cannot earn the reward, and both modes grade
 ``TestIdMatching.NAME_ONLY`` because a release records an id the way its own harness printed it: a Go row
-names ``TestAdd`` and a Maven-surefire Java row may name only the method, while a report prefixes both
-with the package or class. The gold patch is the row's mutation reversed, which the oracle control
-applies before grading.
+names ``TestAdd`` or a ``TestAdd/case`` subtest, and a Maven-surefire Java row may name only the method,
+while a report prefixes both with the package or class. A Go row's list can also carry its package's own
+``FAIL`` summary line, which names no test, so the converter drops it. The gold patch is the row's
+mutation reversed, which the oracle control applies before grading.
 """
 
 import hashlib
@@ -96,6 +97,8 @@ JAVA_TEST_PATH = r"(^|/)(src/(test|it)|test|tests)/|Tests?\.java$"
 """The tracked files the release treats as Java tests, restored before the suite runs."""
 GO_TEST_PATH = r"_test\.go$"
 """The tracked files the release treats as Go tests, restored before the suite runs."""
+GO_TEST_PREFIXES = ("Test", "Benchmark", "Example", "Fuzz")
+"""The only Go functions the toolchain reports as tests, so what a released Go id names."""
 MACHINE_CPUS = 4
 MACHINE_MEMORY_MB = 8192
 MACHINE_STORAGE_MB = 10240
@@ -142,6 +145,27 @@ def _profile(language: str, repository: str) -> TestProfile | None:
     return profiles.get(repository_key(repository))
 
 
+def _is_package_summary(test_id: str) -> bool:
+    """Whether a released Go id is a package's own ``FAIL`` line rather than a test.
+
+    The toolchain reports only functions named ``Test*``, ``Benchmark*``, ``Example*`` or ``Fuzz*``, so
+    an id names a test when one of its path segments is such a function, either bare (``TestAdd/case``)
+    or behind a package path (``example.com/m/pkg.TestAdd``). The release's log parser also records the
+    package's own ``FAIL`` summary line, such as ``gorm.io/gorm/callbacks``, which names no test and is
+    not something ``go test -json`` reports as one.
+    """
+    if "/" not in test_id:
+        return False
+    names = (segment.rpartition(".")[2] for segment in test_id.split("/"))
+    return not any(name.startswith(GO_TEST_PREFIXES) for name in names)
+
+
+def _released_ids(language: str, values: object) -> tuple[str, ...]:
+    """The row's graded ids: a Go package's summary line is dropped, every test id is kept."""
+    ids = tuple(str(value) for value in values)
+    return tuple(value for value in ids if not _is_package_summary(value)) if language == "go" else ids
+
+
 def _rejection(data: dict, language: str) -> str | None:
     """The defect that makes a row ungradeable, or ``None`` when the row is well formed."""
     if not str(data.get("instance_id") or ""):
@@ -154,7 +178,7 @@ def _rejection(data: dict, language: str) -> str | None:
         ids = data.get(field)
         if not isinstance(ids, list) or not all(isinstance(value, str) and value.strip() for value in ids):
             return f"malformed_{field.lower()}"
-    if not data["FAIL_TO_PASS"]:
+    if not _released_ids(language, data["FAIL_TO_PASS"]):
         return "no_fail_to_pass"
     if _profile(language, str(data.get("repo") or "")) is None:
         return "unlisted_repository"
@@ -171,8 +195,8 @@ def conversion_state(data: dict, language: str) -> ConversionState:
         repository=repository,
         instance_id=str(data["instance_id"]),
         problem_statement=str(data.get("problem_statement") or ""),
-        fail_to_pass=tuple(str(value) for value in data["FAIL_TO_PASS"]),
-        pass_to_pass=tuple(str(value) for value in data["PASS_TO_PASS"]),
+        fail_to_pass=_released_ids(language, data["FAIL_TO_PASS"]),
+        pass_to_pass=_released_ids(language, data["PASS_TO_PASS"]),
         bug_patch=str(data["patch"]),
         image_name=str(data["image_name"]),
         profile=profile,

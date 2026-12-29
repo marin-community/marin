@@ -173,6 +173,26 @@ def test_a_row_the_release_cannot_grade_is_a_source_defect():
     assert isinstance(blank_id, ImportRejection) and blank_id.reason == "malformed_pass_to_pass"
 
 
+def test_a_go_row_grades_its_tests_and_drops_the_packages_own_fail_line():
+    task = _convert(
+        "go",
+        _row(
+            "go",
+            FAIL_TO_PASS=["TestStaticFile", "TestLookup/module github.com/x/y", "go-zoo/bone"],
+            PASS_TO_PASS=["TestRouting", "github.com/go-zoo/bone/router", "go-zoo/bone/router.TestAdd/case"],
+        ),
+    )
+
+    spec = parse_spec(_resource(task, VERIFIER_SPEC).decode())
+    assert spec.must_pass == ("TestStaticFile", "TestLookup/module github.com/x/y")
+    assert spec.must_not_break == ("TestRouting", "go-zoo/bone/router.TestAdd/case")
+
+
+def test_a_go_row_the_release_lists_only_a_package_for_is_a_source_defect():
+    package_only = _convert("go", _row("go", FAIL_TO_PASS=["gorm.io/gorm/callbacks"]))
+    assert isinstance(package_only, ImportRejection) and package_only.reason == "no_fail_to_pass"
+
+
 def test_golden_control_reverses_the_released_mutation():
     command = golden_fix(_convert("java", _row()))
     assert command is not None
