@@ -63,13 +63,10 @@ assessment page shows the curation associated with its selected grade.
 
 ## Regrades after a grader fix
 
-A merged grader fix that changes how a contract is graded invalidates the grades it produced.
-Regrades after such a fix are automatic and auto-approved, with no separate user or admission
-decision. Atlas updates the sampled quality records, difficulty metrics and admission state that
-read the old grades, and the regrade reports before and after pass counts per source and per solver
-or teacher. An independently reviewed panel keeps its verdicts because it judges task evidence
-rather than rollout rewards. The curation-side policy is in
-[task curation](task-curation.md#regrades-after-a-grader-fix).
+Regrades after a merged grader fix are automatic and auto-approved. Atlas updates the sampled
+quality records, difficulty metrics and admission state that read the old grades, so a served
+source never keeps a grade the fixed grader no longer produces. The curation-side procedure and
+its reported pass counts are in [task curation](task-curation.md#regrades-after-a-grader-fix).
 
 ## Browsing sources
 
