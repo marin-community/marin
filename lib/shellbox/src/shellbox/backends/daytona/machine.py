@@ -1135,16 +1135,23 @@ async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None =
         raise ConnectionError(f"Daytona cannot reach new sandbox {sandbox.id}: {error}") from error
 
 
-async def _require_no_egress(sandbox: AsyncSandbox, *, deadline: float | None = None) -> None:
+async def _require_no_egress(
+    sandbox: AsyncSandbox,
+    *,
+    deadline: float | None = None,
+    reapply: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     """Prove from inside the sandbox, as root, that public addresses refuse TCP connections.
 
     The provider applies a network policy asynchronously, so the probe repeats every ``CUTOFF_POLL`` seconds for
     up to ``CUTOFF_TIMEOUT`` seconds. If ``deadline`` arrives after a completed ``OPEN`` answer, that ``OPEN``
-    result is raised instead of a startup timeout. Only a completed probe that answers CLOSED passes.
+    result is raised instead of a startup timeout. A new sandbox can reapply its policy once within
+    the polling window. Only a completed probe that answers CLOSED passes.
     """
     loop = asyncio.get_running_loop()
     poll_deadline = loop.time() + CUTOFF_TIMEOUT
     last_open_result: str | None = None
+    policy_reapplied = False
     try:
         async with asyncio.timeout_at(deadline):
             while True:
@@ -1153,6 +1160,14 @@ async def _require_no_egress(sandbox: AsyncSandbox, *, deadline: float | None = 
                 answer = (probe.result.strip().splitlines() or [""])[-1]
                 if probe.exit_code == 0 and answer == PROBE_OPEN:
                     last_open_result = probe.result.strip()
+                    if reapply is not None and loop.time() < poll_deadline:
+                        try:
+                            async with asyncio.timeout_at(min(poll_deadline, loop.time() + CUTOFF_POLL)):
+                                await reapply()
+                            policy_reapplied = True
+                        except (DaytonaError, TimeoutError) as error:
+                            logger.warning("Could not reapply Daytona offline policy (%s)", type(error).__name__)
+                        reapply = None
                 if (probe.exit_code == 0 and answer != PROBE_OPEN) or loop.time() >= poll_deadline:
                     break
                 await asyncio.sleep(CUTOFF_POLL)
@@ -1168,6 +1183,11 @@ async def _require_no_egress(sandbox: AsyncSandbox, *, deadline: float | None = 
         if probe.exit_code == 0 and answer == PROBE_OPEN:
             raise _OpenEgress(message)
         raise MachineOperationFailed(message)
+    if policy_reapplied:
+        telemetry.event(
+            "daytona_offline_policy_reapplied",
+            EventBody({"sandbox_id": sandbox.id, "runner_id": sandbox.runner_id or "unknown"}),
+        )
 
 
 async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
@@ -1362,7 +1382,11 @@ class DaytonaMachineFactory(MachineFactory):
                         effective_spec = await _prepared_spec(sandbox, spec)
                     if self._offline(spec):
                         try:
-                            await _require_no_egress(sandbox, deadline=deadline)
+                            await _require_no_egress(
+                                sandbox,
+                                deadline=deadline,
+                                reapply=lambda: sandbox.update_network_settings(**OFFLINE_NETWORK),
+                            )
                         except _OpenEgress:
                             wait_for_destruction = attempt < OPEN_EGRESS_RETRIES
                             await _log_open_egress(client, sandbox, name, deadline=deadline)

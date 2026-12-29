@@ -552,14 +552,22 @@ def test_daytona_large_argument_preserves_process_contract(tmp_path: Path, shell
     asyncio.run(scenario())
 
 
+class NetworkSettingsSandbox(SimpleNamespace):
+    """A local sandbox that records provider network updates."""
+
+    async def update_network_settings(self, **settings):
+        self.network_updates.append(settings)
+
+
 class LocalDaytona:
     def __init__(self):
-        self.sandbox = SimpleNamespace(
+        self.sandbox = NetworkSettingsSandbox(
             id="fixture",
             state=SandboxState.STARTED,
             runner_id=None,
             fs=LocalFiles(),
             process=LocalProcess(),
+            network_updates=[],
         )
         self.deleted = False
         self.waited_for_delete = False
@@ -946,6 +954,31 @@ class PreparedEgressProbes(EgressProbes):
         if "/dev/tcp" not in command:
             return SimpleNamespace(exit_code=0, result="/work\n")
         return await super().exec(command, **kwargs)
+
+
+def test_daytona_reapplies_the_offline_policy_before_replacing_an_open_start(monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_POLL", 0.01)
+    client = LocalDaytona()
+
+    class PolicyAwareProbes(PreparedEgressProbes):
+        async def exec(self, command: str, **kwargs):
+            if "/dev/tcp" in command:
+                assert not client.deleted
+                blocked = client.sandbox.network_updates == [daytona_machine.OFFLINE_NETWORK]
+                return SimpleNamespace(exit_code=0, result="CLOSED" if blocked else "OPEN")
+            return await super().exec(command, **kwargs)
+
+    async def scenario() -> None:
+        client.sandbox.process = PolicyAwareProbes("OPEN")
+        factory = DaytonaMachineFactory(lambda: client, image_build=DaytonaImageBuild.DECLARATIVE)
+        machine = await factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
+        try:
+            assert machine.sandbox is client.sandbox
+            assert not client.deleted
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("image_build", list(DaytonaImageBuild))
@@ -3357,13 +3390,6 @@ def test_repeatable_daytona_requests_stop_on_nontransient_failures(failure, no_r
         asyncio.run(retry_transient(request))
     assert caught.value is failure
     assert attempts == 1
-
-
-class NetworkSettingsSandbox(SimpleNamespace):
-    """A local sandbox that records provider network updates."""
-
-    async def update_network_settings(self, **settings):
-        self.network_updates.append(settings)
 
 
 def _cutoff_client() -> LocalDaytona:
