@@ -40,13 +40,9 @@ class GenerationConfigTokenizer(Protocol):
 def _token_ids(value: int | list[int] | None) -> list[int]:
     if value is None:
         return []
-    if isinstance(value, bool):
+    if isinstance(value, bool) or not isinstance(value, (int, list)):
         raise ValueError(f"eos_token_id must be an int or non-empty list of ints, got {value!r}")
-    if isinstance(value, int):
-        return [value]
-    if isinstance(value, list):
-        return list(value)
-    raise ValueError(f"eos_token_id must be an int or non-empty list of ints, got {value!r}")
+    return [value] if isinstance(value, int) else list(value)
 
 
 def _validate_eos_token_ids(config: Mapping[str, Any], *, vocab_size: int | None = None) -> list[int]:

@@ -53,17 +53,18 @@ def stop_token_ids(tokenizer: ExportTokenizer, chat_template: str | None) -> lis
 def _token_id_list(value: int | list[int] | None) -> list[int]:
     if value is None:
         return []
-    if isinstance(value, bool):
+    if isinstance(value, bool) or not isinstance(value, (int, list)):
         raise ValueError(f"eos_token_id must be an int or non-empty list of ints, got {value!r}")
-    if isinstance(value, int):
-        return [value]
-    if isinstance(value, list):
-        return list(value)
-    raise ValueError(f"eos_token_id must be an int or non-empty list of ints, got {value!r}")
+    return [value] if isinstance(value, int) else list(value)
 
 
-def validate_generation_config_eos(config: Mapping[str, Any] | None, *, vocab_size: int | None = None) -> list[int]:
-    """Validate that a generation config carries at least one in-vocab ``eos_token_id``."""
+def validated_eos_token_ids(config: Mapping[str, Any] | None, *, vocab_size: int | None = None) -> list[int]:
+    """Return the sorted, deduplicated in-vocab ``eos_token_id`` list from ``config``.
+
+    Raises:
+        ValueError: If ``config`` is not a mapping, lacks a non-empty
+            ``eos_token_id``, or contains non-int/boolean/out-of-range ids.
+    """
     if not isinstance(config, Mapping):
         raise ValueError(f"generation_config must be a mapping with eos_token_id, got {config!r}")
     raw_ids = _token_id_list(config.get("eos_token_id"))
@@ -76,6 +77,35 @@ def validate_generation_config_eos(config: Mapping[str, Any] | None, *, vocab_si
             bound = f"[0, {vocab_size})" if vocab_size is not None else ">= 0"
             raise ValueError(f"eos_token_id {token_id!r} is outside the tokenizer vocabulary {bound}")
     return sorted(set(raw_ids))
+
+
+def _apply_sampling_defaults(
+    config: GenerationConfigDict, sampling_defaults: Mapping[str, Any] | None
+) -> GenerationConfigDict:
+    if config.get("do_sample", True):
+        for key, value in (sampling_defaults or {}).items():
+            config.setdefault(key, value)
+    return config
+
+
+def generation_config_from_model_config(
+    model_config: Mapping[str, Any],
+    *,
+    vocab_size: int,
+    sampling_defaults: Mapping[str, Any] | None = None,
+) -> GenerationConfigDict:
+    """Build a validated generation config from a model config when no tokenizer is available."""
+    if model_config.get("eos_token_id") is None:
+        raise ValueError(
+            f"Cannot export without {GENERATION_CONFIG_FILENAME}: provide a tokenizer, "
+            "explicit generation_config with eos_token_id, or a model config with eos_token_id"
+        )
+    config: GenerationConfigDict = {
+        "eos_token_id": validated_eos_token_ids(model_config, vocab_size=vocab_size),
+    }
+    if model_config.get("bos_token_id") is not None:
+        config["bos_token_id"] = model_config["bos_token_id"]
+    return _apply_sampling_defaults(config, sampling_defaults)
 
 
 def export_generation_config(
@@ -99,18 +129,15 @@ def export_generation_config(
     """
     config: GenerationConfigDict = dict(explicit or {})
     merged_eos = _token_id_list(config.get("eos_token_id")) + stop_token_ids(tokenizer, chat_template)
-    config["eos_token_id"] = validate_generation_config_eos({"eos_token_id": merged_eos}, vocab_size=len(tokenizer))
+    config["eos_token_id"] = validated_eos_token_ids({"eos_token_id": merged_eos}, vocab_size=len(tokenizer))
     if "bos_token_id" not in config and tokenizer.bos_token_id is not None:
         config["bos_token_id"] = tokenizer.bos_token_id
-    if config.get("do_sample", True):
-        for key, value in (sampling_defaults or {}).items():
-            config.setdefault(key, value)
-    return config
+    return _apply_sampling_defaults(config, sampling_defaults)
 
 
 def write_generation_config(directory: str, config: Mapping[str, Any]) -> Path:
     """Write a validated, deterministic ``generation_config.json`` in ``directory``."""
-    validate_generation_config_eos(config)
+    validated_eos_token_ids(config)
     path = Path(directory) / GENERATION_CONFIG_FILENAME
     path.write_text(json.dumps(dict(config), indent=2, sort_keys=True) + "\n")
     return path

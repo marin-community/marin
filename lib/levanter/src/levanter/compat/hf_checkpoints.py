@@ -61,7 +61,8 @@ from levanter.compat.hf_generation_config import (
     GENERATION_CONFIG_FILENAME,
     GenerationConfigDict,
     export_generation_config,
-    validate_generation_config_eos,
+    generation_config_from_model_config,
+    validated_eos_token_ids,
     write_generation_config,
 )
 from levanter.field_dtype_overrides import FieldDtypes, cast_with_field_dtypes, sorted_field_dtypes
@@ -1438,21 +1439,12 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
                 preserved_generation_config = self._load_reference_generation_config()
             if self.tokenizer is None:
                 if preserved_generation_config is None:
-                    if hf_config_dict.get("eos_token_id") is None:
-                        raise ValueError(
-                            f"Cannot export without {GENERATION_CONFIG_FILENAME}: provide a tokenizer, "
-                            "explicit generation_config with eos_token_id, or a model config with eos_token_id"
-                        )
-                    derived: GenerationConfigDict = {
-                        "eos_token_id": validate_generation_config_eos(hf_config_dict, vocab_size=model.Vocab.size)
-                    }
-                    if hf_config_dict.get("bos_token_id") is not None:
-                        derived["bos_token_id"] = hf_config_dict["bos_token_id"]
-                    if generation_config_defaults:
-                        for key, value in generation_config_defaults.items():
-                            derived.setdefault(key, value)
-                    return derived
-                validate_generation_config_eos(preserved_generation_config, vocab_size=model.Vocab.size)
+                    return generation_config_from_model_config(
+                        hf_config_dict,
+                        vocab_size=model.Vocab.size,
+                        sampling_defaults=generation_config_defaults,
+                    )
+                validated_eos_token_ids(preserved_generation_config, vocab_size=model.Vocab.size)
                 return dict(preserved_generation_config)
             shipped_template = chat_template if chat_template is not None else self.tokenizer.chat_template
             return export_generation_config(

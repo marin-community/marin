@@ -12,7 +12,7 @@ from levanter.compat.hf_export import HFShardRecord, HFShardResume, write_export
 from levanter.compat.hf_generation_config import (
     GENERATION_CONFIG_FILENAME,
     GenerationConfigDict,
-    validate_generation_config_eos,
+    validated_eos_token_ids,
 )
 from rigging.filesystem.storage_path import StoragePath
 
@@ -87,7 +87,7 @@ def export_request(implementation: ExportImplementation, config: dict, hf_config
     generation_config: GenerationConfigDict | None = config.get("generation_config")
     vocab_size = hf_config["vocab_size"]
     try:
-        validate_generation_config_eos(generation_config, vocab_size=vocab_size)
+        validated_eos_token_ids(generation_config, vocab_size=vocab_size)
     except ValueError as exc:
         raise ValueError(
             f"Export generation config must pin eos_token_id ids within [0, {vocab_size}): {generation_config}"
