@@ -181,7 +181,7 @@ def test_qc_drop_prunes_bad_and_some_issues_rows_without_mutation(
         assert row["grader_config_json"] == parent["grader_config_json"]
         assert row["reference_solution"] == parent["reference_solution"]
 
-    # Selective revocation: only dedup + downstream (5..9) revoked; 1..3 stay valid; source demoted.
+    # Selective revocation: only dedup + downstream (5..9) revoked; 1..3 stay valid; source drifts.
     assert sorted(s.value for s in result.revocation_event.revoked_stages) == [
         "build_env",
         "commit_db",
@@ -192,7 +192,8 @@ def test_qc_drop_prunes_bad_and_some_issues_rows_without_mutation(
     ]
     valid = atlas_db.get_valid_receipts(SRC)
     assert sorted(s.value for s in valid) == ["archive", "convert", "dedup", "license_check"]
-    assert atlas_db.get_registry_row(SRC) is not None and atlas_db.get_registry_row(SRC).status == SourceStatus.PENDING
+    assert atlas_db.get_registry_row(SRC) is not None
+    assert atlas_db.get_registry_row(SRC).status == SourceStatus.DRIFTED
 
     # Drop-list artifact persisted with the exact dropped task_keys.
     drop_list = object_store.read_json_verified(result.drop_list_uri, expected_sha256=result.drop_list_sha256)
@@ -330,7 +331,7 @@ def test_qc_drop_cli_prunes_and_queues_re_run(tmp_path: Path) -> None:
     db2 = LocalAtlasDb(db_file)
     try:
         row = db2.get_registry_row(SRC)
-        assert row is not None and row.status == SourceStatus.PENDING
+        assert row is not None and row.status == SourceStatus.DRIFTED
         assert db2.get_valid_receipt(SRC, StageName.RUNTIME_CHECK) is None
     finally:
         db2.close()

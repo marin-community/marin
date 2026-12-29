@@ -13,12 +13,16 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
+from finestore.rl.status_taxonomy import DriftComponent
+
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
     PER_SOURCE_STAGES,
+    RegistryDigests,
     RegistryRow,
     RevocationEvent,
     RLSource,
+    SourceDrift,
     SourceStatus,
     StageName,
     expand_cascade,
@@ -28,7 +32,10 @@ from experiments.post_training.atlas_v2.models import (
 # `converter_digest` is deliberately absent: Atlas serves the archived converted tasks a source
 # already produced, so the converter declared on main cannot invalidate CONVERT or anything after it.
 _COMPONENT_STAGES: dict[str, tuple[StageName, ...]] = {
-    "upstream_digest": (StageName.LICENSE_CHECK,),
+    # User ruling 2026-11-27: license is ingest-time provenance for a source_id, so an
+    # upstream-pin revision of an existing source inherits its ingest-time license_check
+    # receipt and re-enters at archive; only a new source_id runs a fresh license_check.
+    "upstream_digest": (StageName.ARCHIVE,),
     "env_digest": (StageName.BUILD_ENV,),
     "grader_digest": (StageName.RUNTIME_CHECK,),
 }
@@ -37,6 +44,13 @@ _COMPONENT_REASONS: dict[str, str] = {
     "upstream_digest": "upstream pin changed",
     "env_digest": "env_spec changed",
     "grader_digest": "grader changed",
+}
+
+# The drift record names the component that invalidated a served source.
+_COMPONENT_DRIFT_NAMES: dict[str, DriftComponent] = {
+    "upstream_digest": DriftComponent.UPSTREAM,
+    "env_digest": DriftComponent.ENV,
+    "grader_digest": DriftComponent.GRADER,
 }
 
 _COMPONENT_DIGESTS: tuple[str, ...] = (*_COMPONENT_STAGES, "modes_digest")
@@ -97,7 +111,7 @@ class ComponentDrift:
 
 
 @dataclass(frozen=True)
-class SourceDrift:
+class SourceDriftReport:
     """Component drift for one registered source, including rows that were never stamped."""
 
     source_id: str
@@ -127,7 +141,7 @@ class SpecDriftReport:
     git_commit_sha: str
     detected_at: datetime
     sources_checked: int
-    source_drifts: tuple[SourceDrift, ...] = ()
+    source_drifts: tuple[SourceDriftReport, ...] = ()
     new_sources: tuple[str, ...] = ()
     undeclared_sources: tuple[str, ...] = ()
 
@@ -196,7 +210,7 @@ def _component_stages(component: str, old_modes: dict[str, str], new_modes: dict
     return tuple(expand_cascade(direct))
 
 
-def _source_drift(source: RLSource, row: RegistryRow) -> SourceDrift | None:
+def _source_drift(source: RLSource, row: RegistryRow) -> SourceDriftReport | None:
     new = source.component_digests()
     changes: list[ComponentDrift] = []
     for component in _COMPONENT_DIGESTS:
@@ -217,7 +231,7 @@ def _source_drift(source: RLSource, row: RegistryRow) -> SourceDrift | None:
     uninitialized = row.spec_digest is None
     if not changes and not uninitialized:
         return None
-    return SourceDrift(
+    return SourceDriftReport(
         source_id=source.source_id,
         status=row.status,
         uninitialized=uninitialized,
@@ -257,7 +271,7 @@ def detect_spec_drift(
     # digests, hiding the backfilled rows this report distinguishes from real drift.
     stored = {row.source_id: row for row in db.list_registry_rows()}
 
-    source_drifts: list[SourceDrift] = []
+    source_drifts: list[SourceDriftReport] = []
     for source_id in sorted(desired):
         row = stored.get(source_id)
         if row is None:
@@ -309,6 +323,55 @@ def format_drift_summary(report: SpecDriftReport) -> str:
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class _SpecDiff:
+    """The stages and components one stored declaration diff invalidates."""
+
+    stages: frozenset[StageName]
+    components: tuple[DriftComponent, ...]
+    reasons: tuple[str, ...]
+
+    @property
+    def entry_stage(self) -> StageName:
+        """The earliest invalidated stage, in pipeline order."""
+        return next(stage for stage in PER_SOURCE_STAGES if stage in self.stages)
+
+
+def _diff_specs(old: RegistryDigests, new: RegistryDigests) -> _SpecDiff:
+    """Map a stored declaration diff onto the stages its components feed.
+
+    ``converter_digest`` never appears: Atlas serves the archived converted tasks a source already
+    produced, so a converter edit on main neither drifts a served source nor re-runs CONVERT.
+    """
+    stages: set[StageName] = set()
+    components: set[DriftComponent] = set()
+    reasons: list[str] = []
+
+    component_changed = False
+    for component, direct_stages in _COMPONENT_STAGES.items():
+        if getattr(old, component) == getattr(new, component):
+            continue
+        component_changed = True
+        stages.update(direct_stages)
+        components.add(_COMPONENT_DRIFT_NAMES[component])
+        reasons.append(_COMPONENT_REASONS[component])
+    if old.modes_digest != new.modes_digest:
+        component_changed = True
+        # Only recognizable mode keys revoke here; a row stored without modes has no baseline
+        # for the stages its modes gate, and the drift report shows that gap.
+        for stage, reason in _changed_mode_stages(old.modes, new.modes):
+            stages.add(stage)
+            components.add(DriftComponent.MODES)
+            reasons.append(reason)
+    if not component_changed:
+        # The spec digest moved on a field the component digests do not name (intended_use).
+        # Revisit the converted task rows rather than leaving stale receipts valid.
+        stages.add(StageName.CONVERT)
+        components.add(DriftComponent.CONVERTER)
+        reasons.append("intended_use changed")
+    return _SpecDiff(frozenset(stages), tuple(sorted(components, key=lambda c: c.value)), tuple(reasons))
+
+
 def run_spec_sync(
     db: AtlasDb,
     specs: Sequence[RLSource],
@@ -319,13 +382,16 @@ def run_spec_sync(
 ) -> list[RevocationEvent]:
     """Diff desired RLSource specs against atlas_v2_source_registry and revoke affected stages.
 
-    A changed declared use or tag set refreshes the registry row without revoking a
-    stage: the declaration is catalog metadata, so a source keeps every artifact it
-    already published.
+    A changed tag set refreshes the registry row without revoking a stage: tags are
+    catalog metadata, so a source keeps every artifact it already published. A changed
+    ``intended_use`` moves the spec digest, so it re-runs CONVERT and its downstream
+    stages to stamp the new use on the archived task rows.
     No-op fast path performs zero DB writes when stored digests and declarations match.
-    When ``reconcile_removals`` is True (for full-catalog syncs like ``snapshot_db``),
-    non-derived registry rows absent from ``specs`` that are still in service are marked
-    ``Removed`` and revoked.
+    A served (``Available``) source whose declaration changed becomes ``Drifted``: its last
+    committed task release stays usable and the recorded drift names the entry stage its
+    re-run resumes from. When ``reconcile_removals`` is True (for full-catalog syncs like
+    ``snapshot_db``), non-derived registry rows absent from ``specs`` that are still in
+    service are marked ``Removed`` and revoked.
     """
     desired = {source.source_id: source for source in specs}
     stored = db.get_registry_digests(list(desired))
@@ -350,30 +416,30 @@ def run_spec_sync(
         if old.spec_digest == new.spec_digest:
             continue
 
-        stages_to_revoke: set[StageName] = set()
-        reasons: list[str] = []
-
-        for component, stages in _COMPONENT_STAGES.items():
-            if getattr(old, component) != getattr(new, component):
-                stages_to_revoke.update(stages)
-                reasons.append(_COMPONENT_REASONS[component])
-        if old.modes_digest != new.modes_digest:
-            # Only recognizable mode keys revoke here; a row stored without modes has no
-            # baseline for the stages its modes gate, and the drift report shows that gap.
-            for stage, reason in _changed_mode_stages(old.modes, new.modes):
-                stages_to_revoke.add(stage)
-                reasons.append(reason)
+        diff = _diff_specs(old, new)
+        # A modes digest with no recognizable mode keys leaves no stage to name, so the source
+        # keeps its status and only the drift report shows the gap.
+        drift = (
+            SourceDrift(
+                entry_stage=diff.entry_stage,
+                changed_components=diff.components,
+                old_digests=old,
+                new_digests=new,
+                spec_commit_sha=git_commit_sha,
+                detected_at=datetime.now(UTC),
+            )
+            if diff.stages
+            else None
+        )
 
         with db.transaction() as tx:
-            if stages_to_revoke:
-                event = tx.revoke_stages(
-                    source_id=source_id,
-                    stages=sorted(stages_to_revoke, key=lambda s: s.value),
-                    revoked_by_stage="spec_sync",
-                    revoked_reason=f"{'; '.join(reasons)} @ {git_commit_sha[:10]}",
-                )
-            else:
-                event = RevocationEvent(source_id=source_id, revoked_stages=[], reasons=reasons)
+            event = tx.revoke_stages(
+                source_id=source_id,
+                stages=sorted(diff.stages, key=lambda stage: stage.value),
+                revoked_by_stage="spec_sync",
+                revoked_reason=f"{'; '.join(diff.reasons)} @ {git_commit_sha[:10]}",
+                drift=drift,
+            )
             tx.update_registry_digests(
                 source_id=source_id,
                 upstream=source.upstream,

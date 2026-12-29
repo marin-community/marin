@@ -5,7 +5,7 @@
 
 import hashlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -47,7 +47,9 @@ class RemoteFile:
 class UpstreamFetcher(Protocol):
     """Resolve an upstream revision and its readable files."""
 
-    def resolve_and_list(self, upstream: UpstreamPin) -> tuple[str, list[RemoteFile]]: ...
+    def resolve_and_list(
+        self, upstream: UpstreamPin, *, files: Sequence[str] | None = None
+    ) -> tuple[str, list[RemoteFile]]: ...
 
 
 class LocalDirectoryUpstreamFetcher:
@@ -57,7 +59,10 @@ class LocalDirectoryUpstreamFetcher:
         self._roots = root_by_repo
         self._shas = resolved_shas or {}
 
-    def resolve_and_list(self, upstream: UpstreamPin) -> tuple[str, list[RemoteFile]]:
+    def resolve_and_list(
+        self, upstream: UpstreamPin, *, files: Sequence[str] | None = None
+    ) -> tuple[str, list[RemoteFile]]:
+        del files
         root = self._roots[upstream.repo]
         base = (root / upstream.subpath) if upstream.subpath else root
         if not base.exists():
@@ -132,7 +137,8 @@ def run_archive(
             raise PrerequisiteMissingError("valid permit license_check receipt required")
 
         try:
-            resolved_rev, remote_files = fetcher.resolve_and_list(source.upstream)
+            declared_files = [str(f) for f in source.converter.config.get("files") or [] if str(f).strip()]
+            resolved_rev, remote_files = fetcher.resolve_and_list(source.upstream, files=declared_files or None)
             if not _SHA40_RE.match(resolved_rev):
                 raise IntegrityError(f"resolved_revision must be 40-char hex SHA, got {resolved_rev!r}")
 
@@ -166,8 +172,13 @@ def run_archive(
                 "files": copied_entries,
                 "total_bytes": total_bytes,
             }
+            manifest_name = (
+                f"manifest-{sha256_bytes(chr(10).join(sorted(declared_files)).encode())[:12]}.json"
+                if declared_files
+                else MANIFEST_FILENAME
+            )
             manifest_uri, manifest_sha256 = store.write_json_immutable(
-                prefix_join(raw_prefix, MANIFEST_FILENAME),
+                prefix_join(raw_prefix, manifest_name),
                 manifest,
             )
         except IntegrityError as exc:
