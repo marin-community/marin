@@ -32,9 +32,11 @@ from experiments.post_training.task_curation.datasets import (
     nemotron_math_proofs,
     officerl_500,
     openresearcher_retained,
+    pascal_dialects,
     pdbthink_rl,
     retroenv_curated,
     rtl_single_rl_pool,
+    rustevo2,
     seed155_bioreason,
     seed155_c1,
     seed155_c2_license_excluded,
@@ -78,6 +80,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra import comp
 from experiments.post_training.task_curation.datasets.physical_engineerings_last_exam import (
     tasks as physical_engineerings_last_exam,
 )
+from experiments.post_training.task_curation.datasets.polaris import tasks as polaris
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
 from experiments.post_training.task_curation.datasets.skyrl import hardmath as skyrl_hardmath
@@ -195,9 +198,12 @@ def all_sources() -> dict[str, RlDataSource]:
         *seed155_vision.sources(),
         *six_gym_pg.sources(),
         *six_gym_sqlite.sources(),
+        *rustevo2.sources(),
+        *pascal_dialects.sources(),
         *spreadsheet_rl.sources(),
         *nemo_tool_calls.sources(),
         *officerl_500.sources(),
+        *polaris.sources(),
         *campaign_releases.sources(),
         *judged_sources.sources(),
         *rtl_single_rl_pool.sources(),
