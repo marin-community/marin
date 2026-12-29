@@ -28,6 +28,41 @@ def _named_scope_transform(name: str, tx: optax.GradientTransformation) -> optax
     return optax.GradientTransformation(tx.init, update_fn)
 
 
+ATTN_RES_QUERY_GROUP = "attn_res_query"
+
+
+def clip_split_attn_res_norm(max_norm: float, attn_res_max_norm: float, labels_fn) -> optax.GradientTransformation:
+    """Two global-norm clips: the ``attn_res_query`` leaves on their own norm, every other leaf on the rest.
+
+    One global clip lets the AttnRes pseudo-query gradients (most of the global norm at d2048) set the clip
+    scale of the whole model; splitting it keeps the other leaves' clip on their own norm."""
+
+    def init_fn(params):
+        del params
+        return optax.EmptyState()
+
+    def update_fn(updates, state, params=None):
+        del params
+        leaves, treedef = jax.tree.flatten(updates)
+        labels = treedef.flatten_up_to(labels_fn(updates))
+        is_query = [label == ATTN_RES_QUERY_GROUP for label in labels]
+
+        def group_norm(query: bool) -> jax.Array:
+            squares = [
+                jnp.sum(jnp.square(u.astype(jnp.float32))) for u, q in zip(leaves, is_query, strict=True) if q == query
+            ]
+            return jnp.sqrt(sum(squares)) if squares else jnp.zeros((), jnp.float32)
+
+        rest_scale = jnp.minimum(1.0, max_norm / (group_norm(False) + 1e-12))
+        query_scale = jnp.minimum(1.0, attn_res_max_norm / (group_norm(True) + 1e-12))
+        scaled = [
+            (u * (query_scale if q else rest_scale)).astype(u.dtype) for u, q in zip(leaves, is_query, strict=True)
+        ]
+        return treedef.unflatten(scaled), state
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
 def _match_named_update_sharding() -> optax.GradientTransformation:
     """Restore named mesh sharding without touching single-device arrays."""
 
@@ -565,6 +600,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     epsilon: float = 1e-8
     muon_epsilon: float = 1e-8
     max_grad_norm: float | None = None
+    attn_res_max_grad_norm: float | None = None
+    """With ``max_grad_norm``: clip the ``attn_res_query`` gradients on their own global norm at this value and
+    every other gradient on the rest (``clip_split_attn_res_norm``). None: one clip over all gradients."""
     coefficient_type: CoefficientType = "quintic"
     gate_router_weight_decay: float = 0.02
     kda_beta_group: str = "kda_beta"
@@ -770,6 +808,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             grouped = optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
+            if self.attn_res_max_grad_norm:
+                clip = clip_split_attn_res_norm(self.max_grad_norm, self.attn_res_max_grad_norm, self.create_mask)
+                return optax.chain(clip, grouped)
             # One clip on the global norm of every gradient, as the hero's trainer clips.
             if self.max_grad_norm:
                 return optax.chain(optax.clip_by_global_norm(self.max_grad_norm), grouped)
@@ -778,6 +819,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         return optax.inject_hyperparams(optimizer)(**hyperparams)
 
     def __post_init__(self):
+        if self.attn_res_max_grad_norm is not None and (not self.max_grad_norm or self.attn_res_max_grad_norm <= 0):
+            raise ValueError("attn_res_max_grad_norm must be positive and needs max_grad_norm")
         if self.kda_beta_group not in ("kda_beta", "adam"):
             raise ValueError(f"kda_beta_group must be kda_beta or adam, got {self.kda_beta_group!r}")
         if self.embed_weight_decay and self.embed_optimizer not in (EmbedOptimizer.ADEMAMIX, EmbedOptimizer.ADAM):
@@ -821,7 +864,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 return "null_gain"
             # AttnRes pseudo-queries are per-layer vectors (2D once stacked, which would route to MuonH).
             if "attn_res_query" in path_lower:
-                return "attn_res_query"
+                return ATTN_RES_QUERY_GROUP
             # Inkling rel-pos weights; value embeddings and their mixing weights; small per-layer gates.
             if ".rel_pos." in path_lower or _ADAM_LEAVES.search(path_lower):
                 return "adam"
