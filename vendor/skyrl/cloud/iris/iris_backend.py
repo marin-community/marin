@@ -286,7 +286,7 @@ def _iris_submission_state(config_path: Path, config: DictConfig) -> SimpleNames
         job_name=iris["job_name"],
         priority=iris["priority"],
         max_retries=int(iris["max_retries"]),
-        timeout=int(iris["timeout"]),
+        timeout=iris["timeout"],
         no_wait=submission == SubmissionMode.DETACH,
         dry_run=submission == SubmissionMode.PREPARE,
         target_cluster=iris["target_cluster"],
@@ -884,7 +884,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
                 else {}
             ),
             priority_band=priority_band,
-            timeout=None if args.timeout == 0 else _seconds_to_duration(args.timeout),
+            timeout=_seconds_to_duration(args.timeout) if args.timeout else None,
         )
         full_job_id = str(job.job_id)
         print(

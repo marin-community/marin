@@ -548,6 +548,8 @@ _SFT2_R13_RECIPE = replace(
         _SFT2_R13_LAYOUT,
         name="mochi-sft2-rl-r13-4-rack",
         priority="batch",
+        coordinator_timeout_hours=None,
+        job_timeout_seconds=0,
         role_topology=None,
         workload=replace(
             _SFT2_R13_TRAINING,

@@ -334,7 +334,7 @@ class Layout:
     host_cpu: int
     host_disk: str
     priority: str
-    coordinator_timeout_hours: int
+    coordinator_timeout_hours: int | None
     job_timeout_seconds: int
     role_topology: RoleTopologyMode | None = None
 
