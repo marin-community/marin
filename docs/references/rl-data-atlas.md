@@ -61,6 +61,16 @@ no current grade; archived evidence remains available. Inventory-only sources
 carry a skip reason. Source details show the latest curation outcome; the
 assessment page shows the curation associated with its selected grade.
 
+## Regrades after a grader fix
+
+A merged grader fix that changes how a contract is graded invalidates the grades it produced.
+Regrades after such a fix are automatic and auto-approved, with no separate user or admission
+decision. Atlas updates the sampled quality records, difficulty metrics and admission state that
+read the old grades, and the regrade reports before and after pass counts per source and per solver
+or teacher. An independently reviewed panel keeps its verdicts because it judges task evidence
+rather than rollout rewards. The curation-side policy is in
+[task curation](task-curation.md#regrades-after-a-grader-fix).
+
 ## Browsing sources
 
 **By source** lists individual sources with their catalog, converted example

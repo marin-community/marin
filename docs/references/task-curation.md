@@ -298,6 +298,18 @@ across runs because the endpoint can change. The
 it reports aggregate accuracy only at 90% scored coverage or higher. Keep
 calibration and replay results in a linked artifact.
 
+### Regrades after a grader fix
+
+A merged grader fix that changes how an existing contract is graded invalidates every grade that
+grader produced. Regrades after such a fix are automatic and auto-approved; they need no separate
+admission or user decision. Regrade every affected item in region under the fixed grader, then
+update the sampled quality records, difficulty metrics and admission state that read the old
+grades, and report before and after pass counts per source and per solver or teacher.
+
+A regrade leaves an independent QC panel alone unless the panel's evidence or rubric changed. A
+re-run panel is recorded with a pinned judge specification, so every served record keeps a known
+reviewer.
+
 ## Published SWE-rebench cohorts
 
 A sealed SWE-rebench package carries its grading controller, so a repaired
