@@ -89,3 +89,15 @@ def test_cohort_reducer_uses_final_digest_and_reports_excess_modes() -> None:
     assert findings["category_quotas"].status is QualityStatus.FAIL
     assert findings["covered_assignments"].missing_input_ids == ("missing-input",)
     assert family.near_duplicate_rate == 0.005
+
+
+def test_cohort_capacity_override_preserves_duplicate_sampling_requirement() -> None:
+    pool = SeedPoolEvidence(30_000, {"objects": 30_000}, 999, 0, "minhash", "s3://fixture/receipt")
+    baseline = FamilyPolicy("logic", (), {"objects": 0}, pool)
+    opted_out = replace(baseline, minimum_seed_capacity=None)
+
+    for policy, expected in ((baseline, QualityStatus.FAIL), (opted_out, QualityStatus.PASS)):
+        (family,) = summarize_quality((), (policy,))
+        findings = {item.check: item.status for item in family.cohort_findings}
+        assert findings["seed_capacity"] is expected
+        assert findings["seed_near_duplicates"] is QualityStatus.FAIL

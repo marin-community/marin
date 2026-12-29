@@ -61,6 +61,7 @@ class FamilyPolicy:
     seed_pool: SeedPoolEvidence
     max_mode_share: Mapping[Axis, float] = field(default_factory=dict)
     near_duplicate_limit: float | None = None
+    minimum_seed_capacity: int | None = MIN_SEED_CAPACITY
 
     def __post_init__(self) -> None:
         if not self.family or any(not assignment.seed_id for assignment in self.assignments):
@@ -75,6 +76,8 @@ class FamilyPolicy:
             raise ValueError(f"Invalid maximum mode share for {self.family}")
         if self.near_duplicate_limit is not None and not 0 <= self.near_duplicate_limit <= 1:
             raise ValueError(f"Invalid near-duplicate limit for {self.family}")
+        if self.minimum_seed_capacity is not None and self.minimum_seed_capacity < MIN_DUPLICATE_SAMPLE:
+            raise ValueError(f"Minimum seed capacity for {self.family} must cover its duplicate sample")
         pool = self.seed_pool
         if (
             not 0 <= pool.near_duplicate_seeds <= pool.sample_size <= pool.distinct_eligible
@@ -216,7 +219,11 @@ def pool_findings(policy: FamilyPolicy, category: Mapping[str, Sequence[str]]) -
         if pool.eligible_by_category.get(name, 0) < quota or len(category.get(name, ())) < quota
     )
     return (
-        cohort_finding("seed_capacity", pool.distinct_eligible >= MIN_SEED_CAPACITY, str(pool.distinct_eligible)),
+        cohort_finding(
+            "seed_capacity",
+            policy.minimum_seed_capacity is None or pool.distinct_eligible >= policy.minimum_seed_capacity,
+            str(pool.distinct_eligible),
+        ),
         cohort_finding(
             "category_quotas",
             not deficient,
