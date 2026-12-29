@@ -501,7 +501,9 @@ def _require_finite_json(value: JsonValue) -> None:
 
 def verifyit_answer_file(spec: Spec) -> str | None:
     """The file a verifyit mode reads its answer from, or ``None`` for a workspace mode."""
-    if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec | WorkspaceStateSpec):
+    if isinstance(spec, StdioSpec):
+        return spec.submission_path
+    if isinstance(spec, PytestSpec | JunitSpec | GotestSpec | WorkspaceStateSpec):
         return None
     if isinstance(spec, ScriptSpec):
         return DEFAULT_OUTPUT
@@ -525,6 +527,18 @@ class VerifyitGrader(BaseModel):
     @model_validator(mode="after")
     def validate_grader(self) -> "VerifyitGrader":
         spec = verifyit_spec(self)
+        if isinstance(spec, StdioSpec) and spec.submission_path is not None:
+            submission = PurePosixPath(normalized_absolute_path(spec.submission_path))
+            workspace = PurePosixPath(normalized_absolute_path(spec.workspace))
+            if (
+                not isinstance(self.placement, GraderMachine)
+                or not any(workspace.is_relative_to(root) for root in (DEFAULT_WORKSPACE, "/workspace"))
+                or not submission.is_relative_to(workspace)
+                or submission == workspace
+                or self.placement.collect
+                or self.placement.artifacts
+            ):
+                raise ValueError("A stdio reply needs an isolated grading machine and a path within its workspace")
         if isinstance(spec, WorkspaceStateSpec) and isinstance(self.placement, GraderMachine):
             workspace = PurePosixPath(spec.workspace)
             if (

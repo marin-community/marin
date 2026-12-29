@@ -66,6 +66,10 @@ Missing dependencies imported by implementation code, errors in restored task fi
 `protected_paths_files` lists tests-directory manifests of trusted workspace paths restored by setup.
 Every batch is checked before returning a candidate startup or collection failure.
 
+A `stdio` integration can declare `submission_path` to stage a solver reply
+as a program under the grading workspace before it runs the standard I/O cases.
+The grader strips a single enclosing Markdown fence from a submitted program.
+
 The `workspace_state` mode reads `workspace-state.json` from the tests directory
 unless `manifest` selects another file. Each assertion has a workspace-relative
 `path` and a `kind` of `file`, `directory` or `absent`. Files and directories can

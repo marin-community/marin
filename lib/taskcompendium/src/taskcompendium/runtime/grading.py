@@ -35,8 +35,9 @@ from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
 from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result, finish_setup
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
+from verifyit.modes.extract import unwrap_enclosing_fence
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, EXTRA_BODY_ENV, MODEL_ENV, JudgeConnection
-from verifyit.spec import Spec, WorkspaceStateSpec, apply_judge_extra_body, render_spec
+from verifyit.spec import Spec, StdioSpec, WorkspaceStateSpec, apply_judge_extra_body, render_spec
 
 from taskcompendium.grading import answer_submission, gradeable_empty_text, parse_grade_result, terminal_grade
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
@@ -436,6 +437,10 @@ async def _script_reward(machine: Machine, grader: ScriptGrader, timeout: float,
     return GradeResult(Outcome.GRADED, reward, diagnostics=diagnostics)
 
 
+def bundled_verifyit(spec: Spec) -> bool:
+    return isinstance(spec, WorkspaceStateSpec) or (isinstance(spec, StdioSpec) and spec.submission_path is not None)
+
+
 @cache
 def verifyit_runtime() -> bytes:
     """Package the installed shared VerifyIt runtime for fresh grading machines."""
@@ -451,7 +456,7 @@ async def _verifyit_reward(
     machine: Machine, spec: Spec, workspace: str, timeout: float, env: Mapping[str, str]
 ) -> GradeResult:
     python_options = ("-c", VERIFYIT_ENTRYPOINT)
-    if isinstance(spec, WorkspaceStateSpec):
+    if bundled_verifyit(spec):
         bootstrap = f"import sys; sys.path.insert(0, {VERIFYIT_RUNTIME!r}); {VERIFYIT_ENTRYPOINT}"
         python_options = ("-I", "-c", bootstrap)
     result = await machine.run(
@@ -554,7 +559,7 @@ def _grading_files(
         files.append(StagedFile(STATE_PATH, json.dumps(attempt.state.value, allow_nan=False).encode()))
     if grading.spec is not None:
         files.append(StagedFile(SPEC_PATH, render_spec(grading.spec).encode()))
-        if isinstance(grading.spec, WorkspaceStateSpec):
+        if bundled_verifyit(grading.spec):
             files.append(StagedFile(VERIFYIT_RUNTIME, verifyit_runtime()))
     if isinstance(grading.grader, ScriptGrader):
         messages = conversation_messages(attempt.conversation.events)
@@ -668,6 +673,8 @@ def _answer_files(task: TaskSpec, attempt: GradingAttempt, grading: _SandboxGrad
             terminal = terminal_grade(grading.spec, submission)
             if terminal is not None:
                 return terminal
+            if isinstance(grading.spec, StdioSpec) and isinstance(submission, TextSubmission):
+                return [StagedFile(answer_file, unwrap_enclosing_fence(submission.value).encode())]
             return [StagedFile(answer_file, _verifyit_answer_bytes(submission))]
         if isinstance(grading.grader, ScriptGrader) and grading.grader.answer_path is not None:
             # A verifyit grader grades the extracted conversation answer by declaration; only a script
