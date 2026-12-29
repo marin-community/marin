@@ -23,7 +23,7 @@ from typing import Any
 
 from finestore.sft import SftPreparationReceipt
 from marin.datakit.sft_qc import ServeSftQcJudge
-from marin.datakit.sft_sources import all_sft_registrations
+from marin.datakit.sft_sources import all_sft_registrations, all_sft_sources
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.secrets import require_secret
 from verifyit.modes.grade_judge import JudgeConnection
@@ -152,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     registrations = all_sft_registrations()
     receipts = read_sft_receipts(registrations, lambda uri: StoragePath(uri).read_bytes())
     sources = datakit_sft_inventory(receipts)
-    if len(sources) != len(registrations) + len(excluded_sft_sources()):
+    if len(sources) != len(all_sft_sources()) + len(excluded_sft_sources()):
         raise ValueError("The SFT inventory does not cover every Datakit SFT decision")
     rows = [row_payload(source) for source in sources]
     # The load's identity hashes exactly the rows the loader writes, so the loader

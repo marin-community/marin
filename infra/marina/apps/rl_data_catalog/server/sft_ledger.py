@@ -32,6 +32,7 @@ SFT_METHOD_TAG = "SFT-viable"
 
 ADMITTED_REASON = "Admission rests on the Datakit SFT registration receipt; no TaskSpec curation applies"
 EXCLUDED_REASON = "Excluded by the Datakit SFT source review; each exclusion claim records its evidence"
+PENDING_REASON = "The Datakit SFT source awaits its registration receipt; no curation or grade applies yet"
 SFT_FILTRATION_STATE = "sft-registration"
 """Retained conversations are the receipt's training population, not a filtered task count."""
 
@@ -68,7 +69,7 @@ def _timestamp(value: Any) -> str:
 
 
 def _filtration(declaration: dict[str, Any]) -> dict[str, Any]:
-    """The retained-conversation count a Datakit registration measured, or the exclusion ruling."""
+    """The retained-conversation count a Datakit registration measured, or its pending or exclusion state."""
     receipt = declaration.get("sft_registration")
     if receipt is not None:
         return {
@@ -76,11 +77,26 @@ def _filtration(declaration: dict[str, Any]) -> dict[str, Any]:
             "example_count": int(receipt["training_rows"]),
             "reason": "Conversations retained by the Datakit SFT registration receipt.",
         }
+    if declaration.get("status") == "Pending":
+        return {
+            "state": "pending",
+            "example_count": None,
+            "reason": "No Datakit SFT registration receipt covers this source yet.",
+        }
     return {
         "state": "excluded",
         "example_count": None,
         "reason": "The Datakit SFT source review excluded this candidate before registration.",
     }
+
+
+def _assessment_reason(status: str) -> str:
+    """Why no assessment applies to a served Datakit SFT row."""
+    if status == "Available":
+        return ADMITTED_REASON
+    if status == "Pending":
+        return PENDING_REASON
+    return EXCLUDED_REASON
 
 
 def _assessment(declaration: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -134,7 +150,7 @@ def sft_source_row(declaration: dict[str, Any], load: dict[str, Any]) -> dict[st
         "source_fingerprint": None,
         "duplicate_group": None,
         "pending_claims": [],
-        "assessment": _assessment(declaration, ADMITTED_REASON if status == "Available" else EXCLUDED_REASON),
+        "assessment": _assessment(declaration, _assessment_reason(status)),
         "tags": _declared_tags(declaration),
     }
     row["display_name"] = str(declaration.get("display_name") or declaration.get("name") or declaration["id"])
@@ -155,7 +171,7 @@ def _status_records(declarations: dict[str, dict[str, Any]]) -> list[dict[str, A
             "id": declaration["id"],
             "display_name": declaration.get("display_name") or declaration["id"],
             "status": declaration["status"],
-            "stage": None,
+            "stage": declaration.get("stage"),
             "owner": "datakit-sft",
             "exclusion_claims": declaration.get("exclusion_claims") or [],
             "pending_claims": [],
@@ -180,7 +196,7 @@ def sft_source_response(declaration: dict[str, Any], load: dict[str, Any], *, re
             "id": declaration["id"],
             "display_name": declaration.get("display_name") or declaration["id"],
             "status": status,
-            "stage": None,
+            "stage": declaration.get("stage"),
             "owner": "datakit-sft",
             "exclusion_claims": declaration.get("exclusion_claims") or [],
             "pending_claims": [],

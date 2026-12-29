@@ -9,13 +9,17 @@ summaries: the receipt stands as the row's independent QC beside an unassessed
 sampled grade, so no RL quality invariant reads a missing TaskSpec assessment
 as a failure. The receipt supplies the training population, its mixing summary
 and the decontamination status, so Atlas never restates them. Excluded sources
-carry a typed claim with its evidence and never an assessment.
+carry a typed claim with its evidence and never an assessment. A source the
+registry declares but the decision registry has not registered yet publishes as
+Pending at the intake stage, so every SFT source on ``main`` is visible.
 """
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 from urllib.parse import quote
 
@@ -37,6 +41,7 @@ from finestore.rl.status_taxonomy import (
     ExclusionEvidence,
     ExclusionEvidenceKind,
     ExclusionReason,
+    PendingStage,
     SourceStatus,
 )
 from finestore.sft import SftPreparationReceipt
@@ -49,10 +54,13 @@ from marin.datakit.sft_license import (
 from marin.datakit.sft_qc import require_published_sft_qc
 from marin.datakit.sft_sources import (
     SFT_TEACHER_MODELS,
+    DatakitChatSource,
     ExcludedSftSource,
     SftRegistration,
     all_sft_registrations,
+    all_sft_sources,
     excluded_sft_sources,
+    primary_source_pin,
     registered_source_pin,
 )
 from pydantic import Field
@@ -65,6 +73,10 @@ SFT_TYPE = "SFT"
 SFT_KIND = "Dataset"
 ADMITTED_REASON = "Admission rests on the Datakit SFT registration receipt; no TaskSpec curation applies"
 EXCLUDED_REASON = "Excluded by the Datakit SFT source review; each exclusion claim records its evidence"
+PENDING_REASON = (
+    "Declared in the Datakit SFT registry with no registration receipt yet; the in-region pipeline has not "
+    "measured or qualified it, so it is neither selectable nor excluded"
+)
 RECEIPT_METHOD = "Datakit SFT registration receipt"
 
 
@@ -175,37 +187,49 @@ class AtlasSftSource:
 def sft_declaration(
     *,
     registry_source: str,
-    repository: str,
+    repository: str | None,
     revision: str | None,
     status: SourceStatus,
     tags: list[str],
     notes: str,
     intended_use: SourceUse,
     daytona_safety: DaytonaSafety,
+    dataset: str | None = None,
+    subset: str | None = None,
+    stage: PendingStage | None = None,
     claims: list[ExclusionClaim] | None = None,
     independent_qc: IndependentQC | None = None,
     sft_license: str | None = None,
     receipt: SftPreparationReceipt | None = None,
     review: SftLicenseReview | None = None,
 ) -> SftSourceDeclaration:
-    """Build the declaration every Datakit SFT row publishes, whatever its status."""
-    source_id = source_identifier(SourceOrigin.DATAKIT, repository, None, None)
+    """Build the declaration every Datakit SFT row publishes, whatever its status.
+
+    The identity path is the dataset the row is keyed by. A source whose pipeline
+    reads one repository publishes under that repository; a source that reads none
+    or several names the registry source itself, because the registry never
+    declared one pin for it.
+    """
+    identity = dataset if dataset is not None else (registry_source if repository is None else repository)
+    source_id = source_identifier(SourceOrigin.DATAKIT, identity, subset, None)
     return SftSourceDeclaration(
         id=source_id,
         name=registry_source,
-        display_name=source_title(repository, None, None),
+        display_name=source_title(identity, subset, None),
         origin=SourceOrigin.DATAKIT.value,
+        subset=subset,
         family=SFT_FAMILY,
         tags=tags,
         notes=notes,
         dataset_id=repository,
         dataset_revision=revision,
-        url=pinned_dataset_url(repository, revision),
+        url=None if repository is None else pinned_dataset_url(repository, revision),
         type=SFT_TYPE,
         turns="",
         is_benchmark=False,
         kind=SFT_KIND,
         status=status.value,
+        stage=stage,
         pipeline=None,
         independent_qc=independent_qc,
         daytona_safety=daytona_safety,
@@ -256,12 +280,16 @@ def _excluded_source(
     notes: str,
     claims: list[ExclusionClaim],
     intended_use: SourceUse,
+    dataset: str | None = None,
+    subset: str | None = None,
     sft_license: str | None = None,
     review: SftLicenseReview | None = None,
 ) -> AtlasSftSource:
     """Project one excluded SFT source with its typed claims and pinned evidence."""
     declaration = sft_declaration(
         registry_source=registry_source,
+        dataset=dataset,
+        subset=subset,
         repository=repository,
         revision=revision,
         status=SourceStatus.EXCLUDED,
@@ -282,14 +310,96 @@ def _excluded_source(
 
 
 def excluded_sft_source(excluded: ExcludedSftSource) -> AtlasSftSource:
-    """Project an excluded SFT candidate as an Excluded source with its typed claim."""
+    """Project an excluded SFT candidate as an Excluded source with its typed claim.
+
+    An excluded candidate that the registry also declares takes that source's own
+    identity, so several partitions of one repository stay distinct sources; a
+    candidate outside the registry is keyed by its own repository.
+    """
+    identity = sft_source_identity(excluded.name) if excluded.name in all_sft_sources() else None
     return _excluded_source(
         registry_source=excluded.name,
+        dataset=None if identity is None else identity.dataset,
+        subset=None if identity is None else identity.subset,
         repository=excluded.hf_repo,
         revision=excluded.revision,
         notes=excluded.detail,
         claims=[claim_row(excluded.exclusion_reason, excluded.detail, excluded.evidence_url)],
         intended_use=excluded.intended_use,
+    )
+
+
+def _single_pin(registry_source: str) -> tuple[str, str] | None:
+    """The repository a source's own download reads first, when it reads one."""
+    return primary_source_pin(registry_source)
+
+
+@cache
+def _shared_sft_repositories() -> frozenset[str]:
+    """Repositories more than one declared SFT source reads, whose rows therefore need a subset."""
+    counts = Counter(pin[0] for pin in (_single_pin(name) for name in all_sft_sources()) if pin is not None)
+    return frozenset(repository for repository, sources in counts.items() if sources > 1)
+
+
+@dataclass(frozen=True)
+class SftSourceIdentity:
+    """Where a declared SFT source publishes: its identity path and, when it has one, its pinned repository."""
+
+    dataset: str
+    repository: str | None
+    subset: str | None
+    revision: str | None
+
+
+def sft_source_identity(registry_source: str) -> SftSourceIdentity:
+    """Return the identity a declared SFT source publishes under.
+
+    The registered rows keep the identity they were admitted with. A source still
+    awaiting registration takes its repository as the identity path and, when that
+    repository holds several declared sources, the registry source's own partition
+    as the subset. A source whose pipeline reads no single repository names the
+    registry source itself and publishes no dataset pin.
+    """
+    pin = _single_pin(registry_source)
+    if pin is None:
+        return SftSourceIdentity(dataset=registry_source, repository=None, subset=None, revision=None)
+    repository, revision = pin
+    shared = repository in _shared_sft_repositories()
+    subset = (registry_source.partition("/")[2] or None) if shared else None
+    return SftSourceIdentity(dataset=repository, repository=repository, subset=subset, revision=revision)
+
+
+def pending_sft_source(source: DatakitChatSource, review: SftLicenseReview) -> AtlasSftSource:
+    """Project a declared SFT source with no registration receipt as a Pending intake row.
+
+    The registry declares the source and its rough mixture weight, but nothing has
+    measured or qualified it, so the row states the intake stage rather than a
+    population, a grade or an exclusion it has not earned.
+    """
+    identity = sft_source_identity(source.name)
+    declaration = sft_declaration(
+        registry_source=source.name,
+        dataset=identity.dataset,
+        repository=identity.repository,
+        subset=identity.subset,
+        revision=identity.revision,
+        status=SourceStatus.PENDING,
+        stage=PendingStage.INTAKE_QUEUED,
+        tags=[SFT_FAMILY, SourceUse.TRAIN.value, "pending"],
+        notes=(
+            f"Datakit SFT source {source.name} is declared in the SFT registry at roughly "
+            f"{source.rough_token_count_b:.3f}B tokens. No registration receipt covers it yet, so no "
+            "population, mixing summary, PII scan, curriculum panel or content review is recorded."
+        ),
+        intended_use=SourceUse.TRAIN,
+        daytona_safety=DaytonaSafety.NOT_APPLICABLE,
+        review=review,
+    )
+    return AtlasSftSource(
+        id=declaration.id,
+        declaration=declaration,
+        measured_task_count=None,
+        reason=PENDING_REASON,
     )
 
 
@@ -308,12 +418,13 @@ def license_blocked_sft_source(registration: SftRegistration, decision: SftLicen
 
 
 def datakit_sft_inventory(receipts: Mapping[str, SftPreparationReceipt]) -> list[AtlasSftSource]:
-    """Return the admitted and excluded Datakit SFT rows for one Atlas load.
+    """Return every Datakit SFT row for one Atlas load.
 
     A registered source publishes a population-bearing row, and its license review decides
-    whether that row is Available or carries the claims that block it. Known sources that
-    are not registered publish nothing here; the candidates the source review excluded
-    publish the claims that review recorded.
+    whether that row is Available or carries the claims that block it. The candidates the
+    source review excluded publish the claims that review recorded. Every other source the
+    registry declares publishes as Pending at the intake stage, so no declared SFT source
+    stays invisible.
     """
     registrations = all_sft_registrations()
     if set(receipts) != set(registrations):
@@ -327,7 +438,13 @@ def datakit_sft_inventory(receipts: Mapping[str, SftPreparationReceipt]) -> list
         )
         for name, registration in sorted(registrations.items())
     ]
-    rows.extend(excluded_sft_source(excluded) for _, excluded in sorted(excluded_sft_sources().items()))
+    excluded = excluded_sft_sources()
+    rows.extend(excluded_sft_source(candidate) for _, candidate in sorted(excluded.items()))
+    rows.extend(
+        pending_sft_source(source, decisions[name].review)
+        for name, source in sorted(all_sft_sources().items())
+        if name not in registrations and name not in excluded
+    )
     if len({row.id for row in rows}) != len(rows):
         raise ValueError("Datakit SFT inventory rows must have unique source IDs")
     return rows

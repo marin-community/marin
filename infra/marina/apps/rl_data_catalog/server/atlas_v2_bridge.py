@@ -19,7 +19,9 @@ from ._qc_contract_compat import (
     require_qc_judge_spec,
 )
 from .quality import SAMPLE_MAX_MISSING_FRACTION
-from .sft_ledger import ADMITTED_REASON, EXCLUDED_REASON, sft_source_response, sft_source_row
+from .sft_ledger import ADMITTED_REASON, EXCLUDED_REASON, PENDING_REASON, sft_source_response, sft_source_row
+
+_SFT_REASON_BY_STATUS = {"Available": ADMITTED_REASON, "Excluded": EXCLUDED_REASON, "Pending": PENDING_REASON}
 
 ATLAS_V2_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS atlas_v2_source_registry (
@@ -968,10 +970,11 @@ def v2_source_response(
         return None
     declaration = _declaration_object(v2.get("declaration"))
     if declaration is not None:
+        status = str(v2["status"])
         return sft_source_response(
             declaration,
             v2_load,
-            reason=EXCLUDED_REASON if str(v2["status"]) == "Excluded" else ADMITTED_REASON,
+            reason=_SFT_REASON_BY_STATUS.get(status, EXCLUDED_REASON),
         )
     receipts_by_src = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
     dup_groups = _v2_duplicate_groups(connection)

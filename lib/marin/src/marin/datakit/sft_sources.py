@@ -4,6 +4,7 @@
 """Canonical registry of Datakit sources that retain structured conversations."""
 
 import re
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
@@ -121,6 +122,29 @@ def registered_source_pin(registry_source: str) -> tuple[str, str]:
     if len(pins) != 1:
         raise ValueError(f"A registered SFT source downloads exactly one repository: {registry_source}")
     return pins.pop()
+
+
+@cache
+def primary_source_pin(registry_source: str) -> tuple[str, str] | None:
+    """Return the repository and revision a declared source's own download reads first.
+
+    A source's conversion step reads its source data before anything derived from
+    it, so the first pinned download in dependency order is the dataset the source
+    is about; the audit manifests and reference datasets a repair reads beside it
+    are provenance, not the source. A source that reads no pinned dataset (its
+    download is a plain URL) has no pin here.
+    """
+    pending = deque([all_sft_sources()[registry_source].chat_steps[0]])
+    seen: set[int] = set()
+    while pending:
+        step = pending.popleft()
+        if id(step) in seen:
+            continue
+        seen.add(id(step))
+        if "hf_dataset_id" in step.hash_attrs:
+            return step.hash_attrs["hf_dataset_id"], step.hash_attrs["revision"]
+        pending.extend(step.deps)
+    return None
 
 
 @dataclass(frozen=True)
@@ -336,8 +360,124 @@ A source whose rows are model output inherits its teachers' output terms, and a 
 whose license is unclear or non-permissive excludes the source at the dataset level. A
 source with no record here declares no teacher, so the license review publishes that gap
 instead of inferring one; the entry names the generating models whose licenses the
-model-license registry answers for.
+model-license registry answers for. No model-license registry is merged into this tree yet
+(marin-community/marin#13949), so no teacher is recorded here: recording one would publish
+an unresolved verdict rather than a licence.
 """
+
+# Registry families whose pinned card establishes no permissive dataset licence. The value
+# is the finding at the pin, shared by every source the prefix covers; the evidence link is
+# each source's own pinned page.
+UNLICENSED_SFT_PREFIXES: Mapping[str, str] = MappingProxyType(
+    {
+        "penfever-traces/": (
+            "The canonical repository's pinned card declares no license at all. These are our own generated "
+            "traces, so no upstream grant covers them and no first-party licence ruling names this family, and "
+            "each trace also inherits the output terms of the generating model its name records, which no "
+            "model-license record in this tree answers for (marin-community/marin#13949)."
+        ),
+    }
+)
+
+# Sources whose own pinned card states terms that cannot admit them, with the repository the
+# card was read from. Clearing evidence is a republished card that names an accepted licence
+# (and, for a trace, a model-license record for its teacher).
+UNLICENSED_SFT_SOURCES: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "nemotron_sft/sft_code": (
+            "nvidia/Nemotron-Pretraining-SFT-v1",
+            "The pinned card declares `license: other` under a gated NVIDIA Data Agreement for Model Training, "
+            "which names no accepted licence for the data.",
+        ),
+        "nemotron_sft/sft_general": (
+            "nvidia/Nemotron-Pretraining-SFT-v1",
+            "The pinned card declares `license: other` under a gated NVIDIA Data Agreement for Model Training, "
+            "which names no accepted licence for the data.",
+        ),
+        "nemotron_sft/sft_math": (
+            "nvidia/Nemotron-Pretraining-SFT-v1",
+            "The pinned card declares `license: other` under a gated NVIDIA Data Agreement for Model Training, "
+            "which names no accepted licence for the data.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/large_no_reasoning_no_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/large_reasoning_and_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/large_reasoning_no_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/large_tools_no_reasoning": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/small_no_reasoning_no_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/small_reasoning_and_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/small_reasoning_no_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/small_tools_no_reasoning": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "davinci-dev/env-native": (
+            "GAIR/daVinci-Dev",
+            "The pinned gated card declares `license: other` with `license_name: mixed-permissive-and-cc-by-4.0` "
+            "and records no per-task upstream licence, so the dataset-level grant cannot be established. This is "
+            "the shape the OpenSWE ruling repairs into a permissive-repository-only subset, and no such repair "
+            "exists for this pin.",
+        ),
+        "coderforge": (
+            "togethercomputer/CoderForge-Preview",
+            "The pinned card states no dataset licence: its rows carry a per-row `license` column, which is not a "
+            "dataset-level grant.",
+        ),
+        "calibforge-relay/terminus2": (
+            "laion/calibforge-relay-traces",
+            "The pinned card of the source's own traces repository states no licence (the CalibForge benchmark "
+            "reference it subtracts is the CC-BY-4.0 decontaminated set, not the traces).",
+        ),
+        "glm-5.2-kernelgym-rollouts": (
+            "marin-community/glm-5.2-kernelgym-rollouts",
+            "The pinned card states no licence. These are our own generated rollouts, so the grant exists only "
+            "once the card declares it.",
+        ),
+        "penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
+            "penfever/llm-verifier-freelancer-minimax-m27-131k-traces",
+            "The pinned repository does not exist: the Hub answers 404 at the pinned revision, so no card "
+            "establishes any grant.",
+        ),
+        "penfever-traces/qwen35-122b-131k-opencode/llm-verifier-freelancer": (
+            "penfever/llm-verifier-freelancer-qwen3.5-122b-131k-opencode-traces",
+            "The pinned repository does not exist: the Hub answers 404 at the pinned revision, so no card "
+            "establishes any grant.",
+        ),
+        "penfever-traces/qwen35-122b-32k/llm-verifier-freelancer": (
+            "penfever/llm-verifier-freelancer-qwen3.5-122b-32k-traces",
+            "The pinned repository does not exist: the Hub answers 404 at the pinned revision, so no card "
+            "establishes any grant.",
+        ),
+    }
+)
 
 
 @cache
@@ -357,10 +497,46 @@ def all_sft_registrations() -> dict[str, SftRegistration]:
 
 
 @cache
+def _unlicensed_sft_exclusions() -> dict[str, ExcludedSftSource]:
+    """The declared SFT sources whose pinned card establishes no permissive dataset license.
+
+    A source is excluded at the dataset level when its own pinned card states no
+    accepted license, or when no single pinned card covers it at all. The finding is
+    quoted from the pin, and the evidence link is that pin's own page.
+    """
+    exclusions: dict[str, ExcludedSftSource] = {}
+    for name in all_sft_sources():
+        if name in SFT_EXCLUSIONS:
+            continue
+        stated = UNLICENSED_SFT_SOURCES.get(name)
+        family = next((detail for prefix, detail in UNLICENSED_SFT_PREFIXES.items() if name.startswith(prefix)), None)
+        if stated is None and family is None:
+            continue
+        pin = primary_source_pin(name)
+        if stated is not None:
+            repository, detail = stated
+            revision = pin[1] if pin is not None and pin[0] == repository else None
+        else:
+            if pin is None:
+                raise ValueError(f"An unlicensed SFT family names no pinned repository: {name}")
+            repository, revision = pin
+            detail = family
+        exclusions[name] = ExcludedSftSource(
+            name=name,
+            hf_repo=repository,
+            revision=revision if revision is not None and _FULL_REVISION.fullmatch(revision) else None,
+            exclusion_reason=ExclusionReason.LICENSE_NOT_ESTABLISHED,
+            detail=detail,
+        )
+    return exclusions
+
+
+@cache
 def excluded_sft_sources() -> dict[str, ExcludedSftSource]:
     """Return excluded SFT candidates keyed by name, checking their evidence."""
     admitted = {registration.hf_repo for registration in all_sft_registrations().values()}
-    for name, excluded in SFT_EXCLUSIONS.items():
+    exclusions = {**SFT_EXCLUSIONS, **_unlicensed_sft_exclusions()}
+    for name, excluded in exclusions.items():
         if excluded.name != name:
             raise ValueError(f"Excluded SFT source key differs from its name: {name}")
         if excluded.hf_repo in admitted:
@@ -369,7 +545,7 @@ def excluded_sft_sources() -> dict[str, ExcludedSftSource]:
             raise ValueError(f"Excluded SFT source carries an unexplained reason: {name}")
         if excluded.revision is not None and _FULL_REVISION.fullmatch(excluded.revision) is None:
             raise ValueError(f"Excluded SFT source pins a partial revision: {name}")
-    return dict(SFT_EXCLUSIONS)
+    return exclusions
 
 
 _EXCLUDED_CHAT_SOURCES = frozenset(

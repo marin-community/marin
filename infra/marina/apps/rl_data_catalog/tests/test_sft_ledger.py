@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 from finestore.rl.curation import Verdict
-from finestore.rl.status_taxonomy import ExclusionReason
+from finestore.rl.status_taxonomy import ExclusionReason, PendingStage, SourceStatus
 from finestore.sft import (
     SFT_FILE_STAGES,
     DatasetVariantInput,
@@ -32,8 +32,9 @@ from finestore.sft_qc import (
     verdict_for_counts,
 )
 from finestore.sft_sample import SFT_SAMPLE_SEED
+from marin.datakit.sft_license import SftLicenseDisposition
 from marin.datakit.sft_qc import require_published_sft_qc
-from marin.datakit.sft_sources import all_sft_registrations, registered_source_pin
+from marin.datakit.sft_sources import all_sft_registrations, all_sft_sources, registered_source_pin
 from marina.db import UrlDatabase, engine_for
 from rl_data_catalog.migrate import apply_migrations
 from rl_data_catalog.server.atlas_v2_bridge import (
@@ -42,8 +43,8 @@ from rl_data_catalog.server.atlas_v2_bridge import (
     overlay_v2_sources_payload,
     v2_source_response,
 )
-from rl_data_catalog.server.sft_ledger import sft_source_row, sft_status_rows
-from rl_data_catalog.sft_inventory import datakit_sft_inventory, filer_url, read_sft_receipts
+from rl_data_catalog.server.sft_ledger import sft_source_response, sft_source_row, sft_status_rows
+from rl_data_catalog.sft_inventory import datakit_sft_inventory, filer_url, read_sft_receipts, sft_source_identity
 from sqlalchemy import Engine, text
 
 APP = "atlas_sft_ledger"
@@ -156,6 +157,7 @@ def declarations(*, chat_rows: int = 1_000, training_rows: int = 900) -> dict[st
 def _insert_sft_load(connection) -> None:
     rows = declarations()
     available = sum(source_status == "Available" for source_status, _ in rows.values())
+    pending = sum(source_status == "Pending" for source_status, _ in rows.values())
     excluded = sum(source_status == "Excluded" for source_status, _ in rows.values())
     connection.execute(
         text(
@@ -165,7 +167,7 @@ def _insert_sft_load(connection) -> None:
                 excluded_sources, deprecated_sources, total_tasks, open_action_items_json, created_at,
                 sft_inventory_sha256
             ) VALUES (
-                :load_id, :main_commit_sha, :run_id, :available, 0, 0, :excluded, 0, 0,
+                :load_id, :main_commit_sha, :run_id, :available, 0, :pending, :excluded, 0, 0,
                 '[]'::jsonb, NOW(), :digest
             )
             """
@@ -175,6 +177,7 @@ def _insert_sft_load(connection) -> None:
             "main_commit_sha": MAIN_COMMIT,
             "run_id": RUN_ID,
             "available": available,
+            "pending": pending,
             "excluded": excluded,
             "digest": "e" * 64,
         },
@@ -273,6 +276,12 @@ def test_every_sft_decision_is_served_with_its_typed_decision(sft_load_engine: E
             assert row["independent_qc"]["evidence_url"] == filer_url(expected_uri)
             assert row["filtration"]["example_count"] == declaration["sft_registration"]["training_rows"]
             assert row["exclusion_claims"] == []
+        elif status == "Pending":
+            assert row["stage"] == declaration["stage"]
+            assert row["filtration"]["state"] == "pending"
+            assert row["filtration"]["example_count"] is None
+            assert row["exclusion_claims"] == []
+            assert row["independent_qc"] is None
         else:
             claims = row["exclusion_claims"]
             assert claims and claims[0]["reason"] and claims[0]["evidence"]["uri"]
@@ -326,9 +335,10 @@ def test_the_served_counts_cover_the_sft_decisions(sft_load_engine: Engine) -> N
     counts = {}
     for row in payload["sources"]:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
-    assert payload["counts"]["Available"] == counts["Available"]
-    assert payload["counts"]["Excluded"] == counts["Excluded"]
+    for status in ("Available", "Pending", "Excluded"):
+        assert payload["counts"][status] == counts[status]
     assert payload["counts"]["Available"] == sum(status == "Available" for status, _ in declarations().values())
+    assert payload["counts"]["Pending"] == sum(status == "Pending" for status, _ in declarations().values())
 
 
 def test_a_receipt_must_cover_the_source_it_registers() -> None:
@@ -356,3 +366,51 @@ def test_a_review_that_cites_another_reviewer_is_refused() -> None:
     qc = sft_content_qc(population=900, issues=0).model_copy(update={"judge_spec_id": "9" * 64})
     with pytest.raises(ValueError):
         require_published_sft_qc(sft_receipt(next(iter(all_sft_registrations())), training_rows=900, qc=qc))
+
+
+def inventory_rows() -> list:
+    """Every Datakit SFT row one load publishes, from a receipt per registered source."""
+    receipts = {name: sft_receipt(name) for name in all_sft_registrations()}
+    return datakit_sft_inventory(receipts)
+
+
+def test_a_declared_source_without_a_receipt_publishes_as_pending_intake() -> None:
+    unregistered = next(name for name in all_sft_sources() if name not in all_sft_registrations())
+    row = next(source for source in inventory_rows() if source.declaration.name == unregistered)
+    load = {"load_id": LOAD_ID, "created_at": datetime(2026, 12, 29, tzinfo=UTC)}
+
+    assert row.declaration.status == SourceStatus.PENDING.value
+    assert row.declaration.stage == PendingStage.INTAKE_QUEUED
+    assert row.declaration.sft_registration is None
+    assert row.declaration.sft_license_review.disposition is SftLicenseDisposition.UNASSESSED
+    assert row.measured_task_count is None
+    assert row.declaration.exclusion_claims == []
+
+    declaration = row.declaration.model_dump(mode="json")
+    served = sft_source_row(declaration, load)
+    assert served["status"] == "Pending"
+    assert served["stage"] == PendingStage.INTAKE_QUEUED.value
+    assert served["filtration"]["state"] == "pending"
+    assert sft_source_response(declaration, load, reason=row.reason)["declaration"]["stage"] == (
+        PendingStage.INTAKE_QUEUED.value
+    )
+
+
+def test_the_inventory_covers_every_declared_sft_source() -> None:
+    declared = {source.declaration.name for source in inventory_rows() if source.declaration.name in all_sft_sources()}
+
+    assert declared == set(all_sft_sources())
+    assert len({source.id for source in inventory_rows()}) == len(inventory_rows())
+
+
+def test_a_source_without_one_pinned_repository_publishes_no_dataset_pin() -> None:
+    row = next(
+        source
+        for source in inventory_rows()
+        if source.declaration.name in all_sft_sources()
+        and sft_source_identity(source.declaration.name).repository is None
+    )
+
+    assert row.declaration.dataset_id is None
+    assert row.declaration.dataset_revision is None
+    assert row.declaration.url is None
