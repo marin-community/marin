@@ -274,8 +274,10 @@ Omitting it uses the normal runtime.
 The isolated `vllm-router==0.1.16` process uses vLLM's global internal DP frontend;
 external/hybrid balancing is unsupported. `/metrics` reports vLLM worker counters.
 
-Without a session ID, [upstream hashing](https://github.com/vllm-project/router/blob/v0.1.16/docs/load_balancing/README.md#consistent-hash)
-applies; identical bodies can select the same busy rank.
+When calling a routed server directly, send a distinct `X-Session-ID` for each independent request,
+including single-turn chat. The router accepts requests without that header, but its
+[hashing fallback](https://github.com/vllm-project/router/blob/v0.1.16/docs/load_balancing/README.md#consistent-hash)
+can [send even distinct prompts to one rank](https://github.com/marin-community/marin/pull/14004#issuecomment-8202150351).
 
 HTTP retries are disabled; client SDK retries are separate. The router timeout is 14,400 seconds.
 Iris `--proxy-timeout` defaults to 600 seconds and raises the router timeout when larger.
