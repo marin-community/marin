@@ -397,6 +397,10 @@ def grade_judge_candidate(
         return scored(0.0, gate="answer_fields")
     if fields is not None and (failed_field := _failed_numeric_field(spec, fields)) is not None:
         return scored(0.0, gate="numeric_field", field=failed_field)
+    if spec.require_committed_answer and fields is not None:
+        for field in spec.answer_fields:
+            if field.criterion and EXPLICIT_DISAVOWAL.match(fields[field.name]):
+                return scored(0.0, gate="answer_commitment", reason="explicit_disavowal", field=field.name)
     if spec.rubric == RUBRIC_LABELS and spec.exact_gate_answers:
         gate_text = candidate if gate_candidate is None else gate_candidate
         for answer in spec.exact_gate_answers:
