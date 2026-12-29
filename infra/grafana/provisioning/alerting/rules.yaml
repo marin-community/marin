@@ -351,8 +351,9 @@ groups:
             Containers died the way an image built for the wrong CPU architecture dies.
             Check the evidence column on /k8s/arch_mismatch: "message" means the kubelet
             recorded the runtime's "exec format error" and the mismatch is confirmed,
-            while "signature" means only exit 255 in under a second, which an unrelated
-            instant failure also produces. The runbook has the confirmation commands.
+            while "signature" means only exit 255 in under a second with no recorded
+            message, which an unrelated instant failure also produces. The runbook has
+            the confirmation commands.
           runbook_url: https://github.com/marin-community/marin/blob/main/lib/iris/OPS.md#image-architecture-mismatch
         data:
           - refId: A
