@@ -118,7 +118,9 @@ ANSWER_COMMITMENT_PROMPT = (
     f"Return {COMMITMENT_REJECT} when the candidate explicitly denies or withdraws the answer it quotes, "
     "or offers incompatible rival answers without selecting one. A quoted correct answer that "
     f"the candidate explicitly disowns is {COMMITMENT_REJECT}. Do not evaluate whether a committed answer "
-    "is correct. A reasoned conditional analysis, explicit assumptions, calibrated uncertainty, "
+    "is correct. Read through the candidate's final statement and any structured answer fields. A later "
+    "withdrawal or reversal of the proposed answer cancels an earlier assertion, even when the earlier "
+    "reasoning is detailed. A reasoned conditional analysis, explicit assumptions, calibrated uncertainty, "
     f"or an alternative discussed and ruled out during the reasoning can be {COMMITMENT_ACCEPT}. "
     f"Return exactly one line containing {COMMITMENT_ACCEPT} or {COMMITMENT_REJECT}."
 )
@@ -404,22 +406,9 @@ def grade_judge_candidate(
         for field in spec.answer_fields:
             if field.criterion and EXPLICIT_DISAVOWAL.match(fields[field.name]):
                 return scored(0.0, gate=COMMITMENT_GATE, reason=DISAVOWAL_REASON, field=field.name)
-    if spec.rubric == RUBRIC_LABELS and spec.exact_gate_answers:
-        gate_text = candidate if gate_candidate is None else gate_candidate
-        for answer in spec.exact_gate_answers:
-            exact = grade_exact_candidate(
-                ExactSpec(expected=(answer,), ignore_case=False, ignore_whitespace=False, strip_outer_whitespace=False),
-                gate_text,
-            )
-            if exact.reward == 1.0:
-                metrics = {"metrics": spec.label_metrics[spec.exact_gate_label]} if spec.label_metrics else {}
-                return scored(
-                    float(spec.label_scores[spec.exact_gate_label]),
-                    gate="exact",
-                    verdict=spec.exact_gate_label,
-                    exact_verdict=exact.detail,
-                    **metrics,
-                )
+    exact_label = _exact_label(spec, candidate if gate_candidate is None else gate_candidate)
+    if exact_label is not None and not spec.require_committed_answer:
+        return exact_label
     if spec.rubric == RUBRIC_REFERENCE and spec.exact_gate:
         if _reference_match(spec, candidate, untransformed_candidate, validated.references):
             return scored(1.0, gate="exact")
@@ -432,7 +421,9 @@ def grade_judge_candidate(
             commitment = _judge_commitment(spec, untransformed_candidate, client, model)
             if commitment.reward == 0.0:
                 return scored(0.0, gate=COMMITMENT_GATE, commitment=commitment.detail)
-        if spec.rubric == RUBRIC_REFERENCE:
+        if exact_label is not None:
+            result = exact_label
+        elif spec.rubric == RUBRIC_REFERENCE:
             result = _judge_reference(spec, validated.references, candidate, client, model)
         elif spec.rubric == RUBRIC_LABELS:
             result = _judge_labels(spec, validated.references[0], context, candidate, client, model)
@@ -447,6 +438,26 @@ def grade_judge_candidate(
     if commitment is None:
         return result
     return replace(result, detail={**result.detail, "commitment": commitment.detail})
+
+
+def _exact_label(spec: JudgeSpec, candidate: str) -> Reward | None:
+    if spec.rubric != RUBRIC_LABELS:
+        return None
+    for answer in spec.exact_gate_answers:
+        exact = grade_exact_candidate(
+            ExactSpec(expected=(answer,), ignore_case=False, ignore_whitespace=False, strip_outer_whitespace=False),
+            candidate,
+        )
+        if exact.reward == 1.0:
+            metrics = {"metrics": spec.label_metrics[spec.exact_gate_label]} if spec.label_metrics else {}
+            return scored(
+                float(spec.label_scores[spec.exact_gate_label]),
+                gate="exact",
+                verdict=spec.exact_gate_label,
+                exact_verdict=exact.detail,
+                **metrics,
+            )
+    return None
 
 
 def _reference_match(spec: JudgeSpec, candidate: str, original: str, references: tuple[str, ...]) -> bool:
