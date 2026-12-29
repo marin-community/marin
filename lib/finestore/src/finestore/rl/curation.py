@@ -207,6 +207,7 @@ class SourceOrigin(StrEnum):
     SHUNZOU05 = "shunzou05"
     SPREADSHEET_RL = "Spreadsheet-RL"
     SWE_REBENCH = "SWE-rebench"
+    SWE_BENCH = "SWE-bench"
     SYNTHLABS = "SynthLabs"
     SYSUSELAB = "SYSUSELab"
     TANKOHA = "Tankoha"

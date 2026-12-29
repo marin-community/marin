@@ -86,6 +86,7 @@ from experiments.post_training.task_curation.datasets.skyrl import math as skyrl
 from experiments.post_training.task_curation.datasets.skyrl import mcq as skyrl_mcq
 from experiments.post_training.task_curation.datasets.skyrl import preference as skyrl_preference
 from experiments.post_training.task_curation.datasets.swe_rebench_v2 import sealed as swe_rebench_sealed
+from experiments.post_training.task_curation.datasets.swesmith import languages as swesmith_languages
 from experiments.post_training.task_curation.datasets.tasktrove import calendar as tasktrove_calendar
 from experiments.post_training.task_curation.datasets.tasktrove import code as tasktrove_code
 from experiments.post_training.task_curation.datasets.tasktrove import identity_following as tasktrove_identity_following
@@ -177,6 +178,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *structeval.sources(),
         *genomeqa.sources(),
         *swe_rebench_sealed.sources(),
+        *swesmith_languages.sources(),
         *terminus_pivot.sources(),
         *terminus_pivot_v2.sources(),
         *openresearcher_retained.sources(),
