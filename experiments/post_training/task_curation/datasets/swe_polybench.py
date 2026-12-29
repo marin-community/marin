@@ -37,6 +37,7 @@ from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.image import TaskResource
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.grader import grader_config
@@ -125,16 +126,15 @@ WORKDIR_RE = re.compile(r"(?m)^\s*WORKDIR\s+(\S+)")
 
 @dataclass(frozen=True)
 class PublishedImage:
-    """One instance's released image: the tag it was published under and its manifest digest."""
+    """One instance's released image, pinned by the manifest digest it was published under."""
 
-    tag: str
     digest: str
 
 
 def _published_images() -> dict[str, PublishedImage]:
     """Read the pinned fixture that [swe_polybench_images](swe_polybench_images.py) resolves in-region."""
     payload = json.loads((HERE / "swe_polybench_images.json").read_text(encoding="utf-8"))
-    return {instance: PublishedImage(tag=entry["tag"], digest=entry["digest"]) for instance, entry in payload.items()}
+    return {instance: PublishedImage(digest=entry["digest"]) for instance, entry in payload.items()}
 
 
 PUBLISHED_IMAGES = _published_images()
@@ -255,7 +255,7 @@ def golden_fix(task: TaskSpec) -> OracleCommand | None:
     return OracleCommand(command=_golden_command(patch, workdir))
 
 
-def _verifier_resources(state: ConversionState) -> tuple:
+def _verifier_resources(state: ConversionState) -> tuple[TaskResource, TaskResource]:
     return (
         inline_resource(GRADE_SCRIPT, (HERE / GRADE_SCRIPT).read_bytes()),
         inline_resource(
@@ -393,7 +393,7 @@ def license_receipt(language: str) -> LicenseReceipt:
 
 
 def read_release(file: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
-    """Yield the release's rows; its quoted patches and Dockerfiles exceed the standard library's CSV field limit."""
+    """Yield the release's rows from its staged CSV."""
     with file.open("rb") as stream:
         table = pacsv.read_csv(
             stream,

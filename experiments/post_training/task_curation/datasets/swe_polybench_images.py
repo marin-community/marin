@@ -21,9 +21,10 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-import pyarrow.csv as pacsv
 from huggingface_hub import hf_hub_download
+from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.importers.harbor.images import resolve_image_digest
+from taskcompendium.pipeline.inputs import ConversionContext
 
 from experiments.post_training.task_curation.datasets.swe_polybench import (
     IMAGE_TAGS,
@@ -31,6 +32,7 @@ from experiments.post_training.task_curation.datasets.swe_polybench import (
     RELEASE_IMAGE,
     REPO,
     REVISION,
+    read_release,
 )
 
 MAX_WORKERS = 32
@@ -59,12 +61,11 @@ def resolve(instance_id: str) -> Published | None:
 
 def main() -> None:
     path = hf_hub_download(repo_id=REPO, filename="test.csv", revision=REVISION, repo_type="dataset")
-    table = pacsv.read_csv(
-        path,
-        read_options=pacsv.ReadOptions(block_size=1 << 25),
-        parse_options=pacsv.ParseOptions(newlines_in_values=True),
-    )
-    rows = [row for row in table.to_pylist() if str(row["language"]) in LANGUAGE_TAG]
+    rows = [
+        row
+        for row in read_release(StoragePath(path), ConversionContext({}, None))
+        if str(row["language"]) in LANGUAGE_TAG
+    ]
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         resolved = [entry for entry in pool.map(resolve, [str(row["instance_id"]) for row in rows]) if entry]
 

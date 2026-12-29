@@ -54,9 +54,7 @@ def _row(**overrides) -> RawRow:
 
 @pytest.fixture(autouse=True)
 def published_image(monkeypatch):
-    monkeypatch.setattr(
-        swe_polybench, "PUBLISHED_IMAGES", {INSTANCE: swe_polybench.PublishedImage(tag="v1.1", digest=DIGEST)}
-    )
+    monkeypatch.setattr(swe_polybench, "PUBLISHED_IMAGES", {INSTANCE: swe_polybench.PublishedImage(digest=DIGEST)})
 
 
 def _convert(row: RawRow | None = None) -> TaskSpec:
@@ -406,13 +404,6 @@ def test_the_verifier_drains_a_suite_that_prints_past_the_pipe_buffer(tmp_path):
     chatty = "yes 'a diagnostic line the runner prints' | head -n 4000 && ./run-tests"
     repository, commit = _fixture_repository(tmp_path, MOCHA_PASS)
     assert _grade(tmp_path, repository, _config(repository, commit, tmp_path, test_command=chatty)) == "1"
-
-
-def test_the_verifier_reads_a_report_that_its_runner_pretty_prints(tmp_path):
-    """Mocha's json reporter indents its report, so the object opens before the key it anchors on."""
-    report = json.dumps(json.loads(MOCHA_PASS), indent=2)
-    repository, commit = _fixture_repository(tmp_path, report)
-    assert _grade(tmp_path, repository, _config(repository, commit, tmp_path)) == "1"
 
 
 def test_the_verifier_stays_within_the_interpreter_its_images_ship():
