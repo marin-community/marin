@@ -81,6 +81,7 @@ class _Family(StrEnum):
     PLACEHOLDERS = "placeholders"
     LETTERS = "letters"
     LETTER = "letter"
+    LETTER_SUBSTRING = "letter_substring"
     KEYWORD = "keyword"
     CAPITAL_WORDS = "capital_words"
     CAPITAL_REGEX_WORDS = "capital_regex_words"
@@ -284,7 +285,7 @@ def _counts(constraints: Iterable[Constraint]) -> Iterator[_Count]:
         elif name == ifeval_ids.OPEN_INSTRUCT_LETTER_FREQUENCY:
             letter = params.get("letter")
             if isinstance(letter, str) and len(letter) == 1:
-                yield from _exact(constraint, _Metric(_Family.LETTER, letter.lower()), params.get("N"))
+                yield from _exact(constraint, _Metric(_Family.LETTER_SUBSTRING, letter.lower()), params.get("N"))
         elif name == ifeval_ids.KEYWORD_FREQUENCY:
             keyword = params.get("keyword")
             if isinstance(keyword, str):

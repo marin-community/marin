@@ -78,6 +78,15 @@ def test_letter_and_keyword_counts_conflict():
     assert kinds(frequency, Constraint(ifeval_ids.KEYWORD_EXISTENCE, {"keywords": ["sea"]})) == []
 
 
+def test_open_instruct_letter_counts_stay_separate_from_keyword_letter_counts():
+    # The two checks lowercase the text before counting: one compares each lowercased character, the other
+    # counts occurrences of the lowercased letter as a substring, which can differ for a multi-character
+    # lowercase mapping.
+    keyword = Constraint(ifeval_ids.LETTER_FREQUENCY, {"letter": "z", "let_relation": "less than", "let_frequency": 1})
+    open_instruct = Constraint(ifeval_ids.OPEN_INSTRUCT_LETTER_FREQUENCY, {"letter": "z", "N": 3})
+    assert kinds(keyword, open_instruct) == []
+
+
 def test_response_part_counts_conflict():
     copies = Constraint(ifeval_ids.COPYING_MULTIPLE, {"prompt_to_repeat": "hello", "N": 3})
     assert kinds(copies, Constraint(ifeval_ids.TWO_RESPONSES, {})) == [ContradictionKind.CONFLICTING_COUNTS]
