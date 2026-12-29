@@ -87,7 +87,7 @@ def test_proofbench_requires_the_same_reward_labels_and_instructions() -> None:
 def test_proof_draft_uses_shared_rubric_and_keeps_item_evidence() -> None:
     question = "Prove that any sum of two even integers is even."
     reference = "Let a = 2m and b = 2n. Then a + b = 2(m + n), with m + n an integer."
-    draft = JudgeSpec(question=question, references=(reference,), label_scores={"GAP": 0.4}, rubric="labels")
+    draft = replace(canonical_proof_spec(question, reference), label_scores={"COMPLETE": 1.0, "GAP": 0.4})
     task = arithmetic_task(grader=verifyit_package(draft).grader)
     canonical = prepare_proof_draft(task)
     assert canonical.grader == verifyit_package(canonical_proof_spec(question, reference)).grader

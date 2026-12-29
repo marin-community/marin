@@ -44,7 +44,7 @@ from taskforge.harness.tools.files import ReadFileTool, WriteFileTool
 from taskforge.harness.tools.finish import FinishTool
 from taskforge.harness.tools.grade import GradeTool
 from taskforge.harness.tools.shell import ShellTool
-from taskforge.harness.tools.submit import SubmitTool
+from taskforge.harness.tools.submit import SubmissionDraft, SubmitTool
 from taskforge.harness.tools.validate import ValidateRequest, ValidateTool
 from taskforge.harness.tools.web import WebFetchTool, WebSearchTool
 from taskforge.llm.policy import LLMPolicy
@@ -400,10 +400,11 @@ async def test_candidate_files_without_task_machine_return_feedback(name: str) -
     await ctx.emit(WriteFile(PurePosixPath("/workspace/controls.json"), CONTROLS.dump_json(controls)))
     await ctx.emit(WriteFile(PurePosixPath("/workspace/answer"), b"12"))
     settings = LoweringSettings(machine_runtime(), rollout_limits())
+    draft = SubmissionDraft("/workspace/task.json", "/workspace/controls.json", accept)
     tools: dict[str, Tool[object]] = {
         "grade": GradeTool("/workspace/task.json", ShellboxContext(), settings),
-        "submit": SubmitTool(accept, "/workspace/task.json", "/workspace/controls.json"),
-        "validate": ValidateTool(accept, "/workspace/task.json", "/workspace/controls.json"),
+        "submit": SubmitTool(draft),
+        "validate": ValidateTool(draft),
     }
     args: dict[str, dict[str, object]] = {
         "grade": {"reply": "12", "files": ["/workspace/answer"]},

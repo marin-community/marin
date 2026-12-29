@@ -8,12 +8,12 @@ from types import MappingProxyType
 
 from shellbox.context import ShellboxContext
 
-from taskforge.harness.protocol import DraftPreparation, Tool
+from taskforge.harness.protocol import Tool
 from taskforge.harness.tools.files import ReadFileTool, WriteFileTool
 from taskforge.harness.tools.finish import FinishTool
 from taskforge.harness.tools.grade import GradeTool
 from taskforge.harness.tools.shell import ShellTool
-from taskforge.harness.tools.submit import Gate, SubmitTool
+from taskforge.harness.tools.submit import SubmissionDraft, SubmitTool
 from taskforge.harness.tools.web import WebFetchTool, WebSearchTool
 from taskforge.lowering import LoweringSettings
 from taskforge.policy import Policy
@@ -21,20 +21,17 @@ from taskforge.policy import Policy
 
 def standard_tools(
     *,
-    task_path: str,
-    controls_path: str,
+    draft: SubmissionDraft,
     policy: Policy,
     machines: ShellboxContext,
     settings: LoweringSettings,
-    gate: Gate,
-    prepare_task: DraftPreparation | None,
 ) -> Mapping[str, Tool[object]]:
     tools: tuple[Tool[object], ...] = (
         ShellTool(policy.setting("solver.command_timeout", float), policy.setting("solver.tool_timeout", float)),
         ReadFileTool(),
         WriteFileTool(),
-        GradeTool(task_path, machines, settings, prepare_task),
-        SubmitTool(gate, task_path, controls_path, prepare_task),
+        GradeTool(draft.task_path, machines, settings, draft.prepare_task),
+        SubmitTool(draft),
         FinishTool(),
         WebSearchTool(),
         WebFetchTool(),

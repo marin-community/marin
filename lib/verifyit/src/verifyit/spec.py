@@ -440,9 +440,9 @@ class JudgeField:
 class JudgeSpec:
     """An LLM judge over the answer file.
 
-    ``candidate_steps`` rewrite the answer, in order, before the constraints, the exact gates and
-    the prompt, for every rubric. ``constraints`` are IFEval checks that must all pass before the
-    judge is consulted.
+    ``candidate_steps`` rewrite the answer in order before constraints and rubric grading.
+    The commitment and single-answer checks, and the reference exact gate when either check is
+    enabled, read the original reply. ``constraints`` must all pass before the judge is consulted.
 
     Rubric ``reference`` asks whether the answer matches any of ``references``, after an exact gate
     that scores verbatim matches 1 without a model call. Rubric ``checklist`` asks one yes/no

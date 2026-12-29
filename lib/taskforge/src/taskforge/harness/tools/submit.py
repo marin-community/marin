@@ -19,20 +19,26 @@ from taskforge.resources.env import ReadFile
 type Gate = Callable[[Submission], tuple[str, ...]]
 
 
-async def read_submission(
-    ctx: Context, task_path: str, controls_path: str, notes: str, gate: Gate, prepare_task: DraftPreparation | None
-) -> Submission | ToolResult:
-    try:
-        task = TaskSpec.model_validate_json(await ctx.emit(ReadFile(PurePosixPath(task_path))))
-        if prepare_task is not None:
-            task = prepare_task(task)
-        controls = CONTROLS.validate_json(await ctx.emit(ReadFile(PurePosixPath(controls_path))))
-        check_candidates(task, tuple(control.candidate for control in controls))
-    except (ValueError, *FILE_ERRORS) as error:
-        return ToolResult(f"Invalid draft: {error}")
-    submission = Submission(task, controls, notes)
-    findings = gate(submission)
-    return ToolResult("\n".join(findings)) if findings else submission
+@dataclass(frozen=True, slots=True)
+class SubmissionDraft:
+    task_path: str
+    controls_path: str
+    gate: Gate
+    prepare_task: DraftPreparation | None = None
+
+    async def read(self, ctx: Context, notes: str) -> Submission | ToolResult:
+        """Load and check the current draft used by both author tools."""
+        try:
+            task = TaskSpec.model_validate_json(await ctx.emit(ReadFile(PurePosixPath(self.task_path))))
+            if self.prepare_task is not None:
+                task = self.prepare_task(task)
+            controls = CONTROLS.validate_json(await ctx.emit(ReadFile(PurePosixPath(self.controls_path))))
+            check_candidates(task, tuple(control.candidate for control in controls))
+        except (ValueError, *FILE_ERRORS) as error:
+            return ToolResult(f"Invalid draft: {error}")
+        submission = Submission(task, controls, notes)
+        findings = self.gate(submission)
+        return ToolResult("\n".join(findings)) if findings else submission
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,15 +48,12 @@ class SubmitArgs:
 
 @dataclass(frozen=True, slots=True)
 class SubmitTool(ValidatedTool[SubmitArgs]):
-    gate: Gate
-    task_path: str
-    controls_path: str
-    prepare_task: DraftPreparation | None = None
+    draft: SubmissionDraft
     name = "submit"
     description = "Submit the task JSON and controls JSON after validation."
     args_type = SubmitArgs
 
     @override
     async def run(self, ctx: Context, args: SubmitArgs) -> ToolResult | SubmitRequest:
-        result = await read_submission(ctx, self.task_path, self.controls_path, args.notes, self.gate, self.prepare_task)
+        result = await self.draft.read(ctx, args.notes)
         return result if isinstance(result, ToolResult) else SubmitRequest(result)

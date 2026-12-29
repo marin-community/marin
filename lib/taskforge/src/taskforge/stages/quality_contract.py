@@ -28,6 +28,7 @@ from taskforge.model.quality import QualityFinding, QualityProfile
 QUALITY_PROFILE = "quality.profile"
 ENFORCE_QUALITY = "quality.enforce"
 SCRIPT_NETWORK_ACCESS = "script_network_access"
+# The opt-in proof profile selects one contracted four-label scale for generated proof tasks.
 PROOF_SCORES: Mapping[str, float] = MappingProxyType(
     {
         "COMPLETE": 1.0,
