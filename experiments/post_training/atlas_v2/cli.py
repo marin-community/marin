@@ -519,13 +519,17 @@ def _drift_report_dsn(dsn: str | None) -> str:
         raise click.UsageError(f"pass --dsn or provide the {ATLAS_DSN_SECRET} secret: {error}") from error
 
 
-def _write_report_json(output_uri: str, payload: dict[str, Any]) -> str:
-    """Write one immutable JSON report object and return its URI."""
+def _require_report_uri(output_uri: str) -> None:
     if not output_uri.startswith(DRIFT_REPORT_URI_PREFIXES):
         raise click.BadParameter(
             "requires an s3://, gs://, or r2:// URI",
             param_hint="--output-uri",
         )
+
+
+def _write_report_json(output_uri: str, payload: dict[str, Any]) -> str:
+    """Write one immutable JSON report object and return its URI."""
+    _require_report_uri(output_uri)
     store = open_object_store(output_uri)
     written_uri, _sha256 = store.write_bytes_immutable(
         output_uri,
@@ -563,8 +567,10 @@ def drift_report_cmd(
 ) -> None:
     """Report spec drift against stored registry digests without revoking stages or writing rows."""
     git_sha = _drift_report_commit_sha(commit_sha)
-    specs = load_checkout_sources(spec_commit_sha=git_sha, source_ids=source_ids or None)
+    if output_uri is not None:
+        _require_report_uri(output_uri)
     db = _open_existing_db(_drift_report_dsn(dsn))
+    specs = load_checkout_sources(spec_commit_sha=git_sha, source_ids=source_ids or None)
     report = detect_spec_drift(db=db, specs=specs, git_commit_sha=git_sha)
     payload = report.to_dict()
     report_uri = _write_report_json(output_uri, payload) if output_uri is not None else None
