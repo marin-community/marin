@@ -94,3 +94,32 @@ def test_archive_resume_takes_precedence_over_a_partial_pack(tmp_path):
     assert "resume" in queue.receipt_ids()
     next_claim = queue.claim_next(owner="replacement")
     assert next_claim is not None and next_claim.shard_id == "fresh"
+
+
+def test_partial_receipt_overrides_imported_output_until_completion(tmp_path):
+    completed_root = tmp_path / "rollouts"
+    completed_root.mkdir()
+    (completed_root / "imported.parquet").touch()
+    queue = TeacherQueue(str(tmp_path), "teacher")
+    queue.publish(
+        [
+            {"shard_id": "partial", "task_keys": ["first", "second"]},
+            {"shard_id": "imported", "task_keys": ["imported"]},
+        ],
+        release="release-v1",
+        source="base.parquet",
+        completed_root=str(completed_root),
+    )
+    partial_output = completed_root / "partial.parquet"
+    claim = queue.claim_next(owner="first")
+    assert claim is not None and claim.shard_id == "partial"
+    partial_output.touch()
+    queue.complete(claim, rollout_parquet=str(partial_output), rows_written=1, region="cw-rno2a", state="partial")
+
+    report = queue.report()
+    assert (report.done, report.unclaimed) == (1, 1)
+    retry = queue.claim_next(owner="second")
+    assert retry is not None and retry.shard_id == "partial"
+    queue.complete(retry, rollout_parquet=str(partial_output), rows_written=2, region="cw-rno2a")
+    assert queue.report().done == 2
+    assert queue.claim_next(owner="third") is None

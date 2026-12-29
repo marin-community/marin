@@ -359,7 +359,8 @@ class TeacherQueue:
 
     def _done_ids(self, partial: _PartialState, snapshots: dict[str, set[str]] | None = None) -> set[str]:
         exhausted = {shard_id for shard_id, count in partial.attempts.items() if count >= MAX_SHARD_ATTEMPTS}
-        return self.receipt_ids() | (self._completed_ids(snapshots) - partial.archive_resumes) | exhausted
+        imported = self._completed_ids(snapshots) - partial.archive_resumes - partial.attempts.keys()
+        return self.receipt_ids() | imported | exhausted
 
     def _finished_since_snapshot(self, shard_id: str) -> bool:
         """Check a single completion receipt again after acquiring a claim."""
