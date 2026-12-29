@@ -32,6 +32,7 @@ from taskforge.stages.quality import CANONICAL_REPLY, field_leaks, visible_check
 from taskforge.stages.quality_contract import (
     canonical_proof_spec,
     grader_contract_findings,
+    prepare_proof_draft,
     proof_grader_issues,
     script_source_issue,
 )
@@ -81,6 +82,21 @@ def test_proofbench_requires_the_same_reward_labels_and_instructions() -> None:
     altered = replace(spec, system_prompt="Reward any proof that mentions the expected method.")
     task = arithmetic_task(grader=verifyit_package(altered).grader)
     assert proof_grader_issues(task) == ("proof_grader_not_canonical",)
+
+
+def test_proof_draft_uses_shared_rubric_and_keeps_item_evidence() -> None:
+    question = "Prove that any sum of two even integers is even."
+    reference = "Let a = 2m and b = 2n. Then a + b = 2(m + n), with m + n an integer."
+    draft = JudgeSpec(question=question, references=(reference,), label_scores={"GAP": 0.4}, rubric="labels")
+    task = arithmetic_task(grader=verifyit_package(draft).grader)
+    canonical = prepare_proof_draft(task)
+    assert canonical.grader == verifyit_package(canonical_proof_spec(question, reference)).grader
+    assert canonical.context == task.context
+    assert not grader_contract_findings(canonical, QualityProfile.PROOF, verifyit_modes=("judge",))
+    bespoke = task.model_copy(update={"grader": ScriptGrader(argv=("test",), placement=AgentMachine())})
+    assert prepare_proof_draft(bespoke) == bespoke
+    remote = arithmetic_task(grader=verifyit_package(replace(draft, model="agent-selected-judge")).grader)
+    assert prepare_proof_draft(remote) == remote
 
 
 def test_closed_form_requires_a_declared_verifier_and_scripts_cannot_call_remote_judges() -> None:
@@ -214,25 +230,26 @@ def test_verifyit_script_exception_requires_documented_standard_and_declarative_
     ] == ["verifyit_mode_required"]
 
 
-async def test_truncated_canonical_proof_rejects_any_positive_reward() -> None:
+async def test_proof_replay_rejects_partial_credit_for_both_controls() -> None:
     proof = "First derive the lemma, then apply it in both cases and reach the claim."
     task = arithmetic_task(
         grader=verifyit_package(canonical_proof_spec("Prove the claim.", proof)).grader,
         answer_format=PlainText(),
     )
-    (probe,) = contract_probes(task, QualityProfile.PROOF)
-    assert probe.name == "truncated_proof"
-    assert proof.startswith(probe.reply) and "reach the claim" not in probe.reply
+    complete, truncated = contract_probes(task, QualityProfile.PROOF)
+    assert complete.name == "complete_proof" and complete.reply == proof
+    assert truncated.name == "truncated_proof"
+    assert proof.startswith(truncated.reply) and "reach the claim" not in truncated.reply
     ctx = Context(log=EventLog())
 
     async def grader(event: GradeCandidate) -> GradeResult:
-        assert event.candidate.reply == probe.reply
-        return GradeResult(Outcome.GRADED, 0.001)
+        return GradeResult(Outcome.GRADED, 0.5 if event.candidate.reply == proof else 0.001)
 
     ctx.handle(GradeCandidate, grader)
-    result = await replay_one(ctx, rollout_spec(task), probe)
+    for probe in (complete, truncated):
+        result = await replay_one(ctx, rollout_spec(task), probe)
+        assert result.status is QualityStatus.FAIL
     await ctx.drain()
-    assert result.status is QualityStatus.FAIL
 
 
 def test_physics_judge_probes_keep_named_negations_and_rotations() -> None:

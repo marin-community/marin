@@ -126,6 +126,7 @@ def scalar_reply(reply: str) -> str | None:
 
 
 CONCISE_CORRECT = "concise_correct"
+COMPLETE_PROOF = "complete_proof"
 
 
 def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
@@ -140,11 +141,14 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
     except UnicodeDecodeError:
         return ()
     if isinstance(spec, JudgeSpec) and proof_judge:
-        proof = next(iter(spec.references), "") or reply
+        proof = reply or next(iter(spec.references), "")
         if not proof:
             return ()
         cut = proof[: max(1, len(proof) // 3)]
-        return (GraderProbe("truncated_proof", formatted(task, cut), ProbeExpectation.STRICT_ZERO),)
+        return (
+            GraderProbe(COMPLETE_PROOF, formatted(task, proof), ProbeExpectation.FULL),
+            GraderProbe("truncated_proof", formatted(task, cut), ProbeExpectation.STRICT_ZERO),
+        )
     if not reply:
         if not isinstance(spec, MathSpec):
             return ()

@@ -46,6 +46,7 @@ from taskforge.lowering import (
     rollout_engine,
 )
 from taskforge.model.content_hash import digest
+from taskforge.model.quality import QualityProfile
 from taskforge.model.review import BandOutcome, BandRules, Budget
 from taskforge.model.workpiece import Submission
 from taskforge.policy import Policy, load_policy, resolution_lines
@@ -61,6 +62,7 @@ from taskforge.resources.provider import WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
+from taskforge.stages.quality_contract import QUALITY_PROFILE, prepare_proof_draft
 from taskforge.stages.rules import default_review
 
 
@@ -217,6 +219,7 @@ def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> Taskfor
     settings = lowering_settings(policy)
     sampling = policy_sampling(policy)
     gate = partial(submit_gate, settings=settings, machines=machines)
+    prepare_task = prepare_proof_draft if policy.setting(QUALITY_PROFILE, str) == QualityProfile.PROOF else None
     author = AgenticHarness(
         prompt_limit(policy),
         sampling,
@@ -242,12 +245,13 @@ def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> Taskfor
             machines=machines,
             settings=settings,
             gate=gate,
+            prepare_task=prepare_task,
         )
     }
     if arm == "T":
         tools["author"] = {
             **tools["author"],
-            "validate": ValidateTool(gate, task_path, controls_path),
+            "validate": ValidateTool(gate, task_path, controls_path, prepare_task),
         }
     tools.update(
         {

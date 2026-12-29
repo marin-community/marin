@@ -20,9 +20,9 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements, PlainText
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
-from verifyit.spec import NumericSpec
+from verifyit.spec import JudgeSpec, NumericSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.events import Resolved
@@ -34,6 +34,7 @@ from taskforge.harness.protocol import (
     ReturnRequest,
     Stopped,
     StopReason,
+    SubmitRequest,
     Submitted,
     Tool,
     ToolResult,
@@ -51,7 +52,8 @@ from taskforge.lowering import LoweringSettings, requirements, rollout_engine
 from taskforge.model.controls import CONTROLS, Candidate, Control, ControlKind, RewardBand
 from taskforge.model.llm import Completion, FinishReason, Message, Role, ToolCall, Usage
 from taskforge.model.workpiece import Conversation, Submission
-from taskforge.policy import GRADER_BASE_IMAGE
+from taskforge.policy import GRADER_BASE_IMAGE, load_policy
+from taskforge.policy.defaults import DEFAULTS_DIR
 from taskforge.resources.env import (
     CommandResult,
     FakeCommand,
@@ -70,6 +72,8 @@ from taskforge.resources.inference import FakeInference
 from taskforge.resources.rollouts import Engine
 from taskforge.resources.web import FakeWeb, ParallelWeb, WebFetch, WebSearch, fetch, search
 from taskforge.stages.author import install_env
+from taskforge.stages.quality_contract import canonical_proof_spec
+from taskforge.wiring import build_config
 
 pytestmark = pytest.mark.asyncio
 
@@ -410,6 +414,32 @@ async def test_candidate_files_without_task_machine_return_feedback(name: str) -
     result = await tools[name](ctx, args[name])
     await ctx.drain()
     assert isinstance(result, ToolResult) and "Candidate files require a task machine" in result.content
+
+
+async def test_proof_author_tools_publish_the_canonical_grader() -> None:
+    question = "Prove any sum of two even integers is even."
+    proof = "If a = 2m and b = 2n for integers m and n, then a + b = 2(m + n)."
+    task = arithmetic_task(
+        grader=verifyit_package(JudgeSpec(question=question, references=(proof,))).grader,
+        answer_format=PlainText(),
+    )
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    await ctx.emit(WriteFile(PurePosixPath("/workspace/task.json"), task.model_dump_json().encode()))
+    controls = (Control(Candidate(proof), RewardBand(Outcome.GRADED, reward_min=1), ControlKind.POSITIVE),)
+    await ctx.emit(WriteFile(PurePosixPath("/workspace/controls.json"), CONTROLS.dump_json(controls)))
+    policy = load_policy(DEFAULTS_DIR).overlaid(
+        {"judge.model": "fixture-judge", "quality.profile": "proof", "quality.verifyit_modes": ("judge",)}
+    )
+    tools = build_config(policy, "T", ShellboxContext()).tools["author"]
+    result = await tools["submit"](ctx, {})
+    validated = await tools["validate"](ctx, {})
+    await ctx.drain()
+    assert isinstance(result, SubmitRequest)
+    assert isinstance(validated, ReturnRequest) and isinstance(validated.payload, ValidateRequest)
+    assert result.submission == validated.payload.submission
+    assert result.submission.task.grader == verifyit_package(canonical_proof_spec(question, proof)).grader
+    assert result.submission.controls == controls
 
 
 @pytest.mark.parametrize("overflow", ["provider", "prompt", "reply", "tool"])

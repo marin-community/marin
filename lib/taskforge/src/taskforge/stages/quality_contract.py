@@ -8,6 +8,7 @@ import re
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     PlainText,
     ScriptGrader,
@@ -94,6 +95,18 @@ def proof_grader_issues(task: TaskSpec) -> tuple[str, ...]:
     ):
         return ("proof_grader_not_canonical",)
     return ()
+
+
+def prepare_proof_draft(task: TaskSpec) -> TaskSpec:
+    """Build the proof verifier from the draft's authored claim and private reference."""
+    grader = task.grader
+    if not isinstance(grader, VerifyitGrader) or (judge := judge_spec(grader)) is None or judge.model:
+        return task
+    if len(judge.references) != 1 or not judge.references[0].strip() or not judge.question.strip():
+        return task
+    spec = canonical_proof_spec(judge.question, judge.references[0], judge.criteria)
+    canonical = verifyit_package(spec, placement=grader.placement).grader
+    return task.model_copy(update={"grader": canonical})
 
 
 def uses_script(task: TaskSpec) -> bool:
