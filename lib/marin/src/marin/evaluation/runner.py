@@ -44,7 +44,7 @@ from iris.client.client import Job, iris_ctx
 from iris.rpc.proto_display import job_state_friendly
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
-from rigging.secrets import SecretSpec, get_secret, resolve_secret_spec
+from rigging.secrets import SecretSpec, get_secret, resolve_optional_secret_spec
 from rigging.timing import retry_with_backoff
 
 from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
@@ -620,6 +620,26 @@ def run_evaluation_step(
     return {"record_path": path}
 
 
+def resolved_evaluation_secrets(secret_env: Mapping[str, SecretSpec]) -> dict[str, str]:
+    """Read each declared credential by name, falling back to its ordered secret spec.
+
+    An evaluation names credentials the job is expected to mount; a judge key is configured as a
+    spec such as ``secret:TOGETHER_API_KEY`` instead, which resolves through OpenBao or the
+    environment when the mount holds no file of that exact name. A credential no source holds is
+    left unset, so a step that never reads it cannot fail the batch; a source that is configured
+    but unreadable still raises rather than leaving the key silently empty.
+    """
+    values: dict[str, str] = {}
+    for name, spec in secret_env.items():
+        value = get_secret(name)
+        if value is None:
+            resolved = resolve_optional_secret_spec(spec)
+            value = resolved.value if resolved is not None else None
+        if value:
+            values[name] = value
+    return values
+
+
 def run_evaluation_steps(
     batch: EvaluationBatch,
     build_steps: Callable[[EvaluationStep], tuple[StepSpec, ...]],
@@ -636,15 +656,7 @@ def run_evaluation_steps(
 
     orchestrator_job_id = str(iris_ctx().job_id)
     runtime_env = env_vars_from_keys(EVAL_RUNTIME_ENV_KEYS)
-    secret_values: dict[str, str] = {}
-    for name, spec in batch.secret_env.items():
-        value = get_secret(name)
-        if value is None:
-            value = resolve_secret_spec(spec).value
-        if value:
-            secret_values[name] = value
-    evaluation_env = {**runtime_env, **secret_values}
-
+    evaluation_env = {**runtime_env, **resolved_evaluation_secrets(batch.secret_env)}
     # Start every pending step immediately so StepRunner acquires all StatusFile leases before
     # inference sessions open, while bounding concurrent evaluation work to batch.max_concurrent.
     ready = threading.Event()

@@ -51,6 +51,7 @@ from marin.evaluation.runner import (
     InferenceBackendFinished,
     LaunchProvenance,
     SubmittedEvaluation,
+    resolved_evaluation_secrets,
     run_with_inference_recovery,
 )
 from marin.evaluation.serving_config import inference_config_for_model
@@ -1740,3 +1741,16 @@ def test_inference_readiness_retries_missing_registration_but_preserves_access_e
             session.wait_until_ready()
         assert raised.value.code == Code.PERMISSION_DENIED
         assert not probed
+
+
+def test_declared_secrets_fall_back_to_their_spec_and_tolerate_an_absent_optional_key(monkeypatch):
+    monkeypatch.setenv("MARIN_TEST_JUDGE_SECRET", "judge-key")
+
+    values = resolved_evaluation_secrets(
+        {
+            "MARIN_TEST_JUDGE_KEY": ("env:MARIN_TEST_JUDGE_SECRET",),
+            "MARIN_TEST_ABSENT_KEY": ("secret:MARIN_TEST_ABSENT_SECRET",),
+        }
+    )
+
+    assert values == {"MARIN_TEST_JUDGE_KEY": "judge-key"}
