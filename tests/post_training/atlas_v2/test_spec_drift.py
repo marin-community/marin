@@ -18,11 +18,14 @@ from experiments.post_training.atlas_v2.adapters.source_specs import convert_rl_
 from experiments.post_training.atlas_v2.cli import cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
+    PER_SOURCE_STAGES,
+    ConverterSpec,
     EnvSpec,
     ExecutionMode,
     QcTier,
     RegistryDigests,
     RLSource,
+    SourceFormat,
     SourceStatus,
     StageModes,
     StageName,
@@ -31,6 +34,7 @@ from experiments.post_training.atlas_v2.stages.spec_sync import (
     DigestDriftKind,
     SpecDriftReport,
     detect_spec_drift,
+    run_spec_sync,
 )
 from experiments.post_training.task_curation.sources import all_sources
 from tests.post_training.atlas_v2.support import make_source
@@ -38,6 +42,22 @@ from tests.post_training.atlas_v2.support import make_source
 COMMIT_SHA = "1" * 40
 DETECTED_AT = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 THOUGHTCRIME_SOURCE_ID = "Marin:thoughtcrime"
+
+# One variant per field of `ConverterSpec`, all differing from the digest `make_source` declares.
+CONVERTER_CHANGES = [
+    pytest.param(ConverterSpec(name="jsonl_renamed", source_format=SourceFormat.JSONL, version="v1"), id="name"),
+    pytest.param(ConverterSpec(name="jsonl_default", source_format=SourceFormat.JSONL, version="v2"), id="version"),
+    pytest.param(ConverterSpec(name="jsonl_default", source_format=SourceFormat.PARQUET, version="v1"), id="format"),
+    pytest.param(
+        ConverterSpec(
+            name="jsonl_default",
+            source_format=SourceFormat.JSONL,
+            version="v1",
+            config={"callable": "pkg:convert"},
+        ),
+        id="config",
+    ),
+]
 
 
 def _register(
@@ -75,21 +95,22 @@ def _db_state(db: LocalAtlasDb, source_ids: Sequence[str]) -> dict[str, Any]:
     }
 
 
-def _seed_receipt(db: LocalAtlasDb, source_id: str) -> None:
+def _seed_receipts(db: LocalAtlasDb, source_id: str, stages: Sequence[StageName] = PER_SOURCE_STAGES) -> None:
     with db.transaction() as tx:
-        tx.insert_stage_receipt(
-            source_id=source_id,
-            stage=StageName.LICENSE_CHECK,
-            stage_commit_sha=COMMIT_SHA,
-            input_pin={},
-            output_ref={"disposition": "permit"},
-        )
+        for stage in stages:
+            tx.insert_stage_receipt(
+                source_id=source_id,
+                stage=stage,
+                stage_commit_sha=COMMIT_SHA,
+                input_pin={},
+                output_ref={"disposition": "pass"},
+            )
 
 
 def test_unchanged_digests_report_no_drift_and_write_nothing(atlas_db: LocalAtlasDb) -> None:
     source = make_source(source_id="demo/steady")
     _register(atlas_db, source)
-    _seed_receipt(atlas_db, source.source_id)
+    _seed_receipts(atlas_db, source.source_id)
     before = _db_state(atlas_db, [source.source_id])
 
     report = _detect(atlas_db, [source])
@@ -113,13 +134,6 @@ def test_unchanged_digests_report_no_drift_and_write_nothing(atlas_db: LocalAtla
             "upstream_digest",
             (StageName.LICENSE_CHECK,),
             id="upstream-pin",
-        ),
-        pytest.param(
-            {"converter_version": "v1"},
-            {"converter_version": "v2"},
-            "converter_digest",
-            (StageName.CONVERT,),
-            id="converter",
         ),
         pytest.param(
             {"env_spec": EnvSpec(name="sandbox", version="v1")},
@@ -163,7 +177,7 @@ def test_changed_component_reports_old_new_digest_and_affected_stages(
     declared_source = make_source(source_id=source_id, **declared)
     stored_digests = stored_source.component_digests()
     _register(atlas_db, stored_source, digests=stored_digests)
-    _seed_receipt(atlas_db, source_id)
+    _seed_receipts(atlas_db, source_id)
     before = _db_state(atlas_db, [source_id])
 
     report = _detect(atlas_db, [declared_source])
@@ -183,10 +197,116 @@ def test_changed_component_reports_old_new_digest_and_affected_stages(
     assert _db_state(atlas_db, [source_id]) == before
 
 
+@pytest.mark.parametrize("converter", CONVERTER_CHANGES)
+def test_converter_change_reports_no_drift_and_leaves_the_catalog_untouched(
+    atlas_db: LocalAtlasDb,
+    converter: ConverterSpec,
+) -> None:
+    source_id = "demo/converter-moved"
+    stored_source = make_source(source_id=source_id)
+    declared_source = replace(stored_source, converter=converter)
+    assert stored_source.converter.digest() != declared_source.converter.digest()
+    _register(atlas_db, stored_source)
+    _seed_receipts(atlas_db, source_id)
+    before = _db_state(atlas_db, [source_id])
+
+    report = _detect(atlas_db, [declared_source])
+
+    assert report.has_drift is False
+    assert report.source_drifts == ()
+    assert report.new_sources == ()
+    assert report.undeclared_sources == ()
+    assert _db_state(atlas_db, [source_id]) == before
+
+
+@pytest.mark.parametrize("converter", CONVERTER_CHANGES)
+def test_converter_change_revokes_no_stage_and_writes_nothing(
+    atlas_db: LocalAtlasDb,
+    converter: ConverterSpec,
+) -> None:
+    source_id = "demo/converter-moved"
+    stored_source = make_source(source_id=source_id)
+    declared_source = replace(stored_source, converter=converter)
+    assert stored_source.converter.digest() != declared_source.converter.digest()
+    _register(atlas_db, stored_source)
+    _seed_receipts(atlas_db, source_id)
+    before = _db_state(atlas_db, [source_id])
+
+    events = run_spec_sync(atlas_db, [declared_source], git_commit_sha="2" * 40, on_main=True)
+
+    assert events == []
+    assert set(atlas_db.get_valid_receipts(source_id)) == set(PER_SOURCE_STAGES)
+    assert _db_state(atlas_db, [source_id]) == before
+
+
+@pytest.mark.parametrize(
+    ("stored", "declared", "revoked_stages"),
+    [
+        pytest.param(
+            {"revision": "a" * 40},
+            {"revision": "b" * 40},
+            (
+                StageName.LICENSE_CHECK,
+                StageName.ARCHIVE,
+                StageName.CONVERT,
+                StageName.DEDUP,
+                StageName.BUILD_ENV,
+                StageName.RUNTIME_CHECK,
+                StageName.QC_REVIEW,
+                StageName.DECONTAMINATE,
+                StageName.COMMIT_DB,
+            ),
+            id="upstream-pin",
+        ),
+        pytest.param(
+            {"env_spec": EnvSpec(name="sandbox", version="v1")},
+            {"env_spec": EnvSpec(name="sandbox", version="v2")},
+            (
+                StageName.BUILD_ENV,
+                StageName.RUNTIME_CHECK,
+                StageName.QC_REVIEW,
+                StageName.DECONTAMINATE,
+                StageName.COMMIT_DB,
+            ),
+            id="env-spec",
+        ),
+        pytest.param(
+            {"grader_version": "v1"},
+            {"grader_version": "v2"},
+            (StageName.RUNTIME_CHECK, StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB),
+            id="grader",
+        ),
+        pytest.param(
+            {"modes": StageModes()},
+            {"modes": StageModes(qc_tier=QcTier.FULL)},
+            (StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB),
+            id="modes-qc-tier",
+        ),
+    ],
+)
+def test_remaining_components_still_revoke_their_stages(
+    atlas_db: LocalAtlasDb,
+    stored: dict[str, Any],
+    declared: dict[str, Any],
+    revoked_stages: tuple[StageName, ...],
+) -> None:
+    source_id = "demo/still-drifts"
+    stored_source = make_source(source_id=source_id, **stored)
+    declared_source = make_source(source_id=source_id, **declared)
+    _register(atlas_db, stored_source)
+    _seed_receipts(atlas_db, source_id)
+
+    events = run_spec_sync(atlas_db, [declared_source], git_commit_sha="2" * 40, on_main=True)
+
+    assert len(events) == 1
+    assert set(events[0].revoked_stages) == set(revoked_stages)
+    assert set(atlas_db.get_valid_receipts(source_id)) == set(PER_SOURCE_STAGES) - set(revoked_stages)
+
+
 def test_unstamped_registry_row_reports_uninitialized_digests_not_drift(atlas_db: LocalAtlasDb) -> None:
     source = make_source(source_id="demo/unstamped")
     _register(atlas_db, source, stamped=False)
-    _seed_receipt(atlas_db, source.source_id)
+    _seed_receipts(atlas_db, source.source_id)
     before = _db_state(atlas_db, [source.source_id])
 
     report = _detect(atlas_db, [source])
@@ -196,9 +316,9 @@ def test_unstamped_registry_row_reports_uninitialized_digests_not_drift(atlas_db
     drift = report.source_drifts[0]
     assert drift.uninitialized is True
     # env_digest stays unreported: a NULL stored env digest is the declared value when no env_spec exists.
+    # converter_digest stays unreported: a converter is not part of the drift baseline.
     assert {change.component for change in drift.changed_components} == {
         "upstream_digest",
-        "converter_digest",
         "grader_digest",
         "modes_digest",
     }
@@ -255,7 +375,7 @@ def test_drift_report_cli_prints_json_without_mutating_the_database(tmp_path: Pa
     try:
         source = convert_rl_data_source(all_sources()[THOUGHTCRIME_SOURCE_ID], spec_commit_sha=COMMIT_SHA)
         _register(db, source)
-        _seed_receipt(db, source.source_id)
+        _seed_receipts(db, source.source_id)
         before = _db_state(db, [source.source_id])
     finally:
         db.close()

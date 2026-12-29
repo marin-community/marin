@@ -1,7 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage 0: spec_sync front-boundary reconciler and report-only drift detection."""
+"""Stage 0: spec_sync front-boundary reconciler and report-only drift detection.
+
+Converter changes are not drift. Atlas serves a source's archived converted tasks, so only the
+upstream pin, environment, grader, and stage modes form the drift baseline.
+"""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -20,16 +24,16 @@ from experiments.post_training.atlas_v2.models import (
 )
 
 # Component digests that one spec change invalidates; `modes_digest` resolves per changed mode.
+# `converter_digest` is deliberately absent: Atlas serves the archived converted tasks a source
+# already produced, so the converter declared on main cannot invalidate CONVERT or anything after it.
 _COMPONENT_STAGES: dict[str, tuple[StageName, ...]] = {
     "upstream_digest": (StageName.LICENSE_CHECK,),
-    "converter_digest": (StageName.CONVERT,),
     "env_digest": (StageName.BUILD_ENV,),
     "grader_digest": (StageName.RUNTIME_CHECK,),
 }
 
 _COMPONENT_REASONS: dict[str, str] = {
     "upstream_digest": "upstream pin changed",
-    "converter_digest": "converter changed",
     "env_digest": "env_spec changed",
     "grader_digest": "grader changed",
 }
