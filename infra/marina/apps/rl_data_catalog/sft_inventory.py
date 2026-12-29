@@ -20,9 +20,11 @@ from urllib.parse import quote
 from finestore.rl.curation import (
     AssessmentStatus,
     DaytonaSafety,
+    DeconReceiptStatus,
     IndependentQC,
     SourceDeclaration,
     SourceOrigin,
+    SourceUse,
     Verdict,
     daytona_verdict,
     source_identifier,
@@ -30,12 +32,12 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import REASON_EXPLANATIONS, SourceStatus
 from marin.datakit.sft_sources import (
-    SFT_INTENDED_USE,
     ExcludedSftSource,
     SftRegistration,
     all_sft_registrations,
     excluded_sft_sources,
 )
+from pydantic import BaseModel, ConfigDict
 
 FILER_HOST = "https://filer.marina.oa.dev"
 """Marina storage browser; a Filer link opens a pinned receipt from the source details."""
@@ -46,9 +48,59 @@ ADMITTED_REASON = "Admission rests on the Datakit SFT registration receipt; no T
 EXCLUDED_REASON = "Excluded by the Datakit SFT source review; each exclusion claim records its evidence"
 
 
+class AtlasRecord(BaseModel):
+    """A fixed-schema payload the Atlas API serves beside a source declaration."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class SftRegistrationSummary(AtlasRecord):
+    """The registration facts Atlas serves for one admitted SFT source."""
+
+    registry_source: str
+    license: str
+    chat_rows: int
+    training_rows: int
+    training_tokens: int
+    status: DeconReceiptStatus
+    receipt_uri: str
+
+
+class SftExclusionClaim(AtlasRecord):
+    """One typed exclusion claim with its finding and pinned evidence."""
+
+    reason: str
+    label: str
+    detail: str
+    evidence_url: str
+
+
 def filer_url(uri: str) -> str:
     """Return the storage-browser link that opens one storage URI."""
     return f"{FILER_HOST}/#{quote(uri, safe='')}"
+
+
+def registration_summary(registration: SftRegistration) -> SftRegistrationSummary:
+    """Project a registration into the facts Atlas serves."""
+    return SftRegistrationSummary(
+        registry_source=registration.registry_source,
+        license=registration.license,
+        chat_rows=registration.chat_rows,
+        training_rows=registration.training_rows,
+        training_tokens=registration.training_tokens,
+        status=registration.status,
+        receipt_uri=registration.receipt_uri,
+    )
+
+
+def exclusion_claim(excluded: ExcludedSftSource) -> SftExclusionClaim:
+    """Project an excluded candidate into its typed claim."""
+    return SftExclusionClaim(
+        reason=excluded.exclusion_reason.value,
+        label=REASON_EXPLANATIONS[excluded.exclusion_reason].label,
+        detail=excluded.detail,
+        evidence_url=excluded.evidence_url,
+    )
 
 
 @dataclass(frozen=True)
@@ -84,7 +136,7 @@ def admitted_sft_source(registration: SftRegistration) -> AtlasSftSource:
         display_name=source_title(registration.hf_repo, None, None),
         origin=SourceOrigin.DATAKIT.value,
         family=SFT_FAMILY,
-        tags=[SFT_FAMILY, SFT_INTENDED_USE],
+        tags=[SFT_FAMILY, SourceUse.TRAIN.value],
         notes=(
             f"Datakit SFT source {registration.registry_source} at {registration.revision} under "
             f"{registration.license}. The receipt measures {registration.chat_rows:,} chat rows and "
@@ -112,16 +164,8 @@ def admitted_sft_source(registration: SftRegistration) -> AtlasSftSource:
         id=source_id,
         declaration={
             **declaration.model_dump(mode="json"),
-            "intended_use": SFT_INTENDED_USE,
-            "sft_registration": {
-                "registry_source": registration.registry_source,
-                "license": registration.license,
-                "chat_rows": registration.chat_rows,
-                "training_rows": registration.training_rows,
-                "training_tokens": registration.training_tokens,
-                "status": registration.status.value,
-                "receipt_uri": registration.receipt_uri,
-            },
+            "intended_use": SourceUse.TRAIN.value,
+            "sft_registration": registration_summary(registration).model_dump(mode="json"),
         },
         # The registered training population is this source's measured count at its pin.
         measured_task_count=registration.training_rows,
@@ -155,15 +199,8 @@ def excluded_sft_source(excluded: ExcludedSftSource) -> AtlasSftSource:
         id=source_id,
         declaration={
             **declaration.model_dump(mode="json"),
-            "intended_use": excluded.intended_use,
-            "exclusion_claims": [
-                {
-                    "reason": excluded.exclusion_reason.value,
-                    "label": REASON_EXPLANATIONS[excluded.exclusion_reason].label,
-                    "detail": excluded.detail,
-                    "evidence_url": excluded.evidence_url,
-                }
-            ],
+            "intended_use": excluded.intended_use.value,
+            "exclusion_claims": [exclusion_claim(excluded).model_dump(mode="json")],
         },
         measured_task_count=None,
         reason=EXCLUDED_REASON,

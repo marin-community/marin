@@ -64,10 +64,10 @@ assessment page shows the curation associated with its selected grade.
 ## Browsing sources
 
 **By source** lists individual sources with their catalog, converted example
-count, training/evaluation use, current sampled quality, any independent QC the
+count, training/evaluation use, type, current sampled quality, any independent QC the
 pinned release performed, whether the source is Daytona safe, and the curriculum domain
 with the most mapped examples. Search names, datasets or tags; filter by catalog,
-use or quality; select a column heading to sort. Filters and sorting are included in the URL. CSV export
+use, type, status or quality; select a column heading to sort. Filters and sorting are included in the URL. CSV export
 includes the filtered rows in the displayed order.
 
 **Daytona safe** marks sources whose execution needs at most ten unique Daytona
@@ -119,10 +119,9 @@ assessed*; **Independent QC** is the Datakit registration receipt, and their
   so the row never publishes a pin the review did not establish.
 
 Both kinds appear in **By source**, and the Type and Status filters select `SFT`
-and `Excluded` directly. The loader joins the SFT registry to the catalog rows in
-one load and records the registry's digest beside the snapshot, so publishing an
-SFT decision refreshes Atlas without a curation campaign or a new catalog
-snapshot. See [Updating Atlas](#updating-atlas).
+and `Excluded` directly. Registering or dropping an SFT source reaches Atlas
+without a curation campaign, so a new decision appears after the next
+[Atlas update](#updating-atlas).
 
 ## Collapsed duplicate sources
 
