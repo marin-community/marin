@@ -69,6 +69,10 @@ EVAL_CUES = re.compile(
     r"|(?:positive|negative|malformed) control)\b",
     re.IGNORECASE,
 )
+WIKIDATA_CUE = re.compile(
+    r"\bWikidata\b|\b(?:item|property|entity|identifier|qid|pid)\s*(?:id\s*)?[:#]?\s*[QP]\d+\b|\bQ\d{5,}\b",
+    re.IGNORECASE,
+)
 AUTHOR_SCAFFOLD = re.compile(
     r"\b(?:your own (?:claim|problem|result)|formulate (?:a|your) (?:own )?(?:claim|problem)"
     r"|develop (?:and prove )?(?:a|your) (?:precise |new )?result"
@@ -250,6 +254,12 @@ def visible_checks(
         for location, content in visible
         if EVAL_CUES.search(content) or EVAL_LABELS.search(content)
     ]
+    if profile is QualityProfile.SHORT_ANSWER:
+        awareness.extend(
+            QualityFinding("visible_wikidata_source", location)
+            for location, content in visible
+            if WIKIDATA_CUE.search(content)
+        )
     awareness.extend(
         QualityFinding(AUTHORING_SCAFFOLD_RULE, location)
         for location, content in visible

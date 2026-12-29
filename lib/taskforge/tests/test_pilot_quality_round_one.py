@@ -10,7 +10,7 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import AgentMachine, PlainText, ResourceGroups, ScriptGrader
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import JudgeField, JudgeSpec, MathSpec, ScriptSpec, StdioSpec
+from verifyit.spec import Constraint, IfevalSpec, JudgeField, JudgeSpec, MathSpec, ScriptSpec, StdioSpec
 
 from taskforge.cohort_quality import summarize_quality
 from taskforge.effects.context import Context
@@ -389,3 +389,34 @@ def test_science_math_contract_rejects_units_and_undefined_symbols(expected):
 @pytest.mark.parametrize("expected", [r"\frac{125}{12}", "6.501", r"1.14\times10^{2}", "+0.300", "24.0", "26.5"])
 def test_science_math_contract_accepts_unit_free_constants(expected):
     assert not science_scalar_findings(MathSpec(expected))
+
+
+@pytest.mark.parametrize(
+    ("constraint", "capability", "passes"),
+    [
+        (Constraint("punctuation:no_comma"), "count", False),
+        (Constraint("count:lowercase_counting", {"N": 2}), "count", True),
+        (Constraint("count:lowercase_counting", {"N": 2}), "sentences", False),
+    ],
+)
+def test_ifbench_requires_its_assigned_native_constraint(constraint, capability, passes):
+    base = arithmetic_task(grader=verifyit_package(IfevalSpec((constraint,))).grader)
+    task = base.model_copy(update={"labels": {**base.labels, "capability_category": capability}})
+    assert (not grader_contract_findings(task, QualityProfile.IFBENCH)) is passes
+
+
+@pytest.mark.parametrize(
+    ("prompt", "leaks"),
+    [
+        ("Which sport does Wikidata list for Louis Campbell?", True),
+        ("Who chaired the assembly in item Q21129685?", True),
+        ("Which lake is named by property P206?", True),
+        ("Which incident occurred at the station (Q7972070)?", True),
+        ("Which album won the award in the third quarter (Q3)?", False),
+    ],
+)
+def test_short_answer_cue_rejects_database_scaffolding(prompt, leaks):
+    awareness, *_ = visible_checks(
+        arithmetic_task(), (("solver turn", prompt),), document_only=False, profile=QualityProfile.SHORT_ANSWER
+    )
+    assert awareness.findings == ((QualityFinding("visible_wikidata_source", "solver turn"),) if leaks else ())

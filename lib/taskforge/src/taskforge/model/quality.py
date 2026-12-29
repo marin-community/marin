@@ -15,6 +15,8 @@ class QualityProfile(StrEnum):
     PROOF = "proof"
     SHORT_ANSWER = "short_answer"
     SCIENCE_SCALAR = "science_scalar"
+    IFBENCH = "ifbench"
+    RESEARCH_CHECKLIST = "research_checklist"
     PHYSICS = "physics"
 
 

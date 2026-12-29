@@ -23,7 +23,7 @@ from taskcompendium.models import (
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.submission import visible_format
 from verifyit.modes.grade_math import canonical_math_members
-from verifyit.spec import RUBRIC_LABELS, JudgePromptFormat, JudgeSpec, MathSpec, ScriptSpec
+from verifyit.spec import RUBRIC_CHECKLIST, RUBRIC_LABELS, IfevalSpec, JudgePromptFormat, JudgeSpec, MathSpec, ScriptSpec
 
 from taskforge.lowering import verifyit_mode_findings
 from taskforge.model.quality import QualityFinding, QualityProfile
@@ -52,6 +52,7 @@ PROOF_JUDGE_INSTRUCTIONS = (
     f'object with "{PROOF_LABEL_FIELD}" set to one of those four labels and "{PROOF_CONCLUSION_FIELD}" set to a boolean.'
 )
 MIN_REASONING_JUDGE_COMPLETION_TOKENS = 8192
+IFBENCH_NAMESPACES = ("count", "words", "sentences", "copy", "letters", "first_word", "last_word", "paragraphs")
 SCIENCE_UNIT = re.compile(r"\\(?:mathrm|text|operatorname|mu)\b|%|(?:[0-9}]\s+[A-Za-z]+|[0-9]e)$")
 SCIENCE_TIMES_TEN = re.compile(
     r"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))\s*\\(?:times|cdot)\s*10\s*\^\s*(?:\{([+-]?[0-9]+)\}|([+-]?[0-9]+))"
@@ -209,7 +210,7 @@ def script_source_issue(path: str, source: str) -> str | None:
 
 
 def science_scalar_findings(spec: MathSpec) -> tuple[QualityFinding, ...]:
-    """Use the numeric scale in the prompt and a finite unit-free constant in the verifier."""
+    """Require a finite unit-free constant in a science verifier reference."""
     issue = (QualityFinding("science_math_reference_needs_unit_free_value", "grader.parameters.expected"),)
     if SCIENCE_UNIT.search(spec.expected):
         return issue
@@ -240,6 +241,28 @@ def grader_contract_findings(
         findings.append(QualityFinding("short_answer_judge_needs_canonical_contract", "grader"))
     if profile is QualityProfile.PROOF:
         findings.extend(QualityFinding(code, "grader") for code in proof_grader_issues(task))
+    if profile is QualityProfile.IFBENCH and isinstance(task.grader, VerifyitGrader):
+        spec = verifyit_spec(task.grader)
+        capability = task.labels.get("capability_category")
+        native = (
+            {constraint.name.split(":", 1)[0] for constraint in spec.constraints}
+            if isinstance(spec, IfevalSpec)
+            else set()
+        )
+        if capability not in IFBENCH_NAMESPACES or capability not in native:
+            findings.append(
+                QualityFinding("ifbench_requires_assigned_native_constraint", "grader.parameters.constraints")
+            )
+    if profile is QualityProfile.RESEARCH_CHECKLIST and (
+        judge is None
+        or judge.rubric != RUBRIC_CHECKLIST
+        or not judge.criteria
+        or any(not criterion.strip() for criterion in judge.criteria)
+        or judge.answer_fields
+    ):
+        findings.append(
+            QualityFinding("research_grader_needs_explicit_checklist_criteria", "grader.parameters.criteria")
+        )
     if profile is QualityProfile.SCIENCE_SCALAR and isinstance(task.grader, VerifyitGrader):
         spec = verifyit_spec(task.grader)
         if isinstance(spec, MathSpec):
