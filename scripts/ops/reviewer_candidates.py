@@ -17,6 +17,7 @@ from infra.codehealth.github_review_corpus import is_non_human_author
 from infra.codehealth.review_tables import DEFAULT_BOT_LOGINS
 from scripts.ops.pr_review_reminders import AGENT_MARKER, REPO, has_write_access, records
 
+BASE = "origin/main"
 HISTORY_WINDOW = "180 days ago"
 MAX_PRIOR_PULLS = 50
 MAX_CANDIDATES = 8
@@ -28,7 +29,7 @@ PRIOR_PULL_FIELDS = """
   number
   author { login __typename }
   reviews(first: 50) {
-    nodes { state body author { login __typename } comments(first: 1) { nodes { body } } }
+    nodes { body author { login __typename } comments(first: 1) { nodes { body } } }
   }
 """
 
@@ -58,20 +59,11 @@ def run(*command: str) -> str:
     return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
-def history_paths(changed: Iterable[str], tracked: set[str]) -> list[str]:
-    """Map each file or directory to itself, or to its nearest tracked directory when it is new."""
+def nearest_directories(changed: Iterable[str], tracked: set[str]) -> set[str]:
+    """Return the closest tracked directory of each path, except the repository root, which matches every commit."""
     directories = {str(parent) for path in tracked for parent in PurePosixPath(path).parents}
-    known = tracked | directories
-    paths = set()
-    for path in changed:
-        if path in known:
-            paths.add(path)
-            continue
-        parent = next(str(p) for p in PurePosixPath(path).parents if str(p) in directories)
-        # The repository root matches every commit and says nothing about ownership.
-        if parent != ".":
-            paths.add(parent)
-    return sorted(paths)
+    nearest = {next(str(p) for p in PurePosixPath(path).parents if str(p) in directories) for path in changed}
+    return nearest - {"."}
 
 
 def prior_pulls(log: str) -> list[int]:
@@ -142,10 +134,12 @@ def open_review_requests() -> Counter[str]:
     return Counter(login for reviewers in pulls for login in reviewers)
 
 
-def candidates_for_paths(paths: list[str], base: str, author: str, open_requests: Counter[str]) -> list[Candidate]:
+def candidates_for_paths(paths: set[str], base: str, author: str, open_requests: Counter[str]) -> list[Candidate]:
     if not paths:
         return []
-    log = run("git", "log", base, f"--since={HISTORY_WINDOW}", "--name-only", f"--format={COMMIT_MARK}%s", "--", *paths)
+    log = run(
+        "git", "log", base, f"--since={HISTORY_WINDOW}", "--name-only", f"--format={COMMIT_MARK}%s", "--", *sorted(paths)
+    )
     ranked = rank_candidates(fetch_pulls(prior_pulls(log)), author, open_requests)
     regular = (c for c in ranked if not c.fallback and has_write_access(c.login))
     fallbacks = (c for c in ranked if c.fallback and has_write_access(c.login))
@@ -153,21 +147,19 @@ def candidates_for_paths(paths: list[str], base: str, author: str, open_requests
 
 
 def reviewer_candidates(number: int, base: str) -> list[Candidate]:
-    """Return candidates for the changed files, or for their directories when only the author knows the files."""
+    """Return candidates for the changed files, or for their directories when the files yield only fallbacks."""
     author = run("gh", "api", f"repos/{REPO}/pulls/{number}", "--jq", ".user.login").strip()
-    changed = [file["path"] for file in records(f"pulls/{number}/files", "{path: (.previous_filename // .filename)}")]
+    changed = {file["path"] for file in records(f"pulls/{number}/files", "{path: (.previous_filename // .filename)}")}
     tracked = set(run("git", "ls-tree", "-r", "--name-only", base).splitlines())
     open_requests = open_review_requests()
-    paths = history_paths(changed, tracked)
-    if candidates := candidates_for_paths(paths, base, author, open_requests):
+    candidates = candidates_for_paths(changed & tracked, base, author, open_requests)
+    if any(not candidate.fallback for candidate in candidates):
         return candidates
-    directories = {str(PurePosixPath(path).parent) for path in changed} - {"."}
-    return candidates_for_paths(history_paths(directories, tracked), base, author, open_requests)
+    return candidates_for_paths(nearest_directories(changed, tracked), base, author, open_requests)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("number", type=int, help="Pull request number")
-    parser.add_argument("--base", default="origin/main", help="Local Git revision whose history names the candidates")
     args = parser.parse_args()
-    print(json.dumps([asdict(candidate) for candidate in reviewer_candidates(args.number, args.base)], indent=2))
+    print(json.dumps([asdict(candidate) for candidate in reviewer_candidates(args.number, BASE)], indent=2))

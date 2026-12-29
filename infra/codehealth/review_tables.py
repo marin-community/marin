@@ -37,6 +37,7 @@ logger = logging.getLogger("codehealth.review_tables")
 
 DEFAULT_DEPLOYMENT = "marin"
 DEFAULT_REPOSITORY = "marin-community/marin"
+# `is_non_human_author` also matches login suffixes such as `-agent`, so those accounts are not listed here.
 DEFAULT_BOT_LOGINS = frozenset(
     {
         "claude",

@@ -25,12 +25,11 @@ def prior_pull(number, author, *reviews):
 @pytest.mark.parametrize(
     ("changed", "expected"),
     [
-        (
-            ["lib/a.py", "lib/new/created_here.py"],
-            [("expert", [2], [1], 2), ("neighbor", [], [3], 1), ("rjpower", [], [1, 3], 0)],
-        ),
-        # Only the author has touched this file, so its directory supplies the candidate.
-        (["solo/mine.py"], [("colleague", [5], [], 0)]),
+        # The new file adds nobody, because an existing file already has candidates.
+        (["lib/a.py", "lib/new/created_here.py"], [("expert", [2], [1], 2), ("rjpower", [], [1], 0)]),
+        (["lib/new/created_here.py"], [("neighbor", [], [3], 1), ("rjpower", [], [3], 0)]),
+        # Only the author and a fallback know this file, so its directory supplies the candidate.
+        (["solo/mine.py"], [("colleague", [5], [], 0), ("rjpower", [], [6], 0)]),
     ],
 )
 def test_candidates_are_eligible_humans_with_history_near_the_changed_code(tmp_path, monkeypatch, changed, expected):
@@ -63,7 +62,7 @@ def test_candidates_are_eligible_humans_with_history_near_the_changed_code(tmp_p
         3: prior_pull(3, None, review("neighbor", body="Looks right"), review("rjpower")),
         4: prior_pull(4, person("unrelated")),
         5: prior_pull(5, person("colleague")),
-        6: prior_pull(6, person("author")),
+        6: prior_pull(6, person("author"), review("rjpower")),
     }
 
     def fake_run(command, **kwargs):
