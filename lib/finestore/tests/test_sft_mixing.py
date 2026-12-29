@@ -94,8 +94,10 @@ def test_mixing_summary_refuses_an_empty_or_unmeasured_population():
 
 
 def test_mixing_summary_keeps_its_population_and_shares_consistent():
-    with pytest.raises(ValueError, match="cannot exceed the measured payload rows"):
-        mixing_stats(1, [measurement(4), measurement(4)])
+    # A converter may produce several conversations from one source row, so the
+    # retained conversation count is not bounded by the payload row count.
+    stats = mixing_stats(1, [measurement(4), measurement(4)])
+    assert (stats.rows, stats.conversations) == (1, 2)
     stats = mixing_stats(2, [measurement(4), measurement(4)])
     payload = stats.model_dump(mode="json")
     payload["language_id_mix"] = {"eng": 0.5, "zho": 0.25}

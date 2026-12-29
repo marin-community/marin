@@ -106,7 +106,9 @@ class SftMixingStats(SftRecord):
 
     ``rows`` counts the rows measured in the source payload and ``conversations``
     the retained conversations the distributions describe, so a source whose
-    filtering dropped rows still reports both.
+    filtering dropped rows still reports both. A converter may produce several
+    conversations from one source row, so ``conversations`` is not bounded by
+    ``rows``; the two are measured counts of different units.
     """
 
     rows: int = Field(ge=0)
@@ -118,8 +120,6 @@ class SftMixingStats(SftRecord):
 
     @model_validator(mode="after")
     def _measured_population(self) -> Self:
-        if self.conversations > self.rows:
-            raise ValueError("Retained conversations cannot exceed the measured payload rows")
         if not self.language_id_mix:
             raise ValueError("A language mix needs at least one language label")
         if any(not 0.0 <= share <= 1.0 for share in self.language_id_mix.values()):
