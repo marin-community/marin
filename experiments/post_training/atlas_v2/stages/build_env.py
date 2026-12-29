@@ -53,7 +53,7 @@ from experiments.post_training.task_curation.environment import (
     dockerfile_instructions,
     dockerfile_lines,
 )
-from experiments.post_training.task_curation.environment_fidelity import FROM as DOCKERFILE_FROM_RE
+from experiments.post_training.task_curation.environment_fidelity import DOCKERFILE_FROM as DOCKERFILE_FROM_RE
 
 BUILD_ENV_LEASE_TTL = 3600
 STARTUP_TIMEOUT_SAFETY_FACTOR = 1.5

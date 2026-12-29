@@ -214,6 +214,8 @@ class SourceOrigin(StrEnum):
     REASONING_GYM = "Reasoning Gym"
     RST = "RST"
     SCALE_AI = "ScaleAI"
+    NEWFACADE = "Newfacade"
+    TIGER_LAB = "Tiger-lab"
     SHUNZOU05 = "shunzou05"
     SPREADSHEET_RL = "Spreadsheet-RL"
     SWE_REBENCH = "SWE-rebench"
