@@ -20,6 +20,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 |---|---|---|
 | `manage-pr` | Author-side validation, commit checkpoints, PR publication, feedback, and monitoring | Domain skills own implementation; an assigned issue uses its issue-fixes reference |
 | `review-pr` | Independent security and correctness passes on every review, plus holistic design review | Only holistic analysis can reuse a trusted Loom overview. Posting requires an explicit request. |
+| `triage-pr` | Deciding whether a PR needs human review and requesting reviewers | Advisory; finding defects belongs to `review-pr`, and GitHub settings own merge enforcement |
 | `simplify-code` | Explicitly requested cleanup of a branch or diff | Review findings alone do not authorize edits; publication belongs to `manage-pr` |
 | `file-issue` | Deduplicating and filing an issue | Implementing an assigned issue belongs to `manage-pr` |
 | `use-echo` | Searching prior work and maintaining shared knowledge or incident records | Repository procedures belong in `OPS.md` or `docs/`; search alone does not require a write |
