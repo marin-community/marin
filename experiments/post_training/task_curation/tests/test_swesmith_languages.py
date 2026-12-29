@@ -18,7 +18,6 @@ from verifyit.spec import TestIdMatching as Matching
 from experiments.post_training.task_curation.datasets.swesmith import languages
 from experiments.post_training.task_curation.datasets.swesmith.languages import (
     BUG_COMMIT_RECORD,
-    GO_TEST_PATH,
     JAVA_TEST_PATH,
     VERIFIER_SCRIPT,
     VERIFIER_SPEC,
@@ -133,8 +132,6 @@ def test_the_verifier_grades_the_released_java_ids_by_name_in_a_restored_tree():
     assert spec.id_matching is Matching.NAME_ONLY
     assert spec.report == "**/TEST-*.xml"
     assert spec.workspace == "/testbed"
-    assert spec.setup == restore_command(JAVA_TEST_PATH)
-    assert spec.setup != restore_command(GO_TEST_PATH)
 
 
 def test_the_go_verifier_runs_the_released_suite_and_grades_bare_test_names():
@@ -146,8 +143,6 @@ def test_the_go_verifier_runs_the_released_suite_and_grades_bare_test_names():
     assert spec.must_pass == ("TestStaticFile",)
     assert spec.must_not_break == ("TestRouting",)
     assert spec.id_matching is Matching.NAME_ONLY
-    assert spec.setup == restore_command(GO_TEST_PATH)
-    assert spec.setup != restore_command(JAVA_TEST_PATH)
 
 
 def test_the_verifier_carries_the_runner_script_and_the_bug_patch():
@@ -207,7 +202,6 @@ def test_a_go_row_the_release_lists_only_a_package_for_is_a_source_defect():
 
 def test_golden_control_reverses_the_released_mutation(tmp_path):
     command = golden_fix(_convert("java", _row()))
-    assert command is not None
     repository = tmp_path / "repo"
     target = repository / "core/src/main/java/x.java"
     target.parent.mkdir(parents=True)

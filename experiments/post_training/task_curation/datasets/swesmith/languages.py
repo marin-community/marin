@@ -22,6 +22,7 @@ mutation reversed, which the oracle control applies before grading.
 import hashlib
 import json
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -372,13 +373,13 @@ def _golden_command(bug_patch: str, workdir: str) -> str:
     )
 
 
-def golden_fix(task: TaskSpec) -> OracleCommand | None:
+def golden_fix(task: TaskSpec) -> OracleCommand:
     """The fix the source validated: the released mutation patch applied in reverse."""
     config = grader_config(task)
     patch = config.get("bug_patch")
     workdir = config.get("workdir")
     if not isinstance(patch, str) or not patch.strip() or not isinstance(workdir, str):
-        return None
+        raise ValueError("A SWE-smith task carries the mutation patch and workdir its control reverses")
     return OracleCommand(command=_golden_command(patch, workdir))
 
 
@@ -499,7 +500,7 @@ def _source(
     without_issue: int,
     language: Language,
     receipt: LicenseReceipt,
-    convert_row,
+    convert_row: Callable[[RawRow, ConversionContext], TaskSpec | ImportRejection],
 ) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         pipeline=process_rows,
