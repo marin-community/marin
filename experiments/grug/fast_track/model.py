@@ -532,6 +532,9 @@ class GrugModelConfig:
     """With ``ungated_activation=bump``: pre-activation multiplier (sets the bump width in weight units)."""
     bump_center: float = 0.0
     """With ``ungated_activation=bump``: bump center in scaled pre-activation units."""
+    bump_last_layers: int = 0
+    """With ``dense_ungated`` and ``ungated_activation=relu2``: the last N layers use the Gaussian bump (with
+    ``bump_scale`` / ``bump_center``) and the others plain ReLU^2 (scale 1, center 0). 0: off."""
     dense_ungated: bool = False
     """With ``dense_mlp``: each block's MLP is ungated, ``W_down act(x W_up)`` with ``act`` from
     ``ungated_activation`` (``bump_scale`` / ``bump_center`` included for both activations), in place of SwiGLU."""
@@ -572,6 +575,16 @@ class GrugModelConfig:
             raise ValueError("dense_ungated needs dense_mlp")
         if self.dense_unit_params and not self.dense_ungated:
             raise ValueError("dense_unit_params needs dense_ungated")
+        if self.bump_last_layers and not (
+            self.dense_ungated
+            and self.ungated_activation == "relu2"
+            and not self.dense_unit_params
+            and not self.attn_res
+            and 0 < self.bump_last_layers <= self.num_layers
+        ):
+            raise ValueError(
+                "bump_last_layers needs dense_ungated with relu2, no dense_unit_params, no attn_res, and 1..num_layers"
+            )
         if self.global_mixer == GlobalMixer.ARK:
             if self.local_mixer != LocalMixer.KDA:
                 raise ValueError("global_mixer=ark needs local_mixer=kda (so only the global layers are Ark)")
@@ -1496,12 +1509,20 @@ class DenseMLP(eqx.Module):
         out_flat = jnp.einsum("tm,md->td", activation_fn(gate) * up, self.w_down, out_sharding=_batch_spec())
         return _batch_reshard(rearrange(out_flat, "(b s) d -> b s d", b=b, s=s))
 
-    def ungated(self, x: Float[Array, "B S D"], cfg: "GrugModelConfig") -> Float[Array, "B S D"]:
-        """``cfg.dense_ungated``: ``W_down act(scale_j u_j - center_j)`` with ``u = x W_up``."""
+    def ungated(
+        self, x: Float[Array, "B S D"], cfg: "GrugModelConfig", use_bump: bool | jax.Array = False
+    ) -> Float[Array, "B S D"]:
+        """``cfg.dense_ungated``: ``W_down act(scale_j u_j - center_j)`` with ``u = x W_up``. With
+        ``cfg.bump_last_layers``, ``use_bump`` picks this layer's activation (bump or plain ReLU^2)."""
         assert self.w_gate is None
         b, s, _ = x.shape
         x_flat = rearrange(x, "b s d -> (b s) d")
         up = jnp.einsum("td,dm->tm", x_flat, self.w_up).astype(jnp.float32)
+        if cfg.bump_last_layers:
+            bump = jnp.exp(-jnp.square(cfg.bump_scale * up - cfg.bump_center))
+            hidden = jnp.where(use_bump, bump, jnp.square(jax.nn.relu(up)))
+            out_flat = jnp.einsum("tm,md->td", hidden.astype(x.dtype), self.w_down, out_sharding=_batch_spec())
+            return _batch_reshard(rearrange(out_flat, "(b s) d -> b s d", b=b, s=s))
         scale, center = cfg.bump_scale, cfg.bump_center
         if self.unit_log_width is not None:
             assert self.unit_center is not None
@@ -1831,14 +1852,19 @@ class Block(eqx.Module):
         return out, stats
 
     def mlp_branch(
-        self, h: Float[Array, "B S D"], mask: AttentionMask | jax.Array, active_k: Float[Array, "B S"] | None = None
+        self,
+        h: Float[Array, "B S D"],
+        mask: AttentionMask | jax.Array,
+        active_k: Float[Array, "B S"] | None = None,
+        use_bump: bool | jax.Array = False,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
-        """``active_k`` (``random_active_experts``): each token's number of contributing routed experts."""
+        """``active_k`` (``random_active_experts``): each token's number of contributing routed experts;
+        ``use_bump``: this layer's activation under ``bump_last_layers``."""
         mlp_in = self._mlp_input(h)
         stats: dict[str, jax.Array] = {}
         if isinstance(self.mlp, DenseMLP):
             assert active_k is None, "active_k needs routed experts"
-            out = self.mlp.ungated(mlp_in, self.attn.cfg) if self.mlp.w_gate is None else self.mlp(mlp_in)
+            out = self.mlp.ungated(mlp_in, self.attn.cfg, use_bump) if self.mlp.w_gate is None else self.mlp(mlp_in)
         elif self.shared is not None:
             out, stats = moe_and_shared_fused(self.mlp, self.shared, mlp_in, active_k)
         else:
@@ -1854,10 +1880,11 @@ class Block(eqx.Module):
         mask: AttentionMask | jax.Array,
         disable_rope: bool | jax.Array = False,
         is_global: bool | jax.Array = False,
+        use_bump: bool | jax.Array = False,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         attn_out, _ = self.attn_branch(x, mask, disable_rope, is_global)
         x = x + attn_out
-        mlp_out, router_stats = self.mlp_branch(x, mask)
+        mlp_out, router_stats = self.mlp_branch(x, mask, use_bump=use_bump)
         return x + mlp_out, router_stats
 
 
@@ -2538,17 +2565,19 @@ class Transformer(eqx.Module):
             # Bool[num_layers] scan input, and the FA4 metadata is selected per layer with jnp.where.
             mask_schedule = _long_layer_schedule(cfg.num_layers, cfg.global_every)
 
+            bump_schedule = jnp.arange(cfg.num_layers) >= cfg.num_layers - cfg.bump_last_layers
+
             def _scan_layer(
-                carry_hidden: Float[Array, "B S D"], scan_inputs: tuple[Block, jax.Array]
+                carry_hidden: Float[Array, "B S D"], scan_inputs: tuple[Block, jax.Array, jax.Array]
             ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
-                layer, layer_use_long_mask = scan_inputs
+                layer, layer_use_long_mask, use_bump = scan_inputs
                 use_long = jnp.asarray(layer_use_long_mask, dtype=jnp.bool_)
                 lower_bounds = jnp.where(use_long, long_lower_bounds, short_lower_bounds)
                 layer_mask = long_mask.with_fa4_bounds(lower_bounds, valid)
-                return eqx.filter_checkpoint(layer, policy=None)(carry_hidden, layer_mask, use_long, use_long)
+                return eqx.filter_checkpoint(layer, policy=None)(carry_hidden, layer_mask, use_long, use_long, use_bump)
 
             hidden, stacked_router_stats = jax.lax.scan(
-                _scan_layer, hidden, xs=(self.stacked_blocks.stacked, mask_schedule)
+                _scan_layer, hidden, xs=(self.stacked_blocks.stacked, mask_schedule, bump_schedule)
             )
         if cfg.dense_mlp:
             router_metrics: dict[str, jax.Array] = {}
