@@ -96,6 +96,7 @@ SANDBOX_CLAIMANT_LABEL = "marin_shard_claimant"
 DEFAULT_MAX_TOKENS = 32768
 SOURCE_MAX_TOKENS = {"ccore/ThreeJS-3D-Scenes-v2": 65536}
 PROGRAMGYM_SOURCE = "ProgramGym/programgym-1648"
+SYSTEMVERILOG_SOURCE = "AI-Institute-BSC/SystemVerilog-RL-12k"
 PROGRAMGYM_OUTPUT_BYTES = 4_096
 PROGRAMGYM_CONTEXT_RESERVE_DIVISOR = 16
 MODEL_TURN_TIMEOUT = 3600.0
@@ -406,6 +407,8 @@ def run_one(
                 daytona = {**daytona, "labels": {SANDBOX_CLAIMANT_LABEL: sandbox_claimant_id(claimant)}}
             if accept_observed_egress:
                 daytona = {**daytona, "accept_observed_egress": True}
+                if shard.source == SYSTEMVERILOG_SOURCE:
+                    daytona["image_build"] = "snapshot"
             deployment_config = deployment_config.model_copy(
                 update={
                     "options": {
