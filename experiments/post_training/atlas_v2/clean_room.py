@@ -113,7 +113,8 @@ class LiveSourceSnapshot:
     upstream_repo: str = ""
     upstream_revision: str = "0" * 40
     converter_module: str | None = None
-    intended_use: str = "rl"
+    intended_use: str | None = None
+    declared_tags: tuple[str, ...] = ()
     task_count: int = 0
     spdx_licenses: tuple[str, ...] = ("Apache-2.0",)
     grader_type: str | None = None
@@ -146,7 +147,8 @@ class LiveSourceSnapshot:
             upstream_repo=str(raw.get("upstream_repo") or raw["source_id"]),
             upstream_revision=str(raw.get("upstream_revision") or ("0" * 40)),
             converter_module=raw.get("converter_module"),
-            intended_use=str(raw.get("intended_use") or "rl"),
+            intended_use=raw.get("intended_use"),
+            declared_tags=tuple(raw.get("declared_tags") or ()),
             task_count=int(raw.get("task_count") or 0),
             spdx_licenses=tuple(raw.get("spdx_licenses") or ("Apache-2.0",)),
             grader_type=raw.get("grader_type"),
@@ -211,6 +213,16 @@ def _extract_spdx_from_tags(tags: Any) -> tuple[str, ...]:
         return ("Apache-2.0",)
     found = license_ids_from_tags(tags)
     return found if found else ("Apache-2.0",)
+
+
+def _recorded_intended_use(snapshot: LiveSourceSnapshot) -> str:
+    """Return the use the recorded catalog row declares, refusing a row that declares none."""
+    if snapshot.intended_use is None:
+        raise ValueError(
+            f"{snapshot.source_id}: the recorded catalog row states no intended use; "
+            "a replay never substitutes a use the catalog did not declare"
+        )
+    return snapshot.intended_use
 
 
 def _map_grader_type(raw: str | None) -> str | None:
@@ -281,7 +293,8 @@ def fetch_live_catalog_reference(
                 upstream_repo=str(row.get("upstream_repo") or row["source_id"]),
                 upstream_revision=str(row.get("upstream_revision") or ("0" * 40)),
                 converter_module=row.get("converter_module"),
-                intended_use=str(row.get("intended_use") or "rl"),
+                intended_use=str(row["intended_use"]) if row.get("intended_use") else None,
+                declared_tags=tuple(str(tag) for tag in row.get("tags") or ()),
                 task_count=task_count,
                 spdx_licenses=_extract_spdx_from_tags(row.get("tags")),
                 grader_type=row.get("grader_type"),
@@ -323,7 +336,8 @@ def _snapshot_to_rlsource(snapshot: LiveSourceSnapshot, commit_sha: str) -> RLSo
             version="v49-parity",
         ),
         spec_commit_sha=commit_sha,
-        intended_use=snapshot.intended_use or "rl",
+        intended_use=_recorded_intended_use(snapshot),
+        declared_tags=snapshot.declared_tags,
     )
 
 
