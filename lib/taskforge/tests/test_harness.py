@@ -631,15 +631,15 @@ async def test_draft_gate_and_mixed_return_turn_preserve_all_replies_and_replay(
     await ctx.emit(RunCommand("task", 30))
     await ctx.emit(RunCommand("controls", 30))
     tool_type = SubmitTool if name == "submit" else ValidateTool
-    rejected = await tool_type(
-        lambda _: ("Missing negative controls",), "/workspace/task.json", "/workspace/controls.json"
-    )(ctx, {})
+    task_path, controls_path = "/workspace/task.json", "/workspace/controls.json"
+    rejected_draft = SubmissionDraft(task_path, controls_path, lambda _: ("Missing negative controls",))
+    rejected = await tool_type(rejected_draft)(ctx, {})
     assert rejected == ToolResult("Missing negative controls")
     mixed = Completion(
         "", (*call(name, {}, "a").tool_calls, *call("shell", {"command": "task", "timeout": 1000}, "b").tool_calls)
     )
     client = FakeInference((mixed, call(name, {}, "c")))
-    tools = {name: tool_type(accept, "/workspace/task.json", "/workspace/controls.json"), "shell": ShellTool(30, 120)}
+    tools = {name: tool_type(SubmissionDraft(task_path, controls_path, accept)), "shell": ShellTool(30, 120)}
     harness, initial = AgenticHarness(262144, LLMPolicy(), "continue", 20000), Conversation((), ())
     result = await harness.run(ctx, initial, client, tools)
     await ctx.drain()
