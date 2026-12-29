@@ -423,9 +423,11 @@ def task_quality(
             resource_check(task),
             checked(
                 QualityCheck.GRADER_CONTRACT,
-                contract_findings
-                if contract_findings is not None
-                else grader_contract_findings(task, profile, enforce_scripts=enforce_scripts),
+                (
+                    contract_findings
+                    if contract_findings is not None
+                    else grader_contract_findings(task, profile, enforce_scripts=enforce_scripts)
+                ),
             ),
         ),
         observation,
