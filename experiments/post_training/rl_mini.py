@@ -25,7 +25,9 @@ from experiments.post_training.skyrl_evaluation import evaluate_model
 MINI_VERSION = "2026.11.30"
 # Two serial groups of either mini fit within the 12-hour storage key lifetime.
 MINI_TIMEOUT_SECONDS = 5 * 3600 + 1800
-CHECKPOINT_MINI_TIMEOUT_SECONDS = 45 * 60
+# The wait covers the first pass, the worker's 60-second retry wait, and a second pass over infrastructure errors.
+# The 15-minute outage wait leaves less time for the second pass.
+CHECKPOINT_MINI_TIMEOUT_SECONDS = 65 * 60
 CHECKPOINT_MINI_MAX_TOKENS = 32_768
 MINI_CONFIG_DIR = Path(__file__).resolve().parents[1] / "evaluation/configs/mini_2026_11_30"
 MINI_LITE_EVALUATIONS = (
@@ -64,7 +66,7 @@ def _checkpoint_selection(evaluation: EvaluationSelection, *, agent: bool) -> Ev
             "source_rows": evaluation.run.source_rows[:rows],
             "max_tokens": min(evaluation.run.max_tokens or CHECKPOINT_MINI_MAX_TOKENS, CHECKPOINT_MINI_MAX_TOKENS),
             "agent_timeout": 15 * 60 if agent else None,
-            "max_attempts": 1,
+            "max_attempts": 2,
         }
     )
     return evaluation.model_copy(update={"run": run})
