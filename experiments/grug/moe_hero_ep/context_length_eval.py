@@ -44,6 +44,7 @@ from levanter.data.text.examples import LmExample, grug_lm_example_from_named
 from levanter.distributed import DistributedConfig
 from levanter.grug.sharding import compact_grug_mesh
 from rigging.log_setup import configure_logging
+from rigging.secrets import require_secret
 
 from experiments.grug.dispatch import dispatch_grug_training_run
 from experiments.grug.moe_hero_ep.hero_recipe import HERO_GPUS_PER_NODE, HERO_NODE_CPU, HERO_NODE_DISK, HERO_NODE_RAM
@@ -233,6 +234,7 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
 
+    wandb.login(key=require_secret("WANDB_API_KEY"))
     runs = wandb.Api(timeout=120).runs(WANDB_PATH, filters={"display_name": args.wandb_run})
     if len(runs) != 1:
         raise ValueError(f"Expected one W&B run named {args.wandb_run}, found {len(runs)}")
