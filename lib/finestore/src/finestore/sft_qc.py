@@ -28,12 +28,12 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Any, ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from finestore.rl.curation import SourceQualityResult, Verdict
-from finestore.schema import SHA256_PATTERN
+from finestore.sft_sample import SFT_SAMPLE_SEED, SftSampleRecord
 
 SFT_QC_PANEL_SIZE = 100
 """The SAMPLE panel a source with at least this many conversations is reviewed on."""
@@ -143,21 +143,20 @@ class SftQcFinding(_QcRecord):
         return self
 
 
-class SftQcRecord(_QcRecord):
+class SftQcRecord(SftSampleRecord):
     """A complete content review of one SFT source's sampled conversations.
 
-    ``basis`` states how the panel was drawn, ``judge_spec_id`` names the pinned
+    ``basis`` states how the sample was drawn, ``judge_spec_id`` names the pinned
     reviewer, and ``checks`` is the rubric it ran. ``reviewed`` counts conclusive
-    verdicts, so ``reviewed + inconclusive_count == panel_size``, and
+    verdicts, so ``reviewed + inconclusive_count == sample_size``, and
     ``issue_count`` counts the conclusive non-good ones, one finding each.
     """
+
+    panel_floor: ClassVar[int] = SFT_QC_PANEL_SIZE
 
     basis: SftQcBasis = SFT_QC_BASIS
     judge_spec_id: str = Field(min_length=1)
     judge_model: str = Field(min_length=1)
-    population_size: int = Field(gt=0)
-    panel_size: int = Field(gt=0)
-    panel_sha256: str = Field(pattern=SHA256_PATTERN)
     reviewed: int = Field(ge=0)
     inconclusive_count: int = Field(ge=0)
     issue_count: int = Field(ge=0)
@@ -167,12 +166,10 @@ class SftQcRecord(_QcRecord):
 
     @model_validator(mode="after")
     def _complete_panel(self) -> Self:
-        if self.panel_size != min(self.population_size, SFT_QC_PANEL_SIZE):
-            raise ValueError("An SFT QC panel is the fixed floor over the retained population")
-        if self.reviewed + self.inconclusive_count != self.panel_size:
-            raise ValueError("Reviewed and inconclusive conversations must cover the panel")
-        if self.reviewed * 100 < self.panel_size * SFT_QC_MIN_CONCLUSIVE_PERCENT:
-            raise ValueError("An SFT QC panel needs a conclusive verdict on at least 95% of the panel")
+        if self.reviewed + self.inconclusive_count != self.sample_size:
+            raise ValueError("Reviewed and inconclusive conversations must cover the sample")
+        if self.reviewed * 100 < self.sample_size * SFT_QC_MIN_CONCLUSIVE_PERCENT:
+            raise ValueError("An SFT QC sample needs a conclusive verdict on at least 95% of its conversations")
         if self.issue_count != len(self.findings):
             raise ValueError("An SFT QC issue count must equal its per-conversation findings")
         if self.issue_count > self.reviewed:
@@ -196,23 +193,20 @@ class SftPiiHit(_QcRecord):
     characters: int = Field(gt=0)
 
 
-class SftPiiScan(_QcRecord):
+class SftPiiScan(SftSampleRecord):
     """The deterministic PII and credential findings of one sampled panel.
 
     The scan reports what it found and never decides anything: it holds no verdict
     and no admission field, so a source carrying hits is still published.
     """
 
-    population_size: int = Field(gt=0)
-    panel_size: int = Field(gt=0)
-    panel_sha256: str = Field(pattern=SHA256_PATTERN)
+    panel_floor: ClassVar[int] = SFT_QC_PANEL_SIZE
+
     hits: list[SftPiiHit]
     kind_counts: dict[SftPiiKind, int]
 
     @model_validator(mode="after")
     def _finding_ledger(self) -> Self:
-        if self.panel_size != min(self.population_size, SFT_QC_PANEL_SIZE):
-            raise ValueError("An SFT PII scan panel is the fixed floor over the retained population")
         keys = [(hit.kind, hit.conversation_id, hit.message_index) for hit in self.hits]
         if len(set(keys)) != len(keys):
             raise ValueError("SFT PII hits repeat a kind in one conversation message")
@@ -259,16 +253,19 @@ def scan_pii(conversations: Sequence[SftConversation]) -> list[SftPiiHit]:
     return sorted(hits, key=lambda hit: (hit.conversation_id, hit.message_index, hit.kind))
 
 
-def pii_scan(population_size: int, conversations: Sequence[SftConversation]) -> SftPiiScan:
-    """Scan one sampled panel and record its findings with the panel's own identity."""
+def pii_scan(
+    population_size: int, conversations: Sequence[SftConversation], *, seed: int = SFT_SAMPLE_SEED
+) -> SftPiiScan:
+    """Scan one sampled panel and record its findings with the sample's own identity."""
     hits = scan_pii(conversations)
     counts: dict[SftPiiKind, int] = {}
     for hit in hits:
         counts[hit.kind] = counts.get(hit.kind, 0) + 1
     return SftPiiScan(
         population_size=population_size,
-        panel_size=len(conversations),
-        panel_sha256=panel_sha256(conversation.conversation_id for conversation in conversations),
+        sample_size=len(conversations),
+        seed=seed,
+        sample_sha256=panel_sha256(conversation.conversation_id for conversation in conversations),
         hits=hits,
         kind_counts=counts,
     )

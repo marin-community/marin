@@ -21,11 +21,8 @@ from functools import partial
 
 from finestore.sft import SFT_CURRICULUM_SAMPLE_SIZE, SftCurriculumSample
 from finestore.sft_qc import SFT_QC_PANEL_SIZE, panel_sha256
-from marin.datakit.sft_qc import SFT_QC_SEED
+from finestore.sft_sample import SFT_SAMPLE_SEED
 from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
-
-SFT_CURRICULUM_SEED = 0
-"""The seed every SFT curriculum panel is drawn with."""
 
 
 @dataclass(frozen=True)
@@ -41,7 +38,7 @@ def sft_curriculum_panel(
     *,
     population_size: int,
     sample_size: int = SFT_CURRICULUM_SAMPLE_SIZE,
-    seed: int = SFT_CURRICULUM_SEED,
+    seed: int = SFT_SAMPLE_SEED,
 ) -> SftCurriculumPanel:
     """Select the seeded curriculum panel over one source's retained conversations."""
     count, selected = seeded_sample(conversation_ids, size=sample_size, key=partial(seeded_order, seed=seed))
@@ -66,6 +63,6 @@ def qc_panel_ids(panel: SftCurriculumPanel) -> tuple[str, ...]:
     The panels share one ordering over one population, so this is the sample an
     independent 100-conversation draw with the same seed returns.
     """
-    if panel.sample.seed != SFT_QC_SEED:
+    if panel.sample.seed != SFT_SAMPLE_SEED:
         raise ValueError("The content-QC panel needs the seed its ordering was drawn with")
     return panel.conversation_ids[:SFT_QC_PANEL_SIZE]

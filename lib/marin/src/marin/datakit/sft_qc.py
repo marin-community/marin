@@ -40,6 +40,7 @@ from finestore.sft_qc import (
     panel_sha256,
     verdict_for_counts,
 )
+from finestore.sft_sample import SFT_SAMPLE_SEED
 from taskcompendium.identity import canonical_sha256
 from verifyit.grade import GradingInfraError
 from verifyit.judge_contract import validate_judge_spec
@@ -48,9 +49,6 @@ from verifyit.spec import RUBRIC_LABELS, JudgePromptFormat, JudgeSamplingParams,
 
 SFT_QC_JUDGE_MODEL = "zai-org/GLM-5.3"
 """The served reviewer this rubric is pinned to; the endpoint is the caller's."""
-
-SFT_QC_SEED = 0
-"""The seed the content-QC and PII panels are drawn with."""
 
 SFT_QC_NOTE_CHARACTERS = 400
 """The longest reviewer note a finding repeats."""
@@ -225,8 +223,9 @@ def sft_qc_record(
         judge_spec_id=SFT_QC_JUDGE_SPEC_ID,
         judge_model=judge.model_id,
         population_size=population_size,
-        panel_size=len(panel),
-        panel_sha256=panel_sha256(conversation.conversation_id for conversation in panel),
+        sample_size=len(panel),
+        seed=SFT_SAMPLE_SEED,
+        sample_sha256=panel_sha256(conversation.conversation_id for conversation in panel),
         reviewed=len(conclusive),
         inconclusive_count=len(panel) - len(conclusive),
         issue_count=len(findings),
@@ -237,11 +236,13 @@ def sft_qc_record(
 
 
 def require_published_sft_qc(receipt: SftPreparationReceipt, *, source_id: str | None = None) -> None:
-    """Refuse a receipt whose QC record is incomplete, unpinned or about another panel.
+    """Refuse a receipt whose QC record cites an undefined reviewer or omits its scan.
 
-    Atlas calls this on every loaded receipt, so a served row can never carry a
-    review that skips its findings, cites an undefined reviewer or reports a panel
-    the receipt's deterministic scan did not read.
+    Atlas calls this on every loaded receipt. The receipt's own validator ties the
+    review, the scan and the curriculum panel to one retained population and one
+    sample; what it cannot check is the pinned reviewer id, which only this layer
+    defines, or that a review arrives with the deterministic scan that read the same
+    conversations.
     """
     record: SftQcRecord | None = receipt.qc
     if record is None:
@@ -249,9 +250,5 @@ def require_published_sft_qc(receipt: SftPreparationReceipt, *, source_id: str |
     where = f"{source_id}: " if source_id else ""
     if record.judge_spec_id != SFT_QC_JUDGE_SPEC_ID:
         raise ValueError(f"{where}QC record cites an undefined SFT reviewer: {record.judge_spec_id}")
-    if record.population_size != receipt.training_rows:
-        raise ValueError(f"{where}QC record describes another retained population")
     if receipt.pii_scan is None:
         raise ValueError(f"{where}a served SFT QC record requires its deterministic PII scan")
-    if (receipt.pii_scan.panel_sha256, receipt.pii_scan.panel_size) != (record.panel_sha256, record.panel_size):
-        raise ValueError(f"{where}QC record and PII scan describe different panels")

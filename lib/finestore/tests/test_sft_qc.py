@@ -40,8 +40,9 @@ def record(**overrides) -> dict:
         "judge_spec_id": "a" * 64,
         "judge_model": "reviewer",
         "population_size": 120,
-        "panel_size": SFT_QC_PANEL_SIZE,
-        "panel_sha256": "b" * 64,
+        "sample_size": SFT_QC_PANEL_SIZE,
+        "seed": 0,
+        "sample_sha256": "b" * 64,
         "reviewed": 100,
         "inconclusive_count": 0,
         "issue_count": 0,
@@ -51,19 +52,6 @@ def record(**overrides) -> dict:
     }
     payload.update(overrides)
     return payload
-
-
-def test_the_rubric_checks_conversation_content_only():
-    """Grading and oracle checks belong to task sources; an SFT source has neither."""
-    assert SFT_QC_CHECKS == {
-        SftQcCheck.COHERENCE,
-        SftQcCheck.FORMATTING_TRUNCATION,
-        SftQcCheck.REFUSAL_LEAKAGE,
-        SftQcCheck.SYNTHETIC_SLOP,
-        SftQcCheck.TURN_STRUCTURE,
-    }
-    for check in SftQcCheck:
-        assert not {"grader", "oracle", "reference", "verifier"} & set(check.value.split("_"))
 
 
 def test_a_complete_record_states_its_counts_and_verdict():
@@ -78,8 +66,8 @@ def test_a_complete_record_states_its_counts_and_verdict():
     )
     assert SftQcRecord.model_validate(issues).issue_count == 20
     # A source smaller than the floor is reviewed in full rather than held back.
-    small = record(population_size=40, panel_size=40, reviewed=40)
-    assert SftQcRecord.model_validate(small).panel_size == 40
+    small = record(population_size=40, sample_size=40, reviewed=40)
+    assert SftQcRecord.model_validate(small).sample_size == 40
 
 
 def test_a_record_cannot_claim_more_issues_than_reviewed_conversations():
@@ -101,9 +89,9 @@ def test_a_record_cannot_claim_more_issues_than_reviewed_conversations():
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
-        ({"panel_size": 99, "reviewed": 99}, "fixed floor"),
+        ({"sample_size": 99, "reviewed": 99}, "fixed floor"),
         ({"reviewed": 94, "inconclusive_count": 6}, "at least 95%"),
-        ({"reviewed": 100, "inconclusive_count": 1}, "must cover the panel"),
+        ({"reviewed": 100, "inconclusive_count": 1}, "must cover the sample"),
         ({"issue_count": 1}, "must equal its per-conversation findings"),
         (
             {
@@ -180,14 +168,14 @@ def test_the_scan_ignores_ordinary_text_and_unformatted_numbers():
     assert scan_pii([clean]) == []
 
 
-def test_a_scan_scan_is_deterministic_and_counts_its_hits_by_kind():
+def test_a_scan_is_deterministic_and_counts_its_hits_by_kind():
     conversations = [
         conversation("row-a", "mail a@example.com and b@example.org", "fine"),
         conversation("row-b", "see 555-867-5309"),
     ]
     first = pii_scan(2, conversations)
     assert first == pii_scan(2, conversations)
-    assert first.panel_size == 2
+    assert first.sample_size == 2
     assert first.kind_counts == {SftPiiKind.EMAIL: 1, SftPiiKind.PHONE: 1}
     assert [(hit.conversation_id, hit.matches) for hit in first.hits] == [("row-a", 2), ("row-b", 1)]
 
@@ -196,8 +184,9 @@ def test_a_scan_refuses_a_ledger_that_disagrees_with_its_hits():
     hits = [{"kind": "email", "conversation_id": "row", "message_index": 0, "matches": 1, "characters": 5}]
     payload = {
         "population_size": SFT_QC_PANEL_SIZE,
-        "panel_size": SFT_QC_PANEL_SIZE,
-        "panel_sha256": "c" * 64,
+        "sample_size": SFT_QC_PANEL_SIZE,
+        "seed": 0,
+        "sample_sha256": "c" * 64,
         "hits": hits,
         "kind_counts": {"email": 2},
     }

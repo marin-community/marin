@@ -7,7 +7,7 @@ import hashlib
 import json
 import sqlite3
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -55,7 +55,7 @@ from marin.datakit.decon import ITEMS_SUBDIR, DeconAttributes, DeconKeys, DeconS
 from marin.datakit.eval_manifests import validate_best_effort_manifest, validate_required_manifest
 from marin.datakit.low_value.model import read_pinned_bytes
 from marin.datakit.normalize import NormalizedData
-from marin.datakit.sft_curriculum import qc_panel_ids, sft_curriculum_panel
+from marin.datakit.sft_curriculum import SftCurriculumPanel, qc_panel_ids, sft_curriculum_panel
 from marin.datakit.sft_qc import SftQcJudge, sft_qc_record
 from marin.datakit.source_key import datakit_source_key, datakit_source_path
 from marin.execution.artifact import ARTIFACT_LOAD_CONTEXT_KEY, RECORD_FILENAME, ArtifactRecord
@@ -118,6 +118,15 @@ class EncodedChat:
 
 
 @dataclass(frozen=True)
+class _ContentPanels:
+    """The sampled measurements the receipt publishes beside its population."""
+
+    pii_scan: SftPiiScan
+    qc: SftQcRecord | None
+    curriculum_sample: SftCurriculumSample
+
+
+@dataclass(frozen=True)
 class TrainingSummary:
     rows: int
     chat_rows: int
@@ -127,9 +136,7 @@ class TrainingSummary:
     training_tokens: int
     supervised_tokens: int
     mixing_stats: SftMixingStats
-    pii_scan: SftPiiScan
-    curriculum_sample: SftCurriculumSample
-    qc: SftQcRecord | None
+    content_panels: _ContentPanels
     sha256: str
 
 
@@ -575,6 +582,28 @@ def _conversation_measurement(row: dict[str, Any], encoded: EncodedChat) -> Conv
     )
 
 
+def _content_panels(
+    curriculum: SftCurriculumPanel,
+    messages: Mapping[str, tuple[dict[str, Any], ...]],
+    *,
+    population_size: int,
+    qc_judge: SftQcJudge | None,
+) -> _ContentPanels:
+    """Scan and review the conversations of the panel the curriculum draw selected."""
+    panel_ids = qc_panel_ids(curriculum)
+    if set(messages) != set(panel_ids):
+        raise ValueError("SFT preparation did not present every sampled conversation")
+    panel = [
+        SftConversation(conversation_id=conversation_id, messages=messages[conversation_id])
+        for conversation_id in panel_ids
+    ]
+    return _ContentPanels(
+        pii_scan=pii_scan(population_size, panel, seed=curriculum.sample.seed),
+        qc=None if qc_judge is None else sft_qc_record(panel, qc_judge, population_size=population_size),
+        curriculum_sample=curriculum.sample,
+    )
+
+
 def _audit_training(
     plan: SftRegistrationPlan,
     inputs: SftFileManifest,
@@ -656,12 +685,7 @@ def _audit_training(
             ):
                 raise ValueError("SFT preparation does not reconcile its complete population")
             matched_evals = _count_contaminated_by_eval(db, evals)
-    if set(messages_by_id) != set(panel_ids):
-        raise ValueError("SFT preparation did not present every sampled conversation")
-    panel = [
-        SftConversation(conversation_id=conversation_id, messages=messages_by_id[conversation_id])
-        for conversation_id in panel_ids
-    ]
+    content = _content_panels(curriculum, messages_by_id, population_size=count, qc_judge=qc_judge)
     return TrainingSummary(
         rows=count,
         chat_rows=chat_rows,
@@ -671,9 +695,7 @@ def _audit_training(
         training_tokens=tokens,
         supervised_tokens=supervised,
         mixing_stats=mixing.stats(rows=inputs.rows),
-        pii_scan=pii_scan(count, panel),
-        curriculum_sample=curriculum.sample,
-        qc=None if qc_judge is None else sft_qc_record(panel, qc_judge, population_size=count),
+        content_panels=content,
         sha256=training_digest.hexdigest(),
     )
 
@@ -728,9 +750,9 @@ def qualify_sft_variant(
         training_tokens=training.training_tokens,
         supervised_tokens=training.supervised_tokens,
         mixing_stats=training.mixing_stats,
-        pii_scan=training.pii_scan,
-        qc=training.qc,
-        curriculum_sample=training.curriculum_sample,
+        pii_scan=training.content_panels.pii_scan,
+        qc=training.content_panels.qc,
+        curriculum_sample=training.content_panels.curriculum_sample,
         training_sha256=training.sha256,
         completed_at=datetime.now(UTC),
     )

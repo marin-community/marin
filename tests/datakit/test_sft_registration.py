@@ -422,7 +422,7 @@ def test_registration_records_the_content_panels_on_the_retained_population(regi
         receipt.curriculum_sample.seed,
     ) == (1, 1, 0)
     assert receipt.pii_scan is not None
-    assert (receipt.pii_scan.panel_size, receipt.pii_scan.hits) == (1, [])
+    assert (receipt.pii_scan.sample_size, receipt.pii_scan.hits) == (1, [])
     assert receipt.qc is None
 
 
@@ -435,7 +435,7 @@ def test_registration_records_a_pinned_content_review(registration):
     assert receipt.qc is not None
     assert receipt.qc.judge_spec_id == SFT_QC_JUDGE_SPEC_ID
     assert (receipt.qc.reviewed, receipt.qc.issue_count, receipt.qc.verdict) == (1, 0, Verdict.GOOD)
-    assert receipt.qc.panel_sha256 == receipt.pii_scan.panel_sha256
+    assert receipt.qc.sample_sha256 == receipt.pii_scan.sample_sha256
     require_published_sft_qc(receipt, source_id="fixture")
     assert SftPreparationReceipt.model_validate_json(receipt_path.read_text()) == receipt
 
@@ -470,8 +470,9 @@ def test_personal_data_in_a_source_is_recorded_and_never_blocks_it(registration)
     )
     scanned = SftPiiScan(
         population_size=receipt.pii_scan.population_size,
-        panel_size=receipt.pii_scan.panel_size,
-        panel_sha256=receipt.pii_scan.panel_sha256,
+        sample_size=receipt.pii_scan.sample_size,
+        seed=receipt.pii_scan.seed,
+        sample_sha256=receipt.pii_scan.sample_sha256,
         hits=[hit],
         kind_counts={SftPiiKind.EMAIL: 1},
     )

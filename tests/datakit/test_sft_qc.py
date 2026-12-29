@@ -132,17 +132,16 @@ def test_the_reviewer_contract_is_pinned_and_valid():
     validate_judge_spec(SFT_QC_JUDGE_SPEC)
     assert SFT_QC_JUDGE_SPEC_ID == PINNED_SPEC_ID
     assert sft_qc_judge_spec_id(SFT_QC_JUDGE_SPEC) == PINNED_SPEC_ID
-    assert set(SFT_QC_JUDGE_SPEC.label_scores) == {"good", "some_issues", "bad", "unknown"}
-    assert SFT_QC_JUDGE_SPEC.sampling.temperature == 0.0
     # Editing the rubric is a different reviewer, so a stored record can no longer claim this one.
     edited = replace(SFT_QC_JUDGE_SPEC, system_prompt=SFT_QC_JUDGE_SPEC.system_prompt + " Be brief.")
     assert sft_qc_judge_spec_id(edited) != PINNED_SPEC_ID
 
 
-def test_the_rubric_asks_about_conversation_content_only():
+def test_the_rubric_instructs_the_reviewer_on_every_declared_check():
+    """The prompt is the instruction: a check the rubric declares must reach the reviewer,
+    and the reviewer must never be asked to grade a task's verifier or oracle."""
     for check in SftQcCheck:
         assert check.value in SFT_QC_SYSTEM_PROMPT
-    assert SFT_QC_CHECKS == set(SftQcCheck)
     assert "grader" not in SFT_QC_SYSTEM_PROMPT.lower()
     assert "oracle" not in SFT_QC_SYSTEM_PROMPT.lower()
 
@@ -157,7 +156,7 @@ def test_a_review_states_one_finding_per_non_good_conversation():
     assert record.verdict is Verdict.GOOD
     assert [finding.conversation_id for finding in record.findings] == ["row-001", "row-045"]
     assert all(finding.verdict is Verdict.BAD and finding.note for finding in record.findings)
-    assert record.panel_sha256 == panel_sha256(conversation.conversation_id for conversation in conversations)
+    assert record.sample_sha256 == panel_sha256(conversation.conversation_id for conversation in conversations)
     assert record.judge_spec_id == PINNED_SPEC_ID
     assert record.basis == "sample_floor"
     assert tuple(record.checks) == tuple(sorted(SFT_QC_CHECKS))

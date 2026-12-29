@@ -7,10 +7,11 @@ import hashlib
 import json
 
 import pytest
-from finestore.sft import SFT_CURRICULUM_SAMPLE_SIZE
+from finestore.sft import SFT_CURRICULUM_SAMPLE_SIZE, SftCurriculumSample
 from finestore.sft_qc import SFT_QC_PANEL_SIZE
+from finestore.sft_sample import SFT_SAMPLE_SEED
 from marin.datakit.sft_curriculum import qc_panel_ids, sft_curriculum_panel
-from marin.datakit.sft_qc import SFT_QC_SEED
+from pydantic import ValidationError
 from taskcompendium.pipeline.sampling import seeded_order
 
 
@@ -67,11 +68,13 @@ def test_a_panel_refuses_a_population_it_does_not_cover():
         sft_curriculum_panel(conversation_ids(3), population_size=4)
     with pytest.raises(ValueError, match="non-empty retained population"):
         sft_curriculum_panel([], population_size=0)
+    with pytest.raises(ValidationError, match="fixed floor over the retained population"):
+        SftCurriculumSample(population_size=5000, sample_size=100, seed=0, sample_sha256="a" * 64)
 
 
 def test_the_content_qc_panel_is_the_head_of_the_curriculum_panel():
     """QC and curriculum read one sample basis: one seeded ordering over one population."""
     ids = conversation_ids(2500)
     curriculum = sft_curriculum_panel(ids, population_size=2500)
-    assert qc_panel_ids(curriculum) == tuple(seeded_panel(ids, SFT_QC_PANEL_SIZE, SFT_QC_SEED))
-    assert SFT_QC_SEED == curriculum.sample.seed
+    assert qc_panel_ids(curriculum) == tuple(seeded_panel(ids, SFT_QC_PANEL_SIZE, SFT_SAMPLE_SEED))
+    assert SFT_SAMPLE_SEED == curriculum.sample.seed

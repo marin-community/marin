@@ -57,6 +57,7 @@ from finestore.sft_qc import (
     SftQcFinding,
     SftQcRecord,
 )
+from finestore.sft_sample import SFT_SAMPLE_SEED
 from finestore.store import DataStore
 from marin.datakit.sft_license import review_sft_license, unresolved_teacher_license
 from marin.datakit.sft_sources import all_sft_registrations, registered_source_pin
@@ -772,8 +773,9 @@ def sft_content_qc(*, population: int, verdict: Verdict, issues: int) -> SftQcRe
         judge_spec_id="1" * 64,
         judge_model="reviewer",
         population_size=population,
-        panel_size=min(population, SFT_QC_PANEL_SIZE),
-        panel_sha256="2" * 64,
+        sample_size=min(population, SFT_QC_PANEL_SIZE),
+        seed=SFT_SAMPLE_SEED,
+        sample_sha256="2" * 64,
         reviewed=min(population, SFT_QC_PANEL_SIZE),
         inconclusive_count=0,
         issue_count=issues,
@@ -841,8 +843,9 @@ def sft_receipt(
         pii_scan=(
             SftPiiScan(
                 population_size=training_rows,
-                panel_size=min(training_rows, SFT_QC_PANEL_SIZE),
-                panel_sha256="2" * 64 if qc is not None else "3" * 64,
+                sample_size=min(training_rows, SFT_QC_PANEL_SIZE),
+                seed=SFT_SAMPLE_SEED,
+                sample_sha256="2" * 64 if qc is not None else "3" * 64,
                 hits=[],
                 kind_counts={},
             )
