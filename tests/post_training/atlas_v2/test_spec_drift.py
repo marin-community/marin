@@ -260,12 +260,12 @@ def test_converter_change_revokes_no_stage_and_writes_nothing(
     assert _db_state(atlas_db, [source_id]) == before
 
 
-@pytest.mark.parametrize(("stored", "declared", "component", "revoked_stages"), COMPONENT_CHANGES)
+@pytest.mark.parametrize(("stored", "declared", "_component", "revoked_stages"), COMPONENT_CHANGES)
 def test_remaining_components_still_revoke_their_stages(
     atlas_db: LocalAtlasDb,
     stored: dict[str, Any],
     declared: dict[str, Any],
-    component: str,
+    _component: str,
     revoked_stages: tuple[StageName, ...],
 ) -> None:
     source_id = "demo/still-drifts"

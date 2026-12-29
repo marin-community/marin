@@ -46,6 +46,13 @@ _COMPONENT_REASONS: dict[str, str] = {
     "grader_digest": "grader changed",
 }
 
+# The drift record names the component that invalidated a served source.
+_COMPONENT_DRIFT_NAMES: dict[str, DriftComponent] = {
+    "upstream_digest": DriftComponent.UPSTREAM,
+    "env_digest": DriftComponent.ENV,
+    "grader_digest": DriftComponent.GRADER,
+}
+
 _COMPONENT_DIGESTS: tuple[str, ...] = (*_COMPONENT_STAGES, "modes_digest")
 
 # `env_spec` is optional, so a NULL stored env digest is a declared value rather than a missing stamp.
@@ -331,47 +338,32 @@ class _SpecDiff:
 
 
 def _diff_specs(old: RegistryDigests, new: RegistryDigests) -> _SpecDiff:
-    """Map a stored declaration diff onto the stages its components feed."""
+    """Map a stored declaration diff onto the stages its components feed.
+
+    ``converter_digest`` never appears: Atlas serves the archived converted tasks a source already
+    produced, so a converter edit on main neither drifts a served source nor re-runs CONVERT.
+    """
     stages: set[StageName] = set()
     components: set[DriftComponent] = set()
     reasons: list[str] = []
 
-    if old.upstream_digest != new.upstream_digest:
-        # User ruling 2026-11-27: license is ingest-time provenance for a source_id.
-        # An upstream-pin revision of an existing source inherits its ingest-time
-        # license_check receipt and re-enters at archive; only a new source_id runs
-        # a fresh license_check.
-        stages.add(StageName.ARCHIVE)
-        components.add(DriftComponent.UPSTREAM)
-        reasons.append("upstream pin changed")
-    if old.env_digest != new.env_digest:
-        stages.add(StageName.BUILD_ENV)
-        components.add(DriftComponent.ENV)
-        reasons.append("env_spec changed")
-    if old.grader_digest != new.grader_digest:
-        stages.add(StageName.RUNTIME_CHECK)
-        components.add(DriftComponent.GRADER)
-        reasons.append("grader changed")
+    component_changed = False
+    for component, direct_stages in _COMPONENT_STAGES.items():
+        if getattr(old, component) == getattr(new, component):
+            continue
+        component_changed = True
+        stages.update(direct_stages)
+        components.add(_COMPONENT_DRIFT_NAMES[component])
+        reasons.append(_COMPONENT_REASONS[component])
     if old.modes_digest != new.modes_digest:
-        old_modes = old.modes
-        new_modes = new.modes
-        if old_modes.get("build_mode") != new_modes.get("build_mode"):
-            stages.add(StageName.BUILD_ENV)
+        component_changed = True
+        # Only recognizable mode keys revoke here; a row stored without modes has no baseline
+        # for the stages its modes gate, and the drift report shows that gap.
+        for stage, reason in _changed_mode_stages(old.modes, new.modes):
+            stages.add(stage)
             components.add(DriftComponent.MODES)
-            reasons.append("build_mode changed")
-        if old_modes.get("runtime_mode") != new_modes.get("runtime_mode"):
-            stages.add(StageName.RUNTIME_CHECK)
-            components.add(DriftComponent.MODES)
-            reasons.append("runtime_mode changed")
-        if old_modes.get("qc_mode") != new_modes.get("qc_mode") or old_modes.get("qc_tier") != new_modes.get("qc_tier"):
-            stages.add(StageName.QC_REVIEW)
-            components.add(DriftComponent.MODES)
-            reasons.append("qc_mode/qc_tier changed")
-        if old_modes.get("decontam_mode") != new_modes.get("decontam_mode"):
-            stages.add(StageName.DECONTAMINATE)
-            components.add(DriftComponent.MODES)
-            reasons.append("decontam_mode changed")
-    if not stages:
+            reasons.append(reason)
+    if not component_changed:
         # The spec digest moved on a field the component digests do not name (intended_use).
         # Revisit the converted task rows rather than leaving stale receipts valid.
         stages.add(StageName.CONVERT)
@@ -390,9 +382,10 @@ def run_spec_sync(
 ) -> list[RevocationEvent]:
     """Diff desired RLSource specs against atlas_v2_source_registry and revoke affected stages.
 
-    A changed declared use or tag set refreshes the registry row without revoking a
-    stage: the declaration is catalog metadata, so a source keeps every artifact it
-    already published.
+    A changed tag set refreshes the registry row without revoking a stage: tags are
+    catalog metadata, so a source keeps every artifact it already published. A changed
+    ``intended_use`` moves the spec digest, so it re-runs CONVERT and its downstream
+    stages to stamp the new use on the archived task rows.
     No-op fast path performs zero DB writes when stored digests and declarations match.
     A served (``Available``) source whose declaration changed becomes ``Drifted``: its last
     committed task release stays usable and the recorded drift names the entry stage its
@@ -424,14 +417,19 @@ def run_spec_sync(
             continue
 
         diff = _diff_specs(old, new)
-        revoked_reason = f"{'; '.join(diff.reasons)} @ {git_commit_sha[:10]}"
-        drift = SourceDrift(
-            entry_stage=diff.entry_stage,
-            changed_components=diff.components,
-            old_digests=old,
-            new_digests=new,
-            spec_commit_sha=git_commit_sha,
-            detected_at=datetime.now(UTC),
+        # A modes digest with no recognizable mode keys leaves no stage to name, so the source
+        # keeps its status and only the drift report shows the gap.
+        drift = (
+            SourceDrift(
+                entry_stage=diff.entry_stage,
+                changed_components=diff.components,
+                old_digests=old,
+                new_digests=new,
+                spec_commit_sha=git_commit_sha,
+                detected_at=datetime.now(UTC),
+            )
+            if diff.stages
+            else None
         )
 
         with db.transaction() as tx:
@@ -439,7 +437,7 @@ def run_spec_sync(
                 source_id=source_id,
                 stages=sorted(diff.stages, key=lambda stage: stage.value),
                 revoked_by_stage="spec_sync",
-                revoked_reason=revoked_reason,
+                revoked_reason=f"{'; '.join(diff.reasons)} @ {git_commit_sha[:10]}",
                 drift=drift,
             )
             tx.update_registry_digests(
