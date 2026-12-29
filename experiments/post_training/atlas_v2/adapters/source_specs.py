@@ -141,6 +141,9 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     grader_config: dict[str, Any] = {"family": decl.get("family"), "turns": decl.get("turns")}
     if isinstance(source.config, CurationRecipe):
         recipe = source.config
+        declared_files = [str(name) for name in recipe.source.files]
+        declared_files.extend(str(name) for extra in (recipe.inputs or {}).values() for name in extra.files)
+        converter_config["files"] = sorted(dict.fromkeys(declared_files))
         converter_config["callable"] = callable_identity(recipe.convert)
         converter_module = sys.modules[callable_module(recipe.convert)]
         converter_config["module_sha256"] = sha256_bytes(Path(inspect.getfile(converter_module)).read_bytes())

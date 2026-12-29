@@ -5,6 +5,7 @@
 
 import io
 import json
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,7 @@ class RowConverter(Protocol):
         raw_rows: Sequence[Mapping[str, Any]],
         revision: str,
         stage_commit_sha: str,
+        raw_dir: Path | None = None,
     ) -> ConversionResult | None: ...
 
 
@@ -201,6 +203,8 @@ def run_convert(
             )
 
         all_raw_records: list[dict[str, Any]] = []
+        raw_files = tempfile.TemporaryDirectory(prefix="atlas-raw-files-")
+        raw_dir = Path(raw_files.name)
         for entry in discovered:
             raw_bytes = store.read_bytes_verified(str(entry["s3_uri"]), expected_sha256=str(entry["sha256"]))
             relpath = str(entry["relpath"])
@@ -217,6 +221,11 @@ def run_convert(
                     output_ref={"error": str(exc)},
                     exclusion_reason=ExclusionReason.CONVERSION_FAILED,
                 )
+            # A recipe whose source declares a ``read`` joins its row file with sibling input files
+            # by path, so the archived files are also materialized with their archived relpaths.
+            materialized = raw_dir / relpath
+            materialized.parent.mkdir(parents=True, exist_ok=True)
+            materialized.write_bytes(raw_bytes)
 
         raw_rows = len(all_raw_records)
         resolved_revision = str(arch.output_ref["resolved_revision"])
@@ -227,6 +236,7 @@ def run_convert(
                     raw_rows=all_raw_records,
                     revision=resolved_revision,
                     stage_commit_sha=stage_commit_sha,
+                    raw_dir=raw_dir,
                 )
                 if row_converter is not None
                 else None
@@ -251,6 +261,8 @@ def run_convert(
                 output_ref={"error": str(exc)},
                 exclusion_reason=ExclusionReason.CONVERSION_FAILED,
             )
+        finally:
+            raw_files.cleanup()
         tasks = result.tasks
         counts = {
             "raw_rows": result.raw_rows,

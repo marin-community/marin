@@ -199,6 +199,7 @@ def convert_raw_rows_with_main_recipe(
     rows: Sequence[Mapping[str, Any]],
     revision: str,
     importer_revision: str,
+    raw_dir: Path | None = None,
 ) -> ConversionResult:
     """Convert raw rows against the supplied source's task-curation recipe."""
     if not isinstance(source.config, CurationRecipe):
@@ -216,6 +217,13 @@ def convert_raw_rows_with_main_recipe(
     tasks: list[TaskSpec] = []
     rejections: Counter[str] = Counter()
     golden_control = recipe.controls.golden if recipe.controls is not None else None
+
+    read_fn = recipe.dataset.read if recipe.dataset is not None else None
+    if read_fn is not None:
+        if raw_dir is None:
+            raise ValueError(f"Source {source.info.id!r} declares a read over its archived files, not raw rows")
+        row_path = raw_dir / str(recipe.dataset.files[0])
+        rows = list(read_fn(row_path, ctx))
 
     for idx, raw_data in enumerate(rows):
         row_dict = dict(raw_data)
@@ -291,6 +299,7 @@ class MainRecipeRowConverter:
             rows=raw_rows,
             revision=revision,
             importer_revision=stage_commit_sha,
+            raw_dir=raw_dir,
         )
 
 
