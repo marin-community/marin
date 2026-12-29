@@ -21,6 +21,7 @@ from taskcompendium.chat import assistant_message
 from taskcompendium.models import (
     ANSWER_CALL_NAME,
     CONVERSATION_ANSWERS,
+    IMAGE_URL_BLOCK,
     TOOL_ARGUMENTS_OBJECT_ERROR,
     AnswerCall,
     AnswerType,
@@ -29,6 +30,7 @@ from taskcompendium.models import (
     FinalAction,
     FunctionCall,
     FunctionDefinition,
+    ImageInput,
     ProviderRequirement,
     TaskSpec,
 )
@@ -42,6 +44,7 @@ from taskcompendium.submission import (
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import (
+    DESKTOP_ACTION_INTERFACE,
     LENGTH_STOP_REASON,
     ContextRecovery,
     EventSink,
@@ -51,6 +54,7 @@ from rolloutengine.models import (
     Transition,
 )
 from rolloutengine.tool_stall import ToolAction
+from rolloutengine.validation import task_requires_image_observations
 
 UNKNOWN_TOOL_ERROR = "Unknown tool"
 DEFAULT_SHELL_TOOL = ShellToolConfig()
@@ -78,6 +82,8 @@ class ToolCallResult:
 
     content: str
     done: bool = False
+    image: ImageInput | None = None
+    """An image observation delivered as an OpenAI ``image_url`` block after the tool message."""
 
 
 class ToolProviderSession(Protocol):
@@ -210,6 +216,8 @@ class ShellHarness(Harness):
         turn_limit = limits.tool_turn_timeout
         if self.command_timeout is not None and turn_limit is not None and self.command_timeout >= turn_limit:
             raise ValueError("The command timeout must be less than the tool-turn timeout")
+        if task_requires_image_observations(task) and DESKTOP_ACTION_INTERFACE not in self.tools:
+            raise UnsupportedTask(f"Desktop-mode tasks require a registered {DESKTOP_ACTION_INTERFACE!r} tool provider")
         provider_tools = _provider_tools(task, shell_tool, self.tools)
         for tool in task.interaction_tools:
             if shell_tool is not None and tool.name == shell_tool.definition.name:
@@ -292,6 +300,7 @@ async def _call_tools(
 ) -> Transition:
     """Dispatch one turn's calls in order, stopping at a final tool or answer."""
     observations = []
+    images = []
     final_tools = {function.name for function in task.final_tools}
     for call in calls:
         answer_call = isinstance(task.answer_format, AnswerCall) and call.name == ANSWER_CALL_NAME
@@ -318,6 +327,15 @@ async def _call_tools(
         )
         if result.done:
             return Transition(done=True, observations=tuple(observations))
+        if result.image is not None:
+            images.extend(
+                (
+                    {"type": "text", "text": f"Image returned by {call.name} ({call.call_id})."},
+                    {"type": IMAGE_URL_BLOCK, "image_url": {"url": result.image.data_url()}},
+                )
+            )
+    if images:
+        observations.append({"role": "user", "content": images})
     return Transition(done=False, observations=tuple(observations))
 
 

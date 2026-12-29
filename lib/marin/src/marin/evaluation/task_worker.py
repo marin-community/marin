@@ -23,6 +23,7 @@ from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser,
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import Harness
+from rolloutengine.harness.providers import DEFAULT_TOOL_PROVIDERS
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
 from shellbox.deployment import ShellboxConfig
@@ -66,14 +67,14 @@ backs off between retries, and the session's model-turn timeout bounds them all.
 # revision when episode scoring changes, so runs get new identities instead of resuming older episodes; chat runs do
 # not carry them.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
-    {"shell": "2026.12.04.4", "terminus-2": "2026.12.17.1", PI_HARNESS: "2026.12.10.1", "mini-swe-agent": "2026.12.04.2"}
+    {"shell": "2026.12.25.1", "terminus-2": "2026.12.17.1", PI_HARNESS: "2026.12.10.1", "mini-swe-agent": "2026.12.04.2"}
 )
 
 logger = logging.getLogger(__name__)
 
 
 def _shell(_agent: EpisodeAgent, _budget: EpisodeBudget) -> Harness:
-    return ShellHarness(command_timeout=None)
+    return ShellHarness(command_timeout=None, tools=DEFAULT_TOOL_PROVIDERS)
 
 
 def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mapping[str, HarnessFactory]:

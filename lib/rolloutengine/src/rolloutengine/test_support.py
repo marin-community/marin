@@ -8,7 +8,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import openai
@@ -55,6 +55,7 @@ SENT_FIELDS = ("command", "user", "cwd", "env", "timeout", "upload", "content")
 class ReplayModel:
     messages: list[dict]
     requests: list[ModelRequest] = field(default_factory=list)
+    supports_images: ClassVar[bool] = True
 
     async def complete(self, request: ModelRequest) -> ModelTurn:
         self.requests.append(request)

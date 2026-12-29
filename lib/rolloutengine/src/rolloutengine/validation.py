@@ -14,6 +14,7 @@ from taskcompendium.models import (
     NoGrader,
     TaskSpec,
     VerifyitGrader,
+    conversation_has_image_inputs,
     grader_collects_task_machine,
     grades_in_agent_machine,
     grades_with_judge,
@@ -21,9 +22,29 @@ from taskcompendium.models import (
 from taskcompendium.runtime.grading import required_verifier_capabilities
 
 from rolloutengine.grading import judge_connection
-from rolloutengine.models import TaskRolloutSpec
+from rolloutengine.models import (
+    DESKTOP_ACTION_INTERFACE,
+    DESKTOP_INTERACTION_MODE,
+    INTERACTION_MODE_LABEL,
+    TaskRolloutSpec,
+)
 
 WORKSPACE_ANSWERS = frozenset({AnswerType.FILE, AnswerType.STATE, AnswerType.WORKSPACE_STATE})
+
+
+def task_requires_image_observations(task: TaskSpec) -> bool:
+    """Whether the task's tool contract produces image observations the model must receive."""
+    if task.labels.get(INTERACTION_MODE_LABEL) == DESKTOP_INTERACTION_MODE:
+        return True
+    return any(
+        requirement.action_interface == DESKTOP_ACTION_INTERFACE
+        for requirement in task.environment_requirements.tool_providers.values()
+    )
+
+
+def task_requires_image_transport(task: TaskSpec) -> bool:
+    """Whether any image reaches the model: a tool provider's observations or a context image input."""
+    return task_requires_image_observations(task) or conversation_has_image_inputs(task.context.events)
 
 
 def task_machine_reason(task: TaskSpec) -> str | None:
