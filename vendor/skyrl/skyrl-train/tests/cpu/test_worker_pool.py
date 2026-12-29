@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+from contextlib import AsyncExitStack
 from pathlib import Path
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -9,9 +10,78 @@ import pytest
 import ray
 from omegaconf import DictConfig, OmegaConf
 from tests.cpu.tiny_training.tiny_model import build_tiny_policy
+from tests.cpu.task_specs import lowered_task, task_input, text_task
 from skyrl_train.config.rollout_validation import RolloutWorkerPlacement
+from skyrl_train.rollouts.activity import ResponseActivity
+from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
+from skyrl_train.trajectory_runners.types import TaskRequestBatch
 from skyrl_train.utils.algorithm_registry import sync_registries
 from skyrl_train.rollouts.workers import RolloutWorkerPool, RolloutWorkerResources, WorkerShard
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slots_per_worker", [1, 2])
+async def test_sandbox_group_uses_free_permits_on_another_worker(slots_per_worker):
+    config = OmegaConf.create({"trajectory_runner": {"max_concurrent_training_machine_tasks": 2 * slots_per_worker}})
+    pool = RolloutWorkerPool(SimpleNamespace(config=config), RolloutWorkerResources(2, 1, 1, 30, 0))
+    release = [asyncio.Event(), asyncio.Event()]
+    started = asyncio.Queue()
+    next_assignment = asyncio.Queue()
+
+    def actor(index):
+        activity = ResponseActivity(machine_limit=slots_per_worker)
+
+        async def report():
+            return activity.snapshot()
+
+        async def run_task(task, writer, observe):
+            if task.lease.lease_id == "next-sandbox":
+                next_assignment.put_nowait(index)
+            async with AsyncExitStack() as slots:
+                for row in task.request.rows:
+                    await slots.enter_async_context(activity.machines.hold(required=row.spec.task_machine is not None))
+                await started.put((task.lease.lease_id, index))
+                if task.lease.lease_id != "next-sandbox":
+                    await release[index].wait()
+                return 1, None
+
+        return SimpleNamespace(
+            response_activity=SimpleNamespace(remote=report),
+            run_task=SimpleNamespace(remote=run_task),
+        )
+
+    def group(name, *, machine, size=1):
+        row = task_input(lowered_task(text_task(name), machine=machine))
+        request = TaskRequestBatch((row,) * size)
+        return RolloutTask(RolloutLease(name, 0, 1), {}, request)
+
+    submitting = asyncio.Event()
+
+    async def submit_next_group():
+        submitting.set()
+        return await pool.run_task(group("next-sandbox", machine=True, size=slots_per_worker), None)
+
+    pool._actors = [actor(0), actor(1)]
+    async with asyncio.TaskGroup() as pending:
+        try:
+            async with asyncio.timeout(5):
+                pending.create_task(pool.run_task(group("busy-sandbox", machine=True), None))
+                assert await started.get() == ("busy-sandbox", 0)
+                second = pending.create_task(pool.run_task(group("worker-1", machine=slots_per_worker == 2), None))
+                assert await started.get() == ("worker-1", 1)
+                next_group = pending.create_task(submit_next_group())
+                await submitting.wait()
+                if slots_per_worker == 2:
+                    # Each worker has one permit free. Free the second worker for the whole group.
+                    release[1].set()
+                    await second
+                assigned_worker = await next_assignment.get()
+                if assigned_worker == 1:
+                    assert await next_group == 1
+        finally:
+            for worker in release:
+                worker.set()
+    assert assigned_worker == 1
 
 
 @dataclass(frozen=True)

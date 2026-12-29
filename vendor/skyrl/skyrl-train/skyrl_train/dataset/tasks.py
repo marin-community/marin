@@ -288,7 +288,7 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
         task,
         session,
         task_machine=actor,
-        verifier_machine=_verifier_machine_settings(config, task),
+        verifier_machine=_verifier_machine_settings(config, task, family_settings.get("verifier_machine", {})),
     )
     return {**_stored_prompt(lowered), FAMILY_COLUMN: family}
 
@@ -309,18 +309,21 @@ def _task_machine_settings(
     return MachineRuntimeSpec.model_validate({**settings, **family_machine})
 
 
-def _verifier_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
-    """The verifier's machine settings, overridden when the grader declares a backend."""
+def _verifier_machine_settings(
+    config: Mapping[str, Any], task: TaskSpec, family_machine: Mapping[str, Any]
+) -> MachineRuntimeSpec | None:
+    """Use the grader's backend template or the default, then apply family settings."""
     grader_build = grader_environment(task.grader)
     if grader_build is None or grades_with_judge(task.grader):
         return None
     # The verifier's backend comes from the grader's own declaration, not the actor's.
     if grader_build.required_backend is not None:
-        return MachineRuntimeSpec.model_validate(_declared_backend_settings(config, grader_build.required_backend))
-    settings = dict(config["verifier_machine"])
-    if grader_build.docker_image is not None or grader_build.docker_build is not None:
-        settings = _filled_resource_defaults(settings, config["image_verifier_resources"])
-    return MachineRuntimeSpec.model_validate(settings)
+        settings = _declared_backend_settings(config, grader_build.required_backend)
+    else:
+        settings = dict(config["verifier_machine"])
+        if grader_build.docker_image is not None or grader_build.docker_build is not None:
+            settings = _filled_resource_defaults(settings, config["image_verifier_resources"])
+    return MachineRuntimeSpec.model_validate({**settings, **family_machine})
 
 
 def _filled_resource_defaults(settings: dict[str, Any], defaults: Mapping[str, Any]) -> dict[str, Any]:

@@ -869,8 +869,8 @@ class RolloutBuffer:
         async with self._changed:
             return self._reading("sample") if self._policy_step else None
 
-    async def admit(self, timeout: float, *, observe: bool = False) -> Admission:
-        """Wait up to ``timeout`` seconds for the current batch to progress.
+    async def admit(self, timeout: float | None, *, observe: bool = False) -> Admission:
+        """Wait for the current batch to progress, with a time bound when supplied.
 
         With observation enabled, the first call for each batch returns the wait reading immediately,
         even if no group has arrived.
@@ -904,6 +904,8 @@ class RolloutBuffer:
                     timeout,
                 )
             except TimeoutError as error:
+                if timeout is None:
+                    raise
                 raise GroupAdmissionStalledError(
                     f"no rollout group admitted for {timeout:.0f}s: policy_step={self._policy_step} "
                     f"admitted={len(self._admitted[self._policy_step])}/{self.config.batch_size} "

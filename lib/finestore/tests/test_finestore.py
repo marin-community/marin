@@ -1822,11 +1822,12 @@ def test_maintenance_compaction_levels_are_terminal(archive_root):
         assert stable.list_shards("samples") == terminal_shards
 
 
-def test_background_maintenance_recovers_from_transient_s3_failure(monkeypatch, archive_root):
+@pytest.mark.parametrize("error_code", ["SlowDown", "502"])
+def test_background_maintenance_recovers_from_transient_s3_failure(monkeypatch, archive_root, error_code):
     root = archive_root
     persisted = threading.Event()
     attempts = 0
-    slowdown = ClientError({"Error": {"Code": "SlowDown", "Message": "reduce request rate"}}, "PutObject")
+    write_error = ClientError({"Error": {"Code": error_code}}, "PutObject")
     monkeypatch.setattr(store_module, "_MAINTENANCE_BACKOFF_INITIAL", 0.001)
     monkeypatch.setattr(store_module, "_MAINTENANCE_BACKOFF_MAXIMUM", 0.001)
 
@@ -1839,7 +1840,7 @@ def test_background_maintenance_recovers_from_transient_s3_failure(monkeypatch, 
             nonlocal attempts
             attempts += 1
             if attempts < 3:
-                raise slowdown
+                raise write_error
             version = real_write(head, data, expected_version=expected_version)
             persisted.set()
             return version

@@ -21,6 +21,14 @@ def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, Shell
     return ShellboxConfig.model_validate(training), ShellboxConfig.model_validate(evaluation)
 
 
+def dataset_shellbox_configs(settings: Mapping[str, Any]) -> dict[str, ShellboxConfig]:
+    """Return the actor and verifier deployment for each explicitly routed training dataset."""
+    return {
+        name: ShellboxConfig.model_validate(config)
+        for name, config in settings.get("deployment_by_dataset", {}).items()
+    }
+
+
 POLICY_MODEL_ID = "policy"
 
 

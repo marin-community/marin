@@ -103,11 +103,13 @@ FAMILY_CATEGORIES = MappingProxyType(
         "goedel": "scientific_reasoning",
         "if_calendar": "format",
         "ifeval": "format",
+        "lean": "scientific_reasoning",
         "math_tir": "scientific_reasoning",
         "polaris": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
         "swe_rebench": "coding",
+        "systemverilog": "coding",
         "stem_mcqa_rima": "scientific_reasoning",
         "taskforge": "agents",
         "terminal_pivot": "agents",
@@ -529,9 +531,10 @@ def _release_column(source: ReleasedSource, columns: tuple[str, ...]) -> str:
         if LOWERED_TASK_SPEC_COLUMN not in available:
             raise ValueError(f"Lowered release lacks its envelope column: {source.uri}")
         return LOWERED_TASK_SPEC_COLUMN
-    if TASK_SPEC_COLUMN not in available:
-        raise ValueError(f"TaskSpec release lacks its task column: {source.uri}")
-    return TASK_SPEC_COLUMN
+    for column in (TASK_SPEC_COLUMN, TASK_JSON_COLUMN):
+        if column in available:
+            return column
+    raise ValueError(f"TaskSpec release lacks its task column: {source.uri}")
 
 
 def _release_tasks(source: ReleasedSource) -> Iterator[tuple[TaskSpec, str]]:
