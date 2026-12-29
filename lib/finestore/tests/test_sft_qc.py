@@ -34,6 +34,25 @@ def conversation(conversation_id: str, *contents: str) -> SftConversation:
     )
 
 
+def test_a_message_renders_its_text_parts_instead_of_their_json_container():
+    conversation_with_parts = SftConversation(
+        conversation_id="row-parts",
+        messages=(
+            {"role": "user", "content": [{"type": "text", "text": "list the files"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "two files"}, {"type": "image"}]},
+        ),
+    )
+    assert conversation_with_parts.text.splitlines()[0] == "user: list the files"
+    assert conversation_with_parts.text.splitlines()[1].startswith("assistant: two files")
+    assert scan_pii([conversation_with_parts]) == []
+    with_email = SftConversation(
+        conversation_id="row-email",
+        messages=({"role": "user", "content": [{"type": "text", "text": "mail me at a@example.com"}]},),
+    )
+    hits = scan_pii([with_email])
+    assert hits and hits[0].kind is SftPiiKind.EMAIL
+
+
 def record(**overrides) -> dict:
     payload = {
         "basis": "sample_floor",

@@ -99,6 +99,25 @@ class _QcRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+def render_content(content: Any) -> str:
+    """One message's content as text: text parts joined, other parts named in place."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        rendered = []
+        for part in content:
+            if isinstance(part, str):
+                rendered.append(part)
+            elif isinstance(part, Mapping) and isinstance(part.get("text"), str):
+                rendered.append(part["text"])
+            else:
+                rendered.append(json.dumps(part, ensure_ascii=False, sort_keys=True))
+        return "\n".join(rendered)
+    if isinstance(content, Mapping) and isinstance(content.get("text"), str):
+        return content["text"]
+    return json.dumps(content, ensure_ascii=False, sort_keys=True)
+
+
 @dataclass(frozen=True)
 class SftConversation:
     """One retained conversation: its stable id and its canonical messages."""
@@ -112,14 +131,19 @@ class SftConversation:
 
     @property
     def text(self) -> str:
-        """The conversation as the reviewer and the scan read it, one message per line."""
+        """The conversation as the reviewer and the scan read it, one message per line.
+
+        A message's content is often a list of content parts (the canonical chat
+        record keeps text parts apart from tool calls and images). The reviewer
+        reads the text the training data carries, not its JSON container, so text
+        parts are joined and non-text parts are named in place.
+        """
         lines = []
         for message in self.messages:
             content = message.get("content")
             if content is None:
                 continue
-            rendered = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, sort_keys=True)
-            lines.append(f"{message.get('role', 'unknown')}: {rendered}")
+            lines.append(f"{message.get('role', 'unknown')}: {render_content(content)}")
         return "\n".join(lines)
 
 
@@ -236,7 +260,7 @@ def scan_pii(conversations: Sequence[SftConversation]) -> list[SftPiiHit]:
             content = message.get("content")
             if content is None:
                 continue
-            text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+            text = render_content(content)
             for kind, pattern in _PATTERNS.items():
                 matches = pattern.findall(text)
                 if not matches:
