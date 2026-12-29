@@ -122,7 +122,7 @@ def proof_grader_issues(task: TaskSpec) -> tuple[str, ...]:
 
 
 def canonical_short_answer_spec(question: str, references: tuple[str, ...]) -> JudgeSpec:
-    """Judge one committed factual answer against the corroborated reference and aliases."""
+    """Build the contract for one committed factual answer and its accepted aliases."""
     accepted = tuple(dict.fromkeys(reference.strip() for reference in references if reference.strip()))
     return JudgeSpec(
         question=question,
@@ -147,7 +147,7 @@ def _short_answer_template(task: TaskSpec, judge: JudgeSpec) -> JudgeSpec | None
         (
             event.content
             for event in reversed(task.context.events)
-            if isinstance(event, TextMessage) and event.role == "user"
+            if isinstance(event, TextMessage) and event.role == "user" and event.content is not None
         ),
         "",
     )

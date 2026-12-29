@@ -8,7 +8,7 @@ import pytest
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import AgentMachine, PlainText, ResourceGroups, ScriptGrader
+from taskcompendium.models import AgentMachine, PlainText, ResourceGroups, ScriptGrader, TextMessage
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import Constraint, IfevalSpec, JudgeField, JudgeSpec, MathSpec, ScriptSpec, StdioSpec
 
@@ -347,7 +347,9 @@ def test_short_answer_builder_preserves_aliases_and_uses_the_solver_question() -
     ]
 
     prepared = prepare_short_answer_draft(task)
-    expected = canonical_short_answer_spec(task.context.events[-1].content, references)
+    question = task.context.events[-1]
+    assert isinstance(question, TextMessage) and question.content is not None
+    expected = canonical_short_answer_spec(question.content, references)
     assert prepared.grader == verifyit_package(expected).grader
     assert prepare_short_answer_draft(prepared) == prepared
     assert not grader_contract_findings(prepared, QualityProfile.SHORT_ANSWER, verifyit_modes=("judge",))
