@@ -102,7 +102,13 @@ class WaveResult:
 
 
 def release_rows(
-    repo: str, revision: str, limit: int = 0, shard: int = 0, shards: int = 1, only_failed: Path | None = None
+    repo: str,
+    revision: str,
+    limit: int = 0,
+    shard: int = 0,
+    shards: int = 1,
+    only_failed: Path | None = None,
+    tasks: tuple[str, ...] = (),
 ):
     """The cohort's rows in published order, filtered to one shard and to a previous run's failures."""
     wanted: set[str] | None = None
@@ -118,6 +124,8 @@ def release_rows(
             if candidate % shards != shard:
                 continue
             if wanted is not None and not any(name in wanted for name in (Path(row["path"]).name, row["path"])):
+                continue
+            if tasks and not any(name in tasks for name in (Path(row["path"]).name, row["path"])):
                 continue
             yield row["path"], row["task_spec"]
             selected += 1
@@ -431,6 +439,7 @@ def main() -> None:
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--shards", type=int, default=1)
     parser.add_argument("--only-failed", type=Path, help="Grade only the tasks a previous result file did not pass")
+    parser.add_argument("--task", action="append", default=[], help="Grade only these task ids")
     parser.add_argument("--report", type=Path, nargs="+", help="Summarize these result files instead of grading")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -447,7 +456,9 @@ def main() -> None:
     )
     asyncio.run(
         run_wave(
-            release_rows(args.release, args.revision, args.limit, args.shard, args.shards, args.only_failed),
+            release_rows(
+                args.release, args.revision, args.limit, args.shard, args.shards, args.only_failed, tuple(args.task)
+            ),
             output=args.output,
             deployment=deployment,
             variant=Variant(args.variant),

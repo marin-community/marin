@@ -12,10 +12,12 @@ the source's own test log (issue #13933), so the import replaces it and re-binds
 hashes; see ``grader_repair``.
 """
 
-# Build provenance: the 2026-12-26 release is the 2026-12-11 release rebuilt in region by
-# datasets/swe_rebench_v2/repair_release.py at origin/main 5d9a82c1158, so every row's solver setup
-# and archived Harbor setup are the same base-only Git checkout and lowering adds the grader warm-up.
-# Its tasks.parquet SHA-256 is
+# Build provenance: the 2026-12-28 release is the 2026-12-26 release rebuilt in region by
+# datasets/swe_rebench_v2/rebuild_release.py, which embeds the maintained shared-source controller in
+# every row and drops the rows whose official fix did not score 1.0 offline. The 2026-12-26 release
+# is the 2026-12-11 release rebuilt by datasets/swe_rebench_v2/repair_release.py at origin/main
+# 5d9a82c1158, so every row's solver setup and archived Harbor setup are the same base-only Git
+# checkout and lowering adds the grader warm-up. Its tasks.parquet SHA-256 is
 # 0225c0a24dda592bb9b7197a4323e65c3f8b0305d13aa4488ed79c1ccf8e7105. The 2026-12-11 release is the
 # 2026-12-07 release with each task's base image on cr.hf.co at the same digest; the 2026-12-07
 # release rewrites each package's setup to an explicit `bash -c` command on the unmerged
@@ -45,12 +47,12 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_warm
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261226-v1"
-RELEASE_REVISION = "03df5ad508bb3b4a6c0a9e937b315466b46dc4cc"
+RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261228-v1"
+RELEASE_REVISION = "8d4925d5a05ef2b5259197137c63edc297dc8623"
 SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
 RECIPE_VERSION = "2026.12.28.1"
-COUNT = 7207
+COUNT = 6611
 """The published rows: the release holds 7,207 of the 7,484 sealed rows."""
 
 
@@ -147,8 +149,11 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
                     "Sealed repaired SWE-rebench-V2.1 cohort from the wave campaign, pinned to the "
-                    "2026-12-26 private release, which holds 7,207 of the 7,484 sealed rows with base-only "
-                    "solver checkouts, Bash setup and task images on cr.hf.co."
+                    "2026-12-28 private release: 6,611 of the 7,484 sealed rows whose official fix scored 1.0 "
+                    "graded offline with the maintained shared-source controller. The published controller of "
+                    "the 2026-12-26 release opened the verifier's test log with a plain write and could "
+                    "overwrite a passing suite (issue #13933); every retained row now embeds the maintained "
+                    "controller and re-binds its integrity contract."
                 ),
             ),
         )

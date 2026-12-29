@@ -75,8 +75,12 @@ def wave_verdicts(path: Path) -> dict[str, Verdict]:
     return {row.task_id: row.verdict for row in read_results(path)}
 
 
-def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict]) -> dict:
-    """Write the rebuilt release and its manifest, dropping the rows a wave did not pass."""
+def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict], *, drop_unverified: bool = False) -> dict:
+    """Write the rebuilt release and its manifest, dropping the rows a wave did not pass.
+
+    A row the wave never reached stays in the build unless ``drop_unverified`` is set: a release
+    that silently loses rows to an interrupted wave is worse than one that reports them.
+    """
     parquet = pq.ParquetFile(source)
     schema = parquet.schema_arrow
     kept = dropped = graded = kept_graded = 0
@@ -92,6 +96,10 @@ def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict]) -> di
                 if verdict is not None and verdict is not Verdict.PASS:
                     dropped += 1
                     dropped_verdicts[verdict.value] += 1
+                    continue
+                if verdict is None and drop_unverified:
+                    dropped += 1
+                    dropped_verdicts["unverified"] += 1
                     continue
                 rows.append(repaired_row(row))
                 kept += 1
@@ -136,6 +144,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repo", help="Publish the rebuilt tasks.parquet to this dataset")
     parser.add_argument("--commit", default="Rebuild the sealed SWE-rebench-V2.1 cohort")
+    parser.add_argument("--drop-unverified", action="store_true", help="Also drop rows no wave reached")
     args = parser.parse_args()
     if args.source is None and not (args.source_repo and args.source_revision):
         parser.error("provide --source or both --source-repo and --source-revision")
@@ -146,7 +155,7 @@ def main() -> None:
     for path in args.wave:
         verdicts.update(wave_verdicts(path))
     args.output.mkdir(parents=True, exist_ok=True)
-    manifest = rebuild(source, args.output, verdicts)
+    manifest = rebuild(source, args.output, verdicts, drop_unverified=args.drop_unverified)
     print(json.dumps(manifest, indent=1), flush=True)
     if args.repo:
         if manifest["ungraded"]:
