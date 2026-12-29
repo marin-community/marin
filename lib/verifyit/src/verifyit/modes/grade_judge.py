@@ -104,6 +104,8 @@ class _TransportAttempt(TypedDict, total=False):
 
 COMMITMENT_ACCEPT = "COMMITTED"
 COMMITMENT_REJECT = "UNCOMMITTED"
+COMMITMENT_GATE = "answer_commitment"
+DISAVOWAL_REASON = "explicit_disavowal"
 EXPLICIT_DISAVOWAL = re.compile(
     r"^\s*(?:i|we)\s+(?:reject|disavow|do\s+not\s+(?:accept|endorse)|don['\u2019]t\s+(?:accept|endorse))\s+"
     r"(?:(?:the|this)\s+)?(?:following\s+(?:answer|conclusion|proof|solution)"
@@ -319,7 +321,7 @@ def _answer_identity(text: str) -> tuple[str, str]:
         return "text", re.sub(r"\s+", " ", answer).strip()
 
 
-def _conflicting_answers(candidate: str) -> bool:
+def _invalid_single_answer(candidate: str) -> bool:
     boxes = boxed_expressions(candidate)
     return (
         any(not box for box in boxes)
@@ -328,7 +330,8 @@ def _conflicting_answers(candidate: str) -> bool:
     )
 
 
-def _answer_fields(spec: JudgeSpec, candidate: str) -> dict[str, str] | None:
+def _validated_answer_fields(spec: JudgeSpec, candidate: str) -> dict[str, str] | None:
+    """Normalize a matching JSON reply to strings or return None for an invalid reply."""
     try:
         values = json.loads(unwrap_enclosing_fence(candidate), object_pairs_hook=unique_object)
     except ValueError:
@@ -388,11 +391,11 @@ def grade_judge_candidate(
     ]
     if failed:
         return scored(0.0, gate="constraints", failed=failed)
-    if spec.require_single_answer and _conflicting_answers(untransformed_candidate):
+    if spec.require_single_answer and _invalid_single_answer(untransformed_candidate):
         return scored(0.0, gate="single_answer")
     if spec.require_committed_answer and EXPLICIT_DISAVOWAL.match(untransformed_candidate):
-        return scored(0.0, gate="answer_commitment", reason="explicit_disavowal")
-    fields = _answer_fields(spec, candidate) if spec.answer_fields else None
+        return scored(0.0, gate=COMMITMENT_GATE, reason=DISAVOWAL_REASON)
+    fields = _validated_answer_fields(spec, candidate) if spec.answer_fields else None
     if spec.answer_fields and fields is None:
         return scored(0.0, gate="answer_fields")
     if fields is not None and (failed_field := _failed_numeric_field(spec, fields)) is not None:
@@ -400,7 +403,7 @@ def grade_judge_candidate(
     if spec.require_committed_answer and fields is not None:
         for field in spec.answer_fields:
             if field.criterion and EXPLICIT_DISAVOWAL.match(fields[field.name]):
-                return scored(0.0, gate="answer_commitment", reason="explicit_disavowal", field=field.name)
+                return scored(0.0, gate=COMMITMENT_GATE, reason=DISAVOWAL_REASON, field=field.name)
     if spec.rubric == RUBRIC_LABELS and spec.exact_gate_answers:
         gate_text = candidate if gate_candidate is None else gate_candidate
         for answer in spec.exact_gate_answers:
@@ -428,7 +431,7 @@ def grade_judge_candidate(
         if spec.require_committed_answer:
             commitment = _judge_commitment(spec, untransformed_candidate, client, model)
             if commitment.reward == 0.0:
-                return scored(0.0, gate="answer_commitment", commitment=commitment.detail)
+                return scored(0.0, gate=COMMITMENT_GATE, commitment=commitment.detail)
         if spec.rubric == RUBRIC_REFERENCE:
             result = _judge_reference(spec, validated.references, candidate, client, model)
         elif spec.rubric == RUBRIC_LABELS:
