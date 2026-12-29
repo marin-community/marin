@@ -4,10 +4,12 @@ import {
   fetchToolDefinitions,
   invokeShell,
   invokeTool,
+  invokeWebSearch,
   isAbortError,
   requestCompletion,
 } from '../lib/api'
 import { chatTemplateRequestFields } from '../lib/chat_template'
+import { COMPOSER_HINT, isSendKey } from '../lib/composer_keys'
 import { CHAT_EXAMPLES } from '../lib/examples'
 import type { ChatExample } from '../lib/examples'
 import { modelMessages } from '../lib/python_tools'
@@ -20,6 +22,7 @@ import {
   parseWorkspaceFiles,
 } from '../lib/shell_workspace'
 import { splitThinking } from '../lib/thinking'
+import { WEB_SEARCH_TOOL_DEFINITION, WEB_SEARCH_TOOL_NAME } from '../lib/web_search'
 import { requestDebugData, vllmDebugStreamOptions } from '../lib/vllm_debug'
 import type { VllmRequestDebug } from '../lib/vllm_debug'
 import {
@@ -48,6 +51,9 @@ const props = defineProps<{
   hasChatTemplate: boolean
   chatTemplateProtocol: ChatTemplateProtocol | null
   streaming: boolean
+  baseUrl?: string
+  composerMode?: 'embedded' | 'external'
+  webSearchAvailable?: boolean
 }>()
 
 const emit = defineEmits<{ persist: [] }>()
@@ -73,6 +79,7 @@ watch(
   },
 )
 onUnmounted(stopStreaming)
+defineExpose({ send, stopStreaming, busy })
 
 function stopStreaming() {
   abort?.abort()
@@ -87,11 +94,9 @@ function resizeComposer() {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.isComposing) return
-  if (event.key === 'Enter' && !event.shiftKey) {
-    event.preventDefault()
-    send()
-  }
+  if (!isSendKey(event)) return
+  event.preventDefault()
+  send()
 }
 
 // Follow the stream unless the user scrolled up to read something.
@@ -100,7 +105,10 @@ watch(
     props.conversation.messages
       .map((message) => {
         if (message.role === 'tool') return JSON.stringify(message.result).length
-        return message.content.length + (message.role === 'assistant' ? message.thinking.length : 0)
+        if (message.role === 'assistant') {
+          return `${message.content.length + message.thinking.length}:${message.finishReason ?? ''}`
+        }
+        return message.content.length
       })
       .join(','),
   async () => {
@@ -158,7 +166,7 @@ async function send(text?: string) {
 async function runToolExchange(conversation: Conversation, pythonTools: string, signal: AbortSignal) {
   let reply: AssistantMessage | null = null
   try {
-    const tools = pythonTools ? await fetchToolDefinitions(pythonTools, signal) : []
+    const tools = pythonTools ? await fetchToolDefinitions(pythonTools, signal, props.baseUrl) : []
     let workspaceFiles: Record<string, string> | null = null
     if (conversation.shellWorkspace) {
       workspaceFiles = parseWorkspaceFiles(conversation.shellWorkspace.filesJson)
@@ -166,6 +174,12 @@ async function runToolExchange(conversation: Conversation, pythonTools: string, 
         throw new Error(`Python tool name ${JSON.stringify(BASH_TOOL_NAME)} is reserved for the shell workspace`)
       }
       tools.push(BASH_TOOL_DEFINITION)
+    }
+    if (conversation.webSearch && props.webSearchAvailable) {
+      if (tools.some((tool) => tool.function.name === WEB_SEARCH_TOOL_NAME)) {
+        throw new Error(`Python tool name ${JSON.stringify(WEB_SEARCH_TOOL_NAME)} is reserved for web search`)
+      }
+      tools.push(WEB_SEARCH_TOOL_DEFINITION)
     }
     const templateFields = chatTemplateRequestFields(
       conversation.thinkingMode,
@@ -185,6 +199,7 @@ async function runToolExchange(conversation: Conversation, pythonTools: string, 
     )
   } catch (error) {
     if (isAbortError(error)) {
+      markReplyIncomplete(reply)
       appendMissingToolResults(conversation, reply, 'tool call cancelled')
     } else {
       reply ??= appendAssistantReply(conversation)
@@ -192,6 +207,10 @@ async function runToolExchange(conversation: Conversation, pythonTools: string, 
       reply.error = error instanceof Error ? error.message : String(error)
     }
   }
+}
+
+function markReplyIncomplete(reply: AssistantMessage | null) {
+  if (reply) reply.completed = false
 }
 
 function appendAssistantReply(conversation: Conversation): AssistantMessage {
@@ -203,6 +222,7 @@ function appendAssistantReply(conversation: Conversation): AssistantMessage {
     rawReasoning: '',
     thinkingSeconds: null,
     error: null,
+    completed: false,
     toolCalls: [],
   })
   // Return the reactive proxy so streaming deltas re-render.
@@ -225,11 +245,14 @@ async function executeToolCall(
       const workspace = conversation.shellWorkspace
       if (!workspace || !workspaceFiles) throw new Error('Shell workspace is not enabled')
       const command = bashCommand(call.arguments)
-      const shellResult = await invokeShell(workspaceFiles, workspace.commits, workspace.history, command, signal)
+      const shellResult = await invokeShell(workspaceFiles, workspace.commits, workspace.history, command, signal, props.baseUrl)
       result = shellResult
       if (shellResult.stop_reason === null) workspace.history.push(command)
+    } else if (call.name === WEB_SEARCH_TOOL_NAME) {
+      if (!conversation.webSearch || !props.webSearchAvailable) throw new Error('Web search is not enabled')
+      result = await invokeWebSearch(call.arguments, signal, props.baseUrl)
     } else {
-      result = await invokeTool(call.name, pythonTools, call.arguments, signal)
+      result = await invokeTool(call.name, pythonTools, call.arguments, signal, props.baseUrl)
     }
   } catch (error) {
     if (isAbortError(error)) throw error
@@ -294,7 +317,9 @@ async function complete(
   }
   await requestCompletion('v1/chat/completions', body, props.streaming, signal, (data) => {
     if (debugEnabled) requestDebug = requestDebugData(data) ?? requestDebug
-    const delta = data.choices?.[0]?.delta ?? data.choices?.[0]?.message
+    const choice = data.choices?.[0]
+    if (choice?.finish_reason) reply.finishReason = choice.finish_reason
+    const delta = choice?.delta ?? choice?.message
     if (!delta) return
     const reasoning = delta.reasoning_content ?? delta.reasoning
     if (reasoning) reasoningStream += reasoning
@@ -319,7 +344,7 @@ async function complete(
     if (thinkingStartedAt !== null && reply.thinkingSeconds === null && (reply.content || reply.toolCalls.length)) {
       reply.thinkingSeconds = (performance.now() - thinkingStartedAt) / 1000
     }
-  })
+  }, props.baseUrl)
   if (debugEnabled && !signal.aborted) reply.requestDebug = requestDebug ?? { metrics: null, usage: null }
 
   if (thinkingStartedAt !== null && reply.thinkingSeconds === null) {
@@ -331,6 +356,7 @@ async function complete(
     reply.content = inline.visible
     reply.toolCalls = structuredCalls.calls.size ? finalizeToolCalls(structuredCalls, newId) : inline.calls
   }
+  reply.completed = !signal.aborted && reply.finishReason !== 'length'
 }
 
 </script>
@@ -344,7 +370,7 @@ async function complete(
           <div class="mb-5 text-center text-sm text-text-muted">
             Send a message to start. Conversations stay in this browser.
           </div>
-          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div v-if="composerMode !== 'external'" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <button
               v-for="example in CHAT_EXAMPLES"
               :key="example.label"
@@ -380,7 +406,7 @@ async function complete(
       </div>
     </div>
 
-    <div class="border-t border-surface-border px-4 py-3">
+    <div v-if="composerMode !== 'external'" class="border-t border-surface-border px-4 py-3">
       <div class="mx-auto max-w-3xl">
         <div class="mb-2 flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -406,6 +432,21 @@ async function complete(
                 enabled
               </span>
             </button>
+            <label
+              v-if="webSearchAvailable"
+              class="flex cursor-pointer items-center gap-2 text-xs font-medium text-text-muted"
+              :class="{ 'text-accent': conversation.webSearch }"
+              title="Give the model a web_search tool backed by Parallel search"
+            >
+              <input
+                v-model="conversation.webSearch"
+                type="checkbox"
+                class="accent-accent"
+                :disabled="busy"
+                @change="persistConversation(conversation)"
+              />
+              Web search
+            </label>
           </div>
           <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
             <label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-text-muted" title="Record and show vLLM timings on each reply">
@@ -447,7 +488,7 @@ async function complete(
             ref="composer"
             v-model="draft"
             rows="1"
-            placeholder="Message… (Enter to send, Shift+Enter for a newline)"
+            :placeholder="`Message…${COMPOSER_HINT}`"
             class="max-h-50 min-h-10 flex-1 resize-none rounded-xl border border-surface-border bg-surface-raised px-3.5 py-2.5 text-[0.925rem] leading-relaxed text-text outline-none transition-colors focus:border-accent"
             @input="resizeComposer"
             @keydown="onKeydown"

@@ -8,20 +8,24 @@ codehealth review workbench (infra/codehealth) uses directly, and the group logi
 read the apps' schemas with.
 
 The stack owns what the apps share: the ``marina`` database on the ``marin-metadata`` Cloud
-SQL instance (one schema per Python app, all owned by the service account), the
+SQL instance (one schema and role per Python app), the
 ``marin-marina`` bucket the data root points at, the IAP-gated service, the public
-read-only applet service, and the Cloud Run runners declared by app manifests. A runner
-uses the service image and account, runs migrations first, and then executes its app
-commands. The public service admits only GET and HEAD routes for applets marked public.
+read-only applet service, and the Cloud Run capacity declared in runtime.toml. Runners
+execute modules from current Postgres packages. A registry migration and registration
+gate precedes service and runner updates. Application release owns schema migrations.
+The public service admits only GET and HEAD routes for applets marked public.
 IAM grants live in the ``marin`` stack (iac.gcp.marina).
 
 Vanity hosts: the apps are served from ``marina.oa.dev``. ``echo.oa.dev`` and
 ``evaldash.oa.dev`` map to the authenticated service. Legacy API paths route to the corresponding
 app without a redirect; pages redirect to ``marina.oa.dev/echo/`` or
 ``marina.oa.dev/evaldash/`` with their path, so old links keep resolving and one origin
-holds the checked-in apps. ``applets.marina.oa.dev`` maps to the service but the kernel
+holds the named apps. ``applets.marina.oa.dev`` maps to the service but the kernel
 exposes only dynamic applet routes on that host.
 ``public.applets.marina.oa.dev`` maps to the unauthenticated public applet reader.
+Hosts in ``applet_domains`` map to the authenticated service; hosts in
+``public_applet_domains`` map to the public reader, which serves a bound app only while
+its stored mode is public.
 """
 
 from pathlib import Path
@@ -32,7 +36,18 @@ import pulumi_command as command
 import pulumi_gcp as gcp
 from iac.gcp.cloud_run import CloudRunService, CloudRunServiceArgs, SecretEnv
 from iac.gcp.marina import PUBLIC_APPLET_SERVICE
-from marina.manifest import JobRunner, discover_apps, job_runners
+from marina.database_setup import LOOM_DATABASE_USER
+from marina.host_bindings import (
+    AppletHostAccess,
+    applet_domains_env,
+    applet_host_access,
+    dns_zone_name,
+    domain_mapping_name,
+    host_resource_slug,
+    normalize_hostname,
+)
+from marina.releases import require_release_checkout
+from marina.runtime import JobRunner, load_runtime_config
 
 PROJECT = "hai-gcp-models"
 REGION = "us-central1"
@@ -47,21 +62,21 @@ SERVICE_ACCOUNT = f"{SERVICE}@{PROJECT}.iam.gserviceaccount.com"
 DATABASE_USER = SERVICE_ACCOUNT.removesuffix(".gserviceaccount.com")
 # The codehealth workbench's database and its writer (infra/codehealth/review_store.py).
 CODEHEALTH_DATABASE = "context"
-LOOM_DATABASE_USER = "loom-vm@hai-gcp-models.iam"
 # Cloud SQL group login for people: members read any app's schema under their own Google
-# identity, without a database user each. ``marina migrate`` grants it.
+# identity, without a database user each. Named application releases preserve its grants.
 READER_GROUP = "eng-all@openathena.ai"
 # marinmirror bearer token: a GitHub PAT (read:org) of an Open-Athena member.
 MARINMIRROR_TOKEN_SECRET = "marinmirror-token"
 # Google's shared frontend for Cloud Run domain mappings; vanity CNAMEs point here.
 CLOUD_RUN_FRONTEND = "ghs.googlehosted.com"
+# The Cloudflare zone of Marina's own hosts. Its hosts keep first-label resource names.
+PRIMARY_DNS_ZONE = "oa.dev"
 HOST_APPS = {"echo.oa.dev": "echo", "evaldash.oa.dev": "evaldash"}
 MARINA_HOST = "marina.oa.dev"
 APPLET_HOST = "applets.marina.oa.dev"
 PUBLIC_APPLET_HOST = "public.applets.marina.oa.dev"
-APPLET_HOSTS = {"zephyr.marina.oa.dev": "6c2b0dc9-9a31-4777-82d4-e759c0292aa3"}
 GRANTS_SCRIPT = Path(__file__).parent / "database_grants.py"
-APPS_DIR = Path(__file__).parent / "apps"
+RUNTIME_CONFIG = load_runtime_config(Path(__file__).parent / "runtime.toml")
 DATABASE_SETUP_SCRIPT = Path(__file__).parent / "src" / "marina" / "database_setup.py"
 
 DATABASE_ENV = {"CLOUDSQL_CONNECTION": CONNECTION_NAME, "PGDATABASE": DATABASE, "PGUSER": DATABASE_USER}
@@ -121,11 +136,27 @@ def job_template(
     )
 
 
+def host_list(config: pulumi.Config, key: str) -> list[str]:
+    hosts = config.get_object(key) or []
+    if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
+        raise ValueError(f"marin-marina:{key} must be a list of host names")
+    return [normalize_hostname(host) for host in hosts]
+
+
 def main() -> None:
+    if pulumi.get_stack() == "marin-marina" and not pulumi.runtime.is_dry_run():
+        require_release_checkout(Path(__file__).resolve().parents[2])
     config = pulumi.Config()
     applet_operators = config.get_object("applet_operators") or []
     if not isinstance(applet_operators, list) or not all(isinstance(item, str) for item in applet_operators):
         raise ValueError("marin-marina:applet_operators must be a list of user IDs")
+    applet_hosts = applet_host_access(host_list(config, "applet_domains"), host_list(config, "public_applet_domains"))
+    applet_domains = applet_domains_env(applet_hosts)
+    dns_zones = config.get_object("dns_zones") or {}
+    if not isinstance(dns_zones, dict) or not all(
+        isinstance(name, str) and isinstance(zone_id, str) for name, zone_id in dns_zones.items()
+    ):
+        raise ValueError("marin-marina:dns_zones must map DNS zone names to Cloudflare zone IDs")
     gcp_provider = gcp.Provider("gcp", project=PROJECT)
     child = pulumi.ResourceOptions(provider=gcp_provider)
 
@@ -198,17 +229,12 @@ def main() -> None:
         opts=pulumi.ResourceOptions(depends_on=[database_user, loom_user, reader_group, database, codehealth_database]),
     )
 
-    runners = job_runners(discover_apps(APPS_DIR))
-    if not runners:
-        raise ValueError("Marina requires at least one app-declared runner")
+    runners = RUNTIME_CONFIG.runners
     deploy_runner = max(runners, key=lambda runner: runner.timeout)
-    runner_env: dict[str, str] = {}
-    for runner in runners:
-        resource_name = f"projects/{PROJECT}/locations/{REGION}/jobs/{SERVICE}-{runner.name}"
-        for bound in runner.jobs:
-            previous = runner_env.setdefault(bound.resource_env, resource_name)
-            if previous != resource_name:
-                raise ValueError(f"job resource environment name {bound.resource_env!r} is ambiguous")
+    runner_env = {
+        variable: f"projects/{PROJECT}/locations/{REGION}/jobs/{SERVICE}-{runner}"
+        for variable, runner in RUNTIME_CONFIG.job_triggers.items()
+    }
     registered_secrets = {
         secret.name: secret
         for secret in (
@@ -217,32 +243,47 @@ def main() -> None:
         )
     }
 
-    # Every scheduled execution migrates before running app code. The deploy executes the
-    # same runner in migration-only mode, so a scheduler tick against the new image is also
-    # safe while the service revision waits for its schema.
+    # Gate both web traffic and scheduled workers before replacing either old image.
     def runners_before_deploy(image_ref: pulumi.Output[str]) -> tuple[pulumi.Resource, ...]:
-        resources: dict[str, gcp.cloudrunv2.Job] = {}
-        for runner in runners:
-            resources[runner.name] = scheduled_runner(
+        deploy_job_name = f"{SERVICE}-registry-migrate"
+        migration_job = gcp.cloudrunv2.Job(
+            "registry-migration-runner",
+            name=deploy_job_name,
+            project=PROJECT,
+            location=REGION,
+            deletion_protection=False,
+            template=gcp.cloudrunv2.JobTemplateArgs(
+                template=job_template(
+                    image_ref,
+                    ["marina", "migrate", "--require-apps"],
+                    DATABASE_ENV,
+                    (),
+                    cpu="1",
+                    memory="1Gi",
+                    timeout=deploy_runner.timeout,
+                )
+            ),
+            opts=pulumi.ResourceOptions.merge(child, pulumi.ResourceOptions(depends_on=[database_user, grants])),
+        )
+        run = command.local.Command(
+            "run-migrate",
+            create=(f"gcloud run jobs execute {deploy_job_name} --project {PROJECT} --region {REGION} --wait "),
+            triggers=[image_ref],
+            opts=pulumi.ResourceOptions(depends_on=[migration_job]),
+        )
+        resources = tuple(
+            scheduled_runner(
                 runner,
                 image_ref,
                 registered_secrets,
                 child,
                 database_user,
                 grants,
+                run,
             )
-
-        deploy_job_name = f"{SERVICE}-{deploy_runner.name}"
-        run = command.local.Command(
-            "run-migrate",
-            create=(
-                f"gcloud run jobs execute {deploy_job_name} --project {PROJECT} --region {REGION} --wait "
-                f"--args=marina,run,{deploy_runner.name},--reader,{READER_GROUP},--migrate-only"
-            ),
-            triggers=[image_ref],
-            opts=pulumi.ResourceOptions(depends_on=[resources[deploy_runner.name]]),
+            for runner in runners
         )
-        return (*resources.values(), run)
+        return (migration_job, run, *resources)
 
     service = CloudRunService(
         "service",
@@ -259,8 +300,9 @@ def main() -> None:
                 "MARINA_CANONICAL_ORIGIN": f"https://{MARINA_HOST}",
                 "MARINA_APPLET_ORIGIN": f"https://{APPLET_HOST}",
                 "MARINA_PUBLIC_APPLET_ORIGIN": f"https://{PUBLIC_APPLET_HOST}",
-                "MARINA_APPLET_HOSTS": ",".join(f"{host}={applet_id}" for host, applet_id in APPLET_HOSTS.items()),
                 "MARINA_APPLET_OPERATORS": ",".join(applet_operators),
+                # Public hosts are listed too so operators can bind them through this service.
+                "MARINA_APPLET_DOMAINS": applet_domains[AppletHostAccess.AUTHENTICATED],
                 "MARINA_AGENT_ORIGIN": "https://loom.oa.dev",
                 **DATABASE_ENV,
                 **runner_env,
@@ -289,7 +331,8 @@ def main() -> None:
         ingress="INGRESS_TRAFFIC_ALL",
         iap_enabled=False,
         deletion_protection=False,
-        scaling=gcp.cloudrunv2.ServiceScalingArgs(min_instance_count=0, max_instance_count=4),
+        # Public applet navigation otherwise waits for the whole Marina image to cold start.
+        scaling=gcp.cloudrunv2.ServiceScalingArgs(min_instance_count=1, max_instance_count=4),
         template=gcp.cloudrunv2.ServiceTemplateArgs(
             service_account=SERVICE_ACCOUNT,
             timeout="60s",
@@ -320,6 +363,7 @@ def main() -> None:
                             "MARINA_DATA_ROOT": f"gs://{DATA_BUCKET}",
                             "MARINA_PUBLIC_APPLET_ORIGIN": f"https://{PUBLIC_APPLET_HOST}",
                             "MARINA_SURFACE": "public_applets",
+                            "MARINA_APPLET_DOMAINS": applet_domains[AppletHostAccess.PUBLIC],
                             **DATABASE_ENV,
                         }.items()
                     ]
@@ -358,32 +402,50 @@ def main() -> None:
     # Vanity hosts: a Cloud Run domain mapping per host routes it to the service and provisions
     # the managed cert; a DNS-only Cloudflare CNAME points the host at Cloud Run's frontend
     # (a Cloudflare proxy would block cert issuance). Mappings are immutable and carry
-    # server-set metadata, so those fields are ignored. Set marin-marina:dns_zone_id to enable.
-    dns_zone_id = config.get("dns_zone_id")
-    if dns_zone_id:
-        hosts = {
-            MARINA_HOST: (SERVICE, service),
-            APPLET_HOST: (SERVICE, service),
-            PUBLIC_APPLET_HOST: (PUBLIC_APPLET_SERVICE, public_applet_service),
-            **{host: (SERVICE, service) for host in HOST_APPS},
-            **{host: (SERVICE, service) for host in APPLET_HOSTS},
+    # Vanity hosts: a Cloud Run domain mapping per host routes it to the service and provisions
+    # the managed cert; a DNS-only Cloudflare CNAME points the host at Cloud Run's frontend
+    # (a Cloudflare proxy would block cert issuance). Mappings are immutable and carry
+    # server-set metadata, so those fields and the route are ignored on update. The logical name
+    # carries the surface, so moving a host between applet_domains and public_applet_domains in
+    # one deploy fails with a duplicate mapping instead of silently keeping the old route; move a
+    # host in two deploys: remove, then re-add. Each host's record goes in the most specific zone
+    # of marin-marina:dns_zones that contains it. Set dns_zones to enable.
+    if dns_zones:
+        surfaces = {
+            AppletHostAccess.AUTHENTICATED: (SERVICE, service),
+            AppletHostAccess.PUBLIC: (PUBLIC_APPLET_SERVICE, public_applet_service),
         }
-        for host, (route_name, route_service) in hosts.items():
-            slug = host.split(".")[0]
+        hosts = {
+            MARINA_HOST: AppletHostAccess.AUTHENTICATED,
+            APPLET_HOST: AppletHostAccess.AUTHENTICATED,
+            PUBLIC_APPLET_HOST: AppletHostAccess.PUBLIC,
+            **{host: AppletHostAccess.AUTHENTICATED for host in HOST_APPS},
+            **applet_hosts,
+        }
+        for host, access in hosts.items():
+            route_name, route_service = surfaces[access]
+            zone_name = dns_zone_name(host, dns_zones)
+            slug = host_resource_slug(host, zone_name, PRIMARY_DNS_ZONE)
+            # The public reader's own host predates surface-qualified names; keep its state.
+            aliases = [pulumi.Alias(name=f"{slug}-domain")] if host == PUBLIC_APPLET_HOST else None
             gcp.cloudrun.DomainMapping(
-                f"{slug}-domain",
+                domain_mapping_name(slug, access),
                 name=host,
                 location=REGION,
                 metadata=gcp.cloudrun.DomainMappingMetadataArgs(namespace=PROJECT),
                 spec=gcp.cloudrun.DomainMappingSpecArgs(route_name=route_name),
                 opts=pulumi.ResourceOptions.merge(
                     child,
-                    pulumi.ResourceOptions(depends_on=[route_service], ignore_changes=["metadata", "spec", "statuses"]),
+                    pulumi.ResourceOptions(
+                        depends_on=[route_service],
+                        ignore_changes=["metadata", "spec", "statuses"],
+                        aliases=aliases,
+                    ),
                 ),
             )
             cloudflare.DnsRecord(
                 f"{slug}-dns",
-                zone_id=dns_zone_id,
+                zone_id=dns_zones[zone_name],
                 name=host,
                 type="CNAME",
                 content=CLOUD_RUN_FRONTEND,
@@ -405,9 +467,10 @@ def scheduled_runner(
     child: pulumi.ResourceOptions,
     database_user: pulumi.Resource,
     grants: pulumi.Resource,
+    registry_ready: pulumi.Resource,
 ) -> gcp.cloudrunv2.Job:
-    """Create one app-declared Cloud Run runner and its scheduler trigger."""
-    secret_names = sorted({secret for bound in runner.jobs for secret in bound.job.secrets})
+    """Create infrastructure capacity for released jobs and its scheduler trigger."""
+    secret_names = runner.secrets
     unknown = set(secret_names) - registered_secrets.keys()
     if unknown:
         raise ValueError(f"runner {runner.name!r} declares unknown secrets {sorted(unknown)}")
@@ -433,7 +496,12 @@ def scheduled_runner(
         opts=pulumi.ResourceOptions.merge(
             child,
             pulumi.ResourceOptions(
-                depends_on=[database_user, grants, *(resource for secret in secrets for resource in secret.wait_for)]
+                depends_on=[
+                    database_user,
+                    grants,
+                    registry_ready,
+                    *(resource for secret in secrets for resource in secret.wait_for),
+                ]
             ),
         ),
     )

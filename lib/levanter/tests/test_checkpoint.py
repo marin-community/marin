@@ -7,7 +7,10 @@ import io
 import json
 import os
 import pathlib
+import subprocess
+import sys
 import tempfile
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import timedelta
 
@@ -31,7 +34,8 @@ from jax import ShapeDtypeStruct
 from jax import numpy as jnp
 from rigging import telemetry
 from rigging.filesystem.storage_path import StoragePath
-from rigging.testing import RecordingTelemetryTransport
+from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
+from levanter.testing.devices import use_test_devices
 from levanter.testing.helpers import MLP, arrays_only, assert_trees_not_close, use_test_mesh
 
 from levanter.callbacks import StepInfo
@@ -42,21 +46,19 @@ from levanter.checkpoint import (
     Checkpointer,
     CheckpointerConfig,
     CheckpointInterval,
-    _collect_debug_checkpointer_state,
-    _load_metadata,
+    load_checkpoint_metadata,
     discover_checkpoint_candidates,
     discover_latest_checkpoint,
     is_checkpoint_path,
     latest_checkpoint_path,
     load_checkpoint,
     load_checkpoint_or_initialize,
-    register_debug_checkpointer_state_provider,
+    resolve_checkpoint,
     save_checkpoint,
-    unregister_debug_checkpointer_state_provider,
 )
 from levanter.trainer import TrainerConfig
 from levanter.trainer_state import TrainerState
-from levanter.utils import jax_utils
+from levanter.utils import tree_utils
 
 
 def _dummy_step_info(step):
@@ -84,7 +86,7 @@ def _on_step(checkpointer: Checkpointer, step: int, *, force: bool = False):
 
 def _get_checkpoint_steps(checkpoint_dir):
     paths = list(pathlib.Path(checkpoint_dir).iterdir())
-    return sorted([_load_metadata(f)["step"] for f in paths])
+    return sorted([load_checkpoint_metadata(f)["step"] for f in paths])
 
 
 def _write_checkpoint_metadata(path: pathlib.Path, *, step: int, timestamp: str, is_temporary: bool = False) -> None:
@@ -259,7 +261,7 @@ def _save_non_ocdbt(state, checkpoint_path):
     """Save a state to disk without OCDBT (one tensorstore tree per array leaf)."""
     manager = array_ser.GlobalAsyncCheckpointManager()
 
-    leaf_key_paths = jax_utils.leaf_key_paths(state, is_leaf=lambda x: x is None)
+    leaf_key_paths = tree_utils.leaf_key_paths(state, is_leaf=lambda x: x is None)
     paths = [f"{checkpoint_path}/{key_path.replace('.', '/')}" for key_path in jax.tree.leaves(leaf_key_paths)]
 
     arrays = [
@@ -551,7 +553,7 @@ def test_checkpointer_config_propagates_debug_settings():
 def test_debug_checkpoint_exports_phase_and_staging_telemetry(tmp_path, monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     monkeypatch.setattr(
         tensorstore_serialization,
         "flush_debug_output",
@@ -600,7 +602,7 @@ def test_debug_checkpoint_exports_phase_and_staging_telemetry(tmp_path, monkeypa
 def test_debug_checkpoint_nonprimary_process_finishes_local_telemetry(tmp_path, monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     monkeypatch.setattr(jax, "process_index", lambda: 1)
     telemetry.configure(endpoint="http://finelog/v1/telemetry", service="levanter", attributes={"run_id": "run-42"})
 
@@ -633,7 +635,7 @@ def test_debug_checkpoint_nonprimary_process_finishes_local_telemetry(tmp_path, 
 def test_debug_checkpoint_nonprimary_serialization_failure_omits_total_telemetry(tmp_path, monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     monkeypatch.setattr(jax, "process_index", lambda: 1)
 
     def fail_serialization(*args, **kwargs):
@@ -662,19 +664,6 @@ def test_debug_checkpoint_nonprimary_serialization_failure_omits_total_telemetry
 
     checkpoint_records = [record for record in transport.records if record["name"].startswith("checkpoint_")]
     assert not any(record["name"] == "checkpoint_total_duration_seconds" for record in checkpoint_records)
-
-
-def test_debug_checkpointer_state_providers_register_and_unregister():
-    provider_name = "unit-test-provider"
-    provider = lambda: {"weight_transfer": {"bytes": 123}}
-
-    try:
-        register_debug_checkpointer_state_provider(provider_name, provider)
-        assert _collect_debug_checkpointer_state()[provider_name] == {"weight_transfer": {"bytes": 123}}
-    finally:
-        unregister_debug_checkpointer_state_provider(provider_name)
-
-    assert provider_name not in _collect_debug_checkpointer_state()
 
 
 def test_checkpointer_config_rejects_invalid_debug_tracemalloc_settings():
@@ -915,28 +904,175 @@ def test_checkpointer_force_save_uses_permanent_path_even_when_time_policy_elaps
         assert list(pathlib.Path(temporary_dir).iterdir()) == []
 
 
-def test_checkpointer_force_does_not_repeat_same_step_permanent_save():
-    with tempfile.TemporaryDirectory(prefix="checkpoints") as permanent_dir:
-        checkpointer = Checkpointer(
-            permanent_dir,
-            None,
-            [CheckpointInterval(every=1)],
-        )
-        save_count = 0
-        original_save = checkpointer.save_checkpoint
+def test_checkpointer_commits_application_metadata_with_every_save(tmp_path):
+    config = CheckpointerConfig(
+        base_path=str(tmp_path / "checkpoints"),
+        temporary_base_path=str(tmp_path / "temporary"),
+        save_interval=None,
+        keep=None,
+        keep_last_temporary_checkpoints=1,
+    )
+    checkpointer = config.create("run1", metadata={"placement": {"fingerprint": "abc"}})
+    state = {"model": jnp.asarray([1.0, 2.0])}
 
-        def counted_save(*args, **kwargs):
-            nonlocal save_count
-            save_count += 1
-            return original_save(*args, **kwargs)
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+    checkpointer.on_step(tree=state, step=1)
+    checkpointer.wait_until_finished()
+    temporary = load_checkpoint_metadata(str(tmp_path / "temporary" / "run1" / "step-1"))
+    assert (temporary["placement"], temporary["is_temporary"]) == ({"fingerprint": "abc"}, True)
 
-        checkpointer.save_checkpoint = counted_save  # type: ignore[method-assign]
-        _on_step(checkpointer, 1)
-        _on_step(checkpointer, 1, force=True)
+    checkpointer.save_final_checkpoint(tree=state, step=2)
+    permanent = load_checkpoint_metadata(str(tmp_path / "checkpoints" / "run1" / "step-2"))
+    assert (permanent["placement"], permanent["step"]) == ({"fingerprint": "abc"}, 2)
+
+
+def test_preemption_checkpoint_preserves_milestones_and_reuses_committed_recovery(tmp_path):
+    permanent = tmp_path / "checkpoints"
+    rolling = tmp_path / "rolling"
+    policies = [CheckpointInterval(every=2, until=2)]
+    checkpointer = Checkpointer(permanent, None, policies, temporary_base_path=rolling)
+    checkpointer.save_final_checkpoint(tree={"model": jnp.asarray(1)}, step=1)
+
+    milestone = {"model": jnp.asarray(2)}
+    checkpointer.save_preemption_checkpoint(tree=milestone, step=2)
+    assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-1")
+    checkpointer.on_step(tree=milestone, step=2)
+    checkpointer.wait_until_finished()
+    assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-2")
+
+    state = {"model": jnp.asarray(3)}
+    checkpointer.save_preemption_checkpoint(tree=state, step=3)
+    recovered = latest_checkpoint_path(permanent, rolling)
+    assert recovered == str(rolling / "step-3")
+    assert load_checkpoint_metadata(recovered)["is_temporary"]
+    assert not (permanent / "step-3").exists()
+
+    restarted = Checkpointer(permanent, None, policies, temporary_base_path=rolling)
+    template = {"model": jnp.asarray(0)}
+    restarted.save_preemption_checkpoint(tree={"model": jnp.asarray(99)}, step=3)
+    assert_trees_all_equal(load_checkpoint(template, recovered), state)
+
+    restarted.save_final_checkpoint(tree=state, step=3)
+    restarted.wait_until_finished()
+    final = latest_checkpoint_path(permanent, rolling)
+    assert final == str(permanent / "step-3")
+    assert not load_checkpoint_metadata(final)["is_temporary"]
+    assert_trees_all_equal(load_checkpoint(template, final), state)
+
+
+def test_final_checkpoint_waits_for_pending_temporary_save_and_restores_completed_state(tmp_path):
+    permanent_path = tmp_path / "checkpoints"
+    temporary_path = tmp_path / "temporary"
+    checkpointer = Checkpointer(permanent_path, None, [], temporary_base_path=temporary_path)
+    state = {
+        "step": jnp.asarray(3),
+        "data_position": jnp.asarray(48),
+        "model": jnp.asarray([1.0, 2.0]),
+        "optimizer": jnp.asarray([0.1, 0.2]),
+    }
+
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+    checkpointer.on_step(tree=state, step=3)
+    checkpointer.save_final_checkpoint(tree=state, step=3)
+
+    path = latest_checkpoint_path(permanent_path)
+    assert path == str(permanent_path / "step-3")
+    restored = load_checkpoint(jax.tree.map(jnp.zeros_like, state), path)
+    assert_trees_all_equal(restored, state)
+    assert load_checkpoint_metadata(path)["is_temporary"] is False
+
+
+def test_checkpoint_promotion_preserves_model_metadata(tmp_path):
+    class Model:
+        def checkpoint_metadata(self):
+            return {"outputs": 2}
+
+    checkpointer = Checkpointer(tmp_path, None, [], metadata={"format": "test"})
+    state = {"model": jnp.asarray([1.0, 2.0])}
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+    checkpointer.on_step(tree=state, step=1, metadata_provider=Model())
+    checkpointer.wait_until_finished()
+
+    temporary = resolve_checkpoint(tmp_path)
+    assert temporary.path == str(tmp_path / "step-1")
+    assert temporary.metadata["is_temporary"] is True
+    assert temporary.metadata["outputs"] == 2
+
+    checkpointer.save_final_checkpoint(tree=state, step=1)
+    permanent = resolve_checkpoint(temporary.path)
+    assert permanent.metadata["is_temporary"] is False
+    assert permanent.metadata["outputs"] == 2
+    assert permanent.metadata["format"] == "test"
+
+
+_FORCED_SAVE_CRASH_SCRIPT = """
+import builtins
+import os
+import sys
+
+import jax.numpy as jnp
+
+from levanter.checkpoint import Checkpointer, CheckpointRetention
+
+checkpoint_dir, restart = sys.argv[1], sys.argv[2] == "restart"
+state = {"model": jnp.arange(4.0)}
+checkpointer = Checkpointer(checkpoint_dir, None, [])
+if not restart:
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+    checkpointer.on_step(tree=state, step=1)
+    checkpointer.wait_until_finished()
+
+original_open = builtins.open
+
+def crash_on_manifest_open(file, mode="r", *args, **kwargs):
+    handle = original_open(file, mode, *args, **kwargs)
+    path = os.fspath(file)
+    if "w" in mode and os.path.basename(os.path.dirname(path)) == "step-1":
+        if os.path.basename(path).startswith("manifest.json"):
+            os._exit(137)
+    return handle
+
+builtins.open = crash_on_manifest_open
+checkpointer.on_step(tree=state, step=1, force=True)
+checkpointer.wait_until_finished()
+"""
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_forced_checkpoint_save_preserves_latest_checkpoint(tmp_path, restart):
+    checkpoint_dir = tmp_path / "checkpoints"
+    state = {"model": jnp.arange(4.0)}
+    if restart:
+        checkpointer = Checkpointer(checkpoint_dir, None, [])
+        checkpointer.on_step(tree=state, step=1, force=True)
         checkpointer.wait_until_finished()
 
-        assert save_count == 1
-        assert _get_checkpoint_steps(permanent_dir) == [1]
+    result = subprocess.run(
+        [sys.executable, "-c", _FORCED_SAVE_CRASH_SCRIPT, str(checkpoint_dir), "restart" if restart else "default"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == (137 if restart else 0), result.stderr
+    path = latest_checkpoint_path(checkpoint_dir)
+    assert path == str(checkpoint_dir / "step-1")
+    restored = load_checkpoint(jax.tree.map(jnp.zeros_like, state), path)
+    assert_trees_all_equal(restored, state)
+    if not restart:
+        assert load_checkpoint_metadata(path)["is_temporary"] is False
+
+
+def test_fresh_checkpointer_force_saves_step_zero(tmp_path):
+    state = {"model": jnp.arange(4.0)}
+    checkpointer = Checkpointer(tmp_path, None, [])
+    checkpointer.on_step(tree=state, step=0, force=True)
+    checkpointer.wait_until_finished()
+
+    path = latest_checkpoint_path(tmp_path)
+    assert path == str(tmp_path / "step-0")
+    restored = load_checkpoint(jax.tree.map(jnp.zeros_like, state), path)
+    assert_trees_all_equal(restored, state)
 
 
 def test_checkpointer_coalesces_requests_into_one_temporary_checkpoint(tmp_path):
@@ -1002,6 +1138,70 @@ def test_permanent_request_saves_permanent_checkpoint_and_prunes_temporaries(tmp
     metadata = json.loads((permanent_path / "step-2" / "metadata.json").read_text())
     assert metadata["is_temporary"] is False
     assert _get_checkpoint_steps(temporary_path) == []
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize("restore", [False, True])
+def test_checkpoint_initialization_uses_callers_axis_mapping(tmp_path, restore):
+    hidden = Axis("hidden", 8)
+
+    def init_fn():
+        return {"weight": hax.zeros(hidden), "moment": hax.zeros(hidden)}
+
+    initialize = load_checkpoint_or_initialize(
+        init_fn, [tmp_path], is_checkpointed={"weight": True, "moment": False}, do_load=restore, discover_latest=False
+    )
+    with use_test_devices(2) as devices:
+        mesh = jax.sharding.Mesh(np.array(devices), ("data",))
+        with hax.partitioning.set_mesh(mesh):
+            if restore:
+                save_checkpoint({"weight": hax.ones(hidden)}, step=0, checkpoint_path=tmp_path)
+            with hax.axis_mapping({"hidden": "data"}):
+                state = initialize()
+            np.testing.assert_array_equal(state["weight"].array, np.full(8, float(restore)))
+            np.testing.assert_array_equal(state["moment"].array, np.zeros(8))
+            for leaf in state.values():
+                assert leaf.array.sharding.spec == jax.sharding.PartitionSpec("data")
+
+
+def test_checkpoint_preserves_ordered_mapping_keys(tmp_path):
+    state = OrderedDict(z=jnp.array(1), a=jnp.array(2))
+    save_checkpoint(state, step=0, checkpoint_path=tmp_path)
+    restored = load_checkpoint({"a": jnp.array(0), "z": jnp.array(0)}, tmp_path)
+    assert restored["a"] == 2
+    assert restored["z"] == 1
+
+
+def test_checkpoint_round_trips_registered_dataclass_with_optional_array(tmp_path):
+    @jtu.register_dataclass
+    @dataclasses.dataclass(frozen=True)
+    class Layer:
+        weight: jax.Array
+        bias: jax.Array | None = None
+
+    save_checkpoint({"layer": Layer(jnp.arange(4))}, step=0, checkpoint_path=tmp_path)
+    restored = load_checkpoint({"layer": Layer(jnp.zeros(4, dtype=jnp.int32))}, tmp_path)
+    np.testing.assert_array_equal(restored["layer"].weight, np.arange(4))
+    assert restored["layer"].bias is None
+
+
+def test_load_checkpoint_rejects_mismatched_named_axis_size(tmp_path):
+    with use_test_mesh():
+        save_checkpoint({"weight": hax.arange(Axis("hidden", 4))}, step=0, checkpoint_path=tmp_path)
+        with pytest.raises(ValueError):
+            load_checkpoint({"weight": hax.arange(Axis("hidden", 8))}, tmp_path, allow_partial=True)
+
+
+def test_load_filtered_named_arrays_from_subpath(tmp_path):
+    hidden = Axis("hidden", 4)
+    model = {"weight": hax.arange(hidden), "bias": hax.ones(hidden)}
+    with use_test_mesh():
+        save_checkpoint({"model": model}, step=0, checkpoint_path=tmp_path)
+        template = eqx.filter(jax.eval_shape(lambda: model), {"weight": True, "bias": False})
+        restored = load_checkpoint(template, tmp_path, subpath="model")
+    np.testing.assert_array_equal(restored["weight"].array, np.arange(4))
+    assert restored["weight"].axes == (hidden,)
+    assert restored["bias"].array is None
 
 
 def test_load_from_checkpoint_or_initialize():
@@ -1216,6 +1416,7 @@ def test_backward_compatibility_with_ocdbt():
         assert restored_state.step == initial_state.step
 
 
+@pytest.mark.tpu
 def test_mpmd_checkpoint_uses_standard_format_across_destination_shardings(tmp_path):
     devices = np.array(jax.devices())
     mesh = jax.sharding.Mesh(devices, ("data",))
@@ -1259,3 +1460,179 @@ def test_mpmd_checkpoint_uses_standard_format_across_destination_shardings(tmp_p
     assert loaded["weights"].sharding == source_sharding
     np.testing.assert_array_equal(loaded["progress"]["step"], 7)
     assert loaded["unused"] is None
+
+
+def _run_temp_prune_with_fs_wrapper(tmp_path, monkeypatch, wrapper_factory):
+    permanent_path = tmp_path / "checkpoints"
+    temporary_path = tmp_path / "temporary"
+    checkpointer = Checkpointer(
+        permanent_path,
+        None,
+        [],
+        temporary_base_path=temporary_path,
+        keep_last_temporary_checkpoints=1,
+    )
+
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+    _on_step(checkpointer, 1)
+    checkpointer.wait_until_finished()
+    step1_dir = temporary_path / "step-1"
+    before_files = sorted(str(p.relative_to(step1_dir)) for p in step1_dir.rglob("*") if p.is_file())
+    assert "metadata.json" in before_files
+
+    real_get_fs = checkpoint_module._get_fs_and_plain_path
+
+    def wrapped_get_fs(path, fs=None):
+        inner, plain = real_get_fs(path, fs=fs)
+        if str(path) == str(step1_dir):
+            return wrapper_factory(inner, step1_dir, temporary_path), plain
+        return inner, plain
+
+    monkeypatch.setattr(checkpoint_module, "_get_fs_and_plain_path", wrapped_get_fs)
+
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+    _on_step(checkpointer, 2)
+    checkpointer.wait_until_finished()
+    return step1_dir, temporary_path, before_files
+
+
+def test_prune_removes_metadata_before_payload_so_interrupted_delete_is_skipped(tmp_path, monkeypatch):
+    observed_candidates_at_payload_rm: list[list[int]] = []
+
+    class InterruptedPayloadRmFs:
+        def __init__(self, inner, step1_dir, temporary_path):
+            self._inner = inner
+            self._step1_dir = step1_dir
+            self._temporary_path = temporary_path
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def rm(self, path, recursive=False):
+            if recursive:
+                assert not (self._step1_dir / "metadata.json").exists()
+                observed_candidates_at_payload_rm.append(
+                    [c.step for c in discover_checkpoint_candidates(self._temporary_path)]
+                )
+                raise OSError("simulated mid-delete failure")
+            return self._inner.rm(path, recursive=False)
+
+    step1_dir, temporary_path, _ = _run_temp_prune_with_fs_wrapper(tmp_path, monkeypatch, InterruptedPayloadRmFs)
+
+    assert observed_candidates_at_payload_rm == [[2]]
+    assert step1_dir.exists()
+    assert not (step1_dir / "metadata.json").exists()
+    assert [c.step for c in discover_checkpoint_candidates(temporary_path)] == [2]
+
+
+@pytest.mark.parametrize("failure_mode", ["raise", "silent_noop"])
+def test_prune_aborts_payload_removal_when_metadata_delete_fails(tmp_path, monkeypatch, failure_mode):
+    recursive_rm_called = False
+
+    class FailingMetadataRmFs:
+        def __init__(self, inner, _step1_dir, _temporary_path):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def rm(self, path, recursive=False):
+            nonlocal recursive_rm_called
+            if recursive:
+                recursive_rm_called = True
+                return self._inner.rm(path, recursive=True)
+            if failure_mode == "raise":
+                raise PermissionError("metadata delete denied")
+            return None
+
+    step1_dir, temporary_path, before_files = _run_temp_prune_with_fs_wrapper(
+        tmp_path, monkeypatch, FailingMetadataRmFs
+    )
+
+    assert not recursive_rm_called
+    after_files = sorted(str(p.relative_to(step1_dir)) for p in step1_dir.rglob("*") if p.is_file())
+    assert after_files == before_files
+    assert _get_checkpoint_steps(temporary_path) == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "cp_url,plain_path",
+    [
+        ("s3://bucket/run/step-1", "bucket/run/step-1"),
+        ("gs://bucket/run/step-1", "bucket/run/step-1"),
+    ],
+)
+def test_prune_uses_delete_prefix_after_removing_object_store_metadata(tmp_path, monkeypatch, cp_url, plain_path):
+    events: list[tuple[str, str]] = []
+    metadata_path = os.path.join(plain_path, checkpoint_module.CHECKPOINT_METADATA_FILENAME)
+
+    class FakeObjectStoreFs:
+        def __init__(self):
+            self.metadata_present = True
+
+        def exists(self, path):
+            if path == metadata_path:
+                return self.metadata_present
+            return True
+
+        def rm(self, path, recursive=False):
+            assert not recursive, "object-store payload removal should delegate to delete_prefix"
+            events.append(("rm", path))
+            if path == metadata_path:
+                self.metadata_present = False
+
+        def invalidate_cache(self, path=None):
+            events.append(("invalidate_cache", path))
+
+    checkpointer = Checkpointer(tmp_path, None, [])
+    fake_fs = FakeObjectStoreFs()
+    monkeypatch.setattr(checkpoint_module, "_get_fs_and_plain_path", lambda path, fs=None: (fake_fs, plain_path))
+
+    def fake_delete_prefix(url):
+        assert not fake_fs.metadata_present, "metadata.json must be removed before delete_prefix runs"
+        events.append(("delete_prefix", url))
+
+    monkeypatch.setattr(checkpoint_module, "delete_prefix", fake_delete_prefix)
+
+    checkpointer._do_rm_checkpoint(cp_url)
+
+    assert events == [
+        ("rm", metadata_path),
+        ("delete_prefix", cp_url),
+        ("invalidate_cache", plain_path),
+    ]
+
+
+@pytest.mark.parametrize("failure_mode", ["raise", "silent_noop"])
+def test_prune_skips_delete_prefix_when_object_store_metadata_delete_fails(tmp_path, monkeypatch, failure_mode):
+    cp_url = "s3://bucket/run/step-1"
+    plain_path = "bucket/run/step-1"
+    metadata_path = os.path.join(plain_path, checkpoint_module.CHECKPOINT_METADATA_FILENAME)
+    delete_prefix_called = False
+
+    class FailingObjectStoreFs:
+        def exists(self, path):
+            return path in (metadata_path, plain_path)
+
+        def rm(self, path, recursive=False):
+            assert not recursive
+            if failure_mode == "raise":
+                raise PermissionError("metadata delete denied")
+
+        def invalidate_cache(self, path=None):
+            pass
+
+    checkpointer = Checkpointer(tmp_path, None, [])
+    monkeypatch.setattr(
+        checkpoint_module, "_get_fs_and_plain_path", lambda path, fs=None: (FailingObjectStoreFs(), plain_path)
+    )
+
+    def fake_delete_prefix(_url):
+        nonlocal delete_prefix_called
+        delete_prefix_called = True
+
+    monkeypatch.setattr(checkpoint_module, "delete_prefix", fake_delete_prefix)
+
+    checkpointer._do_rm_checkpoint(cp_url)
+
+    assert not delete_prefix_called

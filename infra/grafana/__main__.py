@@ -98,6 +98,8 @@ def main() -> None:
         "DATABASE_SOCKET_DIR": database_socket_dir,
         "GF_DATABASE_NAME": "grafana",
         "GF_DATABASE_USER": "grafana",
+        "GF_DATABASE_MAX_OPEN_CONN": "10",
+        "GF_DATABASE_MAX_IDLE_CONN": "2",
     }
     if loom_alerts_enabled:
         loom = pulumi.StackReference(LOOM_STACK)
@@ -110,6 +112,7 @@ def main() -> None:
         env["LOOM_ALERT_URL"] = loom_client.apply(lambda client: client["loomUrl"])
         env["LOOM_ALERT_PROFILE"] = loom_client.apply(lambda client: client["profile"])
         env["LOOM_ALERT_REPOSITORY"] = LOOM_ALERT_REPOSITORY
+        env["GRAFANA_BRIDGE_HTTP_TIMEOUT"] = "60"
         # The bridge is the only thing that announces alerts now, so neither the
         # channel nor the token is optional the way SMTP is: without them the
         # container refuses to boot rather than dropping alerting silently. The
@@ -152,6 +155,7 @@ def main() -> None:
             cpu_always_allocated=True,
             startup_cpu_boost=True,
             cpu="1",
+            memory="4Gi",
             env=env,
             secrets=tuple(secrets),
             cloudsql_instances=(connection_name,),

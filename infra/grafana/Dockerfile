@@ -11,7 +11,7 @@
 # GF_INSTALL_PLUGINS, so a cold start never depends on grafana.com being reachable.
 # The version is pinned: the provisioned alert rules evaluate through this plugin,
 # so an untested plugin build must never arrive as a side effect of an image build.
-FROM node:24.16.0-bookworm-slim AS infra-panel
+FROM node:24.22.1-bookworm-slim AS infra-panel
 
 WORKDIR /plugin
 COPY marin-infra-panel/package.json marin-infra-panel/package-lock.json ./
@@ -24,10 +24,14 @@ RUN npm run build
 
 FROM grafana/grafana:13.1.1-ubuntu
 
+LABEL org.opencontainers.image.source="https://github.com/marin-community/marin"
+
 USER root
 
+# ca-certificates is already in the base image; listing it upgrades the trust
+# store to the archive's current release, which the pinned base can predate.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends nginx python3 python3-venv \
+    && apt-get install -y --no-install-recommends ca-certificates nginx python3 python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
 RUN grafana cli --pluginsDir /var/lib/grafana/plugins plugins install yesoreyeram-infinity-datasource 3.10.1
@@ -40,7 +44,7 @@ COPY --from=infra-panel /plugin/dist /var/lib/grafana/plugins/marin-infra-panel
 # `pip --pre` would drag every dependency onto prereleases (notably httpx 1.0.dev,
 # which breaks aiobotocore at import). uv's `prerelease = "if-necessary"` in
 # pyproject.toml takes prereleases only for packages that have no stable release.
-COPY --from=ghcr.io/astral-sh/uv:0.9.7 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock /opt/bridge/
 COPY src /opt/bridge/src
 RUN cd /opt/bridge \
@@ -67,14 +71,11 @@ USER grafana
 # the bridge also sits on loopback because Grafana fetches its backend datasources
 # server-side.
 #
-# Auth: IAP is the gate, and it stamps the caller's identity into
-# X-Goog-Authenticated-User-Email (value "accounts.google.com:<email>", so the
-# Grafana username carries that prefix). Nginx overwrites X-Grafana-Org-Role with
-# Editor, and auth.proxy synchronizes both headers onto a real Grafana user. Editor
-# includes alert-silence writes; entrypoint.sh upgrades accounts created as Viewer
-# by older revisions before Grafana starts. Trusting these headers is safe because
-# only the IAP service agent can invoke the Cloud Run service. Anonymous stays
-# enabled as a fallback: a request without IAP's identity header degrades to read-only.
+# Auth: Cloudflare Access is the gate. The manifest turns on auth.jwt, which
+# verifies the Cf-Access-Jwt-Assertion header against the Access signing keys
+# and the application audience. entrypoint.sh gives the role path. The image
+# defaults are closed: no anonymous access, no auth proxy, no login form, and
+# Viewer for each new user.
 #
 # SMTP: plain Gmail submission (smtp.gmail.com:587, STARTTLS), authenticated as
 # grafana@openathena.ai with an app password (GF_SMTP_PASSWORD from Secret Manager).
@@ -90,21 +91,23 @@ ENV GF_SMTP_HOST=smtp.gmail.com:587 \
 ENV GF_PATHS_PROVISIONING=/etc/grafana/provisioning \
     GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/dashboards/home.json \
     GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=marin-infra-panel \
-    GF_AUTH_ANONYMOUS_ENABLED=true \
-    GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
+    GF_AUTH_ANONYMOUS_ENABLED=false \
     GF_AUTH_DISABLE_LOGIN_FORM=true \
-    GF_AUTH_PROXY_ENABLED=true \
-    GF_AUTH_PROXY_HEADER_NAME=X-Goog-Authenticated-User-Email \
-    GF_AUTH_PROXY_HEADER_PROPERTY=username \
-    GF_AUTH_PROXY_AUTO_SIGN_UP=true \
-    GF_AUTH_PROXY_ENABLE_LOGIN_TOKEN=false \
-    GF_AUTH_PROXY_HEADERS=Role:X-Grafana-Org-Role \
-    GF_AUTH_PROXY_SYNC_TTL=60 \
+    GF_AUTH_PROXY_ENABLED=false \
     GF_USERS_AUTO_ASSIGN_ORG=true \
-    GF_USERS_AUTO_ASSIGN_ORG_ROLE=Editor \
-    GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=true \
-    GF_ANALYTICS_REPORTING_ENABLED=false \
+    GF_USERS_AUTO_ASSIGN_ORG_ROLE=Viewer \
+    GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=true
+
+# The CiliumNetworkPolicy in k8s/cw-us-east-02a.yaml blocks egress to hosts that
+# are not on its list. Grafana itself must not need other hosts. These settings
+# stop the calls to grafana.com and gravatar.com: usage reports, update checks,
+# the news feed, user avatars, and the plugins that Grafana installs at start.
+# The dashboards use only core panels and the plugins that this image installs.
+ENV GF_ANALYTICS_REPORTING_ENABLED=false \
     GF_ANALYTICS_CHECK_FOR_UPDATES=false \
-    GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
+    GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \
+    GF_PLUGINS_PREINSTALL_DISABLED=true \
+    GF_NEWS_NEWS_FEED_ENABLED=false \
+    GF_SECURITY_DISABLE_GRAVATAR=true
 
 ENTRYPOINT ["/opt/entrypoint.sh"]

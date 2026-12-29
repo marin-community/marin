@@ -5,12 +5,12 @@
 
 import os
 
-# Credentials and W&B metadata propagated from an eval orchestrator into its serve and mechanism children.
+DAYTONA_EVAL_API_KEY_ENV = "DAYTONA_EVAL_API_KEY"
+
+# Settings propagated from the eval orchestrator into its children.
 EVAL_RUNTIME_ENV_KEYS: tuple[str, ...] = (
-    "WANDB_API_KEY",
     "WANDB_ENTITY",
     "WANDB_PROJECT",
-    "HF_TOKEN",
     # RunAI object-store tuning. These are allowlisted so a prefix assignment on the evaluation
     # launcher reaches the remote inference child.
     "RUNAI_STREAMER_CHUNK_BYTESIZE",
@@ -22,17 +22,14 @@ EVAL_RUNTIME_ENV_KEYS: tuple[str, ...] = (
     "RUNAI_STREAMER_S3_TRACE",
 )
 
+EVAL_SECRET_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "E2B_API_KEY", "MODAL_API_KEY", "JUDGE_API_KEY")
+
 # Forwarded verbatim from the launch environment into an eval job (present ones only).
 EVAL_ENV_KEYS: tuple[str, ...] = (
     *EVAL_RUNTIME_ENV_KEYS,
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
-    "E2B_API_KEY",
-    "MODAL_API_KEY",
-    "TPU_CI",
     "MARIN_PREFIX",
+    "MARIN_TEMP_PREFIX",
     # Evalchemy FinanceBench grades with an external judge endpoint (marin-community/marin#9070).
-    "JUDGE_API_KEY",
     "JUDGE_BASE_URL",
     "JUDGE_MODEL",
     "VLLM_ALLOW_LONG_MAX_MODEL_LEN",
@@ -44,3 +41,6 @@ EVAL_ENV_KEYS: tuple[str, ...] = (
 def env_vars_from_keys(keys: tuple[str, ...]) -> dict[str, str]:
     """The subset of ``keys`` present in the launch environment, as an env-var mapping."""
     return {key: os.environ[key] for key in keys if os.environ.get(key)}
+
+
+EVALUATION_REQUEST_TIMEOUT_SECONDS = 1800

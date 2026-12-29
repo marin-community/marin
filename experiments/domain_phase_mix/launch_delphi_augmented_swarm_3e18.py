@@ -52,7 +52,8 @@ from marin.processing.tokenize.data_configs import (
     lm_varying_mixture_data_config,
 )
 from marin.scaling_laws import ScalingFit, predict_optimal_config
-from marin.training.training import TrainLmOnPodConfig, run_levanter_train_lm
+from marin.training.levanter import run_levanter_train_lm
+from marin.training.training import TrainLmOnPodConfig
 from rigging.filesystem import marin_prefix_for_region
 
 from experiments.datasets.uncheatable import uncheatable_datasets

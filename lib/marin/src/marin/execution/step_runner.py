@@ -24,35 +24,24 @@ from typing import Any
 from fray.client import JobHandle, JobStatus
 from fray.current_client import _current_client_var, current_client, set_current_client
 from fray.local_backend import LocalJobHandle
-from fray.types import Entrypoint, JobRequest, ResourceConfig, create_environment
+from fray.types import Entrypoint, JobRequest, JobTags, ResourceConfig, create_environment
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.factory import url_to_fs
+from rigging.filesystem.step_status import STATUS_DEP_FAILED, STATUS_FAILED, STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath
 from rigging.log_setup import configure_logging
 
 from marin.execution.artifact import (
-    FINGERPRINT_KEY,
+    EXECUTOR_INFO_FILENAME,
     STEP_RUNNER_EXECUTOR_VERSION,
-    VERSION_KEY,
     StepRecordIdentity,
     check_drift,
-    is_mutable_version,
+    is_mutable_step,
     write_step_record,
 )
 from marin.execution.remote import RemoteCallable, sanitize_job_name
 from marin.execution.step_spec import StepSpec
-
-# Re-export for backward compatibility
-from marin.execution.step_status import (
-    STATUS_DEP_FAILED,
-    STATUS_FAILED,
-    STATUS_SUCCESS,
-    PreviousTaskFailedError,
-    StatusFile,
-    StepAlreadyDone,
-    step_lock,
-    worker_id,
-)
+from marin.execution.step_status import PreviousTaskFailedError, StatusFile, StepAlreadyDone, step_lock, worker_id
 from marin.training.run_environment import dependency_groups_for_resources
 from marin.utilities.json_encoder import CustomJsonEncoder
 
@@ -98,7 +87,7 @@ def _write_executor_info(step: StepSpec) -> None:
     ``STEP_RUNNER_EXECUTOR_VERSION`` so ``read_record`` ignores it as a record source and never
     mistakes the stub for a completed cache (#6836).
     """
-    info_path = os.path.join(step.output_path, ".executor_info")
+    info_path = os.path.join(step.output_path, EXECUTOR_INFO_FILENAME)
     fs = url_to_fs(info_path, use_listings_cache=False)[0]
     if fs.exists(info_path):
         return
@@ -122,6 +111,13 @@ def _write_executor_info(step: StepSpec) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _cached_step_is_ready(step: StepSpec, status: str | None) -> bool:
+    if step.read_only or status != STATUS_SUCCESS or is_mutable_step(step):
+        return False
+    check_drift(step)
+    return True
+
+
 def step_is_built(step: StepSpec) -> bool:
     """True when the runner will serve ``step`` from cache rather than rebuild it.
 
@@ -129,11 +125,11 @@ def step_is_built(step: StepSpec) -> bool:
     same condition the launcher uses to skip a step, evaluated here at scheduling
     time so an already-built node's dependencies are pruned from the schedule
     instead of rebuilt; the launcher re-checks authoritatively before serving the
-    node. A mutable (``dev``) artifact always rebuilds, so it is never pruned.
+    node. A mutable (``dev``) artifact always rebuilds. A read-only input always
+    checks that its source exists. Both are excluded from cache pruning.
     """
-    if step.hash_attrs.get(FINGERPRINT_KEY) is not None and is_mutable_version(step.hash_attrs.get(VERSION_KEY, "")):
-        return False
-    return StatusFile(step.output_path, worker_id="cache-check").status == STATUS_SUCCESS
+    status = StatusFile(step.output_path, worker_id="cache-check").status
+    return _cached_step_is_ready(step, status)
 
 
 def _expand_unseen(
@@ -200,8 +196,8 @@ class StepRunner:
         scheduled in post-order before the step itself (deduped by
         ``output_path`` across the whole run). Already-succeeded deps
         (``STATUS_SUCCESS`` on disk) resolve via the cache check.
-        Concurrency is bounded by the thread pool (``max_concurrent``
-        workers, default 8).
+        Submit at most ``max_concurrent`` steps (default 8). Keep other ready
+        steps in graph order so newly ready dependents can use the next slot.
         """
         # Make step progress visible by default. Idempotent and non-clobbering:
         # skipped when the driver (or a wrapping app) already installed handlers.
@@ -280,7 +276,7 @@ class StepRunner:
                 if any(d in failed for d in step.dep_paths):
                     waiting.pop(i)
                     failed.add(path)
-                elif all(d in completed for d in step.dep_paths):
+                elif len(running) < max_workers and all(d in completed for d in step.dep_paths):
                     waiting.pop(i)
                     _do_launch(step)
                 else:
@@ -308,9 +304,8 @@ class StepRunner:
             cascades to dependents) so a rerun rebuilds it and its now-unpruned inputs.
             """
             path = step.output_path
-            mutable = check_drift(step)
             status = StatusFile(path, worker_id="check").status
-            if status == STATUS_SUCCESS and not mutable:
+            if _cached_step_is_ready(step, status):
                 logger.info(f"Skip {step.name_with_hash}: already succeeded (pruned subtree)")
                 completed.add(path)
             else:
@@ -335,7 +330,7 @@ class StepRunner:
                     _confirm_pruned(step)
                 elif any(d in failed for d in step.dep_paths):
                     failed.add(path)
-                elif all(d in completed for d in step.dep_paths):
+                elif len(running) < max_workers and all(d in completed for d in step.dep_paths):
                     _do_launch(step)
                 else:
                     waiting.append(step)
@@ -367,22 +362,19 @@ class StepRunner:
             logger.info(f"[DRY RUN] Would run {step_name}")
             return None
 
-        # Advisory recipe-drift check; mutable (dev) artifacts always rebuild.
-        mutable = check_drift(step)
+        if not step.read_only:
+            status = StatusFile(output_path, worker_id="check").status
+            if _cached_step_is_ready(step, status):
+                logger.info(f"Skip {step_name}: already succeeded")
+                return None
 
-        # Quick read-only status check to avoid submitting unnecessary jobs
-        status = StatusFile(output_path, worker_id="check").status
-        if status == STATUS_SUCCESS and not mutable:
-            logger.info(f"Skip {step_name}: already succeeded")
-            return None
+            if not force_run_failed and status in (STATUS_FAILED, STATUS_DEP_FAILED):
+                raise PreviousTaskFailedError(f"Step {step_name} failed previously. Status: {status}")
 
-        if not force_run_failed and status in (STATUS_FAILED, STATUS_DEP_FAILED):
-            raise PreviousTaskFailedError(f"Step {step_name} failed previously. Status: {status}")
+            _write_executor_info(step)
 
-        _write_executor_info(step)
-
-        if step.fn is None:
-            raise ValueError(f"Step {step_name} has no callable fn")
+            if step.fn is None:
+                raise ValueError(f"Step {step_name} has no callable fn")
 
         captured_client = fray_client
 
@@ -428,7 +420,7 @@ def _step_record_identity(step: StepSpec) -> StepRecordIdentity:
 
 
 def run_step(step: StepSpec) -> None:
-    """Execute a single step with explicit cache check, locking, heartbeat, and artifact saving.
+    """Check a read-only input or execute a step with caching, locking, and artifact saving.
 
     An inline step that does not write its own record (``writes_record=False``) has its
     return saved via :func:`~marin.execution.artifact.write_step_record` (identity + lineage +
@@ -439,11 +431,15 @@ def run_step(step: StepSpec) -> None:
     output_path = step.output_path
     step_label = step.name_with_hash
 
-    # Advisory recipe-drift check; mutable (dev) artifacts always rebuild.
-    mutable = check_drift(step)
+    if step.read_only:
+        if not StoragePath(output_path).exists():
+            raise FileNotFoundError(f"{step_label}: no artifact at {output_path}")
+        return
 
     # 1. Cache check
+    mutable = is_mutable_step(step)
     if not mutable and check_cache(output_path):
+        check_drift(step)
         return
 
     # 2. Acquire distributed lock with heartbeat (blocks until lock obtained or step done)
@@ -471,6 +467,8 @@ def run_step(step: StepSpec) -> None:
                 status_file.write_status(STATUS_FAILED)
                 raise
     except StepAlreadyDone:
+        if not mutable:
+            check_drift(step)
         logger.info(f"Step {step_label} completed by another worker")
 
 
@@ -485,6 +483,7 @@ def _submit_iris_job(
     pip_packages: list[str] | None = None,
     max_retries_failure: int = 0,
     max_task_failures: int = 0,
+    tags: JobTags | None = None,
 ) -> None:
     """Submit ``raw_fn(output_path)`` as a Fray job and block until completion.
 
@@ -493,13 +492,15 @@ def _submit_iris_job(
 
     ``raw_fn`` is wrapped to also persist its return value via
     :func:`~marin.execution.artifact.write_step_record` inside the submitted job, since Fray
-    jobs cannot return values back to the caller.
+    jobs cannot return values back to the caller. Steps that already write their own full
+    record (``writes_record``) skip that write.
     """
     identity = _step_record_identity(step)
 
     def _fn_with_artifact_save() -> None:
         result = raw_fn(output_path)
-        write_step_record(identity, output_path=output_path, result=result)
+        if not step.writes_record:
+            write_step_record(identity, output_path=output_path, result=result)
 
     job_name = sanitize_job_name(f"{step.name_with_hash}-{uuid.uuid4().hex[:8]}")
     dependency_groups = dependency_groups_for_resources(resources, pip_dependency_groups)
@@ -514,6 +515,7 @@ def _submit_iris_job(
         ),
         max_retries_failure=max_retries_failure,
         max_task_failures=max_task_failures,
+        tags=tags,
     )
     handle = current_client().submit(request)
     handle.wait(raise_on_failure=True)
@@ -530,36 +532,27 @@ def _run_iris_job(step: StepSpec, output_path: str) -> None:
     even when their callable is not decorated with ``@remote``.
     """
     assert step.resources is not None
-    env_vars = None
-    pip_dependency_groups = None
-    max_retries_failure = 0
-    max_task_failures = 0
-    if isinstance(step.fn, RemoteCallable):
-        raw_fn = step.fn.fn
-        env_vars = step.fn.env_vars
-        pip_dependency_groups = step.fn.pip_dependency_groups
-        max_retries_failure = step.fn.max_retries_failure
-        max_task_failures = step.fn.max_task_failures
-    else:
-        raw_fn = step.fn
+    remote_fn = step.fn if isinstance(step.fn, RemoteCallable) else None
+    raw_fn = remote_fn.fn if remote_fn is not None else step.fn
     assert raw_fn is not None, f"Step {step.name} has no callable"
     _submit_iris_job(
         step,
         output_path,
         raw_fn,
         step.resources,
-        env_vars=env_vars,
-        pip_dependency_groups=pip_dependency_groups,
-        max_retries_failure=max_retries_failure,
-        max_task_failures=max_task_failures,
+        env_vars=remote_fn.env_vars if remote_fn is not None else None,
+        pip_dependency_groups=remote_fn.pip_dependency_groups if remote_fn is not None else None,
+        pip_packages=remote_fn.pip_packages if remote_fn is not None else None,
+        max_retries_failure=remote_fn.max_retries_failure if remote_fn is not None else 0,
+        max_task_failures=remote_fn.max_task_failures if remote_fn is not None else 0,
+        tags=remote_fn.tags if remote_fn is not None else None,
     )
 
 
 def _run_remote_step(step: StepSpec, output_path: str) -> None:
     """Submit the step's ``RemoteCallable`` to Fray.
 
-    Carries the wrapper's ``env_vars``, ``pip_dependency_groups``, ``pip_packages`` and retry policy
-    through to the submitted job.
+    Preserve the wrapper's environment, retry policy and job tags.
     """
     assert isinstance(step.fn, RemoteCallable)
     _submit_iris_job(
@@ -572,4 +565,5 @@ def _run_remote_step(step: StepSpec, output_path: str) -> None:
         pip_packages=step.fn.pip_packages,
         max_retries_failure=step.fn.max_retries_failure,
         max_task_failures=step.fn.max_task_failures,
+        tags=step.fn.tags,
     )

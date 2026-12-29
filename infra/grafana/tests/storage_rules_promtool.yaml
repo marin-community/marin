@@ -1,0 +1,118 @@
+# promtool test cases for the coreweave-storage rules in
+# provisioning/alerting/rules.yaml. test_storage_rules_fire_on_promtool_series
+# writes those rules to rules.yaml as Prometheus alerts, with each Grafana
+# threshold applied to its query.
+#
+# Each zone in these cases has a quota of 10000 bytes. Usage grows linearly, so
+# the 24-hour and 72-hour slopes are equal. 10 bytes every 5 minutes is
+# 2880 bytes each day.
+rule_files: [rules.yaml]
+evaluation_interval: 5m
+tests:
+  # z2 has usage but no quota series.
+  - interval: 5m
+    input_series:
+      - series: 'billing:object_storage_used_bytes:total{zone="z1", storage_class="STANDARD", bucket="a"}'
+        values: '100x300'
+      - series: 'billing:object_storage_used_bytes:total{zone="z2", storage_class="STANDARD", bucket="b"}'
+        values: '100x300'
+      - series: 'cwobject_quota_info{active="true", measurement_type="MEASUREMENT_TYPE_USAGE_BYTES", storage_class="STANDARD", quota_zone="z1"}'
+        values: '10000x300'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: CoreWeaveStorageTelemetryMissing
+        exp_alerts:
+          - exp_labels: {zone: z2, storage_class: STANDARD, missing: quota}
+      - eval_time: 1h
+        alertname: CoreWeaveStorageQuotaExceeded
+        exp_alerts: []
+
+  # Each zone has a quota. z2 uses 2 buckets, and their sum is above its quota.
+  - interval: 5m
+    input_series:
+      - series: 'billing:object_storage_used_bytes:total{zone="z1", storage_class="STANDARD", bucket="a"}'
+        values: '100x300'
+      - series: 'billing:object_storage_used_bytes:total{zone="z2", storage_class="STANDARD", bucket="b"}'
+        values: '6000x300'
+      - series: 'billing:object_storage_used_bytes:total{zone="z2", storage_class="STANDARD", bucket="c"}'
+        values: '6000x300'
+      - series: 'cwobject_quota_info{active="true", measurement_type="MEASUREMENT_TYPE_USAGE_BYTES", storage_class="STANDARD", quota_zone="z1"}'
+        values: '10000x300'
+      - series: 'cwobject_quota_info{active="true", measurement_type="MEASUREMENT_TYPE_USAGE_BYTES", storage_class="STANDARD", quota_zone="z2"}'
+        values: '10000x300'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: CoreWeaveStorageTelemetryMissing
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: CoreWeaveStorageQuotaExceeded
+        exp_alerts:
+          - exp_labels: {zone: z2, storage_class: STANDARD}
+      - eval_time: 1h
+        alertname: CoreWeaveStorageHeadroomLow
+        exp_alerts: []
+
+  # Usage stops after 1 hour, and the quota stays.
+  - interval: 5m
+    input_series:
+      - series: 'billing:object_storage_used_bytes:total{zone="z1", storage_class="STANDARD", bucket="a"}'
+        values: '100x12'
+      - series: 'cwobject_quota_info{active="true", measurement_type="MEASUREMENT_TYPE_USAGE_BYTES", storage_class="STANDARD", quota_zone="z1"}'
+        values: '10000x300'
+    alert_rule_test:
+      - eval_time: 6h
+        alertname: CoreWeaveStorageTelemetryMissing
+        exp_alerts: []
+      - eval_time: 14h
+        alertname: CoreWeaveStorageTelemetryMissing
+        exp_alerts:
+          - exp_labels: {storage_class: STANDARD, missing: usage}
+
+  # At 30 hours, usage is 4600. The 24-hour forecast is 7480 and the 72-hour
+  # forecast is 13240. Only the 72-hour warning fires.
+  - interval: 5m
+    input_series:
+      - series: 'billing:object_storage_used_bytes:total{zone="z1", storage_class="STANDARD", bucket="a"}'
+        values: '1000+10x400'
+      - series: 'cwobject_quota_info{active="true", measurement_type="MEASUREMENT_TYPE_USAGE_BYTES", storage_class="STANDARD", quota_zone="z1"}'
+        values: '10000x400'
+    alert_rule_test:
+      - eval_time: 30h
+        alertname: CoreWeaveStorageHeadroomLow
+        exp_alerts:
+          - exp_labels: {zone: z1, storage_class: STANDARD}
+      - eval_time: 30h
+        alertname: CoreWeaveStorageQuotaPredicted
+        exp_alerts: []
+
+  # Usage grows 14400 bytes each day. At 10 hours, usage is 7000 and the
+  # 24-hour forecast is 21400.
+  - interval: 5m
+    input_series:
+      - series: 'billing:object_storage_used_bytes:total{zone="z1", storage_class="STANDARD", bucket="a"}'
+        values: '1000+50x200'
+      - series: 'cwobject_quota_info{active="true", measurement_type="MEASUREMENT_TYPE_USAGE_BYTES", storage_class="STANDARD", quota_zone="z1"}'
+        values: '10000x200'
+    alert_rule_test:
+      - eval_time: 10h
+        alertname: CoreWeaveStorageQuotaPredicted
+        exp_alerts:
+          - exp_labels: {zone: z1, storage_class: STANDARD}
+      - eval_time: 10h
+        alertname: CoreWeaveStorageQuotaExceeded
+        exp_alerts: []
+
+  # Usage falls. A negative slope gives a forecast equal to the usage (5400).
+  - interval: 5m
+    input_series:
+      - series: 'billing:object_storage_used_bytes:total{zone="z1", storage_class="STANDARD", bucket="a"}'
+        values: '9000-10x400'
+      - series: 'cwobject_quota_info{active="true", measurement_type="MEASUREMENT_TYPE_USAGE_BYTES", storage_class="STANDARD", quota_zone="z1"}'
+        values: '10000x400'
+    alert_rule_test:
+      - eval_time: 30h
+        alertname: CoreWeaveStorageHeadroomLow
+        exp_alerts: []
+      - eval_time: 30h
+        alertname: CoreWeaveStorageQuotaPredicted
+        exp_alerts: []

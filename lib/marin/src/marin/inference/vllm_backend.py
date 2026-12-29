@@ -5,12 +5,13 @@
 
 import contextlib
 import os
-import socket
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from marin.external_dependencies import TPU_INFERENCE_FORK_REQUIREMENT, VLLM_FORK_REQUIREMENT
+from rigging.port_lease import lease_tcp_port
+
+from marin.external_dependencies import TPU_INFERENCE_FORK_REQUIREMENT, VLLM_FORK_REQUIREMENT, VLLM_GPU_RELEASE
 from marin.inference.backend import OPENAI_API_SUFFIX, ModelSpec
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
@@ -18,9 +19,14 @@ from marin.inference.config import (
     VllmEngineConfig,
     VllmLauncherType,
     VllmSource,
+    normalize_vllm_option,
 )
 from marin.inference.model_preparation import read_tool_chat_template
 from marin.inference.vllm_server import (
+    _DISTRIBUTED_LOADER_CONFIG,
+    _VLLM_LOAD_FORMAT_OPTION,
+    _VLLM_LOADER_EXTRA_CONFIG_OPTION,
+    CompilationCacheReadyHook,
     IsolatedCudaVllm,
     IsolatedTpuVllm,
     PreinstalledVllm,
@@ -28,7 +34,10 @@ from marin.inference.vllm_server import (
     VllmLauncher,
     VllmLauncherWithEnvironment,
     VllmType,
+    _is_object_store_path,
 )
+
+_VLLM_ENGINE_READY_TIMEOUT_ENV = "VLLM_ENGINE_READY_TIMEOUT_S"
 
 
 def vllm_launcher(config: VllmEngineConfig) -> VllmLauncher:
@@ -43,22 +52,24 @@ def vllm_launcher(config: VllmEngineConfig) -> VllmLauncher:
     version = config.version if source is VllmType.UPSTREAM else None
     if source is VllmType.UPSTREAM and version is None:
         version = DEFAULT_CUDA_VLLM_VERSION
-    return IsolatedCudaVllm(source=source, version=version)
+    return IsolatedCudaVllm(
+        source=source,
+        version=version,
+        nightly=config.nightly,
+        extra_requirements=config.extra_requirements,
+        release=config.release or VLLM_GPU_RELEASE,
+    )
 
 
 def _with_subprocess_env(
     launcher: VllmLauncher,
     subprocess_env: Mapping[str, str] | None,
+    startup_timeout_seconds: int,
 ) -> VllmLauncher:
-    if not subprocess_env:
-        return launcher
-    return VllmLauncherWithEnvironment(launcher, subprocess_env)
-
-
-def _reserve_localhost_port(host: str) -> int:
-    with socket.socket() as sock:
-        sock.bind((host, 0))
-        return int(sock.getsockname()[1])
+    environment = {_VLLM_ENGINE_READY_TIMEOUT_ENV: str(startup_timeout_seconds)}
+    if subprocess_env:
+        environment.update(subprocess_env)
+    return VllmLauncherWithEnvironment(launcher, environment)
 
 
 @contextlib.contextmanager
@@ -76,12 +87,22 @@ def _chat_template_argument(content: str | None) -> Iterator[tuple[str, ...]]:
             os.unlink(path)
 
 
+def _resolved_chat_template(spec: ModelSpec) -> str | None:
+    if spec.chat_template_content is not None:
+        return spec.chat_template_content
+    return read_tool_chat_template(spec.tokenizer_source, spec.tokenizer_revision)
+
+
 @dataclass(frozen=True)
 class VllmServedModel:
     base_url: str
     model_id: str
     chat_template_content: str | None
     environment: VllmEnvironment
+
+    @property
+    def metrics_url(self) -> str:
+        return self.environment.metrics_url
 
     def check_alive(self) -> None:
         self.environment.check_alive()
@@ -96,12 +117,9 @@ class VllmBackend:
 
     @contextlib.contextmanager
     def serve(self, spec: ModelSpec) -> Iterator[VllmServedModel]:
-        chat_template_content = (
-            spec.chat_template_content
-            if spec.chat_template_content is not None
-            else read_tool_chat_template(spec.tokenizer_source, spec.tokenizer_revision)
-        )
-        with self.start(spec) as environment:
+        chat_template_content = _resolved_chat_template(spec)
+        resolved_spec = replace(spec, chat_template_content=chat_template_content)
+        with self.start(resolved_spec) as environment:
             environment.wait_until_ready()
             yield VllmServedModel(
                 base_url=environment.server_url.removesuffix(OPENAI_API_SUFFIX),
@@ -117,13 +135,26 @@ class VllmBackend:
         *,
         extra_args: Sequence[str] = (),
         subprocess_env: Mapping[str, str] | None = None,
+        on_compilation_cache_ready: CompilationCacheReadyHook | None = None,
     ) -> Iterator[VllmEnvironment]:
-        """Start vLLM without imposing HTTP readiness on the caller."""
-        resolved_port = _reserve_localhost_port(self.host) if self.port is None else self.port
+        """Yield a VllmEnvironment; call ``wait_until_ready()`` before using its endpoint.
+
+        ``on_compilation_cache_ready`` runs before vLLM launches. It receives the managed
+        cache reference even when the restore missed, and ``None`` for a caller-managed cache.
+        """
+        chat_template_content = _resolved_chat_template(spec)
         model = self._model_config(spec)
-        launcher = _with_subprocess_env(vllm_launcher(self.config), subprocess_env)
-        with _chat_template_argument(spec.chat_template_content) as chat_template_args:
-            with VllmEnvironment(
+        launcher = _with_subprocess_env(
+            vllm_launcher(self.config),
+            subprocess_env,
+            self.config.startup_timeout_seconds,
+        )
+        worker_port = 0 if self.config.router is not None else self.port or 0
+        excluded = {self.port} if self.port is not None else ()
+        with (
+            lease_tcp_port(worker_port, excluded=excluded) as resolved_port,
+            _chat_template_argument(chat_template_content) as chat_template_args,
+            VllmEnvironment(
                 model=model,
                 host=self.host,
                 port=resolved_port,
@@ -132,9 +163,13 @@ class VllmBackend:
                 launcher=launcher,
                 compilation_cache_mode=self.config.compilation_cache,
                 extra_metric_families=self.config.extra_metric_families,
+                router=self.config.router,
+                router_port=self.port,
                 wait_for_ready=False,
-            ) as environment:
-                yield environment
+                on_compilation_cache_ready=on_compilation_cache_ready,
+            ) as environment,
+        ):
+            yield environment
 
     def _serve_args(
         self,
@@ -142,6 +177,17 @@ class VllmBackend:
         chat_template_args: Sequence[str],
         extra_args: Sequence[str],
     ) -> list[str]:
+        loader_args = (*self.config.extra_args, *extra_args)
+        if (
+            self.config.launcher is not VllmLauncherType.TPU
+            and _is_object_store_path(spec.weights)
+            and not any(
+                normalize_vllm_option(arg.partition("=")[0])
+                in {_VLLM_LOAD_FORMAT_OPTION, _VLLM_LOADER_EXTRA_CONFIG_OPTION}
+                for arg in loader_args
+            )
+        ):
+            loader_args = (_VLLM_LOADER_EXTRA_CONFIG_OPTION, _DISTRIBUTED_LOADER_CONFIG, *loader_args)
         return [
             *(
                 ("--tensor-parallel-size", str(spec.tensor_parallel_size))
@@ -159,8 +205,7 @@ class VllmBackend:
                 if self.config.speculative is not None
                 else ()
             ),
-            *self.config.extra_args,
-            *extra_args,
+            *loader_args,
         ]
 
     def _model_config(self, spec: ModelSpec) -> InferenceModelConfig:

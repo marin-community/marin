@@ -3,9 +3,11 @@
 
 import math
 from dataclasses import replace
+from typing import get_args
 
 import equinox as eqx
 import jax
+import numpy as np
 from jax import shard_map
 from jax import numpy as jnp
 from jax.sharding import PartitionSpec as P
@@ -13,7 +15,14 @@ from jax.sharding import get_abstract_mesh, reshard
 from jaxtyping import Array, Bool, Float, Int
 
 from levanter.cutlass_kernel_cache import gpu_compute_capability
-from levanter.grug.attention._core import AttentionMask
+from levanter.grug.attention._core import (
+    DEFAULT_CONTEXT_ATTENTION_LAYOUT,
+    AttentionMask,
+    ContextAttentionLayout,
+    ContextHalo,
+    _replicate_metadata,
+    _replicate_sequence_axis,
+)
 from levanter.grug.attention._fa4_cute_backend import fa4_cute_attention_forward
 from levanter.grug.attention._fa4_cute_config import (
     SM100_GQA_RATIOS,
@@ -22,14 +31,7 @@ from levanter.grug.attention._fa4_cute_config import (
     flash4_cute_kernel_config,
     sm100_flash4_cute_kernel_config,
 )
-from levanter.sharding import partitioning_axes, partition_spec_of
-
-
-def _replicate_metadata(x: jax.Array) -> jax.Array:
-    mesh = get_abstract_mesh()
-    if mesh is None or mesh.empty:
-        return x
-    return reshard(x, P(None, None))
+from levanter.sharding import partition_spec_of, partitioned_dims
 
 
 def _batched_segment_ids(segment_ids: jax.Array, *, batch_size: int, seq_len: int) -> jax.Array:
@@ -45,14 +47,6 @@ def _batched_segment_ids(segment_ids: jax.Array, *, batch_size: int, seq_len: in
     else:
         raise ValueError(f"segment_ids must be 1D or 2D, got ndim={segment_ids.ndim}")
     return _replicate_sequence_axis(segment_ids)
-
-
-def _replicate_sequence_axis(x: jax.Array) -> jax.Array:
-    """Replicate a ``[B, S]`` metadata array over sequence, preserving batch sharding."""
-    spec = partition_spec_of(x)
-    if spec is None or len(spec) < 2 or spec[1] is None:
-        return x
-    return reshard(x, P(spec[0], None))
 
 
 def _segment_starts(segment_ids: jax.Array) -> jax.Array:
@@ -209,14 +203,23 @@ def _validate_head_layout(q: jax.Array, k: jax.Array, *, backend_name: str) -> N
         raise ValueError(f"{backend_name} requires Hq divisible by Hkv, got q={q.shape}, k={k.shape}")
 
 
-def _partitioned_dims(
-    x: jax.Array, mesh: jax.sharding.Mesh | jax.sharding.AbstractMesh
-) -> tuple[tuple[str, ...], ...]:
-    """Return the mesh axes partitioning each dimension, ignoring size-one axes."""
-    spec = partition_spec_of(x)
-    entries = tuple(spec) if spec is not None else ()
-    entries += (None,) * (x.ndim - len(entries))
-    return tuple(partitioning_axes(entry, mesh) for entry in entries)
+@jax.custom_vjp
+def _defer_mirror_gradient(early, late):
+    """Delay the zigzag dQ exchange until both query gradients are ready."""
+    return early, late
+
+
+def _defer_mirror_gradient_fwd(early, late):
+    return (early, late), ()
+
+
+def _defer_mirror_gradient_bwd(_residual, gradients):
+    # A rank that finishes its mirror block early can otherwise spend most
+    # of the other backward kernel waiting in the exchange for its peer.
+    return jax.lax.optimization_barrier(gradients)
+
+
+_defer_mirror_gradient.defvjp(_defer_mirror_gradient_fwd, _defer_mirror_gradient_bwd)
 
 
 def _fa4_cute_attention_forward_sharded(
@@ -228,6 +231,8 @@ def _fa4_cute_attention_forward_sharded(
     *,
     sm_scale: float,
     kernel_config: Flash4CuteKernelConfig,
+    context_layout: ContextAttentionLayout,
+    halo: ContextHalo | None = None,
 ) -> jax.Array:
     # Check global lengths before shard_map replaces Q with one rank's query slice.
     if q.shape[1] != k.shape[1]:
@@ -245,15 +250,18 @@ def _fa4_cute_attention_forward_sharded(
             q_offset=jnp.zeros((1,), dtype=jnp.int32),
         )
 
-    q_dims = _partitioned_dims(q, mesh)
+    q_dims = partitioned_dims(q, mesh)
     if q_dims[3]:
         raise ValueError(f"FA4/CuTe requires an unsharded q feature dimension, got {partition_spec_of(q)}.")
+    kv_axes = q_dims[1] if halo is not None else ()
+    if len(kv_axes) > 1:
+        raise ValueError("FA4 packed halos require a single sequence mesh axis")
     for name, x in (("k", k), ("v", v)):
-        kv_dims = _partitioned_dims(x, mesh)
-        if kv_dims != (q_dims[0], (), q_dims[2], ()):
+        kv_dims = partitioned_dims(x, mesh)
+        if kv_dims != (q_dims[0], kv_axes, q_dims[2], ()):
             raise ValueError(
-                f"FA4/CuTe requires {name} to match q's batch/head sharding with unsharded sequence/feature "
-                f"dimensions, got q={partition_spec_of(q)}, {name}={partition_spec_of(x)}."
+                f"FA4/CuTe requires {name} to match q's batch/head sharding with sequence axes {kv_axes} "
+                f"and unsharded features, got q={partition_spec_of(q)}, {name}={partition_spec_of(x)}."
             )
     if q_dims[1] and kernel_config.sm90_backward is not None:
         # Hopper's native segmented backward assumes local Q and K have equal lengths.
@@ -272,6 +280,7 @@ def _fa4_cute_attention_forward_sharded(
         )
 
     sequence_axes = q_dims[1]
+    shards = math.prod(mesh.shape[axis] for axis in sequence_axes)
     # Return Q's own spec, including length-1 axes: explicit sharding compares axis names, so an
     # output that drops them cannot be combined with the caller's activations.
     q_spec = tuple(partition_spec_of(q))
@@ -281,31 +290,94 @@ def _fa4_cute_attention_forward_sharded(
     lower_bounds = reshard(lower_bounds, metadata_spec)
     valid = reshard(valid, metadata_spec)
 
-    @shard_map(
-        mesh=mesh,
-        out_specs=output_spec,
-        check_vma=False,
-    )
-    def _local_fa4_attention(q_local, k_local, v_local, lower_bounds_local, valid_local):
-        q_offset = jnp.zeros((1,), dtype=jnp.int32)
-        if sequence_axes:
-            # shard_map's transpose sums partial dK/dV for replicated K/V. Local fp32
-            # accumulators are cast to the K/V dtype before this sum, so gradient rounding
-            # error can grow with the context degree.
-            shard_index = jax.lax.axis_index(sequence_axes).astype(jnp.int32)
-            q_offset = jnp.reshape(shard_index * q_local.shape[1], (1,))
-        return fa4_cute_attention_forward(
-            q_local,
-            k_local,
-            v_local,
-            lower_bounds_local,
-            valid_local,
-            sm_scale=sm_scale,
-            kernel_config=kernel_config,
-            q_offset=q_offset,
+    def _full_attention(q_local, k_local, v_local, lower_bounds_local, valid_local):
+        def _run(q_rows, lower_bounds_rows, valid_rows, first_position):
+            return fa4_cute_attention_forward(
+                q_rows,
+                k_local,
+                v_local,
+                lower_bounds_rows,
+                valid_rows,
+                sm_scale=sm_scale,
+                kernel_config=kernel_config,
+                q_offset=jnp.reshape(first_position, (1,)).astype(jnp.int32),
+            )
+
+        if not sequence_axes:
+            return _run(q_local, lower_bounds_local, valid_local, 0)
+        shard_index = jax.lax.axis_index(sequence_axes).astype(jnp.int32)
+        local_len = q_local.shape[1]
+        if context_layout == "contiguous":
+            return _run(q_local, lower_bounds_local, valid_local, shard_index * local_len)
+        # shard_map's transpose sums partial dK/dV for replicated K/V. Each shard runs two kernels
+        # below, and each casts its fp32 accumulators to the K/V dtype before the local and
+        # cross-shard sums, so gradient rounding error grows with twice the context degree.
+        #
+        # Causal attention costs more for later queries, so the shard holding the end of the
+        # sequence would set the pace. Shard c holds positions [cL, (c+1)L); it keeps the first half
+        # of its queries and swaps the second half with the mirror shard N-1-c, whose second half is
+        # as late as shard c's first half is early. Every shard then attends one early and one
+        # matching late block, and the outputs swap back afterwards.
+        # Every shard splits at the same row, so the swapped halves match in shape even for odd L.
+        split = local_len - local_len // 2
+        # ppermute takes its axes, and numbers shards, in mesh order; sequence position follows Q's spec order.
+        permute_axes = tuple(sorted(sequence_axes, key=mesh.axis_names.index))
+
+        def _permute_index(shard: int) -> int:
+            coords = dict(zip(sequence_axes, np.unravel_index(shard, [mesh.shape[a] for a in sequence_axes])))
+            return int(np.ravel_multi_index([coords[a] for a in permute_axes], [mesh.shape[a] for a in permute_axes]))
+
+        mirror = [(_permute_index(shard), _permute_index(shards - 1 - shard)) for shard in range(shards)]
+
+        def _swap_late(x):
+            return jax.lax.ppermute(x[:, split:], permute_axes, mirror)
+
+        if halo is not None and shards == 4 and kernel_config.sm100_backward is not None:
+            early_q, late_q = _defer_mirror_gradient(q_local[:, :split], _swap_late(q_local))
+            early = _run(early_q, lower_bounds_local[:, :split], valid_local[:, :split], shard_index * local_len)
+        else:
+            early = _run(
+                q_local[:, :split], lower_bounds_local[:, :split], valid_local[:, :split], shard_index * local_len
+            )
+            late_q = _swap_late(q_local)
+        late = _run(
+            late_q,
+            _swap_late(lower_bounds_local),
+            _swap_late(valid_local),
+            (shards - 1 - shard_index) * local_len + split,
+        )
+        return jnp.concatenate([early, jax.lax.ppermute(late, permute_axes, mirror)], axis=1)
+
+    if not kv_axes or halo is None:
+        return shard_map(_full_attention, mesh=mesh, out_specs=output_spec, check_vma=False)(
+            q, k, v, lower_bounds, valid
         )
 
-    return _local_fa4_attention(q, k, v, lower_bounds, valid)
+    axis = kv_axes[0]
+
+    @shard_map(mesh=mesh, out_specs=output_spec, check_vma=False)
+    def _packed_attention(q_local, k_local, v_local, lower, active, plan):
+        def full(keys, values):
+            return _full_attention(q_local, keys, values, lower, active)
+
+        def bounded(keys, values, history):
+            # Preserve contiguous Q. Translate the global bounds into the
+            # compact K/V frame, where query zero follows the left halo.
+            origin = jax.lax.axis_index(axis) * q_local.shape[1] - history
+            return fa4_cute_attention_forward(
+                q_local,
+                keys,
+                values,
+                jnp.minimum(lower - origin, history + q_local.shape[1]),
+                active,
+                sm_scale=sm_scale,
+                kernel_config=kernel_config,
+                q_offset=jnp.array([history], dtype=jnp.int32),
+            )
+
+        return plan.attend(k_local, v_local, axis=axis, shards=shards, full=full, bounded=bounded)
+
+    return _packed_attention(q, k, v, lower_bounds, valid, halo)
 
 
 def _segmented_kernel_config(head_dim: int) -> Flash4CuteKernelConfig:
@@ -329,7 +401,10 @@ def _gpu_fa4_cute_attention(
     mask: AttentionMask | Bool[Array, "B Q K"] | Float[Array, "B Q K"] | None,
     *,
     kernel_config: Flash4CuteKernelConfig,
+    context_layout: ContextAttentionLayout,
 ) -> Float[Array, "B Q Hq D"]:
+    if context_layout not in get_args(ContextAttentionLayout):
+        raise ValueError(f"context_layout must be one of {get_args(ContextAttentionLayout)}, got {context_layout!r}")
     _validate_head_layout(q, k, backend_name="gpu_fa4_cute_attention")
     if isinstance(mask, AttentionMask) and mask.fa4_bounds is not None:
         # The caller precomputed and selected the per-token metadata outside any per-layer scan/cond
@@ -351,6 +426,8 @@ def _gpu_fa4_cute_attention(
         valid,
         sm_scale=1.0 / math.sqrt(q.shape[-1]),
         kernel_config=kernel_config,
+        context_layout=context_layout,
+        halo=mask.context_halo if isinstance(mask, AttentionMask) else None,
     )
 
 
@@ -359,11 +436,15 @@ def gpu_fa4_cute_attention(
     k: Float[Array, "B K Hkv D"],
     v: Float[Array, "B K Hkv D"],
     mask: AttentionMask | Bool[Array, "B Q K"] | Float[Array, "B Q K"] | None,
+    *,
+    context_layout: ContextAttentionLayout = DEFAULT_CONTEXT_ATTENTION_LAYOUT,
 ) -> Float[Array, "B Q Hq D"]:
     """Run causal self-attention through the segmented FA4/CuTe kernel."""
     if jax.default_backend() != "gpu":
         raise RuntimeError("gpu_fa4_cute_attention requires the JAX GPU backend.")
-    return _gpu_fa4_cute_attention(q, k, v, mask, kernel_config=_segmented_kernel_config(q.shape[-1]))
+    return _gpu_fa4_cute_attention(
+        q, k, v, mask, kernel_config=_segmented_kernel_config(q.shape[-1]), context_layout=context_layout
+    )
 
 
 def gpu_fa4_cute_sm100_attention(
@@ -371,11 +452,15 @@ def gpu_fa4_cute_sm100_attention(
     k: Float[Array, "B K Hkv D"],
     v: Float[Array, "B K Hkv D"],
     mask: AttentionMask | Bool[Array, "B Q K"] | Float[Array, "B Q K"] | None,
+    *,
+    context_layout: ContextAttentionLayout = DEFAULT_CONTEXT_ATTENTION_LAYOUT,
+    deterministic: bool = False,
 ) -> Float[Array, "B Q Hq D"]:
     """Run native SM100 forward and one-block backward for BF16 D128 GQA.
 
     Select with ``implementation="gpu_fa4_cute_sm100"``. Supports GQA ratios
     4, 6, and 8 and the same packed causal/window masks as ``gpu_fa4_cute``.
+    Select ``gpu_fa4_cute_sm100_deterministic`` for ordered gradient accumulation.
     Use ``gpu_fa4_cute`` on Hopper or for other supported head layouts.
     """
     if jax.default_backend() != "gpu":
@@ -386,8 +471,8 @@ def gpu_fa4_cute_sm100_attention(
         raise ValueError(f"gpu_fa4_cute_sm100 requires SM100 with BF16 and D == Dv == {SM100_HEAD_DIM}.")
     if q.shape[2] // k.shape[2] not in SM100_GQA_RATIOS:
         raise ValueError(f"gpu_fa4_cute_sm100 requires a GQA ratio in {SM100_GQA_RATIOS}.")
-    config = sm100_flash4_cute_kernel_config()
-    return _gpu_fa4_cute_attention(q, k, v, mask, kernel_config=config)
+    config = sm100_flash4_cute_kernel_config(deterministic=deterministic)
+    return _gpu_fa4_cute_attention(q, k, v, mask, kernel_config=config, context_layout=context_layout)
 
 
 def fa4_cute_segment_bounds(

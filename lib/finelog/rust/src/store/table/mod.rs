@@ -18,10 +18,10 @@ pub(crate) mod controller;
 pub mod flush;
 pub mod index_artifacts;
 pub mod ingest;
-mod key_bounds;
 pub mod maintenance;
 pub mod query_view;
 pub mod runtime;
+mod segment_bounds;
 pub mod segment_format;
 pub mod segment_view;
 pub mod spec_migration;
@@ -191,6 +191,11 @@ impl TableManager {
         for runtime in self.runtimes() {
             runtime.update_maintenance_profile(profile.clone());
         }
+    }
+
+    /// The acknowledgement boundary current and future tables follow.
+    pub fn ack_durability(&self) -> AckDurability {
+        *self.ack_durability.lock().unwrap()
     }
 
     /// Apply one acknowledgement boundary to current and future tables.
@@ -572,13 +577,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let cached = Arc::new(
-            CachedObjectStore::new(
-                Arc::new(provider.clone()),
-                data_dir.clone(),
-                Arc::new(RwLock::new(())),
-                None,
-            )
-            .unwrap(),
+            CachedObjectStore::new(Arc::new(provider.clone()), data_dir.clone(), None).unwrap(),
         ) as Arc<dyn ObjectStore>;
         let faults = FaultInjectingObjectStore::new(cached);
         let state_store = Arc::new(ObjectTableStateStore::new(
@@ -697,13 +696,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let object_store = Arc::new(
-            CachedObjectStore::new(
-                Arc::new(provider.clone()),
-                data_dir.clone(),
-                Arc::new(RwLock::new(())),
-                None,
-            )
-            .unwrap(),
+            CachedObjectStore::new(Arc::new(provider.clone()), data_dir.clone(), None).unwrap(),
         ) as Arc<dyn ObjectStore>;
         // The controller parks inside the HEAD swap its publication performs.
         let publication = FaultGate::new();

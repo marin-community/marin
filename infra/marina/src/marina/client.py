@@ -3,44 +3,75 @@
 
 """Authenticated HTTP client helpers for Marina's command line."""
 
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import urlparse
 
 import requests
 from rigging.auth import (
-    MARIN_DESKTOP_OAUTH_CLIENT,
-    IapCredentialsUnavailable,
-    IapLoginRequired,
-    IapServiceAccountTokenProvider,
+    CF_ACCESS_TOKEN_HEADER,
+    CfAccessLoginRequired,
+    CfAccessServiceTokenInjector,
+    CfAccessTokenProvider,
     TokenProvider,
 )
-from rigging.credential_store import credentials_dir
-from rigging.credentials import iap_edge_provider
 
 DEFAULT_MARINA_URL = "https://marina.oa.dev"
 DEFAULT_TIMEOUT = 60
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
+AppletQuery = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
-def _cached_login_provider() -> TokenProvider | None:
-    provider = iap_edge_provider("marin")
-    if provider is not None:
-        return provider
-    for path in sorted(credentials_dir().glob("*.json")):
-        candidate = iap_edge_provider(path.stem)
-        if candidate is not None:
-            return candidate
-    return None
+class MarinaRequestError(RuntimeError):
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(f"Marina request failed ({status_code}): {detail}")
+        self.status_code = status_code
 
 
-def bearer_token() -> str:
-    """Return an IAP token from a cached Marin login or ambient service account."""
-    provider = _cached_login_provider() or IapServiceAccountTokenProvider(MARIN_DESKTOP_OAUTH_CLIENT.client_id)
+def service_origin(service_url: str) -> str:
+    """Return ``scheme://netloc`` for a Marina URL."""
+    parsed = urlparse(service_url)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return service_url.rstrip("/")
+
+
+def marina_token_provider(service_url: str = DEFAULT_MARINA_URL) -> CfAccessTokenProvider:
+    """Resolve a Cloudflare Access user-token provider for reuse across requests."""
+    origin = service_origin(service_url)
+    return CfAccessTokenProvider(origin, login_hint=f"run `cloudflared access login {origin}`")
+
+
+def bearer_token(provider: TokenProvider | None = None, *, service_url: str = DEFAULT_MARINA_URL) -> str:
+    """Return a Cloudflare Access token from the given provider or ``cloudflared``."""
+    provider = provider if provider is not None else marina_token_provider(service_url)
     try:
         token = provider.get_token()
-    except (IapCredentialsUnavailable, IapLoginRequired) as error:
-        raise RuntimeError(f"{error}; human callers should run `iris login`") from error
+    except CfAccessLoginRequired as error:
+        raise RuntimeError(str(error)) from error
     if not token:
-        raise RuntimeError("could not obtain an IAP token for Marina")
+        raise RuntimeError("could not obtain an authentication token for Marina")
     return token
+
+
+def auth_headers(
+    service_url: str = DEFAULT_MARINA_URL,
+    *,
+    token_provider: TokenProvider | None = None,
+) -> dict[str, str]:
+    """Return Cloudflare Access HTTP auth headers for Marina, or ``{}`` for loopback hosts.
+
+    Outside loopback, uses ``token_provider`` when supplied, otherwise Cloudflare Access
+    service-token headers (``CF_ACCESS_CLIENT_ID`` / ``CF_ACCESS_CLIENT_SECRET``) or a
+    ``cloudflared`` user token.
+    """
+    if urlparse(service_url).hostname in LOCAL_HOSTS:
+        return {}
+    if token_provider is not None:
+        return {CF_ACCESS_TOKEN_HEADER: bearer_token(token_provider, service_url=service_url)}
+    if service_headers := CfAccessServiceTokenInjector().headers():
+        return service_headers
+    return {CF_ACCESS_TOKEN_HEADER: bearer_token(marina_token_provider(service_url), service_url=service_url)}
 
 
 def marina_request(
@@ -51,16 +82,17 @@ def marina_request(
     json_body: object | None = None,
     payload: bytes | None = None,
     params: dict[str, object] | None = None,
+    session: requests.Session | None = None,
+    token_provider: TokenProvider | None = None,
 ) -> object | None:
-    """Call one Marina endpoint with the shared CLI authentication behavior."""
+    """Call Marina, optionally reusing a caller-owned transport and token provider."""
     service_url = service_url.rstrip("/")
     headers: dict[str, str] = {}
     if payload is not None:
         headers["Content-Type"] = "application/gzip"
-    host = urlparse(service_url).hostname
-    if host not in {"127.0.0.1", "localhost"}:
-        headers["Authorization"] = f"Bearer {bearer_token()}"
-    response = requests.request(
+    headers.update(auth_headers(service_url, token_provider=token_provider))
+    request = session.request if session is not None else requests.request
+    response = request(
         method,
         service_url + path,
         params=params,
@@ -75,10 +107,49 @@ def marina_request(
             if "json" in response.headers.get("content-type", "")
             else response.text
         )
-        raise RuntimeError(f"Marina request failed ({response.status_code}): {detail}")
+        raise MarinaRequestError(response.status_code, str(detail))
     if response.status_code == 204:
         return None
     return response.json()
+
+
+def applet_origin(service_url: str, authenticated_url: str) -> str:
+    """Return the applet's authenticated origin, using the service for relative URLs."""
+    parsed = urlparse(authenticated_url)
+    return f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else service_url.rstrip("/")
+
+
+def applet_query(
+    service_url: str,
+    applet_id: str,
+    *,
+    session: requests.Session | None = None,
+    token_provider: TokenProvider | None = None,
+) -> AppletQuery:
+    """Return a SQL client for an applet, sharing caller-owned transport and refreshing tokens."""
+    details = marina_request(
+        service_url,
+        "GET",
+        f"/api/marina/applets/{applet_id}",
+        session=session,
+        token_provider=token_provider,
+    )
+    assert isinstance(details, dict)
+    origin = applet_origin(service_url, details["authenticated_url"])
+
+    def query(sql: str, parameters: dict[str, Any]) -> dict[str, Any]:
+        result = marina_request(
+            origin,
+            "POST",
+            f"/a/{applet_id}/query",
+            json_body={"sql": sql, "parameters": parameters},
+            session=session,
+            token_provider=token_provider,
+        )
+        assert isinstance(result, dict)
+        return result
+
+    return query
 
 
 def publish_applet(

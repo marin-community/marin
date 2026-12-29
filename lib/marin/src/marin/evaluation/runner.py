@@ -1,25 +1,25 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Serve one model and run a batch of endpoint-oriented evaluations."""
+"""Run endpoint-oriented evaluations as independent steps."""
 
+import contextvars
 import logging
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
-from typing import Protocol
+import threading
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass, field, replace
+from enum import StrEnum
+from functools import partial
+from typing import NoReturn, Protocol
 
-from fray.client import JobHandle
-from iris.client.client import IrisClient, Job, iris_ctx
-from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp, region_constraint
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
-from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.secrets import SecretSpec, resolve_secret_spec
-
-from marin.evaluation.eval_env import EVAL_ENV_KEYS, EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
-from marin.evaluation.hardware import AcceleratorChoice
-from marin.evaluation.inference_metrics import InferenceMetricWindow
-from marin.evaluation.model_config import ModelConfig
-from marin.evaluation.records import (
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
+from evalrecords.eval_stats import DEFAULT_MIN_COVERAGE
+from evalrecords.model_identity import model_config_digest
+from evalrecords.records import (
+    EVALCHEMY_INFRASTRUCTURE_ERROR,
     EvalRef,
     EvalRunRecord,
     EvalTaskRef,
@@ -29,6 +29,7 @@ from marin.evaluation.records import (
     ModelConfigRef,
     ModelRef,
     Provenance,
+    RLAttemptRef,
     RunStatus,
     ServingParams,
     TaskCoverage,
@@ -36,8 +37,34 @@ from marin.evaluation.records import (
     record_path,
     write_record,
 )
+from evalrecords.rollout_results import score_curated_record
+from fray.client import JobHandle
+from fray.types import JobTags
+from iris.client.client import Job, iris_ctx
+from iris.rpc.proto_display import job_state_friendly
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import prefix_join
+from rigging.secrets import SecretSpec, get_secret
+from rigging.timing import retry_with_backoff
+
+from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
+from marin.evaluation.hardware import AcceleratorChoice
+from marin.evaluation.inference_metrics import InferenceMetricWindow
+from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.serving_config import inference_config_for_model
-from marin.inference.iris import RemoteInferenceSession, RemoteInferenceStartupError, remote_inference
+from marin.execution.step_runner import StepRunner, check_cache
+from marin.execution.step_spec import StepSpec
+from marin.inference.backend import OPENAI_API_SUFFIX
+from marin.inference.config import RemoteInferenceConfig
+from marin.inference.iris import (
+    InferenceBackendState,
+    InferenceStartupPhase,
+    PreparedInference,
+    RemoteInferenceSession,
+    RemoteInferenceStartupError,
+    prepare_inference,
+    serve_inference,
+)
 from marin.rollouts.catalog import RolloutRunKind, record_rollout_run, rollout_run_record
 
 logger = logging.getLogger(__name__)
@@ -45,11 +72,83 @@ logger = logging.getLogger(__name__)
 _INFERENCE_ROLE = "inference"
 _ORCHESTRATOR_ROLE = "orchestrator"
 _JUDGE_ROLE = "judge"
-_ORCHESTRATOR_CPU = 4.0
-_ORCHESTRATOR_MEMORY = "16g"
-_ORCHESTRATOR_DISK = "16g"
+_PREPARED_JUDGE_ROLE = "prepared-judge"
 _UNCONSTRAINED = "unconstrained"
 _REPORT_TAIL_LINES = 15
+
+
+# Stop evaluator attempts before their HTTP retries exhaust during a model reload.
+BACKEND_POLL_SECONDS = 5.0
+
+
+class InferenceUnavailable(RuntimeError):
+    """An evaluator attempt must stop while its inference backends recover."""
+
+
+class InferenceBackendFinished(RuntimeError):
+    """Inference ended permanently while an evaluator depended on it."""
+
+
+def inference_backend_state(sessions: tuple[RemoteInferenceSession, ...]) -> InferenceBackendState:
+    """Combine session states, prioritizing FINISHED over RECOVERING over READY."""
+    states = tuple(session.backend_state() for session in sessions)
+    if InferenceBackendState.FINISHED in states:
+        return InferenceBackendState.FINISHED
+    if InferenceBackendState.RECOVERING in states:
+        return InferenceBackendState.RECOVERING
+    return InferenceBackendState.READY
+
+
+def check_inference_backend(state: InferenceBackendState) -> None:
+    """Interrupt an attempt on a recoverable outage; fail on a terminal backend."""
+    if state is InferenceBackendState.RECOVERING:
+        raise InferenceUnavailable("inference backends are not ready")
+    if state is InferenceBackendState.FINISHED:
+        raise InferenceBackendFinished("inference backend finished while evaluation was running")
+
+
+def inference_attempt_state(
+    sessions: tuple[RemoteInferenceSession, ...], before: tuple[int, ...]
+) -> InferenceBackendState:
+    """Include preemptions that recovered between evaluator health polls."""
+    state = inference_backend_state(sessions)
+    if state is InferenceBackendState.READY and before != tuple(session.preemption_count() for session in sessions):
+        return InferenceBackendState.RECOVERING
+    return state
+
+
+def run_with_inference_recovery[T](
+    attempt: Callable[[int], T],
+    sessions: tuple[RemoteInferenceSession, ...],
+) -> T:
+    """Wait for ready backends and retry attempts that raise InferenceUnavailable.
+
+    Each attempt receives a zero-based attempt number. It must monitor
+    dependencies and stop its work before raising InferenceUnavailable.
+    Other exceptions propagate.
+    """
+
+    def check_dependencies() -> None:
+        if inference_backend_state(sessions) is InferenceBackendState.FINISHED:
+            check_inference_backend(InferenceBackendState.FINISHED)
+
+    def wait_for_backends() -> None:
+        for session in sessions:
+            session.wait_until_ready(check_dependencies=check_dependencies)
+
+    attempt_number = 0
+    while True:
+        state = inference_backend_state(sessions)
+        if state is InferenceBackendState.RECOVERING:
+            wait_for_backends()
+        else:
+            check_inference_backend(state)
+        try:
+            return attempt(attempt_number)
+        except InferenceUnavailable:
+            logger.warning("pausing evaluation while inference recovers")
+            wait_for_backends()
+            attempt_number += 1
 
 
 @dataclass(frozen=True)
@@ -77,12 +176,17 @@ class EvaluationError(RuntimeError):
         self.jobs = jobs or {}
         self.log_tails = log_tails or {}
         self.coverage = coverage or {}
-        """Coverage measured before the failure, so a rejected run records why it was rejected as
-        structured counts rather than only as an error string."""
+        """Per-task coverage measured before the failure."""
 
 
 class EvalExecutor(Protocol):
-    """Execute one evaluation mechanism against an inference session."""
+    """Execute one resumable attempt using the supplied endpoint and output_dir.
+
+    Poll backend_state while child work runs. Stop all child work
+    before raising InferenceUnavailable so the runner can safely reuse output_dir.
+    Raise EvaluationError for evaluation failures; infrastructure failures can
+    be retried when the attempt's inference dependencies were interrupted.
+    """
 
     def __call__(
         self,
@@ -90,8 +194,16 @@ class EvalExecutor(Protocol):
         output_dir: str,
         env_vars: Mapping[str, str],
         *,
+        backend_state: Callable[[], InferenceBackendState],
         judge: RemoteInferenceSession | None = None,
     ) -> EvaluationOutcome: ...
+
+
+class EndpointRoute(StrEnum):
+    """DIRECT resolves the registered serving address; CAPABILITY preserves the session endpoint."""
+
+    DIRECT = "direct"
+    CAPABILITY = "capability"
 
 
 @dataclass(frozen=True)
@@ -100,20 +212,25 @@ class EvaluationIdentity:
     created_at: str
     output_dir: str
     eval_ref: EvalRef
-    eval_runtime: str
+    eval_runtime: str | None = None
 
 
 @dataclass(frozen=True)
 class LaunchProvenance:
     git_sha: str
     launch_host: str
+    git_dirty: bool = False
 
 
 @dataclass(frozen=True)
 class Evaluation:
     identity: EvaluationIdentity
     executor: EvalExecutor
+    endpoint_route: EndpointRoute
     secret_env_keys: tuple[str, ...] = ()
+
+
+type EvaluationStep = Callable[[Evaluation, str], dict[str, str]]
 
 
 @dataclass(frozen=True)
@@ -140,8 +257,21 @@ class EvaluationBatch:
     evaluations: tuple[Evaluation, ...]
     provenance: LaunchProvenance
     submission_cluster: str
+    max_concurrent: int
+    instances: int = 1
     judge: HostedJudge | None = None
+    # Judges an evaluation serves for itself. The batch only prepares their weights, alongside the
+    # candidate, so no evaluation downloads a judge while the candidate's accelerators are reserved.
+    prepared_judges: tuple[HostedJudge, ...] = ()
     secret_env: Mapping[str, SecretSpec] = field(default_factory=dict)
+    secret_refs: tuple[str, ...] = ()
+    """OpenBao KV v2 secret refs fetched at orchestrator startup with SecretBehavior.ISOLATE."""
+    egress_allow: tuple[str, ...] = ()
+    """Egress rules the orchestrator job and its children need beyond the cluster allowlist."""
+    tags: JobTags | None = None
+    """The orchestrator job's Iris tags; a child job takes each tag it does not set itself."""
+    source_model_config: ModelConfigRef | None = None
+    rl_attempt: RLAttemptRef | None = None
 
 
 @dataclass(frozen=True)
@@ -182,7 +312,7 @@ def _record(
             tensor_parallel_size=serve.tensor_parallel_size,
             data_parallel_size=serve.data_parallel_size,
             pipeline_parallel_size=serve.pipeline_parallel_size,
-            task_count=serve.pipeline_parallel_size,
+            task_count=batch.accelerator.task_count(serve.instances),
             max_model_len=serve.max_model_len,
         )
     evalchemy = identity.eval_ref.evalchemy
@@ -192,6 +322,8 @@ def _record(
             "extra": dict(evalchemy.extra_gen_kwargs) if evalchemy is not None else {},
         }
     )
+    model_config = ModelConfigRef.model_validate(asdict(batch.model))
+    source_model_config = batch.source_model_config or model_config
     record = EvalRunRecord(
         run_id=identity.run_id,
         group_id=batch.group_id,
@@ -199,11 +331,14 @@ def _record(
         user=batch.user,
         version=batch.version,
         description=batch.description,
+        rl_attempt=batch.rl_attempt,
         model=ModelRef(
             name=batch.model.name,
             location=batch.model.location,
             backend=batch.model.serve.backend.value,
-            config=ModelConfigRef.model_validate(asdict(batch.model)),
+            config=model_config,
+            source_config=source_model_config if source_model_config != model_config else None,
+            config_digest=model_config_digest(source_model_config),
         ),
         judge=(
             HostedJudgeRef(
@@ -227,6 +362,7 @@ def _record(
         eval=evaluation,
         hardware=HardwareRef(
             task_count=serving.task_count,
+            instances=batch.instances,
             platform=batch.accelerator.platform.value,
             accelerator=batch.accelerator.label,
             region_or_cluster=(batch.accelerator.target_cluster or batch.accelerator.region or _UNCONSTRAINED),
@@ -241,6 +377,7 @@ def _record(
         coverage=coverage or {},
         provenance=Provenance(
             git_sha=batch.provenance.git_sha,
+            git_dirty=batch.provenance.git_dirty,
             eval_runtime=identity.eval_runtime,
             launch_host=batch.provenance.launch_host,
         ),
@@ -268,7 +405,8 @@ def _job_tail(handle: JobHandle) -> tuple[str, ...]:
         return ()
 
 
-def _job_diagnostics(handles: tuple[JobHandle, ...], role: str) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
+def job_diagnostics(handles: tuple[JobHandle, ...], role: str) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
+    """Collect job identities and available log tails for an inference role."""
     jobs = {_job_role(role, index): str(handle.job_id) for index, handle in enumerate(handles)}
     tails = {_job_role(role, index): _job_tail(handle) for index, handle in enumerate(handles)}
     return jobs, tails
@@ -278,36 +416,38 @@ def _session_tails(session: RemoteInferenceSession, role: str) -> dict[str, tupl
     return {_job_role(role, index): _job_tail(handle) for index, handle in enumerate(session.jobs)}
 
 
-def _record_unstarted(
-    batch: EvaluationBatch,
-    evaluations: tuple[Evaluation, ...],
-    error: Exception,
-    jobs: dict[str, str],
-    tails: dict[str, tuple[str, ...]],
-    paths: list[str],
-) -> None:
-    message = f"{type(error).__name__}: {error}"
-    for evaluation in evaluations:
-        paths.append(
-            _record(
-                batch,
-                evaluation.identity,
-                RunStatus.INFRA_FAILED,
-                message,
-                {},
-                jobs,
-                tails,
-            )
+def run_evaluation(
+    executor: EvalExecutor,
+    session: RemoteInferenceSession,
+    output_dir: str,
+    env_vars: Mapping[str, str],
+    *,
+    endpoint_route: EndpointRoute,
+    judge: RemoteInferenceSession | None = None,
+) -> EvaluationOutcome:
+    """Retry evaluator attempts in the same output directory after inference outages."""
+    sessions = (session,) if judge is None else (session, judge)
+
+    def attempt(_attempt_number: int) -> EvaluationOutcome:
+        before = tuple(inference.preemption_count() for inference in sessions)
+        backend_state = partial(inference_attempt_state, sessions, before)
+        execution_session = _local_endpoint_session(session) if endpoint_route is EndpointRoute.DIRECT else session
+        # Adapters stop child work before returning or raising EvaluationError.
+        try:
+            outcome = executor(execution_session, output_dir, env_vars, backend_state=backend_state, judge=judge)
+        except EvaluationError as error:
+            if error.status is RunStatus.INFRA_FAILED:
+                check_inference_backend(backend_state())
+            raise
+        transport_failures = any(
+            entry.errors.get(EVALCHEMY_INFRASTRUCTURE_ERROR, 0) for entry in outcome.coverage.values()
         )
+        interrupted = backend_state() is InferenceBackendState.RECOVERING
+        if transport_failures and interrupted:
+            raise InferenceUnavailable("inference interrupted before evaluator completion")
+        return outcome
 
-
-@dataclass(frozen=True)
-class _EvaluationExecution:
-    record_path: str
-    failure: str | None
-    inference_failure: Exception | None
-    jobs: dict[str, str]
-    log_tails: dict[str, tuple[str, ...]]
+    return run_with_inference_recovery(attempt, sessions)
 
 
 def _run_one_evaluation(
@@ -317,7 +457,7 @@ def _run_one_evaluation(
     orchestrator_job_id: str,
     env_vars: Mapping[str, str],
     judge: RemoteInferenceSession | None,
-) -> _EvaluationExecution:
+) -> str:
     jobs = {_ORCHESTRATOR_ROLE: orchestrator_job_id}
     jobs.update(_session_job_ids(session, _INFERENCE_ROLE))
     if judge is not None:
@@ -329,17 +469,17 @@ def _run_one_evaluation(
     tasks: tuple[EvalTaskRef, ...] | None = None
     status = RunStatus.SUCCEEDED
     error: str | None = None
-    inference_failure: Exception | None = None
     inference_metrics: InferenceMetrics | None = None
     metric_window: InferenceMetricWindow | None = None
     try:
         session.check_alive()
         if judge is not None:
             judge.check_alive()
-        if session.metrics_url is not None:
+        if session.metrics_url is not None and batch.max_concurrent == 1:
             try:
+                metric_session = _local_endpoint_session(session)
                 metric_window = InferenceMetricWindow.start(
-                    session,
+                    metric_session,
                     speculative=batch.model.serve.speculative is not None,
                 )
             except Exception:
@@ -350,17 +490,30 @@ def _run_one_evaluation(
                 )
         allowed_env_keys = (*EVAL_RUNTIME_ENV_KEYS, *evaluation.secret_env_keys)
         evaluation_env = {key: env_vars[key] for key in allowed_env_keys if key in env_vars}
-        outcome = evaluation.executor(
+        outcome = run_evaluation(
+            evaluation.executor,
             session,
             evaluation.identity.output_dir,
             evaluation_env,
             judge=judge,
+            endpoint_route=evaluation.endpoint_route,
         )
         metrics = outcome.metrics
         coverage = outcome.coverage
         canonical_metrics = outcome.canonical_metrics
         tasks = outcome.tasks
         jobs |= outcome.jobs
+        low_coverage = [
+            f"{task}: {entry.n_scored}/{entry.n_attempted}"
+            for task, entry in coverage.items()
+            if entry.errors.get(EVALCHEMY_INFRASTRUCTURE_ERROR, 0)
+            and entry.n_attempted is not None
+            and entry.n_attempted > 0
+            and entry.n_scored / entry.n_attempted < DEFAULT_MIN_COVERAGE
+        ]
+        if low_coverage:
+            status = RunStatus.INFRA_FAILED
+            error = f"infrastructure coverage below {DEFAULT_MIN_COVERAGE:.0%}: {', '.join(low_coverage)}"
     except Exception as exc:
         if isinstance(exc, EvaluationError):
             status = exc.status
@@ -377,7 +530,6 @@ def _run_one_evaluation(
             status = RunStatus.INFRA_FAILED
             error = f"{error}; inference failed: {serve_exc}"
             tails |= _session_tails(session, _INFERENCE_ROLE)
-            inference_failure = serve_exc
         if judge is not None:
             try:
                 judge.check_alive()
@@ -385,7 +537,6 @@ def _run_one_evaluation(
                 status = RunStatus.INFRA_FAILED
                 error = f"{error}; judge inference failed: {serve_exc}"
                 tails |= _session_tails(judge, _JUDGE_ROLE)
-                inference_failure = serve_exc
 
     if metric_window is not None:
         try:
@@ -426,191 +577,262 @@ def _run_one_evaluation(
             job_id=orchestrator_job_id,
             attributes={
                 "eval_name": evaluation.identity.eval_ref.name,
-                "eval_runtime": evaluation.identity.eval_runtime,
+                **({"eval_runtime": evaluation.identity.eval_runtime} if evaluation.identity.eval_runtime else {}),
                 "group_id": batch.group_id,
             },
         )
     )
-    failure = f"{evaluation.identity.eval_ref.name} ({status.value})" if error is not None else None
-    return _EvaluationExecution(
-        record_path=path,
-        failure=failure,
-        inference_failure=inference_failure,
-        jobs=jobs,
-        log_tails=tails,
-    )
-
-
-def evaluate_batch(
-    batch: EvaluationBatch,
-    session: RemoteInferenceSession,
-    *,
-    orchestrator_job_id: str,
-    env_vars: Mapping[str, str],
-    judge: RemoteInferenceSession | None = None,
-) -> list[str]:
-    """Run a batch against one inference context and persist a record per evaluation."""
-    paths: list[str] = []
-    failed: list[str] = []
-
-    for index, evaluation in enumerate(batch.evaluations):
-        execution = _run_one_evaluation(batch, evaluation, session, orchestrator_job_id, env_vars, judge)
-        paths.append(execution.record_path)
-        if execution.failure is not None:
-            failed.append(execution.failure)
-        if execution.inference_failure is None:
-            continue
-        remaining = batch.evaluations[index + 1 :]
-        _record_unstarted(
-            batch,
-            remaining,
-            execution.inference_failure,
-            execution.jobs,
-            execution.log_tails,
-            paths,
-        )
-        failed.extend(f"{rest.identity.eval_ref.name} ({RunStatus.INFRA_FAILED.value})" for rest in remaining)
-        break
-
-    if failed:
-        raise RuntimeError(f"{len(failed)} of {len(batch.evaluations)} evals failed: {', '.join(failed)}")
-    return paths
+    if error is not None:
+        raise RuntimeError(f"{evaluation.identity.eval_ref.name} ({status.value}): {error}")
+    return path
 
 
 def _record_startup_failure(
+    evaluation: Evaluation,
+    _output_path: str,
+    *,
     batch: EvaluationBatch,
     orchestrator_job_id: str,
     exc: RemoteInferenceStartupError,
     role: str,
     existing_jobs: Mapping[str, str] | None = None,
-) -> None:
-    failed_jobs, tails = _job_diagnostics(exc.jobs, role)
+) -> NoReturn:
+    failed_jobs, tails = job_diagnostics(exc.jobs, role)
     jobs = {_ORCHESTRATOR_ROLE: orchestrator_job_id, **(existing_jobs or {}), **failed_jobs}
-    paths: list[str] = []
-    _record_unstarted(batch, batch.evaluations, exc, jobs, tails, paths)
+    error = f"{type(exc).__name__}: {exc}"
+    _record(batch, evaluation.identity, RunStatus.INFRA_FAILED, error, {}, jobs, tails)
+    subject = "judge inference" if role.startswith((_JUDGE_ROLE, _PREPARED_JUDGE_ROLE)) else "inference"
+    raise RuntimeError(f"{evaluation.identity.eval_ref.name} {subject} failed: {exc}") from exc
 
 
-def _evaluate_with_hosted_judge(
+def run_evaluation_step(
+    evaluation: Evaluation,
+    _output_path: str,
+    *,
     batch: EvaluationBatch,
     session: RemoteInferenceSession,
+    judge: RemoteInferenceSession | None,
     orchestrator_job_id: str,
-    runtime_env: Mapping[str, str],
     evaluation_env: Mapping[str, str],
-) -> list[str]:
-    if batch.judge is None:
-        return evaluate_batch(
-            batch,
-            session,
-            orchestrator_job_id=orchestrator_job_id,
-            env_vars=evaluation_env,
-        )
-    judge_inference = inference_config_for_model(
-        batch.judge.model,
-        batch.judge.accelerator,
-        env_vars=runtime_env,
-        capability_origin=batch.capability_origin,
-        api_model=batch.judge.api_model,
-        priority=batch.priority_band,
-    )
-    try:
-        with remote_inference(judge_inference) as judge:
-            return evaluate_batch(
-                batch,
-                session,
-                orchestrator_job_id=orchestrator_job_id,
-                env_vars=evaluation_env,
-                judge=judge,
-            )
-    except RemoteInferenceStartupError as exc:
-        _record_startup_failure(
-            batch,
-            orchestrator_job_id,
-            exc,
-            _JUDGE_ROLE,
-            _session_job_ids(session, _INFERENCE_ROLE),
-        )
-        raise RuntimeError(f"evaluation batch judge inference failed: {exc}") from exc
+) -> dict[str, str]:
+    """Run one evaluator against the supplied sessions and write its result record."""
+    path = _run_one_evaluation(batch, evaluation, session, orchestrator_job_id, evaluation_env, judge)
+    return {"record_path": path}
 
 
-def run_evaluation_batch(batch: EvaluationBatch) -> list[str]:
-    """Serve once, run every evaluation, and write each record as it finishes."""
+def run_evaluation_steps(
+    batch: EvaluationBatch,
+    build_steps: Callable[[EvaluationStep], tuple[StepSpec, ...]],
+    _output_path: str,
+) -> None:
+    """Run pending evaluation steps against shared candidate and optional judge sessions."""
     configure_coreweave_s3()
     if not batch.evaluations:
         raise ValueError("an evaluation batch requires at least one evaluation")
+    if all(
+        check_cache(prefix_join(batch.records_prefix, evaluation.identity.run_id)) for evaluation in batch.evaluations
+    ):
+        return
+
     orchestrator_job_id = str(iris_ctx().job_id)
     runtime_env = env_vars_from_keys(EVAL_RUNTIME_ENV_KEYS)
     evaluation_env = {
         **runtime_env,
-        **env_vars_from_keys(tuple(batch.secret_env)),
+        **{name: value for name in batch.secret_env if (value := get_secret(name))},
     }
-    inference = inference_config_for_model(
-        batch.model,
-        batch.accelerator,
-        env_vars=runtime_env,
-        capability_origin=batch.capability_origin,
-        api_model=batch.api_model,
-        priority=batch.priority_band,
-    )
+
+    # Start every pending step immediately so StepRunner acquires all StatusFile leases before
+    # inference sessions open, while bounding concurrent evaluation work to batch.max_concurrent.
+    ready = threading.Event()
+    init_lock = threading.Lock()
+    slots = threading.Semaphore(batch.max_concurrent)
+    session_holder: list[tuple[RemoteInferenceSession, RemoteInferenceSession | None]] = []
+    startup_failure: list[_RoleStartupError] = []
+    unexpected_startup_error: list[BaseException] = []
+    open_stack = ExitStack()
+
+    def _ensure_sessions() -> None:
+        if ready.is_set():
+            return
+        with init_lock:
+            if ready.is_set():
+                return
+            try:
+                prepared = _prepare_all(_inference_configs(batch, runtime_env))
+                session_holder.append(_open_sessions(open_stack, prepared))
+            except _RoleStartupError as failure:
+                startup_failure.append(failure)
+            except BaseException as error:
+                unexpected_startup_error.append(error)
+            finally:
+                ready.set()
+
+    def execute(evaluation: Evaluation, output_path: str) -> dict[str, str]:
+        _ensure_sessions()
+        if unexpected_startup_error:
+            raise unexpected_startup_error[0]
+        if startup_failure:
+            failure = startup_failure[0]
+            return _record_startup_failure(
+                evaluation,
+                output_path,
+                batch=batch,
+                orchestrator_job_id=orchestrator_job_id,
+                exc=failure.error,
+                role=failure.role,
+                existing_jobs=failure.existing_jobs,
+            )
+        session, judge = session_holder[0]
+        with slots:
+            return run_evaluation_step(
+                evaluation,
+                output_path,
+                batch=batch,
+                session=session,
+                judge=judge,
+                orchestrator_job_id=orchestrator_job_id,
+                evaluation_env=evaluation_env,
+            )
+
+    steps = build_steps(execute)
     try:
-        with remote_inference(inference) as session:
-            return _evaluate_with_hosted_judge(
-                batch,
-                session,
-                orchestrator_job_id,
-                runtime_env,
-                evaluation_env,
-            )
+        StepRunner().run(steps, max_concurrent=len(steps))
+    finally:
+        open_stack.close()
+
+
+def _inference_configs(batch: EvaluationBatch, runtime_env: Mapping[str, str]) -> dict[str, RemoteInferenceConfig]:
+    """Inference configs keyed by job role: the candidate, the hosted judge, and judges prepared for evaluations."""
+    configs = {
+        _INFERENCE_ROLE: inference_config_for_model(
+            batch.model,
+            batch.accelerator,
+            env_vars=runtime_env,
+            capability_origin=batch.capability_origin,
+            api_model=batch.api_model,
+            priority=batch.priority_band,
+            instances=batch.instances,
+            request_timeout_seconds=max(
+                (
+                    float(
+                        evaluation.identity.eval_ref.evalchemy.extra_model_args.get(
+                            "timeout", batch.model.evaluation_request_timeout
+                        )
+                    )
+                    for evaluation in batch.evaluations
+                    if evaluation.identity.eval_ref.evalchemy is not None
+                ),
+                default=batch.model.evaluation_request_timeout,
+            ),
+            secret_refs=batch.secret_refs,
+        )
+    }
+    if batch.judge is not None:
+        configs[_JUDGE_ROLE] = inference_config_for_model(
+            batch.judge.model,
+            batch.judge.accelerator,
+            env_vars=runtime_env,
+            capability_origin=batch.capability_origin,
+            api_model=batch.judge.api_model,
+            priority=batch.priority_band,
+            secret_refs=batch.secret_refs,
+        )
+    for index, judge in enumerate(batch.prepared_judges):
+        configs[f"{_PREPARED_JUDGE_ROLE}-{index}"] = inference_config_for_model(
+            judge.model,
+            judge.accelerator,
+            env_vars=runtime_env,
+            api_model=judge.api_model,
+            priority=batch.priority_band,
+            secret_refs=batch.secret_refs,
+        )
+    return configs
+
+
+class _RoleStartupError(Exception):
+    """One role's inference failed to prepare or start; ``existing_jobs`` are the jobs of roles already serving."""
+
+    def __init__(self, role: str, error: RemoteInferenceStartupError, existing_jobs: Mapping[str, str] | None = None):
+        super().__init__(role, error)
+        self.role = role
+        self.error = error
+        self.existing_jobs = dict(existing_jobs or {})
+
+
+def _prepare_all(configs: Mapping[str, RemoteInferenceConfig]) -> dict[str, PreparedInference]:
+    """Prepare every role's weights in parallel and wait for all of them before any serving job is submitted.
+
+    Raises:
+        _RoleStartupError: for the first role, in ``configs`` order, whose preparation failed.
+    """
+    with ThreadPoolExecutor(max_workers=len(configs)) as pool:
+        futures = {
+            role: pool.submit(contextvars.copy_context().run, prepare_inference, config)
+            for role, config in configs.items()
+        }
+    prepared: dict[str, PreparedInference] = {}
+    for role, future in futures.items():
+        try:
+            prepared[role] = future.result()
+        except RemoteInferenceStartupError as exc:
+            raise _RoleStartupError(role, exc) from exc
+    return prepared
+
+
+def _open_sessions(
+    stack: ExitStack, prepared: Mapping[str, PreparedInference]
+) -> tuple[RemoteInferenceSession, RemoteInferenceSession | None]:
+    """Serve the prepared candidate, then the prepared judge if there is one.
+
+    Raises:
+        _RoleStartupError: for the role whose serving failed to start.
+    """
+    try:
+        session = _inference_session(stack, prepared[_INFERENCE_ROLE])
     except RemoteInferenceStartupError as exc:
-        _record_startup_failure(batch, orchestrator_job_id, exc, _INFERENCE_ROLE)
-        raise RuntimeError(f"evaluation batch inference failed: {exc}") from exc
+        raise _RoleStartupError(_INFERENCE_ROLE, exc) from exc
+    if _JUDGE_ROLE not in prepared:
+        return session, None
+    try:
+        return session, _inference_session(stack, prepared[_JUDGE_ROLE])
+    except RemoteInferenceStartupError as exc:
+        raise _RoleStartupError(_JUDGE_ROLE, exc, _session_job_ids(session, _INFERENCE_ROLE)) from exc
 
 
-def submit_evaluation_batch(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluationBatch:
-    """Submit a resolved batch to one CPU orchestrator."""
-    constraints = None
-    if batch.accelerator.target_cluster and batch.accelerator.target_cluster != batch.submission_cluster:
-        constraints = [
-            Constraint.create(
-                key=CLUSTER_CONSTRAINT_KEY,
-                op=ConstraintOp.EQ,
-                value=batch.accelerator.target_cluster,
-            )
-        ]
-    elif batch.accelerator.region:
-        constraints = [region_constraint([batch.accelerator.region])]
-    launch_env = env_vars_from_keys(EVAL_ENV_KEYS)
-    for name, spec in sorted(batch.secret_env.items()):
-        launch_env[name] = resolve_secret_spec(spec).value
-    job = client.submit(
-        entrypoint=Entrypoint.from_callable(run_evaluation_batch, batch),
-        name=f"eval-{batch.group_id}",
-        resources=ResourceSpec(
-            cpu=_ORCHESTRATOR_CPU,
-            memory=_ORCHESTRATOR_MEMORY,
-            disk=_ORCHESTRATOR_DISK,
-        ),
-        environment=EnvironmentSpec(env_vars=launch_env),
-        constraints=constraints,
-        max_retries_failure=0,
-        priority_band=batch.priority_band,
-    )
-    logger.info("submitted eval batch %s (%d evals) as job %s", batch.group_id, len(batch.evaluations), job)
-    return SubmittedEvaluationBatch(
-        group_id=batch.group_id,
-        job=job,
-        records_prefix=batch.records_prefix,
-        model_name=batch.model.name,
-        evaluations=tuple(
-            SubmittedEvaluation(
-                run_id=evaluation.identity.run_id,
-                eval_name=evaluation.identity.eval_ref.name,
-            )
-            for evaluation in batch.evaluations
-        ),
+def _inference_session(stack: ExitStack, prepared: PreparedInference) -> RemoteInferenceSession:
+    """Start an eval server, retrying readiness timeouts within its failure budget."""
+    return retry_with_backoff(
+        lambda: stack.enter_context(serve_inference(prepared)),
+        retryable=lambda error: isinstance(error, RemoteInferenceStartupError)
+        and error.phase is InferenceStartupPhase.SERVING
+        and isinstance(error.__cause__, TimeoutError),
+        max_attempts=prepared.config.iris.max_retries_failure + 1,
+        operation="evaluation inference startup",
     )
 
 
-def _print_record(record: EvalRunRecord) -> None:
+def _local_endpoint_session(session: RemoteInferenceSession) -> RemoteInferenceSession:
+    """Return an eval session that reaches the serving endpoint directly."""
+    try:
+        address = iris_ctx().client.resolve_endpoint(session.endpoint_name).rstrip("/")
+    except ConnectError as exc:
+        if exc.code != Code.NOT_FOUND:
+            raise
+        raise InferenceUnavailable("inference endpoint registration is unavailable") from exc
+    endpoint = replace(session.model.endpoint, base_url=f"{address}{OPENAI_API_SUFFIX}")
+    return replace(
+        session,
+        model=replace(session.model, endpoint=endpoint),
+        metrics_url=f"{address}/metrics" if session.metrics_url is not None else None,
+    )
+
+
+def print_record(record: EvalRunRecord) -> None:
+    """Print a run's status, failure context, coverage and metrics.
+
+    Curated records carry no metrics; their scores are derived from the run's raw archive.
+    """
+    record = score_curated_record(record)
     print(f"{record.run_id}  [{record.status.value}]  {record.model.name} / {record.evaluation.name}")
     if record.error:
         print(f"  error: {record.error}")
@@ -622,6 +844,13 @@ def _print_record(record: EvalRunRecord) -> None:
             print(f"  last {min(len(lines), _REPORT_TAIL_LINES)} log lines of the {role} child:")
             for line in lines[-_REPORT_TAIL_LINES:]:
                 print(f"    {line}")
+    print(f"  results: {record.results_path}")
+    for task, coverage in sorted(record.coverage.items()):
+        errors = ", ".join(f"{name}={count}" for name, count in sorted(coverage.errors.items()))
+        print(
+            f"  {task:<40} scored {coverage.n_scored}/{coverage.n_attempted} selected "
+            f"of {coverage.n_benchmark}" + (f"  errors: {errors}" if errors else "")
+        )
     if not record.metrics:
         print("  (no metrics)")
         return
@@ -630,22 +859,29 @@ def _print_record(record: EvalRunRecord) -> None:
             print(f"  {task:<40} {metric:<24} {record.metrics[task][metric]:.4f}")
 
 
-def wait_and_report(batches: list[SubmittedEvaluationBatch]) -> None:
-    """Wait for submitted batches and print their durable records."""
+def wait_and_report(batches: list[SubmittedEvaluationBatch]) -> bool:
+    """Wait for submitted batches and print their durable records.
+
+    Returns whether every evaluation wrote a record with succeeded status. For one that wrote no
+    record, prints the orchestrator job's terminal state and error, which explain rejections before
+    any record exists.
+    """
     configure_coreweave_s3()
+    complete = True
     for batch in batches:
-        batch.job.wait(timeout=float("inf"), raise_on_failure=False)
+        status = batch.job.wait(timeout=float("inf"), raise_on_failure=False)
         for evaluation in batch.evaluations:
             path = record_path(batch.records_prefix, evaluation.run_id)
             try:
                 record = read_record(path)
-            except Exception:
-                logger.warning(
-                    "no readable record.json for run %s at %s",
-                    evaluation.run_id,
-                    path,
-                    exc_info=True,
-                )
+            except Exception as error:
+                complete = False
                 print(f"{evaluation.run_id}  [no record]  {batch.model_name} / {evaluation.eval_name}")
+                print(f"  job {batch.job.job_id}: {job_state_friendly(status.state)}")
+                if status.error:
+                    print(f"  error: {status.error}")
+                print(f"  record {path} is unreadable: {type(error).__name__}: {error}")
                 continue
-            _print_record(record)
+            print_record(record)
+            complete = complete and record.status is RunStatus.SUCCEEDED
+    return complete

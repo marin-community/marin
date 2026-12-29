@@ -11,18 +11,31 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import logging
 import math
 import os
 import sys
+import typing
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
 import fsspec
+import jax
+import jmp
+import levanter.tracker
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 from fray.cluster import ResourceConfig
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, load_tokenizer
+from levanter.eval_harness import Instance, _LmEvalHarnessWorker, ensure_lm_eval_available
+from levanter.models.lm_model import LmHeadModel
+from levanter.tracker import NoopConfig
+from levanter.trainer import TrainerConfig
+from levanter.utils.tree_utils import inference_mode
 from marin.execution.executor import (
     ExecutorMainConfig,
     ExecutorStep,
@@ -365,12 +378,12 @@ def _gold_indices_from_doc(task_alias: str, task: Any, doc: dict[str, Any], choi
 
 def _request_rows_from_lm_eval(max_eval_instances: int | None) -> list[dict[str, object]]:
     """Build serializable per-choice request rows using lm-eval task formatting."""
-    from lm_eval.tasks import TaskManager, get_task_dict
-
-    task_manager = TaskManager()
+    ensure_lm_eval_available()
+    tasks = importlib.import_module("lm_eval.tasks")
+    task_manager = tasks.TaskManager()
     rows: list[dict[str, object]] = []
     for task_alias, task_name, num_fewshot, multi_gold in TASK_SPECS:
-        task = get_task_dict([task_name], task_manager=task_manager)[task_name]
+        task = tasks.get_task_dict([task_name], task_manager=task_manager)[task_name]
         task.set_config("num_fewshot", num_fewshot)
         docs = _doc_stream(task)
         if max_eval_instances is not None:
@@ -463,7 +476,7 @@ def _request_rows_from_cache(request_cache_uri: str, max_eval_instances: int | N
 
 
 def _mcq_requests_from_rows(cached_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    from lm_eval.api.instance import Instance
+    ensure_lm_eval_available()
 
     request_rows: list[dict[str, Any]] = []
     for idx, row in enumerate(cached_rows):
@@ -547,8 +560,6 @@ def _write_request_features(
     loglikelihoods: list[tuple[float, bool]],
 ) -> None:
     """Write aligned per-choice smooth-proxy features for checkpoint ensembling."""
-    import pyarrow as pa
-    import pyarrow.parquet as pq
 
     rows: list[dict[str, Any]] = []
     for request_index, (row, (loglikelihood, greedy)) in enumerate(zip(request_rows, loglikelihoods, strict=True)):
@@ -595,17 +606,6 @@ def _write_request_features(
 
 def score_mcq_smooth_proxies(config: McqSmoothProxyScoreConfig) -> None:
     """Score one checkpoint on MCQ smooth-proxy requests."""
-    import typing
-
-    import jax
-    import jmp
-    import levanter.tracker
-    from levanter.compat.hf_checkpoints import HFCheckpointConverter, load_tokenizer
-    from levanter.eval_harness import _LmEvalHarnessWorker
-    from levanter.models.lm_model import LmHeadModel
-    from levanter.tracker import NoopConfig
-    from levanter.trainer import TrainerConfig
-    from levanter.utils.tree_utils import inference_mode
 
     trainer_config = TrainerConfig(
         tracker=NoopConfig(),
@@ -614,13 +614,12 @@ def score_mcq_smooth_proxies(config: McqSmoothProxyScoreConfig) -> None:
     )
     trainer_config.initialize()
     tokenizer = load_tokenizer(config.checkpoint_root)
-    model_config = HFCheckpointConverter.from_hf(config.checkpoint_root).LevConfigClass()
+    converter = HfLmCheckpointConverter.from_hf(config.checkpoint_root, tokenizer=tokenizer)
+    model_config = converter.default_config
 
     compute_axis_mapping = trainer_config.compute_axis_mapping
     parameter_axis_mapping = trainer_config.parameter_axis_mapping
     with trainer_config.use_device_mesh():
-        converter = model_config.hf_checkpoint_converter()
-        converter = converter.replaced(reference_checkpoint=config.checkpoint_root, tokenizer=tokenizer)
         model = converter.load_pretrained(
             model_config.model_type,
             ref=config.checkpoint_root,

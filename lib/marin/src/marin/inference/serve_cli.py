@@ -17,17 +17,27 @@ from marin.inference.config import (
     ServedModelConfig,
     VllmEngineConfig,
     VllmLauncherType,
+    VllmRouterConfig,
     VllmSource,
     load_vllm_metric_family_additions,
 )
+from marin.inference.iris_cli import (
+    LEVANTER_EXPERT_PARALLEL_SIZE_FLAG,
+    levanter_expert_parallel_option,
+    parse_tokenizer_option,
+    reject_backend_options,
+)
 from marin.inference.iris_cli import main as iris
-from marin.inference.iris_cli import reject_backend_options
 from marin.inference.serve import local_inference
+from marin.inference.vllm_release import load_vllm_gpu_release
 
 _LOCAL_VLLM_OPTIONS = {
     "launcher": "--launcher",
     "vllm_source": "--vllm-source",
     "vllm_version": "--vllm-version",
+    "vllm_release": "--vllm-release",
+    "session_router": "--session-router",
+    "data_parallel_size": "--data-parallel-size",
     "max_num_batched_tokens": "--max-num-batched-tokens",
     "vllm_args": "--vllm-arg",
     "vllm_metrics_config": "--vllm-metrics-config",
@@ -37,6 +47,7 @@ _LOCAL_LEVANTER_OPTIONS = {
     "max_seqs": "--max-seqs",
     "page_size": "--page-size",
     "hbm_utilization": "--hbm-utilization",
+    "levanter_expert_parallel_size": LEVANTER_EXPERT_PARALLEL_SIZE_FLAG,
 }
 
 
@@ -55,7 +66,20 @@ def main() -> None:
 )
 @click.option("--vllm-source", type=click.Choice(["upstream", "marin-fork"]), default="upstream")
 @click.option("--vllm-version", default=DEFAULT_CUDA_VLLM_VERSION)
-@click.option("--tokenizer", default=None)
+@click.option(
+    "--vllm-release",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Published vLLM GPU release manifest for this deployment.",
+)
+@click.option("--session-router", is_flag=True, help="Route stable X-Session-ID values to native DP ranks.")
+@click.option("--data-parallel-size", type=click.IntRange(min=1), default=None, help="Native DP ranks (default: 1).")
+@click.option(
+    "--tokenizer",
+    default=None,
+    metavar="ORG/TOKENIZER[@REVISION]",
+    help="Tokenizer to load instead of the weights directory; optionally pinned with @revision.",
+)
 @click.option("--host", default="127.0.0.1")
 @click.option("--port", type=int, default=None)
 @click.option("--dtype", default="bfloat16")
@@ -74,12 +98,16 @@ def main() -> None:
 @click.option("--max-seqs", type=int, default=16)
 @click.option("--page-size", type=int, default=128)
 @click.option("--hbm-utilization", type=float, default=0.8)
+@levanter_expert_parallel_option
 def local(
     model: str,
     backend: str,
     launcher: str,
     vllm_source: str,
     vllm_version: str,
+    vllm_release: Path | None,
+    session_router: bool,
+    data_parallel_size: int | None,
     tokenizer: str | None,
     host: str,
     port: int | None,
@@ -94,6 +122,7 @@ def local(
     max_seqs: int,
     page_size: int,
     hbm_utilization: float,
+    levanter_expert_parallel_size: int,
 ) -> None:
     """Start one inference server on the current host."""
 
@@ -114,9 +143,12 @@ def local(
     if source is VllmSource.MARIN_FORK and launcher_type is not VllmLauncherType.CUDA:
         raise click.ClickException("--vllm-source marin-fork requires --launcher cuda")
 
+    tokenizer_source, tokenizer_revision = parse_tokenizer_option(tokenizer)
+
     model_config = ServedModelConfig(
         weights=model,
-        tokenizer=tokenizer,
+        tokenizer=tokenizer_source,
+        tokenizer_revision=tokenizer_revision,
         dtype=dtype,
         max_model_len=max_model_len,
         tensor_parallel_size=tensor_parallel_size,
@@ -128,9 +160,14 @@ def local(
             launcher=launcher_type,
             source=source,
             version=vllm_version,
+            release=load_vllm_gpu_release(vllm_release),
+            router=VllmRouterConfig() if session_router else None,
             startup_timeout_seconds=startup_timeout,
             max_num_batched_tokens=max_num_batched_tokens,
-            extra_args=vllm_args,
+            extra_args=(
+                *vllm_args,
+                *(("--data-parallel-size", str(data_parallel_size)) if data_parallel_size is not None else ()),
+            ),
             extra_metric_families=extra_metric_families,
         )
     else:
@@ -138,6 +175,7 @@ def local(
             max_seqs=max_seqs,
             page_size=page_size,
             hbm_utilization=hbm_utilization,
+            expert_parallel_size=levanter_expert_parallel_size,
         )
     if backend == "vllm" and launcher_type is VllmLauncherType.TPU:
         click.echo(f"Using pinned TPU vLLM {VLLM_FORK_REQUIREMENT}")

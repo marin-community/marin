@@ -12,11 +12,25 @@ from typing import Protocol
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from connectrpc.request import RequestContext
-from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity
+from rigging.openbao import iris_jwt_auth_path
+from rigging.openbao_secrets import (
+    expand_user_secret_ref,
+    secret_groups_for_refs,
+    user_owner_for_secret_ref,
+    validate_openbao_user_segment,
+)
+from rigging.secrets import (
+    COREWEAVE_KEY_PAIR,
+    COREWEAVE_SECRET_NAMES,
+    CW_KEY_EXPIRATION,
+    CW_SESSION_TOKEN,
+    validate_secret_name,
+)
+from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity, require_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
-from sqlalchemy import bindparam, func, select
+from sqlalchemy import Row, bindparam, func, select
 
-from iris.cluster.bundle import MAX_BUNDLE_SIZE_BYTES, BundleStore
+from iris.cluster.bundle import MAX_BUNDLE_SIZE_BYTES, BundleStore, BundleUploadError
 from iris.cluster.config import user_admitted
 from iris.cluster.constraints import (
     Constraint,
@@ -26,33 +40,55 @@ from iris.cluster.constraints import (
     validate_tpu_request,
 )
 from iris.cluster.controller import ops, reads, writes
-from iris.cluster.controller.auth import ADMIN_ROLE, ControllerAuth, authorize_owner_if_configured
+from iris.cluster.controller.auth import ADMIN_ROLE, TASK_ROLE, ControllerAuth, authorize_owner_if_configured
 from iris.cluster.controller.autoscaler.status import PendingHint
-from iris.cluster.controller.backend import BackendCapability, BackendObservation, JobFeasibilityRequest, TaskBackend
-from iris.cluster.controller.budget import budget_user_id
-from iris.cluster.controller.codec import reconstruct_launch_job_request, resource_spec_from_job_row
+from iris.cluster.controller.backend import (
+    BackendCapability,
+    BackendKind,
+    BackendObservation,
+    EgressAllowlistMode,
+    JobFeasibilityRequest,
+    TaskBackend,
+)
+from iris.cluster.controller.codec import proto_from_json, reconstruct_launch_job_request, resource_spec_from_job_row
 from iris.cluster.controller.db import ControllerDB, Tx
+from iris.cluster.controller.federation_budget import FederationBudgets
 from iris.cluster.controller.projections.attempt_counts import AttemptCountsProjection
 from iris.cluster.controller.reads import TaskJobSummary
 from iris.cluster.controller.reconcile.policy import MAX_ACTIVE_TASKS_PER_USER
 from iris.cluster.controller.schema import jobs_table, tasks_table
+from iris.cluster.controller.storage_creds import (
+    StorageCredsDependencies,
+    broker_configured,
+    mint_storage_credentials_for_user,
+    parse_task_job_id,
+    require_active_task_attempt,
+)
+from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, SubmitPlan
 from iris.cluster.federation.store import HandoffState
 from iris.cluster.redaction import redact_request_env_vars
+from iris.cluster.runtime.sandbox import resolve_egress_policy, task_isolation
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.types import (
+    GH_ISSUE_URL,
     LOCAL_ADMIN_SUBMITTER,
+    MAX_JOB_DESCRIPTION_CHARS,
     TERMINAL_JOB_STATES,
     USER_JOB_STATES,
+    CoschedulingConfig,
+    JobCategory,
     JobName,
-    UserBudgetDefaults,
     is_federated,
     is_job_finished,
 )
+from iris.preemption import TERMINATION_GRACE_ENV, resolve_termination_grace
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import FEDERATION_PEER_ROLE, AuthzAction, authorize, authorize_resource_owner
 from iris.rpc.proto_display import (
     ADMIN_PRIORITY_BAND_VALUES,
+    CONTAINER_PROFILE_VALUES,
     PRIORITY_BAND_VALUES,
     job_state_friendly,
     priority_band_name,
@@ -101,7 +137,8 @@ class JobDependencies:
     runtime: JobRuntime
     bundles: BundleStore
     auth: ControllerAuth
-    user_budget_defaults: UserBudgetDefaults
+    budgets: FederationBudgets
+    storage_creds: StorageCredsDependencies | None = None
 
 
 class JobStatusRow(Protocol):
@@ -217,11 +254,13 @@ def peer_status(cluster: str, handoff_state: int | None, has_reported_tasks: boo
     return job_pb2.PEER_STATUS_ASSIGNED
 
 
-def _federated_pending_reason(cluster: str, handoff_state: int | None, peer_status: int) -> str:
+def _federated_pending_reason(cluster: str, handoff_state: int | None, peer_status: int, peer_reachable: bool) -> str:
     """Return the user-visible reason for a pending federated job."""
     if handoff_state == int(HandoffState.QUEUED_HANDOFF):
         if not cluster:
             return "Queued for a federation peer to report free capacity"
+        if not peer_reachable:
+            return f"Peer {cluster} is unreachable; queued until it reconnects"
         return f"Queued for peer {cluster} to report free capacity"
     if peer_status == job_pb2.PEER_STATUS_PENDING_SCHEDULING:
         return f"Awaiting acceptance by peer {cluster}"
@@ -312,6 +351,23 @@ def _inject_resource_constraints(
 
 def _get_autoscaler_pending_hints(dependencies: JobDependencies) -> dict[str, PendingHint]:
     return dependencies.runtime.backend_observation.pending_hints
+
+
+def _task_caller_parent(dependencies: JobDependencies, job_id: JobName) -> Row | None:
+    """The parent's job row when a task of that parent launches ``job_id``, else None.
+
+    A task may give its child the admin-gated band or profile its parent already
+    holds: inheriting it grants nothing the parent's submitter did not. The
+    token's ``job_id`` claim must name the parent, so a task cannot borrow the
+    privileges of another job with the same owner.
+    """
+    identity = get_verified_identity()
+    if identity is None or identity.role != TASK_ROLE or job_id.parent is None:
+        return None
+    if identity.job_id != job_id.parent.to_wire():
+        return None
+    with dependencies.db.read_snapshot() as snapshot:
+        return reads.get_job_detail(snapshot, job_id.parent)
 
 
 def _profile_is_elevated(profile: int) -> bool:
@@ -453,15 +509,167 @@ class LaunchIdentity:
     budget_user: str
 
 
-def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest) -> JobName:
+def _validate_openbao_submitting_user(submitting_user: str) -> str:
+    """Require an authenticated, ACL-safe submitting user identity for OpenBao secret refs."""
+    if not submitting_user or submitting_user == LOCAL_ADMIN_SUBMITTER:
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            "OpenBao secret_refs require an authenticated user identity (local_admin is not permitted)",
+        )
+    try:
+        return validate_openbao_user_segment(submitting_user)
+    except ValueError as error:
+        raise ConnectError(Code.PERMISSION_DENIED, str(error)) from None
+
+
+def _validate_secret_ref_access(
+    dependencies: JobDependencies,
+    secret_refs: Sequence[str],
+    submitting_user: str,
+) -> tuple[str, ...]:
+    """Validate ownership and team membership for validated ``secret_refs``.
+
+    Returns all secret groups that ``submitting_user`` is admitted to under
+    ``auth.secret_group_members`` so concurrent logins for the same user on one
+    OpenBao mount never strip each other's external group memberships.
+    """
+    validated_user = _validate_openbao_submitting_user(submitting_user)
+    try:
+        required_groups = secret_groups_for_refs(secret_refs)
+    except ValueError as error:
+        raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
+
+    for ref in secret_refs:
+        owner = user_owner_for_secret_ref(ref)
+        if owner is not None and owner != validated_user:
+            raise ConnectError(
+                Code.PERMISSION_DENIED,
+                f"OpenBao secret ref {ref!r} belongs to {owner!r}, not submitting user {validated_user!r}",
+            )
+
+    admitted_groups = tuple(
+        sorted(
+            group
+            for group, allowed_members in dependencies.auth.secret_group_members.items()
+            if allowed_members and user_admitted(allowed_members, validated_user)
+        )
+    )
+    admitted_set = frozenset(admitted_groups)
+    for group in required_groups:
+        if group not in admitted_set:
+            raise ConnectError(
+                Code.PERMISSION_DENIED,
+                f"User {validated_user!r} is not authorized for OpenBao secret group {group!r}",
+            )
+    return admitted_groups
+
+
+def _resolve_launch_secret_refs(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.LaunchJobRequest,
+    launch: LaunchIdentity,
+) -> None:
+    """Inherit parent ``secret_refs`` for non-isolated children, expand ``users/me/``, and enforce access."""
+    if (
+        launch.job_id.parent is not None
+        and request.container_profile != job_pb2.CONTAINER_PROFILE_SANDBOX
+        and request.environment.secret_behavior != job_pb2.SECRET_BEHAVIOR_ISOLATE
+    ):
+        with dependencies.db.read_snapshot() as snapshot:
+            parent = reads.get_job_detail(snapshot, launch.job_id.parent)
+        if parent is not None and parent.environment_json:
+            parent_env = proto_from_json(parent.environment_json, job_pb2.EnvironmentConfig)
+            if parent_env.secret_refs:
+                merged = list(dict.fromkeys((*parent_env.secret_refs, *request.environment.secret_refs)))
+                del request.environment.secret_refs[:]
+                request.environment.secret_refs.extend(merged)
+
+    if not request.environment.secret_refs:
+        return
+
+    validated_user = _validate_openbao_submitting_user(launch.submitting_user)
+    try:
+        expanded = list(
+            dict.fromkeys(expand_user_secret_ref(ref, validated_user) for ref in request.environment.secret_refs)
+        )
+    except ValueError as error:
+        raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
+    del request.environment.secret_refs[:]
+    request.environment.secret_refs.extend(expanded)
+    _validate_secret_ref_access(dependencies, request.environment.secret_refs, validated_user)
+
+
+def _validate_launch_request(
+    request: controller_pb2.Controller.LaunchJobRequest,
+) -> JobName:
+    if TERMINATION_GRACE_ENV in request.environment.env_vars:
+        raise ConnectError(Code.INVALID_ARGUMENT, f"{TERMINATION_GRACE_ENV} is reserved for Iris runtime metadata")
+    try:
+        validate_task_credentials(request.environment.env_vars, request.environment.secrets)
+        for name in request.environment.secrets:
+            validate_secret_name(name)
+        requested_grace = (
+            Duration.from_ms(request.termination_grace.milliseconds) if request.HasField("termination_grace") else None
+        )
+        grace = resolve_termination_grace(requested_grace)
+    except ValueError as error:
+        raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
+    request.termination_grace.milliseconds = grace.to_ms()
     if not request.name:
         raise ConnectError(Code.INVALID_ARGUMENT, "Job name is required")
-    if request.HasField("coscheduling") and not request.coscheduling.group_by:
+    if request.tags.category and request.tags.category not in JobCategory:
         raise ConnectError(
             Code.INVALID_ARGUMENT,
-            "coscheduling requires a non-empty group_by (the topology level to gang on)",
+            f"Job tag category {request.tags.category!r} is not one of {', '.join(JobCategory)}",
         )
+    if len(request.description) > MAX_JOB_DESCRIPTION_CHARS:
+        raise ConnectError(
+            Code.INVALID_ARGUMENT,
+            f"Job description has {len(request.description)} characters; the limit is {MAX_JOB_DESCRIPTION_CHARS}",
+        )
+    if request.tags.gh_issue and not GH_ISSUE_URL.fullmatch(request.tags.gh_issue):
+        raise ConnectError(
+            Code.INVALID_ARGUMENT,
+            f"Job tag gh_issue {request.tags.gh_issue!r} is not https://github.com/<owner>/<repo>/issues/<n> "
+            "with a lowercase owner and repository",
+        )
+    if request.HasField("coscheduling"):
+        try:
+            CoschedulingConfig(
+                group_by=request.coscheduling.group_by,
+                group_sizes=tuple(request.coscheduling.group_sizes),
+            ).validate(request.replicas)
+        except ValueError as error:
+            raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
     return JobName.from_wire(request.name)
+
+
+def _authorize_task_launch(
+    dependencies: JobDependencies,
+    identity: VerifiedIdentity,
+    requested_job_id: JobName,
+) -> None:
+    """Restrict a task token's LaunchJob calls to descendants of its active job and attempt."""
+    caller_job_id = parse_task_job_id(identity)
+    if not caller_job_id.is_ancestor_of(requested_job_id, include_self=False):
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            f"task token for {caller_job_id} may only launch descendant jobs, not {requested_job_id}",
+        )
+
+    require_attempt_uid = dependencies.runtime.backend.descriptor.kind == BackendKind.KUBERNETES or broker_configured(
+        dependencies.storage_creds
+    )
+    with dependencies.db.read_snapshot() as snapshot:
+        caller_state = reads.get_job_state(snapshot, caller_job_id)
+        if caller_state is None or caller_state in TERMINAL_JOB_STATES:
+            raise ConnectError(Code.PERMISSION_DENIED, f"task token job {caller_job_id} is not active")
+        require_active_task_attempt(
+            snapshot,
+            identity,
+            require_attempt_uid=require_attempt_uid,
+            caller_job_id=caller_job_id,
+        )
 
 
 def _authorize_launch(
@@ -474,6 +682,8 @@ def _authorize_launch(
 ) -> None:
     if received_handoff and dependencies.auth.provider:
         _authorize_federation_handoff(dependencies, identity, request, requested_job_id)
+    if dependencies.auth.provider and not received_handoff and identity is not None and identity.role == TASK_ROLE:
+        _authorize_task_launch(dependencies, identity, requested_job_id)
     if requested_job_id.is_root and context is not None and not received_handoff:
         _check_client_freshness(request.client_revision_date, client_revision_date(), date.today())
 
@@ -530,7 +740,7 @@ def _launch_identity(
         job_id=job_id,
         received_handoff=received_handoff,
         submitting_user=submitting_user,
-        budget_user=budget_user_id(job_id, submitting_user),
+        budget_user=job_id.user,
     )
 
 
@@ -550,16 +760,18 @@ def _resolve_launch_priority(
     if request.priority_band == job_pb2.PRIORITY_BAND_INHERIT and launch.job_id.parent is not None:
         with dependencies.db.read_snapshot() as snapshot:
             inherited_band = reads.get_priority_bands(snapshot, [launch.job_id.parent])[launch.job_id.parent]
-    band = ops.job.resolve_priority_band(int(request.priority_band), inherited_band)
+    max_band = dependencies.budgets.snapshot().user(launch.budget_user).max_band
+    band = ops.job.resolve_priority_band(int(request.priority_band), inherited_band, max_band)
     request.priority_band = band
-    if launch.received_handoff:
+    if launch.received_handoff and (
+        not dependencies.budgets.parent_id or request.federation.requester_id == dependencies.budgets.parent_id
+    ):
         return band
-    if band in ADMIN_PRIORITY_BAND_VALUES and dependencies.auth.provider:
-        authorize(AuthzAction.MANAGE_BUDGETS)
+    if band in ADMIN_PRIORITY_BAND_VALUES and dependencies.auth.provider and not launch.received_handoff:
+        parent = _task_caller_parent(dependencies, launch.job_id)
+        if parent is None or priority_band_rank(band) < priority_band_rank(int(parent.priority_band)):
+            authorize(AuthzAction.MANAGE_BUDGETS)
         return band
-    with dependencies.db.read_snapshot() as snapshot:
-        user_budget = reads.get_user_budget(snapshot, launch.budget_user)
-    max_band = user_budget.max_band if user_budget is not None else dependencies.user_budget_defaults.max_band
     if priority_band_rank(band) < priority_band_rank(max_band):
         raise ConnectError(
             Code.PERMISSION_DENIED,
@@ -578,9 +790,19 @@ def _validate_launch_profile(
     launch: LaunchIdentity,
 ) -> None:
     """Authorize elevated profiles and reject unsupported runtime combinations."""
+    # Backends treat an unrecognized profile as DEFAULT, which would silently drop
+    # the isolation a newer client asked for.
+    if resolve_container_profile(request.container_profile) not in CONTAINER_PROFILE_VALUES:
+        raise ConnectError(
+            Code.INVALID_ARGUMENT, f"Unknown container profile {request.container_profile}; upgrade the controller"
+        )
     if _profile_is_elevated(request.container_profile):
         if dependencies.auth.provider and not launch.received_handoff:
-            authorize(AuthzAction.SET_CONTAINER_PROFILE)
+            parent = _task_caller_parent(dependencies, launch.job_id)
+            if parent is None or resolve_container_profile(parent.container_profile) != resolve_container_profile(
+                request.container_profile
+            ):
+                authorize(AuthzAction.SET_CONTAINER_PROFILE)
         logger.info(
             "Job %s using elevated container profile %s",
             launch.job_id.to_wire(),
@@ -596,15 +818,112 @@ def _validate_launch_profile(
             "host docker socket); this cluster's backend does not support it. Use a privileged "
             "profile with an in-pod runtime, or submit to a docker-worker cluster.",
         )
-    if resolve_container_profile(
-        request.container_profile
-    ) == job_pb2.CONTAINER_PROFILE_GVISOR and request.resources.device.WhichOneof("device") in ("gpu", "tpu"):
+    if request.container_profile in (
+        job_pb2.CONTAINER_PROFILE_GVISOR,
+        job_pb2.CONTAINER_PROFILE_SANDBOX,
+        job_pb2.CONTAINER_PROFILE_USERNS,
+    ) and (request.resources.device.WhichOneof("device") in ("gpu", "tpu")):
         raise ConnectError(
             Code.INVALID_ARGUMENT,
-            "Container profile gvisor is CPU-only: the runsc runtime cannot pass a GPU or TPU "
-            "through to the sandboxed guest. Use the default or privileged profile for "
-            "accelerator tasks.",
+            "SANDBOX, USERNS, and legacy GVISOR container profiles are CPU-only: Iris does not pass a GPU "
+            "or TPU into those profiles. Use the default or privileged profile for accelerator tasks.",
         )
+    if request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX and (request.bundle_blob or request.bundle_id):
+        raise ConnectError(
+            Code.INVALID_ARGUMENT,
+            "Container profile sandbox runs a self-contained image and accepts no workspace bundle; "
+            "submit without a workspace.",
+        )
+    _validate_egress(request)
+    if request.container_profile == job_pb2.CONTAINER_PROFILE_GVISOR:
+        logger.warning(
+            "Job %s uses deprecated CONTAINER_PROFILE_GVISOR; upgrade the submitter to SANDBOX",
+            launch.job_id.to_wire(),
+        )
+
+
+def _validate_egress(request: controller_pb2.Controller.LaunchJobRequest) -> None:
+    """Validate the requested egress.
+
+    Rejects an unknown policy, a SANDBOX job on a policy that reaches the
+    controller, a malformed or excessive rule list, and rules alongside an
+    explicit policy other than ALLOWLIST. An UNSPECIFIED policy is left
+    unresolved; its rules take effect only if it resolves to ALLOWLIST.
+    """
+    try:
+        validate_egress_rules(request.egress_allow)
+        if request.egress_policy == job_pb2.EGRESS_POLICY_UNSPECIFIED:
+            return
+        if request.egress_allow and request.egress_policy != job_pb2.EGRESS_POLICY_ALLOWLIST:
+            raise ValueError("Egress rules require egress policy allowlist")
+        resolve_egress_policy(request.container_profile, request.egress_policy)
+    except ValueError as e:
+        raise ConnectError(Code.INVALID_ARGUMENT, str(e)) from e
+
+
+def _resolve_egress(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.LaunchJobRequest,
+    launch: LaunchIdentity,
+) -> None:
+    """Resolve the egress policy in place for a job that runs here.
+
+    A child job with an UNSPECIFIED policy inherits its parent's policy and
+    rules, so a job tree that opted out of the allowlist, or added rules,
+    keeps that choice. A root job, and a SANDBOX child, takes the cluster's
+    default: ALLOWLIST where the backend defaults to it and the job is not
+    SANDBOX, otherwise its profile's default. A job on ALLOWLIST that the
+    backend cannot enforce for it runs on CLUSTER instead, with a warning, so
+    the stored policy is the one the job runs under. A job queued for a
+    federation peer is not resolved here; the peer resolves it.
+    """
+    mode = dependencies.runtime.backend.egress_allowlist_mode(request)
+    if request.egress_policy == job_pb2.EGRESS_POLICY_UNSPECIFIED:
+        _resolve_unspecified_egress(dependencies, request, launch, mode)
+    if request.egress_policy == job_pb2.EGRESS_POLICY_ALLOWLIST and mode is EgressAllowlistMode.UNAVAILABLE:
+        logger.warning(
+            "Job %s uses egress policy allowlist, which this cluster cannot enforce for it; "
+            "it runs on the cluster network",
+            launch.job_id.to_wire(),
+        )
+        request.egress_policy = job_pb2.EGRESS_POLICY_CLUSTER
+
+
+def _resolve_unspecified_egress(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.LaunchJobRequest,
+    launch: LaunchIdentity,
+    mode: EgressAllowlistMode,
+) -> None:
+    parent_id = launch.job_id.parent
+    if parent_id is not None and request.container_profile != job_pb2.CONTAINER_PROFILE_SANDBOX:
+        with dependencies.db.read_snapshot() as snapshot:
+            parent = reads.get_job_detail(snapshot, parent_id)
+        if parent is not None and parent.egress_policy != job_pb2.EGRESS_POLICY_UNSPECIFIED:
+            request.egress_policy = parent.egress_policy
+            _inherit_egress_rules(request, parse_egress_rules(parent.egress_allow_json))
+            return
+    if request.container_profile != job_pb2.CONTAINER_PROFILE_SANDBOX and mode is EgressAllowlistMode.DEFAULT:
+        request.egress_policy = job_pb2.EGRESS_POLICY_ALLOWLIST
+        return
+    request.egress_policy = resolve_egress_policy(request.container_profile, job_pb2.EGRESS_POLICY_UNSPECIFIED)
+
+
+def _inherit_egress_rules(
+    request: controller_pb2.Controller.LaunchJobRequest, parent_rules: list[job_pb2.EgressRule]
+) -> None:
+    """Add the parent's rules that the job does not already declare, within ``MAX_EGRESS_RULES``."""
+    declared = {format_egress_rule(rule) for rule in request.egress_allow}
+    inherited = {format_egress_rule(rule): rule for rule in parent_rules}
+    for key in declared:
+        inherited.pop(key, None)
+    if len(request.egress_allow) + len(inherited) > MAX_EGRESS_RULES:
+        raise ConnectError(
+            Code.INVALID_ARGUMENT,
+            f"Job declares {len(request.egress_allow)} egress rules and inherits {len(inherited)} more from its "
+            f"parent; at most {MAX_EGRESS_RULES} are allowed",
+        )
+    request.egress_allow.extend(inherited.values())
 
 
 def _validate_launch_capacity(
@@ -671,6 +990,12 @@ def _prepare_job_slot(
             needs_drain = _replace_finished_job(cur, launch.job_id, record_tombstone=record_tombstone)
         elif policy == job_pb2.EXISTING_JOB_POLICY_RECREATE:
             if not is_job_finished(existing_state):
+                if dependencies.runtime.backend.descriptor.kind is BackendKind.KUBERNETES:
+                    raise ConnectError(
+                        Code.FAILED_PRECONDITION,
+                        f"Cannot recreate active Kubernetes job {launch.job_id}: cancel it, verify its pods have "
+                        "disappeared, then submit the replacement",
+                    )
                 ops.job.cancel(cur, job_id=launch.job_id, reason="Replaced by new submission")
                 needs_drain = True
             else:
@@ -736,12 +1061,12 @@ def _store_launch_payload(
     return normalized
 
 
-def _route_launch(
+def _plan_launch(
     dependencies: JobDependencies,
     request: controller_pb2.Controller.LaunchJobRequest,
     launch: LaunchIdentity,
-) -> controller_pb2.Controller.LaunchJobResponse | None:
-    """Validate placement and either queue, reject, or select local execution."""
+) -> SubmitPlan:
+    """Validate placement before replacing an existing job or storing payloads."""
     constraints = [Constraint.from_proto(constraint) for constraint in request.constraints]
     tpu_error = validate_tpu_request(request.resources, constraints)
     if tpu_error:
@@ -779,20 +1104,13 @@ def _route_launch(
             )
         if dependencies.auth.provider and launch.submitting_user == LOCAL_ADMIN_SUBMITTER:
             raise ConnectError(Code.PERMISSION_DENIED, _LOCAL_ADMIN_FEDERATION_DENIED)
-        return _queue_federated_job(
-            dependencies,
-            launch.job_id,
-            request,
-            plan.pinned_peer_id,
-            launch.submitting_user,
-        )
     if plan.disposition == SubmitDisposition.REJECT:
         reason = error or "no local backend or peer can host it"
         raise ConnectError(
             Code.FAILED_PRECONDITION,
             f"Job {launch.job_id} is unschedulable: {reason} (constraints: {constraints})",
         )
-    return None
+    return plan
 
 
 def _insert_local_job(
@@ -826,12 +1144,53 @@ def _insert_local_job(
             priority_band=priority_band,
             submitting_user=launch.submitting_user,
         )
+        if launch.job_id.parent and reads.get_job_submitting_user(cur, launch.job_id) != launch.submitting_user:
+            raise ConnectError(Code.ABORTED, "The parent job's submitter changed during admission")
     dependencies.runtime.wake()
 
     with dependencies.db.read_snapshot() as snapshot:
         num_tasks = snapshot.execute(select(func.count()).where(tasks_table.c.job_id == launch.job_id)).scalar() or 0
     logger.info("Job %s submitted with %d task(s)", launch.job_id, num_tasks)
     return controller_pb2.Controller.LaunchJobResponse(job_id=launch.job_id.to_wire())
+
+
+def _provision_storage_credentials(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.LaunchJobRequest,
+    launch: LaunchIdentity,
+) -> controller_pb2.Controller.LaunchJobRequest:
+    """Strip user-supplied static CoreWeave keys and auto-mint short-lived WIF keys.
+
+    Static ``CW_KEY_ID`` / ``CW_KEY_SECRET`` values submitted by callers are
+    always stripped when the storage credential broker is configured; non-sandbox
+    jobs receive freshly minted temporary CoreWeave S3 credentials for the
+    submitting user via OpenBao OIDC -> CoreWeave WIF.
+    """
+    if not broker_configured(dependencies.storage_creds):
+        return request
+    assert dependencies.storage_creds is not None
+
+    updated = controller_pb2.Controller.LaunchJobRequest()
+    updated.CopyFrom(request)
+    for name in COREWEAVE_SECRET_NAMES:
+        updated.environment.secrets.pop(name, None)
+        updated.environment.env_vars.pop(name, None)
+
+    if updated.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
+        return updated
+
+    creds = mint_storage_credentials_for_user(
+        dependencies.storage_creds,
+        user_id=launch.submitting_user,
+    )
+    key_id_name, key_secret_name = COREWEAVE_KEY_PAIR
+    updated.environment.secrets[key_id_name] = creds.access_key_id
+    updated.environment.secrets[key_secret_name] = creds.secret_access_key
+    if creds.expiration:
+        updated.environment.secrets[CW_KEY_EXPIRATION] = creds.expiration
+    if creds.session_token:
+        updated.environment.secrets[CW_SESSION_TOKEN] = creds.session_token
+    return updated
 
 
 def launch_job(
@@ -846,20 +1205,113 @@ def launch_job(
     """
     requested_job_id = _validate_launch_request(request)
     launch = _launch_identity(dependencies, request, ctx, requested_job_id)
+    _resolve_launch_secret_refs(dependencies, request, launch)
     band = _resolve_launch_priority(dependencies, request, launch)
     _validate_launch_profile(dependencies, request, launch)
     _validate_launch_capacity(dependencies, request, launch)
+
+    request = _inject_resource_constraints(request)
+    request = _provision_storage_credentials(dependencies, request, launch)
+    plan = _plan_launch(dependencies, request, launch)
+    if plan.disposition == SubmitDisposition.LOCAL:
+        _resolve_egress(dependencies, request, launch)
+        if request.coscheduling.group_sizes and dependencies.runtime.backend.descriptor.kind != BackendKind.KUBERNETES:
+            raise ConnectError(Code.INVALID_ARGUMENT, "coscheduling group_sizes requires the Kubernetes backend")
+        error = dependencies.runtime.backend.validate_job(request)
+        if error:
+            raise ConnectError(Code.INVALID_ARGUMENT, error)
+    if request.environment.secret_refs:
+        if not task_isolation(request.container_profile, request.egress_policy).reaches_controller:
+            raise ConnectError(
+                Code.INVALID_ARGUMENT,
+                "OpenBao secret_refs require a non-SANDBOX profile with CLUSTER or ALLOWLIST egress "
+                "(set SecretBehavior.ISOLATE to drop inherited secrets)",
+            )
+        if plan.disposition == SubmitDisposition.LOCAL:
+            if dependencies.runtime.backend.descriptor.kind != BackendKind.KUBERNETES:
+                raise ConnectError(Code.INVALID_ARGUMENT, "OpenBao secret_refs require the Kubernetes backend")
+            if not dependencies.auth.openbao_api_addr or not dependencies.auth.cluster_name:
+                raise ConnectError(
+                    Code.INVALID_ARGUMENT,
+                    "OpenBao task secrets are not configured on this cluster "
+                    "(auth.openbao_api_addr or cluster name is unset)",
+                )
 
     existing = _prepare_job_slot(dependencies, request, launch)
     if existing is not None:
         return existing
 
-    request = _store_launch_payload(dependencies, request)
-    request = _inject_resource_constraints(request)
-    routed = _route_launch(dependencies, request, launch)
-    if routed is not None:
-        return routed
+    try:
+        request = _store_launch_payload(dependencies, request)
+    except BundleUploadError as exc:
+        raise ConnectError(Code.UNAVAILABLE, f"Job {launch.job_id} creation failed: {exc}") from exc
+    if plan.disposition == SubmitDisposition.QUEUE:
+        return _queue_federated_job(
+            dependencies,
+            launch.job_id,
+            request,
+            plan.pinned_peer_id,
+            launch.submitting_user,
+        )
     return _insert_local_job(dependencies, request, launch, band)
+
+
+def mint_openbao_token(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.MintOpenBaoTokenRequest,
+    ctx: RequestContext | None,
+) -> controller_pb2.Controller.MintOpenBaoTokenResponse:
+    """Mint a fresh 5-minute OpenBao workload-identity JWT for the calling task's job."""
+    del request, ctx
+    identity = require_identity()
+    with dependencies.db.read_snapshot() as snapshot:
+        job_id = require_active_task_attempt(snapshot, identity)
+    if (
+        dependencies.auth.jwt_manager is None
+        or not dependencies.auth.openbao_api_addr
+        or not dependencies.auth.cluster_name
+    ):
+        raise ConnectError(
+            Code.FAILED_PRECONDITION,
+            "OpenBao task secrets are not configured on this controller",
+        )
+
+    with dependencies.db.read_snapshot() as snapshot:
+        job = reads.get_job_detail(snapshot, job_id)
+    if job is None:
+        raise ConnectError(Code.NOT_FOUND, f"Job {job_id} not found")
+    if job.state in TERMINAL_JOB_STATES:
+        raise ConnectError(
+            Code.FAILED_PRECONDITION,
+            f"Cannot mint OpenBao token for terminal job {job_id} (state={job_pb2.JobState.Name(job.state)})",
+        )
+    env = (
+        proto_from_json(job.environment_json, job_pb2.EnvironmentConfig)
+        if job.environment_json
+        else job_pb2.EnvironmentConfig()
+    )
+    secret_refs = list(env.secret_refs)
+    if not secret_refs:
+        raise ConnectError(Code.FAILED_PRECONDITION, f"Job {job_id} has no OpenBao secret_refs")
+    if not task_isolation(job.container_profile, job.egress_policy).reaches_controller:
+        raise ConnectError(
+            Code.FAILED_PRECONDITION,
+            f"Job {job_id} isolation policy does not permit OpenBao secret fetching",
+        )
+
+    submitting_user = str(job.submitting_user or "")
+    groups = _validate_secret_ref_access(dependencies, secret_refs, submitting_user)
+    openbao_jwt = dependencies.auth.jwt_manager.create_openbao_task_token(
+        submitting_user,
+        job_id,
+        secret_groups=groups,
+    )
+    return controller_pb2.Controller.MintOpenBaoTokenResponse(
+        openbao_jwt=openbao_jwt,
+        openbao_addr=dependencies.auth.openbao_api_addr,
+        auth_path=iris_jwt_auth_path(dependencies.auth.cluster_name),
+        secret_refs=secret_refs,
+    )
 
 
 def get_job_status(
@@ -888,7 +1340,7 @@ def get_job_status(
         dependencies,
         job,
         summary,
-        _get_autoscaler_pending_hints(dependencies) if job.state == job_pb2.JOB_STATE_PENDING else {},
+        _get_autoscaler_pending_hints(dependencies) if _job_awaits_placement(job, summary) else {},
         has_children=has_children,
         parent_job_id=job.parent_job_id.to_wire() if job.parent_job_id else "",
         resources=resource_spec_from_job_row(job),
@@ -956,8 +1408,6 @@ def terminate_job(
         dependencies.runtime.federation.cancel_federated(job_id)
         return job_pb2.Empty()
 
-    # cancel_job uses a recursive CTE to walk the full subtree in a single
-    # transaction, so there is no need to recurse manually.
     with dependencies.db.transaction() as cur:
         ops.job.cancel(
             cur,
@@ -1003,6 +1453,14 @@ def complete_job(
     return job_pb2.Empty()
 
 
+def _job_awaits_placement(job: JobStatusRow, summary: TaskJobSummary | None) -> bool:
+    return job.state == job_pb2.JOB_STATE_PENDING or (
+        job.state == job_pb2.JOB_STATE_RUNNING
+        and summary is not None
+        and summary.task_state_counts.get(job_pb2.TASK_STATE_PENDING, 0) > 0
+    )
+
+
 def _job_to_proto(
     dependencies: JobDependencies,
     job: JobStatusRow,
@@ -1018,14 +1476,20 @@ def _job_to_proto(
     current_peer_status = peer_status(job.cluster, handoff_state, task_summary is not None)
     pending_reason = job.error or ""
     if job.state == job_pb2.JOB_STATE_PENDING and is_federated(job.cluster):
-        pending_reason = _federated_pending_reason(job.cluster, handoff_state, current_peer_status)
-    elif job.state == job_pb2.JOB_STATE_PENDING:
+        pending_reason = _federated_pending_reason(
+            job.cluster, handoff_state, current_peer_status, dependencies.runtime.federation.peer_reachable(job.cluster)
+        )
+    elif _job_awaits_placement(job, task_summary):
         sched_reason = dependencies.runtime.get_job_scheduling_diagnostics(job.job_id.to_wire())
-        pending_reason = sched_reason or "Pending scheduler feedback"
+        pending_reason = sched_reason or ("Pending scheduler feedback" if job.state == job_pb2.JOB_STATE_PENDING else "")
         hint = autoscaler_pending_hints.get(job.job_id.to_wire())
         if hint is not None:
             scaling_prefix = "(scaling up) " if hint.is_scaling_up else ""
-            pending_reason = f"Scheduler: {pending_reason}\n\nAutoscaler: {scaling_prefix}{hint.message}"
+            autoscaler_reason = f"Autoscaler: {scaling_prefix}{hint.message}"
+            if pending_reason:
+                pending_reason = f"Scheduler: {pending_reason}\n\n{autoscaler_reason}"
+            else:
+                pending_reason = autoscaler_reason
 
     proto_job = job_pb2.JobStatus(
         job_id=job.job_id.to_wire(),
@@ -1109,7 +1573,7 @@ def list_jobs(
         federated_ids = [j.job_id for j in page if is_federated(j.cluster)]
         handoffs = reads.handoff_states(q, federated_ids)
 
-    has_pending = any(j.state == job_pb2.JOB_STATE_PENDING for j in page)
+    has_pending = any(_job_awaits_placement(j, summaries.get(j.job_id)) for j in page)
     autoscaler_pending_hints = _get_autoscaler_pending_hints(dependencies) if has_pending else {}
     all_jobs = _jobs_to_protos(
         dependencies, page, summaries, autoscaler_pending_hints, has_children=children, handoff_states=handoffs

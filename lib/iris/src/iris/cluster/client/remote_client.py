@@ -15,6 +15,7 @@ from connectrpc.errors import ConnectError
 from connectrpc.interceptor import InterceptorSync
 from finelog.client import LogClient
 from finelog.rpc import logging_pb2
+from pyarrow import Table
 from rigging.connect import proxy_path
 from rigging.timing import Deadline, Duration, ExponentialBackoff
 
@@ -24,6 +25,7 @@ from iris.cluster.endpoints import LOG_SERVER_ENDPOINT_NAME
 from iris.cluster.log_keys import build_log_source
 from iris.cluster.runtime.entrypoint import build_runtime_entrypoint
 from iris.cluster.runtime.env import with_slice_topology_env
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.stats.tables import TASK_STATUS_NAMESPACE, TASK_STATUS_STORAGE_POLICY, TaskStatusRow
 from iris.cluster.types import (
     EndpointAccess,
@@ -162,20 +164,28 @@ class RemoteClusterClient:
         max_retries_preemption: int = 1000,
         max_task_failures: int = 0,
         timeout: Duration | None = None,
+        termination_grace: Duration | None = None,
         preemption_policy: job_pb2.JobPreemptionPolicy = job_pb2.JOB_PREEMPTION_POLICY_UNSPECIFIED,
         existing_job_policy: job_pb2.ExistingJobPolicy = job_pb2.EXISTING_JOB_POLICY_UNSPECIFIED,
         task_image: str | None = None,
         priority_band: job_pb2.PriorityBand = job_pb2.PRIORITY_BAND_INHERIT,
         container_profile: job_pb2.ContainerProfile = job_pb2.CONTAINER_PROFILE_UNSPECIFIED,
+        egress_policy: job_pb2.EgressPolicy = job_pb2.EGRESS_POLICY_UNSPECIFIED,
+        egress_allow: Sequence[job_pb2.EgressRule] = (),
         submit_argv: list[str] | None = None,
+        tags: job_pb2.JobTags | None = None,
+        description: str | None = None,
     ) -> JobName:
         if replicas < 1:
             raise ValueError(f"replicas must be >= 1, got {replicas}")
         replicas = adjust_tpu_replicas(resources.device if resources.HasField("device") else None, replicas)
 
+        # A sandbox runs its image as-is: no submitter env defaults, no workspace bundle.
+        sandboxed = container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX
         if environment is None:
-            environment = EnvironmentSpec().to_proto()
+            environment = EnvironmentSpec().to_sandbox_proto() if sandboxed else EnvironmentSpec().to_proto()
         env_config = with_slice_topology_env(environment, resources, replicas)
+        validate_task_credentials(env_config.env_vars, env_config.secrets)
 
         runtime_ep = build_runtime_entrypoint(entrypoint, env_config)
 
@@ -195,12 +205,16 @@ class RemoteClusterClient:
             task_image=task_image or "",
             priority_band=priority_band,
             container_profile=container_profile,
+            egress_policy=egress_policy,
+            egress_allow=egress_allow,
             submit_argv=submit_argv or [],
             client_revision_date=client_revision_date(),
+            tags=tags,
+            description=description,
         )
-        if self._bundle_id:
+        if self._bundle_id and not sandboxed:
             request.bundle_id = self._bundle_id
-        else:
+        elif not sandboxed:
             if self._bundle_blob is None and self._workspace is not None:
                 self._bundle_blob = create_workspace_zip(
                     self._workspace, exclude=self._bundle_exclude, extra_includes=self._extra_bundle_includes
@@ -212,6 +226,8 @@ class RemoteClusterClient:
             request.scheduling_timeout.CopyFrom(duration_to_proto(scheduling_timeout))
         if timeout is not None:
             request.timeout.CopyFrom(duration_to_proto(timeout))
+        if termination_grace is not None:
+            request.termination_grace.CopyFrom(duration_to_proto(termination_grace))
         if coscheduling is not None:
             request.coscheduling.CopyFrom(coscheduling)
 
@@ -220,7 +236,11 @@ class RemoteClusterClient:
         def _call():
             return self._client.launch_job(request, timeout_ms=launch_timeout_ms)
 
-        response = call_with_retry(f"launch_job({job_id})", _call)
+        try:
+            response = call_with_retry(f"launch_job({job_id})", _call)
+        except ConnectError as exc:
+            exc.add_note(f"launch_job({job_id}): {exc.code.name}: {exc.message}")
+            raise
         return JobName.from_wire(response.job_id)
 
     def get_job_status(self, job_id: JobName) -> job_pb2.JobStatus:
@@ -448,13 +468,21 @@ class RemoteClusterClient:
         endpoint's path under the controller's generic proxy; otherwise looks
         the name up in the controller's endpoint registry and returns the
         backing service's direct address.
+
+        Raises:
+            ConnectError: With NOT_FOUND when no instance is registered. Other
+                RPC failures retain their original code. Controller proxy URLs
+                are returned without checking readiness.
         """
         if self._use_controller_proxy:
             return f"{self._address.rstrip('/')}{proxy_path(endpoint_name)}"
         endpoints = self.list_endpoint_instances(endpoint_name)
         if not endpoints:
-            raise ConnectionError(f"No {endpoint_name!r} endpoint registered on controller")
+            raise ConnectError(Code.NOT_FOUND, f"No {endpoint_name!r} endpoint registered on controller")
         return endpoints[0].address
+
+    def query_finelog(self, sql: str, *, max_rows: int) -> Table:
+        return self._log_client.query(sql, max_rows=max_rows)
 
     def list_workers(
         self,

@@ -6,13 +6,12 @@ import asyncio
 import dataclasses
 import functools
 import logging
-import os
 import zlib
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Literal, NotRequired, TypeAlias, TypeVar, TypedDict, cast
+from typing import Literal, TypeAlias, TypeVar, cast
 
 import equinox as eqx
 import jax
@@ -36,6 +35,7 @@ from levanter.data.mixture import (
 )
 from levanter.data.packing import GreedyPrepackedDataset
 from levanter.data.passthrough_tokenizer import PassthroughTokenizer
+from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.data.sharded_datasource import (
     ShardedDataSource,
     UrlDataSource,
@@ -46,22 +46,30 @@ from levanter.data.text.cache import (
     load_lm_dataset_cache,
     load_lm_dataset_cache_from_ledger,
 )
-from levanter.data.text.examples import (
-    GrugLmExample,
-    named_lm_example_from_grug,
-)
+from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.named_examples import named_lm_example_from_grug
 from levanter.data.text.formats import (
     ChatLmDatasetFormat,
     LmDatasetFormatBase,
     PrebuiltLmDatasetFormat,
     ProcessedChatDict,
+    SerializedChatLmDatasetFormat,
     TextLmDatasetFormat,
+    TokenSeqDict,
+)
+from levanter.data.text.serialized_chat import mask_serialized_chat
+from levanter.data.text.length_bucket import (
+    LengthBucket,
+    LengthBucketIndex,
+    LengthBucketTokenSeqDataset,
+    load_bucket_length_stats,
 )
 from levanter.models.lm_model import LmExample
-from levanter.schedule import BatchSchedule
+from levanter.schedule import BatchSchedule, IntSchedule
 from levanter.store.cache import CacheCatalog, CacheCatalogEntry, CacheLedger, CacheOptions, TreeCache
 from levanter.tokenizers import MarinTokenizer, load_tokenizer as load_marin_tokenizer
 from levanter.utils.jax_utils import key_iterator
+from levanter.utils.thread_utils import blocking_wait
 from levanter.utils.logging import silence_transformer_nag
 
 silence_transformer_nag()  # noqa
@@ -70,11 +78,6 @@ T_co = TypeVar("T_co", covariant=True)
 
 logger = logging.getLogger("levanter.data.text")
 CACHE_METADATA_WORKERS = 32
-
-
-class TokenSeqDict(TypedDict):
-    input_ids: np.ndarray
-    loss_weights: NotRequired[np.ndarray]
 
 
 class TokenSeqDataset(AsyncDataset[TokenSeqDict]):
@@ -114,6 +117,42 @@ class TokenSeqDataset(AsyncDataset[TokenSeqDict]):
             {"input_ids": tokens, "loss_weights": weights}
             for tokens, weights in zip(token_batch, weight_batch, strict=True)
         ]
+
+
+class PaddedTokenSeqDataset(TokenSeqDataset):
+    """Retain a continuous token stream's final sequence with masked right padding."""
+
+    async def async_len(self) -> int:
+        tokens = await self.doc_cache.async_flat_field_length("input_ids")
+        return (tokens + self.seq_len - 1) // self.seq_len
+
+    async def get_batch(self, indices: Sequence[int]) -> Sequence[TokenSeqDict]:
+        if not indices:
+            return []
+
+        token_count = await self.doc_cache.async_flat_field_length("input_ids")
+        full_sequences, remainder = divmod(token_count, self.seq_len)
+        sequence_count = full_sequences + (remainder > 0)
+        if min(indices) < 0 or max(indices) >= sequence_count:
+            raise ValueError("Requested indices beyond the end of the dataset")
+
+        full_indices = [index for index in indices if index < full_sequences]
+        examples = dict(zip(full_indices, await super().get_batch(full_indices), strict=True))
+        for example in examples.values():
+            example["valid_tokens"] = np.ones(self.seq_len, dtype=bool)
+        if full_sequences in indices:
+            offset = full_sequences * self.seq_len
+            (tokens,) = await self.doc_cache.get_flat_field_batch("input_ids", [offset], remainder)
+            padded: TokenSeqDict = {
+                "input_ids": np.pad(tokens, (0, self.seq_len - remainder)),
+                "valid_tokens": np.arange(self.seq_len) < remainder,
+            }
+            if self.loss_weights_key is not None:
+                (weights,) = await self.doc_cache.get_flat_field_batch(self.loss_weights_key, [offset], remainder)
+                padded["loss_weights"] = np.pad(weights, (0, self.seq_len - remainder))
+            examples[full_sequences] = padded
+
+        return [examples[index] for index in indices]
 
 
 def _single_cpu_sharding() -> jax.sharding.SingleDeviceSharding:
@@ -164,6 +203,17 @@ class CausalLmDataset(MappedAsyncDataset[TokenSeqDict, GrugLmExample]):
                 eos_id=eos_id,
                 block_cross_document_attention=block_cross_document_attention,
             )
+
+            if "valid_tokens" in example_dict:
+                valid = example_dict["valid_tokens"]
+                segments = example.attn_mask.segment_ids
+                segment_ids = jnp.zeros_like(example.tokens) if segments is None else segments[0]
+                segment_ids = jnp.where(valid, segment_ids, -1)
+                example = dataclasses.replace(
+                    example,
+                    loss_weight=example.loss_weight * jnp.roll(valid, -1),
+                    attn_mask=example.attn_mask.with_segment_ids(segment_ids),
+                )
 
             example = jax.lax.with_sharding_constraint(example, sharding)
 
@@ -343,6 +393,9 @@ class DatasetComponent(DatasetComponentBase):
     cache_dir: str | None = None
     format: LmDatasetFormatBase = field(default_factory=TextLmDatasetFormat)
     pack: bool | int | None = None
+    pack_lookahead_window: int | None = None
+    """Opt-in bounded first-fit lookahead for the packer, in documents. ``None`` (default)
+    keeps the sequential packer; see [pack_documents][levanter.data.packing.pack_documents]."""
     tags: list[str] | None = None
     split: str = "validation"
     flat_cache: bool = False
@@ -391,15 +444,46 @@ class HierarchicalMixtureDatasetComponent(DatasetComponentBase):
             missing_token_counts = set(self.components) - set(self.token_counts)
             if missing_token_counts:
                 raise ValueError(
-                    "Token counts must cover every child component, " f"missing {sorted(missing_token_counts)}"
+                    f"Token counts must cover every child component, missing {sorted(missing_token_counts)}"
                 )
+
+
+@DatasetComponentBase.register_subclass("length_skew")
+@dataclass(frozen=True)
+class LengthSkewDatasetComponent(DatasetComponentBase):
+    """Split a training cache into virtual buckets with a relative long-token sampling weight."""
+
+    child: DatasetComponent
+    threshold: int
+    long_weight: float
+    stats_path: str
+    stats_key: str
+
+
+def _length_bucket_weights(component: LengthSkewDatasetComponent, seq_len: int) -> dict[LengthBucket, float]:
+    stats = load_bucket_length_stats(component.stats_path).buckets[component.stats_key]
+    long_tokens = stats.tokens_above[component.threshold]
+    if component.long_weight <= 0:
+        raise ValueError("The long-token sampling weight must be positive")
+    weights = {
+        bucket: tokens * multiplier
+        for bucket, tokens, multiplier in (
+            (LengthBucket.SHORT, stats.total_tokens - long_tokens, 1.0),
+            (LengthBucket.LONG, long_tokens, component.long_weight),
+        )
+        if tokens >= seq_len
+    }
+    total = sum(weights.values())
+    if not total:
+        raise ValueError(f"Length-skew component {component.stats_key} has no {seq_len}-token sequences")
+    return {bucket: weight / total for bucket, weight in weights.items()}
 
 
 def _effective_pack(component: DatasetComponent) -> bool | int:
     if component.pack is not None:
         return component.pack
     fmt = component.format
-    if isinstance(fmt, TextLmDatasetFormat):
+    if isinstance(fmt, TextLmDatasetFormat | SerializedChatLmDatasetFormat):
         return False
     if isinstance(fmt, ChatLmDatasetFormat):
         return True if fmt.pack is None else fmt.pack
@@ -484,12 +568,14 @@ class PackedTokenDataset(MappedAsyncDataset[tuple[dict, dict], GrugLmExample]):
         slice_strategy: Literal["left", "right", "raise", "drop"] = "left",
         loss_weights_key: str | None = None,
         block_cross_document_attention: bool = True,
+        lookahead_window: int | None = None,
     ):
         self.packed: GreedyPrepackedDataset[dict] = GreedyPrepackedDataset(
             cache.jagged_array_tree(),
             Pos.size,
             max_segments_per_example=max_segments_per_example,
             slice_strategy=slice_strategy,
+            lookahead_window=lookahead_window,
         )
         self.Pos = Pos
         self.block_cross_document_attention = block_cross_document_attention
@@ -547,12 +633,14 @@ class ChatDataset(MappedAsyncDataset[tuple[ProcessedChatDict, ProcessedChatDict]
         slice_strategy: Literal["left", "right", "raise", "drop"] = "left",
         mask_user_turns: bool = True,
         block_cross_document_attention: bool = True,
+        lookahead_window: int | None = None,
     ):
         self.packed: GreedyPrepackedDataset[ProcessedChatDict] = GreedyPrepackedDataset(
             cache.jagged_array_tree(),
             Pos.size,
             max_segments_per_example=max_segments_per_example,
             slice_strategy=slice_strategy,
+            lookahead_window=lookahead_window,
         )
         self.Pos = Pos
         self.block_cross_document_attention = block_cross_document_attention
@@ -593,9 +681,35 @@ def dataset_for_component(
     *,
     eos_id: int | None,
     block_cross_document_attention: bool,
+    remainder: Literal["drop", "pad"],
 ) -> AsyncDataset[GrugLmExample]:
     pack = _effective_pack(component)
+    if component.pack_lookahead_window is not None and not pack:
+        raise ValueError(
+            f"Component {component.cache_dir} sets pack_lookahead_window but pack={pack!r} disables packing; "
+            "the lookahead window only applies to packed datasets."
+        )
     fmt = component.format
+    if isinstance(fmt, SerializedChatLmDatasetFormat):
+        max_segments, slice_strategy = _resolve_pack_config(pack)
+        dataset = PackedTokenDataset(
+            cache,
+            Pos,
+            max_segments_per_example=max_segments,
+            slice_strategy=slice_strategy,
+            lookahead_window=component.pack_lookahead_window,
+        )
+
+        def apply_chat_mask(example: GrugLmExample) -> GrugLmExample:
+            masked = mask_serialized_chat(
+                example, message_start_id=fmt.message_start_id, assistant_prefix=fmt.assistant_prefix
+            )
+            # Loss masking needs each document's boundary even with cross-document attention.
+            if not block_cross_document_attention:
+                masked = dataclasses.replace(masked, attn_mask=GrugAttentionMask.causal())
+            return masked
+
+        return dataset.map(apply_chat_mask)
     if isinstance(fmt, TextLmDatasetFormat):
         if pack:
             max_segments, slice_strategy = _resolve_pack_config(pack)
@@ -605,9 +719,10 @@ def dataset_for_component(
                 max_segments_per_example=max_segments,
                 slice_strategy=slice_strategy,
                 block_cross_document_attention=block_cross_document_attention,
+                lookahead_window=component.pack_lookahead_window,
             )
         return CausalLmDataset(
-            TokenSeqDataset(cache, Pos.size),
+            PaddedTokenSeqDataset(cache, Pos.size) if remainder == "pad" else TokenSeqDataset(cache, Pos.size),
             Pos,
             eos_id=eos_id,
             block_cross_document_attention=block_cross_document_attention,
@@ -622,8 +737,11 @@ def dataset_for_component(
             slice_strategy=slice_strategy,
             mask_user_turns=fmt.mask_user_turns,
             block_cross_document_attention=block_cross_document_attention,
+            lookahead_window=component.pack_lookahead_window,
         )  # type: ignore
     elif isinstance(fmt, PrebuiltLmDatasetFormat):
+        if component.pack_lookahead_window is not None:
+            raise ValueError("pack_lookahead_window is not supported for prebuilt datasets.")
         return PrebuiltLmDataset(
             cache,
             Pos,
@@ -739,6 +857,115 @@ DEFAULT_LM_DATA_SHUFFLE = BlockShuffleConfig(
 """Default hierarchical block-shuffle policy for LM training data."""
 
 
+@dataclass(frozen=True)
+class ContextPhaseConfig:
+    """An earlier stretch of a run, trained at another sequence length, that the current config continues.
+
+    The run trained with these settings until ``end_step``. When training resumes at a new sequence length,
+    each source skips the unread rest of its current shuffle window and starts the next window, so it repeats
+    nothing it already served. This requires the same components, shuffle seed, and token-sized shuffle
+    blocks in every phase.
+    """
+
+    end_step: int
+    seq_len: int
+    batch_size: int | IntSchedule
+    """Batch size, or a schedule of batch sizes from step 0, as in ``TrainerConfig.train_batch_size``."""
+    train_weights: list[tuple[int, dict[str, float]]]
+    """Mixture stages in training steps at this phase's batch size."""
+    shuffle: BlockShuffleConfig
+
+
+@dataclass(frozen=True)
+class ContextPhase:
+    """One context phase of the run, with its batch schedule and stages in sequence indices."""
+
+    start_step: int
+    seq_len: int
+    batch_schedule: BatchSchedule
+    weights: list[tuple[int, dict[str, float]]]
+
+
+def skip_to_window_offsets(
+    *,
+    datasets: Mapping[str, AsyncDataset],
+    token_counts: Mapping[str, int],
+    phases: Sequence[ContextPhase],
+    block_size: int,
+    window_tokens: int,
+    key: PRNGKeyArray,
+) -> dict[str, int]:
+    """Return per-source start offsets for the last phase in ``phases``.
+
+    At each phase change, every source moves from its true read position (in the previous phase's
+    sequences, including that phase's own offsets, rounded up to the end of the partly consumed mixture
+    block) to the start of its next shuffle window, or of its next epoch if it was in the last window.
+    The offset is that target minus the new phase's own count at the start of its current mixture block,
+    which also absorbs differences in stage boundaries.
+
+    ``datasets`` fixes the source order and the set of sources; only the names are used. Every phase must
+    give positive weight, in some stage, to exactly these sources.
+    ``window_tokens`` is the shuffle window size in tokens, the same in every phase.
+    """
+    if len(phases) < 2:
+        raise ValueError("skip_to_window_offsets needs a prior phase and the current phase")
+    # A training config drops sources whose weight is zero in every stage, which changes the shuffle keys of
+    # the rest, so ``datasets`` cannot reconstruct a phase that drew from a different set of sources.
+    for phase in phases:
+        active = {name for _, weights in phase.weights for name, weight in weights.items() if weight > 0}
+        if active != set(datasets):
+            raise ValueError(
+                f"Every context phase must draw from the same sources; {sorted(active)} != {sorted(datasets)}"
+            )
+    offsets = {name: 0 for name in datasets}
+    previous = phases[0]
+    for phase in phases[1:]:
+        if phase.start_step <= previous.start_step:
+            raise ValueError("Context phases must start at increasing steps")
+        # The within-window order changes only with the sequence length; at the same length a source could continue
+        # in place, and skipping to the next window would discard up to a window per source.
+        if phase.seq_len == previous.seq_len:
+            raise ValueError(f"Adjacent context phases must differ in sequence length; both use {phase.seq_len}")
+        for seq_len in (previous.seq_len, phase.seq_len):
+            if window_tokens % seq_len:
+                raise ValueError(f"Sequence length {seq_len} must divide the {window_tokens}-token shuffle window")
+        previous_mixture = MixtureDataset(datasets=datasets, weights=previous.weights, block_size=block_size, key=key)
+        mixture = MixtureDataset(datasets=datasets, weights=phase.weights, block_size=block_size, key=key)
+        # A mixture block serves each source's sequences in shuffled order, so a partly consumed block may
+        # already have served any of its sequences. Count the old block as fully served and measure the new
+        # phase from the start of its current block; every post-switch index is then past the old reads.
+        previous_index = previous.batch_schedule.global_data_offset_by_step(phase.start_step)
+        served = previous_mixture.sequence_counts_before_block(-(-previous_index // block_size))
+        index = phase.batch_schedule.global_data_offset_by_step(phase.start_step)
+        replayed = mixture.sequence_counts_before_block(index // block_size)
+        offsets = {
+            name: _next_window_start(
+                position=count + offsets[name],
+                tokens=token_counts[name],
+                old_seq_len=previous.seq_len,
+                new_seq_len=phase.seq_len,
+                window_tokens=window_tokens,
+            )
+            - replayed[name]
+            for name, count in served.items()
+        }
+        previous = phase
+    return offsets
+
+
+def _next_window_start(*, position: int, tokens: int, old_seq_len: int, new_seq_len: int, window_tokens: int) -> int:
+    """Map an old-length read position to the next shuffle-window start, in new-length sequences."""
+    old_length, new_length = tokens // old_seq_len, tokens // new_seq_len
+    if old_length == 0 or new_length == 0:
+        raise ValueError(f"A source with {tokens} tokens has no full sequence")
+    epoch, position_in_epoch = divmod(position, old_length)
+    window_sequences = window_tokens // old_seq_len
+    window_start = -(-position_in_epoch // window_sequences) * window_sequences
+    if window_start >= old_length:
+        epoch, window_start = epoch + 1, 0
+    return epoch * new_length + window_start * old_seq_len // new_seq_len
+
+
 # A classified dataset component from `build_caches`: (name, loaded cache, deferred
 # build args). Exactly one of the two trailing fields is non-None.
 _ClassifiedComponent: TypeAlias = tuple[
@@ -827,6 +1054,20 @@ class LmDataConfig:
     dataset ordering for the split. Only relevant when num_validation_sequences
     is set.
     """
+    prior_context_phases: list[ContextPhaseConfig] = field(default_factory=list)
+    """Earlier context phases of the run, oldest first, each at a different sequence length than the next. When
+    set, each source resumes at the start of its next shuffle window after its true position at the last phase's
+    ``end_step``. Batch-size changes within one context length belong in the trainer's ``BatchSchedule``, not here.
+
+    The offsets assume what this config cannot check: every phase used the same trainer seed (which keys the shuffle
+    and the mixture) and listed its sources in the same order (which assigns each source's shuffle key and mixture
+    slots), and the current launch restores the checkpoint at the last ``end_step``. Restoring an earlier step
+    re-reads data."""
+    mixture_start_step: int | None = None
+    """The training step that reads the mixture's first sequence, for a run that continues on a new data store.
+    Each source then starts at the beginning of its shuffled order at this step, whatever the batch size, and a
+    restore at a later step continues in place. A restore before this step raises. The steps of ``train_weights``
+    stages count from this step. Requires the restart stop strategy, and excludes ``prior_context_phases``."""
 
     def __post_init__(self):
         if self.components and self.train_weights is None:
@@ -843,6 +1084,23 @@ class LmDataConfig:
                         raise ValueError("Weight keys must be subset of component keys.")
             else:
                 raise ValueError(f"Invalid train_weights type: {type(weights)}")
+
+        for name, component in self.components.items():
+            if not isinstance(component, LengthSkewDatasetComponent):
+                continue
+            if (
+                self.prior_context_phases
+                or name in (self.max_train_batches or {})
+                or name in (self.num_validation_sequences or {})
+                or name in (self.train_holdout_sequences or {})
+                or name in (self.simulated_epoch_pool_fractions or {})
+            ):
+                raise ValueError("Length skew excludes context history and per-component sequence limits")
+            if name in (self.train_component_shuffle_keys or {}):
+                raise ValueError("Length skew produces multiple buckets and cannot use one component shuffle key")
+            for bucket in LengthBucket:
+                if f"{name}/{bucket}" in self.components:
+                    raise ValueError(f"Component {name}/{bucket} collides with a virtual length bucket")
 
         if self.max_train_batches is not None or self.num_validation_sequences is not None:
             assert (
@@ -898,6 +1156,29 @@ class LmDataConfig:
             if any(count <= 0 for count in self.train_holdout_sequences.values()):
                 raise ValueError("train_holdout_sequences counts must be positive")
 
+        if self.prior_context_phases:
+            if not isinstance(self.shuffle, BlockShuffleConfig):
+                raise ValueError("prior_context_phases require a block shuffle")
+            if self.stop_strategy != StopStrategy.RESTART_STRATEGY:
+                raise ValueError("prior_context_phases require the restart stop strategy")
+            if self.max_train_batches is not None or self.num_validation_sequences is not None:
+                raise ValueError(
+                    "prior_context_phases cannot be combined with max_train_batches or num_validation_sequences"
+                )
+            if self.train_holdout_sequences is not None:
+                raise ValueError("prior_context_phases cannot be combined with train_holdout_sequences")
+            if self.experiment_budget != self.target_budget or self.simulated_epoch_pool_fractions is not None:
+                raise ValueError("prior_context_phases cannot be combined with simulated epoching")
+            end_steps = [phase.end_step for phase in self.prior_context_phases]
+            if end_steps != sorted(set(end_steps)) or end_steps[0] <= 0:
+                raise ValueError(f"prior_context_phases must end at increasing positive steps, got {end_steps}")
+
+        if self.mixture_start_step is not None:
+            if self.prior_context_phases:
+                raise ValueError(
+                    "mixture_start_step excludes prior_context_phases, which replay this config's sources"
+                )
+
     @cached_property
     def the_tokenizer(self) -> MarinTokenizer:
         if self.tokenizer == "passthrough":
@@ -920,13 +1201,9 @@ class LmDataConfig:
         return any(w.get(name, 0) > 0 for _, w in weights)
 
     def _cache_for_component(self, name: str, component: DatasetComponent, split: str) -> TreeCache[dict] | None:
-        cache_root = _component_cache_dir(name, component, self.cache_dir)
-        if component.flat_cache:
-            if split != "train":
-                return None
-            cache_path = cache_root
-        else:
-            cache_path = os.path.join(cache_root, split)
+        cache_path = _component_cache_path(name, component, self.cache_dir, split)
+        if cache_path is None:
+            return None
         source = component.source
 
         if source is None:
@@ -1006,6 +1283,7 @@ class LmDataConfig:
                     cache,
                     eos_id=self.the_tokenizer.eos_token_id,
                     block_cross_document_attention=self.block_cross_document_attention,
+                    remainder="pad" if split == "validation" else "drop",
                 )
             if child_datasets:
                 return ConcatDataset(child_datasets)
@@ -1024,6 +1302,7 @@ class LmDataConfig:
                 cache,
                 eos_id=self.the_tokenizer.eos_token_id,
                 block_cross_document_attention=self.block_cross_document_attention,
+                remainder="pad" if split == "validation" else "drop",
             )
 
         if isinstance(component, HierarchicalMixtureDatasetComponent):
@@ -1148,6 +1427,34 @@ class LmDataConfig:
         for name, component in self.components.items():
             if split == "train" and not self._has_nonzero_weight(name):
                 continue
+            if isinstance(component, LengthSkewDatasetComponent):
+                if split != "train":
+                    continue
+                cache = (
+                    caches.get(name) if caches is not None else self._cache_for_component(name, component.child, split)
+                )
+                if cache is None:
+                    raise ValueError(f"No cache available for length-skew component {name}")
+                if not isinstance(component.child.format, TextLmDatasetFormat) or _effective_pack(component.child):
+                    raise ValueError("Length skew requires an unpacked text cache")
+                stats = load_bucket_length_stats(component.stats_path)
+                cell_stats = stats.buckets[component.stats_key]
+                index = LengthBucketIndex(
+                    cache,
+                    component.threshold,
+                    statistics=cell_stats,
+                    chunk_rows=stats.chunk_rows,
+                )
+                for bucket in _length_bucket_weights(component, Pos.size):
+                    token_dataset = LengthBucketTokenSeqDataset(index, Pos.size, bucket=bucket)
+                    datasets[f"{name}/{bucket}"] = CausalLmDataset(
+                        token_dataset,
+                        Pos,
+                        eos_id=self.the_tokenizer.eos_token_id,
+                        block_cross_document_attention=self.block_cross_document_attention,
+                    )
+                continue
+
             dataset = self._build_token_dataset_for_component(name, component, Pos, split=split, caches=caches)
             if dataset is None:
                 continue
@@ -1162,22 +1469,156 @@ class LmDataConfig:
         *,
         key: PRNGKeyArray,
     ) -> AsyncDataset[LmExample]:
+        return NamedLmDataset(self.train_mixture(Pos, batch_schedule, key=key), Pos)
+
+    def train_mixture(
+        self,
+        Pos: Axis,
+        batch_schedule: BatchSchedule,
+        *,
+        key: PRNGKeyArray,
+    ) -> MixtureDataset[GrugLmExample]:
+        """Return the training mixture, with each source's start offset when ``prior_context_phases`` is set."""
         mix_key, shuffle_key = jax.random.split(key)
-        weights = self.train_weights
+        weights = self._training_weights(Pos.size)
         if isinstance(weights, list):
-            weights = rescale_mixture_schedule_for_batch_schedule(weights, batch_schedule)
+            weights = rescale_mixture_schedule_for_batch_schedule(
+                weights, batch_schedule, start_step=self.mixture_start_step or 0
+            )
         initial_batch_size = batch_schedule.batch_size_at_step(0)
-        datasets = self.train_sets(Pos, key=shuffle_key, initial_batch_size=initial_batch_size)
-        mixture = MixtureDataset(
+        datasets, doc_caches = self._train_sets_and_caches(Pos, key=shuffle_key, initial_batch_size=initial_batch_size)
+        start_offsets = (
+            self._prior_context_phase_offsets(datasets, doc_caches, Pos.size, batch_schedule, weights, mix_key)
+            if self.prior_context_phases
+            else None
+        )
+        if start_offsets is not None:
+            logger.info("Context-switch start offsets, in %d-token sequences per source: %s", Pos.size, start_offsets)
+        return MixtureDataset(
             datasets=datasets,
             weights=weights,
             stop_strategy=self.stop_strategy,
             key=mix_key,
             block_size=self.mixture_block_size,
+            start_offsets=start_offsets,
+            first_index=(
+                0
+                if self.mixture_start_step is None
+                else batch_schedule.global_data_offset_by_step(self.mixture_start_step)
+            ),
         )
-        return NamedLmDataset(mixture, Pos)
 
-    def _base_train_sets(self, Pos: Axis) -> dict[str, AsyncDataset[GrugLmExample]]:
+    def _training_weights(self, seq_len: int) -> dict[str, float] | list[tuple[int, dict[str, float]]] | None:
+        bucket_weights = {
+            name: _length_bucket_weights(component, seq_len)
+            for name, component in self.components.items()
+            if isinstance(component, LengthSkewDatasetComponent) and self._has_nonzero_weight(name)
+        }
+        if not bucket_weights:
+            return self.train_weights
+
+        def expand(weights: dict[str, float]) -> dict[str, float]:
+            expanded: dict[str, float] = {}
+            for name, weight in weights.items():
+                if name in bucket_weights:
+                    expanded.update(
+                        {f"{name}/{bucket}": weight * share for bucket, share in bucket_weights[name].items()}
+                    )
+                else:
+                    expanded[name] = weight
+            return expanded
+
+        weights = self.train_weights
+        if isinstance(weights, list):
+            return [(step, expand(stage)) for step, stage in weights]
+        assert weights is not None
+        return expand(weights)
+
+    def _prior_context_phase_offsets(
+        self,
+        datasets: Mapping[str, AsyncDataset[GrugLmExample]],
+        doc_caches: Mapping[str, TreeCache[dict]],
+        seq_len: int,
+        batch_schedule: BatchSchedule,
+        weights: dict[str, float] | list[tuple[int, dict[str, float]]] | None,
+        mix_key: PRNGKeyArray,
+    ) -> dict[str, int]:
+        window_tokens = self._context_phase_window_tokens(datasets, seq_len)
+        token_counts = {
+            name: blocking_wait(doc_caches[name].async_flat_field_length("input_ids")) for name in datasets
+        }
+        if weights is None:
+            raise ValueError("prior_context_phases require train_weights")
+        current_weights = [(0, weights)] if isinstance(weights, dict) else weights
+        phases = [
+            ContextPhase(
+                start_step=0 if i == 0 else self.prior_context_phases[i - 1].end_step,
+                seq_len=phase.seq_len,
+                batch_schedule=BatchSchedule(phase.batch_size),
+                weights=rescale_mixture_schedule_for_batch_schedule(
+                    phase.train_weights, BatchSchedule(phase.batch_size)
+                ),
+            )
+            for i, phase in enumerate(self.prior_context_phases)
+        ]
+        phases.append(
+            ContextPhase(
+                start_step=self.prior_context_phases[-1].end_step,
+                seq_len=seq_len,
+                batch_schedule=batch_schedule,
+                weights=current_weights,
+            )
+        )
+        return skip_to_window_offsets(
+            datasets=datasets,
+            token_counts=token_counts,
+            phases=phases,
+            block_size=self.mixture_block_size,
+            window_tokens=window_tokens,
+            key=mix_key,
+        )
+
+    def _context_phase_window_tokens(self, datasets: Mapping[str, AsyncDataset[GrugLmExample]], seq_len: int) -> int:
+        """Return the shuffle window size in tokens after checking that every phase can continue the reads."""
+        shuffle = self.shuffle
+        assert isinstance(shuffle, BlockShuffleConfig)
+        block_tokens = shuffle.io_block_size * seq_len
+        for phase in self.prior_context_phases:
+            same_blocks = phase.shuffle.io_block_size * phase.seq_len == block_tokens
+            if not same_blocks or (phase.shuffle.window_blocks, phase.shuffle.perm_type) != (
+                shuffle.window_blocks,
+                shuffle.perm_type,
+            ):
+                raise ValueError(f"Context phase {phase} must shuffle the same token-sized blocks and windows")
+        for name in datasets:
+            component = self.components[name]
+            if (
+                not isinstance(component, DatasetComponent)
+                or not isinstance(component.format, TextLmDatasetFormat)
+                or _effective_pack(component)
+            ):
+                raise ValueError(f"prior_context_phases need unpacked text-stream components; {name} is not one")
+        return block_tokens * shuffle.window_blocks
+
+    def train_sets(
+        self,
+        Pos: Axis,
+        *,
+        initial_batch_size: int | None = None,
+        key: PRNGKeyArray,
+    ) -> Mapping[str, AsyncDataset[GrugLmExample]]:
+        """Return shuffled sources, which can include multiple buckets per component.
+
+        Use ``train_mixture`` to combine these sources with their resolved sampling weights.
+        """
+        if self.prior_context_phases:
+            raise ValueError(
+                "prior_context_phases need per-source start offsets; build training data with train_mixture"
+            )
+        datasets, _ = self._train_sets_and_caches(Pos, initial_batch_size=initial_batch_size, key=key)
+        return datasets
+
+    def _base_train_sets(self, Pos: Axis) -> tuple[dict[str, AsyncDataset[GrugLmExample]], dict[str, TreeCache[dict]]]:
         doc_caches = None if self._has_hierarchical_components() else self.build_caches("train")
         datasets = self.build_token_datasets(doc_caches, Pos, split="train")
 
@@ -1188,7 +1629,7 @@ class LmDataConfig:
                         ds, self.num_validation_sequences[name], shuffle=self.shuffle_before_trainval_split
                     )
                     datasets[name] = train_ds
-        return datasets
+        return datasets, doc_caches or {}
 
     def _split_train_holdout_sets(
         self,
@@ -1214,17 +1655,19 @@ class LmDataConfig:
 
     def holdout_sets(self, Pos: Axis) -> Mapping[str, AsyncDataset[GrugLmExample]]:
         """Return the frozen training holdouts before support selection or run-order shuffling."""
-        _, holdouts = self._split_train_holdout_sets(self._base_train_sets(Pos))
+        datasets, _ = self._base_train_sets(Pos)
+        _, holdouts = self._split_train_holdout_sets(datasets)
         return holdouts
 
-    def train_sets(
+    def _train_sets_and_caches(
         self,
         Pos: Axis,
         *,
         initial_batch_size: int | None = None,
         key: PRNGKeyArray,
-    ) -> Mapping[str, AsyncDataset[GrugLmExample]]:
-        datasets, _ = self._split_train_holdout_sets(self._base_train_sets(Pos))
+    ) -> tuple[dict[str, AsyncDataset[GrugLmExample]], dict[str, TreeCache[dict]]]:
+        datasets, doc_caches = self._base_train_sets(Pos)
+        datasets, _ = self._split_train_holdout_sets(datasets)
 
         if key is None:
             key = jax.random.PRNGKey(0)
@@ -1331,7 +1774,7 @@ class LmDataConfig:
         if shuffle_cfg and self.max_train_batches_subset_seed is not None:
             datasets = shuffle_train_sets(datasets)
 
-        return datasets
+        return datasets, doc_caches
 
     def _validation_datasets_unwrapped(self, Pos: Axis) -> dict[str, AsyncDataset[GrugLmExample]]:
         doc_caches = None if self._has_hierarchical_components() else self.build_caches("validation")
@@ -1372,6 +1815,10 @@ class LmDataConfig:
                     "Build datasets directly instead of calling build_caches()."
                 )
 
+            if isinstance(component, LengthSkewDatasetComponent):
+                if split == "train":
+                    items.append((name, component.child))
+                continue
             if not isinstance(component, DatasetComponent):
                 raise ValueError(f"Unsupported component type for {name}: {type(component)}")
             items.append((name, component))
@@ -1425,6 +1872,8 @@ class LmDataConfig:
             return {}
 
         catalog = self._loaded_cache_catalog
+        # Materialize the tokenizer once before concurrent cache reads use it.
+        tokenizer = self.the_tokenizer
 
         # Loads are pure GCS metadata reads and parallelize cleanly. Builds may
         # enter `_distributed_build_cache`, which uses unidentified jax
@@ -1447,7 +1896,7 @@ class LmDataConfig:
                     entry.cache_dir,
                     entry.ledger,
                     component.format,
-                    self.the_tokenizer,
+                    tokenizer,
                     self.enforce_eos,
                 )
                 return name, cache, None
@@ -1459,7 +1908,7 @@ class LmDataConfig:
 
             if source is None:
                 try:
-                    cache = load_lm_dataset_cache(cache_path, component.format, self.the_tokenizer, self.enforce_eos)
+                    cache = load_lm_dataset_cache(cache_path, component.format, tokenizer, self.enforce_eos)
                 except FileNotFoundError:
                     raise ValueError(f"No source and no cache found for component {name} split {split}")
                 return name, cache, None
@@ -1471,23 +1920,18 @@ class LmDataConfig:
                 if not cache_exists:
                     logger.warning(f"No source for {name} in {split} split and no cache at {cache_path}, skipping")
                     return name, None, None
-                cache = load_lm_dataset_cache(cache_path, component.format, self.the_tokenizer, self.enforce_eos)
+                cache = load_lm_dataset_cache(cache_path, component.format, tokenizer, self.enforce_eos)
                 return name, cache, None
 
             if not self.auto_build_caches:
                 if not cache_exists:
                     raise FileNotFoundError(f"Cache not found at {cache_path} and auto_build_caches is disabled")
-                cache = load_lm_dataset_cache(cache_path, component.format, self.the_tokenizer, self.enforce_eos)
+                cache = load_lm_dataset_cache(cache_path, component.format, tokenizer, self.enforce_eos)
                 return name, cache, None
 
             if cache_exists:
                 try:
-                    cache = load_lm_dataset_cache(
-                        cache_path,
-                        component.format,
-                        self.the_tokenizer,
-                        self.enforce_eos,
-                    )
+                    cache = load_lm_dataset_cache(cache_path, component.format, tokenizer, self.enforce_eos)
                     return name, cache, None
                 except FileNotFoundError:
                     logger.warning(
@@ -1524,7 +1968,7 @@ class LmDataConfig:
 
         for name, (cache_path, shard_source, fmt) in to_build:
             caches[name] = build_lm_dataset_cache(
-                cache_path, shard_source, fmt, self.the_tokenizer, self.cache_options, self.enforce_eos
+                cache_path, shard_source, fmt, tokenizer, self.cache_options, self.enforce_eos
             )
         return caches
 
@@ -1536,13 +1980,17 @@ class LmDataConfig:
                 sources[name] = comp.source
         return sources
 
-    def tagged_eval_sets(self, Pos: Axis) -> list[tuple[AsyncDataset[LmExample], list[str]]]:
-        eval_sets = self.validation_sets(Pos)
+    def raw_tagged_eval_sets(self, Pos: Axis) -> list[tuple[AsyncDataset[GrugLmExample], list[str]]]:
+        """Return validation examples with component tags and dataset names."""
+        eval_sets = self._validation_datasets_unwrapped(Pos)
         tagged = []
         for name, ds in eval_sets.items():
             tags = (self.components[name].tags or []) + [name]
             tagged.append((ds, tags))
         return tagged
+
+    def tagged_eval_sets(self, Pos: Axis) -> list[tuple[AsyncDataset[LmExample], list[str]]]:
+        return [(NamedLmDataset(ds, Pos), tags) for ds, tags in self.raw_tagged_eval_sets(Pos)]
 
 
 LMMixtureDatasetConfig: TypeAlias = LmDataConfig
@@ -1586,6 +2034,7 @@ def count_corpus_sizes(
             cache,
             eos_id=None,
             block_cross_document_attention=config.block_cross_document_attention,
+            remainder="drop",
         )
         train_seqs = len(train_set.as_sync_dataset())
         stats[f"{metric_prefix}total_seqs"] = train_seqs
@@ -1615,6 +2064,7 @@ def count_corpus_sizes(
             cache,
             eos_id=None,
             block_cross_document_attention=config.block_cross_document_attention,
+            remainder="pad",
         )
         stats[f"{metric_prefix}total_seqs"] = len(validation_set.as_sync_dataset())
 

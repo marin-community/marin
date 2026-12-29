@@ -9,14 +9,17 @@ from dataclasses import replace
 import pulumi
 import pytest
 import yaml
+from pulumi.output import Unknown
 from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
 
 from infra.loom.infrastructure import (
     ROOT,
     DeploymentConfig,
     GitHubFederationConfig,
+    OAuthClientConfig,
     ProfileConfig,
     RemoteMcpConfig,
+    WatchConfig,
     WorkloadIdentityConfig,
     _deployment_manifest,
     _deployment_profiles,
@@ -50,6 +53,17 @@ class RecordingMocks(Mocks):
             outputs["email"] = f"{args.args['accountId']}@example.iam.gserviceaccount.com"
             outputs["uniqueId"] = "99887766554433221100"
         return outputs, []
+
+
+class SkippedPreviewBuildMocks(RecordingMocks):
+    """docker-build reports the bare tag as its ref when a preview skips the build."""
+
+    def new_resource(self, args: MockResourceArgs):
+        resource_id, outputs = super().new_resource(args)
+        if args.typ == "docker-build:index:Image":
+            outputs["ref"] = outputs["tags"][0]
+            del outputs["digest"]
+        return resource_id, outputs
 
 
 def deployment_config() -> DeploymentConfig:
@@ -166,35 +180,6 @@ def test_fork_ferry_workflow_stays_within_loom_profile_capacity() -> None:
     assert len(units) <= max_concurrent
 
 
-def test_loom_pr_review_launcher_starts_one_bounded_review_session() -> None:
-    workflow_path = ROOT.parent.parent / ".github/workflows/ops-loom-review.yaml"
-    workflow = yaml.safe_load(workflow_path.read_text())
-    stack = yaml.safe_load((ROOT / "Pulumi.marin-loom.yaml").read_text())
-    trigger = workflow.get("on", workflow.get(True))
-    job = workflow["jobs"]["review"]
-
-    assert set(trigger) == {"pull_request_target"}
-    assert job["permissions"] == {"contents": "read", "id-token": "write"}
-    checkout, author, launch = job["steps"]
-    assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"]["ref"] == "main"
-    assert set(checkout["with"]["sparse-checkout"].split()) == {
-        ".github/actions/launch-loom-run",
-        ".github/actions/check-write-access",
-    }
-    assert author["uses"] == "./.github/actions/check-write-access"
-    assert launch["if"] == "steps.author.outputs.allowed == 'true'"
-    assert launch["uses"] == "./.github/actions/launch-loom-run"
-    assert "head.repo.full_name == github.repository" in job["if"]
-    assert "strategy" not in job
-    assert launch["with"]["idempotency-key"] == (
-        "pr-review:${{ github.event.pull_request.number }}:${{ github.event.pull_request.head.sha }}"
-    )
-
-    review_profile = stack["config"]["marin-loom:profiles"]["pr-review"]
-    assert 0 < review_profile["idleArchiveSeconds"] <= 900
-
-
 def test_loom_launch_action_uses_registered_automation_endpoint() -> None:
     action_path = ROOT.parent.parent / ".github/actions/launch-loom-run/action.yaml"
     action = yaml.safe_load(action_path.read_text())
@@ -241,6 +226,7 @@ def test_profile_manifest_renders_github_repositories_and_secret_references() ->
                 "ops",
                 {
                     "agent": "codex",
+                    "docArtifact": "doc",
                     "githubRepositories": ["marin-community/marin", "marin-community/vllm"],
                     "mcpAccess": {"mode": "all", "groups": []},
                     "env": {"OPS_TOKEN": {"secretRef": "projects/example/secrets/ops-token/versions/7"}},
@@ -248,6 +234,7 @@ def test_profile_manifest_renders_github_repositories_and_secret_references() ->
             ),
         )
     )
+    assert profiles[0]["profile"]["doc_artifact"] == "doc"
     assert profiles[0]["profile"]["github_repositories"] == [
         "marin-community/marin",
         "marin-community/vllm",
@@ -312,6 +299,37 @@ def test_remote_mcp_rejects_unsafe_or_ambiguous_configuration(override: dict[str
 
     with pytest.raises(ValueError, match="remote MCP"):
         RemoteMcpConfig.parse(value)
+
+
+def test_oauth_clients_render_in_stable_order_as_public_declarations() -> None:
+    clients = (
+        OAuthClientConfig.parse("zeta", {"name": " Zeta ", "redirectUris": ["http://[::1]/callback"]}),
+        OAuthClientConfig.parse("alpha", {"name": "Alpha", "redirectUris": ["https://alpha.example/callback"]}),
+    )
+    manifest = json.loads(_deployment_manifest(replace(deployment_config(), oauth_clients=clients), [], []))
+
+    assert manifest["oauth_clients"] == [
+        {"client_id": "alpha", "name": "Alpha", "redirect_uris": ["https://alpha.example/callback"]},
+        {"client_id": "zeta", "name": "Zeta", "redirect_uris": ["http://[::1]/callback"]},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("client_id", "override"),
+    [
+        ("claude ai", {}),
+        ("claude-ai", {"name": " "}),
+        ("claude-ai", {"redirectUris": []}),
+        ("claude-ai", {"redirectUris": ["http://claude.ai/api/mcp/auth_callback"]}),
+        ("claude-ai", {"redirectUris": ["https://claude.ai/api/mcp/auth_callback#fragment"]}),
+    ],
+)
+def test_oauth_client_rejects_unstable_ids_and_unsafe_redirects(client_id: str, override: dict[str, object]) -> None:
+    value: dict[str, object] = {"name": "claude.ai", "redirectUris": ["https://claude.ai/api/mcp/auth_callback"]}
+    value.update(override)
+
+    with pytest.raises(ValueError, match="OAuth client"):
+        OAuthClientConfig.parse(client_id, value)
 
 
 @pulumi.runtime.test
@@ -429,6 +447,19 @@ def test_release_rollout_pins_metadata_to_the_built_image_digest():
 
 
 @pulumi.runtime.test
+def test_preview_without_a_built_image_leaves_the_vm_image_unknown():
+    # Regression: with the Loom commit unchanged, preview raised on the bare tag.
+    mocks = SkippedPreviewBuildMocks()
+    pulumi.runtime.set_mocks(mocks, project="marin-loom", stack="test", preview=True)
+    infrastructure = create_infrastructure(deployment_config())
+
+    def check(_: object) -> None:
+        assert isinstance(by_name(mocks, "loom").inputs["metadata"]["loom-image"], Unknown)
+
+    return infrastructure.activation.id.apply(check)
+
+
+@pulumi.runtime.test
 def test_profiles_and_workloads_render_to_vm_metadata():
     mocks = RecordingMocks()
     pulumi.runtime.set_mocks(mocks, project="marin-loom", stack="test", preview=False)
@@ -472,3 +503,82 @@ def test_existing_service_account_can_be_bound_to_a_workload_profile():
         assert mapping["profiles"] == ["ops"]
 
     return infrastructure.instance.id.apply(check)
+
+
+@pulumi.runtime.test
+def test_profiles_sharing_a_secret_adopt_it_once():
+    base = deployment_config()
+    shared = (
+        ProfileConfig.parse(
+            name,
+            {
+                "agent": "codex",
+                "env": {"CLAUDE_CODE_OAUTH_TOKEN": {"secretRef": f"projects/example/secrets/claude/{version}"}},
+            },
+        )
+        for name, version in (("review", "versions/latest"), ("pm", "versions/2"))
+    )
+    mocks = RecordingMocks()
+    pulumi.runtime.set_mocks(mocks, project="marin-loom", stack="test", preview=False)
+    infrastructure = create_infrastructure(replace(base, profiles=(*base.profiles, *shared)))
+
+    def check(_: object) -> None:
+        adopted = sorted(
+            (resource.inputs["secretId"], resource.resource_id)
+            for resource in mocks.resources
+            if resource.typ == "gcp:secretmanager/secret:Secret" and resource.name != "loom-dotenv"
+        )
+        assert adopted == [
+            ("claude", "projects/example/secrets/claude"),
+            ("ops-kubeconfig", "projects/example/secrets/ops-kubeconfig"),
+        ]
+
+    return infrastructure.instance.id.apply(check)
+
+
+def test_agent_watch_manifest_and_profile_reference() -> None:
+    watch = WatchConfig.parse(
+        "daily",
+        {
+            "cron": "0 9 * * 1-5",
+            "timezone": "America/Los_Angeles",
+            "profile": "ops",
+            "repo": "marin-community/marin",
+            "promptFile": "watches/weekday-job-check.md",
+            "slackChannels": ["C12345"],
+        },
+    )
+    config = replace(deployment_config(), watches=(watch,))
+    manifest = json.loads(_deployment_manifest(config, [], []))
+    assert manifest["watches"][0]["agent"]["slack_channels"] == ["C12345"]
+    assert manifest["watches"][0]["agent"]["prompt"] == (ROOT / "watches/weekday-job-check.md").read_text().strip()
+    assert manifest["watches"][0]["enabled"] is False
+    with pytest.raises(ValueError, match="unknown profile"):
+        replace(config, profiles=(), workloads=())
+
+
+def test_agent_watch_prompt_file_cannot_escape_configuration_root() -> None:
+    value = {
+        "cron": "0 9 * * *",
+        "profile": "ops",
+        "repo": "marin-community/marin",
+        "promptFile": "../pulumi.md",
+    }
+    with pytest.raises(ValueError):
+        WatchConfig.parse("daily", value)
+
+
+def test_script_watch_manifest_uses_program_without_an_agent() -> None:
+    watch = WatchConfig.parse(
+        "merge-check",
+        {"every": "30m", "program": "builtin:archive-merged", "params": {"archive": False}, "runTimeoutSeconds": 60},
+    )
+    config = replace(deployment_config(), watches=(watch,))
+    manifest = json.loads(_deployment_manifest(config, [], []))
+    declared = manifest["watches"][0]
+    assert "agent" not in declared
+    assert declared["program"] == "builtin:archive-merged"
+    assert declared["params"] == {"archive": False}
+    assert declared["run_timeout_secs"] == 60
+    with pytest.raises(ValueError, match="agent fields"):
+        WatchConfig.parse("merge-check", {"every": "30m", "program": "builtin:archive-merged", "prompt": "Check merges"})

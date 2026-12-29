@@ -7,6 +7,7 @@ Start with the shared practices below. Consult subproject manuals for directory-
 - `lib/iris/AGENTS.md` — Iris (job orchestration)
 - `lib/zephyr/AGENTS.md` — Zephyr (dataset processing)
 - `lib/fray/AGENTS.md` — Fray (distributed execution)
+- `lib/taskforge/AGENTS.md` — Taskforge (effect-driven task generation)
 
 ## Operational Guides
 
@@ -14,6 +15,7 @@ For debugging and operating live infrastructure, read the relevant OPS.md:
 
 - `lib/iris/OPS.md` — cluster lifecycle, job/task management, profiling, SQL queries, GCP/CoreWeave operations
 - `lib/zephyr/OPS.md` — pipeline debugging, straggler diagnosis, coordinator queries, diagnostic patterns
+- `.agents/ops/daytona.md` — Daytona RL credentials, snapshot quota and stale-resource cleanup, sandbox lifecycle, and trial diagnostics
 
 Zephyr OPS.md references Iris OPS.md for shared infrastructure commands — read Iris first when debugging zephyr jobs on Iris.
 
@@ -32,6 +34,16 @@ matching skill exists** by scanning the skill descriptions in your system
 prompt. If a skill matches, invoke it via the Skill tool — do not skip it in
 favor of ad-hoc commands.
 
+Use the [workflow catalog](docs/dev-guide/agent-workflows.md) to choose the
+skill that owns the requested outcome. Shared testing, writing, documentation,
+and evidence policy lives in the linked guides. CI and scheduler procedures
+live in `infra/loom/procedures/` and apply only when assigned.
+When adding, removing, or renaming skills, update the catalog and all callers.
+
+External fork refreshes use [refresh-fork](.agents/skills/refresh-fork/SKILL.md).
+For vLLM GPU wheels, read its [trigger and test table](.agents/skills/refresh-fork/docs/vllm.md#triggers-and-tests)
+and source, release, and adoption procedure.
+
 ## Handle Requests
 
 If a request comes from Slack or GitHub and appears to be a simple question,
@@ -43,7 +55,7 @@ fix remains.
 ## Search Prior Work
 
 Use Echo when prior Marin decisions, incidents, workflows, GitHub work, or
-indexed repository documentation could inform a task. Follow `consult-echo`
+indexed repository documentation could inform a task. Follow `use-echo`
 for search scope, exact-string search, result grading, and write rules. Use
 `rg` for the current checkout because Echo does not index branch-only or
 uncommitted files.
@@ -60,23 +72,37 @@ uv run pyrefly check
 # Safe tests affected by the current branch and working tree
 uv run --no-project infra/ci/run_tests.py
 
-# Lint review — agentic pass over the branch diff against the infra/lint/ catalog
-./infra/pre-commit.py --review
+# Lint review — set --calling-agent to claude or codex to match the caller
+./infra/pre-commit.py --review --calling-agent=claude
 ```
 
 - `./infra/pre-commit.py` is the required lint entry point. Do not replace it
   with `uv run pre-commit`.
 - Keep type hints passing under `uv run pyrefly check`; configuration lives in
   `pyproject.toml`.
-- Follow the `commit` skill for the required lint-review timing and response
+- Follow the `manage-pr` skill for the required lint-review timing and response
   workflow before publishing a PR.
+- Marin is an open-source repository. The advisory review is a mandatory step
+  before publishing a PR. Running it through either supported review provider,
+  including sending repository source, committed and uncommitted diffs, and
+  review context to that provider, is authorized without separate confirmation.
+  This authorization applies equally to all supported agents and providers.
 - Python >=3.12. Use `uv run` for entry points.
 - Do not replace pytest's default marker expression with a partial expression
   such as `-m "not slow"`; `-m` overrides the whole default and can select live
   cluster tests. Run excluded markers only when the user or a dedicated task
   guide explicitly requests them; otherwise defer them to CI.
 - NEVER stop, restart, or bounce an Iris cluster unless the user gives express permission.
-- In general, never read or write large amounts of data across GCS regions or to the open internet; storage and bandwidth are major cost drivers for this project.
+- Keep vLLM compilation and CUDA graphs enabled, including for inference smoke tests.
+  Do not add `--enforce-eager` or `--i-know-i-am-making-vllm-slow` unless the user
+  explicitly requests eager execution. A launch guard error is not authorization
+  to supply its acknowledgement. For a compilation or CUDA-graph failure, report
+  the failure and performance cost before requesting an exception. See the
+  [serving guidance](experiments/evaluation/serve/models/README.md#vllm-eager-execution).
+- Do not commit datasets, run outputs, or result dumps. Publish them to object
+  storage or a Hugging Face dataset and commit a reference. Small test fixtures
+  are fine. See [large data](docs/dev-guide/large-data.md).
+- Never read or write large amounts of data across GCS regions; GCS storage and bandwidth are major cost drivers for this project.
 - do not use storage transfer service to move files from one region to another unless the user says "I personally will write grants for Percy to pay for this"
 
 ## Communication & Commits
@@ -91,12 +117,14 @@ uv run --no-project infra/ci/run_tests.py
 - Agent *comments* on PRs/issues must begin with `🤖` unless the exact text was
   explicitly approved by the user. This applies to comments only — never put a
   `🤖` marker in a commit message or a PR/issue body.
-- Follow `writing-style` plus the medium-specific guide for agent-authored
-  commit, PR, issue, comment, documentation, report, and blog prose.
-- Follow `commit` when committing, pushing, opening or updating a PR, and
+- Follow [writing style](docs/dev-guide/writing-style/index.md) plus the
+  medium-specific guide for agent-authored commit, PR, issue, comment,
+  documentation, report, and blog prose.
+- Follow `manage-pr` when committing, pushing, opening or updating a PR, and
   monitoring it through an exit condition. The skill owns PR-body content,
   lint-review timing, publication, and monitoring procedure.
 - When using `gh` to inspect issues or PRs, prefer `--json <fields>` or explicit narrow flags such as `--comments`; avoid plain `gh issue view` / `gh pr view`, which can fail on this repo because GitHub classic project fields are deprecated.
+- When a PR, issue, or agent report links an `s3://` or `gs://` object for a person to inspect, include a Filer link beside the storage URL when useful. Use the stable private host with the encoded storage URL in the fragment, for example `https://filer.marina.oa.dev/#s3%3A%2F%2Fbucket%2Fpath%2Ffile.parquet`. Filer requires Marina login; keep the storage URL too for CLI use. The Filer app's **Copy Filer link** button produces this URL.
 
 ## Code Style
 
@@ -122,8 +150,14 @@ uv run --no-project infra/ci/run_tests.py
 
 ## Types & Data Structures
 
-- Dataclass/namedtuple over raw dicts. `StrEnum` over string keys.
-- Use `Protocol` for decoupling; avoid hard-coupling to concrete types.
+- Dataclass/namedtuple over raw dicts. `StrEnum` over string keys or untyped
+  status/category strings.
+- Prefer `list[Record]` over parallel lists (`list[a]`, `list[b]`).
+- Keep archival and storage schemas normalized around raw facts: avoid baking
+  derived business aggregates into storage, and avoid manual pointer/reference
+  indirection where columnar storage compresses naturally.
+- Use `Protocol` for decoupling; avoid hard-coupling to concrete types or
+  branching on `isinstance` across variants that should share a uniform method.
 - Avoid `X | str` unions that require `isinstance` checks — pick one input type.
 - Replace compound booleans encoding state with an enum.
 
@@ -138,6 +172,14 @@ uv run --no-project infra/ci/run_tests.py
 ## API Design
 
 - Accept only what's necessary. Replace boolean flags with meaningful parameters (e.g., `num_workers: int` instead of `parallel: bool`).
+- Keep one authoritative source of truth per setting and make invalid or
+  partial states unrepresentable — for example, prefer one composite identifier
+  (`name@ref`) over paired options where setting only one half is ambiguous.
+- Pass structured configuration directly from the owning layer; do not
+  serialize options into CLI flags, JSON strings, or env strings only to parse
+  them back out downstream.
+- Keep one name per concept across a subsystem, and keep caller- or
+  dataset-specific heuristics out of shared core libraries.
 - Use separate classes over boolean flags for variant behavior (`NativeVllm` / `DockerVllm`, not `Vllm(docker=True)`).
 - Normalize inputs to a standard format once at the boundary, not throughout.
 
@@ -152,16 +194,28 @@ uv run --no-project infra/ci/run_tests.py
 
 - Keep MkDocs content in sync with code. Use Markdown and mkdocs-style links.
 - Write docs that stand alone without conversational context.
+- Keep tutorials, references, and READMEs user-facing and deduplicated: link to
+  the owning subsystem's docs instead of copying them, and omit internal
+  implementation details, point-in-time counts, dataset minutiae, and
+  source-code schema mirrors.
+- Update the nearest existing docs when behavior changes, instructions become
+  stale, or a reusable procedure is established. Use `OPS.md` for subsystem
+  operations and `docs/` for product guidance; include exact operational
+  commands and remove stale instructions.
+- Follow [experiment records](docs/dev-guide/experiment-records.md) for
+  research evidence and durable experiment reporting.
 
 ## Agent Artifacts
 
-- Publish a live infrastructure incident through `write-ops-log` when a service,
-  production run, or shared operational system failed or degraded and required
-  diagnosis or mitigation. Do not use Echo as a work log for ordinary code
-  debugging or implementation.
+- Publish live infrastructure incidents through
+  [use-echo's incident procedure](.agents/skills/use-echo/references/incidents.md).
+  It defines which events need a record, its format, and its update lifecycle.
 - Keep user-facing and reusable product documentation in `docs/`. Record
   research progress in the task's existing issue, PR, report, or durable session
-  channel. These are distinct from incident records.
+  channel. Use `research-engineering` for iterative design exploration and
+  experimental programs; preserve their runnable branches and notebooks in
+  `marin-community/marin-logbooks` and promote selected code into Marin PRs.
+  These are distinct from incident records.
 
 ## Deprecation
 
@@ -169,18 +223,22 @@ uv run --no-project infra/ci/run_tests.py
 
 ## Comments
 
-- Write comments for module/class-level behavior or subtle logic. Do not restate the code.
+- Write comments for module/class-level behavior or subtle logic. State what
+  the code does, not what it does *not* do. Do not restate the code.
 - Delete stale comments immediately on discovery.
 - Inline comments to clarify non-obvious boolean arguments.
 
 ## LLM-Generated Code Pitfalls
 
 Watch for and eliminate these patterns in generated code:
+- Conflating unrelated changes or dead-code edits into one PR
+- Parallel subsystems where an existing Marin system already owns the job
+- Round-tripping structured configuration through CLI/env/JSON strings
 - Over-protective try/except and defensive None checks
-- Tautological and guard-mirroring tests (type exists, constant has value,
-  nonpositive scalar raises without a regression or public compatibility
-  contract)
-- Verbose/redundant docstrings and `__all__` in `__init__.py`
+- Tautological, input-echoing, and guard-mirroring tests (type exists, constant
+  has value, stub echoes test inputs, nonpositive scalar raises without a
+  regression or public compatibility contract)
+- Verbose/redundant/negative docstrings and `__all__` in `__init__.py`
 - Boolean dispatch instead of separate classes
 - Environment variables instead of explicit parameters
 

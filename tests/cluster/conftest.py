@@ -11,8 +11,8 @@ are the ``requires_cluster`` Iris smokes in ``lib/iris``).
 
 Authentication uses whatever credential is ambient: a cached desktop login,
 ``$MARIN_CLUSTER_TOKEN``, or a service account (GCE metadata, a key, or an
-impersonating ADC such as the CI ``IRIS_CI_GCP_SA_KEY``). When no credential can
-reach the cluster the fixtures skip rather than error:
+impersonating ADC). Operators run these tests from their own Iris environment.
+The fixtures skip when no credential can reach the cluster:
 
 - CoreWeave (kube-fronted): opening the client loads the kubeconfig and raises
   ``ConfigException`` when it is absent.
@@ -23,6 +23,7 @@ reach the cluster the fixtures skip rather than error:
 
 import contextlib
 import dataclasses
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -34,10 +35,11 @@ from fray.iris_backend import FrayIrisClient
 from fray.types import JobRequest, JobStatus
 from iris.cli.connect import connect_controller
 from iris.client.client import IrisClient
+from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import JobName
-from iris.rpc import job_pb2
+from iris.resources.state import TaskState
 from iris.test_util import wait_for_condition
-from rigging.auth import IapCredentialsUnavailable
+from rigging.auth import CfAccessLoginRequired, IapCredentialsUnavailable
 from rigging.filesystem.cluster_config import load_cluster_config, use_data_config
 from rigging.timing import Duration
 
@@ -54,9 +56,9 @@ except ImportError:
 # With kubernetes installed a missing kubeconfig raises ConfigException; without it, reaching a
 # kube-fronted cluster raises ModuleNotFoundError instead, which is equally "unreachable" -> skip.
 _MISSING_CREDENTIAL_ERRORS: tuple[type[BaseException], ...] = (
-    (IapCredentialsUnavailable, _KubeConfigException)
+    (IapCredentialsUnavailable, CfAccessLoginRequired, _KubeConfigException)
     if _KubeConfigException is not None
-    else (IapCredentialsUnavailable, ModuleNotFoundError)
+    else (IapCredentialsUnavailable, CfAccessLoginRequired, ModuleNotFoundError)
 )
 
 # tests/cluster/conftest.py -> repo root is two parents up.
@@ -84,13 +86,24 @@ def open_cluster_client(cluster_name: str) -> Iterator[IrisClient]:
     Resolves the cluster config and credentials, verifies a credential is available (see the
     module docstring), then yields a connected client bundling ``MARIN_ROOT`` as the job workspace.
     """
+    info = get_job_info()
+    if info is not None and cluster_name == MARIN_TPU_CLUSTER:
+        # Nested pytest must act as its task owner, not the worker's IAP identity.
+        with IrisClient.in_cluster(info.controller_address, workspace=MARIN_ROOT, bundle_id=info.bundle_id) as client:
+            yield client
+        return
     with contextlib.ExitStack() as stack:
         try:
             endpoint = stack.enter_context(connect_controller(cluster_name=cluster_name))
-            # Mint the IAP edge token now so a credential-less environment skips here rather than
-            # erroring at submit time. No-op for kube-fronted clusters, which carry no IAP provider.
+            # Mint the edge token now so a credential-less environment skips here rather than
+            # erroring at submit time. No-op for kube-fronted clusters or CF Access service tokens.
             if endpoint.credentials.iap_provider is not None:
                 endpoint.credentials.iap_provider.get_token()
+            elif (
+                endpoint.credentials.cf_access_service_token is None
+                and endpoint.credentials.cf_access_provider is not None
+            ):
+                endpoint.credentials.cf_access_provider.get_token()
         except _MISSING_CREDENTIAL_ERRORS as exc:
             pytest.skip(f"Marin cluster {cluster_name!r} unavailable (no credentials): {exc}")
         client = stack.enter_context(
@@ -100,15 +113,22 @@ def open_cluster_client(cluster_name: str) -> Iterator[IrisClient]:
 
 
 @pytest.fixture
-def iris_client() -> Iterator[IrisClient]:
+def _standing_cluster_client() -> Iterator[IrisClient]:
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        pytest.skip("Standing-cluster qualification requires an operator's Iris environment")
+    with open_cluster_client(MARIN_TPU_CLUSTER) as client:
+        yield client
+
+
+@pytest.fixture
+def iris_client(_standing_cluster_client: IrisClient) -> Iterator[IrisClient]:
     """The standing ``marin`` TPU cluster, also installed as the current Fray client.
 
     ``StepRunner`` smokes (evalchemy, SFT) submit through Fray's ``current_client()``; binding it
     here routes their jobs to the ``marin`` controller.
     """
-    with open_cluster_client(MARIN_TPU_CLUSTER) as client:
-        with set_current_client(FrayIrisClient.from_iris_client(client)):
-            yield client
+    with set_current_client(FrayIrisClient.from_iris_client(_standing_cluster_client)):
+        yield _standing_cluster_client
 
 
 @pytest.fixture
@@ -128,7 +148,7 @@ def smoke_region() -> Iterator[str]:
 
 
 @pytest.fixture
-def marin_gpu_client() -> Iterator[IrisClient]:
+def marin_gpu_client(_standing_cluster_client: IrisClient) -> IrisClient:
     """The IAP-fronted marin hub for the GPU vLLM e2es.
 
     The H100s live on the CoreWeave peer, but its controller is only reachable by a kubectl
@@ -136,8 +156,7 @@ def marin_gpu_client() -> Iterator[IrisClient]:
     set ``target_cluster=MARIN_GPU_CLUSTER`` on each H100 job, so the marin controller federates the
     work to CoreWeave without a direct tunnel.
     """
-    with open_cluster_client(MARIN_TPU_CLUSTER) as client:
-        yield client
+    return _standing_cluster_client
 
 
 def _task_left_queue(client: IrisClient, task_id: JobName) -> bool:
@@ -154,9 +173,9 @@ def _task_left_queue(client: IrisClient, task_id: JobName) -> bool:
             return False
         raise
     return state not in (
-        job_pb2.TASK_STATE_PENDING,
-        job_pb2.TASK_STATE_ASSIGNED,
-        job_pb2.TASK_STATE_BUILDING,
+        TaskState.PENDING,
+        TaskState.ASSIGNED,
+        TaskState.BUILDING,
     )
 
 

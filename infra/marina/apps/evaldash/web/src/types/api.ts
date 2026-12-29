@@ -8,6 +8,8 @@ export const RUN_STATUS = {
   INFRA_FAILED: 'infra_failed',
 } as const
 
+export const MIXED_LAUNCH_STATUS = 'mixed'
+
 export type RunStatus = (typeof RUN_STATUS)[keyof typeof RUN_STATUS]
 
 export interface RunRow {
@@ -25,12 +27,15 @@ export interface RunRow {
   accelerator: string | null
   region: string | null
   status: string
+  step_status: string | null
   results_path: string | null
   git_sha: string | null
   image_digest: string | null
   error: string | null
   tasks: string[]
   jobs: Record<string, string>
+  rl_step?: number | null
+  headline?: PanelCell | null
 }
 
 // What a cell's interval covers. `identified` includes the contribution of items the run attempted
@@ -43,7 +48,7 @@ export const INTERVAL_KIND = {
 
 export type IntervalKind = (typeof INTERVAL_KIND)[keyof typeof INTERVAL_KIND]
 
-// Properties of a measurement worth showing beside it. `marin.evaluation.eval_stats.ResultFlag` is
+// Properties of a measurement worth showing beside it. `evalrecords.eval_stats.ResultFlag` is
 // the full set; these are the ones the panel annotates a cell with.
 export const RESULT_FLAG = {
   NO_ANSWERS: 'no_answers',
@@ -60,6 +65,17 @@ export const FLAG_NOTES: Record<string, string> = {
   degenerate_stderr: 'the harness recorded a standard error of exactly zero, which no real sample supports',
 }
 
+export interface RepeatAggregate {
+  n_items: number
+  n_repeats: number
+  n_trials: number
+  n_scored_trials: number | null
+  coverage_basis: 'items' | 'item_lower_bound' | 'source'
+  stderr: number
+  stderr_basis: string
+  source_coverage: unknown
+}
+
 // One benchmark result: the rate over graded items, the interval around it, how much of the
 // attempted item set was graded, and the run it came from. `low` is the ranking key -- `value` is a
 // complete-case rate and is biased upward when a run lost items.
@@ -70,6 +86,7 @@ export interface PanelCell {
   interval_kind: IntervalKind
   metric: string
   metric_kind: string
+  repeat_aggregation: RepeatAggregate | null
   declared: boolean
   n_scored: number
   n_benchmark: number | null
@@ -84,7 +101,7 @@ export interface PanelCell {
   created_at: string
   version: string | null
   git_sha: string
-  eval_runtime: string
+  eval_runtime: string | null
 }
 
 // Why a (model, benchmark) has no cell: a rejected run (failed status, coverage below the gate, the
@@ -141,12 +158,20 @@ export interface PanelFamily {
   default: string
 }
 
+export interface PolicyRejection {
+  run_id: string
+  model: string
+  benchmark: string
+  reasons: string[]
+}
+
 export interface Panel {
   benchmarks: string[]
   protocols: Record<string, { metric: string; kind: string }>
   panel: string[]
   families: PanelFamily[]
   rows: PanelRow[]
+  policy_rejections: PolicyRejection[]
   request: PanelRequest
 }
 
@@ -173,6 +198,7 @@ export interface Comparison {
   benchmarks: string[]
   shared: string[]
   rows: ComparisonRow[]
+  policy_rejections: PolicyRejection[]
   aggregates: Record<string, PanelAggregate | null>
 }
 
@@ -188,7 +214,10 @@ export interface EvalFamily {
 }
 
 export interface Meta {
+  run_facets: Record<string, string[]>
   models: string[]
+  default_cohort: string
+  verified_cohorts: string[]
   evals: string[]
   suites: EvalSuite[]
   families: EvalFamily[]
@@ -260,26 +289,40 @@ export interface BenchmarkMetadata {
   n_attempted: number | null
 }
 
+// One row of a run's top metrics table: a declared protocol metric (resolved by the API) or an
+// undeclared task's raw metric.
+export interface RunMetricRow {
+  task: string
+  metric: string
+  value: number
+  declared: boolean
+}
+
 // The canonical record.json shape (records.EvalRunRecord). `headline` is not stored on the record --
 // the run-detail endpoint computes it (the rolled-up primary metric) and attaches it to the response.
 export interface EvalRecord {
   run_id: string
+  rl_attempt?: { run_id: string; attempt_id: string; step?: number } | null
+  rl_attempt_url: string | null
   group_id: string
   version: string | null
   description: string | null
   created_at: string
   user: string
   model: { name: string; location: string; backend: string }
+  comparison_model: string
   eval: { name: string; mechanism: string; tasks: EvalTask[] }
   hardware: { platform: string; accelerator: string; region_or_cluster: string }
   status: string
+  step_status?: string | null
   error: string | null
   results_path: string
   metrics: Record<string, Record<string, number>>
   canonical_metrics: Record<string, Record<string, number>>
+  metric_rows: RunMetricRow[]
   jobs: Record<string, string>
   log_tails: Record<string, string[]>
-  provenance: { git_sha: string; eval_runtime: string; launch_host: string }
+  provenance: { git_sha: string; eval_runtime?: string | null; launch_host: string }
   timing: { started_at: string; finished_at: string | null } | null
   serving: {
     tensor_parallel_size: number | null
@@ -289,6 +332,7 @@ export interface EvalRecord {
     extra: Record<string, string>
   } | null
   headline: PanelCell | null
+  policy_violations: string[]
 }
 
 // --- Live Iris/finelog protobuf JSON (cluster.py) ---
@@ -399,8 +443,9 @@ export interface SampleGrading {
 // One evaluated question: the prompt, the model's answer, the gold answer, and its scores.
 // `prompt_text` and `prompt_messages` are mutually exclusive; `choices`/`model_choice`/
 // `target_choice` are set for `multiple_choice` samples, `output`/`extracted` for `generation`
-// samples, and `trajectory_uri` for `agentic` samples. The one unbounded payload, the agentic
-// trajectory, is referenced by URI and lazy-loaded on demand.
+// samples, and `trajectory_uri` for `agentic` samples. The unbounded agentic artifact is referenced
+// by URI and lazy-loaded on demand. SOTOPIA-hard runs can have a separate `summary_uri` when Harbor
+// archived no ATIF trajectory.
 export interface SampleRow {
   task: string
   doc_id: string
@@ -414,13 +459,17 @@ export interface SampleRow {
   extracted: string | null
   target_text: string | null
   trajectory_uri: string | null
+  summary_uri: string | null
+  /** The Harbor trial behind an agentic sample, and its verifier output streams by name. */
+  trial_id: string | null
+  verifier_uris: { stdout: string; stderr: string } | null
   grading: SampleGrading | null
   metrics: Record<string, number>
   correct: boolean | null
   doc: string
 }
 
-// One sample-referenced artifact (a trajectory) resolved to text by the server's
+// One sample-referenced artifact resolved to text by the server's
 // artifact endpoint. `available` is false with a `reason` when the object is out of tree,
 // missing, unreadable, or over the size cap — mirroring the logs endpoint's degradation.
 export interface ArtifactResponse {
@@ -433,57 +482,11 @@ export interface ArtifactResponse {
   text: string | null
 }
 
-// Agent Trajectory Interchange Format (ATIF): one agentic run's steps. A step is either a user
-// turn (the task/observation feed) or an agent turn carrying its message, tool calls, the resulting
-// observation, and per-step token metrics. Fields are optional because ATIF minor versions add them.
-export interface TrajectoryToolCall {
-  tool_call_id?: string
-  function_name: string
-  arguments: Record<string, unknown>
-}
-
-// One observation entry. Most carry `content` (a tool's stdout/terminal state); some carry no
-// content — a sub-agent delegation records a `subagent_trajectory_ref` instead.
-export interface TrajectoryObservationResult {
-  source_call_id?: string
-  content?: string
-  subagent_trajectory_ref?: string
-}
-
-export interface TrajectoryObservation {
-  results?: TrajectoryObservationResult[]
-}
-
-export interface TrajectoryStep {
-  step_id: number
-  timestamp?: string
-  source: string
-  model_name?: string
-  message?: string
-  tool_calls?: TrajectoryToolCall[]
-  observation?: TrajectoryObservation | null
-  metrics?: Record<string, number>
-}
-
-export interface TrajectoryAgent {
-  name: string
-  version?: string
-  model_name?: string
-}
-
-export interface Trajectory {
-  schema_version?: string
-  session_id?: string
-  agent?: TrajectoryAgent
-  steps: TrajectoryStep[]
-  final_metrics?: Record<string, number>
-}
-
 // Unpaginated per-task outcome counts; `ungraded` is its own bucket, apart from `incorrect`.
 export interface SampleCounts {
   all: number
-  correct: number
-  incorrect: number
+  correct: number | null
+  incorrect: number | null
   ungraded: number
 }
 
@@ -545,9 +548,11 @@ export interface ModelRun {
   run_id: string
   eval_name: string
   status: string
+  step_status: string | null
   created_at: string | null
   version: string | null
   headline: PanelCell | null
+  policy_violations: string[]
   /** Why the run produced no headline; null when it did. */
   gap_reason: string | null
 }
@@ -591,17 +596,8 @@ export interface ReviewResponse {
   summary: ReviewSummary | null
 }
 
-// One eval within a launch (a serve group), with its headline score.
-export interface GroupMember {
-  run_id: string
-  eval_name: string
-  status: string
-  created_at: string
-  headline: PanelCell | null
-}
-
-// A launch: all evals run against one model by one serve group, newest first (/api/groups).
-export interface LaunchGroup {
+// One serve group's summary from the paged catalog.
+export interface LaunchRow {
   group_id: string
   model_name: string
   version: string | null
@@ -609,8 +605,83 @@ export interface LaunchGroup {
   user_name: string
   accelerator: string | null
   created_at: string
-  status: RunStatus | 'mixed'
+  status: RunStatus | typeof MIXED_LAUNCH_STATUS | 'running' | 'step_failed'
   n_evals: number
   n_succeeded: number
-  evals: GroupMember[]
+}
+
+export interface CatalogPage<Row = LaunchRow | RunRow> {
+  rows: Row[]
+  total: number
+  limit: number
+}
+
+export type CatalogFacets = Pick<Meta, 'run_facets'>
+
+export interface ModelCatalogRow {
+  model: string
+  archived: boolean
+  run_count: number
+  benchmark_count: number
+  latest_run: Pick<RunRow, 'run_id' | 'eval_name' | 'status' | 'created_at' | 'version'>
+}
+
+// Playground reports: model feedback saved by the marin-serve dashboard's Report issue button.
+// One row of /api/playground-reports, newest first.
+export interface ReportSummary {
+  report_id: string
+  created_at: string
+  model: string
+  reporter: string
+  description: string
+  has_conversation: boolean
+}
+
+// /api/playground-reports: the newest reports; truncated when older ones were left out.
+export interface ReportListing {
+  reports: ReportSummary[]
+  truncated: boolean
+}
+
+// The serve dashboard's saved chat (marin.inference dashboard `Conversation`); only rendered fields.
+export interface PlaygroundToolCall {
+  id: string
+  name: string
+  arguments: Record<string, unknown>
+}
+
+export type PlaygroundMessage =
+  | { role: 'user'; content: string }
+  | {
+      role: 'assistant'
+      content: string
+      thinking?: string
+      error?: string | null
+      toolCalls?: PlaygroundToolCall[]
+      finishReason?: string
+    }
+  | { role: 'tool'; name: string; result: unknown; toolCallId?: string }
+
+export interface PlaygroundConversation {
+  title?: string
+  system?: string
+  customInstructions?: string
+  thinkingMode?: string
+  pythonTools?: string
+  webSearch?: boolean
+  messages: PlaygroundMessage[]
+}
+
+// /api/playground-reports/{id}: the stored report object plus its source.
+export interface ReportDetail {
+  report_id: string
+  source_url: string
+  created_at: string
+  serving: Record<string, unknown>
+  report: {
+    description: string
+    reporter: string
+    model: string
+    conversation: PlaygroundConversation | null
+  }
 }

@@ -1,0 +1,26 @@
+schema_version: 1
+code: ml-conflated-pr-scope
+lane: meta
+title: Unrelated changes bundled into one branch
+minimum_confidence: 0.8
+prompt: |-
+  **Why it's bad:** Bundling two independent features, or riding unrelated
+  refactors or dead-code edits alongside a focused change, turns review into a
+  tangle and blocks landing the clean change while the other is reworked. Each
+  branch should deliver one coherent outcome.
+
+  Inspect the changed-file inventory and diff themes as a whole. Fire only when
+  the branch clearly combines two or more independently shippable changes that
+  do not depend on each other. Name each distinct change and its files, and
+  recommend splitting them. Anchor on line 1 of the first file belonging to the
+  secondary change.
+
+  **When allowed:** Tightly coupled prerequisites where change B cannot
+  function or be validated without change A, or mechanical caller updates
+  required by an interface change in the same branch.
+
+  **Bad example:**
+  ```text
+  # Branch fixes retry backoff in client.py AND adds an unrelated export
+  # subcommand in cli.py. Neither depends on the other → split into two PRs.
+  ```

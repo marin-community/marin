@@ -245,6 +245,23 @@ def split_oversized_token_record(
         yield {**chunk, CHUNK_INDEX_FIELD: chunk_index}
 
 
+def text_preprocessor(
+    data_format: LmDatasetFormatBase, tokenizer: MarinTokenizer, *, split_long_documents: bool = True
+) -> BatchProcessor:
+    """The per-record encoder the tokenize stage uses for text formats.
+
+    Any other consumer encoding text must call this to get identical ids.
+    """
+    inner = preprocessor_for_format(data_format, tokenizer)
+    # Historical full-document BPE needs both splitting stages disabled.
+    # Keep splitting by default to bound memory on multi-megabyte documents.
+    if isinstance(inner, BatchTokenizer):
+        inner.long_string_workaround = split_long_documents
+    elif not split_long_documents:
+        raise TypeError("Historical full-document tokenization requires a text-format BatchTokenizer")
+    return inner
+
+
 def tokenize_batches_with_id(
     *,
     data_format: LmDatasetFormatBase,
@@ -269,20 +286,10 @@ def tokenize_batches_with_id(
     name = ctx.get_shared("tokenizer_name")
     backend = ctx.get_shared("tokenizer_backend")
     # load_tokenizer is @lru_cache, so this only loads once per worker process.
-    tokenizer: MarinTokenizer = load_tokenizer(
-        name,
-        backend=backend,
-        split_long_documents=split_long_documents,
+    tokenizer = load_tokenizer(name, backend=backend, split_long_documents=split_long_documents)
+    processor = IdPreservingPreprocessor(
+        text_preprocessor(data_format, tokenizer, split_long_documents=split_long_documents)
     )
-    inner = preprocessor_for_format(data_format, tokenizer)
-    # The default bounds tokenizer memory on pathological documents. Historical
-    # compatibility mode disables both this split and HfMarinTokenizer's split,
-    # reproducing the original full-document BPE boundaries at higher memory cost.
-    if isinstance(inner, BatchTokenizer):
-        inner.long_string_workaround = split_long_documents
-    elif not split_long_documents:
-        raise TypeError("Historical full-document tokenization requires a text-format BatchTokenizer")
-    processor = IdPreservingPreprocessor(inner)
     token_data_key = data_format.token_data_key
     counters.pipeline.update_counter("tokenize/initialization_seconds", time.monotonic() - initialization_start)
 

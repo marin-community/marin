@@ -317,6 +317,11 @@ parallelism.  A `per_device_parallelism` of `-1` means "use as many as possible 
 Gradient accumulation is performed whenever `num_accelerators * per_device_parallelism / model_axis_size < train_batch_size`.
 Gradient checkpointing is enabled by default and highly recommended.
 
+Set `token_weighted_accumulation: true` for language-model training with uneven loss masks, such as prompt-masked SFT.
+Each microbatch then contributes in proportion to its total next-token loss weight, which gives the same weighting
+as a single batch. Use this option with models whose loss consists of next-token prediction and its optional z-loss.
+An auxiliary loss computed over all tokens, such as an MoE router loss, would also be scaled by the supervised-token weight.
+
 So, to find your batch size, you should modify either `per_device_parallelism` or `train_batch_size` until
 your job runs. Note that, due to FSDP, as you add more TPUs, you can increase the effective parallelism because
 you will use less memory per accelerator to store parameters and optimizer states.
@@ -401,6 +406,11 @@ python infra/launch.py --tpu_name=my_tpu -- python src/levanter/main/train_lm.py
 
 ## Monitoring
 
+`Trainer.add_hook(callback, every=N)` schedules regular and JIT callbacks after every `N`
+completed optimizer updates. For example, `every=2` runs after updates 2, 4, and 6.
+`StepInfo.step` remains zero-based, so callbacks see step indices 1, 3, and 5.
+Regular callbacks also receive a forced call at training end.
+
 Levanter integrates with WandB for logging. You can view your run on the WandB website. Levanter will also log
 to the console, and write logs to `logs/$RUN_ID.log` on each machine. Logs can be pretty verbose.
 
@@ -454,3 +464,9 @@ The export gathers shards in the same order on every process. Process 0 writes a
 `max_concurrent_shards` shards at once (default 16), subject to `export_host_budget_bytes` (default 16 GiB).
 Each shard reserves twice its tensor payload while it is written and uploaded. A shard that exceeds the
 budget runs alone. Set these fields in the export config to limit host memory or upload concurrency.
+
+Set `export_dtype: bfloat16` to cast floating-point weights for export; omitting it preserves the
+checkpoint dtype. Use `checkpoint_subpath: model/policy` to export the policy from a DPO checkpoint.
+With `use_cpu: true`, the exporter restores the selected subtree on CPU. Host memory must hold the
+restored weights as well as the export buffers.
+Pin an explicit tokenizer with `tokenizer: model_name_or_path@revision`.

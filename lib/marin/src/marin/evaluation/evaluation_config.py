@@ -1,16 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Task configuration shared by Evalchemy and Levanter evaluation."""
+"""Task configuration for checkpoint and in-loop evaluation."""
 
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from fray.cluster import ResourceConfig
+from fray.types import ResourceConfig
 from levanter.eval_harness_config import TaskConfig
 
-from marin.execution.executor import InputName
+from marin.execution.types import InputName
 
 WANDB_PROJECT = os.environ.get("WANDB_PROJECT", "marin")
 _LEVANTER_TASK_KWARG_ALIASES = {
@@ -160,12 +160,6 @@ class EvaluationConfig:
     Whether to remove raw sample payloads after deriving aggregate smooth
     metrics. Use for large sweeps where only aggregate columns are needed.
     """
-
-
-def eval_task_directory(name: str, num_fewshot: int | None, task_alias: str | None) -> str:
-    """Return the durable results-directory identity for an eval task."""
-    shots = "default" if num_fewshot is None else str(num_fewshot)
-    return task_alias or f"{name}_{shots}shot"
 
 
 def convert_to_levanter_task_config(tasks: Sequence[EvalTaskConfig]) -> list[TaskConfig]:

@@ -16,21 +16,73 @@ uv run pytest <test path>
 uv run --no-project infra/ci/run_tests.py
 ```
 
+The affected-test runner checks Harbor's standalone lock and runs its offline
+runtime suite when vendored Harbor or its local Rigging or FineStore dependencies
+change. Run those checks directly with `uv run --no-project infra/ci/run_harbor_tests.py`.
+
+The unit, slow and Torch jobs run W&B offline. Prefer the checked-in tokenizer
+or generate a small checkpoint or dataset locally. For tracker tests, capture
+calls with a fake run or use the W&B SDK in disabled or offline mode.
+
 The repository defaults exclude `slow`, `integration`, `data_integration`,
 `cluster`, `requires_cluster`, `docker`, and `manual` tests. Do not pass a
 partial marker expression such as `-m "not slow"`; pytest replaces the default
 expression and may select live-cluster tests. Run excluded markers only when
 requested or directed by the relevant module guide.
 
-Tests run from the repository root have a 60-second per-test timeout, including
-fixture setup and teardown. On POSIX, pytest-timeout first interrupts the test
-with `SIGALRM`; if the test suppresses that failure, the test process exits five
+Tests that execute Linux guest behavior directly on the host can declare a
+requirement marker from their package's `conftest.py`: `requires_host_setsid` for the
+host executable, `requires_linux_procfs` for Linux CPU sampling,
+`requires_linux_loopback` for arbitrary loopback-address binding, or
+`requires_linux_process_api` for `/proc` process ownership and `waitid` with
+`WNOWAIT`. These markers skip only on macOS; Linux CI still runs the tests.
+Apply them to individual tests with reproduced host-semantics failures.
+
+The root and standalone Levanter pytest configurations use a 60-second per-test
+timeout, including fixture setup and teardown. On POSIX, pytest-timeout first
+interrupts the test with `SIGALRM`; if the test suppresses that failure, the test process exits five
 seconds later. Give a legitimately longer test an explicit
 `@pytest.mark.timeout(...)` value instead of increasing the repository default.
+Both configurations also stop the session between tests once its 600-second
+budget has elapsed. Levanter retains its `src` and `tests` Python paths and adds
+the repository root to load the shared guard without a Marin package dependency.
 
 A formatter-only mechanical edit does not require another test run. Rerun the
 repository formatting and lint checks after the edit; rerun tests only when the
 follow-up changes executable behavior or test expectations.
+
+## Adding a New Library
+
+When adding a new `lib/<name>/` package, run its unit tests through
+[unified-unit.yaml](.github/workflows/unified-unit.yaml). Add its short name to
+`SCOPES` and its uv package name to `UV_PACKAGE` in
+[select_tests.py](infra/ci/select_tests.py). The selector uses
+`lib/<name>/tests` by default; update `TEST_DIRS` if its tests live elsewhere.
+These registrations include the library in pull request, push, and full-suite
+runs.
+
+Harbor's isolated test environment includes TaskCompendium for task-curation
+rebuild checks. The rebuild tests skip in environments without Harbor.
+
+Root `pyproject.toml` and `uv.lock` changes run the broad CPU matrix. Use
+`multidevice` for topology checks that run on multiple logical CPU devices.
+
+Tests selected by GitHub Actions must run on a GitHub-hosted runner with public inputs. Prefer
+checked-in or generated fixtures. Any downloaded test data must be available
+anonymously from Hugging Face or GitHub. Pin public Hub inputs to a full
+commit SHA. The unit, SkyRL CPU nightly and Marin integration workflows disable
+implicit Hub authentication. The Iris fixture pipeline runs with the Hub offline
+from worker startup through pytest. Exercise services through a local
+server or a fake at the network boundary. Keep GPU and TPU tests that use
+local or public inputs. Have pytest skip them when the required backend,
+device model, or device count is unavailable. Run CPU reference cases wherever
+they are supported. Tests must work without developer credentials or a populated
+cache. Operators run standing-cluster and private-checkpoint qualification
+explicitly outside Actions.
+
+Test jobs use read-only permissions and check out code with
+`persist-credentials: false`. The scheduled Slack failure notification runs
+on a separate runner with no checkout and no repository permissions.
 
 ## Core Rule
 
@@ -89,10 +141,18 @@ Delete or rewrite tests with negative value:
   and assert that construction raises. Keep one only for a reported regression
   or a compatibility-critical public contract.
 - Tests for Python language semantics.
+- Shellsim guest interpreter or ports acceptance tests. Keep that coverage in Shellsim;
+  Marin CI should exercise caller contracts with shell-only fixtures or existing machine fakes.
 - Registration tests: Tests that check that specific items are registered in global registries.
-- Configuration projections: assertions that a lowered or constructed field equals the same value
-  supplied by the test or checked-in config. Test validation, merge conflicts, observable behavior,
-  or a real external wire translation instead.
+- Configuration projections and input-echoing stubs: assertions that a lowered
+  or constructed field equals the same value supplied by the test or checked-in
+  config. Crossing a process or I/O boundary with a stub that merely records
+  inputs and echoes them back does not turn a plumbing check into a behavior
+  test. Test validation, merge conflicts, observable downstream behavior, or a
+  real external wire translation instead.
+- Third-party framework mechanics and static types: tests that only exercise
+  library option parsing, serialization boilerplate, dataclass assignment, or
+  type checks that `pyrefly` already proves statically.
 - Permanently skipped tests or empty test files.
 - Screenshot-only tests without behavioral assertions.
 - "Does not raise" tests without a comment explaining why that is the contract.
@@ -168,6 +228,10 @@ the implementation is not useful.
 ## Pytest Style
 
 - Prefer top-level `def test_*` functions with fixtures over test classes.
+- Do not import helpers or constants from another `test_*.py` module. Put shared
+  pytest fixtures in the nearest `conftest.py`, and shared importable helpers in
+  a named support module. Its import must work in package-only and repository-wide
+  runs without adding test directories to the root pytest configuration.
 - Name tests as `test_<subject>_<scenario>_<expected_outcome>`.
 - Use parameterization for meaningful behavior variation.
 - Extend existing test files before creating new ones.
@@ -189,6 +253,11 @@ When reviewing tests, flag the test if the answer to any question is "yes":
   oracle or observable behavior?
 - Does it only mirror a scalar or config guard without a reported regression or
   compatibility-critical public contract?
+- Does it only verify that test-supplied inputs survive plumbing (including
+  through a stub that records and echoes inputs), check static types `pyrefly`
+  already proves, or test third-party library mechanics?
+- Does it create a separate `test_*.py` file when an existing test module
+  already covers that subsystem?
 - Does it pin an exact dependency version, default, or serialized config detail
   instead of the compatibility behavior that matters?
 - Is the mock inside the system under test rather than at an external boundary?

@@ -21,7 +21,7 @@
         "label": "Cluster",
         "type": "custom",
         "description": "The clusters the bridge serves (infra/grafana/src/config.py). A custom list rather than a query so a cluster that has gone silent -- exactly when you want to select it -- is still in the dropdown.",
-        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin,marin-dev",
+        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin",
         "options": [
           {
             "selected": false,
@@ -42,11 +42,6 @@
             "selected": false,
             "text": "marin",
             "value": "marin"
-          },
-          {
-            "selected": false,
-            "text": "marin-dev",
-            "value": "marin-dev"
           }
         ],
         "current": {
@@ -381,7 +376,8 @@
           ]
         }
       ],
-      "timeFrom": "15m"
+      "timeFrom": "15m",
+      "maxDataPoints": 360
     },
     {
       "id": 2,
@@ -478,7 +474,8 @@
             }
           ]
         }
-      ]
+      ],
+      "maxDataPoints": 360
     },
     {
       "id": 3,
@@ -576,7 +573,8 @@
             }
           ]
         }
-      ]
+      ],
+      "maxDataPoints": 360
     },
     {
       "id": 4,
@@ -674,7 +672,8 @@
             }
           ]
         }
-      ]
+      ],
+      "maxDataPoints": 360
     },
     {
       "id": 5,
@@ -771,7 +770,8 @@
             }
           ]
         }
-      ]
+      ],
+      "maxDataPoints": 360
     },
     {
       "id": 6,
@@ -874,7 +874,8 @@
             }
           ]
         }
-      ]
+      ],
+      "maxDataPoints": 360
     },
     {
       "id": 7,
@@ -978,7 +979,8 @@
           ]
         }
       ],
-      "interval": "1m"
+      "interval": "1m",
+      "maxDataPoints": 360
     },
     {
       "id": 8,
@@ -1075,7 +1077,8 @@
             }
           ]
         }
-      ]
+      ],
+      "maxDataPoints": 360
     }
   ]
 }

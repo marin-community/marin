@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pyarrow.ipc as ipc
 import server
-from config import BridgeConfig, ClusterTarget
+from config import CLUSTERS, BridgeConfig, ClusterTarget
 from dashboard_stitch import stitch_all
 from finelog.deploy.config import load_finelog_config
 from finelog.deploy.connect import open_client
@@ -55,7 +55,14 @@ class RecordingSource:
         self.client = client
         self.output = output
         self.calls: list[QueryRecord] = []
+        self.namespace_calls = 0
         self.guard = threading.Lock()
+
+    def namespaces(self) -> frozenset[str]:
+        """Discover producer namespaces, counted separately from SQL queries."""
+        with self.guard:
+            self.namespace_calls += 1
+        return frozenset(info.namespace for info in self.client.list_namespaces())
 
     def query(self, sql: str, *, max_rows: int):
         with self.guard:
@@ -105,6 +112,9 @@ def replay_bridge_config() -> BridgeConfig:
         github_app_credentials=None,
         cw_read_token=None,
         loom_alerts=None,
+        clusters=CLUSTERS,
+        cf_access_credentials=None,
+        finelog_auth=None,
     )
 
 

@@ -2,13 +2,13 @@
 
 use std::collections::BTreeSet;
 
-use buffa::{MessageField, MessageView};
+use buffa::{Message, MessageField, MessageView};
 use sha2::{Digest, Sha256};
 
 use crate::errors::StatsError;
 use crate::proto::finelog::stats::{
-    ArtifactPolicy, L0Mode, RemoteRetentionPolicy, SourceLayout, TableSpec as ProtoTableSpec,
-    TableSpecView,
+    ArtifactPolicy, L0Mode, OperatingPolicy, RemoteRetentionPolicy, SourceLayout,
+    TableSpec as ProtoTableSpec, TableSpecView,
 };
 use crate::store::policy::StoragePolicy;
 use crate::store::schema::{schema_from_proto_view, schema_to_proto_owned, Schema};
@@ -213,6 +213,28 @@ pub struct ValidatedTableSpec {
 }
 
 impl ValidatedTableSpec {
+    /// The version-1 object-backed specification of `schema`, with every other
+    /// field taken from the registration defaults.
+    pub fn initial_object_backed(
+        schema: &Schema,
+        policy: &StoragePolicy,
+    ) -> Result<Self, StatsError> {
+        let spec = ProtoTableSpec {
+            version: Some(1),
+            logical_schema: MessageField::some(schema_to_proto_owned(schema)),
+            operating_policy: MessageField::some(OperatingPolicy {
+                l0_mode: Some(L0Mode::L0_MODE_OBJECT_STORE.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let bytes = spec.encode_to_vec();
+        let view = TableSpecView::decode_view(&bytes).map_err(|error| {
+            StatsError::Internal(format!("decode initial table specification: {error}"))
+        })?;
+        Self::from_view(&view, schema, policy)
+    }
+
     pub fn from_view(
         view: &TableSpecView<'_>,
         request_schema: &Schema,
@@ -234,7 +256,9 @@ impl ValidatedTableSpec {
             ));
         }
 
-        let mut spec = view.to_owned_message();
+        let mut spec = view.to_owned_message().map_err(|error| {
+            StatsError::SchemaValidation(format!("failed to materialize table_spec: {error}"))
+        })?;
         normalize_source_layout(&mut spec, &schema)?;
         normalize_artifact_policy(&mut spec, &schema)?;
         let (cache_policy, l0_mode) = normalize_operating_policy(&mut spec, request_policy)?;

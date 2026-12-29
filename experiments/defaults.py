@@ -20,7 +20,6 @@ import levanter.main.train_lm as levanter_train_lm
 from fray.current_client import current_client
 from fray.types import Entrypoint, JobRequest, ResourceConfig, create_environment
 from haliax.partitioning import ResourceAxis
-from haliax.quantization import QuantizationConfig
 from levanter.adaptor import AdaptorConfig, LoraAdaptorConfig, NoAdaptorConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.data.text.datasets import DEFAULT_LM_DATA_SHUFFLE, LMMixtureDatasetConfig
@@ -32,6 +31,7 @@ from levanter.models.llama import LlamaConfig
 from levanter.models.lm_model import LmConfig
 from levanter.optim.config import AdamConfig
 from levanter.optim.model_averaging import EmaModelAveragingConfig
+from levanter.quantization import QuantizationConfig
 from levanter.schedule import BatchSchedule
 from levanter.tracker.wandb import WandbConfig, truncate_wandb_run_name
 from levanter.trainer import TrainerConfig
@@ -48,10 +48,7 @@ from marin.processing.tokenize import (
     lm_mixture_data_config,
 )
 from marin.processing.tokenize.tokenize import HfTokenizeConfig, TokenizeConfigBase
-from marin.training.run_environment import extras_for_resources
-from marin.training.training import (
-    TrainDpoOnPodConfig,
-    TrainLmOnPodConfig,
+from marin.training.levanter import (
     _resolve_run_id,
     apply_output_path,
     check_train_config_paths,
@@ -59,6 +56,8 @@ from marin.training.training import (
     run_levanter_train_dpo,
     run_levanter_train_lm,
 )
+from marin.training.run_environment import extras_for_resources
+from marin.training.training import TrainDpoOnPodConfig, TrainLmOnPodConfig
 
 from experiments.datasets.uncheatable import (
     UNCHEATABLE_SUBSETS,

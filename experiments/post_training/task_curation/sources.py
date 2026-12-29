@@ -1,0 +1,240 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The task catalog: training and evaluation dataset declarations, keyed by name."""
+
+from experiments.evaluation.catalog import evaluation_benchmarks
+from experiments.post_training.task_curation.datasets import (
+    acecode_89k,
+    big_math,
+    binprey_x86_vectors,
+    bixbench_instruction_following_fixes,
+    campaign_releases,
+    crosscode_python,
+    decompile_eval,
+    dolci_precise_if,
+    evalchemy_served,
+    facet_terminal,
+    fineenvs_harbor,
+    fineenvs_repo2rlenv,
+    fineenvs_smoldata,
+    fweindel,
+    harbor_cohorts,
+    ifbench,
+    judged_sources,
+    leetcode_dataset,
+    litecoder,
+    litmus_v03,
+    mcp_atlas_easy,
+    nemo_mcqa,
+    nemo_structured,
+    nemo_tool_calls,
+    nemotron_math_proofs,
+    officerl_500,
+    openresearcher_retained,
+    pdbthink_rl,
+    retroenv_curated,
+    rtl_single_rl_pool,
+    seed155_bioreason,
+    seed155_c1,
+    seed155_c2_license_excluded,
+    seed155_dataworld,
+    seed155_diagrams,
+    seed155_envcommons,
+    seed155_lean_math,
+    seed155_license_excluded,
+    seed155_ready_pins,
+    seed155_tools,
+    seed155_vision,
+    silicon_gym,
+    six_gym_pg,
+    six_gym_sqlite,
+    spreadsheet_rl,
+    structeval,
+    structure_closure,
+    taskforge,
+    tasktrove_qa_releases,
+    termgrade,
+    terminal_lego,
+    terminalhorizon,
+    terminalworld,
+    terminus_pivot,
+    terminus_pivot_v2,
+    thoughtcrime,
+    ultracyber,
+    ultradata_rl_2609,
+    unconverted,
+    workplace,
+)
+from experiments.post_training.task_curation.datasets.arc import arc
+from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
+from experiments.post_training.task_curation.datasets.finedna import genomeqa
+from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
+from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
+from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
+from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
+from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
+from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
+from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
+from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
+from experiments.post_training.task_curation.datasets.skyrl import hardmath as skyrl_hardmath
+from experiments.post_training.task_curation.datasets.skyrl import ifeval as skyrl_ifeval
+from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
+from experiments.post_training.task_curation.datasets.skyrl import mcq as skyrl_mcq
+from experiments.post_training.task_curation.datasets.skyrl import preference as skyrl_preference
+from experiments.post_training.task_curation.datasets.swe_rebench_v2 import sealed as swe_rebench_sealed
+from experiments.post_training.task_curation.datasets.tasktrove import calendar as tasktrove_calendar
+from experiments.post_training.task_curation.datasets.tasktrove import code as tasktrove_code
+from experiments.post_training.task_curation.datasets.tasktrove import identity_following as tasktrove_identity_following
+from experiments.post_training.task_curation.datasets.tasktrove import instruction_following as tasktrove_instructions
+from experiments.post_training.task_curation.datasets.tasktrove import judged as tasktrove_judged
+from experiments.post_training.task_curation.datasets.tasktrove import math as tasktrove_math
+from experiments.post_training.task_curation.datasets.tasktrove import multichallenge as tasktrove_multichallenge
+from experiments.post_training.task_curation.datasets.tasktrove import nl2bash as tasktrove_nl2bash
+from experiments.post_training.task_curation.datasets.tasktrove import puzzles as tasktrove_puzzles
+from experiments.post_training.task_curation.datasets.tasktrove import python_tests as tasktrove_python_tests
+from experiments.post_training.task_curation.datasets.tasktrove import qa as tasktrove_qa
+from experiments.post_training.task_curation.datasets.tasktrove import repositories as tasktrove_repositories
+from experiments.post_training.task_curation.datasets.tasktrove import structured_outputs as tasktrove_structured_outputs
+from experiments.post_training.task_curation.source import GRANDFATHERED_MARINSKYRL_SOURCES, RlDataSource, TaskFormat
+
+
+def all_sources() -> dict[str, RlDataSource]:
+    evaluation_sources = {}
+    for benchmark in evaluation_benchmarks().values():
+        # Shot/chat variants share invocation IDs. Keep their defaults, plus separately
+        # named populations such as MRCR's context bins.
+        for source in (
+            *benchmark.resolve(),
+            *(source for variant in benchmark.variants for source in benchmark.build(variant)),
+        ):
+            evaluation_sources.setdefault(source.info.id, source)
+    sources = [
+        *evaluation_sources.values(),
+        *evalchemy_served.sources(),
+        acecode_89k.source(),
+        leetcode_dataset.source(),
+        *skyrl_math.sources(),
+        *skyrl_hardmath.sources(),
+        *big_math.sources(),
+        *skyrl_code.sources(),
+        *skyrl_ifeval.sources(),
+        *skyrl_mcq.sources(),
+        *skyrl_preference.sources(),
+        *tasktrove_code.sources(),
+        *tasktrove_python_tests.sources(),
+        *tasktrove_nl2bash.sources(),
+        *tasktrove_structured_outputs.sources(),
+        *tasktrove_repositories.sources(),
+        *crosscode_python.sources(),
+        *decompile_eval.sources(),
+        *binprey_x86_vectors.sources(),
+        *tasktrove_math.sources(),
+        *tasktrove_judged.sources(),
+        *tasktrove_qa.sources(),
+        *tasktrove_qa_releases.sources(),
+        *tasktrove_calendar.sources(),
+        *tasktrove_instructions.sources(),
+        *tasktrove_multichallenge.sources(),
+        *tasktrove_puzzles.sources(),
+        *tasktrove_identity_following.sources(),
+        *lean_proofs.sources(),
+        *lean_numina.sources(),
+        *lean_goedel_prover_v3.sources(),
+        *arc.sources(),
+        *reasoning_gym.sources(),
+        *nemotron_ultra.sources(),
+        *cascade.sources(),
+        nemo_structured.source(),
+        nemo_mcqa.source(),
+        *litmus.sources(),
+        *litmus_v03.sources(),
+        *lang_gap_multilingual.sources(),
+        *workplace.sources(),
+        *facet_terminal.sources(),
+        *fineenvs_repo2rlenv.sources(),
+        *fweindel.sources(),
+        *fineenvs_harbor.sources(),
+        *fineenvs_smoldata.sources(),
+        *harbor_cohorts.sources(),
+        litecoder.source(),
+        terminal_lego.source(),
+        *terminalhorizon.sources(),
+        terminalworld.source(),
+        *ultracyber.sources(),
+        mcp_atlas_easy.source(),
+        dolci_precise_if.source(dolci_precise_if.FILES),
+        *ifbench.sources(),
+        *structeval.sources(),
+        *genomeqa.sources(),
+        *swe_rebench_sealed.sources(),
+        *terminus_pivot.sources(),
+        *terminus_pivot_v2.sources(),
+        *openresearcher_retained.sources(),
+        *structure_closure.sources(),
+        *termgrade.sources(),
+        *thoughtcrime.sources(),
+        *taskforge.sources(),
+        *bixbench_instruction_following_fixes.sources(),
+        *pdbthink_rl.sources(),
+        *retroenv_curated.sources(),
+        *seed155_bioreason.sources(),
+        *seed155_c1.sources(),
+        *seed155_c2_license_excluded.sources(),
+        *seed155_dataworld.sources(),
+        *seed155_diagrams.sources(),
+        *seed155_envcommons.sources(),
+        *seed155_lean_math.sources(),
+        *seed155_license_excluded.sources(),
+        *seed155_ready_pins.sources(),
+        *seed155_tools.sources(),
+        *seed155_vision.sources(),
+        *six_gym_pg.sources(),
+        *six_gym_sqlite.sources(),
+        *spreadsheet_rl.sources(),
+        *nemo_tool_calls.sources(),
+        *officerl_500.sources(),
+        *campaign_releases.sources(),
+        *judged_sources.sources(),
+        *rtl_single_rl_pool.sources(),
+        *nemotron_math_proofs.sources(),
+        *silicon_gym.sources(),
+        *ultradata_rl_2609.sources(),
+        *unconverted.sources(),
+    ]
+    identifiers = [source.info.id for source in sources]
+    if len(set(identifiers)) != len(identifiers):
+        raise ValueError("Duplicate RL source identifiers")
+    return {source.info.id: source for source in sources}
+
+
+def require_accepted_task_format(source: RlDataSource) -> None:
+    """Reject an agentic source whose payload is not an accepted task format.
+
+    New agentic sources must ingest TaskCompendium or Harbor task directories.
+    MarinSkyRL's internal blend format is accepted only for the frozen
+    grandfather list, so a new internal-format source fails selection.
+    """
+    if "agentic" not in source.info.tags:
+        return
+    task_format = source.info.task_format
+    if task_format is None:
+        raise ValueError(
+            f"Agentic source {source.info.id} declares no task format; "
+            "declare TaskFormat.TASKCOMPENDIUM or TaskFormat.HARBOR"
+        )
+    if task_format is TaskFormat.MARINSKYRL and source.info.id not in GRANDFATHERED_MARINSKYRL_SOURCES:
+        raise ValueError(
+            f"Agentic source {source.info.id} ingests MarinSkyRL's internal format and is not grandfathered"
+        )
+
+
+def runnable_sources() -> dict[str, RlDataSource]:
+    """Available sources with dataset-owned execution, keyed by invocation name."""
+    sources = [source for source in all_sources().values() if source.declaration.status == "Available"]
+    for source in sources:
+        require_accepted_task_format(source)
+    names = [source.name for source in sources]
+    if len(set(names)) != len(names):
+        raise ValueError("Duplicate RL pipeline names")
+    return {source.name: source for source in sources}

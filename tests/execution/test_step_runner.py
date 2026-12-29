@@ -5,11 +5,12 @@ import contextvars
 import json
 import os
 from pathlib import Path
+from threading import Event
 
 import marin.execution.step_runner as step_runner_module
 import pytest
 from fray.current_client import current_client, set_current_client
-from fray.types import ResourceConfig
+from fray.types import JobTags, ResourceConfig
 from marin.execution.artifact import (
     FINGERPRINT_KEY,
     VERSION_KEY,
@@ -21,8 +22,9 @@ from marin.execution.artifact import (
 from marin.execution.remote import RemoteCallable, remote
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
-from marin.execution.step_status import STATUS_SUCCESS, StatusFile, worker_id
+from marin.execution.step_status import StatusFile, worker_id
 from pydantic import BaseModel
+from rigging.filesystem.step_status import STATUS_SUCCESS
 
 # ---------------------------------------------------------------------------
 # Artifact types
@@ -431,6 +433,35 @@ def test_runner_max_concurrent(tmp_path: Path):
     assert train_artifact.tokens_seen > 0
 
 
+def test_runner_keeps_ready_dependents_ahead_of_later_branches(tmp_path):
+    """A queued independent download must not delay the earlier branch's verifier."""
+    discovered = Event()
+    executed = []
+
+    def download(_output_path):
+        assert discovered.wait(timeout=10)
+        executed.append("download")
+
+    first = StepSpec(name="download", output_path_prefix=str(tmp_path), fn=download)
+    verified = StepSpec(
+        name="verify",
+        output_path_prefix=str(tmp_path),
+        deps=[first],
+        fn=lambda _: executed.append("verify"),
+    )
+    later = StepSpec(
+        name="later-download", output_path_prefix=str(tmp_path), fn=lambda _: executed.append("later-download")
+    )
+
+    def steps():
+        yield verified
+        yield later
+        discovered.set()
+
+    StepRunner().run(steps(), max_concurrent=1)
+    assert executed == ["download", "verify", "later-download"]
+
+
 def test_runner_walks_transitive_deps(tmp_path: Path):
     """Passing only terminal steps should cause the runner to walk and run transitive deps."""
     executed: list[str] = []
@@ -804,6 +835,20 @@ def test_remote_retry_policy_reaches_the_job_request(tmp_path: Path, fray_client
         spy = _run_step_with_submit_spy(step, fray_client)
         assert len(spy.requests) == 1
         assert (spy.requests[0].max_retries_failure, spy.requests[0].max_task_failures) == (2, 4)
+
+
+@pytest.mark.parametrize("step_resources", [None, ResourceConfig.with_cpu(cpu=2, ram="8g")], ids=["remote", "resources"])
+def test_a_remote_steps_tags_reach_its_job(tmp_path: Path, fray_client, step_resources):
+    @remote(resources=ResourceConfig.with_cpu(), tags=JobTags(category="data-processing"))
+    def my_step(output_path: str) -> Artifact:
+        return Artifact(path=output_path)
+
+    step = StepSpec(
+        name="tagged_remote_step", override_output_path=tmp_path.as_posix(), fn=my_step, resources=step_resources
+    )
+
+    (request,) = _run_step_with_submit_spy(step, fray_client).requests
+    assert request.tags == JobTags(category="data-processing")
 
 
 def test_remote_dependency_groups_can_override_device_extra(tmp_path: Path, fray_client):

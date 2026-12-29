@@ -19,7 +19,8 @@ from typing import Any
 import wandb
 from fray.cluster import ResourceConfig
 from marin.processing.tokenize import step_to_lm_mixture_component
-from marin.training.training import TrainLmOnPodConfig, _prepare_training_run
+from marin.training.levanter import _prepare_training_run
+from marin.training.training import TrainLmOnPodConfig
 from wandb.util import json_friendly_val
 
 from experiments.domain_phase_mix import launch_delphi_3e18_phase0_prefix_replay as replay

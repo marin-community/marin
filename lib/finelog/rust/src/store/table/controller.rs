@@ -31,10 +31,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::errors::StatsError;
 use crate::proto::finelog::stats::{MigrationPhase, NamespaceCatalog, ObjectRef};
 use crate::store::catalog::projection::{floor_persisted_high_water, namespace_catalog};
-use crate::store::catalog::{Catalog, ObjectSegmentRecord, SpecLifecycle};
+use crate::store::catalog::{Catalog, SpecLifecycle};
 use crate::store::object_store::OBJECTS_PREFIX;
 use crate::store::object_store::{
-    ObjectId, ObjectPrefix, ObjectReference, ObjectStore, ObjectVersion,
+    ObjectId, ObjectPrefix, ObjectReference, ObjectStore, ObjectVersion, ScanSource,
 };
 use crate::store::state_store::object::{ObjectTableStateStore, StateGcPolicy};
 use crate::store::state_store::tree::{catalogs_equal, referenced_objects};
@@ -112,7 +112,7 @@ enum ControllerCommand {
     Claim(oneshot::Sender<Result<(), StatsError>>),
     Tombstone(oneshot::Sender<Result<(), StatsError>>),
     PruneReleases {
-        deleted: Vec<String>,
+        pruned: Vec<String>,
         reply: oneshot::Sender<Result<(), StatsError>>,
     },
 }
@@ -627,9 +627,9 @@ impl TableController {
             .state_store
             .gc_selected(&self.table, now_ms, policy, &selected)
             .await?;
-        if !result.deleted_releases.is_empty() {
+        if !result.pruned_releases.is_empty() {
             self.dispatch(|reply| ControllerCommand::PruneReleases {
-                deleted: result.deleted_releases,
+                pruned: result.pruned_releases,
                 reply,
             })
             .await??;
@@ -764,11 +764,7 @@ impl TableController {
         let objects = self.require_objects()?;
         let id = ObjectId::table(&self.table, relative_key)?;
         let version = objects.store.write(&id, bytes).await?;
-        let reference = ObjectReference {
-            id: id.clone(),
-            version: version.clone(),
-        };
-        let path = objects.store.local_path(&reference).await?;
+        let path = objects.store.planned_local_path(&id)?;
         Ok(WrittenObject {
             path,
             source: object_ref(&id, &version),
@@ -776,39 +772,14 @@ impl TableController {
         })
     }
 
-    /// Return the local file for one immutable object this table
-    /// references. The reference, not adjacency to any other file, decides which
-    /// bytes the caller reads.
-    pub async fn localize(&self, reference: &ObjectRef) -> Result<PathBuf, StatsError> {
+    /// Resolve a version-0 migration input without restoring it into the cache.
+    /// Missing local files are checked against the legacy archive before the
+    /// migration decides their rows are unrecoverable.
+    pub async fn legacy_source(&self, row: &SegmentRow) -> Result<Option<ScanSource>, StatsError> {
         let objects = self.require_objects()?;
-        let reference = ObjectReference::try_from(reference)?;
-        objects.store.local_path(&reference).await
-    }
-
-    /// The local file holding the rows a migration rewrites, or `None` when
-    /// nothing holds them.
-    ///
-    /// An object-backed source resolves by exact reference. A version-0 source
-    /// is the Parquet file the table's own directory holds. Callers select
-    /// sources the catalog reports as locally present, so the archive read below
-    /// repairs a torn eviction — the file was unlinked but the catalog row still
-    /// claims it, and the rows it holds are still query-visible and owed a
-    /// rewrite. A segment the catalog itself reports as archived is never a
-    /// migration source and never reaches this path. `None` means the row's
-    /// bytes exist neither locally nor in the archive: no reader can serve them
-    /// and no source can supply them.
-    pub async fn localize_source(
-        &self,
-        row: &SegmentRow,
-        object_record: Option<&ObjectSegmentRecord>,
-    ) -> Result<Option<PathBuf>, StatsError> {
-        let objects = self.require_objects()?;
-        if let Some(record) = object_record {
-            return self.localize(&record.source).await.map(Some);
-        }
         let path = PathBuf::from(&row.path);
         if path.exists() {
-            return Ok(Some(path));
+            return Ok(Some(ScanSource::Local(path)));
         }
         let key = segment_relative_key(&objects.table_dir, &row.path).ok_or_else(|| {
             StatsError::Internal(format!(
@@ -817,30 +788,17 @@ impl TableController {
                 objects.table_dir.display()
             ))
         })?;
-        let Some(object) = objects
-            .legacy_store
-            .read(&ObjectId::table(&self.table, &key)?)
-            .await?
-        else {
+        let id = ObjectId::table(&self.table, &key)?;
+        if !objects.legacy_store.exists(&id).await? {
             return Ok(None);
-        };
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|error| {
-                StatsError::Internal(format!(
-                    "create legacy migration source directory {}: {error}",
-                    parent.display()
-                ))
-            })?;
         }
-        tokio::fs::write(&path, &object.bytes)
-            .await
-            .map_err(|error| {
-                StatsError::Internal(format!(
-                    "restore legacy migration source {}: {error}",
-                    path.display()
-                ))
-            })?;
-        Ok(Some(path))
+        let url = objects.legacy_store.remote_scan_url(&id).ok_or_else(|| {
+            StatsError::Internal(format!(
+                "legacy migration source {} has no scan URL",
+                row.path
+            ))
+        })?;
+        Ok(Some(ScanSource::Remote(url)))
     }
 
     /// Collect whatever the object store's own retention allows.
@@ -1198,8 +1156,8 @@ impl TableController {
         Ok(())
     }
 
-    fn run_prune_releases(&self, deleted: Vec<String>) -> Result<(), StatsError> {
-        let deleted = deleted.into_iter().collect::<HashSet<_>>();
+    fn run_prune_releases(&self, pruned: Vec<String>) -> Result<(), StatsError> {
+        let pruned = pruned.into_iter().collect::<HashSet<_>>();
         let mut selected = self.selected.lock().unwrap();
         let Some(selected) = selected.as_mut() else {
             return Ok(());
@@ -1208,9 +1166,9 @@ impl TableController {
             .into_iter()
             .filter_map(|reference| reference.object_id)
             .collect::<HashSet<_>>();
-        if let Some(object_id) = deleted.intersection(&referenced).next() {
+        if let Some(object_id) = pruned.intersection(&referenced).next() {
             return Err(StatsError::Internal(format!(
-                "deleted released object {object_id:?} re-entered table {:?}",
+                "pruned released object {object_id:?} re-entered table {:?}",
                 self.table
             )));
         }
@@ -1219,7 +1177,7 @@ impl TableController {
                 .object
                 .as_option()
                 .and_then(|object| object.object_id.as_deref())
-                .is_none_or(|object_id| !deleted.contains(object_id))
+                .is_none_or(|object_id| !pruned.contains(object_id))
         });
         Ok(())
     }
@@ -1282,8 +1240,8 @@ async fn run_controller(
             ControllerCommand::Tombstone(reply) => {
                 let _ = reply.send(controller.run_tombstone().await);
             }
-            ControllerCommand::PruneReleases { deleted, reply } => {
-                let _ = reply.send(controller.run_prune_releases(deleted));
+            ControllerCommand::PruneReleases { pruned, reply } => {
+                let _ = reply.send(controller.run_prune_releases(pruned));
             }
         }
     }

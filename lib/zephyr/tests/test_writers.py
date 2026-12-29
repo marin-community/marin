@@ -3,6 +3,10 @@
 
 """Tests for writers module."""
 
+import http.server
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -15,6 +19,8 @@ import pyarrow.parquet as pq
 import pytest
 import vortex
 from pyarrow import fs as pa_fs
+from rigging.secrets import secret_file_contents, secret_file_environment
+from zephyr.readers import load_jsonl
 from zephyr.writers import (
     ThreadedBatchWriter,
     _pyarrow_filesystem,
@@ -103,9 +109,20 @@ def test_write_jsonl_file_zstd_compresses(tmp_path, ext):
 
     result = write_jsonl_file(records, output_path)
 
-    assert result["count"] == 5
+    assert result == {"path": output_path, "count": len(records)}
     with open(output_path, "rb") as f:
         assert f.read(4) == _ZSTD_MAGIC
+    assert list(load_jsonl(output_path)) == records
+
+
+def test_write_jsonl_file_xz_round_trips(tmp_path):
+    output_path = str(tmp_path / "data.jsonl.xz")
+    records = [{"id": 1, "text": "hello"}, {"id": 2, "text": "world"}]
+
+    result = write_jsonl_file(records, output_path)
+
+    assert result == {"path": output_path, "count": len(records)}
+    assert list(load_jsonl(output_path)) == records
 
 
 def test_write_parquet_file_basic():
@@ -201,17 +218,15 @@ def test_write_parquet_file_widens_null_to_concrete_type():
         assert xs[8] == "hello"
 
 
-def test_write_parquet_file_captures_fields_appearing_in_later_batches():
-    """A field absent from the first batch but present later must not be silently dropped."""
-    records = [{"x": "a"}] * 8 + [{"x": "b", "z": 42}]
-    with tempfile.TemporaryDirectory() as tmpdir:
-        output_path = str(Path(tmpdir) / "test.parquet")
-        result = write_parquet_file(records, output_path)
-        assert result["count"] == 9
+@pytest.mark.parametrize("intro_index", [1, 8, 9])
+def test_write_parquet_file_captures_fields_appearing_after_first_row(tmp_path, intro_index):
+    records = [{"x": "a"}] * intro_index + [{"x": "b", "z": 42}]
+    output_path = str(tmp_path / "test.parquet")
+    result = write_parquet_file(records, output_path)
+    assert result["count"] == len(records)
 
-        table = pq.read_table(output_path)
-        assert "z" in table.schema.names, "field `z` must survive to disk, not be dropped"
-        assert table.column("z").to_pylist() == [None] * 8 + [42]
+    table = pq.read_table(output_path)
+    assert table.to_pylist() == [{"x": "a", "z": None}] * intro_index + [{"x": "b", "z": 42}]
 
 
 def test_write_parquet_file_raises_on_incompatible_type_conflict():
@@ -324,6 +339,60 @@ def test_s3_filesystem_kwargs_from_fsspec_conf(monkeypatch):
     assert "force_virtual_addressing" not in _s3_filesystem_kwargs()
 
 
+_SIGNED_HEAD_SCRIPT = """
+import sys
+
+import fsspec.config
+from zephyr.writers import _pyarrow_filesystem
+
+fsspec.config.conf["s3"] = {"endpoint_url": sys.argv[1], "client_kwargs": {"region_name": "auto"}}
+fs, path = _pyarrow_filesystem("s3://bucket/data/shard.parquet")
+fs.get_file_info(path)
+"""
+
+
+def test_native_s3_filesystem_signs_with_the_iris_credential_bundle(tmp_path):
+    """Iris delivers CoreWeave keys only as a ``credential_process`` profile. The AWS C++
+    SDK under pyarrow reads that setting only from ``AWS_CONFIG_FILE``; without it, parquet
+    writes went out unsigned and CoreWeave refused them with 403. The SDK reads its config
+    once per process, so the writer runs in a fresh process with the task environment.
+    """
+    auth_headers: list[str] = []
+
+    class _StubS3Handler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            auth_headers.append(self.headers.get("Authorization", ""))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.send_header("Last-Modified", "Wed, 09 Dec 2026 00:00:00 GMT")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _StubS3Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    bundle = {"CW_KEY_ID": "AKIA_BUNDLE", "CW_KEY_SECRET": "bundle-secret"}
+    for name, content in secret_file_contents(bundle, directory=tmp_path).items():
+        (tmp_path / name).write_text(content)
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("AWS_", "FSSPEC_"))}
+    env |= secret_file_environment(bundle, directory=tmp_path)
+    env |= {"AWS_PROFILE": "default", "AWS_EC2_METADATA_DISABLED": "true"}
+
+    try:
+        subprocess.run(
+            [sys.executable, "-c", _SIGNED_HEAD_SCRIPT, f"http://127.0.0.1:{server.server_address[1]}"],
+            env=env,
+            check=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+
+    assert "Credential=AKIA_BUNDLE/" in auth_headers[-1]
+
+
 def test_infer_arrow_schema_basic():
     """Test schema inference with basic Python types."""
     records = [{"id": 1, "name": "Alice", "score": 95.5, "active": True}]
@@ -394,3 +463,15 @@ def test_threaded_batch_writer_close_raises_when_writer_fails_with_full_queue():
 
     with pytest.raises(ValueError, match="writer failed"):
         writer.close()
+
+
+def test_threaded_batch_writer_discards_partial_output_when_producer_fails(tmp_path):
+    output_path = str(tmp_path / "out.parquet")
+
+    with pytest.raises(RuntimeError, match="producer failed"):
+        with ThreadedBatchWriter(lambda items: write_parquet_file(items, output_path)) as writer:
+            writer.submit({"id": 1})
+            writer.submit({"id": 2})
+            raise RuntimeError("producer failed")
+
+    assert list(tmp_path.iterdir()) == []

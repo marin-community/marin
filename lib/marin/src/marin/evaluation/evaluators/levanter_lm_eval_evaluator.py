@@ -9,7 +9,7 @@ import math
 import jmp
 import levanter
 import levanter.eval_harness as eval_harness
-from levanter.compat.hf_checkpoints import HFCheckpointConverter
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.tracker import NoopConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
@@ -323,7 +323,7 @@ class LevanterLmEvalEvaluator(Evaluator):
             per_device_eval_parallelism=1,
         )
 
-        model_config = HFCheckpointConverter.from_hf(model_name_or_path).LevConfigClass()
+        model_config = HfLmCheckpointConverter.from_hf(model_name_or_path).default_config
 
         # convert to the config that Levanter's eval_harness expects
         tasks = convert_to_levanter_task_config(_resolve_levanter_eval_tasks(evals))

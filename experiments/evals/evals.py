@@ -1,36 +1,36 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Post-hoc evaluation definitions composed from the shared evaluation framework.
-
-New evaluation suites use endpoint-oriented ``EvalGroup`` artifacts. The two
-``evaluate_*_lm_evaluation_harness`` functions are checkpoint-native adapters
-retained for historical data-mixing launchers that need direct Levanter
-evaluation or custom smooth sample metrics.
-"""
+"""Curated checkpoint menus and direct harness adapters for data-mixing experiments."""
 
 import logging
 from collections.abc import Sequence
 
-from fray.cluster import ResourceConfig
-from marin.evaluation.evalchemy.runner import EvalchemyRunConfig
+from evalrecords.records import EvaluationSelection
+from fray.types import ResourceConfig
 from marin.evaluation.evaluation_config import EvalTaskConfig, EvaluationConfig
-from marin.evaluation.hardware import AcceleratorChoice, Platform
+from marin.evaluation.hardware import AcceleratorChoice
 from marin.evaluation.model_config import ServeConfig
 from marin.evaluation.run import evaluate
 from marin.execution.remote import remote
 from marin.execution.types import ExecutorStep, InputName, output_path_of, this_output_path, versioned
-from marin.experiment.evaluation import EvalGroup
 
-from experiments.evals.task_configs import (
-    BASE_GENERATION_TASKS,
-    CORE_TASKS,
-    CORE_TASKS_PLUS_LEADERBOARD,
-    KEY_GENERATION_TASKS,
-    KEY_MULTIPLE_CHOICE_TASKS,
-    MMLU_0_SHOT,
-    MMLU_5_SHOT,
-    MMLU_PRO_5_SHOT,
+from experiments.evals.evaluation import DEFAULT_ACCELERATOR, EvalGroup
+
+CORE = (
+    EvaluationSelection(benchmark="agieval-lsat-ar", protocol="likelihood", num_fewshot=3),
+    EvaluationSelection(benchmark="arc-easy", protocol="harness", num_fewshot=10),
+    EvaluationSelection(benchmark="arc-challenge", protocol="harness", num_fewshot=10),
+    EvaluationSelection(benchmark="boolq", protocol="harness", num_fewshot=10),
+    EvaluationSelection(benchmark="commonsense-qa", protocol="likelihood", num_fewshot=10),
+    EvaluationSelection(benchmark="copa", protocol="likelihood", num_fewshot=0),
+    EvaluationSelection(benchmark="hellaswag", protocol="harness", num_fewshot=0),
+    EvaluationSelection(benchmark="hellaswag", protocol="harness", num_fewshot=10),
+    EvaluationSelection(benchmark="lambada", protocol="harness"),
+    EvaluationSelection(benchmark="openbookqa", protocol="harness", num_fewshot=0),
+    EvaluationSelection(benchmark="piqa", protocol="harness", num_fewshot=10),
+    EvaluationSelection(benchmark="wsc273", protocol="likelihood", num_fewshot=0),
+    EvaluationSelection(benchmark="winogrande", protocol="harness", num_fewshot=0),
 )
 
 logger = logging.getLogger(__name__)
@@ -182,51 +182,48 @@ def evaluate_levanter_lm_evaluation_harness(
     )
 
 
-def _default_accelerator(accelerator: AcceleratorChoice | None) -> AcceleratorChoice:
-    return accelerator or AcceleratorChoice(platform=Platform.TPU, tpu_type="v6e-8")
-
-
-def core_evals(
-    serve: ServeConfig | None = None,
-    accelerator: AcceleratorChoice | None = None,
-) -> list[EvalGroup]:
-    """The core multiple-choice tasks as one served group."""
+def core_evals(serve: ServeConfig | None = None, accelerator: AcceleratorChoice | None = None) -> list[EvalGroup]:
     return [
         EvalGroup(
-            config=EvalchemyRunConfig(name="core", tasks=CORE_TASKS),
+            name="core",
+            evals=CORE,
             serve=serve or ServeConfig(),
-            accelerator=_default_accelerator(accelerator),
+            accelerator=accelerator or DEFAULT_ACCELERATOR,
         )
     ]
 
 
 def key_evals(
-    serve: ServeConfig | None = None,
-    accelerator: AcceleratorChoice | None = None,
-    max_eval_instances: int | None = None,
+    serve: ServeConfig | None = None, accelerator: AcceleratorChoice | None = None, max_eval_instances: int | None = None
 ) -> list[EvalGroup]:
-    """Generation and multiple-choice key eval groups."""
-    serve = serve or ServeConfig()
-    accelerator = _default_accelerator(accelerator)
+    serving = serve or ServeConfig()
+    hardware = accelerator or DEFAULT_ACCELERATOR
     return [
         EvalGroup(
-            config=EvalchemyRunConfig(
-                name="key_generation",
-                tasks=KEY_GENERATION_TASKS,
-                max_gen_toks=4096,
-                max_eval_instances=max_eval_instances,
+            name="key_generation",
+            evals=(
+                EvaluationSelection(benchmark="ifeval", protocol="evalchemy"),
+                EvaluationSelection(benchmark="gsm8k", protocol="cot", num_fewshot=8),
+                EvaluationSelection(benchmark="drop", protocol="harness", num_fewshot=0),
+                EvaluationSelection(benchmark="humaneval", protocol="evalchemy", num_fewshot=10),
+                EvaluationSelection(benchmark="bbh", protocol="cot", num_fewshot=3),
+                EvaluationSelection(benchmark="hendrycks-math", protocol="cot", num_fewshot=4),
             ),
-            serve=serve,
-            accelerator=accelerator,
+            serve=serving,
+            accelerator=hardware,
+            max_tokens=4096,
+            limit=max_eval_instances,
         ),
         EvalGroup(
-            config=EvalchemyRunConfig(
-                name="key_multiple_choice",
-                tasks=KEY_MULTIPLE_CHOICE_TASKS,
-                max_eval_instances=max_eval_instances,
+            name="key_multiple_choice",
+            evals=(
+                EvaluationSelection(benchmark="mmlu", protocol="harness", num_fewshot=0),
+                EvaluationSelection(benchmark="mmlu", protocol="harness", num_fewshot=5),
+                EvaluationSelection(benchmark="truthfulqa", protocol="harness", num_fewshot=6),
             ),
-            serve=serve,
-            accelerator=accelerator,
+            serve=serving,
+            accelerator=hardware,
+            limit=max_eval_instances,
         ),
     ]
 
@@ -237,47 +234,41 @@ def base_model_evals(
     run_generation_evals: bool = True,
     discover_latest_checkpoint: bool = True,
 ) -> list[EvalGroup]:
-    """Core, leaderboard, MMLU, and optional generation groups for base models."""
-    serve = serve or ServeConfig()
-    accelerator = _default_accelerator(accelerator)
-    discover = discover_latest_checkpoint
-    groups = [
-        EvalGroup(
-            EvalchemyRunConfig(name="core_leaderboard", tasks=CORE_TASKS_PLUS_LEADERBOARD),
-            serve=serve,
-            accelerator=accelerator,
-            discover_latest_checkpoint=discover,
+    serving = serve or ServeConfig()
+    hardware = accelerator or DEFAULT_ACCELERATOR
+    selections = [
+        (
+            "core_leaderboard",
+            (
+                EvaluationSelection(benchmark="bbh", protocol="likelihood", num_fewshot=3),
+                EvaluationSelection(benchmark="gpqa", protocol="likelihood", num_fewshot=0),
+                *CORE,
+            ),
         ),
-        EvalGroup(
-            EvalchemyRunConfig(name="mmlu_0shot", tasks=(MMLU_0_SHOT,)),
-            serve=serve,
-            accelerator=accelerator,
-            discover_latest_checkpoint=discover,
-        ),
-        EvalGroup(
-            EvalchemyRunConfig(name="mmlu_5shot", tasks=(MMLU_5_SHOT,)),
-            serve=serve,
-            accelerator=accelerator,
-            discover_latest_checkpoint=discover,
-        ),
-        EvalGroup(
-            EvalchemyRunConfig(name="mmlu_pro_5shot", tasks=(MMLU_PRO_5_SHOT,)),
-            serve=serve,
-            accelerator=accelerator,
-            discover_latest_checkpoint=discover,
-        ),
+        ("mmlu_0shot", (EvaluationSelection(benchmark="mmlu", protocol="harness", num_fewshot=0),)),
+        ("mmlu_5shot", (EvaluationSelection(benchmark="mmlu", protocol="harness", num_fewshot=5),)),
+        ("mmlu_pro_5shot", (EvaluationSelection(benchmark="mmlu-pro", protocol="likelihood", num_fewshot=5),)),
     ]
     if run_generation_evals:
-        groups.append(
-            EvalGroup(
-                EvalchemyRunConfig(
-                    name="base_generation",
-                    tasks=BASE_GENERATION_TASKS,
-                    max_gen_toks=4096,
+        selections.append(
+            (
+                "base_generation",
+                (
+                    EvaluationSelection(benchmark="bbh", protocol="cot", num_fewshot=3),
+                    EvaluationSelection(benchmark="gsm8k", protocol="cot", num_fewshot=8),
+                    EvaluationSelection(benchmark="nq-open", protocol="harness", num_fewshot=0),
+                    EvaluationSelection(benchmark="triviaqa", protocol="harness", num_fewshot=0),
                 ),
-                serve=serve,
-                accelerator=accelerator,
-                discover_latest_checkpoint=discover,
             )
         )
-    return groups
+    return [
+        EvalGroup(
+            name=name,
+            evals=evals,
+            serve=serving,
+            accelerator=hardware,
+            discover_latest_checkpoint=discover_latest_checkpoint,
+            max_tokens=4096 if name == "base_generation" else None,
+        )
+        for name, evals in selections
+    ]

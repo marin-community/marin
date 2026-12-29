@@ -49,10 +49,12 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Literal, Optional, Tuple, TypeVar, Union
+from collections.abc import Mapping
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, TypeVar, Union
 
 import equinox as eqx
 import jax
+import jax.numpy as jnp
 import numpy as np
 from jaxtyping import PRNGKeyArray, PyTree
 
@@ -73,13 +75,14 @@ from jax.sharding import PartitionSpec
 from levanter.callbacks import StepInfo
 from levanter.compat.hf_checkpoints import (
     GenerationConfigDict,
-    HFCheckpointConverter,
+    HfLmCheckpointConverter,
     RepoRef,
     _save_tokenizer_pretrained,
     upload_to_hub,
 )
 from levanter.utils.cloud_utils import temp_dir_before_upload
-from levanter.utils.jax_utils import join_key, key_iterator, leaf_key_paths
+from levanter.utils.jax_utils import key_iterator
+from levanter.utils.tree_utils import join_key, leaf_key_paths
 from levanter.utils.logging import silence_transformer_nag
 
 
@@ -576,10 +579,13 @@ def save_peft_checkpoint_callback(
 
 def save_merged_hf_checkpoint_callback(
     base_path,
-    converter: HFCheckpointConverter,
+    converter: HfLmCheckpointConverter,
     upload_to_hf: Optional[Union[str, RepoRef]] = None,
     generation_config: Optional[GenerationConfigDict] = None,
+    generation_config_defaults: Mapping[str, Any] | None = None,
+    chat_template: Optional[str] = None,
     model_getter: Optional[Callable[[StepInfo], PyTree]] = None,
+    field_dtype_overrides: Mapping[str, jnp.dtype] | None = None,
     **hf_upload_kwargs,
 ):
     """
@@ -596,6 +602,7 @@ def save_merged_hf_checkpoint_callback(
         converter: the converter to use to convert the base model to HF
         base_model: the base model to save
         upload_to_hf: the repo to upload to. If a string, will be interpreted as a repo name + branch
+        field_dtype_overrides: model attribute name to the dtype it is exported in
         **hf_upload_kwargs:
     Returns:
         callback
@@ -621,6 +628,9 @@ def save_merged_hf_checkpoint_callback(
             path,
             upload_to_hf=upload_to_hf,
             generation_config=generation_config,
+            generation_config_defaults=generation_config_defaults,
+            chat_template=chat_template,
+            field_dtype_overrides=field_dtype_overrides,
             **my_upload_kwargs,
         )
 
@@ -631,10 +641,13 @@ def save_merged_hf_checkpoint_callback(
 
 def save_merged_hf_model(
     lora_model: M,
-    converter: HFCheckpointConverter,
+    converter: HfLmCheckpointConverter,
     path: str,
     upload_to_hf: Optional[Union[str, RepoRef]] = None,
     generation_config: Optional[GenerationConfigDict] = None,
+    generation_config_defaults: Mapping[str, Any] | None = None,
+    chat_template: Optional[str] = None,
+    field_dtype_overrides: Mapping[str, jnp.dtype] | None = None,
     **upload_kwargs,
 ):
     """
@@ -649,6 +662,9 @@ def save_merged_hf_model(
         path,
         upload_to_hf=upload_to_hf,  # type: ignore
         generation_config=generation_config,
+        generation_config_defaults=generation_config_defaults,
+        chat_template=chat_template,
+        field_dtype_overrides=field_dtype_overrides,
         **upload_kwargs,
     )
 

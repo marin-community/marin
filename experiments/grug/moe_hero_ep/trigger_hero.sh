@@ -11,11 +11,12 @@ fi
 mode=$1
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 
-# Checkpoint 146139 was forced on hero-main-step121638 and copied out of the temporary tree to a
-# durable prefix; it resumes at global_step 146139. Parent W&B _step 146138 records global_step 146138.
+# The handoff averages hero-ctx65k-step372k's last 11 permanent checkpoints, 385500 through 390251, in hyperball space
+# with equal weights. Its optimizer state comes from step-390251, so it resumes at global_step 390251.
+# Parent W&B _step 390250 records global_step 390250.
 RUN_ID=$(uv run python -m experiments.grug.moe_hero_ep.current_run)
-HANDOFF_CHECKPOINT=s3://hero-checkpoints/marin/grug/hero-main-step121638/2026.08.19.2/checkpoints/step-146139
-WANDB_FORK_FROM='hero-main-step121638?_step=146138'
+HANDOFF_CHECKPOINT=s3://marin-us-east-02a/marin/grug/hero-ctx65k-merge-hb-avg11/checkpoints/step-390251
+WANDB_FORK_FROM='hero-ctx65k-step372k?_step=390250'
 WANDB_PROJECT=marin_moe
 IRIS_CONFIG=lib/iris/config/marin.yaml
 HERO_ISSUE=https://github.com/marin-community/marin/issues/8506
@@ -24,7 +25,6 @@ if [[ "$RUN_ID $HANDOFF_CHECKPOINT $WANDB_FORK_FROM" == *REPLACE_BEFORE_DEPLOYME
   echo "Handoff is not finalized: replace the run ID, checkpoint, and W&B fork point." >&2
   exit 1
 fi
-: "${WANDB_API_KEY:?Set WANDB_API_KEY before you start the hero.}"
 if ! command -v gh >/dev/null; then
   echo "GitHub CLI 'gh' is not installed; the launch record cannot be posted." >&2
   exit 1
@@ -58,8 +58,10 @@ import sys
 import wandb
 from iris.cluster.types import TERMINAL_JOB_STATES
 from levanter.tracker.wandb import _WANDB_FORK_FROM_PATTERN
+from rigging.secrets import require_secret
 
 mode, run_id, project, fork_from, checkpoint, launch_commit, iris_config = sys.argv[1:]
+wandb_key = require_secret("WANDB_API_KEY")
 entity = "marin-community"
 lineage = {
     "hero_handoff_checkpoint": checkpoint,
@@ -83,7 +85,7 @@ if not re.fullmatch(r"[A-Za-z0-9_.-]+", run_id) or not re.fullmatch(r"[A-Za-z0-9
     raise ValueError("Run IDs may contain only letters, digits, '_', '.', and '-'")
 
 if mode == "fork-wandb":
-    api = wandb.Api()
+    api = wandb.Api(api_key=wandb_key)
     if list(api.runs(f"{entity}/{project}", filters={"name": run_id}, per_page=1)):
         raise ValueError(f"W&B child {run_id} already exists; inspect it before using launch")
     # W&B rejects fork_from alongside resume, and the operator's shell may export either.
@@ -91,7 +93,7 @@ if mode == "fork-wandb":
     os.environ.pop("WANDB_RESUME_FROM", None)
     with wandb.init(
         entity=entity, project=project, id=run_id, name=run_id,
-        fork_from=fork_from, config=lineage, mode="online",
+        fork_from=fork_from, config=lineage, mode="online", settings=wandb.Settings(api_key=wandb_key),
     ):
         pass
 else:
@@ -113,7 +115,7 @@ else:
     for row in reader:
         if int(row["state"]) not in TERMINAL_JOB_STATES:
             raise ValueError(f"Coordinator is not terminal: {row['job_id']}")
-    child = wandb.Api().run(f"{entity}/{project}/{run_id}")
+    child = wandb.Api(api_key=wandb_key).run(f"{entity}/{project}/{run_id}")
     for key, expected in lineage.items():
         if child.config.get(key) != expected:
             raise ValueError(f"W&B child {run_id} has a different {key}")
@@ -147,11 +149,10 @@ IRIS_USER=marin uv run iris --config "$IRIS_CONFIG" job run --no-wait --enable-e
   --memory 4g \
   --max-retries 1000 \
   --job-name "$launch_job_name" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" \
+  --tracking-category pre-training \
+  --tracking-gh-issue "$HERO_ISSUE" \
   -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32614 \
-  -e XLA_PYTHON_CLIENT_MEM_FRACTION 0.75 \
-  -e XLA_FLAGS "--xla_gpu_memory_limit_slop_factor=85" \
   -- python -m experiments.grug.moe_hero_ep.launch_scaling_ladder \
     --run-id "$RUN_ID" \
     --initialize-from-checkpoint "$HANDOFF_CHECKPOINT" \

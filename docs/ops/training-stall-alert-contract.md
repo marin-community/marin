@@ -4,24 +4,31 @@
 
 This alert watches whether a run is stepping. [`TrainingLossSpike`](training-loss-spike-alert.md) watches what those steps produce, over the same enrollment.
 
-The rule evaluates once a minute and waits five minutes before notification. An eligible root has a current `iris.task_state` row. The row is at most 90 seconds old and reports one or more running tasks. The root name matches `%/hero-%-coord` or `%/hero-%-coord-%`. The namespace before the run name is unrestricted.
+The rule evaluates once a minute and waits five minutes before notification. An eligible root has a current `iris.task_state` row. The row is at most 90 seconds old and reports one or more running tasks. The root name matches `/marin/hero-%-coord` or `/marin/hero-%-coord-%`. The production hero launcher submits with `IRIS_USER=marin`; similarly named jobs under other users do not enroll.
 
 Hero alert enrollment is a launch naming contract. The last root component is `<run-id>-coord` or `<run-id>-coord-<retry>`. The `<run-id>` value begins with `hero-`. The Levanter trainer `id` is the same `<run-id>`. A retry suffix changes the Iris job identity only. It does not change the logical run identity.
 
 An eligible job alerts when either condition holds:
 
-- Training has started and `progress_time_seconds` is at least 15 minutes old. An explicit training phase or a positive `step` identifies training.
+- Training has started and `progress_time_seconds` is at least 15 minutes old. If there is no
+  positive progress timestamp, the rule uses 15 minutes since the start of the current attempt.
+  An explicit training phase or a positive `step` identifies training.
 - The root job has remained running for at least 45 minutes without entering training. Missing telemetry has the same initialization timeout.
 
 The first case is labeled `training_stalled`; the second is `initializing_stale`. Missing and stale optimizer progress share one label so a delayed sample cannot replace one firing alert instance with another. Finished and progressing jobs emit zero-valued rows, which removes the firing series and resolves its original fingerprint. An idle fleet also emits an explicit zero.
 
-A run whose newest sample of any of these metrics is more than ten minutes old is labeled `telemetry_gone` and emits a zero. Levanter republishes phase every minute, so silence that long is the telemetry path or the process rather than a slow step, and [`TrainingTelemetryGone`](hero-run-health-alerts.md) names it. Deferring keeps one incident to one page. A run that has published nothing at all is still this rule's `initializing_stale` case, which allows the full startup budget.
+A run whose newest sample of these metrics is more than ten minutes old is labeled
+`telemetry_gone` and emits a zero. [`TrainingTelemetryGone`](hero-run-health-alerts.md)
+can page when the last phase was training. If the last phase was initializing, both
+rules stay quiet while that stale phase row is in the 24-hour lookback. Check Iris
+task state and logs for a run stuck in that window.
+[Startup alert coverage](https://github.com/marin-community/marin/issues/12479) tracks this gap.
 
 The bridge derives `hero-20260819` from the root job, then queries the structured `run_id` column with exact equality from `levanter.metrics`. Finelog uses that predicate to prune exact run partitions. With concurrent hero runs the bridge emits one `run_id IN (...)` predicate rather than a broad pattern scan. The newest `phase` row in the trailing day selects one `execution_uid`; the indexed `step` column and `progress_time_seconds` from older task attempts cannot keep the run healthy. Iris derives `execution_uid` from the controller-minted `attempt_uid`, which stays unique if a new controller uses the same numeric task attempt. Progress spans 30 minutes so a sample remains observable after crossing the 15-minute stall threshold.
 
 Initialization and missing-progress grace start at the later of the current contiguous Iris running interval and the selected telemetry execution. A coordinator restart or trainer retry therefore receives a new initialization window. A hard hang retains its training execution anchor for a day, and after ten minutes of silence this rule reports `telemetry_gone` rather than a stall. All states remain instances of `TrainingProgressStalled`, and notification grouping excludes phase and reason, so later reclassification cannot open a second Slack group.
 
-`iris.task_state.root_job_id` names the coordinator root, while `levanter.metrics.job_id` names the descendant trainer. For example, the root `/rav/hero-20260819-coord` owns metrics from `/rav/hero-20260819-coord/grug-train-hero-20260819`. The bridge joins on origin cluster, exact `run_id`, and this descendant relationship. Alert labels use the coordinator root. No task-to-node mapping or GPU-utilization condition is required.
+`iris.task_state.root_job_id` names the coordinator root, while `levanter.metrics.job_id` names the descendant trainer. For example, the root `/marin/hero-20260819-coord` owns metrics from `/marin/hero-20260819-coord/grug-train-hero-20260819`. The bridge joins on origin cluster, exact `run_id`, and this descendant relationship. Alert labels use the coordinator root. No task-to-node mapping or GPU-utilization condition is required.
 
 The required Levanter metric records are `progress_time_seconds` and numeric `phase` (`initializing=0`, `training=1`, `finished=2`). Each row carries `step` as a typed column; there is no separate step record. `TelemetryTracker` initializes phase and progress, records wall time after its completed-step `train/loss` callback, and marks a finished run. The hero launchers already pass their trainer ID into telemetry as `run_id`; W&B retains its separate `hero` tag.
 
@@ -45,11 +52,15 @@ ORDER BY timestamp_ms DESC, seq DESC
 LIMIT 20;
 ```
 
-For an unsuffixed root, remove `-coord` to get `<hero-run-id>`. For a suffixed root, also remove the retry suffix. An empty result identifies missing Levanter telemetry. The root becomes `initializing_stale` after 45 minutes.
+For an unsuffixed root, remove `-coord` to get `<hero-run-id>`. For a suffixed root, also remove
+the retry suffix. An empty result in this 30-minute window does not show whether the run published
+older telemetry. Extend the phase query to 24 hours for an older active run. A root with no telemetry
+reaches `initializing_stale` after 45 minutes; a root whose last training heartbeat went stale is
+handled by `TrainingTelemetryGone`.
 
 Levanter republishes phase every minute. A current phase row binds progress to one execution. [`TrainingTelemetryGone`](hero-run-health-alerts.md) covers loss of the telemetry path for an enrolled run, and the Finelog health alerts cover the durable path itself. Launcher-specific process watchdogs provide additional coverage where configured.
 
-Grafana routes `notification=hero-run` through `ops-critical`. It groups notifications by alert name and logical run. Thus, a new retry root stays in the same alert group. The bridge keys the Slack thread on this group and retains it for six hours after a resolution. A replacement retry that finishes its pending period joins the existing thread. A four-hour repeat notification also keeps the thread active. An idle fleet returns an explicit zero-valued `fleet/idle/healthy` row. The `noDataState: Alerting` state identifies an invalid or unavailable response.
+Grafana routes `notification=hero-run` through `ops-critical`. It groups notifications by alert name and logical run. Thus, a new retry root stays in the same alert group. The bridge keys the Slack thread on this group and retains it for six hours after a resolution. A replacement retry that finishes its pending period joins the existing thread. A four-hour repeat notification also keeps the thread active. An idle fleet returns an explicit zero-valued `fleet/idle/healthy` row. A retryable Finelog query failure also returns a non-firing row; `FinelogFleetUnhealthy` reports the shared query-path failure. Grafana's `noDataState: Alerting` and `execErrState: Alerting` cover empty and invalid bridge responses.
 
 ## NCCL RAS snapshots
 
@@ -114,4 +125,7 @@ The NVIDIA probe follows the same sparse convention. Every poll emits `nvidia_he
 
 GPU utilization, power, and power-limit metrics remain diagnostic evidence available in finelog and the capture bundle; they do not gate or classify this alert. This avoids hiding a stalled job when node attribution is unavailable.
 
-The rule currently covers CoreWeave controllers whose active root-job state is forwarded into the `marin` finelog hub. GCE controllers do not emit `iris.task_state`, so their jobs are not evaluated by this rule.
+The rule currently covers CoreWeave controllers whose active root-job state is forwarded into the
+`marin` finelog hub. GCE controllers do not emit `iris.task_state`, so their jobs are not evaluated
+by this rule. [GCE hero-run alert coverage](https://github.com/marin-community/marin/issues/9731)
+is tracked separately.

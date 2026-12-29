@@ -13,29 +13,33 @@ Routes, grouped by source (cluster is a path segment where it applies):
 
     GET /finelog/{cluster}/query?sql=&from=&to=  finelog SQL (window macros, cached per bucket)
     GET /finelog/{cluster}/v1/node/overview       bounded shared Node Details dataset
+    GET /finelog/marin/v1/fleet/allocated         fleet accelerator chip-hours allocated (14-day cap)
     GET /finelog/{cluster}/v1/training/overview   bounded shared Training dataset
     GET /finelog/{cluster}/v1/runs/overview       bounded shared multi-run dataset
-    GET /finelog/{cluster}/v1/rl/overview         bounded shared RL dataset
+    GET /finelog/{cluster}/v1/rl/overview         bounded shared RL core/engine dataset
+    GET /finelog/{cluster}/v1/rl/gpu              node-GPU detail for ranges up to 7h
     GET /finelog/{cluster}/v1/rl/recent           bounded recent RL runs
-    GET /finelog/{cluster}/v1/async-rl/overview   bounded shared async RL dataset
+    GET /finelog/{cluster}/v1/rl/execution        selected job's executions
     GET /finelog/{cluster}/v1/accelerator/overview bounded shared accelerator dataset
     GET /finelog/{cluster}/v1/jobs/overview       five namespace-bounded Jobs sources
     GET /finelog/{cluster}/v1/vllm/overview       bounded per-job/run vLLM telemetry
     GET /finelog/{cluster}/v1/zephyr/overview     bounded ranked shuffle snapshot
+    GET /finelog/{cluster}/v1/serving/overview    per-job vLLM serve load and served volume
     GET /finelog/marin/fleet_health              hub query health + k8s mirror readiness
     GET /finelog/{cluster}/alerts/query          alert SQL; no data when Finelog is unavailable
     GET /finelog/marin/relay_status              direct regional relay heartbeats
+    GET /finelog/marin/table_segments            hub tables + segment, row and byte counts
     GET /finelog/marin/alerts/fleet_health       alert rows: server labels + value(0|1)
     GET /finelog/marin/alerts/relay_status       stale relay/table rows + value(0|1)
+    GET /finelog/marin/alerts/table_segments     hub tables + segment-backlog value(0|1)
     GET /finelog/marin/alerts/training_stalls    active jobs + stalled-progress value(0|1)
     GET /finelog/marin/alerts/loss_spikes        active hero runs + loss-spike value(0|1)
     GET /finelog/marin/alerts/training_telemetry watched hero runs + silent-telemetry value(0|1)
     GET /finelog/marin/alerts/training_optimizer watched hero runs + optimizer-fault value(0|1)
     GET /finelog/marin/alerts/training_health    watched hero runs + degraded-signal value(0|1)
     GET /finelog/marin/alerts/zephyr_stalls      active pipelines + stalled-progress value(0|1)
-    GET /iris/{cluster}/job_counts               root-job counts by state (in-flight + 24h terminal)
+    GET /finelog/marin/alerts/b200_utilization   GB200 clusters + state + idle value(0|1)
     GET /iris/{cluster}/jobs?cluster=             recent jobs visible through one federation peer
-    GET /iris/{cluster}/workers                  healthy worker counts + resource totals per region
     GET /iris/{cluster}/health                   controller reachability + latency
     GET /iris/{cluster}/peers                    federation reachability from the controller heartbeat
     GET /iris/{cluster}/query?sql=               ad-hoc SELECT via ExecuteRawQuery (admin/null-auth)
@@ -68,7 +72,6 @@ Routes, grouped by source (cluster is a path segment where it applies):
     GET /k8s/alerts/arch_mismatch                 alert rows: cluster, node, image, value(count)
     GET /k8s/alerts/gpu_rack_trays                alert rows: cluster, rack_name, value(trays_ready)
     POST /alerts/loom                             firing Grafana groups become Loom automation runs
-    POST /alerts/slack                            Grafana groups announced in Slack, no Loom run
     GET /health                                  bridge liveness
 
 A dead controller or GitHub returns 5xx (not empty rows), and the failure is not
@@ -89,35 +92,45 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from http import HTTPStatus
 
 import pyarrow as pa
 import uvicorn
 from accelerator_observability import accelerator_overview_dataset
-from async_rl_observability import async_rl_overview_dataset
+from b200_utilization_alert import (
+    MAX_TELEMETRY_NODES,
+    b200_utilization_alert_rows,
+    node_gpu_activity_query,
+)
 from cache import TtlCache
 from config import (
     BRIDGE_PORT,
-    CLUSTERS,
     DEFAULT_OPERATOR_BEHAVIOR,
+    FINELOG_HUB_CLUSTER,
     FINELOG_SLOW_THRESHOLD_MS,
     GITHUB_REPO,
     HERO_OPERATOR_BEHAVIOR,
     K8S_CLUSTERS,
+    STORAGE_OPERATOR_BEHAVIOR,
     BridgeConfig,
     ClusterTarget,
 )
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from dashboard_dataset import DashboardDataset, project_dataset, validate_table_budget
+from dashboard_dataset import DashboardDataset, SourceQuery, project_dataset, validate_table_budget
 from errors import FinelogUnavailableError, UpstreamError
 from finelog.errors import QueryResultTooLargeError, QueryTimeoutError, StatsError
 from finelog_health import FinelogHealth
 from finelog_source import FinelogSource, MetricSource
+from fleet_allocated_observability import fleet_allocated_dataset
 from github_app import GithubAppAuth
 from github_source import GithubSource
 from hero_health import (
+    EVAL_HISTORY_LENGTH,
+    EvalHistory,
     Signals,
     WatchedRun,
+    eval_history,
     health_alert_rows,
     optimizer_alert_rows,
     retry_event_query,
@@ -125,6 +138,7 @@ from hero_health import (
     signal_query,
     signals_by_run,
     telemetry_alert_rows,
+    training_runs,
     watched_runs,
 )
 from hero_runs import (
@@ -138,22 +152,28 @@ from hero_runs import (
 )
 from iris_source import IrisSource
 from jobs_observability import jobs_overview_dataset
-from k8s_source import K8sFleet, K8sSource
+from k8s_source import Gb200Capacity, K8sFleet, K8sSource
 from loom_alerts import (
     LoomAlertClient,
     LoomAlertDeliveryError,
     LoomAlertPayloadError,
     OperatorBehavior,
-    SlackAlertClient,
-    SlackAnnouncementError,
 )
 from loss_spikes import loss_spike_alert_rows, loss_window_query
 from nightly_config import NIGHTLY_LANES
 from node_observability import node_overview_dataset
 from relay_health import relay_alert_rows
-from rl_observability import recent_rl_runs_dataset, rl_overview_dataset
+from rl_execution_observability import rl_execution_dataset
+from rl_observability import recent_rl_runs_dataset, rl_gpu_dataset, rl_overview_dataset
 from rl_producers import check_window, collect_producers
 from runs_observability import runs_overview_dataset
+from segment_backlog import (
+    TableStorageStats,
+    segment_backlog_alert_rows,
+    segment_backlog_unavailable_rows,
+    table_segment_rows,
+)
+from serving_observability import serving_overview_dataset
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -171,7 +191,7 @@ from vllm_observability import (
     vllm_run_summary_samples_query,
     vllm_run_summary_table,
 )
-from wandb_source import WandbSource
+from wandb_source import EVAL_LOSS_METRIC, WandbSource
 from zephyr_observability import zephyr_overview_dataset
 from zephyr_stalls import zephyr_progress_query, zephyr_stall_alert_rows
 
@@ -197,6 +217,42 @@ HERO_OPERATOR_INSTRUCTIONS = (
     "gang-scheduling fallout, and gather additional live evidence as needed before concluding."
 )
 
+STORAGE_OPERATOR_INSTRUCTIONS = (
+    "Investigate the affected zone and storage class now. Read scripts/ops/storage/README.md, read the "
+    "Storage dashboard (CoreWeave Prometheus usage and quota), and compare it with the viewer linked in the alert. "
+    "Check the viewer's scan timestamp before using its bucket and prefix sizes "
+    "or over-time growth. Identify prefixes responsible for the recent increase, then cross-check their job, "
+    "experiment, or dataset paths against current Iris tasks and repository records to infer who initiated the "
+    "writes. Do not treat a shared bucket name or a path alone as proof of a person. If evidence supports an "
+    "individual owner, verify their Slack user ID from a reliable directory or Slack profile and mention them "
+    "in this alert thread with <@USER_ID>, asking them to review or clean up their data. If ownership or the "
+    "Slack ID cannot be verified, explain the likely source and uncertainty without tagging anyone. Report "
+    "current bytes, quota, growth over a stated window, data freshness, and the evidence behind any attribution."
+)
+
+OPERATOR_BEHAVIORS = (
+    OperatorBehavior(
+        name=DEFAULT_OPERATOR_BEHAVIOR,
+        channel="operator",
+        session_title="Grafana operator",
+        operator_name="Marin Grafana operator",
+    ),
+    OperatorBehavior(
+        name=HERO_OPERATOR_BEHAVIOR,
+        channel="operator:hero",
+        session_title="Hero run operator",
+        operator_name="Marin hero-run operator",
+        instructions=HERO_OPERATOR_INSTRUCTIONS,
+    ),
+    OperatorBehavior(
+        name=STORAGE_OPERATOR_BEHAVIOR,
+        channel="operator",
+        session_title="CoreWeave storage operator",
+        operator_name="Marin storage operator",
+        instructions=STORAGE_OPERATOR_INSTRUCTIONS,
+    ),
+)
+
 # Window macros a panel writes into its SQL, substituted with tz-naive UTC
 # TIMESTAMP literals before the query runs.
 FROM_MACRO = "{{from}}"
@@ -210,8 +266,12 @@ _K8S_TERMINATION_CANDIDATES_CACHE_KEY = "termination_candidates"
 _K8S_ARCH_MISMATCH_CACHE_KEY = "arch_mismatch"
 _K8S_EVENTS_CACHE_KEY = "events"
 _K8S_FINELOG_CACHE_KEY = "finelog"
+_K8S_NODES_CACHE_KEY = "nodes"
+_DATASET_SOURCE_CACHE_BYTES = 128 * 1024 * 1024
+_DATASET_CONCURRENCY = 2
+_DATASET_WINDOW_BUCKET_MS = 15_000
+_DATASET_LIVE_WINDOW_TOLERANCE_MS = 60_000
 _FINELOG_FILTER_TOKEN = "finelog"
-_FINELOG_HUB_CLUSTER = "marin"
 
 
 def workload_overview(pending_rows: list[dict], crashloop_rows: list[dict]) -> list[dict]:
@@ -544,6 +604,47 @@ def _iris_for(name: str, sources: Mapping[str, IrisSource]) -> IrisSource:
     return sources[name]
 
 
+def _aligned_dataset_window(start_ms: int, end_ms: int) -> tuple[int, int]:
+    if (
+        abs(round(time.time() * 1000) - end_ms) <= _DATASET_LIVE_WINDOW_TOLERANCE_MS
+        and end_ms - start_ms >= _DATASET_WINDOW_BUCKET_MS
+    ):
+        return start_ms - start_ms % _DATASET_WINDOW_BUCKET_MS, end_ms - end_ms % _DATASET_WINDOW_BUCKET_MS
+    return start_ms, end_ms
+
+
+def _dataset_source(
+    source: MetricSource,
+    cluster: str,
+    query: SourceQuery,
+    max_rows: int,
+    cache: TtlCache[pa.Table],
+) -> pa.Table:
+    max_rows = min(query.max_rows, max_rows)
+
+    def run() -> pa.Table:
+        started = time.monotonic()
+        table = source.query(query.sql, max_rows=max_rows)
+        validate_table_budget(
+            query.name,
+            table,
+            max_rows=query.max_rows,
+            max_samples=query.max_samples,
+        )
+        logger.info(
+            "dashboard source query source=%s cluster=%s rows=%d elapsed_ms=%d",
+            query.name,
+            cluster,
+            table.num_rows,
+            round((time.monotonic() - started) * 1000),
+        )
+        return table
+
+    # A source such as current task state does not depend on panel resolution.
+    # Share its Arrow result across datasets without retaining duplicate copies.
+    return cache.get_or_compute((cluster, query), run)
+
+
 def create_app(
     config: BridgeConfig,
     finelog_sources: Mapping[str, MetricSource],
@@ -552,17 +653,23 @@ def create_app(
     k8s_fleet: K8sFleet,
     wandb_source: WandbSource,
     loom_alerts: LoomAlertClient | None = None,
-    slack_alerts: SlackAlertClient | None = None,
 ) -> Starlette:
     """Build the ASGI app serving Grafana's data sources and alert webhooks."""
     finelog_cache: TtlCache = TtlCache(config.cache_ttl)
+    dataset_source_cache: TtlCache[pa.Table] = TtlCache(
+        config.cache_ttl,
+        max_size=_DATASET_SOURCE_CACHE_BYTES,
+        get_size=lambda table: table.get_total_buffer_size(),
+    )
     finelog_health_cache: TtlCache = TtlCache(config.k8s_cache_ttl)
     iris_cache: TtlCache = TtlCache(config.iris_cache_ttl)
     github_cache: TtlCache = TtlCache(config.github_cache_ttl)
     k8s_cache: TtlCache = TtlCache(config.k8s_cache_ttl)
     wandb_cache: TtlCache = TtlCache(config.github_cache_ttl)
-    # Grafana and the bridge share one CPU and 2 GiB. Serialize these bounded
-    # local projections within one app; the cache coalesces identical panels.
+    # Limit source loading as well as projection: queued requests must not hold
+    # Arrow inputs outside the source cache budget.
+    dataset_execution_slots = threading.BoundedSemaphore(_DATASET_CONCURRENCY)
+    # DuckDB projections share one CPU.
     dashboard_projection_lock = threading.Lock()
     finelog_queries = _FinelogQueries(config, finelog_sources, finelog_cache)
 
@@ -570,43 +677,46 @@ def create_app(
         key = (target.name, dataset.name, *dataset.cache_key)
 
         def run() -> list[dict[str, object]]:
-            source = finelog_sources[target.name]
-            source_tables: dict[str, pa.Table] = {}
-            started = time.monotonic()
-            for source_query in dataset.sources:
-                query_started = time.monotonic()
-                table = source.query(source_query.sql, max_rows=min(source_query.max_rows, config.max_rows))
-                validate_table_budget(
-                    source_query.name,
-                    table,
-                    max_rows=source_query.max_rows,
-                    max_samples=source_query.max_samples,
+            queued = time.monotonic()
+            with dataset_execution_slots:
+                source_tables: dict[str, pa.Table] = {}
+                started = time.monotonic()
+                queue_ms = round((started - queued) * 1000)
+                for source_query in dataset.sources:
+                    query_started = time.monotonic()
+                    table = _dataset_source(
+                        finelog_sources[target.name], target.name, source_query, config.max_rows, dataset_source_cache
+                    )
+                    source_tables[source_query.name] = table
+                    logger.info(
+                        "dashboard dataset source dataset=%s source=%s cluster=%s rows=%d elapsed_ms=%d",
+                        dataset.name,
+                        source_query.name,
+                        target.name,
+                        table.num_rows,
+                        round((time.monotonic() - query_started) * 1000),
+                    )
+                projection_started = time.monotonic()
+                rows = project_dataset(
+                    dataset,
+                    source_tables,
+                    dashboard_projection_lock,
+                    rows_to_json,
+                    min(dataset.max_result_rows, config.max_rows),
                 )
-                source_tables[source_query.name] = table
                 logger.info(
-                    "dashboard dataset source dataset=%s source=%s cluster=%s rows=%d elapsed_ms=%d",
+                    "dashboard dataset complete dataset=%s cluster=%s sources=%d rows=%d elapsed_ms=%d "
+                    "queue_ms=%d projection_ms=%d cache_key=%s",
                     dataset.name,
-                    source_query.name,
                     target.name,
-                    table.num_rows,
-                    round((time.monotonic() - query_started) * 1000),
+                    len(dataset.sources),
+                    len(rows),
+                    round((time.monotonic() - started) * 1000),
+                    queue_ms,
+                    round((time.monotonic() - projection_started) * 1000),
+                    dataset.cache_key,
                 )
-            rows = project_dataset(
-                dataset,
-                source_tables,
-                dashboard_projection_lock,
-                rows_to_json,
-                min(dataset.max_result_rows, config.max_rows),
-            )
-            logger.info(
-                "dashboard dataset complete dataset=%s cluster=%s sources=%d rows=%d elapsed_ms=%d",
-                dataset.name,
-                target.name,
-                len(dataset.sources),
-                len(rows),
-                round((time.monotonic() - started) * 1000),
-            )
-            return rows
+                return rows
 
         return finelog_cache.get_or_compute(key, run)
 
@@ -614,15 +724,23 @@ def create_app(
         request: Request,
         name: str,
         build: Callable[[Mapping[str, str], int, int], DashboardDataset],
+        cluster: str | None = None,
     ) -> JSONResponse:
+        """Serve ``build``'s dataset from ``cluster``, or from the cluster the path names."""
         try:
-            target = _target_for(request.path_params["cluster"], finelog_sources)
+            target = _target_for(cluster or request.path_params["cluster"], finelog_sources)
             params = request.query_params
             view = params.get("view")
             start_ms = round(_require_time(params, "from").timestamp() * 1000)
             end_ms = round(_require_time(params, "to").timestamp() * 1000)
             try:
                 dataset = build(params, start_ms, end_ms)
+                # Validate the original bounds before aligning them. Grafana resolves
+                # each relative panel override separately; millisecond differences
+                # otherwise launch duplicate scans. Older ranges stay exact.
+                aligned_start, aligned_end = _aligned_dataset_window(start_ms, end_ms)
+                if (aligned_start, aligned_end) != (start_ms, end_ms):
+                    dataset = build(params, aligned_start, aligned_end)
             except ValueError as err:
                 raise _BadRequest(str(err)) from err
             if view and view not in dataset.views:
@@ -647,6 +765,22 @@ def create_app(
             ),
         )
 
+    def fleet_allocated(request: Request) -> JSONResponse:
+        # The scan reads the rows other clusters forward to the hub, and names the hub's own
+        # empty-cluster rows after it, so only the hub serves it.
+        return dashboard_dataset_response(
+            request,
+            "fleet allocated",
+            lambda params, start_ms, end_ms: fleet_allocated_dataset(
+                _csv_values(params, "clusters"),
+                _csv_values(params, "generations"),
+                start_ms,
+                end_ms,
+                int(_require(params, "bucket_ms")),
+            ),
+            cluster=FINELOG_HUB_CLUSTER,
+        )
+
     def zephyr_overview(request: Request) -> JSONResponse:
         return dashboard_dataset_response(
             request,
@@ -656,12 +790,25 @@ def create_app(
             ),
         )
 
+    def serving_overview(request: Request) -> JSONResponse:
+        return dashboard_dataset_response(
+            request,
+            "Serving overview",
+            lambda params, start_ms, end_ms: serving_overview_dataset(
+                _csv_values(params, "jobs"), start_ms, end_ms, int(_require(params, "bucket_ms"))
+            ),
+        )
+
     def training_overview(request: Request) -> JSONResponse:
         return dashboard_dataset_response(
             request,
             "Training overview",
             lambda params, start_ms, end_ms: training_overview_dataset(
-                _require(params, "run"), start_ms, end_ms, int(_require(params, "bucket_ms"))
+                _require(params, "run"),
+                start_ms,
+                end_ms,
+                int(_require(params, "bucket_ms")),
+                params.get("view"),
             ),
         )
 
@@ -675,6 +822,7 @@ def create_app(
                 start_ms,
                 end_ms,
                 int(_require(params, "bucket_ms")),
+                params.get("view"),
             ),
         )
 
@@ -683,7 +831,7 @@ def create_app(
             request,
             "Accelerator overview",
             lambda params, start_ms, end_ms: accelerator_overview_dataset(
-                _csv_values(params, "clusters"), start_ms, end_ms, int(_require(params, "bucket_ms"))
+                _csv_values(params, "clusters"), start_ms, end_ms, int(_require(params, "bucket_ms")), params.get("view")
             ),
         )
 
@@ -697,6 +845,7 @@ def create_app(
                 start_ms,
                 end_ms,
                 int(_require(params, "bucket_ms")),
+                params.get("view"),
             ),
         )
 
@@ -710,6 +859,21 @@ def create_app(
                 start_ms,
                 end_ms,
                 int(_require(params, "bucket_ms")),
+                params.get("view"),
+            ),
+        )
+
+    def rl_gpu(request: Request) -> JSONResponse:
+        return dashboard_dataset_response(
+            request,
+            "RL GPU",
+            lambda params, start_ms, end_ms: rl_gpu_dataset(
+                _csv_values(params, "clusters"),
+                _require(params, "run"),
+                start_ms,
+                end_ms,
+                int(_require(params, "bucket_ms")),
+                params.get("view"),
             ),
         )
 
@@ -720,17 +884,19 @@ def create_app(
             lambda _params, start_ms, end_ms: recent_rl_runs_dataset(start_ms, end_ms),
         )
 
-    def async_rl_overview(request: Request) -> JSONResponse:
+    def rl_execution(request: Request) -> JSONResponse:
         return dashboard_dataset_response(
             request,
-            "async RL overview",
-            lambda params, start_ms, end_ms: async_rl_overview_dataset(
+            "RL execution",
+            lambda params, start_ms, end_ms: rl_execution_dataset(
                 _csv_values(params, "clusters"),
                 _require(params, "run"),
                 _require(params, "job"),
                 _csv_values(params, "executions"),
                 start_ms,
                 end_ms,
+                int(_require(params, "bucket_ms")),
+                params.get("view"),
             ),
         )
 
@@ -761,6 +927,11 @@ def create_app(
                     round(end.timestamp() * 1000),
                     requested_bucket_ms,
                 )
+                aligned_start, aligned_end = _aligned_dataset_window(overview.start_ms, overview.end_ms)
+                if (aligned_start, aligned_end) != (overview.start_ms, overview.end_ms):
+                    overview = vllm_overview_query(
+                        identity_field, identity, aligned_start, aligned_end, requested_bucket_ms
+                    )
             except ValueError as err:
                 raise _BadRequest(str(err)) from err
 
@@ -838,7 +1009,8 @@ def create_app(
                 # Cache the classified status itself. Cached exceptions lose their
                 # cause, which otherwise turns a timeout into a generic error.
                 try:
-                    return run()
+                    with dataset_execution_slots:
+                        return run()
                 except QueryResultTooLargeError as err:
                     return [
                         _vllm_status_row("sample_limit", f"{err}; zoom to a shorter range"),
@@ -906,10 +1078,10 @@ def create_app(
             return JSONResponse({"error": f"{err}; narrow the time range"}, status_code=400)
 
     def fleet_health_rows() -> list[FinelogHealth]:
-        _target_for(_FINELOG_HUB_CLUSTER, finelog_sources)
+        _target_for(FINELOG_HUB_CLUSTER, finelog_sources)
         return finelog_health_cache.get_or_compute(
             "fleet_health",
-            lambda: [finelog_sources[_FINELOG_HUB_CLUSTER].health(), *k8s_fleet.finelog_health()],
+            lambda: [finelog_sources[FINELOG_HUB_CLUSTER].health(), *k8s_fleet.finelog_health()],
         )
 
     def finelog_fleet_health(_: Request) -> JSONResponse:
@@ -925,10 +1097,10 @@ def create_app(
             return JSONResponse({"error": str(err)}, status_code=400)
 
     def relay_status_rows():
-        _target_for(_FINELOG_HUB_CLUSTER, finelog_sources)
+        _target_for(FINELOG_HUB_CLUSTER, finelog_sources)
         return finelog_health_cache.get_or_compute(
             "relay_status",
-            lambda: finelog_sources[_FINELOG_HUB_CLUSTER].relay_status(),
+            lambda: finelog_sources[FINELOG_HUB_CLUSTER].relay_status(),
         )
 
     def finelog_relay_status(_: Request) -> JSONResponse:
@@ -998,11 +1170,36 @@ def create_app(
             lambda: source.query(loss_window_query(now, runs, executions), max_rows=config.max_rows),
         )
 
+    def hero_evaluations(runs: tuple[WatchedRun, ...]) -> dict[str, EvalHistory]:
+        """Each watched run's recent evaluation history from W&B, keyed by run ID.
+
+        Run-specific failures skip that run. Transport failures stop further
+        lookups so a W&B outage does not cost one timeout per run.
+        """
+        evaluations = {}
+        for run_id in sorted({run.run_id for run in runs}):
+            try:
+                points = wandb_cache.get_or_compute(
+                    ("hero_evaluations", run_id),
+                    lambda run_id=run_id: wandb_source.recent_points(
+                        run_id, metric=EVAL_LOSS_METRIC, count=EVAL_HISTORY_LENGTH
+                    ),
+                )
+            except UpstreamError as err:
+                logger.warning("W&B evaluation history for %s unavailable: %s", run_id, err)
+                if err.status_code == HTTPStatus.GATEWAY_TIMEOUT:
+                    break
+                continue
+            history = eval_history(points)
+            if history is not None:
+                evaluations[run_id] = history
+        return evaluations
+
     def finelog_alert_endpoint(name: str, project, unavailable_rows) -> JSONResponse:
         """Serve one finelog-backed alert projection under the hub's cache and error contract."""
         now = datetime.now(UTC)
         try:
-            target = _target_for(_FINELOG_HUB_CLUSTER, finelog_sources)
+            target = _target_for(FINELOG_HUB_CLUSTER, finelog_sources)
             key = (name, _bucket(now, config.cache_ttl))
             return JSONResponse(finelog_cache.get_or_compute(key, lambda: project(target, now)))
         except FinelogUnavailableError as err:
@@ -1012,6 +1209,23 @@ def create_app(
             return JSONResponse({"error": str(err)}, status_code=400)
         except QueryResultTooLargeError as err:
             return JSONResponse({"error": f"{err}; reduce the alert query lookback"}, status_code=400)
+
+    def hub_table_segments() -> tuple[TableStorageStats, ...]:
+        _target_for(FINELOG_HUB_CLUSTER, finelog_sources)
+        return finelog_health_cache.get_or_compute(
+            "table_segments",
+            lambda: finelog_sources[FINELOG_HUB_CLUSTER].table_segments(),
+        )
+
+    def finelog_table_segments(_: Request) -> JSONResponse:
+        return JSONResponse(table_segment_rows(hub_table_segments()))
+
+    def finelog_alerts_table_segments(_: Request) -> JSONResponse:
+        return finelog_alert_endpoint(
+            "table_segments",
+            lambda target, _: segment_backlog_alert_rows(target.name, hub_table_segments()),
+            lambda _: segment_backlog_unavailable_rows(FINELOG_HUB_CLUSTER),
+        )
 
     def finelog_alerts_training_stalls(_: Request) -> JSONResponse:
         def project(target: ClusterTarget, now: datetime) -> list[dict]:
@@ -1072,12 +1286,14 @@ def create_app(
             retry_events = (
                 hero_query("hero_retry_events", now, target, lambda: retry_event_query(now)) if runs else pa.table({})
             )
-            return health_alert_rows(runs, hero_signals(target, now, runs), retry_events, now)
+            signals = hero_signals(target, now, runs)
+            evaluations = hero_evaluations(training_runs(runs, signals, now))
+            return health_alert_rows(runs, signals, retry_events, evaluations, now)
 
         return finelog_alert_endpoint(
             "training_health",
             project,
-            lambda now: health_alert_rows((), {}, pa.table({}), now),
+            lambda now: health_alert_rows((), {}, pa.table({}), {}, now),
         )
 
     def finelog_alerts_zephyr_stalls(_: Request) -> JSONResponse:
@@ -1091,6 +1307,20 @@ def create_app(
             lambda now: zephyr_stall_alert_rows(pa.table({}), now),
         )
 
+    def finelog_alerts_b200_utilization(_: Request) -> JSONResponse:
+        def capacity() -> Gb200Capacity:
+            return k8s_fleet.gb200_capacity(k8s_cache.get_or_compute(_K8S_NODES_CACHE_KEY, k8s_fleet.nodes))
+
+        def project(target: ClusterTarget, now: datetime) -> list[dict]:
+            telemetry = finelog_sources[target.name].query(node_gpu_activity_query(now), max_rows=MAX_TELEMETRY_NODES)
+            return b200_utilization_alert_rows(capacity(), telemetry)
+
+        return finelog_alert_endpoint(
+            "b200_utilization",
+            project,
+            lambda _: b200_utilization_alert_rows(capacity(), pa.table({})),
+        )
+
     def iris_endpoint(request: Request, endpoint: str, run) -> JSONResponse:
         try:
             source = _iris_for(request.path_params["cluster"], iris_sources)
@@ -1100,9 +1330,6 @@ def create_app(
         except UpstreamError as err:
             return JSONResponse({"error": str(err), "source": err.source}, status_code=err.status_code)
 
-    def iris_job_counts(request: Request) -> JSONResponse:
-        return iris_endpoint(request, "job_counts", lambda s: s.job_counts())
-
     def iris_jobs(request: Request) -> JSONResponse:
         try:
             cluster = _require(request.query_params, "cluster")
@@ -1110,14 +1337,16 @@ def create_app(
             return JSONResponse({"error": str(err)}, status_code=400)
         return iris_endpoint(request, f"jobs:{cluster}", lambda s: s.jobs(cluster))
 
-    def iris_workers(request: Request) -> JSONResponse:
-        return iris_endpoint(request, "workers", lambda s: s.workers())
-
     def iris_health(request: Request) -> JSONResponse:
         return iris_endpoint(request, "health", lambda s: s.health())
 
     def iris_peers(request: Request) -> JSONResponse:
         return iris_endpoint(request, "peers", lambda s: s.peers())
+
+    def iris_preemptible_capacity(request: Request) -> JSONResponse:
+        return iris_endpoint(
+            request, "preemptible_capacity", lambda s: [asdict(row) for row in s.peer_preemptible_capacity()]
+        )
 
     def iris_query(request: Request) -> JSONResponse:
         # Ad-hoc SELECT: not cached (arbitrary SQL) and not used by any committed panel.
@@ -1234,7 +1463,7 @@ def create_app(
         return k8s_endpoint("health", k8s_fleet.health)
 
     def k8s_nodes(request: Request) -> JSONResponse:
-        return filtered_k8s_endpoint("nodes", k8s_fleet.nodes, request, ("cluster", "node"))
+        return filtered_k8s_endpoint(_K8S_NODES_CACHE_KEY, k8s_fleet.nodes, request, ("cluster", "node"))
 
     def k8s_node_pools(request: Request) -> JSONResponse:
         return filtered_k8s_endpoint("node_pools", k8s_fleet.node_pools, request, ("cluster", "node_pool"))
@@ -1254,10 +1483,10 @@ def create_app(
         return k8s_endpoint("alerts_unreachable", k8s_fleet.alert_unreachable)
 
     def k8s_alerts_crashloops(request: Request) -> JSONResponse:
-        # The paging rule asks for scope=control-plane; workload backoffs stay
-        # observe-only. Filtering after the cache keeps one scan per TTL.
-        response = k8s_cache.get_or_compute("alerts_crashloops", k8s_fleet.alert_crashloops)
         scope = request.query_params.get("scope")
+        if scope == "control-plane":
+            return k8s_endpoint("alerts_control_plane_crashloops", k8s_fleet.alert_control_plane_crashloops)
+        response = k8s_cache.get_or_compute("alerts_crashloops", k8s_fleet.alert_crashloops)
         if scope:
             response = [row for row in response if row["scope"] == scope]
         return JSONResponse(response)
@@ -1305,28 +1534,10 @@ def create_app(
         logger.info("Grafana alert accepted by Loom: run=%s", result.get("id", "unknown"))
         return JSONResponse({"accepted": True, "run": result}, status_code=202)
 
-    async def slack_alert(request: Request) -> JSONResponse:
-        if slack_alerts is None:
-            return JSONResponse({"error": "Slack alert announcement is not configured"}, status_code=503)
-        try:
-            payload = await request.json()
-            thread = await slack_alerts.announce(payload)
-        except (json.JSONDecodeError, LoomAlertPayloadError) as err:
-            return JSONResponse({"error": str(err)}, status_code=400)
-        except SlackAnnouncementError as err:
-            # This receiver posts and stops, so a failed announcement is the whole
-            # notification. Fail so Grafana retries instead of counting it sent.
-            logger.warning("Slack alert announcement failed: %s", err)
-            return JSONResponse({"error": str(err)}, status_code=502)
-        if thread is None:
-            return JSONResponse({"announced": False, "reason": "no firing alerts"}, status_code=202)
-        return JSONResponse({"announced": True}, status_code=202)
-
     return Starlette(
         routes=[
             Route("/health", health),
             Route("/alerts/loom", loom_alert, methods=["POST"]),
-            Route("/alerts/slack", slack_alert, methods=["POST"]),
             Route("/github/ferries", github_ferries),
             Route("/github/builds", github_builds),
             Route("/github/nightlies", github_nightlies),
@@ -1336,31 +1547,36 @@ def create_app(
             Route("/finelog/{cluster}/query", finelog_queries.query),
             Route("/finelog/{cluster}/alerts/query", finelog_queries.alert_query),
             Route("/finelog/{cluster}/v1/node/overview", node_overview),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/v1/fleet/allocated", fleet_allocated),
             Route("/finelog/{cluster}/v1/accelerator/overview", accelerator_overview),
             Route("/finelog/{cluster}/v1/jobs/overview", jobs_overview),
             Route("/finelog/{cluster}/v1/rl/overview", rl_overview),
-            Route("/finelog/{cluster}/v1/async-rl/overview", async_rl_overview),
+            Route("/finelog/{cluster}/v1/rl/gpu", rl_gpu),
+            Route("/finelog/{cluster}/v1/rl/execution", rl_execution),
             Route("/finelog/{cluster}/v1/rl/recent", recent_rl_runs),
             Route("/finelog/{cluster}/v1/runs/overview", runs_overview),
             Route("/finelog/{cluster}/v1/training/overview", training_overview),
             Route("/finelog/{cluster}/v1/vllm/overview", vllm_overview),
             Route("/finelog/{cluster}/v1/zephyr/overview", zephyr_overview),
+            Route("/finelog/{cluster}/v1/serving/overview", serving_overview),
             Route("/finelog/{cluster}/v1/rl/producers", rl_producers),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/fleet_health", finelog_fleet_health),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/relay_status", finelog_relay_status),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/fleet_health", finelog_alerts_fleet_health),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/relay_status", finelog_alerts_relay_status),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/training_stalls", finelog_alerts_training_stalls),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/loss_spikes", finelog_alerts_loss_spikes),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/training_telemetry", finelog_alerts_training_telemetry),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/training_optimizer", finelog_alerts_training_optimizer),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/training_health", finelog_alerts_training_health),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/zephyr_stalls", finelog_alerts_zephyr_stalls),
-            Route("/iris/{cluster}/job_counts", iris_job_counts),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/fleet_health", finelog_fleet_health),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/relay_status", finelog_relay_status),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/table_segments", finelog_table_segments),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/fleet_health", finelog_alerts_fleet_health),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/relay_status", finelog_alerts_relay_status),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/table_segments", finelog_alerts_table_segments),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/training_stalls", finelog_alerts_training_stalls),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/loss_spikes", finelog_alerts_loss_spikes),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/training_telemetry", finelog_alerts_training_telemetry),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/training_optimizer", finelog_alerts_training_optimizer),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/training_health", finelog_alerts_training_health),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/zephyr_stalls", finelog_alerts_zephyr_stalls),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/b200_utilization", finelog_alerts_b200_utilization),
             Route("/iris/{cluster}/jobs", iris_jobs),
-            Route("/iris/{cluster}/workers", iris_workers),
             Route("/iris/{cluster}/health", iris_health),
             Route("/iris/{cluster}/peers", iris_peers),
+            Route("/iris/{cluster}/alerts/preemptible_capacity", iris_preemptible_capacity),
             Route("/iris/{cluster}/query", iris_query),
             Route("/k8s/control_plane", k8s_control_plane),
             Route("/k8s/crashloops", k8s_crashloops),
@@ -1392,8 +1608,22 @@ def create_app(
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     config = BridgeConfig.from_environment()
-    finelog_sources = {c.name: FinelogSource(c, timeout_ms=config.query_timeout_ms) for c in CLUSTERS}
-    iris_sources = {c.name: IrisSource(c, timeout=config.http_timeout) for c in CLUSTERS}
+    finelog_sources = {
+        c.name: FinelogSource(
+            c,
+            timeout_ms=config.query_timeout_ms,
+            auth=config.finelog_auth if c.finelog_url else None,
+        )
+        for c in config.clusters
+    }
+    iris_sources = {
+        c.name: IrisSource(
+            c,
+            timeout=config.http_timeout,
+            cf_access=config.cf_access_credentials if c.iris_url else None,
+        )
+        for c in config.clusters
+    }
     if config.github_app_credentials is None:
         logger.warning("no GitHub App credentials; GitHub panels run unauthenticated and the build panel shows no data")
     # The shared GitHub client reads the main repo (ferries/builds) and every nightly
@@ -1407,29 +1637,12 @@ def main() -> None:
     if config.loom_alerts is not None:
         loom_alerts = LoomAlertClient(
             config.loom_alerts,
-            behaviors=(
-                OperatorBehavior(
-                    name=DEFAULT_OPERATOR_BEHAVIOR,
-                    channel="operator",
-                    session_title="Grafana operator",
-                    operator_name="Marin Grafana operator",
-                ),
-                OperatorBehavior(
-                    name=HERO_OPERATOR_BEHAVIOR,
-                    channel="operator:hero",
-                    session_title="Hero run operator",
-                    operator_name="Marin hero-run operator",
-                    instructions=HERO_OPERATOR_INSTRUCTIONS,
-                ),
-            ),
+            behaviors=OPERATOR_BEHAVIORS,
         )
-    slack_alerts = SlackAlertClient(config.loom_alerts) if config.loom_alerts is not None else None
     logger.info("grafana bridge serving %s on :%d", sorted(finelog_sources), BRIDGE_PORT)
     # Loopback only: Grafana fetches from the same container.
     uvicorn.run(
-        create_app(
-            config, finelog_sources, iris_sources, github_source, k8s_fleet, wandb_source, loom_alerts, slack_alerts
-        ),
+        create_app(config, finelog_sources, iris_sources, github_source, k8s_fleet, wandb_source, loom_alerts),
         host="127.0.0.1",
         port=BRIDGE_PORT,
         access_log=False,

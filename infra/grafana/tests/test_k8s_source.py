@@ -11,6 +11,7 @@ import httpx
 import pytest
 from conftest import (
     FINELOG_DEPLOYMENTS_PATH,
+    FINELOG_RELAY_ENV,
     IRIS_DEPLOY,
     KUEUE_DEPLOY,
     KUEUE_SLICES,
@@ -630,7 +631,9 @@ def test_finelog_health_reports_http_probe_readiness_for_each_mirror():
 
 def test_finelog_health_reports_not_ready_and_k8s_api_failures():
     routes = healthy_k8s_routes()
-    routes[FINELOG_DEPLOYMENTS_PATH] = [deployment("iris", "finelog-cw-a", ready=0, containers=("finelog",))]
+    routes[FINELOG_DEPLOYMENTS_PATH] = [
+        deployment("iris", "finelog-cw-a", ready=0, containers=("finelog",), env=FINELOG_RELAY_ENV)
+    ]
     fleet = _fleet(("cw-a", k8s_api(routes)), ("cw-b", _forbidden))
 
     health = fleet.finelog_health()
@@ -638,6 +641,17 @@ def test_finelog_health_reports_not_ready_and_k8s_api_failures():
         ("cw-a", "finelog-cw-a", False, "readiness"),
         ("cw-b", "finelog-mirror", False, "auth"),
     ]
+
+
+def test_finelog_health_reports_the_forwarding_relay_when_the_hub_shares_the_cluster():
+    routes = healthy_k8s_routes()
+    routes[FINELOG_DEPLOYMENTS_PATH] = [
+        deployment("finelog-hub", "finelog-marin-hub", containers=("finelog",)),
+        deployment("iris", "finelog-cw-a", containers=("finelog",), env=FINELOG_RELAY_ENV),
+    ]
+
+    (health,) = _fleet(("cw-a", k8s_api(routes))).finelog_health()
+    assert (health.server, health.responsive, health.error_class) == ("finelog-cw-a", True, "")
 
 
 def test_finelog_health_reports_missing_deployment():
@@ -846,8 +860,10 @@ def test_arch_mismatch_message_evidence_does_not_need_the_signature():
     assert row["evidence"] == "message"
 
 
-def test_arch_mismatch_ignores_an_unrelated_message_on_a_normal_failure():
-    routes = _arch_routes([_exec_format_pod("task-0", exit_code=1, message="Traceback: ValueError")])
+def test_arch_mismatch_ignores_the_signature_when_the_message_names_another_cause():
+    # Verbatim from an Iris task on cw-rno2a, 2026-12-29, whose command exceeded the
+    # kernel's per-argument limit. It exited 255 in under a second, like a mismatch.
+    routes = _arch_routes([_exec_format_pod("task-0", message="exec /usr/bin/bash: argument list too long\n")])
     assert make_k8s_source(k8s_api(routes)).arch_mismatch_containers() == []
 
 
@@ -1210,3 +1226,45 @@ def test_alerts_crashloops_scope_param_filters_rows():
     client = _client(_fleet(("cw-a", k8s_api(healthy_k8s_routes()))))
     rows = client.get("/k8s/alerts/crashloops", params={"scope": "control-plane"}).json()
     assert rows == [{"cluster": "cw-a", "scope": "control-plane", "value": 0}]
+
+
+def test_control_plane_crashloop_alert_uses_deployment_selectors():
+    routes = healthy_k8s_routes()
+    # Namespace enumeration is deliberately unavailable: the paging alert must
+    # not scan the workload fleet to inspect a handful of deployments.
+    routes.pop("/api/v1/namespaces", None)
+
+    def iris_pods(request):
+        assert request.url.params["labelSelector"] == "app=iris-controller"
+        return httpx.Response(200, json={"items": [pod("iris", "iris-controller-a", waiting="CrashLoopBackOff")]})
+
+    routes["/api/v1/namespaces/iris/pods"] = iris_pods
+    client = _client(_fleet(("cw-a", k8s_api(routes))))
+    response = client.get("/k8s/alerts/crashloops", params={"scope": "control-plane"})
+    assert response.status_code == 200
+    assert response.json() == [{"cluster": "cw-a", "scope": "control-plane", "value": 1}]
+
+
+def test_malformed_pod_page_reports_query_failure_without_partial_counts():
+    routes = healthy_k8s_routes()
+    routes["/api/v1/namespaces"] = [_namespace("iris")]
+
+    def pods(request):
+        if request.url.params.get("continue"):
+            return httpx.Response(200, content=b'{"items": [{"secret": "truncated')
+        return httpx.Response(
+            200,
+            json={
+                "items": [pod("iris", "task-1", waiting="CrashLoopBackOff")],
+                "metadata": {"continue": "next"},
+            },
+        )
+
+    routes["/api/v1/namespaces/iris/pods"] = pods
+    client = _client(_fleet(("cw-a", k8s_api(routes))))
+    response = client.get("/k8s/crashloops")
+    assert response.status_code == 200
+    (row,) = response.json()
+    assert row["error_class"] == "http"
+    assert "invalid JSON" in row["error"]
+    assert "secret" not in row["error"]

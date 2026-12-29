@@ -11,8 +11,8 @@ covers the fleet.
 The pod-level scans (crashloops, pending, workload allocations, termination
 candidates) cover every namespace except the provider-managed prefixes in
 PROVIDER_NAMESPACE_PREFIXES: CoreWeave's per-node daemons are thousands of
-pods of someone else's infrastructure, while the namespaces we operate hold
-about a hundred.
+pods of someone else's infrastructure. Workload pod counts in our namespaces
+grow with the Iris fleet.
 
 Failure semantics: a cluster that cannot be queried becomes labeled rows inside
 the aggregate response — never an empty result — so healthy clusters keep
@@ -29,7 +29,7 @@ failure class it watches.
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -69,6 +69,7 @@ _IRIS_TASK_ID_ANNOTATION = "iris.task_id"
 _IRIS_TASK_CONTAINER = "task"
 _TERMINAL_POD_PHASES = frozenset(("Succeeded", "Failed"))
 _FINELOG_CONTAINER = "finelog"
+_FINELOG_FORWARDING_ENV = "FINELOG_FORWARDING"
 _FINELOG_FALLBACK_SERVER = "finelog-mirror"
 
 # CoreWeave node inventory and physical-topology labels exposed to Grafana.
@@ -117,14 +118,16 @@ BACKOFF_REASONS = ("CrashLoopBackOff", "ImagePullBackOff")
 # an amd64 image on an arm64 node under both policies: File left message empty, the
 # fallback policy recorded "exec /bin/echo: exec format error".
 #
-# So the scan takes the message when it is there (EVIDENCE_MESSAGE — unambiguous) and
-# otherwise falls back to the runtime signature of exit 255, reason Error, and a
-# sub-second runtime (EVIDENCE_SIGNATURE). The fallback is indirect: any program exiting
-# 255 immediately matches, so such a row means "a container died the way an arch mismatch
-# dies", not proof about the image. Measured against cw-us-east-08a the signature matched
-# 0 of 11182 container statuses across all 208 nodes, and it matches the 2026-07-29
-# incident record. Iris sets the fallback policy on stage-workdir and task, so new
-# failures there carry the message; other workloads keep the default and the signature.
+# So a recorded message decides the match (EVIDENCE_MESSAGE — unambiguous): other exec
+# failures, such as "argument list too long", share the exit code and runtime but name
+# their own cause. Without a message the scan falls back to the runtime signature of exit
+# 255, reason Error, and a sub-second runtime (EVIDENCE_SIGNATURE). The fallback is
+# indirect: any program exiting 255 immediately matches, so such a row means "a container
+# died the way an arch mismatch dies", not proof about the image. Measured against
+# cw-us-east-08a the signature matched 0 of 11182 container statuses across all 208 nodes,
+# and it matches the 2026-07-29 incident record. Iris sets the fallback policy on
+# stage-workdir and task, so new failures there carry the message; other workloads keep
+# the default and the signature.
 EXEC_FORMAT_EXIT_CODE = 255
 EXEC_FORMAT_MAX_RUNTIME_SECONDS = 1
 _EXEC_FORMAT_REASON = "Error"
@@ -147,8 +150,20 @@ SCOPE_WORKLOAD = "workload"
 
 
 def _deployment_has_container(deployment: dict, container_name: str) -> bool:
+    return _deployment_container(deployment, container_name) is not None
+
+
+def _deployment_container(deployment: dict, container_name: str) -> dict | None:
     pod_spec = ((deployment.get("spec") or {}).get("template") or {}).get("spec") or {}
-    return any(container.get("name") == container_name for container in pod_spec.get("containers") or [])
+    return next(
+        (container for container in pod_spec.get("containers") or [] if container.get("name") == container_name),
+        None,
+    )
+
+
+def _finelog_forwards(deployment: dict) -> bool:
+    container = _deployment_container(deployment, _FINELOG_CONTAINER) or {}
+    return any(env.get("name") == _FINELOG_FORWARDING_ENV for env in container.get("env") or [])
 
 
 class K8sErrorClass(StrEnum):
@@ -337,24 +352,29 @@ class K8sSource:
                 raise K8sError(K8sErrorClass.AUTH, f"{path}: HTTP {response.status_code}")
             if response.status_code != 200:
                 raise K8sError(K8sErrorClass.HTTP, f"{path}: HTTP {response.status_code}")
-            return response.json()
+            try:
+                return response.json()
+            except json.JSONDecodeError as err:
+                raise K8sError(K8sErrorClass.HTTP, f"{path}: invalid JSON at position {err.pos}") from None
         raise AssertionError("unreachable")
 
     def _list(self, path: str, params: dict | None = None) -> list[dict]:
-        """LIST with limit/continue pagination, concatenating the pages' items."""
+        return list(self._iter_list(path, params))
+
+    def _iter_list(self, path: str, params: dict | None = None) -> Iterator[dict]:
+        """Yield resource dictionaries while retaining only the current LIST page."""
         params = dict(params or {})
         params["limit"] = _LIST_PAGE
-        items: list[dict] = []
         for _ in range(_MAX_LIST_PAGES):
             page = self._get(path, params)
             assert page is not None
-            items.extend(page.get("items", []))
+            yield from page.get("items", [])
             cont = (page.get("metadata") or {}).get("continue")
+            del page
             if not cont:
-                return items
+                return
             params["continue"] = cont
         logger.warning("%s: %s pagination stopped after %d pages", self._target.name, path, _MAX_LIST_PAGES)
-        return items
 
     def probe(self) -> int:
         """Round-trip /version (cheap, still authenticated) and return the latency in ms."""
@@ -439,7 +459,9 @@ class K8sSource:
         """Report the mirror's HTTP-probe readiness from its Deployment status."""
         # Name and namespace belong to finelog's deploy config, which is not in this
         # image; discover by the stable container name instead of mirroring config.
-        deployments = self._finelog_deployments()
+        # The mirror is the finelog Deployment that forwards to the hub. The hub on
+        # cw-us-east-02a has the same container name but no forwarding config.
+        deployments = [deployment for deployment in self._finelog_deployments() if _finelog_forwards(deployment)]
         if len(deployments) != 1:
             return FinelogHealth(
                 cluster=self._target.name,
@@ -450,7 +472,7 @@ class K8sSource:
                 desired=1,
                 latency_ms=None,
                 error_class="discovery",
-                error=f"expected one finelog Deployment, found {len(deployments)}",
+                error=f"expected one forwarding finelog Deployment, found {len(deployments)}",
             )
         deployment = deployments[0]
         server = (deployment.get("metadata") or {}).get("name") or _FINELOG_FALLBACK_SERVER
@@ -484,10 +506,7 @@ class K8sSource:
             namespace = metadata.get("namespace") or "default"
             deployment_name = metadata.get("name") or _FINELOG_FALLBACK_SERVER
             pod_spec = ((deployment.get("spec") or {}).get("template") or {}).get("spec") or {}
-            container = next(
-                (item for item in pod_spec.get("containers") or [] if item.get("name") == _FINELOG_CONTAINER),
-                {},
-            )
+            container = _deployment_container(deployment, _FINELOG_CONTAINER) or {}
             resources = container.get("resources") or {}
             requests = resources.get("requests") or {}
             limits = resources.get("limits") or {}
@@ -556,12 +575,14 @@ class K8sSource:
         names = [(ns.get("metadata") or {}).get("name") or "" for ns in namespaces]
         return [name for name in names if name and not name.startswith(PROVIDER_NAMESPACE_PREFIXES)]
 
-    def _scan_pods(self, field_selector: str | None) -> list[dict]:
-        pods: list[dict] = []
-        params = {"fieldSelector": field_selector} if field_selector else None
+    def _scan_pods(self, field_selector: str | None, *, label_selector: str | None = None) -> Iterator[dict]:
+        params = {}
+        if field_selector:
+            params["fieldSelector"] = field_selector
+        if label_selector:
+            params["labelSelector"] = label_selector
         for namespace in self._scanned_namespaces():
-            pods.extend(self._list(f"/api/v1/namespaces/{namespace}/pods", params))
-        return pods
+            yield from self._iter_list(f"/api/v1/namespaces/{namespace}/pods", params)
 
     def crashloops(self) -> list[dict]:
         """One row per container sitting in a backoff waiting state, across the scanned namespaces."""
@@ -584,6 +605,20 @@ class K8sSource:
                     }
                 )
         return rows
+
+    def control_plane_crashloop_count(self) -> int:
+        """Count backoff containers only in the watched deployments."""
+        count = 0
+        for component in WATCHED_COMPONENTS:
+            deployment = self._deployment(component)
+            if deployment is None:
+                continue
+            for pod in self._deployment_pods(component.namespace, deployment):
+                count += sum(
+                    ((status.get("state") or {}).get("waiting") or {}).get("reason") in BACKOFF_REASONS
+                    for status in _container_statuses(pod)
+                )
+        return count
 
     def pending(self) -> list[dict]:
         """One row per Pending pod in the scanned namespaces, split into scheduling_gated vs pending, oldest first."""
@@ -608,7 +643,9 @@ class K8sSource:
     def workload_allocations(self) -> list[WorkloadAllocation]:
         """Live Iris task placement and requested resources, one row per pod."""
         rows: list[WorkloadAllocation] = []
-        for pod in self._scan_pods("status.phase!=Succeeded,status.phase!=Failed"):
+        for pod in self._scan_pods(
+            "status.phase!=Succeeded,status.phase!=Failed", label_selector=f"{_IRIS_MANAGED_LABEL}=true"
+        ):
             metadata = pod.get("metadata") or {}
             labels = metadata.get("labels") or {}
             if labels.get(_IRIS_MANAGED_LABEL) != "true":
@@ -896,6 +933,17 @@ class K8sSource:
         return [racks[rack] for rack in sorted(racks, key=int)]
 
 
+@dataclass(frozen=True)
+class Gb200Capacity:
+    """Ready, schedulable GB200 GPUs per cluster and node.
+
+    `unavailable` names the clusters whose node listing failed; their counts are unknown, not zero.
+    """
+
+    ready_gpus: dict[str, dict[str, int]]
+    unavailable: frozenset[str]
+
+
 def _node_gpu_capacity(node: dict) -> int:
     return _node_gpu_quantity(node, "capacity")
 
@@ -939,8 +987,11 @@ def _exec_format_termination(status: dict) -> tuple[dict, str] | None:
         terminated = (status.get(state_key) or {}).get("terminated") or {}
         if not terminated:
             continue
-        if _EXEC_FORMAT_MESSAGE in (terminated.get("message") or "").lower():
+        message = terminated.get("message") or ""
+        if _EXEC_FORMAT_MESSAGE in message.lower():
             return terminated, EVIDENCE_MESSAGE
+        if message:
+            continue
         if terminated.get("exitCode") != EXEC_FORMAT_EXIT_CODE:
             continue
         if terminated.get("reason") != _EXEC_FORMAT_REASON:
@@ -1040,6 +1091,20 @@ class K8sFleet:
     def __init__(self, sources: Sequence[K8sSource]) -> None:
         self._sources = tuple(sources)
         self._executor = ThreadPoolExecutor(max_workers=max(len(self._sources), 1), thread_name_prefix="k8s")
+
+    def gb200_capacity(self, nodes: list[dict]) -> Gb200Capacity:
+        """Project `nodes()` rows to Ready, schedulable GB200 GPU counts for every fleet cluster."""
+        ready_gpus: dict[str, dict[str, int]] = {source.target.name: {} for source in self._sources}
+        unavailable: set[str] = set()
+        for row in nodes:
+            if "error_class" in row:
+                unavailable.add(row["cluster"])
+                continue
+            if _GB200_INSTANCE_TYPE_SUBSTRING not in row["instance_type"]:
+                continue
+            if row["ready"] and not row["unschedulable"] and row["gpu_capacity"] > 0:
+                ready_gpus[row["cluster"]][row["node"]] = row["gpu_capacity"]
+        return Gb200Capacity(ready_gpus, frozenset(unavailable))
 
     def _collect(
         self,
@@ -1187,6 +1252,12 @@ class K8sFleet:
 
         return self._fan_out(
             counts, lambda err: [{"scope": s, "value": 0} for s in (SCOPE_CONTROL_PLANE, SCOPE_WORKLOAD)]
+        )
+
+    def alert_control_plane_crashloops(self) -> list[dict]:
+        return self._fan_out(
+            lambda source: [{"scope": SCOPE_CONTROL_PLANE, "value": source.control_plane_crashloop_count()}],
+            lambda _err: [{"scope": SCOPE_CONTROL_PLANE, "value": 0}],
         )
 
     def alert_webhook_ready(self) -> list[dict]:

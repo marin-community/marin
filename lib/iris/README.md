@@ -11,8 +11,9 @@ Distributed job orchestration for Marin.
 uv run iris --cluster=marin cluster start
 
 # Start a local cluster for testing (mimics the config without GCP)
-# Dashboard is available at the printed URL; press Ctrl+C to stop.
-uv run iris --cluster=marin cluster start --local
+# Dashboard is available at the printed URL; press Ctrl+C to stop. The local
+# controller embeds the native log server from the `controller` extra.
+uv run --package marin-iris --extra controller iris --cluster=marin cluster start --local
 
 # Check cluster status
 uv run iris --cluster=marin cluster status
@@ -71,6 +72,17 @@ python -m iris.jax.multigpu_main --nproc 8 -- python train.py
 
 The supervisor assigns each child a process index and local device IDs. Iris
 runs the submitted command as given, so callers must add the wrapper themselves.
+Set `termination_grace=Duration.from_seconds(60)` on `IrisClient.submit` or
+Fray's `JobRequest`, or pass `--termination-grace 60` to `iris job run`, to give a
+SIGTERM-aware command time to finish. The controller resolves the default to
+10 seconds and persists the effective budget across retries and federation.
+Kubernetes accepts 1 to 600 seconds. The RPC worker backend accepts 1 to 110
+seconds. The multi-GPU supervisor waits that long
+before sending SIGKILL; the Kubernetes task Pod and worker stop path allow five
+more seconds for teardown. Iris delivers the resolved budget to the supervisor
+as internal task metadata; application environment variables do not configure it.
+The GCP worker container permits 120 seconds for its own shutdown. A forced
+eviction or loss of the host can end a task before its grace expires.
 
 ## Architecture
 
@@ -122,6 +134,22 @@ Resolver options:
 
 The actor system also provides `ActorPool` for round-robin calls and broadcast
 RPCs across all resolved endpoints.
+
+Actor RPC uses `cloudpickle` for arguments, results, and exceptions. Deserializing
+these payloads can execute Python code, so clients must trust servers and servers
+must trust clients. `ActorServer` has no authentication middleware and binds to
+`0.0.0.0` by default: restrict direct listeners to trusted networks. Expose a
+controller endpoint proxy externally only with authentication enforced. Null-auth
+proxies are permissive and must stay on trusted networks. A token or share link
+that exposes an actor RPC endpoint grants code execution in the actor process;
+give it only to trusted recipients. This also applies when the actor serves a web
+application.
+
+Run model-controlled or other untrusted jobs with
+[`CONTAINER_PROFILE_SANDBOX`](docs/container-profiles.md#sandbox-jobs) and
+`INTERNET` or `NONE` egress. Sandbox jobs reject `CLUSTER` egress, which permits
+access to actor listeners and other trusted cluster services. On Kubernetes, the
+network plugin must enforce NetworkPolicy for the egress restriction to take effect.
 
 Example:
 
@@ -277,6 +305,34 @@ This enables JAX and other TPU-aware frameworks to initialize correctly inside j
 
 Jobs can include a `bundle_blob` containing workspace files. The controller stores these in a shared location accessible to all workers.
 
+Workspace bundles have a 25 MiB limit on the compressed ZIP. Iris collects tracked
+and untracked files using `git ls-files --cached --others --exclude-standard`,
+then excludes these paths at any depth: `docs/`, `tests/`, `.agents/`, `.claude/`,
+`.codex/`, `.github/`, Rust `target/` directories, and `journeys-out/` directories.
+It also excludes notebooks, native `.so` files, and `AGENTS.md`, `TESTING.md`, and
+`OPS.md`. The same exclusions apply when Git is unavailable.
+Package metadata, lockfiles, runtime resources, and generated Iris RPC modules
+remain eligible for inclusion. Use `extra_bundle_includes` (or CLI `--include`)
+to add required files excluded by default, such as a validation job's tests and
+`conftest.py` files or a Git-ignored frontend `dist/`. Explicit `bundle_exclude`
+patterns (CLI `--exclude`) and build/cache exclusions, including Rust `target/`
+directories and native `.so` files, still apply to these includes.
+
+Workspace `pyproject.toml` can include runtime assets excluded by default and
+exclude tracked files from every submitted bundle:
+
+```toml
+[tool.iris.bundle]
+include = ["vendor/harbor/src/**/*", "lib/rigging/src/**/*", "lib/finestore/src/**/*"]
+exclude = ["^vendor/harbor/tests(/|$)"]
+```
+
+Include patterns are globs; exclude patterns are regular expressions matched
+against paths relative to the workspace. Repository exclusions apply after
+repository includes. For a validation job that needs excluded tests, pass globs
+through `IrisClient.remote(..., extra_bundle_includes=["vendor/harbor/tests/**/*.py"])`.
+Caller `bundle_exclude` patterns and build/cache exclusions still apply.
+
 **Configuration** (required):
 
 ```yaml
@@ -303,20 +359,20 @@ such as a custom config or local experiment. Both flags are global and must appe
 ### Cluster Commands
 
 ```bash
-# Start/stop/restart controller VM
-iris --cluster=marin cluster start
+# Start/stop/restart a CoreWeave spoke controller (never run against the `marin` hub)
+iris --cluster=cw-rno2a cluster start
 iris --cluster=marin cluster start --local   # Local cluster for testing
-iris --cluster=marin cluster stop
-iris --cluster=marin cluster restart
+iris --cluster=cw-rno2a cluster stop
+iris --cluster=cw-rno2a cluster restart
 iris --cluster=marin cluster status
 ```
 
 ### Controller Subcommands
 
 ```bash
-# Controller-specific operations
-iris --cluster=marin cluster controller start       # Boot controller GCE VM
-iris --cluster=marin cluster controller status      # Controller status
+# Controller-specific operations (spokes only; see docs/ops/coreweave-operations.md#hub for `marin`)
+iris --cluster=cw-rno2a cluster controller start    # Deploy spoke controller on CoreWeave
+iris --cluster=cw-rno2a cluster controller status   # Controller status
 ```
 
 ### VM Operations (via controller RPC)
@@ -330,17 +386,17 @@ iris --controller-url=http://localhost:10000 cluster vm logs VM_ID
 ### Image Builds
 
 ```bash
-# Build and push Docker images
-iris build worker-image -t iris-worker:v1 --push --region us-central1
-iris build controller-image -t iris-controller:v1 --push --region us-central1
+# Build and push multi-arch Docker images to GHCR
+iris build controller-image -t ghcr.io/marin-community/iris-controller:v1 --push
+iris build task-image -t ghcr.io/marin-community/iris-task:v1 --push
 ```
 
 ### Dashboard & Debugging
 
 ```bash
-# Remote clusters: opens SSH tunnel to controller dashboard
+# Remote clusters: opens the Cloudflare Access URL or a Kubernetes port-forward
 iris --cluster=marin cluster dashboard
-iris --cluster=marin cluster dashboard --port 8080
+iris --cluster=cw-rno2a cluster dashboard --port 8080
 
 # Local clusters: dashboard is at the URL printed by `cluster start --local`
 ```
@@ -350,7 +406,7 @@ iris --cluster=marin cluster dashboard --port 8080
 ```bash
 # Submit a command to the cluster
 iris --config cluster.yaml job run -- python train.py
-iris --config cluster.yaml job run --tpu v5litepod-16 -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+iris --config cluster.yaml job run --tpu v5litepod-16 -- python train.py
 iris --config cluster.yaml job run --no-wait -- python long_job.py
 # Pin a zone when you need to colocate with data or target a specific pool.
 iris --config cluster.yaml job run --zone us-central2-b -- python train.py
@@ -482,6 +538,6 @@ scale_groups:
 - [Architecture](docs/architecture.md) - source layout, import layers, and the `TaskBackend` contract
 - [Task States](docs/task-states.md) - Task state machine and retry semantics
 - [Temporary Task Outputs](docs/task-outputs.md) - per-attempt diagnostic archives
-- [Priority Bands](docs/priority-bands.md) - production, interactive, and batch scheduling priority
+- [Priority Bands](docs/priority-bands.md) - system, production, interactive, batch, and scavenger scheduling priority
 - [CoreWeave](docs/coreweave.md) - CoreWeave GPU cluster quickstart and operator guide
 - [Federation](docs/federation.md) - how a job is routed to a peer cluster, and what travels with it

@@ -5,11 +5,13 @@
 
 import importlib.util
 import json
+import runpy
 import tomllib
 from pathlib import Path
 
 import pytest
 from marin.external_dependencies import TPU_INFERENCE_FORK_REQUIREMENT, VLLM_FORK_REQUIREMENT, VLLM_GPU_RELEASE
+from marin.inference.vllm_release import load_vllm_gpu_release
 from rigging.config_discovery import find_project_root
 
 
@@ -78,7 +80,8 @@ def test_gpu_release_pin_matches_its_descriptor():
     assert generated == pinned
 
 
-def test_render_gpu_release_toml_reencodes_the_wheel_url_and_round_trips(tmp_path):
+@pytest.mark.parametrize("profile_format", ["toml", "manifest"])
+def test_release_loaders_preserve_published_wheel_identity(tmp_path, profile_format):
     update_external = _update_external()
     rendered = update_external.render_gpu_release_toml(_promoted_manifest())
 
@@ -87,14 +90,28 @@ def test_render_gpu_release_toml_reencodes_the_wheel_url_and_round_trips(tmp_pat
     assert "%2Bmarin.abcdef012345-" in rendered
     assert "+marin.abcdef012345-" not in rendered
 
-    path = tmp_path / "gpu.toml"
-    path.write_text(rendered)
-    release = update_external.load_vllm_gpu_release(path)
+    path = tmp_path / f"gpu.{profile_format}"
+    if profile_format == "toml":
+        path.write_text(rendered)
+        release = update_external.load_vllm_gpu_release(path)
+    else:
+        path.write_text(json.dumps(_promoted_manifest()))
+        release = load_vllm_gpu_release(path)
+    assert release is not None
     assert release.release_tag == "marin-vllm-gpu-20260101-abcdef012345"
     assert release.source_commit == "a" * 40
     assert release.torch_backend == "cu130"
     assert release.torch_version == "2.11.0+cu130"
     assert [wheel.architecture for wheel in release.wheels] == ["x86_64"]
+
+
+def test_runtime_release_profile_rejects_mislabeled_wheels(tmp_path):
+    payload = _promoted_manifest()
+    payload["distribution"]["version"] = "0.0.0+wrong"
+    path = tmp_path / "gpu.json"
+    path.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="version"):
+        load_vllm_gpu_release(path)
 
 
 @pytest.mark.parametrize(
@@ -103,21 +120,23 @@ def test_render_gpu_release_toml_reencodes_the_wheel_url_and_round_trips(tmp_pat
         lambda m: m["release"].__setitem__("status", "candidate"),
         lambda m: m["validation"].__setitem__("status", "pending"),
         lambda m: m["release"].__setitem__("repository", "someone-else/vllm"),
+        lambda m: m["abi"].update(cuda_variant="cu133", torch_version="2.14.1+cu133"),
     ],
-    ids=["unpromoted", "unvalidated", "foreign-repository"],
+    ids=["unpromoted", "unvalidated", "foreign-repository", "unsupported-cuda"],
 )
-def test_render_gpu_release_toml_refuses_an_unpromoted_manifest(mutation):
+def test_release_loaders_refuse_an_unusable_manifest(tmp_path, mutation):
     update_external = _update_external()
     manifest = _promoted_manifest()
     mutation(manifest)
     with pytest.raises(ValueError):
         update_external.render_gpu_release_toml(manifest)
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError):
+        load_vllm_gpu_release(path)
 
 
 def test_promote_gpu_release_keeps_the_pin_when_the_rendered_wheel_fails_validation(tmp_path, monkeypatch):
-    # A manifest can clear the render-time status/repository gate yet still carry a wheel
-    # invariant (here a malformed SHA-256) that only the loader rejects. The existing pin
-    # must survive that failure rather than be overwritten with an invalid descriptor.
     update_external = _update_external()
     pin = tmp_path / "gpu.toml"
     original = 'release_tag = "keep-me"\n'
@@ -133,3 +152,86 @@ def test_promote_gpu_release_keeps_the_pin_when_the_rendered_wheel_fails_validat
         update_external.promote_gpu_release(manifest_path)
     assert pin.read_text() == original
     assert not list(tmp_path.glob("gpu.*.toml.tmp"))
+
+
+def test_upgrade_project_lock_refreshes_every_distribution_from_the_project_repository(tmp_path, monkeypatch):
+    update_external = _update_external()
+    project_dir = tmp_path / "harbor"
+    project_dir.mkdir()
+    harbor_source = "https://github.com/marin-community/harbor.git?branch=main#" + "1" * 40
+    adapter_source = (
+        "https://github.com/marin-community/harbor.git?" "subdirectory=adapters%2Ftau3-bench&branch=main#" + "1" * 40
+    )
+    unrelated_source = "https://github.com/example/unrelated.git?branch=main#" + "2" * 40
+    (project_dir / "uv.lock").write_text(
+        f"""
+[[package]]
+name = "harbor"
+source = {{ git = "{harbor_source}" }}
+
+[[package]]
+name = "harbor-tau3-bench-adapter"
+source = {{ git = "{adapter_source}" }}
+
+[[package]]
+name = "unrelated"
+source = {{ git = "{unrelated_source}" }}
+""".strip()
+        + "\n"
+    )
+    project = update_external.ExternalProject("harbor", "harbor", "HARBOR")
+    monkeypatch.setattr(update_external, "EXTERNAL_ROOT", tmp_path)
+    commands: list[list[str]] = []
+
+    def record_command(command: list[str], *, check: bool) -> None:
+        assert check is True
+        commands.append(command)
+
+    monkeypatch.setattr(update_external.subprocess, "run", record_command)
+
+    update_external.upgrade_project_lock(project)
+
+    command = commands.pop()
+    upgraded = [command[index + 1] for index, argument in enumerate(command) if argument == "--upgrade-package"]
+    assert upgraded == ["harbor", "harbor-tau3-bench-adapter"]
+
+
+@pytest.fixture
+def gpu_pin_workspace(tmp_path, monkeypatch):
+    update_external = _update_external()
+    pin = tmp_path / "gpu.toml"
+    generated = tmp_path / "external_dependencies.py"
+    monkeypatch.setattr(update_external, "VLLM_GPU_RELEASE_CONFIG", pin)
+    monkeypatch.setattr(update_external, "GENERATED_PINS", generated)
+    generated.write_text("# previous generated pins\n")
+    return update_external, pin, generated
+
+
+def test_promote_gpu_release_updates_pin_and_generated_dependencies(tmp_path, gpu_pin_workspace):
+    update_external, pin, generated = gpu_pin_workspace
+    previous = _promoted_manifest()
+    previous["source"]["fork_commit"] = "e" * 40
+    previous["release"]["tag"] = "marin-vllm-gpu-20251201-eeeeeeeeeeee"
+    pin.write_text(update_external.render_gpu_release_toml(previous))
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(_promoted_manifest()))
+
+    update_external.promote_gpu_release(manifest_path)
+
+    release = update_external.load_vllm_gpu_release(pin)
+    packaged = runpy.run_path(str(generated))["VLLM_GPU_RELEASE"]
+    assert release.release_tag == packaged.release_tag == _promoted_manifest()["release"]["tag"]
+    assert release.source_commit == packaged.source_commit == "a" * 40
+
+
+def test_gpu_manifest_generation_failure_preserves_the_existing_pin(tmp_path, monkeypatch, gpu_pin_workspace):
+    update_external, pin, generated = gpu_pin_workspace
+    original = update_external.render_gpu_release_toml(_promoted_manifest())
+    pin.write_text(original)
+    monkeypatch.setattr(update_external, "TPU_FORKS_CONFIG", tmp_path / "missing-tpu.toml")
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(_promoted_manifest()))
+    with pytest.raises(FileNotFoundError):
+        update_external.promote_gpu_release(manifest_path)
+    assert pin.read_text() == original
+    assert generated.read_text() == "# previous generated pins\n"

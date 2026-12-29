@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 from typing import Generic, ParamSpec, TypeVar, overload
 
 from fray.current_client import current_client
-from fray.types import Entrypoint, JobRequest, ResourceConfig, create_environment
+from fray.types import Entrypoint, JobRequest, JobTags, ResourceConfig, create_environment
+from rigging.timing import Duration
 
 from marin.training.run_environment import dependency_groups_for_resources
 
@@ -59,6 +60,9 @@ class RemoteCallable(Generic[P, R]):
     # ends a multi-host training whose sibling was preempted; raise both to resume such runs from checkpoint.
     max_retries_failure: int = 0
     max_task_failures: int = 0
+    timeout: Duration | None = None
+    # Iris job tags for the submitted job; None leaves them to the parent's.
+    tags: JobTags | None = None
 
     def named(self, name: str) -> "RemoteCallable":
         """Noop if already has a name. Otherwise use provided name."""
@@ -82,6 +86,8 @@ class RemoteCallable(Generic[P, R]):
                 name=sanitize_job_name(name),
                 entrypoint=Entrypoint.from_callable(lambda: self.fn(*args, **kwargs)),
                 resources=self.resources,
+                timeout=self.timeout,
+                tags=self.tags,
                 environment=create_environment(
                     extras=dependency_groups,
                     pip_packages=self.pip_packages,
@@ -105,6 +111,8 @@ def remote(
     pip_packages: list[str] | None = None,
     max_retries_failure: int = 0,
     max_task_failures: int = 0,
+    timeout: Duration | None = None,
+    tags: JobTags | None = None,
 ) -> RemoteCallable[P, R]: ...
 
 
@@ -118,6 +126,8 @@ def remote(
     pip_packages: list[str] | None = None,
     max_retries_failure: int = 0,
     max_task_failures: int = 0,
+    timeout: Duration | None = None,
+    tags: JobTags | None = None,
 ) -> Callable[[Callable[P, R]], RemoteCallable[P, R]]: ...
 
 
@@ -131,6 +141,8 @@ def remote(
     pip_packages: list[str] | None = None,
     max_retries_failure: int = 0,
     max_task_failures: int = 0,
+    timeout: Duration | None = None,
+    tags: JobTags | None = None,
 ) -> RemoteCallable[P, R] | Callable[[Callable[P, R]], RemoteCallable[P, R]]:
     """Mark a step function for remote execution via Fray.
 
@@ -151,6 +163,8 @@ def remote(
             name=name,
             max_retries_failure=max_retries_failure,
             max_task_failures=max_task_failures,
+            timeout=timeout,
+            tags=tags,
         )
 
     if fn is not None:

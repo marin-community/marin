@@ -6,8 +6,8 @@
 
 use std::net::SocketAddr;
 
-use arrow::array::{RecordBatch, StringArray};
-use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
+use arrow::array::{ListArray, RecordBatch, StringArray};
+use arrow::datatypes::{DataType, Field, Int64Type, Schema as ArrowSchema};
 
 use crate::proto::finelog::logging::{FetchLogsRequest, LogEntry, MatchScope, PushLogsRequest};
 use crate::proto::finelog::stats::{ColumnType, ListRelayStatusRequest};
@@ -17,6 +17,7 @@ use crate::server::test_support::{
     client, disk_store, serve, serve_rejecting, serve_schema_conflict, serve_unavailable,
     serve_with_outage, stats_client, RequestStats, TestTransport, PRIV_A, PRIV_UNTRUSTED, PUB_A,
 };
+use crate::store::ipc::decode_one_record_batch;
 use crate::store::policy::StoragePolicy;
 use crate::store::schema::{Column, Schema};
 use crate::store::store::LOG_NAMESPACE_NAME;
@@ -71,6 +72,8 @@ struct Fixture {
     target_addr: SocketAddr,
     target_url: String,
     target_requests: Arc<RequestStats>,
+    /// The cluster the source forwards as, and the hub trusts.
+    cluster: String,
 }
 
 fn test_forwarder(
@@ -79,9 +82,20 @@ fn test_forwarder(
     target_addr: SocketAddr,
     private_pem: &str,
 ) -> Forwarder<TestTransport> {
+    cluster_forwarder(source, target_url, target_addr, private_pem, SOURCE_CLUSTER)
+}
+
+/// As [`test_forwarder`], forwarding as `cluster`.
+fn cluster_forwarder(
+    source: Arc<Store>,
+    target_url: String,
+    target_addr: SocketAddr,
+    private_pem: &str,
+    cluster: &str,
+) -> Forwarder<TestTransport> {
     let config = ForwardingConfig {
         target: target_url,
-        cluster: SOURCE_CLUSTER.to_string(),
+        cluster: cluster.to_string(),
     };
     let minter = TokenMinter::new(private_pem, config.cluster.clone()).unwrap();
     Forwarder::with_client(source, config, minter, stats_client(target_addr))
@@ -92,10 +106,16 @@ impl Fixture {
     /// it. Each namespace's watermark is unset: a forwarder started now seeds at the tip.
     /// Call [`Self::forward_from_start`] to drain what is already written.
     async fn new(tag: &str) -> Self {
+        Self::forwarding_as(tag, SOURCE_CLUSTER).await
+    }
+
+    /// As [`Self::new`], with the source forwarding as `cluster`.
+    async fn forwarding_as(tag: &str, cluster: &str) -> Self {
         let target = disk_store(&format!("{tag}_target"));
-        let (target_addr, target_requests) =
-            serve(Arc::clone(&target), hub_policy(SOURCE_CLUSTER)).await;
-        Self::with_hub(tag, Some(target), target_addr, target_requests).await
+        let (target_addr, target_requests) = serve(Arc::clone(&target), hub_policy(cluster)).await;
+        let mut fx = Self::with_hub(tag, Some(target), target_addr, target_requests).await;
+        fx.cluster = cluster.to_string();
+        fx
     }
 
     /// As [`Self::new`], but the hub refuses every request with `invalid_argument` and
@@ -130,6 +150,7 @@ impl Fixture {
             target_addr,
             target_url: format!("http://{target_addr}"),
             target_requests,
+            cluster: SOURCE_CLUSTER.to_string(),
         }
     }
 
@@ -143,11 +164,12 @@ impl Fixture {
 
     /// A forwarder from this source to this hub, signing with `private_pem`.
     fn forwarder(&self, private_pem: &str) -> Forwarder<TestTransport> {
-        test_forwarder(
+        cluster_forwarder(
             Arc::clone(&self.source),
             self.target_url.clone(),
             self.target_addr,
             private_pem,
+            &self.cluster,
         )
     }
 
@@ -300,8 +322,8 @@ async fn write_root_telemetry(store: &Arc<Store>, batch_id: &str, name: &str) {
 /// guard across the scan, exactly as the server does.
 async fn hub_column(store: &Store, namespace: &str, column: &str) -> Vec<Option<String>> {
     let _guard = store.query_visibility().read().await;
-    let providers = store.query_providers().unwrap();
     let sql = format!("SELECT {column} FROM \"{namespace}\" ORDER BY seq");
+    let providers = store.query_providers(&[namespace.to_owned()]).unwrap();
     let result = run_query_over(&make_ctx(), providers, &sql).await.unwrap();
     let mut values = Vec::new();
     for batch in &result.batches {
@@ -313,7 +335,9 @@ async fn hub_column(store: &Store, namespace: &str, column: &str) -> Vec<Option<
 
 async fn scalar_i64(store: &Store, sql: &str) -> i64 {
     let _guard = store.query_visibility().read().await;
-    let providers = store.query_providers().unwrap();
+    let providers = store
+        .query_providers(&crate::query::query_namespaces(&make_ctx(), sql).unwrap())
+        .unwrap();
     let result = run_query_over(&make_ctx(), providers, sql).await.unwrap();
     result.batches[0]
         .column(0)
@@ -337,12 +361,13 @@ async fn read_all(client: &LogServiceClient<TestTransport>) -> Vec<(String, Stri
         .unwrap();
     response
         .into_view()
+        .to_owned_message()
         .entries
         .iter()
         .map(|e| {
             (
-                e.key.unwrap_or("").to_string(),
-                e.data.unwrap_or("").to_string(),
+                e.key.as_deref().unwrap_or_default().to_string(),
+                e.data.as_deref().unwrap_or_default().to_string(),
             )
         })
         .collect()
@@ -625,6 +650,102 @@ fn forwarding_read_window_is_bounded_by_ordered_segment_ranges() {
 }
 
 #[test]
+fn prepare_forward_batches_preserves_a_read_larger_than_the_string_offset_limit() {
+    let data = Arc::new(StringArray::from(vec!["x".repeat(1 << 20)]));
+    let schema = Arc::new(ArrowSchema::new(vec![
+        Field::new(IMPLICIT_SEQ_COLUMN, DataType::Int64, false),
+        Field::new("data", DataType::Utf8, false),
+        Field::new(IMPLICIT_CLUSTER_COLUMN, DataType::Utf8, true),
+    ]));
+    // Share a small buffer across source batches. Concatenating this read would
+    // require a Utf8 array above 2 GiB, while each source batch remains valid.
+    let batches = (1..=2049)
+        .map(|seq| {
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![
+                    Arc::new(Int64Array::from(vec![seq])),
+                    data.clone(),
+                    Arc::new(StringArray::from(vec![None::<&str>])),
+                ],
+            )
+            .unwrap()
+        })
+        .collect();
+    let shipped = prepare_forward_batches(
+        QueryResult {
+            schema,
+            batches,
+            timings: Default::default(),
+        },
+        SOURCE_CLUSTER,
+    )
+    .unwrap();
+    let mut bytes = 0;
+    for (index, (batch, seqs)) in shipped.iter().enumerate() {
+        assert!(batch.column_by_name(IMPLICIT_SEQ_COLUMN).is_none());
+        assert_eq!(seqs.values(), &[(index + 1) as i64]);
+        let body = batch.column_by_name("data").unwrap().as_string::<i32>();
+        assert_eq!(body.value(0), data.value(0));
+        bytes += body.value(0).len();
+        assert_eq!(
+            batch
+                .column_by_name(IMPLICIT_CLUSTER_COLUMN)
+                .unwrap()
+                .as_string::<i32>()
+                .value(0),
+            SOURCE_CLUSTER
+        );
+    }
+    assert!(bytes > i32::MAX as usize);
+}
+
+#[test]
+fn bounded_batch_coalescing_preserves_rows_and_sequence_order() {
+    let column = "data";
+    let payload = "x".repeat(400);
+    let schema = Arc::new(ArrowSchema::new(vec![Field::new(
+        column,
+        DataType::Utf8,
+        false,
+    )]));
+    let batches = (0..12)
+        .map(|index| {
+            let data = format!("{index}:{payload}");
+            (
+                RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![Arc::new(StringArray::from(vec![data]))],
+                )
+                .unwrap(),
+                Int64Array::from(vec![(index + 1) * 10]),
+            )
+        })
+        .collect();
+    let max_bytes = 4096;
+    let chunks = chunk_batches_by_bytes(batches, max_bytes).unwrap();
+    assert!(chunks.len() > 1);
+    assert!(
+        chunks.len() < 12,
+        "small batches must share durable hub writes"
+    );
+    let mut received = Vec::new();
+    for (ipc, last_seq) in chunks {
+        assert!(ipc.len() <= max_bytes);
+        let batch = decode_one_record_batch(&ipc).unwrap();
+        let data = batch.column_by_name(column).unwrap().as_string::<i32>();
+        received.extend(data.iter().map(|value| value.unwrap().to_string()));
+        assert_eq!(last_seq, received.len() as i64 * 10);
+    }
+    assert_eq!(
+        received,
+        (0..12)
+            .map(|index| format!("{index}:{payload}"))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn chunk_by_bytes_splits_and_pairs_each_chunk_with_its_last_seq() {
     let batch = RecordBatch::try_new(
         Arc::new(ArrowSchema::new(vec![Field::new(
@@ -649,7 +770,7 @@ fn chunk_by_bytes_splits_and_pairs_each_chunk_with_its_last_seq() {
 }
 
 #[test]
-fn chunk_by_bytes_shrinks_an_estimate_that_encodes_over_budget() {
+fn chunk_by_bytes_splits_empty_strings_with_ipc_overhead() {
     let batch = RecordBatch::try_new(
         Arc::new(ArrowSchema::new(vec![Field::new(
             "data",
@@ -661,19 +782,86 @@ fn chunk_by_bytes_shrinks_an_estimate_that_encodes_over_budget() {
     .unwrap();
     let seqs = Int64Array::from_iter_values(1..=1_000);
     let max_bytes = 1_024;
-    let per_row = batch.get_array_memory_size() / batch.num_rows();
-    let estimated_rows = (max_bytes / per_row).max(1);
-    let estimated_ipc = encode_ipc(&batch.schema(), &[batch.slice(0, estimated_rows)]).unwrap();
-    assert!(
-        estimated_ipc.len() > max_bytes,
-        "the fixture must exercise an estimate that needs correction"
-    );
-
     let chunks = chunk_by_bytes(&batch, &seqs, max_bytes).unwrap();
 
     assert!(chunks.len() > 1);
     assert!(chunks.iter().all(|(ipc, _)| ipc.len() <= max_bytes));
     assert_eq!(chunks.last().unwrap().1, 1_000);
+}
+
+#[test]
+fn chunk_by_bytes_preserves_uneven_rows_and_isolates_oversized_rows() {
+    let values: Vec<String> = (0..1_000)
+        .map(|row| {
+            let width = if row % 41 == 0 { 20_000 } else { row % 997 };
+            format!("{row}:{}", "x".repeat(width))
+        })
+        .collect();
+    let batch = RecordBatch::try_new(
+        Arc::new(ArrowSchema::new(vec![Field::new(
+            "data",
+            DataType::Utf8,
+            false,
+        )])),
+        vec![Arc::new(StringArray::from(
+            values.iter().map(String::as_str).collect::<Vec<_>>(),
+        ))],
+    )
+    .unwrap();
+    let seqs = Int64Array::from_iter_values(1..=values.len() as i64);
+    let max_bytes = 16 * 1024;
+    let chunks = chunk_by_bytes(&batch, &seqs, max_bytes).unwrap();
+    let mut restored = Vec::new();
+    for (ipc, last_seq) in chunks {
+        let decoded = decode_one_record_batch(&ipc).unwrap();
+        assert!(ipc.len() <= max_bytes || decoded.num_rows() == 1);
+        restored.extend(
+            decoded
+                .column(0)
+                .as_string::<i32>()
+                .iter()
+                .map(|value| value.unwrap().to_owned()),
+        );
+        assert_eq!(last_seq, restored.len() as i64);
+    }
+    assert_eq!(restored, values);
+}
+
+#[test]
+fn chunk_by_bytes_bounds_requests_across_a_row_width_transition() {
+    let wide = "x".repeat(100);
+    let values: Vec<&str> = std::iter::repeat_n("x", 100_000)
+        .chain(std::iter::repeat_n(wide.as_str(), 100_000))
+        .collect();
+    let batch = RecordBatch::try_new(
+        Arc::new(ArrowSchema::new(vec![Field::new(
+            "data",
+            DataType::Utf8,
+            false,
+        )])),
+        vec![Arc::new(StringArray::from(values.clone()))],
+    )
+    .unwrap();
+    let seqs = Int64Array::from_iter_values(1..=values.len() as i64);
+    let max_bytes = 1_500_000;
+    let chunks = chunk_by_bytes(&batch, &seqs, max_bytes).unwrap();
+    // Split each half independently so a narrow prefix does not force the
+    // wider suffix into repeated small requests.
+    assert!(chunks.len() <= 9, "underfilled chunks add serial hub waits");
+    let mut restored = Vec::new();
+    for (ipc, last_seq) in chunks {
+        assert!(ipc.len() <= max_bytes);
+        let decoded = decode_one_record_batch(&ipc).unwrap();
+        restored.extend(
+            decoded
+                .column(0)
+                .as_string::<i32>()
+                .iter()
+                .map(|value| value.unwrap().to_owned()),
+        );
+        assert_eq!(last_seq, restored.len() as i64);
+    }
+    assert_eq!(restored, values);
 }
 
 #[test]
@@ -698,6 +886,46 @@ fn one_telemetry_sized_read_turn_fits_one_request() {
         .iter()
         .all(|(ipc, _)| ipc.len() <= FORWARD_BATCH_BYTES));
     assert_eq!(chunks.last().unwrap().1, FORWARD_BATCH_ROWS);
+}
+
+#[test]
+fn chunk_by_bytes_preserves_nullable_and_nested_slices() {
+    let text = "x".repeat(64);
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(
+            (0..4_000)
+                .map(|row| (row % 3 != 0).then_some(text.as_str()))
+                .collect::<Vec<_>>(),
+        )),
+        Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(
+            (0..4_000).map(|row| Some(vec![Some(row); 16])),
+        )),
+    ];
+    for column in columns {
+        let schema = Arc::new(ArrowSchema::new(vec![Field::new(
+            "value",
+            column.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![column])
+            .unwrap()
+            .slice(117, 2_000);
+        let seqs = Int64Array::from_iter_values(118..2_118);
+        let chunks = chunk_by_bytes(&batch, &seqs, 16 << 10).unwrap();
+        // Nested slices retain the original child buffers. Counting those buffers
+        // for each slice would turn this into one serial request per row.
+        assert!(chunks.len() <= 32);
+        let mut decoded = Vec::new();
+        let mut count = 0;
+        for (ipc, last_seq) in chunks {
+            assert!(ipc.len() <= 16 << 10);
+            let part = decode_one_record_batch(&ipc).unwrap();
+            count += part.num_rows();
+            assert_eq!(last_seq, seqs.value(count - 1));
+            decoded.push(part);
+        }
+        assert_eq!(concat_batches(&batch.schema(), &decoded).unwrap(), batch);
+    }
 }
 
 // -------------------------------------------------------------------------------------
@@ -749,24 +977,30 @@ async fn forwarded_rows_carry_the_origin_cluster_of_the_store_that_sent_them() {
     fx.forward_from_start(LOG_NAMESPACE_NAME).await;
     fx.drain(PRIV_A, LOG_NAMESPACE_NAME).await;
 
-    let entries = client(fx.target_addr)
+    assert_eq!(
+        hub_log_count_for_cluster(&fx, SOURCE_CLUSTER).await,
+        1,
+        "the row is readable only if `cluster` was stamped"
+    );
+}
+
+/// How many log rows the hub returns for a read scoped to `cluster`.
+async fn hub_log_count_for_cluster(fx: &Fixture, cluster: &str) -> usize {
+    client(fx.target_addr)
         .fetch_logs(
             FetchLogsRequest {
                 ..Default::default()
             }
             .with_source("/")
             .with_match_scope(MatchScope::MATCH_SCOPE_PREFIX)
-            .with_cluster(SOURCE_CLUSTER),
+            .with_cluster(cluster),
         )
         .await
         .unwrap()
         .into_view()
+        .to_owned_message()
         .entries
-        .len();
-    assert_eq!(
-        entries, 1,
-        "the row is readable only if `cluster` was stamped"
-    );
+        .len()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1070,17 +1304,13 @@ async fn rows_that_already_carry_an_origin_cluster_are_never_re_forwarded() {
     // loop, so only rows this store's own writers produced are eligible.
     let fx = Fixture::new("loop").await;
 
-    fx.source_client
-        .push_logs(
-            PushLogsRequest {
-                entries: vec![LogEntry::default().with_data("relayed")],
-                ..Default::default()
-            }
-            .with_key("/user/job/t")
-            .with_cluster("some-other-cluster"),
-        )
-        .await
-        .unwrap();
+    push_named(
+        &fx.source_client,
+        "/user/job/t",
+        "relayed",
+        "some-other-cluster",
+    )
+    .await;
     push(&fx.source_client, "/user/job/t", &["local"]).await;
     fx.forward_from_start(LOG_NAMESPACE_NAME).await;
     fx.drain(PRIV_A, LOG_NAMESPACE_NAME).await;
@@ -1089,6 +1319,68 @@ async fn rows_that_already_carry_an_origin_cluster_are_never_re_forwarded() {
         fx.hub_log_rows().await,
         vec![("/user/job/t".to_string(), "local".to_string())]
     );
+}
+
+/// Write one log row under `key` that its writer has already labeled with `cluster`.
+async fn push_named(
+    client: &LogServiceClient<TestTransport>,
+    key: &str,
+    line: &str,
+    cluster: &str,
+) {
+    client
+        .push_logs(
+            PushLogsRequest {
+                entries: vec![LogEntry::default().with_data(line)],
+                ..Default::default()
+            }
+            .with_key(key)
+            .with_cluster(cluster),
+        )
+        .await
+        .unwrap();
+}
+
+/// Forward `own` (named for the forwarder's cluster), `unnamed` and `other` (named for
+/// another cluster) from a source forwarding as `cluster`, and check that the first two
+/// reach the hub under `cluster` and the third stays behind.
+async fn assert_own_and_unnamed_rows_are_forwarded(tag: &str, cluster: &str) {
+    let fx = Fixture::forwarding_as(tag, cluster).await;
+
+    push_named(&fx.source_client, "/user/job/t", "own", cluster).await;
+    push(&fx.source_client, "/user/job/t", &["unnamed"]).await;
+    push_named(
+        &fx.source_client,
+        "/user/job/t",
+        "other",
+        "some-other-cluster",
+    )
+    .await;
+    fx.forward_from_start(LOG_NAMESPACE_NAME).await;
+    fx.drain(PRIV_A, LOG_NAMESPACE_NAME).await;
+
+    assert_eq!(
+        fx.hub_log_rows().await,
+        vec![
+            ("/user/job/t".to_string(), "own".to_string()),
+            ("/user/job/t".to_string(), "unnamed".to_string()),
+        ]
+    );
+    assert_eq!(hub_log_count_for_cluster(&fx, cluster).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_named_for_its_own_cluster_is_forwarded_like_an_unnamed_one() {
+    // A server may stamp its own rows with its cluster name. Those rows were produced
+    // here, so they are forwarded and keep the name; the unnamed row is stamped with it.
+    assert_own_and_unnamed_rows_are_forwarded("own", SOURCE_CLUSTER).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cluster_name_with_a_quote_is_matched_as_a_literal() {
+    // The forwarder's own name goes into the scan's SQL. A quote in it must be
+    // escaped, or the scan fails and nothing is forwarded.
+    assert_own_and_unnamed_rows_are_forwarded("quoted", "o'brien").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1168,6 +1460,70 @@ async fn a_busy_namespace_yields_before_the_next_namespace_is_forwarded() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn independent_namespaces_overlap_their_durable_hub_writes() {
+    let fx = Fixture::new("concurrent-namespaces").await;
+    for namespace in ["events", "metrics"] {
+        write_id_rows(&fx.source, namespace, 3).await;
+        fx.forward_from_start(namespace).await;
+    }
+
+    let forwarder = fx.forwarder(PRIV_A);
+    let mut progress = Progress::new();
+    let (_stop_tx, mut stop) = watch::channel(false);
+    forwarder.forward_round(&mut progress, &mut stop).await;
+
+    for namespace in ["events", "metrics"] {
+        assert_eq!(fx.cursor(namespace), Some(fx.tip(namespace)));
+        assert_eq!(
+            hub_column(fx.target_store(), namespace, "id").await,
+            vec![Some("0".into()), Some("1".into()), Some("2".into())]
+        );
+    }
+    assert!(
+        fx.target_requests.max_in_flight() >= 2,
+        "independent namespaces must overlap at the hub's durable-ack boundary"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dense_log_backlog_passes_the_table_batch_limit_in_order() {
+    let fx = Fixture::new("dense-logs").await;
+    let lines: Vec<String> = (0..=FORWARD_BATCH_ROWS)
+        .map(|row| row.to_string())
+        .collect();
+    let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
+    push(&fx.source_client, "/user/job/0:0", &borrowed).await;
+    fx.forward_from_start(LOG_NAMESPACE_NAME).await;
+
+    let forwarder = fx.forwarder(PRIV_A);
+    let schema = fx.source.get_table_schema(LOG_NAMESPACE_NAME).unwrap();
+    let mut progress = Progress::new();
+    let (_stop_tx, mut stop) = watch::channel(false);
+    forwarder
+        .forward_namespace(LOG_NAMESPACE_NAME, &schema, &mut progress, &mut stop)
+        .await;
+
+    assert_eq!(
+        fx.cursor(LOG_NAMESPACE_NAME),
+        Some(fx.tip(LOG_NAMESPACE_NAME))
+    );
+    assert_eq!(
+        scalar_i64(fx.target_store(), "SELECT count(*) FROM \"log\"").await,
+        lines.len() as i64
+    );
+    assert_eq!(
+        scalar_i64(
+            fx.target_store(),
+            "SELECT count(*) FROM (SELECT data, row_number() OVER (ORDER BY seq) - 1 AS expected \
+             FROM \"log\") WHERE CAST(data AS BIGINT) <> expected"
+        )
+        .await,
+        0,
+        "source sequence order must survive the larger log read"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relay_status_reaches_the_hub_outside_the_row_path() {
     let fx = Fixture::new("relay-status").await;
     let forwarder = fx.forwarder(PRIV_A);
@@ -1207,6 +1563,16 @@ async fn a_dense_backlog_is_forwarded_in_one_read_batch() {
         1,
         "the large WriteRows body is zstd encoded while the small registration stays identity"
     );
+    assert_eq!(
+        hub_column(fx.target_store(), "events", "id").await,
+        (0..FORWARD_BATCH_ROWS)
+            .map(|row| Some(row.to_string()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        fx.target_store().namespace_persisted_seq("events").unwrap(),
+        FORWARD_BATCH_ROWS
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1221,7 +1587,15 @@ async fn telemetry_sized_chunks_are_delivered_concurrently_without_loss() {
     .await;
     fx.forward_from_start("telemetry").await;
 
-    fx.drain(PRIV_A, "telemetry").await;
+    let forwarder = fx.forwarder(PRIV_A);
+    let schema = fx.source.get_table_schema("telemetry").unwrap();
+    let mut progress = Progress::new();
+    let (_stop_tx, mut stop) = watch::channel(false);
+    forwarder
+        .forward_namespace("telemetry", &schema, &mut progress, &mut stop)
+        .await;
+
+    assert_eq!(fx.cursor("telemetry"), Some(fx.tip("telemetry")));
 
     let stats = fx.target_store().list_namespaces_with_stats().unwrap();
     let telemetry = stats
@@ -1267,6 +1641,64 @@ async fn a_non_log_table_is_registered_on_the_hub_and_stamped_with_its_origin() 
             Some(SOURCE_CLUSTER.to_string())
         ],
         "the forwarder stamps the origin cluster onto a table that never declared it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_declared_cluster_column_forwards_own_and_unnamed_rows() {
+    // The Iris controller's iris.controller_db__* rows declare `cluster`, so registration
+    // keeps it as the origin column. A row named for the forwarding cluster, or left
+    // empty, reaches the hub under that name; a row naming another cluster is taken as
+    // already relayed and passed by for good.
+    let fx = Fixture::new("declared_cluster").await;
+    let namespace = "iris.controller_db__jobs";
+    let schema = Schema::new(
+        vec![
+            Column::new("cluster", ColumnType::COLUMN_TYPE_STRING, false),
+            Column::new("root_job_id", ColumnType::COLUMN_TYPE_STRING, false),
+        ],
+        "root_job_id",
+    );
+    fx.source
+        .register_table(namespace, schema, StoragePolicy::default())
+        .unwrap();
+    let batch = RecordBatch::try_new(
+        Arc::new(ArrowSchema::new(vec![
+            Field::new("cluster", DataType::Utf8, false),
+            Field::new("root_job_id", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["", "other-cluster", SOURCE_CLUSTER])),
+            Arc::new(StringArray::from(vec!["/u/empty", "/u/other", "/u/own"])),
+        ],
+    )
+    .unwrap();
+    let ipc = encode_ipc(&batch.schema(), &[batch]).unwrap();
+    let (_, last_seq) = fx.source.write_rows(namespace, &ipc, None).unwrap();
+    fx.source
+        .await_persisted(namespace, last_seq, Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    fx.forward_from_start(namespace).await;
+    fx.drain(PRIV_A, namespace).await;
+
+    assert_eq!(
+        hub_column(fx.target_store(), namespace, "root_job_id").await,
+        vec![Some("/u/empty".to_string()), Some("/u/own".to_string())],
+        "the row naming another cluster never reaches the hub"
+    );
+    assert_eq!(
+        hub_column(fx.target_store(), namespace, "cluster").await,
+        vec![
+            Some(SOURCE_CLUSTER.to_string()),
+            Some(SOURCE_CLUSTER.to_string())
+        ],
+    );
+    assert_eq!(
+        fx.cursor(namespace),
+        Some(fx.tip(namespace)),
+        "the cursor moves past the skipped row"
     );
 }
 
@@ -1789,5 +2221,68 @@ async fn a_hub_migration_under_live_forwarding_loses_nothing() {
         .await,
         250,
         "a hub migration under live forwarding must not duplicate or drop rows"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sender_without_catalog_bounds_forwards_to_a_hub_that_has_them() {
+    // A staged deploy upgrades servers one at a time, so a sender's schema may lack
+    // a `catalog_bounds` flag the hub already has. Its registration must neither
+    // conflict nor turn the hub's flag off.
+    let fx = Fixture::new("catalog-bounds-skew").await;
+    let namespace = "iris.bounded";
+    let schema = |catalog_bounds: bool| {
+        let ts = Column::new("ts", ColumnType::COLUMN_TYPE_INT64, false);
+        let ts = if catalog_bounds {
+            ts.with_catalog_bounds()
+        } else {
+            ts
+        };
+        Schema::new(
+            vec![Column::new("id", ColumnType::COLUMN_TYPE_STRING, false), ts],
+            "id",
+        )
+    };
+    fx.target_store()
+        .register_table(namespace, schema(true), StoragePolicy::default())
+        .unwrap();
+    fx.source
+        .register_table(namespace, schema(false), StoragePolicy::default())
+        .unwrap();
+    let arrow_schema = Arc::new(ArrowSchema::new(vec![
+        Field::new("id", DataType::Utf8, false),
+        Field::new("ts", DataType::Int64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&arrow_schema),
+        vec![
+            Arc::new(StringArray::from(vec!["a", "b", "c"])),
+            Arc::new(arrow::array::Int64Array::from(vec![10, 20, 30])),
+        ],
+    )
+    .unwrap();
+    let ipc = encode_ipc(&batch.schema(), &[batch]).unwrap();
+    let (_, last_seq) = fx.source.write_rows(namespace, &ipc, None).unwrap();
+    fx.source
+        .await_persisted(namespace, last_seq, Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    fx.forward_from_start(namespace).await;
+    fx.drain(PRIV_A, namespace).await;
+
+    assert_eq!(
+        scalar_i64(fx.target_store(), "SELECT count(*) FROM \"iris.bounded\"").await,
+        3
+    );
+    assert!(
+        fx.target_store()
+            .get_table_schema(namespace)
+            .unwrap()
+            .column("ts")
+            .unwrap()
+            .index
+            .catalog_bounds,
+        "the sender's registration must not turn the hub's catalog bounds off"
     );
 }

@@ -15,7 +15,7 @@ from finelog.client import FlushResult
 from rigging import telemetry
 from rigging.telemetry.probes import nccl_ras
 from rigging.telemetry.probes.nccl_client import NCCL_RAS_ENABLE_ENV
-from rigging.testing import RecordingTelemetryTransport, nccl_ras_payload
+from rigging.testing import RecordingTelemetryTransport, nccl_ras_payload, use_telemetry_transport
 
 from levanter.callbacks import ProgressEvent
 from levanter.callbacks.progress_watchdog import ProgressTimeout
@@ -62,7 +62,7 @@ def writer() -> _RecordingWriter:
 def exported(monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     telemetry.configure(
         endpoint="http://finelog/v1/telemetry",
         service="levanter",
@@ -192,6 +192,28 @@ def test_non_status_metrics_are_sampled_every_ten_steps_while_status_metrics_are
         TrainingPhase.TRAINING,
     ]
     tracker.finish()
+
+
+def test_eval_metrics_publish_between_detail_steps_without_training_details(writer):
+    tracker = TelemetryTracker(writer)
+    tracker.log({"train/loss": 1.25, "throughput": 7.0}, step=689)
+    tracker.log(
+        {
+            "eval/paloma/macro_bpb": 1.43703,
+            "labeled_eval/paloma/loss": 0.75,
+            "lm_eval/paloma/acc": 0.5,
+        },
+        step=689,
+    )
+    tracker.log({"train/loss": 0.9, "throughput": 9.0}, step=690)
+    tracker.finish()
+
+    eval_rows = {row.name: row for row in writer.rows if row.name.startswith(("eval_", "labeled_eval_", "lm_eval_"))}
+    assert eval_rows["eval_paloma_macro_bpb"].value == 1.43703
+    assert eval_rows["eval_paloma_macro_bpb"].step == 689
+    assert eval_rows["labeled_eval_paloma_loss"].value == 0.75
+    assert eval_rows["lm_eval_paloma_acc"].value == 0.5
+    assert [(row.step, row.value) for row in writer.rows if row.name == "throughput"] == [(690, 9.0)]
 
 
 def test_phase_is_republished_while_a_job_initializes(writer):

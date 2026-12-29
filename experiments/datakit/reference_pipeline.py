@@ -10,19 +10,20 @@ StepRunner-walkable graph. Two modes (``--mode``), same DAG:
 - ``sample``: a pre-built testbed sample registered as already-normalized
   sources (``--sample-prefix``), K=64 -- a true end-to-end run on real data.
 
-Decontamination has four stages that you can run separately:
+Decontamination (:mod:`marin.datakit.decon`) has three stages that you can run separately:
 
-- ``decon-bloom`` builds the shared Bloom filter and hash index from eval v3.
-- ``decon-drop`` builds source and global corpus DF filters.
-- ``decon-mark`` marks each selected source from completed Bloom and drop-set stages.
+The eval item table is prepared once per region (``python -m experiments.datakit.decontam.items``); the
+stages read it:
+
+- ``decon-keys`` chooses each item's rarest key over reference shards of every source.
+- ``decon-mark`` marks each selected source: key scan, encoder scoring on GPU workers, marks.
 - ``decon-report`` reads completed marks and writes the validation report.
 
-Run preparation first. This reuses the canonical eval v3 Bloom when it is built::
+Run preparation first::
 
     python -m experiments.datakit.reference_pipeline \
-        --mode full --target decon-drop --sources all \
-        --pool-workers 60 --pool-gpu GB200 \
-        --pool-cpu 16 --pool-ram 128g --pool-disk 128g
+        --mode full --target decon-keys --sources all \
+        --pool-workers 60 --pool-cpu 16 --pool-ram 128g --pool-disk 128g
 
 After it succeeds, start the marking job. Use ``--mark-sources`` to test a
 source subset while the marks keep their full-pipeline identities::
@@ -30,8 +31,7 @@ source subset while the marks keep their full-pipeline identities::
     python -m experiments.datakit.reference_pipeline \
         --mode full --target decon-mark --sources all \
         --mark-sources all \
-        --pool-workers 60 --pool-gpu GB200 \
-        --pool-cpu 16 --pool-ram 128g --pool-disk 128g \
+        --pool-workers 60 --pool-cpu 16 --pool-ram 128g --pool-disk 128g \
         --max-concurrent 16
 
 Use the same source selection with ``--target decon-report`` after all marks
@@ -39,28 +39,30 @@ succeed.
 
 Per source::
 
-    normalize → tokenize
+    normalize → tokenize             → quality (pooled fast-transformer on the tokenize ids, given model dir)
               → embed (luxical-one)   → assign (domain v0, given centroids)
-              → quality                (pooled fast-transformer, given model dir)
-              → decontam               (shared eval bloom)
+              → decontam               (shared eval keys; encoder scoring on GPU)
               → minhash
 
 Then:
     global_exact_dedup([<normalized source>])
     fuzzy_dups([<minhash per source>])
-    verify_fuzzy_dups([<normalized source>], [<minhash per source>], fuzzy_dups)
+    large_clusters → cluster_text([<normalized source>], fuzzy_dups) → verify_fuzzy_clusters
     build_clustered_store(tokenize, decontam, cluster_assign, quality, exact_dedup, verified_dedup)
     one ``datakit/report/<stage>`` step per stage -- a single self-contained
     HTML page built from that stage's counters + site/sample outputs
     (:mod:`experiments.datakit.reports`)
 
 Most stages keep one step per source with a separate output directory. Global
-exact dedup, fuzzy dedup, the decontamination DF filter, and the store combine sources.
+exact dedup, fuzzy dedup, the decontamination keys, and the store combine sources.
 
 Worker fleet: subprocess-compatible stages share one Zephyr coordinator and
 worker group. Steps that require process-local model caches use dedicated
 ``InlineRunner`` contexts. One :class:`PoolConfig` sets the worker count and
 worker and task shapes. ``--max-concurrent`` limits concurrent StepRunner steps.
+:func:`run_reference_steps` starts the shared pool after the normalize steps and
+stops it when the last shared-pool stage succeeds. Thus idle shared workers do
+not hold the hosts that the dedicated pools need.
 
 Public API: :func:`reference_datakit_steps`. Pass ``sources`` (a ``{name:
 normalize_step}`` mapping), a ``quality_model`` dir, and optionally pre-staged
@@ -69,7 +71,7 @@ domain centroids (``None`` trains them inline).
 Region-agnostic: worker sizing is one :class:`PoolConfig`. ``MARIN_PREFIX`` is
 resolved by :func:`rigging.filesystem.cluster_config.marin_prefix` -- unset (the normal iris-
 worker case) it falls back to the in-region bucket, so source artifacts, the
-eval corpus (``eval_corpus_root()``), and every output land in-region. Override via
+eval corpus, the decontamination item table and models, and every output land in-region. Override via
 ``iris job run -e MARIN_PREFIX <bucket>``.
 
 Submit the sample-mode end-to-end run on iris::
@@ -79,7 +81,7 @@ Submit the sample-mode end-to-end run on iris::
         -- python -m experiments.datakit.reference_pipeline \\
             --mode sample --sample-prefix s3://.../datakit/sample_100b_8ae7a94f \\
             --sources all --pool-workers 512 \\
-            --quality-model-version pooled-junkgate2 \\
+            --quality-model-version pooled-junkgate2-marin \\
             --domain-centroids-version <run-id>
 
 Reproducibility contract
@@ -100,26 +102,27 @@ data gets a different output path per region). Two consequences:
   store exactly, replicate those bytes (pass the trained centroids as
   ``domain_centroids``) rather than recomputing inline.
 
-Known gap: ``eval_corpus_root()`` (the decontam bloom's eval corpus) is still hashed as a
-``marin_prefix()``-derived path via ``build_eval_bloom_step``, so the bloom (and
-its decontam consumers) re-key per region -- tracked as a follow-up to give the
-eval corpus a version tag.
+The decontamination item table enters the hash by ``ITEMS_VERSION`` and the models by ``MODELS_VERSION``,
+not by their paths.
 """
 
 import argparse
 import logging
 import posixpath
-from contextlib import nullcontext
+import threading
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
 from fray.types import ResourceConfig
 from levanter.tokenizers import TokenizerBackend
 from marin.datakit.decon import (
     DeconAttributes,
-    DropSetSource,
-    all_source_drop_sets_step,
-    build_eval_bloom_step,
-    decon_step,
+    ScoreWorkers,
+    decon_keys_step,
+    decon_mark_step,
+    decon_scan_step,
+    decon_score_step,
 )
 from marin.datakit.normalize import NormalizedData
 from marin.datakit.sources import all_sources
@@ -127,6 +130,13 @@ from marin.execution.artifact import read_artifact
 from marin.execution.remote import remote
 from marin.execution.step_runner import StepRunner, step_is_built
 from marin.execution.step_spec import StepSpec
+from marin.processing.classification.deduplication.cluster_dedup import ClusterDedupParams
+from marin.processing.classification.deduplication.cluster_text import ClusterTextParams
+from marin.processing.classification.deduplication.cluster_verify import (
+    ClusterVerificationLimits,
+    ClusterVerifiedFuzzyDupsAttrData,
+    cluster_verify_step,
+)
 from marin.processing.classification.deduplication.fuzzy_dups import (
     FUZZY_DUPS_ATTR_DATA_VERSION,
     FuzzyDupsAttrData,
@@ -137,20 +147,14 @@ from marin.processing.classification.deduplication.fuzzy_minhash import (
     MinHashAttrData,
     compute_minhash_attrs,
 )
-from marin.processing.classification.deduplication.fuzzy_verification import FuzzyVerificationParams
-from marin.processing.classification.deduplication.verify_fuzzy_dups import (
-    REFERENCE_LOCAL_REPRESENTATIVE_PARAMS,
-    VERIFIED_FUZZY_DUPS_ATTR_DATA_VERSION,
-    FuzzyVerificationStoreConfig,
-    VerifiedFuzzyDupsAttrData,
-    verify_fuzzy_dups,
-)
+from marin.processing.classification.deduplication.large_clusters import LargeClusterParams, large_clusters_step
+from marin.processing.classification.deduplication.materialize_cluster_text import cluster_text_step
 from marin.processing.tokenize.attributes import (
     TokenizedAttrData,
     tokenize_attributes_step,
 )
 from rigging.filesystem.cluster_config import marin_prefix
-from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.filesystem.storage_path import StoragePath
 from rigging.log_setup import configure_logging
 from zephyr.context import ZephyrContext
 from zephyr.runners import SubprocessRunner
@@ -165,21 +169,16 @@ from experiments.datakit.cluster.domain.v0.train import train_centroids
 from experiments.datakit.cluster.quality.fast_transformer.artifact import QualityScores
 from experiments.datakit.cluster.quality.fast_transformer.score import score_normalized
 from experiments.datakit.decontam.config import (
-    GLOBAL_DF_COMMON_MIN_ABS,
-    GLOBAL_DF_COMMON_MIN_SOURCES,
-    GLOBAL_DF_SAMPLE_DOCS,
-    SOURCE_DF_COMMON_FRAC,
-    SOURCE_DF_COMMON_MIN_ABS,
-    SOURCE_DF_SAMPLE_DOCS,
+    CPU_SCORE_WORKERS,
+    CUTOFF,
+    FLAGGED_SAMPLE_SIZE,
+    GPU_SCORE_WORKERS,
+    REFERENCE_SEED,
+    REFERENCE_SHARDS_PER_SOURCE,
+    decon_models,
+    require_decon_models,
 )
-from experiments.datakit.decontam.prepare_eval_corpus import (
-    AA_BENCHMARK_NAMES,
-    AA_MANIFEST_RELATIVE,
-    DECON_EXCLUDED_EVAL_TASKS,
-    EVAL_CORPUS_VERSION,
-    EVALS_RELATIVE,
-    LMH_MANIFEST_RELATIVE,
-)
+from experiments.datakit.decontam.items import prepared_items_step
 from experiments.datakit.embeddings.luxical.pipeline import (
     EMBED_DOC_SAMPLE_CHARS,
     EMBEDDING_ATTR_DATA_VERSION,
@@ -195,7 +194,7 @@ from experiments.datakit.global_exact_dedup import (
     global_exact_deduplicate,
 )
 from experiments.datakit.reports.decontam import decontam_report
-from experiments.datakit.reports.dedup import dedup_report
+from experiments.datakit.reports.dedup import cluster_dedup_report
 from experiments.datakit.reports.domain import assign_report
 from experiments.datakit.reports.normalize import normalize_report
 from experiments.datakit.reports.quality import quality_report
@@ -210,6 +209,9 @@ from experiments.datakit.store.datakit_store import (
 
 logger = logging.getLogger(__name__)
 
+SHARED_POOL_RELEASE_POLL_INTERVAL = 60.0
+"""Seconds between checks for the completion of every shared-pool stage."""
+
 
 # Tokenize: canonical Marin tokenizer. Not scale-sensitive.
 TOKENIZER = "marin-community/marin-tokenizer"
@@ -222,19 +224,6 @@ TOKENIZER = "marin-community/marin-tokenizer"
 TOKENIZER_REVISION = "a5ca45f2feb6c959bd87b81689aa7279b5bdcaa2"
 TOKENIZER_BACKEND = TokenizerBackend.HF
 SPLIT = "train"
-
-# Decontam. Mandatory AA and best-effort lm-eval artifacts use one versioned root.
-# Bloom capacity -- unique ngram hashes the filter must hold: ~21.78M unique
-# hashes across the AA + LMH corpus, with 2.3x headroom. At FPR=1e-9 this is a
-# ~270 MB filter.
-ESTIMATED_DOC_COUNT = 50_000_000
-FALSE_POSITIVE_RATE = 1e-9
-NGRAM_LENGTH = 13
-OVERLAP_THRESHOLD = 0.5
-MIN_MATCHED_FEATURES = 2
-# Contaminated docs reservoir-sampled per shard into the flagged side output
-# the decontam stage report reads.
-FLAGGED_SAMPLE_SIZE = 8
 
 
 @dataclass(frozen=True)
@@ -309,6 +298,28 @@ class MinhashConfig:
     seed: int = 42
 
 
+# Preserve selected source text that the word-shingle rule can misclassify.
+# Exact dedup still applies. Policy: https://github.com/marin-community/marin/pull/8405
+FUZZY_DEDUP_EXEMPT_SOURCES = (
+    "biocollection/free_text_stream",
+    "biocollection/instruction_stream",
+    "biocorpus",
+    "cp/data_provenance",
+    "davinci-dev/ctx-native",
+    "dna/functional-regions",
+    "massive_function_calling",
+    "nemotron_legal/globalcit",
+    "nemotron_specialized_v1_1/code_concepts",
+    "nemotron_specialized_v1_1/economics",
+    "nemotron_specialized_v1_1/formal_logic",
+    "nemotron_specialized_v1_1/multiple_choice",
+    "nemotron_specialized_v1_2/fact_seeking",
+    "nemotron_specialized_v1_2/generative",
+    "nemotron_specialized_v1_2/multiple_choice",
+    "swe-rebench-contree",
+)
+
+
 @dataclass(frozen=True)
 class StoreConfig:
     """Execution shape for the final map-only clustered store.
@@ -318,12 +329,27 @@ class StoreConfig:
     large RAM and local-disk request out of the shared upstream worker pool.
     """
 
+    fuzzy_exempt_sources: tuple[str, ...] = FUZZY_DEDUP_EXEMPT_SOURCES
     task_count: int | None = 192
     partition_processes: int = 32
     max_parallel_bucket_writes: int = DEFAULT_PARALLEL_BUCKET_WRITES
     worker: ResourceConfig = field(
         default_factory=lambda: ResourceConfig(cpu=96, ram="700g", disk="900g", preemptible=False)
     )
+
+
+@dataclass(frozen=True)
+class FuzzyClusterConfig:
+    """Production duplicate rule, materialization policy, and worker shapes."""
+
+    plan: LargeClusterParams = field(default_factory=LargeClusterParams)
+    text: ClusterTextParams = field(default_factory=ClusterTextParams)
+    rule: ClusterDedupParams = field(default_factory=ClusterDedupParams)
+    limits: ClusterVerificationLimits = field(default_factory=ClusterVerificationLimits)
+    worker: ResourceConfig = field(default_factory=lambda: ResourceConfig(cpu=32, ram="192g", disk="512g"))
+    map_task: ResourceConfig = field(default_factory=lambda: ResourceConfig(cpu=1, ram="12g", disk="48g"))
+    reduce_task: ResourceConfig = field(default_factory=lambda: ResourceConfig(cpu=1, ram="26g", disk="48g"))
+    max_workers: int = 64
 
 
 @dataclass(frozen=True)
@@ -338,6 +364,7 @@ class PipelineScale:
     cluster: ClusterConfig = field(default_factory=ClusterConfig)
     pool: PoolConfig = field(default_factory=PoolConfig)
     minhash: MinhashConfig = field(default_factory=MinhashConfig)
+    fuzzy: FuzzyClusterConfig = field(default_factory=FuzzyClusterConfig)
     store: StoreConfig = field(default_factory=StoreConfig)
     embed_batch_size: int = 4096
     assign_batch_size: int = 4096
@@ -349,12 +376,22 @@ class PipelineScale:
     dedup_max_parallelism: int = 4096
     # Centroid training is single-process FAISS K-means, not a pool stage.
     train_centroids_resources: ResourceConfig = field(default_factory=lambda: ResourceConfig.with_cpu(cpu=32, ram="64g"))
+    # Decontamination scores its pairs on its own workers: ``GPU_SCORE_WORKERS``, or ``CPU_SCORE_WORKERS`` on a
+    # cluster without GPUs (the GCP cluster). Every scale names them.
+    decon_score: ScoreWorkers = field(kw_only=True)
 
 
-DEFAULT_SCALE = PipelineScale()
+DEFAULT_SCALE = PipelineScale(decon_score=GPU_SCORE_WORKERS)
 """Production full-fleet sizing (every ``all_sources()`` entry, K=5000)."""
 
 SMOKE_SCALE = PipelineScale(
+    fuzzy=FuzzyClusterConfig(
+        text=ClusterTextParams(output_shards=64),
+        worker=ResourceConfig(cpu=2, ram="8g", disk="16g"),
+        map_task=ResourceConfig(cpu=1, ram="4g", disk="8g"),
+        reduce_task=ResourceConfig(cpu=1, ram="4g", disk="8g"),
+        max_workers=16,
+    ),
     cluster=ClusterConfig(k_train=64, k_views=(8, 16), cluster_view=8),
     pool=PoolConfig(
         n_workers=16,
@@ -369,6 +406,7 @@ SMOKE_SCALE = PipelineScale(
     n_per_source_for_sample=20_000,
     dedup_max_parallelism=64,
     train_centroids_resources=ResourceConfig.with_cpu(cpu=4, ram="8g"),
+    decon_score=CPU_SCORE_WORKERS,
 )
 """Small K + a small pool -- a true end-to-end run on a testbed sample."""
 
@@ -392,14 +430,10 @@ def select_sources(names: list[str] | None = None) -> dict[str, StepSpec]:
     return sources
 
 
-def default_sources() -> dict[str, StepSpec]:
-    """Every ``all_sources()`` entry, mapped to its normalize StepSpec."""
-    return select_sources(None)
-
-
-def _build_embed_step(name: str, normalize_step: StepSpec, scale: PipelineScale) -> StepSpec:
+def _build_embed_step(name: str, normalize_step: StepSpec, scale: PipelineScale, output_prefix: str | None) -> StepSpec:
     return StepSpec(
         name=f"datakit/embed/{name}",
+        output_path_prefix=output_prefix,
         deps=[normalize_step],
         hash_attrs={
             "luxical_repo": LUXICAL_REPO,
@@ -428,7 +462,7 @@ def _build_embed_step(name: str, normalize_step: StepSpec, scale: PipelineScale)
 
 
 def build_per_source_embed_steps(
-    sources: dict[str, StepSpec], scale: PipelineScale = DEFAULT_SCALE
+    sources: dict[str, StepSpec], scale: PipelineScale = DEFAULT_SCALE, output_prefix: str | None = None
 ) -> dict[str, StepSpec]:
     """Build the Luxical embed StepSpec for each source.
 
@@ -437,10 +471,12 @@ def build_per_source_embed_steps(
     the domain training subgraph (via :func:`build_train_centroids_step`) can
     share the same embeds across both wirings.
     """
-    return {name: _build_embed_step(name, step, scale) for name, step in sources.items()}
+    return {name: _build_embed_step(name, step, scale, output_prefix) for name, step in sources.items()}
 
 
-def build_train_centroids_step(embed_steps: dict[str, StepSpec], scale: PipelineScale = DEFAULT_SCALE) -> StepSpec:
+def build_train_centroids_step(
+    embed_steps: dict[str, StepSpec], scale: PipelineScale = DEFAULT_SCALE, output_prefix: str | None = None
+) -> StepSpec:
     """Build the K-means training StepSpec for the domain centroids.
 
     The returned step's ``output_path`` contains ``centroids_<k_train>.npy``
@@ -451,6 +487,7 @@ def build_train_centroids_step(embed_steps: dict[str, StepSpec], scale: Pipeline
     cluster = scale.cluster
     sample_step = StepSpec(
         name="datakit/cluster/sample_centroids",
+        output_path_prefix=output_prefix,
         deps=list(embed_steps.values()),
         hash_attrs={
             "n_per_source": scale.n_per_source_for_sample,
@@ -478,6 +515,7 @@ def build_train_centroids_step(embed_steps: dict[str, StepSpec], scale: Pipeline
     n_threads = int(scale.train_centroids_resources.cpu)
     return StepSpec(
         name="datakit/cluster/train_centroids",
+        output_path_prefix=output_prefix,
         deps=[sample_step],
         hash_attrs={
             "k_train": cluster.k_train,
@@ -547,7 +585,7 @@ def _resolve_quality_model_version(quality_model: str, quality_model_version: st
         raise ValueError(
             f"quality_model_version is required: the quality model dir ({quality_model}) is "
             "region-specific and must not enter the cache hash. Pass a stable tag "
-            "identifying the model bytes (e.g. 'pooled-junkgate2')."
+            "identifying the model bytes (e.g. 'pooled-junkgate2-marin')."
         )
     return quality_model_version
 
@@ -589,13 +627,18 @@ class DatakitSteps:
     all_steps: list[StepSpec]
     """Every StepSpec the runner needs (shared upstream, per-source, dedup, store)."""
 
+    shared_pool_steps: list[StepSpec]
+    """The steps that execute on the shared Zephyr pool when one is supplied."""
+
 
 @dataclass(frozen=True)
 class DecontaminationSteps:
     """Stages for a restartable decontamination run."""
 
-    bloom: StepSpec
-    drop_sets: StepSpec
+    items: StepSpec
+    keys: StepSpec
+    scans: dict[str, StepSpec]
+    scores: dict[str, StepSpec]
     marks: dict[str, StepSpec]
     report: StepSpec
 
@@ -609,17 +652,27 @@ class ZephyrDatakitSteps:
     minhash: dict[str, StepSpec]
     fuzzy_dedup: StepSpec
 
+    @property
+    def shared_pool_steps(self) -> list[StepSpec]:
+        """The stages that receive the shared Zephyr context."""
+        return [self.exact_dedup, *self.tokenize.values(), *self.minhash.values(), self.fuzzy_dedup]
+
 
 def zephyr_datakit_steps(
     sources: dict[str, StepSpec],
     scale: PipelineScale = DEFAULT_SCALE,
     zephyr_context: ZephyrContext | None = None,
+    output_prefix: str | None = None,
 ) -> ZephyrDatakitSteps:
-    """Build exact-dedup, tokenize, MinHash, and fuzzy-dedup stages."""
+    """Build exact-dedup, tokenize, MinHash, and fuzzy-dedup stages.
+
+    ``output_prefix`` roots every stage output in place of ``MARIN_PREFIX``.
+    """
     source_names = sorted(sources)
     worker_resources = scale.pool.task if zephyr_context is not None else scale.pool.worker
     exact_dedup = StepSpec(
         name="datakit/global_exact_dedup",
+        output_path_prefix=output_prefix,
         deps=[sources[name] for name in source_names],
         hash_attrs={"sources": source_names, "v": GLOBAL_EXACT_DEDUP_DATA_VERSION},
         fn=lambda output_path: global_exact_deduplicate(
@@ -637,6 +690,7 @@ def zephyr_datakit_steps(
     for name, normalize_step in sources.items():
         tokenize_steps[name] = tokenize_attributes_step(
             name=f"datakit/tokenize/{name}",
+            output_path_prefix=output_prefix,
             train_normalize=normalize_step,
             tokenizer=TOKENIZER,
             tokenizer_backend=TOKENIZER_BACKEND,
@@ -647,6 +701,7 @@ def zephyr_datakit_steps(
         )
         minhash_steps[name] = StepSpec(
             name=f"datakit/minhash/{name}",
+            output_path_prefix=output_prefix,
             deps=[normalize_step],
             hash_attrs={
                 "num_perms": mh.num_perms,
@@ -671,6 +726,7 @@ def zephyr_datakit_steps(
 
     fuzzy_dedup = StepSpec(
         name="datakit/dedup",
+        output_path_prefix=output_prefix,
         deps=list(minhash_steps.values()),
         hash_attrs={"v": FUZZY_DUPS_ATTR_DATA_VERSION},
         fn=lambda output_path: compute_fuzzy_dups_attrs(
@@ -690,92 +746,77 @@ def zephyr_datakit_steps(
     )
 
 
-def eval_corpus_root() -> str:
-    """Return the evaluation corpus path for the current storage prefix."""
-    return prefix_join(marin_prefix(), EVALS_RELATIVE)
-
-
 def decontamination_steps(
     sources: dict[str, StepSpec],
     *,
     scale: PipelineScale = DEFAULT_SCALE,
-    zephyr_context: ZephyrContext | None = None,
     mark_source_names: list[str] | None = None,
+    output_prefix: str | None = None,
 ) -> DecontaminationSteps:
     """Build decontamination stages with one full-source preparation.
 
     ``mark_source_names`` selects marks without changing the source set used to
-    build the shared drop-set step. Thus, a subset mark has the same identity as
-    its mark in the complete reference graph.
+    choose the shared keys. Thus, a subset mark has the same identity as its
+    mark in the complete reference graph. Keys, scan, and score use dedicated
+    ``InlineRunner`` pools so per-worker tables and models stay cached across
+    shards instead of reloading per subprocess.
     """
     selected_names = set(sources if mark_source_names is None else mark_source_names)
     unknown_names = selected_names - sources.keys()
     if unknown_names:
         raise ValueError(f"unknown mark sources: {sorted(unknown_names)}")
 
-    worker_resources = scale.pool.task if zephyr_context is not None else scale.pool.worker
-    eval_root = eval_corpus_root()
-    bloom = build_eval_bloom_step(
-        name="datakit/bloom/_combined_fixed",
-        eval_data_sources=[eval_root],
-        ngram_length=NGRAM_LENGTH,
-        overlap_threshold=OVERLAP_THRESHOLD,
-        min_matched_features=MIN_MATCHED_FEATURES,
-        estimated_doc_count=ESTIMATED_DOC_COUNT,
-        false_positive_rate=FALSE_POSITIVE_RATE,
-        exclude_eval_dirs=DECON_EXCLUDED_EVAL_TASKS,
-        required_eval_manifest_path=f"{eval_root}/{AA_MANIFEST_RELATIVE}",
-        required_eval_corpus_version=EVAL_CORPUS_VERSION,
-        required_eval_names=AA_BENCHMARK_NAMES,
-        best_effort_eval_manifest_path=f"{eval_root}/{LMH_MANIFEST_RELATIVE}",
-        best_effort_eval_corpus_version=EVAL_CORPUS_VERSION,
+    worker_resources = scale.pool.worker
+    items = prepared_items_step()
+    keys = decon_keys_step(
+        name="datakit/decontam/_keys",
+        items=items,
+        sources=sources,
+        shards_per_source=REFERENCE_SHARDS_PER_SOURCE,
+        seed=REFERENCE_SEED,
         worker_resources=worker_resources,
         max_workers=scale.pool.n_workers,
-        zephyr_context=zephyr_context,
+        output_path_prefix=output_prefix,
     )
-    drop_sets = all_source_drop_sets_step(
-        name="datakit/decon_drop/_combined",
-        sources=[
-            DropSetSource(
-                name=source_name,
-                data_path=f"{normalize_step.output_path.rstrip('/')}/outputs/main",
-                dependency=normalize_step,
-            )
-            for source_name, normalize_step in sources.items()
-        ],
-        prebuilt_bloom=bloom,
-        ngram_length=NGRAM_LENGTH,
-        sample_docs=SOURCE_DF_SAMPLE_DOCS,
-        common_frac=SOURCE_DF_COMMON_FRAC,
-        common_min_abs=SOURCE_DF_COMMON_MIN_ABS,
-        global_sample_docs=GLOBAL_DF_SAMPLE_DOCS,
-        global_common_min_abs=GLOBAL_DF_COMMON_MIN_ABS,
-        global_common_min_sources=GLOBAL_DF_COMMON_MIN_SOURCES,
-        worker_resources=worker_resources,
-        max_workers=scale.pool.n_workers,
-        zephyr_context=zephyr_context,
-    )
+    selected = {name: step for name, step in sources.items() if name in selected_names}
+    scans = {
+        name: decon_scan_step(
+            name=f"datakit/decontam/scan/{name}",
+            normalized=normalize_step,
+            keys=keys,
+            worker_resources=worker_resources,
+            max_workers=scale.pool.n_workers,
+            output_path_prefix=output_prefix,
+        )
+        for name, normalize_step in selected.items()
+    }
+    scores = {
+        name: decon_score_step(
+            name=f"datakit/decontam/score/{name}",
+            scan=scans[name],
+            keys=keys,
+            scorer=decon_models(),
+            score_workers=scale.decon_score,
+            output_path_prefix=output_prefix,
+        )
+        for name in selected
+    }
     marks = {
-        name: decon_step(
+        name: decon_mark_step(
             name=f"datakit/decontam/{name}",
             normalized=normalize_step,
-            prebuilt_bloom=bloom,
-            drop_sets=drop_sets,
-            drop_set_source=name,
-            ngram_length=NGRAM_LENGTH,
-            overlap_threshold=OVERLAP_THRESHOLD,
-            min_matched_features=MIN_MATCHED_FEATURES,
-            estimated_doc_count=ESTIMATED_DOC_COUNT,
-            false_positive_rate=FALSE_POSITIVE_RATE,
+            scores=scores[name],
+            cutoff=CUTOFF,
             flagged_sample_size=FLAGGED_SAMPLE_SIZE,
             worker_resources=worker_resources,
-            zephyr_context=zephyr_context,
+            max_workers=scale.pool.n_workers,
+            output_path_prefix=output_prefix,
         )
-        for name, normalize_step in sources.items()
-        if name in selected_names
+        for name, normalize_step in selected.items()
     }
     report = StepSpec(
         name="datakit/report/decontam",
+        output_path_prefix=output_prefix,
         deps=list(marks.values()),
         hash_attrs={"v": 1},
         fn=lambda output_path: decontam_report(
@@ -783,7 +824,7 @@ def decontamination_steps(
             {name: read_artifact(step.output_path, DeconAttributes) for name, step in marks.items()},
         ),
     )
-    return DecontaminationSteps(bloom=bloom, drop_sets=drop_sets, marks=marks, report=report)
+    return DecontaminationSteps(items=items, keys=keys, scans=scans, scores=scores, marks=marks, report=report)
 
 
 def reference_datakit_steps(
@@ -795,13 +836,14 @@ def reference_datakit_steps(
     centroids_version: str | None = None,
     scale: PipelineScale = DEFAULT_SCALE,
     zephyr_context: ZephyrContext | None = None,
+    output_prefix: str | None = None,
 ) -> DatakitSteps:
     """Build the reference Datakit DAG over the given normalize steps.
 
-    Every step's output lands at ``<MARIN_PREFIX>/<step_name>_<hash>/`` via
-    the default StepSpec routing -- this pipeline never sets
-    ``output_path_prefix``, so changing the deploy region is just a matter
-    of changing ``MARIN_PREFIX``.
+    Every step's output lands at ``<output_prefix>/<step_name>_<hash>/``.
+    ``output_prefix`` defaults to ``MARIN_PREFIX``, so changing the deploy region
+    is just a matter of changing ``MARIN_PREFIX``. Inputs such as the eval corpus
+    always resolve against ``MARIN_PREFIX``.
 
     Args:
         sources: ``{name: normalize_step}``. Each step must produce a
@@ -811,7 +853,7 @@ def reference_datakit_steps(
         quality_model: Directory holding the pooled fast-transformer scorer
             artifacts plus the calibration json (immutable by convention).
         quality_model_version: Required. A stable tag identifying the model bytes
-            (e.g. ``'pooled-junkgate2'``) -- hashed into the quality step in place
+            (e.g. ``'pooled-junkgate2-marin'``) -- hashed into the quality step in place
             of the region-specific ``quality_model`` dir, so the same scorer
             resolves to one output path across regions.
         domain_centroids: A GCS directory holding ``centroids_<k_train>.npy``
@@ -832,19 +874,30 @@ def reference_datakit_steps(
             ``DEFAULT_SCALE`` is the production full-fleet shape; ``SMOKE_SCALE``
             runs the same DAG end-to-end on a testbed sample.
         zephyr_context: Optional shared context for subprocess-compatible stages.
+        output_prefix: Root for every step output, for example a temporary
+            prefix below ``MARIN_PREFIX``. ``None`` uses ``MARIN_PREFIX``.
     """
     cluster = scale.cluster
-    zephyr_steps = zephyr_datakit_steps(sources, scale, zephyr_context)
+    fuzzy = scale.fuzzy
+    if fuzzy.plan.minimum_size > fuzzy.text.max_cluster_size:
+        raise ValueError(
+            f"Fuzzy cluster plan minimum_size ({fuzzy.plan.minimum_size}) exceeds "
+            f"text max_cluster_size ({fuzzy.text.max_cluster_size})"
+        )
+    unknown_exempt = set(scale.store.fuzzy_exempt_sources) - (all_sources().keys() | sources.keys())
+    if unknown_exempt:
+        raise ValueError(f"Unknown fuzzy-exempt sources: {sorted(unknown_exempt)!r}")
+    zephyr_steps = zephyr_datakit_steps(sources, scale, zephyr_context, output_prefix)
     exact_dedup = zephyr_steps.exact_dedup
-    embed_steps = build_per_source_embed_steps(sources, scale)
+    embed_steps = build_per_source_embed_steps(sources, scale, output_prefix)
     if domain_centroids is None:
-        domain_centroids = build_train_centroids_step(embed_steps, scale)
+        domain_centroids = build_train_centroids_step(embed_steps, scale, output_prefix)
 
     centroids_uri, lookup_uris, centroids_deps, centroids_hash = _resolve_centroids(
         domain_centroids, cluster, centroids_version
     )
     quality_model_hash = _resolve_quality_model_version(quality_model, quality_model_version)
-    decontamination = decontamination_steps(sources, scale=scale, zephyr_context=zephyr_context)
+    decontamination = decontamination_steps(sources, scale=scale, output_prefix=output_prefix)
 
     # ---- Per-source steps ------------------------------------------------------
     per_source: dict[str, dict[str, StepSpec]] = {}
@@ -858,6 +911,7 @@ def reference_datakit_steps(
         # invalidates already-assigned outputs.
         assign = StepSpec(
             name=f"datakit/cluster_assign/{name}",
+            output_path_prefix=output_prefix,
             deps=[embed, *centroids_deps],
             hash_attrs=assign_hash_attrs(centroids_hash, cluster.k_train, cluster.k_views, scale.assign_batch_size),
             fn=remote(
@@ -875,14 +929,17 @@ def reference_datakit_steps(
 
         quality = StepSpec(
             name=f"datakit/quality/{name}",
-            deps=[normalize_step],
-            hash_attrs={"model_version": quality_model_hash, "v": 1},
+            output_path_prefix=output_prefix,
+            deps=[normalize_step, tokenize],
+            hash_attrs={"model_version": quality_model_hash, "v": 2},
             fn=remote(
-                lambda output_path, np=normalize_step.output_path, src=name: score_normalized(
+                lambda output_path, np=normalize_step.output_path, tp=tokenize.output_path, src=name: score_normalized(
                     output_path=output_path,
                     normalized=read_artifact(np, NormalizedData),
+                    tokenized=read_artifact(tp, TokenizedAttrData),
                     source=src,
                     model_dir=quality_model,
+                    split=SPLIT,
                     max_workers=scale.pool.n_workers,
                     worker_resources=scale.pool.worker,
                 ),
@@ -905,34 +962,35 @@ def reference_datakit_steps(
 
     dedup = zephyr_steps.fuzzy_dedup
 
-    verification_params = FuzzyVerificationParams()
-    verification_store_config = FuzzyVerificationStoreConfig(
-        recovery_timeout=1_800,
-        ready_timeout=1_800,
-        lookup_batch_size=128,
+    cluster_plan = large_clusters_step(
+        name="datakit/large_fuzzy_clusters",
+        output_path_prefix=output_prefix,
+        candidates=dedup,
+        params=fuzzy.plan,
+        max_workers=fuzzy.max_workers,
+        worker_resources=fuzzy.worker,
+        task_resources=fuzzy.map_task,
     )
-    verified_dedup = StepSpec(
-        name="datakit/verify_fuzzy_dups",
-        deps=[*sources.values(), *(stages["minhash"] for stages in per_source.values()), dedup],
-        hash_attrs={
-            "artifact_version": VERIFIED_FUZZY_DUPS_ATTR_DATA_VERSION,
-            "verification": verification_params.model_dump(mode="json"),
-            "local_representatives": REFERENCE_LOCAL_REPRESENTATIVE_PARAMS.model_dump(mode="json"),
-        },
-        fn=lambda op: verify_fuzzy_dups(
-            normalized_sources={name: read_artifact(step.output_path, NormalizedData) for name, step in sources.items()},
-            minhash_sources={
-                name: read_artifact(stages["minhash"].output_path, MinHashAttrData)
-                for name, stages in per_source.items()
-            },
-            candidates=read_artifact(dedup.output_path, FuzzyDupsAttrData),
-            output_path=op,
-            verification_params=verification_params,
-            local_representative_params=REFERENCE_LOCAL_REPRESENTATIVE_PARAMS,
-            store_config=verification_store_config,
-            max_workers=scale.pool.n_workers,
-            worker_resources=scale.pool.worker,
-        ),
+    cluster_text = cluster_text_step(
+        name="datakit/fuzzy_cluster_text",
+        output_path_prefix=output_prefix,
+        plan=cluster_plan,
+        params=fuzzy.text,
+        max_workers=fuzzy.max_workers,
+        worker_resources=fuzzy.worker,
+        map_task_resources=fuzzy.map_task,
+        reduce_task_resources=fuzzy.reduce_task,
+    )
+    verified_dedup = cluster_verify_step(
+        name="datakit/verify_fuzzy_clusters",
+        output_path_prefix=output_prefix,
+        cluster_text=cluster_text,
+        params=fuzzy.rule,
+        limits=fuzzy.limits,
+        max_workers=fuzzy.max_workers,
+        worker_resources=fuzzy.worker,
+        map_task_resources=fuzzy.map_task,
+        reduce_task_resources=fuzzy.reduce_task,
     )
 
     # ---- Final store: attribute join + per-bucket Levanter cache ---------------
@@ -945,10 +1003,11 @@ def reference_datakit_steps(
             },
             quality={n: read_artifact(s["quality"].output_path, QualityScores) for n, s in per_source.items()},
             exact_dedup=read_artifact(exact_dedup.output_path, GlobalExactDedupData),
-            dedup=read_artifact(verified_dedup.output_path, VerifiedFuzzyDupsAttrData),
+            dedup=read_artifact(verified_dedup.output_path, ClusterVerifiedFuzzyDupsAttrData),
             output_path=output_path,
             cluster_view=cluster.cluster_view,
             split=SPLIT,
+            fuzzy_exempt_sources=frozenset(scale.store.fuzzy_exempt_sources) & per_source.keys(),
             worker_resources=scale.store.worker,
             max_workers=scale.pool.n_workers,
             task_count=scale.store.task_count,
@@ -965,12 +1024,14 @@ def reference_datakit_steps(
     # Tokenizer and quality bucket edges are already captured by dependencies.
     store = StepSpec(
         name="datakit/store",
+        output_path_prefix=output_prefix,
         deps=store_deps,
         hash_attrs={
             "cluster_view": cluster.cluster_view,
             "split": SPLIT,
             "task_count": scale.store.task_count,
-            "v": 3,
+            "fuzzy_exempt_sources": sorted(scale.store.fuzzy_exempt_sources),
+            "v": 4,
         },
         fn=_store_fn,
     )
@@ -986,6 +1047,7 @@ def reference_datakit_steps(
     reports = [
         StepSpec(
             name="datakit/report/normalize",
+            output_path_prefix=output_prefix,
             deps=list(sources.values()),
             hash_attrs={"v": 2},
             fn=lambda op: normalize_report(
@@ -994,6 +1056,7 @@ def reference_datakit_steps(
         ),
         StepSpec(
             name="datakit/report/tokenize",
+            output_path_prefix=output_prefix,
             deps=[s["tokenize"] for s in per_source.values()],
             hash_attrs={"v": 1, "split": SPLIT},
             fn=lambda op: tokenize_report(
@@ -1002,12 +1065,18 @@ def reference_datakit_steps(
         ),
         StepSpec(
             name="datakit/report/quality",
-            deps=[s["quality"] for s in per_source.values()],
-            hash_attrs={"v": 1},
-            fn=lambda op: quality_report(op, {n: read_artifact(p, QualityScores) for n, p in quality_paths.items()}),
+            output_path_prefix=output_prefix,
+            deps=[*sources.values(), *(s["quality"] for s in per_source.values())],
+            hash_attrs={"v": 2},
+            fn=lambda op: quality_report(
+                op,
+                {n: read_artifact(p, QualityScores) for n, p in quality_paths.items()},
+                {n: read_artifact(normalize_paths[n], NormalizedData) for n in quality_paths},
+            ),
         ),
         StepSpec(
             name="datakit/report/domain",
+            output_path_prefix=output_prefix,
             deps=[s["assign"] for s in per_source.values()],
             hash_attrs={"v": 1, "cluster_view": cluster.cluster_view},
             fn=lambda op: assign_report(
@@ -1017,35 +1086,109 @@ def reference_datakit_steps(
         decontamination.report,
         StepSpec(
             name="datakit/report/dedup",
+            output_path_prefix=output_prefix,
             deps=[dedup, verified_dedup],
             hash_attrs={"v": 2},
-            fn=lambda op: dedup_report(
+            fn=lambda op: cluster_dedup_report(
                 op,
                 read_artifact(dedup.output_path, FuzzyDupsAttrData),
-                read_artifact(verified_dedup.output_path, VerifiedFuzzyDupsAttrData),
+                read_artifact(verified_dedup.output_path, ClusterVerifiedFuzzyDupsAttrData),
             ),
         ),
         StepSpec(
             name="datakit/report/store",
+            output_path_prefix=output_prefix,
             deps=[store],
             hash_attrs={"v": 1},
             fn=lambda op: store_report(op, read_artifact(store.output_path, ClusteredStoreData)),
         ),
     ]
 
-    all_steps: list[StepSpec] = [exact_dedup, decontamination.bloom, decontamination.drop_sets]
+    all_steps: list[StepSpec] = [
+        exact_dedup,
+        decontamination.items,
+        decontamination.keys,
+        *decontamination.scans.values(),
+        *decontamination.scores.values(),
+    ]
     if isinstance(domain_centroids, StepSpec):
         all_steps.append(domain_centroids)
     for s in per_source.values():
         all_steps += list(s.values())
-    all_steps += [dedup, verified_dedup, store, *reports]
-    return DatakitSteps(sources=sources, output_buckets=store, all_steps=all_steps)
+    all_steps += [dedup, cluster_plan, cluster_text, verified_dedup, store, *reports]
+    return DatakitSteps(
+        sources=sources,
+        output_buckets=store,
+        all_steps=all_steps,
+        shared_pool_steps=zephyr_steps.shared_pool_steps,
+    )
 
 
 SAMPLE_PREFIX = "s3://marin-us-east-02a/marin/datakit/sample_0.1b_7d7d8fd7"
 
-QUALITY_MODEL = "datakit/models/quality/pooled_junkgate2"
+QUALITY_MODEL = "datakit/models/quality/pooled_junkgate2_marin"
 """Pooled fast-transformer scorer directory, relative to ``MARIN_PREFIX``."""
+
+QUALITY_MODEL_VERSION = "pooled-junkgate2-marin"
+"""Identity tag for the bytes at :data:`QUALITY_MODEL`."""
+
+
+def shared_zephyr_context(scale: PipelineScale, name: str = "datakit-reference") -> ZephyrContext:
+    """Return the worker pool that the subprocess-compatible stages share."""
+    return ZephyrContext(
+        name=name,
+        resources=scale.pool.worker,
+        coordinator_resources=scale.pool.coordinator,
+        max_workers=scale.pool.n_workers,
+        stage_runner_factory=SubprocessRunner,
+    )
+
+
+def require_prebuilt_inputs(steps: Iterable[StepSpec]) -> None:
+    """Fail before a run starts when a pre-built input (a step without a function, such as the prepared item
+    table or a registered sample source) is missing; the runner would fail only when it reached the step."""
+    missing = [f"{step.name} at {step.output_path}" for step in steps if step.fn is None and not step_is_built(step)]
+    if missing:
+        raise RuntimeError(
+            f"pre-built inputs are missing: {missing}. The decontamination item table is prepared with "
+            "`python -m experiments.datakit.decontam.items` (see its docstring)."
+        )
+
+
+def run_reference_steps(steps: DatakitSteps, zephyr_context: ZephyrContext, *, max_concurrent: int) -> None:
+    """Run the reference DAG and hold the shared pool only while its stages need it.
+
+    The shared pool keeps every worker that it gets until it stops. Thus it starts
+    after the normalize steps succeed and stops when every shared-pool stage
+    succeeds. The dedicated normalize, embed, quality, fuzzy-cluster, and store
+    pools then do not wait for hosts that idle shared workers hold.
+    """
+    require_prebuilt_inputs(steps.all_steps)
+    if any(step.name.startswith("datakit/decontam/score/") for step in steps.all_steps):
+        require_decon_models()
+    runner = StepRunner()
+    runner.run(steps.sources.values(), max_concurrent=max_concurrent)
+    stop = threading.Event()
+    with zephyr_context, ThreadPoolExecutor(max_workers=1, thread_name_prefix="datakit-shared-pool-release") as watcher:
+        # A failed watcher leaves the pool to hold its workers until the DAG ends.
+        # ``result()`` sends the error to the caller, so the run does not pass silently.
+        release = watcher.submit(_release_shared_pool, zephyr_context, steps.shared_pool_steps, stop)
+        try:
+            runner.run(steps.all_steps, max_concurrent=max_concurrent)
+        finally:
+            stop.set()
+        release.result()
+
+
+def _release_shared_pool(zephyr_context: ZephyrContext, pool_steps: list[StepSpec], stop: threading.Event) -> None:
+    """Stop the shared pool when every step in ``pool_steps`` has succeeded."""
+    remaining = list(pool_steps)
+    while not stop.wait(SHARED_POOL_RELEASE_POLL_INTERVAL):
+        remaining = [step for step in remaining if not step_is_built(step)]
+        if not remaining:
+            logger.info("All %d shared-pool stages succeeded; stopping the shared Zephyr pool", len(pool_steps))
+            zephyr_context.shutdown()
+            return
 
 
 def quality_model_path() -> str:
@@ -1175,14 +1318,14 @@ def _require_built_steps(steps: dict[str, StepSpec], label: str) -> None:
 
 
 def _decontamination_target_steps(result: DecontaminationSteps, target: str) -> list[StepSpec]:
-    if target == "decon-bloom":
-        return [result.bloom]
-    if target == "decon-drop":
-        return [result.drop_sets]
+    if target == "decon-keys":
+        require_prebuilt_inputs([result.items])
+        return [result.keys]
     if target == "decon-mark":
-        missing = [step.name for step in (result.bloom, result.drop_sets) if not step_is_built(step)]
+        missing = [step.name for step in (result.items, result.keys) if not step_is_built(step)]
         if missing:
             raise RuntimeError(f"decontamination preparation is not complete: {', '.join(missing)}")
+        require_decon_models()
         return list(result.marks.values())
     if target == "decon-report":
         _require_built_steps(result.marks, "decontamination marks")
@@ -1200,12 +1343,12 @@ def main() -> None:
     )
     parser.add_argument(
         "--target",
-        choices=("all", "decon-bloom", "decon-drop", "decon-mark", "decon-report"),
+        choices=("all", "decon-keys", "decon-mark", "decon-report"),
         default="all",
         help=(
-            "all: complete reference DAG. decon-bloom: eval Bloom and index. "
-            "decon-drop: source and global corpus DF filters. decon-mark: per-source marks from completed "
-            "preparation stages. decon-report: report from completed marks."
+            "all: complete reference DAG. decon-keys: item keys over reference "
+            "shards. decon-mark: per-source marks from completed preparation stages. decon-report: report "
+            "from completed marks."
         ),
     )
     parser.add_argument("--sample-prefix", default=SAMPLE_PREFIX, help="testbed sample root (--mode sample)")
@@ -1229,7 +1372,7 @@ def main() -> None:
     parser.add_argument(
         "--quality-model-version",
         help=(
-            "Stable identity tag for --quality-model (e.g. 'pooled-junkgate2'). Required for --target all. "
+            "Stable identity tag for --quality-model (e.g. 'pooled-junkgate2-marin'). Required for --target all. "
             "Hashed in place of the region-specific model dir for cross-region reproducibility."
         ),
     )
@@ -1270,7 +1413,7 @@ def main() -> None:
 
     scale = _apply_pool_overrides(SMOKE_SCALE if args.mode == "sample" else DEFAULT_SCALE, args)
     sources = _select_pipeline_sources(args)
-    if args.target in ("decon-drop", "decon-mark"):
+    if args.target in ("decon-keys", "decon-mark"):
         _require_built_steps(sources, "normalized artifacts")
 
     mark_source_names = None
@@ -1279,18 +1422,8 @@ def main() -> None:
         if not mark_source_names:
             parser.error("--mark-sources must name at least one source or use 'all'")
 
-    zephyr_context = (
-        None
-        if args.target == "decon-report"
-        else ZephyrContext(
-            name="datakit-reference",
-            resources=scale.pool.worker,
-            coordinator_resources=scale.pool.coordinator,
-            max_workers=scale.pool.n_workers,
-            stage_runner_factory=SubprocessRunner,
-        )
-    )
     if args.target == "all":
+        zephyr_context = shared_zephyr_context(scale)
         result = reference_datakit_steps(
             sources,
             quality_model=args.quality_model,
@@ -1300,17 +1433,16 @@ def main() -> None:
             scale=scale,
             zephyr_context=zephyr_context,
         )
-        target_steps = result.all_steps
-    else:
-        decontamination = decontamination_steps(
-            sources,
-            scale=scale,
-            zephyr_context=zephyr_context,
-            mark_source_names=mark_source_names,
-        )
-        target_steps = _decontamination_target_steps(decontamination, args.target)
-    with zephyr_context if zephyr_context is not None else nullcontext():
-        StepRunner().run(target_steps, max_concurrent=args.max_concurrent)
+        run_reference_steps(result, zephyr_context, max_concurrent=args.max_concurrent)
+        return
+
+    decontamination = decontamination_steps(
+        sources,
+        scale=scale,
+        mark_source_names=mark_source_names,
+    )
+    target_steps = _decontamination_target_steps(decontamination, args.target)
+    StepRunner().run(target_steps, max_concurrent=args.max_concurrent)
 
 
 if __name__ == "__main__":

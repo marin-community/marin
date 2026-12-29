@@ -12,11 +12,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from haliax.partitioning import ResourceAxis
+from jax._src.mesh import get_concrete_mesh
+from jax.sharding import AxisType
 
-import levanter.utils.jax_utils as jax_utils
+from levanter.utils import multihost
+from levanter.utils.multihost import barrier_sync
+from levanter.testing.devices import use_test_devices
 from levanter.utils.jax_utils import (
     axis_resource_is_explicit,
-    barrier_sync,
     best_effort_sharding,
     move_tree_to_memory_kind,
     sharded_tree_size,
@@ -31,6 +34,14 @@ def _assert_can_put_with_sharding(array, sharding):
     except ValueError:
         # assert False, f"Could not put array with shape {array.shape} with sharding {sharding}"
         raise AssertionError(f"Could not put array with shape {array.shape} with sharding {sharding}")
+
+
+def test_best_effort_sharding_with_explicit_empty_mesh():
+    array = np.arange(8).reshape(2, 4)
+    mesh = get_concrete_mesh()
+    assert mesh.empty
+    sharding = best_effort_sharding(array.shape, mesh=mesh)
+    np.testing.assert_array_equal(jax.device_put(array, sharding), array)
 
 
 def test_best_effort_sharding():
@@ -115,6 +126,7 @@ def test_sharded_tree_size_tuple_axis_partition_spec():
     assert per_device_bytes == (8 * 4 * jnp.dtype(jnp.float32).itemsize) // 4
 
 
+@pytest.mark.tpu
 @pytest.mark.parametrize("fsdp_size", [1, 2, 4, 8])
 def test_best_effort_sharding_with_mesh(fsdp_size):
     if fsdp_size > len(jax.devices()):
@@ -150,6 +162,25 @@ def test_best_effort_sharding_with_mesh(fsdp_size):
     array = array.reshape(2, 2, 2)
     sharding = best_effort_sharding(array.shape, mesh=mesh)
     _assert_can_put_with_sharding(array, sharding)
+
+
+@pytest.mark.multidevice
+def test_best_effort_sharding_uses_context_and_expert_for_checkpoint_staging():
+    with use_test_devices(4) as devices:
+        mesh = create_mesh_from_axis_specs(
+            ici_axes={"data": 1, "context": 2, "expert": 2, "model": 1},
+            dcn_axes={},
+            devices=devices,
+            axis_types=(AxisType.Explicit,) * 4,
+        )
+        shape = (8, 16, 32)
+        sharding = best_effort_sharding(shape, mesh=mesh)
+        staged = jax.device_put(np.arange(np.prod(shape)).reshape(shape), sharding)
+        assert len(staged.addressable_shards) == 4
+        assert all(shard.data.size == np.prod(shape) // 4 for shard in staged.addressable_shards)
+        assert {"context", "expert"} == set().union(
+            *(entry if isinstance(entry, tuple) else (entry,) for entry in sharding.spec if entry is not None)
+        )
 
 
 def test_tree_broadcast_to_simple():
@@ -257,6 +288,7 @@ def test_axis_resource_is_explicit():
     assert not axis_resource_is_explicit(mesh, "unknown")
 
 
+@pytest.mark.tpu
 def test_move_tree_to_memory_kind():
     x = jnp.arange(4)
     tree = {"a": x, "b": 3}
@@ -269,6 +301,7 @@ def test_move_tree_to_memory_kind():
     assert moved_again["a"] is moved["a"]
 
 
+@pytest.mark.tpu
 def test_move_tree_to_memory_kind_is_noop_inside_jit():
     @jax.jit
     def move_inside_jit(x):
@@ -292,7 +325,7 @@ class _RecordingClient:
 def multiprocess_client(monkeypatch):
     client = _RecordingClient()
     monkeypatch.setattr(jax, "process_count", lambda: 2)
-    monkeypatch.setattr(jax_utils.jax_distributed.global_state, "client", client, raising=False)
+    monkeypatch.setattr(multihost.jax_distributed.global_state, "client", client, raising=False)
     return client
 
 
@@ -331,12 +364,12 @@ def test_multihost_allgather_can_use_a_pipeline_stage_without_world_rank_zero(mo
 
     monkeypatch.setattr(jax, "process_count", lambda: 3)
     monkeypatch.setattr(jax, "process_index", lambda: context.rank)
-    monkeypatch.setattr(jax_utils.jax_distributed.global_state, "client", Coordinator(), raising=False)
-    monkeypatch.setattr(jax_utils, "_group_sync_counters", defaultdict(int))
+    monkeypatch.setattr(multihost.jax_distributed.global_state, "client", Coordinator(), raising=False)
+    monkeypatch.setattr(multihost, "_group_sync_counters", defaultdict(int))
 
     def gather(rank):
         context.rank = rank
-        return jax_utils.multihost_allgather_sync({"rank": rank}, process_ids=(1, 2))
+        return multihost.multihost_allgather_sync({"rank": rank}, process_ids=(1, 2))
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(gather, (1, 2)))

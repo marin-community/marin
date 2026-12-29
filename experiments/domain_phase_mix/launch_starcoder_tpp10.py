@@ -22,7 +22,8 @@ from marin.execution.lazy import ArtifactStep, StepContext, run
 from marin.execution.remote import remote
 from marin.execution.step_status import STATUS_SUCCESS, StatusFile
 from marin.experiment.train import train_lm
-from marin.training.training import LevanterCheckpoint, TrainLmOnPodConfig, run_levanter_train_lm
+from marin.training.levanter import run_levanter_train_lm
+from marin.training.training import LevanterCheckpoint, TrainLmOnPodConfig
 
 from experiments.domain_phase_mix import prepare_starcoder_tpp10 as preparation
 from experiments.domain_phase_mix import starcoder_tpp10 as experiment

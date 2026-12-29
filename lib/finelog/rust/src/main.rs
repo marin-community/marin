@@ -14,6 +14,7 @@ use clap::{Parser, ValueEnum};
 use finelog::indices::cache::DEFAULT_INDEX_CACHE_MB;
 use finelog::migrations::telemetry_v1::ensure_dual_write_fence;
 use finelog::query::configure_query_runtime;
+use finelog::read_executor::ReadExecutor;
 use finelog::server::diagnostics::spawn_pool_diagnostics;
 use finelog::server::{
     build_app_with_config, spawn_forwarder, AuthPolicy, Forwarder, ForwardingConfig, ServerConfig,
@@ -208,6 +209,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     store
         .configure_ack_durability(args.ack_durability)
         .map_err(|e| format!("invalid acknowledgement durability: {e}"))?;
+    let converted = store
+        .convert_unwritten_legacy_tables()
+        .map_err(|e| format!("failed to convert unwritten legacy tables: {e}"))?;
+    if !converted.is_empty() {
+        tracing::info!(namespaces = ?converted, "unwritten legacy tables are now object-backed");
+    }
     // Resolve the host role before maintenance starts. A forwarding deployment
     // is a relay: it keeps its schema contract but omits query-serving physical
     // work and retires only downstream-settled objects.
@@ -237,7 +244,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(forwarder) => config.with_forwarding(forwarder.config().clone()),
         None => config,
     };
-    let app = build_app_with_config(Arc::clone(&store), config);
+    let reads = Arc::new(ReadExecutor::for_process()?);
+    let app = build_app_with_config(Arc::clone(&store), config, reads);
 
     // Cross-cluster forwarding starts before the listener binds so an existing
     // backlog drains immediately. Keep the sender alive while serving; shutdown

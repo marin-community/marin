@@ -78,21 +78,6 @@
             }
           }
         ]
-      },
-      {
-        "matcher": {
-          "id": "byName",
-          "options": "marin-dev"
-        },
-        "properties": [
-          {
-            "id": "color",
-            "value": {
-              "mode": "fixed",
-              "fixedColor": "#008300"
-            }
-          }
-        ]
       }
     ]
   },
@@ -160,5 +145,6 @@
       ]
     }
   ],
-  "interval": "1m"
+  "interval": "1m",
+  "maxDataPoints": 100
 }

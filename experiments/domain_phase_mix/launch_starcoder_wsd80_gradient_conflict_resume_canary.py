@@ -28,7 +28,8 @@ from iris.rpc import job_pb2
 from levanter.checkpoint import latest_checkpoint_path
 from levanter.main.train_lm import TrainLmConfig
 from levanter.tracker.wandb import WandbConfig
-from marin.training.training import TrainLmOnPodConfig, apply_output_path, run_levanter_train_lm
+from marin.training.levanter import apply_output_path, run_levanter_train_lm
+from marin.training.training import TrainLmOnPodConfig
 from rigging.filesystem import prefix_join
 
 from experiments.domain_phase_mix import launch_starcoder_wsd80_gradient_conflict_full as full

@@ -5,7 +5,7 @@
 
 The graph trains the Qwen3-0.6B architecture from scratch, applies a short chat SFT,
 runs GSM8K GRPO through the pinned MarinSkyRL root package, then serves the
-terminal policy once for Evalchemy GSM8K and Harbor AIME smoke evaluations.
+terminal policy once for Evalchemy GSM8K and AIME24 smoke evaluations.
 
 Print or run the complete graph from the same entry point::
 
@@ -17,7 +17,7 @@ Programmatic callers use :func:`build_workflow` and select any stage handle.
 
 When the selected stage includes RL, ``--run`` validates the complete graph and submits a CPU
 coordinator to Iris. Earlier stages can be planned from this entry point but do not define an RL
-submission route. Set ``DAYTONA_API_KEY`` on the submit host when the selected stages include Harbor.
+submission route.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from dataclasses import dataclass, fields
 
 import click
 import duckdb
+import yaml
 from datasets import load_dataset
 from fray.types import ANY_REGION, ResourceConfig
 from huggingface_hub import HfFileSystem
@@ -53,21 +54,22 @@ from marin.rl.skyrl import (
     ArtifactDataSource,
     ArtifactHfModel,
     IrisSkyRLExecution,
+    SkyRLPolicyModel,
     SkyRLRetentionPolicy,
     SkyRLRolePlan,
     SkyRLRun,
-    SkyRLRuntime,
-    SkyRLRuntimeProfile,
     SkyRLSpec,
     SkyRLTopology,
     skyrl_step,
 )
 from marin.training.training import LevanterCheckpoint
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from skyrlrecipe import ContextBudget, SkyRLRecipe, sections
 from zephyr.writers import write_parquet_file
 
+from experiments.evaluation.evals import resolve_evaluations
 from experiments.evaluation.pipeline import EvaluationResult
-from experiments.post_training.skyrl_evaluation import SKYRL_POLICY_LOCATION, skyrl_eval_step
+from experiments.post_training.skyrl_evaluation import evaluate_model
 from experiments.sft.launcher import DatasetSpec, LevanterCheckpointModel, SFTSpec, resources_from_accelerator, sft_step
 
 logger = logging.getLogger(__name__)
@@ -84,11 +86,12 @@ GSM8K_DATASET = "openai/gsm8k"
 GSM8K_REVISION = "e53f048"
 GSM8K_TRAIN_ROWS = 1024
 GSM8K_VALIDATION_ROWS = 128
-ICEBALL_EVALS = "gsm8k-smoke,aime-smoke"
-ICEBALL_CLUSTER = "cw-us-east-08a"
+ICEBALL_EVALS = "gsm8k-smoke,aime24-smoke"
+ICEBALL_CLUSTER = "cw-us-east-02a"
 ICEBALL_CLUSTER_CONFIG = f"lib/iris/config/{ICEBALL_CLUSTER}.yaml"
-ICEBALL_GPU_VARIANT = "GB200"
+ICEBALL_GPU_VARIANT = "H100"
 ICEBALL_TRAIN_GPUS = 4
+ICEBALL_RL_GPUS_PER_NODE = 8
 ICEBALL_TRAIN_ACCELERATOR = f"{ICEBALL_TRAIN_GPUS}x{ICEBALL_GPU_VARIANT}"
 ICEBALL_EVAL_ACCELERATOR = f"{ICEBALL_GPU_VARIANT}x1"
 ICEBALL_SEQUENCE_LENGTH = 512
@@ -125,8 +128,8 @@ ICEBALL_QWEN3_CONFIG = Qwen3Config(
 ICEBALL_RL_ROLE_PLAN = SkyRLRolePlan(
     colocate_all=False,
     policy_num_nodes=1,
-    policy_num_gpus_per_node=ICEBALL_TRAIN_GPUS,
-    num_inference_engines=ICEBALL_TRAIN_GPUS,
+    policy_num_gpus_per_node=ICEBALL_RL_GPUS_PER_NODE,
+    num_inference_engines=ICEBALL_RL_GPUS_PER_NODE,
     inference_engine_tensor_parallel_size=1,
     inference_engine_pipeline_parallel_size=1,
     inference_engine_data_parallel_size=1,
@@ -147,62 +150,42 @@ QWEN3_CHAT_TEMPLATE = (
     "{% endfor %}"
 )
 
-ICEBALL_RL_CONFIG = f"""\
-entrypoint: standard
-
-context_budget:
-  request_window_tokens: {ICEBALL_SEQUENCE_LENGTH}
-  max_new_tokens_per_turn: 256
-  max_turns: 1
-
-environment:
-  env_class: {SKYRL_GSM8K_ENVIRONMENT}
-
-trainer:
-  strategy: fsdp2
-  flash_attn: false
-  use_sample_packing: false
-  algorithm:
-    advantage_estimator: grpo
-    use_kl_loss: true
-  epochs: 1
-  max_steps: 8
-  update_epochs_per_batch: 1
-  eval_batch_size: 16
-  micro_forward_batch_size_per_gpu: 2
-  eval_before_train: false
-  eval_interval: -1
-  ckpt_interval: 2
-  resume_mode: latest
-  logger: console
-  project_name: {ICEBALL_WANDB_PROJECT}
-  hf_hub_repo_id: null
-  policy:
-    optimizer_config:
-      lr: 2.0e-6
-      max_grad_norm: 1.0
-    fsdp_config:
-      cpu_offload: false
-      reshard_after_forward: true
-generator:
-  backend: vllm
-  model_dtype: bfloat16
-  vllm_attention_backend: FLASH_ATTN
-  gpu_memory_utilization: 0.70
-  enforce_eager: false
-  run_engines_locally: true
-  weight_sync_backend: nccl
-  async_engine: true
-  batched: true
-  sampling_params:
-    temperature: 1.0
-    top_p: 1.0
-
-data:
-  kind: parquet
-  train_data: []
-  val_data: []
-"""
+ICEBALL_RL_RECIPE = SkyRLRecipe(
+    context_budget=ContextBudget(
+        request_window_tokens=ICEBALL_SEQUENCE_LENGTH, max_new_tokens_per_turn=256, max_turns=1
+    ),
+    environment=sections.Environment(env_class=SKYRL_GSM8K_ENVIRONMENT),
+    trainer=sections.Trainer(
+        strategy="megatron",
+        flash_attn=False,
+        use_sample_packing=False,
+        algorithm=sections.Algorithm(advantage_estimator="grpo", use_kl_loss=True),
+        epochs=1,
+        max_steps=8,
+        update_epochs_per_batch=1,
+        eval_batch_size=16,
+        eval_before_train=False,
+        eval_interval=-1,
+        ckpt_interval=2,
+        resume_mode="latest",
+        logger="wandb",
+        project_name=ICEBALL_WANDB_PROJECT,
+        hf_hub_repo_id=None,
+        policy=sections.Policy(optimizer_config=sections.PolicyOptimizerConfig(lr=2.0e-6, max_grad_norm=1.0)),
+    ),
+    generator=sections.Generator(
+        backend="vllm",
+        model_dtype="bfloat16",
+        vllm_attention_backend="FLASH_ATTN",
+        gpu_memory_utilization=0.7,
+        enforce_eager=False,
+        run_engines_locally=True,
+        weight_sync_backend="nccl",
+        sampling_params=sections.SamplingParams(logprobs=0, temperature=1.0, top_p=1.0),
+    ),
+    data=sections.Data(kind="parquet", train_data=(), val_data=()),
+)
+ICEBALL_RL_CONFIG = yaml.safe_dump(ICEBALL_RL_RECIPE.to_skyrl(), sort_keys=False)
 
 
 @dataclass(frozen=True)
@@ -337,6 +320,50 @@ def _gsm8k_step(version: str, resources: ResourceConfig) -> ArtifactStep[Artifac
     )
 
 
+def iceball_rl_spec(
+    sft: ArtifactStep[LevanterCheckpoint], gsm8k: ArtifactStep[Artifact], *, version: str | None = None
+) -> SkyRLSpec:
+    """Build Iceball's Megatron recipe from its model and GSM8K artifacts."""
+    rl_base_name = f"checkpoints/{ICEBALL_MODEL_NAME}-rl"
+    rl_name = user_owned_name(rl_base_name)
+    return SkyRLSpec(
+        name=rl_name,
+        version=version or resolve_version(rl_base_name, None),
+        config_yaml=ICEBALL_RL_CONFIG,
+        model=ArtifactHfModel(
+            step=sft,
+            tokenizer_uri=QWEN_TOKENIZER,
+            tokenizer_revision=QWEN_TOKENIZER_REVISION,
+        ),
+        train_data=(ArtifactDataSource(gsm8k, relative_path=GSM8K_TRAIN_FILENAME),),
+        validation_data=(ArtifactDataSource(gsm8k, relative_path=GSM8K_VALIDATION_FILENAME),),
+        topology=SkyRLTopology(
+            num_nodes=2,
+            gpus_per_node=ICEBALL_RL_GPUS_PER_NODE,
+            gpu_variant=ICEBALL_GPU_VARIANT,
+            role_plan=ICEBALL_RL_ROLE_PLAN,
+        ),
+        retention=SkyRLRetentionPolicy(resume_checkpoint_count=1),
+        seed=17,
+    )
+
+
+def iceball_rl_execution() -> IrisSkyRLExecution:
+    return IrisSkyRLExecution(
+        cluster=ICEBALL_CLUSTER,
+        cluster_config=ICEBALL_CLUSTER_CONFIG,
+        cpu=16,
+        memory="256GB",
+        disk="4TB",
+        priority="interactive",
+        max_retries=3,
+        target_cluster=ICEBALL_CLUSTER,
+        parent_cluster_config=IRIS_HUB_CLUSTER_CONFIG,
+        coordinator_timeout_hours=24,
+        wandb_entity="marin-community",
+    )
+
+
 def build_workflow(*, version: str | None = None) -> IceballMicroWorkflow:
     """Compose every iceball-micro stage as one inspectable artifact graph."""
     data_resources = ResourceConfig.with_cpu(cpu=4, ram="32g", disk="32g")
@@ -413,52 +440,13 @@ def build_workflow(*, version: str | None = None) -> IceballMicroWorkflow:
     sft = sft_step(sft_spec, resources_from_accelerator(ICEBALL_TRAIN_ACCELERATOR))
 
     gsm8k = _gsm8k_step(version or resolve_version(GSM8K_ARTIFACT_NAME, None), data_resources)
-    rl_base_name = f"checkpoints/{ICEBALL_MODEL_NAME}-rl"
-    rl_name = user_owned_name(rl_base_name)
-    rl = skyrl_step(
-        SkyRLSpec(
-            name=rl_name,
-            version=version or resolve_version(rl_base_name, None),
-            config_yaml=ICEBALL_RL_CONFIG,
-            runtime=SkyRLRuntime(profile=SkyRLRuntimeProfile.FSDP),
-            model=ArtifactHfModel(
-                step=sft,
-                tokenizer_uri=QWEN_TOKENIZER,
-                tokenizer_revision=QWEN_TOKENIZER_REVISION,
-            ),
-            train_data=(ArtifactDataSource(gsm8k, relative_path=GSM8K_TRAIN_FILENAME),),
-            validation_data=(ArtifactDataSource(gsm8k, relative_path=GSM8K_VALIDATION_FILENAME),),
-            topology=SkyRLTopology(
-                num_nodes=2,
-                gpus_per_node=ICEBALL_TRAIN_GPUS,
-                gpu_variant=ICEBALL_GPU_VARIANT,
-                role_plan=ICEBALL_RL_ROLE_PLAN,
-            ),
-            retention=SkyRLRetentionPolicy(resume_checkpoint_count=1),
-            seed=17,
-        ),
-        IrisSkyRLExecution(
-            cluster=ICEBALL_CLUSTER,
-            cluster_config=ICEBALL_CLUSTER_CONFIG,
-            cpu=16,
-            memory="256GB",
-            disk="4TB",
-            priority="interactive",
-            max_retries=3,
-            target_cluster=ICEBALL_CLUSTER,
-            parent_cluster_config=IRIS_HUB_CLUSTER_CONFIG,
-            coordinator_timeout_hours=24,
-            wandb_entity="marin-community",
-        ),
-        export_hf=True,
-    )
+    rl = skyrl_step(iceball_rl_spec(sft, gsm8k, version=version), iceball_rl_execution(), export_hf=True)
 
     evaluation_name = f"evals/{ICEBALL_MODEL_NAME}/{ICEBALL_EVALS}"
     evaluation_version = version or resolve_version(evaluation_name, None)
     evaluation_model = ModelConfig(
         name=ICEBALL_MODEL_NAME,
-        location=SKYRL_POLICY_LOCATION,
-        tokenizer=QWEN_TOKENIZER,
+        location="",
         apply_chat_template=True,
         resource_hint=ResourceHint(gpu={ICEBALL_GPU_VARIANT: 1}),
         serve=ServeConfig(
@@ -471,10 +459,10 @@ def build_workflow(*, version: str | None = None) -> IceballMicroWorkflow:
         ),
         generation=GenerationConfig(max_gen_toks=256),
     )
-    evaluation = skyrl_eval_step(
-        rl,
+    evaluation = evaluate_model(
+        SkyRLPolicyModel(rl),
         evaluation_model,
-        ICEBALL_EVALS,
+        resolve_evaluations(ICEBALL_EVALS),
         version=evaluation_version,
         accelerator=ICEBALL_EVAL_ACCELERATOR,
         submission_cluster=ICEBALL_CLUSTER,

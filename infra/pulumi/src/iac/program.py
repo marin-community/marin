@@ -26,10 +26,8 @@ from iris.cluster.endpoints import gcp_instance_internal_ip
 from iris.cluster.platforms.types import Labels
 from iris.cluster.platforms.vm_lifecycle import DEFAULT_CONTROLLER_PORT, controller_vm_name
 from rigging.auth import MARIN_DESKTOP_OAUTH_CLIENT
-from rigging.secrets import resolve_secret_spec
 
 from iac.config import (
-    CLOUDFLARE_TOKEN_SECRET,
     GcpGclbSpec,
     Provider,
     load_iac_finelog_config,
@@ -38,14 +36,12 @@ from iac.config import (
 )
 from iac.coreweave.cluster import CoreweaveCluster, CoreweaveClusterArgs
 from iac.coreweave.dns import FederationDns, FederationDnsArgs
-from iac.coreweave.kueue import KueueAddon, KueueAddonArgs, accelerator_nominal_quotas
+from iac.coreweave.kueue import KueueAddon, KueueAddonArgs, accelerator_nominal_quotas, cpu_flavor_node_labels
 from iac.coreweave.rbac import (
     GrafanaObserverRbac,
     GrafanaObserverRbacArgs,
     IrisRbac,
     IrisRbacArgs,
-    LoomSessionRbac,
-    LoomSessionRbacArgs,
 )
 from iac.coreweave.traefik import TraefikAddon, TraefikAddonArgs
 from iac.gcp.addresses import GcpStaticAddresses, GcpStaticAddressesArgs
@@ -102,6 +98,8 @@ def _build_coreweave(cluster: str, *, imports: ImportRegistrar) -> None:
     assert provisioning.coreweave is not None  # guaranteed by load_provisioning
     coreweave_provisioning = provisioning.coreweave
     iris_config = load_iris_config(cluster)
+    cpu_scale_group = coreweave_provisioning.kueue.cpu_scale_group
+    cpu_node_labels = cpu_flavor_node_labels(iris_config, cpu_scale_group) if cpu_scale_group is not None else None
     _warn_if_no_persistent_signing_key(cluster, iris_config)
 
     # Single-source: namespace + queue name come from the Iris config, not provisioning.
@@ -142,7 +140,7 @@ def _build_coreweave(cluster: str, *, imports: ImportRegistrar) -> None:
         "cluster",
         CoreweaveClusterArgs(
             cluster=coreweave_provisioning.cluster,
-            nodepools=derive_nodepools(iris_config),
+            nodepools=derive_nodepools(iris_config, coreweave_provisioning),
         ),
         k8s_provider=k8s_provider,
         imports=imports,
@@ -160,16 +158,6 @@ def _build_coreweave(cluster: str, *, imports: ImportRegistrar) -> None:
             k8s_provider=k8s_provider,
             imports=imports,
         )
-    if loom_session := coreweave_provisioning.loom_session_rbac:
-        LoomSessionRbac(
-            "loom-session-rbac",
-            LoomSessionRbacArgs(
-                namespace=namespace,
-                usernames=loom_session.usernames,
-                namespace_dependency=rbac.namespace,
-            ),
-            k8s_provider=k8s_provider,
-        )
 
     kueue_config = kubernetes_provider.kueue if kubernetes_provider else None
     if kueue_config is None or not kueue_config.cluster_queue:
@@ -184,6 +172,7 @@ def _build_coreweave(cluster: str, *, imports: ImportRegistrar) -> None:
             cluster_queue=kueue_config.cluster_queue,
             spec=coreweave_provisioning.kueue,
             nominal_quotas=accelerator_nominal_quotas(iris_config),
+            cpu_node_labels=cpu_node_labels,
         ),
         k8s_provider=k8s_provider,
         imports=imports,
@@ -212,14 +201,7 @@ def _build_coreweave(cluster: str, *, imports: ImportRegistrar) -> None:
 
     federation_dns = coreweave_provisioning.federation_dns
     if federation_dns is not None:
-        cloudflare_api_token = resolve_secret_spec(CLOUDFLARE_TOKEN_SECRET).value
-        FederationDns(
-            "dns",
-            FederationDnsArgs(
-                spec=federation_dns,
-                api_token=pulumi.Output.secret(cloudflare_api_token),
-            ),
-        )
+        FederationDns("dns", FederationDnsArgs(spec=federation_dns))
 
 
 def _iap_backend_identity(cluster: str, iris_config) -> _IapBackendIdentity:

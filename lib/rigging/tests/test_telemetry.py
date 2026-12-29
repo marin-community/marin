@@ -13,6 +13,7 @@ import pytest
 import requests
 import zstandard
 from rigging import telemetry
+from rigging.testing import use_telemetry_transport
 
 
 @dataclass
@@ -121,7 +122,7 @@ def reset_telemetry():
 
 
 def configure(monkeypatch: pytest.MonkeyPatch, transport: RecordingTransport, **overrides: object) -> None:
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     options = {
         "endpoint": "http://finelog.test/v1/telemetry",
         "service": "test-service",
@@ -154,7 +155,7 @@ def test_requests_transport_tracks_server_encoding_rollouts(monkeypatch: pytest.
         ]
     )
     monkeypatch.setattr(telemetry.requests, "Session", lambda: session)
-    transport = telemetry._RequestsTransport()
+    transport = telemetry._RequestsTransport(None)
     body = b'{"records":[{"name":"worker_cpu","value":1}]}'
 
     transport.post("http://finelog/v1/telemetry", body, "batch-1", (1.0, 2.0))
@@ -176,6 +177,31 @@ def test_requests_transport_tracks_server_encoding_rollouts(monkeypatch: pytest.
         assert zstandard.ZstdDecompressor().decompress(session.requests[index][1]) == body
     for index in (1, 2, 5, 6):
         assert session.requests[index][1] == body
+
+
+class RotatingTokenProvider:
+    def __init__(self, *tokens: str) -> None:
+        self.tokens = deque(tokens)
+
+    def get_token(self) -> str:
+        return self.tokens.popleft()
+
+
+def test_requests_transport_sends_the_current_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = RecordingSession()
+    monkeypatch.setattr(telemetry.requests, "Session", lambda: session)
+    authenticated = telemetry._RequestsTransport(RotatingTokenProvider("first", "renewed"))
+    anonymous = telemetry._RequestsTransport(None)
+
+    authenticated.post("http://finelog/v1/telemetry", b"{}", "batch-1", (1.0, 2.0))
+    authenticated.post("http://finelog/v1/telemetry", b"{}", "batch-2", (1.0, 2.0))
+    anonymous.post("http://finelog/v1/telemetry", b"{}", "batch-3", (1.0, 2.0))
+
+    assert [request[2].get("Authorization") for request in session.requests] == [
+        "Bearer first",
+        "Bearer renewed",
+        None,
+    ]
 
 
 def test_invalid_configuration_stays_inert() -> None:
@@ -339,6 +365,19 @@ def test_invalid_typed_event_cannot_poison_valid_metric(monkeypatch: pytest.Monk
     assert telemetry.runtime_status().lost_records == 1
 
 
+def test_oversized_event_does_not_poison_valid_metric(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport = RecordingTransport()
+    configure(monkeypatch, transport, max_batch_bytes=512)
+
+    telemetry.event("oversized", telemetry.serialization.EventBody({"detail": "é" * 200}))
+    telemetry.gauge("valid").set(1)
+
+    assert transport.accepted.wait(1)
+    payload = json.loads(transport.requests[0][1])
+    assert [record["name"] for record in payload["records"]] == ["valid"]
+    assert telemetry.runtime_status().lost_records == 1
+
+
 def test_event_integer_boundaries_match_serde_json(monkeypatch: pytest.MonkeyPatch) -> None:
     transport = RecordingTransport()
     configure(monkeypatch, transport)
@@ -418,7 +457,7 @@ def test_raising_log_handler_cannot_stop_exporter_settlement(monkeypatch: pytest
 def test_same_configuration_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     transports: list[RecordingTransport] = []
 
-    def factory() -> RecordingTransport:
+    def factory(token_provider: object) -> RecordingTransport:
         transport = RecordingTransport()
         transports.append(transport)
         return transport

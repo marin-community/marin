@@ -90,13 +90,16 @@ def charge_store_read_budget(path: Optional[str]) -> None:
     with _charged_store_reads_lock:
         if path in _charged_store_reads:
             return
-        _charged_store_reads.add(path)
     fs, fs_path = url_to_fs(path)
     try:
         total_bytes = fs.du(fs_path, total=True)
     except FileNotFoundError:
         return
-    record_transfer(total_bytes, path)
+    with _charged_store_reads_lock:
+        if path in _charged_store_reads:
+            return
+        record_transfer(total_bytes, path)
+        _charged_store_reads.add(path)
 
 
 @contextlib.contextmanager
@@ -173,18 +176,29 @@ def _prepare_batch(arrays, item_rank):
     if item_rank > 1:
         shapes = np.array([data.shape[:-1] for data in arrays], dtype=np.int64)
     else:
-
         shapes = None
 
-    # check shapes
-    for data in arrays:
+    for row, data in enumerate(arrays):
         if data.ndim != item_rank:
             raise ValueError(f"Expected data to have rank {item_rank}, but got {data.ndim}")
+        if shapes is not None and data.size == 0 and data.shape[-1] > 0:
+            # An earlier axis is zero, so the last dimension cannot be inferred from the size.
+            # Store it in the first zero axis using its negative value.
+            shapes[row, data.shape.index(0)] = -data.shape[-1]
 
     offsets = np.array([data.size for data in arrays], dtype=np.int64)
     offsets = np.cumsum(offsets)
     data = np.concatenate([data.reshape(-1) for data in arrays])
     return data, offsets, shapes
+
+
+def _reshape_row(data: np.ndarray, shape_prefix: np.ndarray) -> np.ndarray:
+    if data.size:
+        return data.reshape(*shape_prefix, -1)
+
+    # Empty rows with no encoded dimension have a zero final axis.
+    last_dimension = max(0, -int(shape_prefix.min()))
+    return data.reshape(*np.maximum(shape_prefix, 0), last_dimension)
 
 
 @contextlib.contextmanager
@@ -480,7 +494,7 @@ class JaggedArrayStore:
 
                 if self.shapes is not None:
                     shapes = np.array(self.shapes[item])
-                    data = data.reshape(*shapes, -1)
+                    data = _reshape_row(data, shapes)
                 return data
 
     async def get_batch(self, indices: Sequence[int]) -> Sequence[np.ndarray]:
@@ -503,7 +517,7 @@ class JaggedArrayStore:
         if self.shapes is not None:
             shapes = await asyncio.gather(*shapes_futs)
 
-            data = [d.reshape(*s, -1) for d, s in zip(data, shapes)]
+            data = [_reshape_row(d, s) for d, s in zip(data, shapes)]
 
         return data
 
@@ -521,7 +535,7 @@ class JaggedArrayStore:
 
         if self.shapes is not None:
             shapes = [s.result() for s in shapes_futs]  # noqa
-            data = [d.reshape(*s, -1) for d, s in zip(data, shapes)]
+            data = [_reshape_row(d, s) for d, s in zip(data, shapes)]
 
         return data
 
@@ -536,7 +550,7 @@ class JaggedArrayStore:
 
                 if self.shapes is not None:
                     shapes = np.array(self.shapes[item])
-                    data = data.reshape(*shapes, -1)
+                    data = _reshape_row(data, shapes)
                 return data
 
     def _bounds_for_rows(self, start, stop):
@@ -557,8 +571,6 @@ class JaggedArrayStore:
         num_rows = self.num_rows
         offsets_futs: list = []
 
-        zero_pos = None
-
         with ts.Batch():
             for index in indices:
                 if index >= num_rows or index < 0:
@@ -566,14 +578,10 @@ class JaggedArrayStore:
                 offsets = self.offsets[index : index + 2].read()
                 offsets_futs.append(offsets)
 
-                if index == 0:
-                    zero_pos = len(offsets_futs) - 1
-
         offsets = [fut.result() for fut in offsets_futs]
-        offsets = [(offset[0], offset[-1]) for offset in offsets]
-
-        if zero_pos is not None:
-            offsets[zero_pos] = (0, offsets[zero_pos][1])
+        offsets = [
+            (0 if index == 0 else offset[0], offset[-1]) for index, offset in zip(indices, offsets, strict=True)
+        ]
 
         return offsets
 
@@ -581,8 +589,6 @@ class JaggedArrayStore:
         num_rows = await self.num_rows_async()
         offsets_futs: list = []
 
-        zero_pos = None
-
         with ts.Batch():
             for index in indices:
                 if index >= num_rows or index < 0:
@@ -590,14 +596,10 @@ class JaggedArrayStore:
                 offsets = self.offsets[index : index + 2].read()
                 offsets_futs.append(offsets)
 
-                if index == 0:
-                    zero_pos = len(offsets_futs) - 1
-
         offsets = await asyncio.gather(*[fut for fut in offsets_futs])
-        offsets = [(offset[0], offset[-1]) for offset in offsets]
-
-        if zero_pos is not None:
-            offsets[zero_pos] = (0, offsets[zero_pos][1])
+        offsets = [
+            (0 if index == 0 else offset[0], offset[-1]) for index, offset in zip(indices, offsets, strict=True)
+        ]
 
         return offsets
 

@@ -87,7 +87,7 @@ Most promotable changes land in one of these files:
 ## Documentation & GitHub Issues
 
 Create a new branch for each experiment issue, off `main`. Follow
-`.agents/skills/research/SKILL.md` for explicitly requested research programs and
+`docs/dev-guide/experiment-records.md` for explicitly requested research programs and
 their existing issue, W&B, or session records.
 
 Experiment issues should be titled `[fast-track] <description>` and include the exact prompt from
@@ -95,8 +95,7 @@ the user that initiated the experiment. Label them `fast-track` and `agent-gener
 
 ## Authentication
 
-Assume the user has already set `WANDB_API_KEY` in the environment before job
-submission. Iris derives `MARIN_PREFIX` per-cluster (region metadata) — it is not
+Assume the user has provided a `WANDB_API_KEY` file in the Rigging secrets directory. Iris derives `MARIN_PREFIX` per-cluster (region metadata) — it is not
 a shell variable. No `gcloud` / TPU auth is needed; this variant runs on H100.
 
 ## Job Submission
@@ -109,7 +108,7 @@ uv run fast-track --submit --run-id <name> --size <size> [--dense] --version <v>
 ```
 
 `--submit` wraps the launcher in `iris job run … -- python -m experiments.grug.fast_track.launch …
---run` and forwards `$WANDB_API_KEY` to the job. By default, it uses `--reserve H100` to select
+--run`. By default, it uses `--reserve H100` to select
 an eligible H100 cluster. The CPU coordinator requests no GPU capacity. Its child jobs request
 the training GPUs on the selected cluster. This placement does not balance jobs by free GPU
 capacity. Add `--target-cluster cw-us-east-02a` or `--target-cluster cw-rno2a` to pin the job to that

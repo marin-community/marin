@@ -19,7 +19,6 @@ from haliax.partitioning import ResourceAxis, set_mesh
 from jax._src.random import PRNGKey
 from jax.sharding import Mesh
 from jaxtyping import PRNGKeyArray
-from transformers import AutoConfig
 
 from levanter.layers.attention import AttentionMask
 
@@ -115,6 +114,16 @@ def arrays_only(x):
     return eqx.filter(x, eqx.is_array_like)
 
 
+def assert_grads_finite_and_nonzero(grads) -> None:
+    """Assert every floating-point gradient leaf is finite and has at least one nonzero entry."""
+    grad_leaves = jax.tree_util.tree_leaves_with_path(eqx.filter(grads, eqx.is_inexact_array))
+    assert grad_leaves, "gradient tree has no floating-point leaves"
+    for path, leaf in grad_leaves:
+        name = jax.tree_util.keystr(path)
+        assert np.all(np.isfinite(leaf)), f"non-finite gradient for {name}"
+        assert np.any(leaf != 0), f"all-zero gradient for {name}"
+
+
 def has_torch():
     try:
         import torch  # noqa F401
@@ -152,24 +161,6 @@ def skip_if_module_missing(module: str):
             return True
 
     return pytest.mark.skipif(not try_import_module(module), reason=f"{module} not installed")
-
-
-def skip_if_hf_model_not_accessible(model_id: str):
-    """Skip if the HF model is not present in the local cache.
-
-    Uses ``local_files_only=True`` so the probe (which runs at decoration
-    time) never issues network requests.
-    """
-
-    def try_load_hf(model_id):
-        try:
-            AutoConfig.from_pretrained(model_id, local_files_only=True)
-        except Exception:
-            return False
-        else:
-            return True
-
-    return pytest.mark.skipif(not try_load_hf(model_id), reason="HuggingFace model not accessible")
 
 
 def parameterize_with_configs(pattern, config_path=None):

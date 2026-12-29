@@ -270,8 +270,9 @@ def _train_one(pod_config: TrainLmOnPodConfig) -> int:
     try:
         env = {
             **os.environ,
-            "PYTHONPATH": str(REPO_ROOT)
-            + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
+            "PYTHONPATH": (
+                str(REPO_ROOT) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")
+            ),
         }
         completed = subprocess.run(
             [sys.executable, "-m", "experiments.sft.midtraining_probe.probe", "--train-one", path],
@@ -285,7 +286,7 @@ def _train_one(pod_config: TrainLmOnPodConfig) -> int:
 
 
 def _train_one_main(path: str) -> None:
-    from marin.training.training import run_levanter_train_lm  # noqa: PLC0415  # the child process only
+    from marin.training.levanter import run_levanter_train_lm  # noqa: PLC0415  # the child process only
 
     with open(path, "rb") as handle:
         pod_config = pickle.load(handle)

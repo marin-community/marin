@@ -49,10 +49,19 @@ class ControllerService(Protocol):
     async def register(self, request: controller__pb2.Controller.RegisterRequest, ctx: RequestContext) -> controller__pb2.Controller.RegisterResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
 
+    async def renew_worker_token(self, request: controller__pb2.Controller.RenewWorkerTokenRequest, ctx: RequestContext) -> controller__pb2.Controller.RenewWorkerTokenResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+
     async def list_workers(self, request: controller__pb2.Controller.ListWorkersRequest, ctx: RequestContext) -> controller__pb2.Controller.ListWorkersResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
 
     async def mint_endpoint_token(self, request: controller__pb2.Controller.MintEndpointTokenRequest, ctx: RequestContext) -> controller__pb2.Controller.MintEndpointTokenResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+
+    async def mint_storage_credentials(self, request: controller__pb2.Controller.MintStorageCredentialsRequest, ctx: RequestContext) -> controller__pb2.Controller.MintStorageCredentialsResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+
+    async def mint_open_bao_token(self, request: controller__pb2.Controller.MintOpenBaoTokenRequest, ctx: RequestContext) -> controller__pb2.Controller.MintOpenBaoTokenResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
 
     async def get_autoscaler_status(self, request: controller__pb2.Controller.GetAutoscalerStatusRequest, ctx: RequestContext) -> controller__pb2.Controller.GetAutoscalerStatusResponse:
@@ -212,6 +221,16 @@ class ControllerServiceASGIApplication(ConnectASGIApplication[ControllerService]
                     ),
                     function=svc.register,
                 ),
+                "/iris.cluster.ControllerService/RenewWorkerToken": Endpoint.unary(
+                    method=MethodInfo(
+                        name="RenewWorkerToken",
+                        service_name="iris.cluster.ControllerService",
+                        input=controller__pb2.Controller.RenewWorkerTokenRequest,
+                        output=controller__pb2.Controller.RenewWorkerTokenResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=svc.renew_worker_token,
+                ),
                 "/iris.cluster.ControllerService/ListWorkers": Endpoint.unary(
                     method=MethodInfo(
                         name="ListWorkers",
@@ -231,6 +250,26 @@ class ControllerServiceASGIApplication(ConnectASGIApplication[ControllerService]
                         idempotency_level=IdempotencyLevel.UNKNOWN,
                     ),
                     function=svc.mint_endpoint_token,
+                ),
+                "/iris.cluster.ControllerService/MintStorageCredentials": Endpoint.unary(
+                    method=MethodInfo(
+                        name="MintStorageCredentials",
+                        service_name="iris.cluster.ControllerService",
+                        input=controller__pb2.Controller.MintStorageCredentialsRequest,
+                        output=controller__pb2.Controller.MintStorageCredentialsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=svc.mint_storage_credentials,
+                ),
+                "/iris.cluster.ControllerService/MintOpenBaoToken": Endpoint.unary(
+                    method=MethodInfo(
+                        name="MintOpenBaoToken",
+                        service_name="iris.cluster.ControllerService",
+                        input=controller__pb2.Controller.MintOpenBaoTokenRequest,
+                        output=controller__pb2.Controller.MintOpenBaoTokenResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=svc.mint_open_bao_token,
                 ),
                 "/iris.cluster.ControllerService/GetAutoscalerStatus": Endpoint.unary(
                     method=MethodInfo(
@@ -615,6 +654,26 @@ class ControllerServiceClient(ConnectClient):
             timeout_ms=timeout_ms,
         )
 
+    async def renew_worker_token(
+        self,
+        request: controller__pb2.Controller.RenewWorkerTokenRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> controller__pb2.Controller.RenewWorkerTokenResponse:
+        return await self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="RenewWorkerToken",
+                service_name="iris.cluster.ControllerService",
+                input=controller__pb2.Controller.RenewWorkerTokenRequest,
+                output=controller__pb2.Controller.RenewWorkerTokenResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
     async def list_workers(
         self,
         request: controller__pb2.Controller.ListWorkersRequest,
@@ -649,6 +708,46 @@ class ControllerServiceClient(ConnectClient):
                 service_name="iris.cluster.ControllerService",
                 input=controller__pb2.Controller.MintEndpointTokenRequest,
                 output=controller__pb2.Controller.MintEndpointTokenResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    async def mint_storage_credentials(
+        self,
+        request: controller__pb2.Controller.MintStorageCredentialsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> controller__pb2.Controller.MintStorageCredentialsResponse:
+        return await self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="MintStorageCredentials",
+                service_name="iris.cluster.ControllerService",
+                input=controller__pb2.Controller.MintStorageCredentialsRequest,
+                output=controller__pb2.Controller.MintStorageCredentialsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    async def mint_open_bao_token(
+        self,
+        request: controller__pb2.Controller.MintOpenBaoTokenRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> controller__pb2.Controller.MintOpenBaoTokenResponse:
+        return await self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="MintOpenBaoToken",
+                service_name="iris.cluster.ControllerService",
+                input=controller__pb2.Controller.MintOpenBaoTokenRequest,
+                output=controller__pb2.Controller.MintOpenBaoTokenResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
@@ -1138,9 +1237,15 @@ class ControllerServiceSync(Protocol):
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
     def register(self, request: controller__pb2.Controller.RegisterRequest, ctx: RequestContext) -> controller__pb2.Controller.RegisterResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+    def renew_worker_token(self, request: controller__pb2.Controller.RenewWorkerTokenRequest, ctx: RequestContext) -> controller__pb2.Controller.RenewWorkerTokenResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
     def list_workers(self, request: controller__pb2.Controller.ListWorkersRequest, ctx: RequestContext) -> controller__pb2.Controller.ListWorkersResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
     def mint_endpoint_token(self, request: controller__pb2.Controller.MintEndpointTokenRequest, ctx: RequestContext) -> controller__pb2.Controller.MintEndpointTokenResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+    def mint_storage_credentials(self, request: controller__pb2.Controller.MintStorageCredentialsRequest, ctx: RequestContext) -> controller__pb2.Controller.MintStorageCredentialsResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+    def mint_open_bao_token(self, request: controller__pb2.Controller.MintOpenBaoTokenRequest, ctx: RequestContext) -> controller__pb2.Controller.MintOpenBaoTokenResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
     def get_autoscaler_status(self, request: controller__pb2.Controller.GetAutoscalerStatusRequest, ctx: RequestContext) -> controller__pb2.Controller.GetAutoscalerStatusResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
@@ -1282,6 +1387,16 @@ class ControllerServiceWSGIApplication(ConnectWSGIApplication):
                     ),
                     function=service.register,
                 ),
+                "/iris.cluster.ControllerService/RenewWorkerToken": EndpointSync.unary(
+                    method=MethodInfo(
+                        name="RenewWorkerToken",
+                        service_name="iris.cluster.ControllerService",
+                        input=controller__pb2.Controller.RenewWorkerTokenRequest,
+                        output=controller__pb2.Controller.RenewWorkerTokenResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=service.renew_worker_token,
+                ),
                 "/iris.cluster.ControllerService/ListWorkers": EndpointSync.unary(
                     method=MethodInfo(
                         name="ListWorkers",
@@ -1301,6 +1416,26 @@ class ControllerServiceWSGIApplication(ConnectWSGIApplication):
                         idempotency_level=IdempotencyLevel.UNKNOWN,
                     ),
                     function=service.mint_endpoint_token,
+                ),
+                "/iris.cluster.ControllerService/MintStorageCredentials": EndpointSync.unary(
+                    method=MethodInfo(
+                        name="MintStorageCredentials",
+                        service_name="iris.cluster.ControllerService",
+                        input=controller__pb2.Controller.MintStorageCredentialsRequest,
+                        output=controller__pb2.Controller.MintStorageCredentialsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=service.mint_storage_credentials,
+                ),
+                "/iris.cluster.ControllerService/MintOpenBaoToken": EndpointSync.unary(
+                    method=MethodInfo(
+                        name="MintOpenBaoToken",
+                        service_name="iris.cluster.ControllerService",
+                        input=controller__pb2.Controller.MintOpenBaoTokenRequest,
+                        output=controller__pb2.Controller.MintOpenBaoTokenResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=service.mint_open_bao_token,
                 ),
                 "/iris.cluster.ControllerService/GetAutoscalerStatus": EndpointSync.unary(
                     method=MethodInfo(
@@ -1685,6 +1820,26 @@ class ControllerServiceClientSync(ConnectClientSync):
             timeout_ms=timeout_ms,
         )
 
+    def renew_worker_token(
+        self,
+        request: controller__pb2.Controller.RenewWorkerTokenRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> controller__pb2.Controller.RenewWorkerTokenResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="RenewWorkerToken",
+                service_name="iris.cluster.ControllerService",
+                input=controller__pb2.Controller.RenewWorkerTokenRequest,
+                output=controller__pb2.Controller.RenewWorkerTokenResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
     def list_workers(
         self,
         request: controller__pb2.Controller.ListWorkersRequest,
@@ -1719,6 +1874,46 @@ class ControllerServiceClientSync(ConnectClientSync):
                 service_name="iris.cluster.ControllerService",
                 input=controller__pb2.Controller.MintEndpointTokenRequest,
                 output=controller__pb2.Controller.MintEndpointTokenResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    def mint_storage_credentials(
+        self,
+        request: controller__pb2.Controller.MintStorageCredentialsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> controller__pb2.Controller.MintStorageCredentialsResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="MintStorageCredentials",
+                service_name="iris.cluster.ControllerService",
+                input=controller__pb2.Controller.MintStorageCredentialsRequest,
+                output=controller__pb2.Controller.MintStorageCredentialsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    def mint_open_bao_token(
+        self,
+        request: controller__pb2.Controller.MintOpenBaoTokenRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> controller__pb2.Controller.MintOpenBaoTokenResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="MintOpenBaoToken",
+                service_name="iris.cluster.ControllerService",
+                input=controller__pb2.Controller.MintOpenBaoTokenRequest,
+                output=controller__pb2.Controller.MintOpenBaoTokenResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,

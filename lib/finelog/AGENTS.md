@@ -52,15 +52,18 @@ distinct from the iris controller's signing key; the hub stores its public key.
 
 The forwarder (`rust/src/server/forwarding.rs`) forwards **every table**, not just
 logs. Each round it lists the live namespaces and gives each one a batch-sized turn,
-then immediately starts another round while any namespace remains backlogged. Per
-namespace, it reads the rows past a durable per-`(target, namespace)` cursor
+with up to four namespace turns in flight, then immediately starts another round
+while any namespace remains backlogged. Log reads hold up to one million rows;
+other table reads hold up to 200,000. Per namespace, it reads the rows past a
+durable per-`(target, namespace)` cursor
 (`forward_state` in the catalog) and ships them through the generic `RegisterTable` +
 `WriteRows` (Arrow IPC) path — a namespace the hub lacks is created there first. Rows
 forwarded from the legacy `telemetry_v1` root can route to service-specific namespaces;
 the hub registers each missing destination with its canonical server-owned schema and
 managed storage policy before appending the routed rows. Rows of a table with a
 `cluster` column are stamped with the origin and skipped if they
-already carry a foreign one, so a hub's own relayed rows never loop. The cursor is
+already name another cluster, so relayed rows never loop. A row already named for the
+sender's own `forwarding.cluster` is forwarded like an unnamed one. The cursor is
 durable, so a restart resumes rather than replays.
 
 `telemetry_v1.*` and `levanter.metrics` are server-owned at both ends of federation. A JWT sender's
@@ -130,6 +133,11 @@ pure client never needs the in-process server. Consumers that do (the iris
 controller) depend on `marin-finelog-server` explicitly. Here it is only a
 `dev` dependency, pulled in for the embedded-server smoke test and the
 dashboard demo.
+
+The native wheel uses Cargo's `wheel` profile: size optimization, thin LTO,
+and one codegen unit for the embedded fallback. Maturin selects this profile
+for Python builds; the release workflow honors the same package setting.
+Standalone deployments use the separate `release` or `fast` profiles.
 
 By default the extension comes from the pre-built PyPI wheel, so in-dir
 `uv run` never compiles Rust. To build it from source (live Rust dev), run
@@ -230,18 +238,17 @@ each namespace this process registers for itself that is not registered.
 carries the per-namespace error, first-failure time, and attempt count, and the
 dashboard's System page renders it.
 
-The deploy paths gate on the body: the VM bootstrap loop and `_wait_health_via_ssh`
-(which is what makes `safe_deploy` auto-rollback fire), plus the `infra/finelog`
-Pulumi stack's post-rollout `finelog deploy verify`. A binary that cannot register
-`telemetry_v1` fails its own deploy.
+The `infra/finelog` Pulumi stack's post-rollout `finelog deploy verify` gates on
+the body (which triggers automatic ReplicaSet rollback in `marin-deploy finelog rollout`).
+A binary that cannot register its server-owned namespaces fails its own deploy.
 
 ## Changing a server-owned schema
 
 `log`, the semantic `telemetry_v1.*` tables, and `levanter.metrics` are registered by the server itself, and every boot
 re-merges this binary's definition against the schema that deployment's catalog
 persisted. A merge that fails wedges the namespace for as long as the image is
-deployed, so `/health` reports it (`server/ingest_health.rs`) and `safe_deploy
-rollout` rolls back on it. To decide a schema change ahead of a deploy, boot
+deployed, so `/health` reports it (`server/ingest_health.rs`) and
+`marin-deploy finelog rollout` rolls back on it. To decide a schema change ahead of a deploy, boot
 the candidate over a copy of that deployment's catalog with `--mode shadow` and
 read `/health`. Register through `schema::stored_form` so what you check is the
 schema `register_table` merges.

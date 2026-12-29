@@ -90,6 +90,7 @@ PRIORITY_BAND_VALUES: tuple[int, ...] = (
     job_pb2.PRIORITY_BAND_PRODUCTION,
     job_pb2.PRIORITY_BAND_INTERACTIVE,
     job_pb2.PRIORITY_BAND_BATCH,
+    job_pb2.PRIORITY_BAND_SCAVENGER,
 )
 
 PRIORITY_BAND_NAMES: tuple[str, ...] = tuple(priority_band_name(b) for b in PRIORITY_BAND_VALUES)
@@ -109,16 +110,31 @@ def priority_band_rank(band: int) -> int:
 # ---------------------------------------------------------------------------
 
 
-# User-selectable profiles, ordered ascending by privilege.
+# Recognized profiles, including temporary compatibility for legacy clients.
 CONTAINER_PROFILE_VALUES: list[int] = [
     job_pb2.CONTAINER_PROFILE_RESTRICTED,
     job_pb2.CONTAINER_PROFILE_DEFAULT,
     job_pb2.CONTAINER_PROFILE_DOCKER_ACCESS,
     job_pb2.CONTAINER_PROFILE_PRIVILEGED,
     job_pb2.CONTAINER_PROFILE_GVISOR,
+    job_pb2.CONTAINER_PROFILE_SANDBOX,
+    job_pb2.CONTAINER_PROFILE_USERNS,
 ]
 
-CONTAINER_PROFILE_NAMES: list[str] = [job_pb2.ContainerProfile.Name(p) for p in CONTAINER_PROFILE_VALUES]
+CONTAINER_PROFILE_NAMES: list[str] = [
+    job_pb2.ContainerProfile.Name(p) for p in CONTAINER_PROFILE_VALUES if p != job_pb2.CONTAINER_PROFILE_GVISOR
+]
+
+# User-selectable egress policies (UNSPECIFIED picks the parent's or the cluster's default).
+EGRESS_POLICY_NAMES: list[str] = [
+    job_pb2.EgressPolicy.Name(p)
+    for p in (
+        job_pb2.EGRESS_POLICY_CLUSTER,
+        job_pb2.EGRESS_POLICY_ALLOWLIST,
+        job_pb2.EGRESS_POLICY_INTERNET,
+        job_pb2.EGRESS_POLICY_NONE,
+    )
+]
 
 
 def resolve_container_profile(profile: int) -> int:

@@ -2,7 +2,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Search Echo wiki, GitHub, Discord, and repository files.
+"""Search Echo wiki, GitHub, Discord, and repository files, and keep the agent work log.
 
 Echo is a Marina app, so this talks to ``<marina>/echo/api``. Run it from the repository:
 
@@ -14,16 +14,16 @@ Echo is a Marina app, so this talks to ``<marina>/echo/api``. Run it from the re
     uv run infra/marina/apps/echo/cli.py wiki search "grafana access" --tag ops
     uv run infra/marina/apps/echo/cli.py wiki add --file note.md   # OKF: title/use_when + body
     uv run infra/marina/apps/echo/cli.py wiki show 12 > note.md    # edit, then `wiki edit`
+    uv run infra/marina/apps/echo/cli.py work-log projects
+    uv run infra/marina/apps/echo/cli.py work-log recent --project grug-moe
+    uv run infra/marina/apps/echo/cli.py work-log add --project grug-moe --title "..." --body -
 
-Requests carry a Google-signed ID token for the Marina service's IAP. There is no separate
-Echo login: humans authenticate once with ``iris login`` (cached under
-``~/.config/marin/credentials``) and this reuses that token; agents and CI use ambient
-service-account credentials with no login. See ``README.md`` beside this file.
+Requests authenticate through ``marina.client`` (Cloudflare Access service tokens or
+``cloudflared access login <url>``). See ``README.md`` beside this file.
 """
 
 import argparse
 import json
-import logging
 import os
 import shlex
 import subprocess
@@ -33,15 +33,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import requests
-from rigging.auth import (
-    MARIN_DESKTOP_OAUTH_CLIENT,
-    IapCredentialsUnavailable,
-    IapLoginRequired,
-    IapServiceAccountTokenProvider,
-    TokenProvider,
-)
-from rigging.credential_store import credentials_dir
-from rigging.credentials import iap_edge_provider
+from marina.client import auth_headers as marina_auth_headers
 
 # Run as a script, this file is not inside its package yet. The kernel imports an app by
 # putting `apps/` on the path; do the same so `echo` resolves here too. Importing this as
@@ -51,17 +43,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from echo import okf, repository_identity, search_config, search_feedback
 from echo.search_result import SearchResult
 
-# The Marina service hosting Echo. Its IAP token audience is the shared Marin desktop
-# OAuth client, which Marina's IAP settings admit as a programmatic client.
 MARINA_URL = os.environ.get("ECHO_MARINA_URL", search_config.MARINA_URL).rstrip("/")
 # Marina serves Echo's pages under /echo/ and mounts its API under /echo/api/.
 APP_URL = f"{MARINA_URL}{search_config.APP_PATH}"
 API_BASE = f"{APP_URL}/api"
-AUDIENCE = MARIN_DESKTOP_OAUTH_CLIENT.client_id
-# The rigging cluster whose cached login to prefer; every Marin login shares the desktop
-# client, so any cached record works and `iris login` alone is enough.
-LOGIN_CLUSTER = os.environ.get("ECHO_LOGIN_CLUSTER", "marin")
-LOGIN_HINT = "run `iris login`"
+LOGIN_HINT = f"run `cloudflared access login {MARINA_URL}`"
 SOURCES = ("github", "discord")
 KINDS = ("issue", "pr", "comment", "message")
 DOMAINS = search_config.SEARCH_DOMAINS
@@ -69,39 +55,19 @@ DEFAULT_DOMAINS = search_config.DEFAULT_SEARCH_DOMAINS
 CLI_COMMAND = "uv run infra/marina/apps/echo/cli.py"
 SEARCH_DETAIL_INSTRUCTION = f"Detail: {CLI_COMMAND} get <source-id> (copy the SOURCE ID column)"
 SEARCH_DETAIL_MAX_CHARACTERS = 240
-MISSING_EMAIL_SCOPE_WARNING = "Not all requested scopes were granted by the authorization server, missing scopes email."
 DEFAULT_REQUEST_TIMEOUT = 30
 
 
-def cached_login_provider() -> TokenProvider | None:
-    """An IAP provider from a cached Marin login: the preferred cluster, else any cached one."""
-    provider = iap_edge_provider(LOGIN_CLUSTER)
-    if provider is not None:
-        return provider
-    for path in sorted(credentials_dir().glob("*.json")):
-        candidate = iap_edge_provider(path.stem)
-        if candidate is not None:
-            return candidate
-    return None
+class EchoAccessDenied(Exception):
+    """The caller has no credentials for Marina, or Marina refuses the ones it has."""
 
 
-def keep_oauth_log(record: logging.LogRecord) -> bool:
-    return record.getMessage() != MISSING_EMAIL_SCOPE_WARNING
-
-
-logging.getLogger("google.oauth2.credentials").addFilter(keep_oauth_log)
-
-
-def bearer_token() -> str:
-    """A Google ID token for Marina's IAP: cached human login first, else ambient SA creds."""
-    provider = cached_login_provider() or IapServiceAccountTokenProvider(AUDIENCE)
+def auth_headers() -> dict[str, str]:
+    """Return Marina auth headers for ``MARINA_URL``, raising ``EchoAccessDenied`` if unavailable."""
     try:
-        token = provider.get_token()
-    except (IapCredentialsUnavailable, IapLoginRequired) as error:
-        raise SystemExit(f"{error}\nHuman callers: {LOGIN_HINT}.") from error
-    if not token:
-        raise SystemExit("could not obtain an IAP token for Marina")
-    return token
+        return marina_auth_headers(MARINA_URL)
+    except RuntimeError as error:
+        raise EchoAccessDenied(str(error)) from error
 
 
 def request_response(
@@ -118,19 +84,24 @@ def request_response(
         f"{API_BASE}{path}",
         params={k: v for k, v in (params or {}).items() if v is not None},
         json=body,
-        headers={"Authorization": f"Bearer {bearer_token()}"},
+        headers=auth_headers(),
         timeout=timeout,
         allow_redirects=False,
     )
     if response.status_code == 401:
-        raise SystemExit(f"Marina rejected the token (401). Confirm IAP access and that {LOGIN_HINT} succeeded.")
+        raise EchoAccessDenied(
+            f"Marina rejected the credentials (401). Confirm Cloudflare Access permissions and {LOGIN_HINT}."
+        )
     if response.status_code >= 400:
         detail = (
             response.json().get("detail", response.text)
             if "json" in response.headers.get("content-type", "")
             else response.text
         )
-        raise SystemExit(f"{method} {path} -> {response.status_code}: {detail}")
+        message = f"{method} {path} -> {response.status_code}: {detail}"
+        if response.status_code == 403:
+            raise EchoAccessDenied(message)
+        raise SystemExit(message)
     return response
 
 
@@ -456,6 +427,49 @@ def cmd_wiki_edit(args: argparse.Namespace) -> None:
     print(wiki_link(entry["id"]))
 
 
+def cmd_work_log_recent(args: argparse.Namespace) -> None:
+    entries = response_objects(
+        request("GET", "/work_log", params={"days": args.days, "project": args.project, "limit": args.limit})
+    )
+    if not entries:
+        scope = f" for project {args.project}" if args.project else ""
+        print(f"No entries in the last {args.days} days{scope}.")
+        return
+    for entry in entries:
+        print(
+            f"#{entry['id']:<5} {str(entry['at'])[:10]}  {entry['author']:<28} {entry['project']:<24} {entry['title']}"
+        )
+
+
+def cmd_work_log_projects(args: argparse.Namespace) -> None:
+    projects = response_objects(request("GET", "/work_log/projects", params={"days": args.days}))
+    if not projects:
+        print(f"No work-log projects in the last {args.days} days.")
+        return
+    for project in projects:
+        print(f"{str(project['last_at'])[:10]}  {project['entries']:>5}  {project['project']}")
+
+
+def cmd_work_log_show(args: argparse.Namespace) -> None:
+    entry = response_object(request("GET", f"/work_log/{args.id}"))
+    print(f"#{entry['id']} {entry['at']} {entry['author']} [{entry['project']}]")
+    print(entry["title"])
+    if entry["body"]:
+        print(f"\n{entry['body']}")
+
+
+def cmd_work_log_add(args: argparse.Namespace) -> None:
+    # The work log is shared context, not part of the agent's task, so a caller without
+    # access gets a warning and exit 0 instead of a failed command.
+    body = {"project": args.project, "title": args.title, "body": read_body(args.body) if args.body else None}
+    try:
+        entry = response_object(request("POST", "/work_log", body=body))
+    except EchoAccessDenied as error:
+        print(f"Work-log entry not written: {error}", file=sys.stderr)
+        return
+    print(f"logged #{entry['id']}")
+
+
 def bounded_limit(value: str) -> int:
     limit = int(value)
     if not 1 <= limit <= 100:
@@ -503,7 +517,7 @@ def add_wiki_write_args(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Query Echo and manage wiki notes.")
+    parser = argparse.ArgumentParser(description="Query Echo, manage wiki notes, and keep the agent work log.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     search = sub.add_parser("search", help="federated semantic + lexical search")
@@ -571,12 +585,36 @@ def build_parser() -> argparse.ArgumentParser:
     wiki_edit.add_argument("id", type=int)
     add_wiki_write_args(wiki_edit)
     wiki_edit.set_defaults(func=cmd_wiki_edit)
+    work_log = sub.add_parser("work-log", help="read or append the shared agent work log").add_subparsers(
+        dest="work_log", required=True
+    )
+    work_log_recent = work_log.add_parser("recent", help="list recent entries, newest first")
+    work_log_recent.add_argument("--days", type=int, default=7)
+    work_log_recent.add_argument("--project", help="only entries with this project slug")
+    work_log_recent.add_argument("--limit", type=bounded_limit, default=30)
+    work_log_recent.set_defaults(func=cmd_work_log_recent)
+    work_log_projects = work_log.add_parser(
+        "projects", help="list project slugs with entry counts, most recently active first"
+    )
+    work_log_projects.add_argument("--days", type=int, default=30)
+    work_log_projects.set_defaults(func=cmd_work_log_projects)
+    work_log_show = work_log.add_parser("show", help="print one entry with its body")
+    work_log_show.add_argument("id", type=int)
+    work_log_show.set_defaults(func=cmd_work_log_show)
+    work_log_add = work_log.add_parser("add", help="append one entry (the server records the author)")
+    work_log_add.add_argument("--project", required=True, type=nonblank, help="stable slug for the thread of work")
+    work_log_add.add_argument("--title", required=True, type=nonblank, help="one-line summary")
+    work_log_add.add_argument("--body", help="short markdown inline, a file path, or - for stdin")
+    work_log_add.set_defaults(func=cmd_work_log_add)
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except EchoAccessDenied as error:
+        raise SystemExit(str(error)) from error
 
 
 if __name__ == "__main__":

@@ -33,7 +33,8 @@ from marin.execution.artifact import STEP_RUNNER_EXECUTOR_VERSION
 from marin.execution.lazy import ArtifactStep, StepContext, lower, materialized_config, run
 from marin.experiment.train import train_lm
 from marin.processing.tokenize.tokenize import TokenizedCache
-from marin.training.training import LevanterCheckpoint, TrainLmOnPodConfig, apply_output_path
+from marin.training.levanter import apply_output_path
+from marin.training.training import LevanterCheckpoint, TrainLmOnPodConfig
 from marin.utilities.json_encoder import CustomJsonEncoder
 from rigging.filesystem import prefix_join
 

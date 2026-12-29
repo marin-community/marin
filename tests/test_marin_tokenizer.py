@@ -18,8 +18,8 @@ from levanter.data.text.trace_chat import (
 )
 from levanter.tokenizers import MarinTokenizer, load_tokenizer
 from marin.datakit.chat_render import render_chat_record, render_marin_chat
-from marin.datakit.chat_template import MARIN_CHAT_TEMPLATE
 from openai_harmony import Author, Message, Role
+from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 from transformers import AutoTokenizer, PreTrainedTokenizer
 
 from experiments.marin_tokenizer import (
@@ -193,6 +193,7 @@ def test_tool_definitions_rendered(marin_chat_tokenizer: MarinTokenizer):
     assert "final_answer" in rendered
     assert "When you send a message containing Python code" in rendered
     assert "python_exec" in rendered
+    assert "pass a json object with function name and arguments within <tool_call> </tool_call> tags:" in rendered
 
 
 def test_chat_processor_renders_tool_calls(marin_chat_tokenizer: MarinTokenizer):

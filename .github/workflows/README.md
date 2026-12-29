@@ -2,59 +2,18 @@
 
 This directory contains thin trigger YAML around behavior implemented in `scripts/ci/`. See the design at `.agents/projects/workflow_scripts/design.md` and contracts at `.agents/projects/workflow_scripts/spec.md`.
 
-## Pulumi service rollouts
+## Pull request reviews
 
-`ops-pulumi-rollout.yaml` runs
-`uv run --all-packages --extra deploy --frozen marin-deploy <service> rollout` for
-registered service projects after their source paths change on `main`.
-`scripts/ci/pulumi_rollouts.py` maps each service to its Pulumi directory, deploy
-identity, tests, and additional source roots.
-The registry currently covers Ducky, Echo, EvalDash, Grafana, and XProf. Add one `Rollout` entry when
-another service should deploy through this workflow.
+The GitHub App webhook starts Loom sessions for holistic review and agentic
+lint. Deployment and manifest reconciliation steps live in the
+[Loom CoreWeave guide](../../infra/loom-cw/README.md).
 
-For an `IrisService`, every registered shared source root must also be present in that
-service's `code_paths`. The rollout selector starts the shared deploy command;
-`code_paths` changes the `command.local.Command` input that resubmits the Iris job.
-
-Pull requests run each affected service's registered pytest path. Manual dispatch selects one
-registered service and accepts a deploy-generation override for Ducky and XProf. Ducky and
-XProf still read their runtime credentials from GitHub Actions secrets; the rollout job exposes
-those values only to the matching matrix entry.
-
-Run one stack manually from `main` with:
-
-```bash
-gh workflow run ops-pulumi-rollout.yaml --ref main -f service=echo
-```
-
-## Agent prose cleanup
-
-`ops-agent-prose-cleanup.yaml` launches a Loom session for an issue or PR carrying
-the `agent-generated` label whose author has write access or is `marin-ops-agent[bot]`
-or `loom-oa-dev[bot]`; external issues and PRs are not cleaned up. Its goal directs the session to follow the
-writing-style guide and apply the archive, validation, and stale-body checks
-in `scripts/ci/github_prose_cleanup.py` before any update. Actions checks out
-only the trusted default-branch launch and access-check actions. The workflow runs on open, reopen, and label
-events, not edits. The launch uses the low-effort `prose-cleanup` Loom profile published as
-`LOOM_PROSE_CLEANUP_PROFILE`, and its idempotency key is the issue or PR number, so later label
-and reopen events return the existing run instead of starting another. A body that already carries
-the `marin-prose-cleanup` marker skips the launch entirely.
-
-## Agentic lint
-
-`agentic-lint.yaml` runs a best-effort Loom lint review on a pull request that
-lacks the `agentic-lint` label. The label records that the PR has had a lint
-pass: the `commit` skill applies it at PR creation after the author's local
-`./infra/pre-commit.py --review`, and the Loom session adds it after reporting
-its findings. The launcher runs when a non-draft PR from this repository opens,
-reopens, or becomes ready for review, and only when its author has write access
-or is `marin-ops-agent[bot]`. Pushes to a PR do not launch another review;
-removing the label requests a fresh review of the current head. The idempotency
-key is the PR number and head SHA, so repeated events on one commit reuse a run.
-The review is not a required check, so a failed Loom run does not block merging.
-Loom's `agentic-lint` profile and the workflow's OIDC federation are declared in
-`infra/loom/Pulumi.marin-loom.yaml`; the GitHub profile variable is published
-from `infra/pulumi/github`.
+Agentic lint runs when a PR from this repository opens, reopens, or becomes
+ready for review without the `agentic-lint` label. Draft PRs are eligible.
+The author needs write access or must be `marin-ops-agent[bot]`. Removing the
+label requests review at the current head. Loom reuses any existing run for
+that PR number and head SHA. The Loom session reviews the published PR and
+adds the label after reporting its findings.
 
 Other GitHub agent entry points use the `github-automation` Loom profile.
 
@@ -64,40 +23,186 @@ rather than the event payload's `author_association`. The payload hides
 private organization membership, so a regular member with private visibility
 appears as `CONTRIBUTOR` and would be skipped. The action asks GitHub for the
 author's effective repository permission with the workflow token and allows
-`write`, `maintain`, or `admin`; a lookup failure logs the API error and denies
-the launch. Bot accounts do not resolve through that endpoint, so the
-pull-request launchers pass `marin-ops-agent[bot]` through the action's
-`allowed-bots` input. Scheduled and label-driven launchers such as prose
-cleanup do not use the check.
+`write`, `maintain`, or `admin`. A lookup failure logs the API error and
+denies the launch. The `deslop` job in `ops-loom-github` also allows the
+`loom-oa-dev[bot]` account to launch sessions.
 
 Canary failure workflows launch an independent triage session and continue to
 send the immediate Slack fallback notification. The Iris smoke test still
 uploads screenshots for inspection through the `Marin - Unit` run.
 
+## Holistic review and deslop
+
+The holistic webhook launches reviews for same-repository PRs from authors with
+write access or from `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Fork PRs
+qualify if the owner has write access or a GitHub user ID listed in the rule.
+If the author differs from the fork owner, the author also needs write access.
+Draft PRs are eligible. Each distinct head gets a run in the PR's Loom channel.
+The session loads [review-pr](../../.agents/skills/review-pr/SKILL.md) from
+the trusted default branch. Independent security and correctness passes
+cover the full change on every review. Only the holistic pass can reuse
+Loom's prior analysis. Small updates get a focused design review. Rebases,
+uncertain changes, and changes to trust boundaries get a full review.
+Review sessions inspect every PR statically from a trusted checkout.
+
+The bot maintains one numbered overview with an operational risk rating,
+a [security verdict](../../.agents/skills/review-pr/references/holistic.md#security-verdict),
+and a separate [design verdict](../../.agents/skills/review-pr/references/holistic.md#needs-rework-verdict).
+It preserves finding numbers across pushes. The overview ends with
+`<!-- marin-holistic-review:<sha> -->`. Only new or changed findings may
+get one separate follow-up with `<!-- marin-holistic-followup:<sha> -->`.
+
+A confirmed security blocker or required architectural rework independently
+triggers a [change request](../../.agents/skills/review-pr/references/reporting.md#loom-change-requests).
+The bot keeps its request until both reasons are resolved and the review is
+complete. It never approves. GitHub disallows a change request on the
+bot's own PR.
+
+The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
+session when Loom creates or edits a complete, security-cleared overview
+without rework on an `agent-generated` PR. A maintainer review containing
+`deslop` can override the design verdict. Both paths require a complete
+[review result](../../.agents/skills/review-pr/references/holistic.md#overall-result)
+and explicit security clearance at the current head before checkout.
+The session applies only the packet's mechanical items and runs
+`simplify-code`.
+It validates the cleanup under
+[Deslop follow-through](../../.agents/skills/review-pr/references/holistic.md#deslop-follow-through).
+The session pushes one `Deslop` commit after its checks pass and replies with
+`<!-- marin-deslop:<sha> -->`. The launcher's per-PR idempotency key permits
+one automatic deslop session; follow-up findings are advisory.
+Pull requests without `agent-generated` receive
+committable suggestions and no push.
+
+## Nightshift area reviews
+
+`ops-nightshift-cleanup.yaml` runs on weekdays at 10:00 UTC and by manual
+dispatch. It launches one `github-automation` session. Follow this procedure
+for that assignment; CI-test and documentation-drift jobs have separate scopes.
+
+1. **Find demand, then choose one area.** Read applicable `AGENTS.md` files
+   and use `use-echo` for prior work. Inspect the last 20 PRs labeled
+   `nightshift`, including closed PRs and relevant feedback:
+
+   ```bash
+   gh pr list --repo marin-community/marin --state all --label nightshift --limit 20 \
+     --json number,title,state,createdAt,url,files
+   ```
+
+   Look for an unresolved failure, repeated operator work, a current request,
+   or a measured cost in an active workflow. Read the full discussion,
+   including corrections and rejected fixes. Use that evidence to choose a
+   bounded subsystem under `lib/marin/src/marin`, `lib/iris/src/iris`,
+   `lib/zephyr/src/zephyr`, or `lib/levanter/src/levanter`. Name the affected
+   workflow and why it deserves attention now. Prefer an area the inspected
+   PRs have not recently covered unless new evidence justifies returning. If no
+   demand is documented, measure an ordinary caller before proposing work.
+
+2. **Understand the system before proposing edits.** Apply the whole-system
+   questions from [holistic review](../../.agents/skills/review-pr/references/holistic.md):
+   fit with existing concepts, better abstractions, consequences across
+   boundaries, hidden tests, claims versus evidence, related PRs, test value,
+   and scope. This is an audit of existing behavior; the PR-specific head,
+   delta, posting, and telemetry procedures apply only to PR reviews.
+   Trace entry points, current callers, configuration defaults, state and
+   error transitions, neighboring abstractions, tests, and recent history.
+   Read `TESTING.md` and module testing guidance when assessing coverage.
+   Write a short walkthrough of one ordinary workflow, including its dominant
+   work and failure boundaries. Check open PRs by listing their changed files
+   and filtering by the area's paths; `gh pr list --search` does not search
+   changed paths. Read relevant closed predecessors before developing a fix.
+   Defer work already covered by an open PR or rejected without new evidence.
+
+3. **Generate alternatives from that workflow.** Consider preventing the
+   failure, containing it at an existing boundary, or removing unnecessary
+   work. Compare up to three supported improvements; do not fill a quota. Each
+   candidate needs exact source paths and lines, an affected user or operator,
+   a concrete consequence, a replacement using existing concepts, and a safe,
+   falsifiable regression or measurement. Establish why the affected case
+   matters now: a non-test caller exercising it, an active operational path,
+   a recent failure or request, repeated CI observations, or a measurement on
+   a representative workload. Accompany a synthetic reproducer with evidence
+   of priority. Public-API completeness or unused option combinations alone are
+   insufficient reasons to spend a nightshift run.
+
+   Trace the proposed replacement through the ordinary execution path. Account
+   for added bytes read, peak memory, network requests, repeated passes, and
+   latency. A format or edge-case fix that introduces full-file materialization
+   or extra work for common callers needs evidence that its benefit outweighs
+   that cost.
+
+4. **Choose by demonstrated benefit.** Record a candidate table with evidence
+   of current use, consequence or measured cost, proposed change, validation,
+   effort, risk, and selection or rejection reasons. Distinguish observed
+   impact from possible severity; mark frequency and savings unknown when
+   unmeasured. Prefer removal of recurring cost or failure in exercised paths
+   over isolated edge-case completeness. Explain why the winner is worth more
+   than the alternatives relative to its implementation and review burden.
+   Avoid style-only changes, trivial extraction, and speculative performance
+   claims. Defer changes needing live migrations, distributed ownership
+   redesign, multiple PRs, or validation unavailable to this run.
+
+   If no candidate has enough demonstrated value for one coherent PR, report
+   what was reviewed and why no change is warranted. Do not switch areas
+   repeatedly to force a PR.
+
+5. **Test the replacement, then implement one improvement.** Reproduce the
+   defect or measure the cost before editing. Use a small local prototype to
+   compare the proposed replacement with the baseline through the affected
+   caller. Ask one reviewer with fresh context to try to disprove the selected
+   candidate using its source and demand evidence. Have them check prior
+   decisions, added costs, failure paths, teardown, and any state or ownership
+   boundaries the replacement changes. A helper-level reproducer does not
+   establish that it works across retries, asynchronous completion, or ranks.
+   Drop disproved candidates and reconsider the remaining ones. Narrow claims
+   to the callers and modes actually validated.
+
+   Follow applicable implementation and testing skills. Compare the finished
+   change with the baseline using the promised regression or measurement.
+   Measure added I/O or materialization on representative input sizes and
+   relate local measurements to the whole workflow. Passing existing tests
+   alone does not establish the improvement. Update the nearest docs when guidance
+   changes and use `manage-pr` to publish a PR with `agent-generated` and `nightshift`
+   labels. Do not merge it or file issues for unselected candidates.
+
+Publish the report in the session's Loom channel with message kind `result`:
+
+```bash
+loom channels send --kind result "<review and outcome>"
+```
+
+Include the reviewed baseline SHA, reviewed area, walkthrough, candidate table,
+selection or no-change rationale, validation results and limits, and resulting
+PR URL and head SHA when present. Keep the full review in the session; keep the
+PR description focused on its resulting behavior.
+
+## SkyRL runtime checks
+
+General lint checks the vendored lockfiles offline. Local pre-commit checks
+them when a dependency manifest changes, and `--fix` can refresh a stale lock
+with network access.
+
+`Marin - Unit` selects `skyrl-wheel` for SkyRL, its editable Marin
+dependencies, or CI tooling changes. It checks the nested lock and runs the
+packaging, launcher, and verifier tests in SkyRL's CPU environment. GPU smoke
+tests run separately; see `docs/dev-guide/skyrl.md`.
+
+`Marin - SkyRL CPU Nightly` runs CatCount learning and checkpoint/resume gates
+at 06:00 UTC using the checked-out nested runtime and its independent lock.
+
 ## External dependency updates
 
-`ops-external-dependencies.yaml` advances the isolated Evalchemy, Harbor, and
-MarinSkyRL projects at 00:17, 06:17, 12:17, and 18:17 UTC. It runs
-`uv run config/update-external.py` without a project selector, records each
-resolved version and commit in the job summary, and includes every upstream
-commit subject between the old and new revisions. It opens or refreshes one
-`automation/external-dependencies` pull request when generated state changes
-using the dedicated `marin-external-runtime-updater` GitHub App. The workflow
-checks the app author, branch, title, exact head SHA, and changed-file allowlist,
-then waits up to one hour for the four required main checks before squash
-merging. A failure or timeout leaves the pull request open and makes the
-scheduled workflow red.
+Harbor is maintained under `vendor/harbor`. The `harbor-unit` lane and local
+affected-test runner use `infra/ci/run_harbor_tests.py` to check its standalone
+lock before running offline runtime tests. Changes to its local Rigging and
+FineStore dependencies also select this lane.
 
-The app key is an environment secret released only to `main`; a pull-request
-workflow cannot receive it. The GitHub Pulumi stack gives the app a
-pull-request-only review bypass in both the current ruleset and the repository's
-imported classic protection, but no required-CI bypass. Organization admins
-retain their emergency bypass on both rulesets. Required checks are bound to
-the GitHub Actions integration, so the app cannot merge a failing update or
-supply the required contexts itself. An upstream commit is discovered within
-six hours under normal Actions scheduling; a green update lands in that run,
-while a blocked update raises a visible failure within the workflow's
-90-minute deadline.
+Curated TaskSpec evaluation runs in the Marin unit lane. Harbor uses local
+Rigging and FineStore.
+
+`ops-external-dependencies.yaml` is manual: it regenerates packaged external
+requirements and opens an update only when generated state changes. Vendored
+SkyRL and Harbor source updates land directly in Marin.
 
 `ops-native-package-dependencies.yaml` applies the same policy to Marin's
 published native wheels. A successful non-PR `Marin - Release Packages` run
@@ -107,6 +212,14 @@ Finelog, and Iris native versions from PyPI, advances their compatibility floors
 and `uv.lock`, and merges only after the same identity, file, SHA, and CI gates
 pass. Manual dispatch retries a failed or missed update without republishing the
 wheels.
+
+## Snowball family-tree releases
+
+`marin-release-snowball-tree.yaml` publishes the Snowball family-tree app from
+`main` with `scripts/ci/snowball_release.py`. Scheduled runs require the
+repository variable `SNOWBALL_TREE_RELEASE=enabled`. The
+[tree maintenance guide](../../docs/references/snowball-family-tree.md#nightly-publication)
+covers activation and manual runs.
 
 ## Canonical recipe: open or update a bot PR with `git + gh`
 

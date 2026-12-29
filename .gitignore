@@ -154,12 +154,19 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
 .venv
 env/
 venv/
 ENV/
 env.bak/
 venv.bak/
+
+# Editor backup, autosave, lock, undo and swap files
+*~
+\#*\#
+.\#*
+.*.sw[a-p]
 
 # Spyder project settings
 .spyderproject
@@ -272,3 +279,9 @@ lib/iris/src/iris/_build_info.py
 
 # dataset release build tree
 release_build/
+
+# Generated effective configurations for repository-owned evaluation campaigns.
+experiments/evaluation/campaigns/.launch-staging/
+experiments/evaluation/campaigns/.launch-snapshots/
+
+!experiments/post_training/task_curation/scripts/fixtures/*.jsonl

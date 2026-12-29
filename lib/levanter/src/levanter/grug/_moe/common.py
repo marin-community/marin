@@ -9,11 +9,12 @@ from typing import Literal, NamedTuple, TypeAlias, cast, get_args
 
 import jax
 import jax.numpy as jnp
-from haliax.jax_utils import named_call
 from jax.sharding import PartitionSpec as P
 from jaxtyping import Array, Bool, Float, Int, Key
 
+from levanter.grug.sharding import _current_sharding
 from levanter.utils.activation import ActivationFunctionEnum
+from levanter.utils.profiling import named_call
 
 _DEFAULT_EP_CAPACITY_FACTOR = 1.25
 # #2710 used 1.25 as the practical EP ring default to avoid over/under-packing.
@@ -67,6 +68,16 @@ def _interleave_gate_up(moe_w13: jax.Array, moe_dim: int) -> jax.Array:
     return _interleave_halves(gate, up)
 
 
+def _deinterleave_gate_up(moe_w13_interleaved: jax.Array) -> jax.Array:
+    """Undo ``_interleave_gate_up``: interleaved [g0,u0,g1,u1,...] -> grug w13 gate=[:I], up=[I:]."""
+    if moe_w13_interleaved.dtype.itemsize == 2:
+        gate, up = _unpack_pairs_u32(moe_w13_interleaved)
+    else:
+        pairs = moe_w13_interleaved.reshape(*moe_w13_interleaved.shape[:-1], -1, 2)
+        gate, up = pairs[..., 0], pairs[..., 1]
+    return jnp.concatenate([gate, up], axis=-1)
+
+
 def _swiglu_gate_up_backward(gu: jax.Array, dh: jax.Array) -> jax.Array:
     """Cotangent of the interleaved gate/up pre-activations, given the SwiGLU output's."""
     if gu.dtype.itemsize == 2:
@@ -86,6 +97,9 @@ PspecAxis: TypeAlias = str | tuple[str, ...] | None
 MoeActivation: TypeAlias = ActivationFunctionEnum | Callable[[jax.Array], jax.Array]
 MoeImplementation: TypeAlias = Literal[
     "ring",  # Expert-parallel all-gather + psum-scatter backend.
+    "selected_ep_decode",  # Small EP decode with resident expert matrices.
+    "ring_gather_combine",  # `ring` moving activations only by gather; the default on GPUs.
+    "ring_filtered",  # Expert-parallel all-to-all sending each token only to shards that own its experts.
     "ragged_all_to_all",  # Expert-parallel ragged all-to-all backend.
     "fixed_all_to_all",  # Expert-parallel all-to-all with fixed sender/expert cells.
     "fixed_pooled_wave_all_to_all",  # Destination-pooled static waves with fixed receiver buffers.
@@ -97,11 +111,14 @@ MoeImplementation: TypeAlias = Literal[
 _VALID_MOE_IMPLEMENTATIONS = get_args(MoeImplementation)
 _EP_MOE_IMPLEMENTATIONS = (
     "ring",
+    "ring_gather_combine",
+    "ring_filtered",
     "ragged_all_to_all",
     "fixed_all_to_all",
     "fixed_pooled_wave_all_to_all",
     "deepep",
 )
+_TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS = ("ring_filtered", "fixed_pooled_wave_all_to_all")
 # Local means no collectives over an expert axis. These backends can still run
 # under ordinary data/model sharding through the no-EP shard_map path.
 _LOCAL_MOE_IMPLEMENTATIONS = (
@@ -114,24 +131,30 @@ _CHECKPOINT_DISPATCH_INPUT = "grug_moe_dispatch_input"
 _CHECKPOINT_EXPERT_HIDDEN = "grug_moe_expert_hidden"
 _CHECKPOINT_DISPATCH_OUTPUT = "grug_moe_dispatch_output"
 _CHECKPOINT_MOE_OUTPUT = "grug_moe_output"
+_CHECKPOINT_SELECTED_EXPERTS = "grug_moe_selected_experts"
+# Integer routing maps (send slots, expert rows, group sizes); only ring_filtered tags them.
+_CHECKPOINT_ROUTING = "grug_moe_routing"
 
-# Checkpoint names every MoE backend tags on its dispatch tensors. A remat
-# policy of jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES)
-# keeps these alive for backward instead of re-running expert dispatch —
-# including the EP collectives — during the recompute.
+# Save the forward's top-k choice with the dispatch tensors so remat can reuse
+# both without repeating EP collectives. A near-tie can flip during recompute
+# and send the saved rows' gradients to other tokens and experts. The routing
+# maps are saved too, so the recompute skips the routing sorts as well.
 MOE_REMAT_SAVE_NAMES = (
+    _CHECKPOINT_SELECTED_EXPERTS,
     _CHECKPOINT_DISPATCH_INPUT,
     _CHECKPOINT_EXPERT_HIDDEN,
     _CHECKPOINT_DISPATCH_OUTPUT,
     _CHECKPOINT_MOE_OUTPUT,
+    _CHECKPOINT_ROUTING,
 )
 
 
 class CapacityDrops(NamedTuple):
-    """Valid assignments a backend dropped before and after transport."""
+    """Transport capacity drops and optional mesh-wide overflow round count."""
 
     sender_dropped: Int[Array, ""]
     receiver_dropped: Int[Array, ""]
+    overflow_round_count: Int[Array, ""] | None = None
 
     @property
     def dropped(self) -> Int[Array, ""]:
@@ -139,11 +162,12 @@ class CapacityDrops(NamedTuple):
 
 
 class MoeDispatchCounts(NamedTuple):
-    """Assignment counts omitted from expert dispatch."""
+    """Assignment counts omitted from dispatch and optional overflow round count."""
 
     sender_dropped: Int[Array, ""]
     receiver_dropped: Int[Array, ""]
     padding_skipped: Int[Array, ""]
+    overflow_round_count: Int[Array, ""] | None = None
 
     @property
     def dropped(self) -> Int[Array, ""]:
@@ -172,12 +196,23 @@ class MoEExpertMlpPspecs:
         return P(self.expert, self.intermediate, self.hidden)
 
 
-def resolve_moe_implementation(implementation: MoeImplementation | str | None) -> MoeImplementation:
-    if implementation is None:
-        return "ring"
-    if implementation not in _VALID_MOE_IMPLEMENTATIONS:
+def validate_moe_implementation(implementation: MoeImplementation | str | None) -> None:
+    """Raise unless `implementation` is None or a known implementation, without initializing JAX."""
+    if implementation is not None and implementation not in _VALID_MOE_IMPLEMENTATIONS:
         valid = ", ".join(repr(choice) for choice in _VALID_MOE_IMPLEMENTATIONS)
         raise ValueError(f"implementation must be one of {valid} or None, got {implementation!r}")
+
+
+def resolve_moe_implementation(implementation: MoeImplementation | str | None) -> MoeImplementation:
+    """Validate `implementation`, mapping None to `ring_gather_combine` on GPUs and to `ring` on other backends.
+
+    Mapping None reads JAX's default backend, which initializes JAX.
+    """
+    if implementation is None:
+        # XLA's GPU scatter-adds are slow, and become sorts under deterministic ops. On TPU the gather combine made
+        # steps 9% slower (#9860).
+        return "ring_gather_combine" if jax.default_backend() == "gpu" else "ring"
+    validate_moe_implementation(implementation)
     return cast(MoeImplementation, implementation)
 
 
@@ -193,8 +228,9 @@ def split_moe_w13_output(
     return gate, up
 
 
-def _init_weight(key: Key[Array, ""], shape: tuple[int, ...], std: float) -> Float[Array, "..."]:
-    return std * jax.random.truncated_normal(key, -3, 3, shape)
+def _init_weight(key: Key[Array, ""], shape: tuple[int, ...], std: float, spec: P) -> Float[Array, "..."]:
+    # Sharding only after sampling leaves full expert-bank RNG temporaries on each chip.
+    return std * jax.random.truncated_normal(key, -3, 3, shape, out_sharding=_current_sharding(spec))
 
 
 @named_call
@@ -205,6 +241,7 @@ def _prepare_moe_dispatch(
     token_valid: Bool[Array, "T"],
     *,
     num_experts: int,
+    combine_in_fp32: bool = False,
 ) -> tuple[
     Float[Array, "TK H"],
     Float[Array, "TK"],
@@ -223,7 +260,9 @@ def _prepare_moe_dispatch(
     token_ids = jnp.arange(tokens * topk, dtype=jnp.int32) // topk
     token_ids_sort = token_ids[sort_idx]
     x_sort = x[token_ids_sort]
-    w_sort = dispatch_weights[sort_idx].astype(x.dtype)
+    w_sort = dispatch_weights[sort_idx]
+    if not combine_in_fp32:
+        w_sort = w_sort.astype(x.dtype)
     group_sizes = jnp.bincount(expert_ids, length=num_experts).astype(jnp.int32)
     return x_sort, w_sort, token_ids_sort, group_sizes
 

@@ -34,7 +34,8 @@ from levanter.optim.muonh import MuonHConfig
 from levanter.tracker.wandb import WandbConfig
 from marin.execution.lazy import ArtifactStep, StepContext, lower, materialized_config
 from marin.experiment.train import train_lm
-from marin.training.training import LevanterCheckpoint, TrainLmOnPodConfig, apply_output_path, run_levanter_train_lm
+from marin.training.levanter import apply_output_path, run_levanter_train_lm
+from marin.training.training import LevanterCheckpoint, TrainLmOnPodConfig
 from rigging.filesystem import prefix_join
 
 from experiments.domain_phase_mix import launch_starcoder_wsd80_gradient_conflict_full as full

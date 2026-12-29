@@ -11,9 +11,21 @@ from enum import StrEnum
 from pathlib import Path
 
 import draccus
+from evalrecords.records import PromptFormat
 from rigging.filesystem.storage_path import StoragePath
 
-from marin.inference.config import SpeculativeServingConfig, resolve_tokenizer_revision, validate_pipeline_args
+from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
+from marin.inference.config import (
+    LevanterEngineConfig,
+    ObjectStoreLoadMode,
+    ServingGeometry,
+    SpeculativeServingConfig,
+    UpstreamVllmNightly,
+    VllmSource,
+    resolve_tokenizer_revision,
+    uses_native_vllm_group,
+    validate_serving_geometry_args,
+)
 
 
 class ServeBackend(StrEnum):
@@ -67,10 +79,14 @@ class ServeConfig:
     """Model-server behavior independent of scheduler placement.
 
     ``backend`` selects vLLM or Levanter. Parallelism, context, and engine limits become first-class
-    inference settings. The remaining typed vLLM fields map onto command-line flags or process
-    settings. The two ``vllm_*`` boolean process settings apply to GPU workers. ``vllm_extra_args``
-    is the escape hatch for flags without a typed field. Multi-node topology flags are owned by
-    the launcher; a typed GPU memory limit cannot also appear in the escape hatch.
+    inference settings. ``data_parallel_size`` counts replicas within one server. Its tensor and
+    data ranks can fill multiple Iris tasks. ``instances`` starts independent servers behind
+    Marin's inference broker. ``levanter_config`` supplies engine settings for Levanter.
+    The remaining typed vLLM fields map onto command-line flags or process settings.
+    ``hf_hub_disable_xet`` selects regular HTTP for the worker's Hugging Face weight mirror when Xet
+    is rate-limited. ``vllm_extra_args`` is the escape hatch for flags without a typed field.
+    Multi-node topology flags are owned by the launcher; a typed GPU memory limit cannot also appear
+    in the escape hatch.
 
     When ``auto_overrides`` is true, the lowering path inspects the Hugging Face ``config.json`` to
     fill portable architecture-specific vLLM flags and clamp an explicit context length to the
@@ -80,7 +96,10 @@ class ServeConfig:
     backend: ServeBackend = ServeBackend.VLLM
     tensor_parallel_size: int | None = None
     data_parallel_size: int | None = None
+    levanter_config: LevanterEngineConfig | None = field(default=None, metadata={"fingerprint_omit_value": None})
     pipeline_parallel_size: int = 1
+    pipeline_layer_partition: tuple[int, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
+    instances: int = 1
     gpu_memory_utilization: float | None = None
     max_model_len: int | None = None
     max_num_batched_tokens: int | None = None
@@ -91,24 +110,58 @@ class ServeConfig:
     reasoning_parser: str | None = None
     vllm_batch_invariant: bool | None = None
     vllm_use_flashinfer_sampler: bool | None = None
+    vllm_use_nccl_symm_mem: bool | None = None
+    runai_streamer_concurrency: int | None = None
+    runai_streamer_s3_request_timeout_ms: int | None = None
+    hf_hub_disable_xet: bool = False
+    vllm_source: VllmSource | None = None
+    vllm_version: str | None = None
+    vllm_nightly: UpstreamVllmNightly | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    vllm_plugin_requirements: tuple[str, ...] = ()
+    object_store_load_mode: ObjectStoreLoadMode = ObjectStoreLoadMode.STREAM
     vllm_extra_args: tuple[str, ...] = ()
     speculative: SpeculativeServingConfig | None = None
     chat_template: str | None = None
     auto_overrides: bool = True
 
     def __post_init__(self) -> None:
+        if self.vllm_source is VllmSource.UPSTREAM and not self.vllm_version:
+            raise ValueError("upstream vLLM serving requires an exact vllm_version")
+        if self.vllm_version is not None and self.vllm_source is not VllmSource.UPSTREAM:
+            raise ValueError("vllm_version requires vllm_source=upstream")
+        if self.vllm_nightly is not None and self.vllm_version is None:
+            raise ValueError("vllm_nightly requires the exact vllm_version its commit index publishes")
+        if self.backend is not ServeBackend.VLLM and (self.vllm_source is not None or self.vllm_plugin_requirements):
+            raise ValueError("vLLM source and plugins require the vLLM backend")
         if self.pipeline_parallel_size < 1:
             raise ValueError("pipeline_parallel_size must be >= 1")
+        if self.instances < 1:
+            raise ValueError("instances must be >= 1")
+        if self.levanter_config is not None and self.backend is not ServeBackend.LEVANTER:
+            raise ValueError("levanter_config requires the Levanter backend")
         for name in ("tensor_parallel_size", "data_parallel_size"):
             value = getattr(self, name)
             if value is not None and value < 1:
                 raise ValueError(f"{name} must be positive")
+        if (
+            self.backend is ServeBackend.LEVANTER
+            and self.data_parallel_size is not None
+            and self.tensor_parallel_size is None
+        ):
+            raise ValueError("Levanter data_parallel_size requires an explicit tensor_parallel_size")
         if self.pipeline_parallel_size > 1:
             if self.backend is not ServeBackend.VLLM:
                 raise ValueError("pipeline parallelism requires the vLLM backend")
             if self.tensor_parallel_size is None:
                 raise ValueError("pipeline parallelism requires an explicit tensor_parallel_size")
-            validate_pipeline_args(self.vllm_extra_args)
+            if self.instances > 1:
+                raise ValueError("pipeline parallelism requires instances=1")
+            validate_serving_geometry_args(self.vllm_extra_args)
+        if self.pipeline_layer_partition:
+            if len(self.pipeline_layer_partition) != self.pipeline_parallel_size:
+                raise ValueError("pipeline_layer_partition needs one layer count per pipeline stage")
+            if any(layers < 1 for layers in self.pipeline_layer_partition):
+                raise ValueError("pipeline_layer_partition layer counts must be positive")
         if self.gpu_memory_utilization is not None:
             if not 0 < self.gpu_memory_utilization <= 1:
                 raise ValueError("gpu_memory_utilization must be in (0, 1]")
@@ -121,6 +174,16 @@ class ServeConfig:
                 raise ValueError("speculative serving requires the vLLM backend")
             if has_vllm_option(self.vllm_extra_args, "--speculative-config"):
                 raise ValueError("speculative serving conflicts with --speculative-config in extra args")
+        if self.runai_streamer_s3_request_timeout_ms is not None:
+            if self.runai_streamer_s3_request_timeout_ms <= 0:
+                raise ValueError("runai_streamer_s3_request_timeout_ms must be positive")
+            if self.backend is not ServeBackend.VLLM:
+                raise ValueError("runai_streamer_s3_request_timeout_ms requires the vLLM backend")
+        if self.runai_streamer_concurrency is not None:
+            if self.runai_streamer_concurrency <= 0:
+                raise ValueError("runai_streamer_concurrency must be positive")
+            if self.backend is not ServeBackend.VLLM:
+                raise ValueError("runai_streamer_concurrency requires the vLLM backend")
 
 
 @dataclass(frozen=True)
@@ -128,11 +191,16 @@ class GenerationConfig:
     """Per-model generation settings for evaluation clients.
 
     ``max_gen_toks`` sets the Evalchemy generation limit and Harbor agent output budget.
-    ``extra_gen_kwargs`` apply only to Evalchemy.
+    ``extra_gen_kwargs`` apply only to Evalchemy. ``chat_template_kwargs`` are render-time template
+    arguments forwarded on the Evalchemy chat route; an Evalchemy launch file overrides these per
+    key. ``thinking_off_template_kwargs`` translates a benchmark's ``enable_thinking=false`` into
+    the model's lowest supported reasoning setting when its template cannot disable reasoning.
     """
 
     max_gen_toks: int | None = None
     extra_gen_kwargs: Mapping[str, str] = field(default_factory=dict)
+    chat_template_kwargs: Mapping[str, bool | str] = field(default_factory=dict)
+    thinking_off_template_kwargs: Mapping[str, bool | str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -152,10 +220,11 @@ class ModelConfig:
     ``tokenizer`` because the eval client loads its tokenizer through HF. ``revision`` pins an
     immutable checkpoint for a base HF model. ``tokenizer_revision`` pins the tokenizer repository.
     When ``tokenizer`` is omitted, it defaults to ``location`` and its revision defaults to
-    ``revision``. ``apply_chat_template`` controls whether Evalchemy formats requests with the
-    tokenizer's chat template. ``resource_hint`` states where the model is compatible; ``serve``
+    ``revision``. ``apply_chat_template`` selects curated chat or completion protocols.
+    ``resource_hint`` states where the model is compatible; ``serve``
     states how its inference server behaves. ``generation`` and ``agent`` are experiment-definition
-    inputs and never affect inference placement.
+    inputs and never affect inference placement. ``evaluation_num_concurrent`` limits the number of
+    in-flight curated requests to this model's endpoint without changing benchmark semantics.
     """
 
     name: str
@@ -169,10 +238,19 @@ class ModelConfig:
     serve: ServeConfig = field(default_factory=ServeConfig)
     generation: GenerationConfig = field(default_factory=GenerationConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
+    evaluation_num_concurrent: int | None = None
+    evaluation_request_timeout: float = field(
+        default=EVALUATION_REQUEST_TIMEOUT_SECONDS,
+        metadata={"fingerprint_omit_value": EVALUATION_REQUEST_TIMEOUT_SECONDS},
+    )
 
     def __post_init__(self) -> None:
         if "/" in self.name:
             raise ValueError("model name cannot contain '/'")
+        if self.evaluation_num_concurrent is not None and self.evaluation_num_concurrent <= 0:
+            raise ValueError("evaluation_num_concurrent must be positive")
+        if self.evaluation_request_timeout <= 0:
+            raise ValueError("evaluation_request_timeout must be positive")
         if self.serve.pipeline_parallel_size > 1 and not self.resource_hint.gpu:
             raise ValueError("pipeline parallelism requires resource_hint.gpu")
 
@@ -187,18 +265,12 @@ def has_vllm_option(args: tuple[str, ...], option: str) -> bool:
     return any(arg == option or arg.startswith(f"{option}=") for arg in args)
 
 
-def serve_config_vllm_args(serve: ServeConfig) -> tuple[str, ...]:
+def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | None) -> tuple[str, ...]:
     """Render a :class:`ServeConfig`'s typed serve knobs into ``vllm serve`` flags.
 
-    The typed knobs (``hf_overrides``, ``limit_mm_per_prompt``, ``tool_call_parser``,
-    ``reasoning_parser``, ``data_parallel_size``) come first, then the explicit ``vllm_extra_args``
-    escape hatch. An explicit ``vllm_extra_args`` entry wins: a typed knob is skipped when its flag is
-    already present there, so a hand-tuned value is never duplicated. ``tensor_parallel_size``,
-    ``max_model_len``, ``max_num_batched_tokens``, ``max_num_seqs``, ``chat_template``, and
-    ``auto_overrides`` are consumed by serving configuration or lowering rather than rendered as
-    extra flags. ``vllm_batch_invariant`` and ``vllm_use_flashinfer_sampler`` become GPU-worker
-    process settings. ``--trust-remote-code`` is not rendered here: the native server forces it on
-    for every evaluated model.
+    Explicit ``vllm_extra_args`` take precedence over derived flags. For a server spanning Iris
+    tasks, the task group supplies the data-parallel size. The native server enables
+    ``--trust-remote-code`` for every evaluated model.
     """
     explicit = tuple(serve.vllm_extra_args)
     derived: list[str] = []
@@ -207,7 +279,7 @@ def serve_config_vllm_args(serve: ServeConfig) -> tuple[str, ...]:
         if not has_vllm_option(explicit, option):
             derived.extend((option, *values))
 
-    if serve.data_parallel_size is not None and serve.pipeline_parallel_size == 1:
+    if serve.data_parallel_size is not None and not uses_native_vllm_group(geometry):
         add("--data-parallel-size", str(serve.data_parallel_size))
     if serve.gpu_memory_utilization is not None:
         add("--gpu-memory-utilization", str(serve.gpu_memory_utilization))
@@ -230,19 +302,24 @@ def load_model_config(path: Path) -> ModelConfig:
         return draccus.load(ModelConfig, handle)
 
 
-def scan_model_configs(root: Path) -> dict[str, ModelConfig]:
-    """Load every ``*.yaml`` under ``root`` into a ``{name: ModelConfig}`` registry.
+def scan_model_config_entries(root: Path) -> dict[str, tuple[Path, ModelConfig]]:
+    """Load every ``*.yaml`` under ``root`` into a ``{name: (path, ModelConfig)}`` registry.
 
     Files and directories whose names start with ``_`` or ``.`` are skipped (``_patterns.yaml``,
     ``README``-adjacent scratch). A ``name`` collision across two files is an error: the catalog keys
     by ``ModelConfig.name``, so a duplicate would silently shadow one entry.
     """
-    configs: dict[str, ModelConfig] = {}
+    entries: dict[str, tuple[Path, ModelConfig]] = {}
     for path in sorted(root.rglob("*.yaml")):
         if any(part.startswith(("_", ".")) for part in path.relative_to(root).parts):
             continue
         config = load_model_config(path)
-        if config.name in configs:
+        if config.name in entries:
             raise ValueError(f"duplicate model name {config.name!r} in catalog: {path} and an earlier file")
-        configs[config.name] = config
-    return configs
+        entries[config.name] = (path, config)
+    return entries
+
+
+def prompt_format(model: ModelConfig) -> PromptFormat:
+    """Return the prompt format a model's evaluations use."""
+    return PromptFormat.CHAT if model.apply_chat_template else PromptFormat.COMPLETION

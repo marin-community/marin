@@ -1,0 +1,29 @@
+schema_version: 1
+code: ml-consumer-policy-in-shared-layer
+lane: interfaces
+title: Consumer or deployment policy embedded in a shared library
+minimum_confidence: 0.85
+prompt: |-
+  **Why it's bad:** A reusable library becomes coupled to one caller, dataset,
+  benchmark, or deployment when it owns that caller's UI, dataset-specific
+  filtering heuristics, task policy, or fixed service URL. Keep the shared
+  layer's interface generic and put the specific choice at the consumer,
+  dataset, or deployment boundary.
+
+  Fire when visible code in a shared library directly names a specific
+  consumer, dataset, benchmark, framework, or deployment (or embeds extensive
+  heuristics motivated by a single dataset) and implements its policy there.
+  Identify both the shared location and the concrete consumer, dataset, or
+  configuration boundary that should own the choice. If the owner is unclear
+  from the visible context, suppress the finding. A hard-coded value alone is
+  insufficient: show why it varies by consumer, dataset, or deployment.
+
+  **When allowed:** Generic extension points, neutral data structures, and
+  adapters explicitly placed at the integration boundary. A constant or rule
+  shared across all callers is not consumer policy.
+
+  **Bad examples:** A Zephyr-only dashboard component in Iris's generic
+  scheduler UI; a production Marina URL fixed inside the Zephyr coordinator
+  instead of resolved through cluster configuration; single-dataset filtering
+  heuristics placed in a shared core converter instead of that dataset's own
+  module.

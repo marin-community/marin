@@ -11,15 +11,16 @@ import json
 import os
 import subprocess
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import batched
 
 import sqlalchemy
-from google.cloud.sql.connector import Connector
 from pydantic import BaseModel, ConfigDict
+from rigging.postgres_tls import prepare_pg8000_connection
+from rigging.secrets import get_secret
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -51,14 +52,19 @@ from .github_review_corpus import (
     review_event_fingerprint,
 )
 
-DEFAULT_CLOUDSQL_CONNECTION = "hai-gcp-models:us-central1:marin-metadata"
-DEFAULT_DATABASE = "context"
-DEFAULT_DATABASE_USER = "loom-vm@hai-gcp-models.iam"
+CODEHEALTH_DATABASE_URL_ENV = "CODEHEALTH_DATABASE_URL"
+CODEHEALTH_DATABASE_SSLROOTCERT_ENV = "CODEHEALTH_DATABASE_SSLROOTCERT"
+CODEHEALTH_DATABASE_SSLCERT_ENV = "CODEHEALTH_DATABASE_SSLCERT"
+CODEHEALTH_DATABASE_SSLKEY_ENV = "CODEHEALTH_DATABASE_SSLKEY"
+PGSSLROOTCERT_ENV = "PGSSLROOTCERT"
+PGSSLCERT_ENV = "PGSSLCERT"
+PGSSLKEY_ENV = "PGSSLKEY"
 DEFAULT_BACKFILL_DAYS = 30
 MAX_SYNC_ATTEMPTS = 3
 MAX_ACTIVITY_RESULTS = 500
 STORED_ERROR_MAX_LENGTH = 4_000
 DATABASE_WRITE_BATCH_SIZE = 100
+FINELOG_SEQUENCE_FIELD = "seq"
 
 metadata = MetaData()
 json_type = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
@@ -400,19 +406,18 @@ class SyncRun:
 
 @dataclass(frozen=True)
 class DatabaseConfig:
-    instance: str
-    database: str
-    user: str
+    url: str
+    sslrootcert: str | None = None
+    sslcert: str | None = None
+    sslkey: str | None = None
 
 
 @dataclass(frozen=True)
 class DatabaseResources:
     engine: Engine
-    connector: Connector
 
     def close(self) -> None:
         self.engine.dispose()
-        self.connector.close()
 
 
 @dataclass(frozen=True)
@@ -421,34 +426,43 @@ class LintRecordRows:
     findings: list[LintFindingRecord]
 
 
-def database_config_from_environment() -> DatabaseConfig:
-    return DatabaseConfig(
-        instance=os.environ.get("CLOUDSQL_CONNECTION", DEFAULT_CLOUDSQL_CONNECTION),
-        database=os.environ.get("PGDATABASE", DEFAULT_DATABASE),
-        user=os.environ.get("PGUSER", DEFAULT_DATABASE_USER),
-    )
+def database_config_from_environment(environ: Mapping[str, str] | None = None) -> DatabaseConfig:
+    if environ is None:
+        url = (get_secret(CODEHEALTH_DATABASE_URL_ENV) or "").strip() or None
+        env: Mapping[str, str] = os.environ
+    else:
+        url = (environ.get(CODEHEALTH_DATABASE_URL_ENV) or "").strip() or None
+        env = environ
+    if not url:
+        raise ValueError(f"{CODEHEALTH_DATABASE_URL_ENV} is not set")
+    sslrootcert = (env.get(CODEHEALTH_DATABASE_SSLROOTCERT_ENV) or env.get(PGSSLROOTCERT_ENV) or "").strip() or None
+    sslcert = (env.get(CODEHEALTH_DATABASE_SSLCERT_ENV) or env.get(PGSSLCERT_ENV) or "").strip() or None
+    sslkey = (env.get(CODEHEALTH_DATABASE_SSLKEY_ENV) or env.get(PGSSLKEY_ENV) or "").strip() or None
+    return DatabaseConfig(url=url, sslrootcert=sslrootcert, sslcert=sslcert, sslkey=sslkey)
 
 
 def create_database_resources(config: DatabaseConfig) -> DatabaseResources:
-    """Connect to Marin's metadata database with the supplied IAM identity."""
-    connector = Connector(refresh_strategy="lazy")
-    engine = sqlalchemy.create_engine(
-        "postgresql+pg8000://",
-        creator=lambda: connector.connect(
-            config.instance,
-            "pg8000",
-            user=config.user,
-            db=config.database,
-            enable_iam_auth=True,
-        ),
-        pool_pre_ping=True,
+    """Build a lazy SQLAlchemy engine for Marin's codehealth database URL."""
+    prepared = prepare_pg8000_connection(
+        config.url,
+        sslrootcert=config.sslrootcert,
+        sslcert=config.sslcert,
+        sslkey=config.sslkey,
     )
-    return DatabaseResources(engine, connector)
+    engine = sqlalchemy.create_engine(prepared.url, connect_args=prepared.connect_args, pool_pre_ping=True)
+    tls_cache = prepared.tls_cache
+    if tls_cache is not None:
+
+        @sqlalchemy.event.listens_for(engine, "do_connect")
+        def _refresh_ssl_context(_dialect, _conn_rec, _cargs, cparams) -> None:
+            cparams["ssl_context"] = tls_cache.get_context()
+
+    return DatabaseResources(engine)
 
 
 @contextmanager
 def database_engine(config: DatabaseConfig) -> Iterator[Engine]:
-    """Own a database engine and connector for one CLI operation."""
+    """Own a database engine for one CLI operation."""
     resources = create_database_resources(config)
     try:
         yield resources.engine
@@ -865,43 +879,66 @@ def store_telemetry(
     findings: Sequence[LintFindingRecord],
 ) -> None:
     """Mirror bounded Finelog activity for single-store exploration queries."""
-    invocation_rows: list[dict[str, object]] = []
+    invocation_rows: dict[str, dict[str, object]] = {}
+    invocation_payloads: dict[str, dict[str, object]] = {}
+    invocation_sequences: dict[str, int] = {}
     for row in invocations:
         payload = _payload(row)
-        invocation_rows.append(
-            {
-                "invocation_id": row.invocation_id,
-                "repository": repository,
-                "ts": _utc_datetime(row.ts),
-                "pr_number": row.pr_number,
-                "head_sha": row.head_sha,
-                "catalog_sha": row.lint_catalog_sha,
-                "successful": (
-                    payload.get("agent_exit_code") is not None
-                    and int(payload["agent_exit_code"]) == 0
-                    and not bool(payload.get("timed_out"))
-                ),
-                "finding_count": int(payload.get("finding_count") or 0),
-                "record": payload,
-            }
-        )
-    finding_rows: list[dict[str, object]] = []
+        # Finelog can re-emit one invocation with a new ingestion sequence.
+        content = {key: value for key, value in payload.items() if key != FINELOG_SEQUENCE_FIELD}
+        previous = invocation_payloads.get(row.invocation_id)
+        if previous is not None and previous != content:
+            raise ValueError(f"conflicting Finelog invocation rows for {row.invocation_id}")
+        invocation_payloads[row.invocation_id] = content
+        sequence = int(payload[FINELOG_SEQUENCE_FIELD]) if payload.get(FINELOG_SEQUENCE_FIELD) is not None else -1
+        if row.invocation_id in invocation_rows and sequence <= invocation_sequences[row.invocation_id]:
+            continue
+        invocation_sequences[row.invocation_id] = sequence
+        invocation_rows[row.invocation_id] = {
+            "invocation_id": row.invocation_id,
+            "repository": repository,
+            "ts": _utc_datetime(row.ts),
+            "pr_number": row.pr_number,
+            "head_sha": row.head_sha,
+            "catalog_sha": row.lint_catalog_sha,
+            "successful": (
+                payload.get("agent_exit_code") is not None
+                and int(payload["agent_exit_code"]) == 0
+                and not bool(payload.get("timed_out"))
+            ),
+            "finding_count": int(payload.get("finding_count") or 0),
+            "record": payload,
+        }
+    finding_rows: dict[str, dict[str, object]] = {}
+    finding_sequences: dict[str, int] = {}
     for row in findings:
         payload = _payload(row)
-        finding_rows.append(
-            {
-                "finding_id": record_sha(payload),
-                "invocation_id": row.invocation_id,
-                "repository": repository,
-                "ts": _utc_datetime(row.ts),
-                "pr_number": row.pr_number,
-                "code": row.code or "",
-                "record": payload,
-            }
-        )
+        content = {key: value for key, value in payload.items() if key != FINELOG_SEQUENCE_FIELD}
+        finding_id = record_sha(content)
+        sequence = int(payload[FINELOG_SEQUENCE_FIELD]) if payload.get(FINELOG_SEQUENCE_FIELD) is not None else -1
+        if finding_id in finding_rows and sequence <= finding_sequences[finding_id]:
+            continue
+        finding_sequences[finding_id] = sequence
+        finding_rows[finding_id] = {
+            "finding_id": finding_id,
+            "invocation_id": row.invocation_id,
+            "repository": repository,
+            "ts": _utc_datetime(row.ts),
+            "pr_number": row.pr_number,
+            "code": row.code or "",
+            "record": payload,
+        }
     with engine.begin() as conn:
-        _upsert_many(conn, lint_invocations, invocation_rows, ("repository", "invocation_id"))
-        _upsert_many(conn, lint_findings, finding_rows, ("repository", "finding_id"))
+        _upsert_many(conn, lint_invocations, list(invocation_rows.values()), ("repository", "invocation_id"))
+        affected_invocations = {row.invocation_id for row in findings}
+        for invocation_batch in batched(affected_invocations, DATABASE_WRITE_BATCH_SIZE):
+            conn.execute(
+                lint_findings.delete().where(
+                    lint_findings.c.repository == repository,
+                    lint_findings.c.invocation_id.in_(invocation_batch),
+                )
+            )
+        _upsert_many(conn, lint_findings, list(finding_rows.values()), ("repository", "finding_id"))
 
 
 def store_catalog_snapshot(

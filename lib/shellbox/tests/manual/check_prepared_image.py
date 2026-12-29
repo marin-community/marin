@@ -11,7 +11,8 @@ from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.qemu.image import QemuAssets
 from shellbox.backends.qemu.machine import Acceleration, QemuMachineFactory
 from shellbox.image import RegistryImage
-from shellbox.machine import Command, MachineFactory, MachineSpec
+from shellbox.machine import Command, MachineSpec
+from shellbox.task import MachineFactory
 
 
 async def check(factory: MachineFactory, spec: MachineSpec) -> bytes:
@@ -25,9 +26,8 @@ async def check(factory: MachineFactory, spec: MachineSpec) -> bytes:
 
 
 async def main(reference: str, cache: Path, tools: Path, base_bundle: Path, busybox: Path) -> None:
-    skopeo = tools / "usr/bin/skopeo"
     spec = MachineSpec(source=RegistryImage(reference), workdir="/tmp")
-    docker_output = await check(DockerMachineFactory(skopeo=skopeo, image_cache=cache / "oci"), spec)
+    docker_output = await check(DockerMachineFactory(), spec)
     assets = QemuAssets(
         qemu=base_bundle / "qemu-system-x86_64",
         kernel=base_bundle / "vmlinuz",
@@ -44,7 +44,6 @@ async def main(reference: str, cache: Path, tools: Path, base_bundle: Path, busy
             assets=assets,
             bundle_cache=cache / "bundles",
             image_cache=cache / "oci",
-            skopeo=skopeo,
         ),
         spec,
     )

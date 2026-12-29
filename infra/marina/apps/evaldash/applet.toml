@@ -1,0 +1,16 @@
+applet_id = "04ce4ca4-6904-4de8-8a78-e7e86f8de615"
+source_paths = ["infra/marina/web"]
+
+name = "evaldash"
+python_entrypoint = "app:create_api"
+title = "EvalDash"
+description = "Find evaluation runs by launch, compare benchmark results, and inspect graded samples and run logs."
+connect_src = []
+build_command = "cd web && npm ci && npm run build"
+
+[[jobs]]
+name = "ingest"
+runner = "evaldash"
+module = "ingest"
+timeout = 1800
+secrets = ["CW_KEY_ID", "CW_KEY_SECRET"]
