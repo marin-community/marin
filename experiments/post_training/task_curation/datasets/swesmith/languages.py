@@ -22,7 +22,7 @@ mutation reversed, which the oracle control applies before grading.
 import hashlib
 import json
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -96,6 +96,9 @@ BUG_COMMIT_RECORD = "swesmith-bug-commit"
 """Where setup records the commit the verifier restores the tests from, in the checkout's git directory."""
 CONFIG_FILE = "config.json"
 VERIFIER_SCRIPT = "test.sh"
+FIX_PATCH = "/tmp/swesmith-fix.patch"
+FIX_LOG = "/tmp/swesmith-fix.log"
+"""Where the gold control writes the released mutation it applies in reverse."""
 JAVA_TEST_PATH = r"(^|/)(src/(test|it)|test|tests)/|Tests?\.java$"
 """The tracked files the release treats as Java tests, restored before the suite runs."""
 GO_TEST_PATH = r"_test\.go$"
@@ -149,6 +152,8 @@ class ConversionState:
     bug_patch: str
     image_name: str
     profile: TestProfile
+    report: str
+    """The report glob this row's suite writes, which the junit mode reads."""
 
 
 def _tags(language: Language) -> tuple[str, ...]:
@@ -177,7 +182,7 @@ def _is_package_summary(test_id: str) -> bool:
     return not any(name.startswith(GO_TEST_PREFIXES) for name in names)
 
 
-def _released_ids(language: Language, values: object) -> tuple[str, ...]:
+def _released_ids(language: Language, values: Sequence[str]) -> tuple[str, ...]:
     """The row's graded ids: a Go package's summary line is dropped, every test id is kept."""
     ids = tuple(str(value) for value in values)
     return tuple(value for value in ids if not _is_package_summary(value)) if language is Language.GO else ids
@@ -217,6 +222,7 @@ def conversion_state(data: dict, language: Language) -> ConversionState:
         bug_patch=str(data["patch"]),
         image_name=str(data["image_name"]),
         profile=profile,
+        report=report_glob(repository_key(repository)),
     )
 
 
@@ -317,7 +323,7 @@ def verifier_spec(state: ConversionState) -> Spec:
     # ``|| true``, and a Maven line exits 1 on a failing suite, which the junit mode accepts.
     return JunitSpec(
         command=_shell_command(state.profile.command),
-        report=report_glob(repository_key(state.repository)),
+        report=state.report,
         must_pass=state.fail_to_pass,
         must_not_break=state.pass_to_pass,
         setup=restore_command(JAVA_TEST_PATH),
@@ -361,14 +367,14 @@ def _golden_command(bug_patch: str, workdir: str) -> str:
         [
             "set -u",
             f"cd {workdir}",
-            f"cat > /tmp/swesmith-fix.patch <<'{delimiter}'",
+            f"cat > {FIX_PATCH} <<'{delimiter}'",
             bug_patch.rstrip("\n"),
             delimiter,
             "(\n"
-            "  git apply --reverse --verbose /tmp/swesmith-fix.patch ||\n"
-            "    git apply --reverse --verbose --ignore-space-change --ignore-whitespace /tmp/swesmith-fix.patch ||\n"
-            "    patch -p1 -R --batch --fuzz=5 -i /tmp/swesmith-fix.patch\n"
-            ") > /tmp/swesmith-fix.log 2>&1 || { cat /tmp/swesmith-fix.log >&2; exit 1; }",
+            f"  git apply --reverse --verbose {FIX_PATCH} ||\n"
+            f"    git apply --reverse --verbose --ignore-space-change --ignore-whitespace {FIX_PATCH} ||\n"
+            f"    patch -p1 -R --batch --fuzz=5 -i {FIX_PATCH}\n"
+            f") > {FIX_LOG} 2>&1 || {{ cat {FIX_LOG} >&2; exit 1; }}",
         ]
     )
 
