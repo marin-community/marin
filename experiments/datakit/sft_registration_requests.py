@@ -18,7 +18,7 @@ import json
 import re
 
 from finestore.sft import SftPreparationReceipt
-from marin.datakit.sft_sources import all_sft_registrations, all_sft_sources
+from marin.datakit.sft_sources import all_sft_registrations, primary_source_pin
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.datakit.register_sft import SftRegistrationRequest, registration_plan_from_receipt
@@ -37,16 +37,19 @@ def registration_request(registry_source: str, template: SftRegistrationRequest)
     registrations = all_sft_registrations()
     if registry_source in registrations:
         raise ValueError(f"A registered source needs no new request: {registry_source}")
-    source = all_sft_sources()[registry_source]
-    plan = template.model_copy(
+    pin = primary_source_pin(registry_source)
+    if pin is None:
+        raise ValueError(f"Source declares no pinned dataset to register: {registry_source}")
+    repository, revision = pin
+    return template.model_copy(
         update={
             "registry_source": registry_source,
             "source_id": f"Datakit:{registry_source}",
-            "repository": source.chat_normalized.hash_attrs.get("hf_dataset_id", ""),
-            "revision": source.chat_normalized.hash_attrs.get("revision", ""),
+            "repository": repository,
+            "revision": revision,
+            "variant_id": revision[:12],
         }
     )
-    return plan
 
 
 def pins_from_receipt(receipt_uri: str) -> SftRegistrationRequest:
@@ -83,8 +86,6 @@ def main(argv: list[str] | None = None) -> int:
         request = registration_request(name, template)
         if args.variant_id is not None:
             request = request.model_copy(update={"variant_id": args.variant_id})
-        else:
-            request = request.model_copy(update={"variant_id": request.revision[:12]})
         if not request.repository or not request.revision:
             raise ValueError(f"Source declares no single pinned repository: {name}")
         destination = StoragePath(prefix_join(args.out_prefix, f"{request_slug(name)}.json"))
