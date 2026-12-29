@@ -120,8 +120,9 @@ Each action also emits a Finelog event in `telemetry_v1.seed155_feeder_actions`.
 The Daytona client exposes runner assignment after creation. Claimants write regional receipts
 when Shellbox discards an offline start. The feeder deduplicates receipts, telemetry, and logs
 by sandbox ID and reports discard rates per runner. Six discards in 30 minutes trigger backoff
-for the affected route and account. An alternate account can supply the route within the
-same provider headroom while existing claimants finish their shards.
+for the affected route and account. A healthy account can supply the route while fenced
+claimants finish their shards. Those claimants still count toward the route's serving
+load and Daytona commitments.
 Set `pi_bundle` on a route when its claimant and Daytona sandbox use different CPU
 architectures. The claimant verifies the regional bundle's SHA-256 before claiming work.
 For a live route canary, pass `--canary` with one `--route`. The controller reserves capacity

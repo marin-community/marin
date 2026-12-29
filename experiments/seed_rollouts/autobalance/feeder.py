@@ -1422,9 +1422,8 @@ def run_pass(
         spiking = discards.backoff(route)
         eligible_accounts = discards.eligible_accounts(route, accounts)
         closed_roots = tuple(str(job.job_id) for job, org in unfenced if rl_closed and org == Account.RL)
-        healthy_active = sum(org not in spiking for _, org in active)
         healthy_unfenced = [(job, org) for job, org in unfenced if org not in spiking]
-        starting = healthy_active != len(healthy_unfenced) or any(
+        starting = any(
             job.state is not JobState.RUNNING
             or job.started_at is None
             or (

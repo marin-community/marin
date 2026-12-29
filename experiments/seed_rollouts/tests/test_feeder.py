@@ -6,8 +6,9 @@ import json
 import logging
 import sqlite3
 import time
+from collections import Counter
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -424,6 +425,80 @@ def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
     decision = decide_streams(MISTRAL, None, (root,), **parameters, handed_off=True)
     assert decision.fence == (root,)
     assert decision.start is None
+
+
+@pytest.mark.parametrize(
+    ("draining", "provider_slots", "decision", "remaining"),
+    [(True, 8, "spare_serving_capacity", 0), (True, 7, "daytona_reserve", 5), (False, 12, "claimant_starting", 6)],
+)
+def test_pass_refills_around_draining_claimants(
+    tmp_path, monkeypatch, capsys, draining, provider_slots, decision, remaining
+):
+    parent = JobName.from_string("/benfeuer/feeder-west-test")
+    child = parent.child(f"{MISTRAL.prefix}eval-123456789abc")
+    state = JobState.RUNNING if draining else JobState.PENDING
+    job = Mock(job_id=child, state=state, started_at=None)
+    client = Mock()
+    client.list_jobs.side_effect = lambda *, prefix, state: [job] if state == job.state else []
+    log = Mock()
+    log.list_namespaces.return_value = []
+    log.query.return_value = pa.Table.from_pylist([])
+    provider = feeder.DaytonaCapacity(provider_slots, {"total": 0, "compute_charged": 0, "disk_charged": 0}, {})
+    monkeypatch.setattr(feeder, "daytona_capacity", AsyncMock(return_value={Account.EVAL: provider}))
+    monkeypatch.setattr(feeder, "read_route_load", lambda *_args: WEST_LOAD)
+
+    queue_root = str(tmp_path / "queue")
+    out_root = str(tmp_path / "rollouts")
+    queue = TeacherQueue(queue_root, MISTRAL.teacher)
+    queue.publish(
+        [{"shard_id": f"shard-{i}", "source": "approved", "task_keys": [f"key-{i}"]} for i in range(2)],
+        release="base",
+        source="approved.parquet",
+    )
+    if draining:
+        assert queue.claim_next(owner=str(child)) is not None
+        marker = feeder.stop_marker(out_root, str(child))
+        marker.parent.mkdirs()
+        marker.write_text("daytona_discard_spike\n")
+        demand = sandbox_demand_path(out_root, str(child))
+        demand.parent.mkdirs()
+        demand.write_text("2")
+    coverage = tmp_path / "coverage.json"
+    coverage.write_text(json.dumps({MISTRAL.teacher: {"digest": queue.plan.digest, "covered_shards": []}}))
+    config = {
+        "queue_root": queue_root,
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "out_root": out_root,
+            "queues": {MISTRAL.teacher: {"queue": MISTRAL.teacher, "backlog": [{"source": "approved"}]}},
+            "routes": [asdict(MISTRAL)],
+            "sandbox_accounts": [Account.EVAL],
+        },
+    }
+    directory = StoragePath(str(tmp_path))
+
+    feeder.run_pass(
+        client,
+        log,
+        config,
+        (MISTRAL,),
+        directory,
+        [],
+        {},
+        dry_run=True,
+        cluster=MISTRAL.cluster,
+        parent=parent,
+        retiring=(),
+        shared=directory,
+        source_selection={MISTRAL.teacher: frozenset()},
+        legacy_reserved=Counter(),
+        lease=None,
+    )
+
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report["routes"][0]["decision"]["reason"] == decision
+    assert report["daytona_remaining_budget"][Account.EVAL] == remaining
+    assert report["teachers"][MISTRAL.teacher]["leased"] == int(draining)
 
 
 def test_idle_route_gets_normal_width_before_active_load_uses_the_budget():
