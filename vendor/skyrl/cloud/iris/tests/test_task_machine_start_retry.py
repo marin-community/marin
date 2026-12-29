@@ -34,7 +34,12 @@ from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
 from skyrl_train.rollouts.workers import WorkerShard
-from rigging.task_errors import RetrySettings, RetryDisposition
+from rigging.task_errors import (
+    ENVIRONMENT_START_TIMEOUT_ERROR,
+    TRIAL_TIMEOUT_ERROR,
+    RetrySettings,
+    RetryDisposition,
+)
 from skyrl_train.trajectory_runners.model_clients import ModelServerError
 from daytona import DaytonaError
 from skyrl_train.trajectory_runners.types import TaskRequestBatch, TrajectoryBatch
@@ -115,6 +120,7 @@ async def rollout_evidence(
     retry=RETRY_SETTINGS,
     resources=None,
     grader=None,
+    attempt_timeout=None,
 ):
     waits = []
 
@@ -136,7 +142,7 @@ async def rollout_evidence(
         retry=retry,
         shutdown_timeout=5,
     )
-    lowered = lowered_task(task, max_turns=2, machine=True, verifier=grader is not None)
+    lowered = lowered_task(task, max_turns=2, machine=True, verifier=grader is not None, attempt_timeout=attempt_timeout)
     request = TaskRequestBatch(rows=(task_input(lowered),))
     try:
         (result,) = await worker.generate(request)
@@ -160,6 +166,29 @@ async def test_lost_connection_at_machine_start_restarts_the_rollout(worker_conf
     # Each restart waits first, because the resets arrive in bursts.
     assert len(evidence.waits) == RETRY_SETTINGS.max_retries and all(wait > 0 for wait in evidence.waits)
     assert evidence.result.metrics["rollout_retries"] == RETRY_SETTINGS.max_retries
+
+
+@pytest.mark.asyncio
+async def test_trial_clock_during_machine_start_masks_instead_of_scoring_zero(worker_config):
+    class SlowStartFactory(ResettingFactory):
+        async def create(self, spec):
+            await asyncio.sleep(0.15)
+            return await super().create(spec)
+
+    worker_config.error_handling = {
+        "enable_error_classification": True,
+        "zero_exceptions": [TRIAL_TIMEOUT_ERROR],
+    }
+    factory = SlowStartFactory(failures=0)
+    retry = RETRY_SETTINGS.model_copy(update={"exclude_exceptions": {TRIAL_TIMEOUT_ERROR}})
+    evidence = await rollout_evidence(worker_config, factory, retry=retry, attempt_timeout=0.05)
+
+    assert factory.creations == 1
+    assert evidence.result.failure.exception_type == ENVIRONMENT_START_TIMEOUT_ERROR
+    assert evidence.result.failure.operation == "start"
+    assert evidence.batch["error_treatments"] == ["mask"]
+    assert evidence.batch["exclude_from_baseline"] == [True]
+    assert not any(evidence.batch["loss_masks"][0])
 
 
 @pytest.mark.asyncio
