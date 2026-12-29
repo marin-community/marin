@@ -79,7 +79,8 @@ registers a pending source, so it is safe to run against the live catalog on a
 schedule. A registered source whose declared spec changed reports each differing
 component digest (`upstream_digest`, `env_digest`, `grader_digest`,
 `modes_digest`), the old and new digest, and the stages a real
-`spec_sync` would revoke. Sources declared on `main` but absent from the
+`spec_sync` would revoke, including the downstream cascade of the stage the
+changed digest gates. Sources declared on `main` but absent from the
 registry are listed as `new_sources`. Registry rows absent from `main` are
 listed as `undeclared_sources`: sources still in service that the checked-out
 main no longer declares. The bucket excludes derived rows and rows in the
@@ -89,6 +90,13 @@ Rows whose digests were never stamped report `uninitialized_digest` instead of
 drift, so backfilled rows are not confused with post-stamp changes. The command
 exits 0 whether or not it finds drift; read the `drift` field or the summary
 line.
+
+`--source` narrows the run to the sources named. A filtered run loads only
+those declarations, so it judges only the registry rows it asked about: a
+declared source it did not select is never reported as `undeclared_sources`.
+A local `--dsn` must already hold an Atlas catalog. The command reads the
+schema before it opens the database, so a path to some other SQLite file is a
+usage error rather than a catalog it would create and then report as empty.
 
 `converter_digest` is not a drift component. A source that was already converted
 is served from its archived converted tasks, so the converter declared on `main`

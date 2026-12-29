@@ -21,6 +21,7 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     SourceStatus,
     StageName,
+    expand_cascade,
 )
 
 # Component digests that one spec change invalidates; `modes_digest` resolves per changed mode.
@@ -73,7 +74,11 @@ class DigestDriftKind(StrEnum):
 
 @dataclass(frozen=True)
 class ComponentDrift:
-    """One component digest difference between a declared spec and its registry row."""
+    """One component digest difference between a declared spec and its registry row.
+
+    ``affected_stages`` is the full set a real ``spec_sync`` revokes: the directly gated stage plus
+    its downstream cascade, in pipeline order.
+    """
 
     component: str
     kind: DigestDriftKind
@@ -184,9 +189,11 @@ def _modes_affected_stages(old_modes: dict[str, str], new_modes: dict[str, str])
 
 
 def _component_stages(component: str, old_modes: dict[str, str], new_modes: dict[str, str]) -> tuple[StageName, ...]:
-    if component == "modes_digest":
-        return _modes_affected_stages(old_modes, new_modes)
-    return _COMPONENT_STAGES[component]
+    """Return every stage a real spec_sync revokes for one component, downstream cascade included."""
+    direct = (
+        _modes_affected_stages(old_modes, new_modes) if component == "modes_digest" else _COMPONENT_STAGES[component]
+    )
+    return tuple(expand_cascade(direct))
 
 
 def _source_drift(source: RLSource, row: RegistryRow) -> SourceDrift | None:
@@ -233,13 +240,19 @@ def detect_spec_drift(
     git_commit_sha: str,
     *,
     detected_at: datetime | None = None,
+    source_ids: Sequence[str] | None = None,
 ) -> SpecDriftReport:
     """Return how main's declared specs differ from the component digests stored in the registry.
+
+    ``source_ids`` is the operator's filtered request. A filtered run loads only those declarations, so
+    it can only judge the registry rows it asked about; every other registered source would otherwise
+    be listed as undeclared. Without it the comparison covers the whole catalog.
 
     The comparison only reads: it opens no write transaction and leaves digests, receipts,
     statuses, and audit events unchanged.
     """
     desired = {spec.source_id: spec for spec in specs}
+    scope = set(source_ids) if source_ids is not None else None
     # get_registry_digests would drop spec_digest IS NULL rows and stringify NULL component
     # digests, hiding the backfilled rows this report distinguishes from real drift.
     stored = {row.source_id: row for row in db.list_registry_rows()}
@@ -253,7 +266,13 @@ def detect_spec_drift(
         if drift is not None:
             source_drifts.append(drift)
     new_sources = tuple(sorted(source_id for source_id in desired if source_id not in stored))
-    undeclared_sources = tuple(sorted(row.source_id for row in stored.values() if _is_undeclared_row(row, desired)))
+    undeclared_sources = tuple(
+        sorted(
+            row.source_id
+            for row in stored.values()
+            if _is_undeclared_row(row, desired) and (scope is None or row.source_id in scope)
+        )
+    )
     return SpecDriftReport(
         git_commit_sha=git_commit_sha,
         detected_at=detected_at if detected_at is not None else datetime.now(UTC),

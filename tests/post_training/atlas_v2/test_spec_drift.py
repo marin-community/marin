@@ -4,6 +4,7 @@
 """Tests for the report-only spec_sync drift comparison and its CLI entrypoint."""
 
 import json
+import sqlite3
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -59,6 +60,58 @@ CONVERTER_CHANGES = [
     ),
 ]
 
+# One declared component change per drift component, with the stages `run_spec_sync` revokes for it:
+# the directly gated stage plus its downstream cascade.
+COMPONENT_CHANGES = [
+    pytest.param(
+        {"revision": "a" * 40},
+        {"revision": "b" * 40},
+        "upstream_digest",
+        tuple(PER_SOURCE_STAGES),
+        id="upstream-pin",
+    ),
+    pytest.param(
+        {"env_spec": EnvSpec(name="sandbox", version="v1")},
+        {"env_spec": EnvSpec(name="sandbox", version="v2")},
+        "env_digest",
+        (
+            StageName.BUILD_ENV,
+            StageName.RUNTIME_CHECK,
+            StageName.QC_REVIEW,
+            StageName.DECONTAMINATE,
+            StageName.COMMIT_DB,
+        ),
+        id="env-spec",
+    ),
+    pytest.param(
+        {"grader_version": "v1"},
+        {"grader_version": "v2"},
+        "grader_digest",
+        (StageName.RUNTIME_CHECK, StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB),
+        id="grader",
+    ),
+    pytest.param(
+        {"modes": StageModes()},
+        {"modes": StageModes(qc_tier=QcTier.FULL)},
+        "modes_digest",
+        (StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB),
+        id="modes-qc-tier",
+    ),
+    pytest.param(
+        {"modes": StageModes()},
+        {"modes": StageModes(build_mode=ExecutionMode.STRICT, decontam_mode=ExecutionMode.STRICT)},
+        "modes_digest",
+        (
+            StageName.BUILD_ENV,
+            StageName.RUNTIME_CHECK,
+            StageName.QC_REVIEW,
+            StageName.DECONTAMINATE,
+            StageName.COMMIT_DB,
+        ),
+        id="modes-build-and-decontam",
+    ),
+]
+
 
 def _register(
     db: LocalAtlasDb,
@@ -82,8 +135,13 @@ def _register(
         )
 
 
-def _detect(db: LocalAtlasDb, specs: Sequence[RLSource]) -> SpecDriftReport:
-    return detect_spec_drift(db, specs, git_commit_sha=COMMIT_SHA, detected_at=DETECTED_AT)
+def _detect(
+    db: LocalAtlasDb,
+    specs: Sequence[RLSource],
+    *,
+    source_ids: Sequence[str] | None = None,
+) -> SpecDriftReport:
+    return detect_spec_drift(db, specs, git_commit_sha=COMMIT_SHA, detected_at=DETECTED_AT, source_ids=source_ids)
 
 
 def _db_state(db: LocalAtlasDb, source_ids: Sequence[str]) -> dict[str, Any]:
@@ -125,46 +183,7 @@ def test_unchanged_digests_report_no_drift_and_write_nothing(atlas_db: LocalAtla
     assert _db_state(atlas_db, [source.source_id]) == before
 
 
-@pytest.mark.parametrize(
-    ("stored", "declared", "component", "affected_stages"),
-    [
-        pytest.param(
-            {"revision": "a" * 40},
-            {"revision": "b" * 40},
-            "upstream_digest",
-            (StageName.LICENSE_CHECK,),
-            id="upstream-pin",
-        ),
-        pytest.param(
-            {"env_spec": EnvSpec(name="sandbox", version="v1")},
-            {"env_spec": EnvSpec(name="sandbox", version="v2")},
-            "env_digest",
-            (StageName.BUILD_ENV,),
-            id="env-spec",
-        ),
-        pytest.param(
-            {"grader_version": "v1"},
-            {"grader_version": "v2"},
-            "grader_digest",
-            (StageName.RUNTIME_CHECK,),
-            id="grader",
-        ),
-        pytest.param(
-            {"modes": StageModes()},
-            {"modes": StageModes(qc_tier=QcTier.FULL)},
-            "modes_digest",
-            (StageName.QC_REVIEW,),
-            id="modes-qc-tier",
-        ),
-        pytest.param(
-            {"modes": StageModes()},
-            {"modes": StageModes(build_mode=ExecutionMode.STRICT, decontam_mode=ExecutionMode.STRICT)},
-            "modes_digest",
-            (StageName.BUILD_ENV, StageName.DECONTAMINATE),
-            id="modes-build-and-decontam",
-        ),
-    ],
-)
+@pytest.mark.parametrize(("stored", "declared", "component", "affected_stages"), COMPONENT_CHANGES)
 def test_changed_component_reports_old_new_digest_and_affected_stages(
     atlas_db: LocalAtlasDb,
     stored: dict[str, Any],
@@ -239,55 +258,12 @@ def test_converter_change_revokes_no_stage_and_writes_nothing(
     assert _db_state(atlas_db, [source_id]) == before
 
 
-@pytest.mark.parametrize(
-    ("stored", "declared", "revoked_stages"),
-    [
-        pytest.param(
-            {"revision": "a" * 40},
-            {"revision": "b" * 40},
-            (
-                StageName.LICENSE_CHECK,
-                StageName.ARCHIVE,
-                StageName.CONVERT,
-                StageName.DEDUP,
-                StageName.BUILD_ENV,
-                StageName.RUNTIME_CHECK,
-                StageName.QC_REVIEW,
-                StageName.DECONTAMINATE,
-                StageName.COMMIT_DB,
-            ),
-            id="upstream-pin",
-        ),
-        pytest.param(
-            {"env_spec": EnvSpec(name="sandbox", version="v1")},
-            {"env_spec": EnvSpec(name="sandbox", version="v2")},
-            (
-                StageName.BUILD_ENV,
-                StageName.RUNTIME_CHECK,
-                StageName.QC_REVIEW,
-                StageName.DECONTAMINATE,
-                StageName.COMMIT_DB,
-            ),
-            id="env-spec",
-        ),
-        pytest.param(
-            {"grader_version": "v1"},
-            {"grader_version": "v2"},
-            (StageName.RUNTIME_CHECK, StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB),
-            id="grader",
-        ),
-        pytest.param(
-            {"modes": StageModes()},
-            {"modes": StageModes(qc_tier=QcTier.FULL)},
-            (StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB),
-            id="modes-qc-tier",
-        ),
-    ],
-)
+@pytest.mark.parametrize(("stored", "declared", "component", "revoked_stages"), COMPONENT_CHANGES)
 def test_remaining_components_still_revoke_their_stages(
     atlas_db: LocalAtlasDb,
     stored: dict[str, Any],
     declared: dict[str, Any],
+    component: str,
     revoked_stages: tuple[StageName, ...],
 ) -> None:
     source_id = "demo/still-drifts"
@@ -343,6 +319,36 @@ def test_added_and_undeclared_sources_exclude_derived_and_removed_rows(atlas_db:
     assert report.new_sources == ("demo/added",)
     assert report.undeclared_sources == ("demo/dropped",)
     assert report.source_drifts == ()
+    assert report.has_drift is True
+
+
+def test_filtered_run_judges_only_the_registry_rows_it_asked_about(atlas_db: LocalAtlasDb) -> None:
+    asked = make_source(source_id="demo/asked")
+    other = make_source(source_id="demo/other")
+    retired = make_source(source_id="demo/retired")
+    _register(atlas_db, asked)
+    _register(atlas_db, other)
+    _register(atlas_db, retired, status=SourceStatus.REMOVED)
+
+    report = _detect(atlas_db, [asked], source_ids=[asked.source_id])
+
+    assert report.sources_checked == 1
+    assert report.undeclared_sources == ()
+    assert report.new_sources == ()
+    assert report.has_drift is False
+
+
+def test_filtered_run_still_names_a_requested_source_the_catalog_holds_but_main_dropped(
+    atlas_db: LocalAtlasDb,
+) -> None:
+    declared = make_source(source_id="demo/declared")
+    dropped = make_source(source_id="demo/dropped")
+    _register(atlas_db, declared)
+    _register(atlas_db, dropped)
+
+    report = _detect(atlas_db, [declared], source_ids=[declared.source_id, dropped.source_id])
+
+    assert report.undeclared_sources == (dropped.source_id,)
     assert report.has_drift is True
 
 
@@ -478,6 +484,28 @@ def test_drift_report_cli_refuses_a_missing_sqlite_catalog(tmp_path: Path) -> No
     assert isinstance(result.exception, BadParameter)
     assert result.exception.param_hint == "--dsn"
     assert not missing.exists()
+
+
+def test_drift_report_cli_refuses_a_sqlite_file_that_is_not_an_atlas_catalog(tmp_path: Path) -> None:
+    other = tmp_path / "other.db"
+    connection = sqlite3.connect(other)
+    connection.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+    connection.commit()
+    connection.close()
+
+    result = CliRunner().invoke(
+        cli,
+        ["drift-report", "--dsn", str(other), "--commit-sha", COMMIT_SHA],
+        standalone_mode=False,
+    )
+
+    assert isinstance(result.exception, BadParameter)
+    assert result.exception.param_hint == "--dsn"
+    # Opening the file must not create the Atlas tables in it.
+    connection = sqlite3.connect(other)
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    connection.close()
+    assert tables == {"unrelated"}
 
 
 def test_drift_report_cli_refuses_a_local_output_uri(tmp_path: Path) -> None:

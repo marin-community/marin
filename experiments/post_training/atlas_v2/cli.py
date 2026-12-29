@@ -4,10 +4,12 @@
 """Atlas v2 CLI commands for status, revocation, spec sync, planning, projection, and clean-room parity."""
 
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -500,12 +502,14 @@ def spec_sync_cmd(dsn: str, source_ids: tuple[str, ...], on_main: bool) -> None:
 def _open_existing_db(dsn: str) -> AtlasDb:
     """Open the Atlas DB read target, refusing to create a new SQLite catalog."""
     local_path = dsn.removeprefix("sqlite:///") if dsn.startswith("sqlite:///") else dsn
-    if not dsn.startswith(POSTGRES_DSN_PREFIXES) and local_path != ":memory:" and not Path(local_path).exists():
-        raise click.BadParameter(f"no Atlas database at {local_path}", param_hint="--dsn")
+    if not dsn.startswith(POSTGRES_DSN_PREFIXES) and local_path != ":memory:":
+        _require_atlas_catalog(local_path)
     return _open_db(dsn)
 
 
 DRIFT_REPORT_URI_PREFIXES: tuple[str, ...] = ("s3://", "gs://", "r2://")
+# The table the drift report reads: a local file without it is not an Atlas catalog.
+DRIFT_BASELINE_TABLE = "atlas_v2_source_registry"
 ATLAS_DSN_SECRET = "ATLAS_DSN"
 
 
@@ -517,6 +521,27 @@ def _drift_report_dsn(dsn: str | None) -> str:
         return require_secret(ATLAS_DSN_SECRET)
     except SecretResolutionError as error:
         raise click.UsageError(f"pass --dsn or provide the {ATLAS_DSN_SECRET} secret: {error}") from error
+
+
+def _require_atlas_catalog(local_path: str) -> None:
+    """Refuse a local SQLite target that is not an Atlas catalog.
+
+    Opening a SQLite file that merely exists creates the Atlas tables in it, so a mistyped path to
+    any other database would both mutate that file and report every source as new. Read the schema
+    read-only and require the registry table the drift report reads.
+    """
+    if not Path(local_path).exists():
+        raise click.BadParameter(f"no Atlas database at {local_path}", param_hint="--dsn")
+    try:
+        with closing(sqlite3.connect(f"file:{local_path}?mode=ro", uri=True)) as conn:
+            present = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (DRIFT_BASELINE_TABLE,),
+            ).fetchone()
+    except sqlite3.Error as error:
+        raise click.BadParameter(f"cannot read an Atlas catalog at {local_path}: {error}", param_hint="--dsn") from error
+    if present is None:
+        raise click.BadParameter(f"no Atlas catalog schema at {local_path}", param_hint="--dsn")
 
 
 def _require_report_uri(output_uri: str) -> None:
@@ -571,7 +596,7 @@ def drift_report_cmd(
         _require_report_uri(output_uri)
     db = _open_existing_db(_drift_report_dsn(dsn))
     specs = load_checkout_sources(spec_commit_sha=git_sha, source_ids=source_ids or None)
-    report = detect_spec_drift(db=db, specs=specs, git_commit_sha=git_sha)
+    report = detect_spec_drift(db=db, specs=specs, git_commit_sha=git_sha, source_ids=source_ids or None)
     payload = report.to_dict()
     report_uri = _write_report_json(output_uri, payload) if output_uri is not None else None
     if report_uri is not None:
