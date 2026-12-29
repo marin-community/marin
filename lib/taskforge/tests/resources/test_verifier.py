@@ -471,13 +471,14 @@ async def test_machine_pool_leases_a_fresh_guest_when_its_fingerprint_command_ca
 ) -> None:
     original_run = CountedMachine.run
 
-    async def without_python(self: CountedMachine, command: Command) -> Result:
-        if command.argv[:2] == ("python3", "-c"):
-            return Result(127, b"", b"python3: not found", False, False, ExitReason.EXITED)
+    async def incomplete_archive(self: CountedMachine, command: Command) -> Result:
+        if command.argv[3:4] == ("taskforge-workdir-digest",):
+            return Result(0, b"0" * 64 + b"  -\n", b"tar: read failed", False, False, ExitReason.EXITED)
         return await original_run(self, command)
 
-    monkeypatch.setattr(CountedMachine, "run", without_python)
+    monkeypatch.setattr(CountedMachine, "run", incomplete_archive)
     factory = CountedFactory()
+    monkeypatch.setattr(factory, "backend", Backend.IRIS)
     request = machine_spec(requirements(image=None), machine_runtime())
     pool = MachinePool(factory, 1)
     try:
