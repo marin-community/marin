@@ -500,7 +500,7 @@ BASE_RECIPE_VERSION = "4"
 TOOLCALL_SCHEMA_RECIPE_VERSION = "7"
 REASONING_GYM_RECIPE_VERSION = "11"
 ANSWER_FORMAT_RECIPE_VERSION = "13"
-"""The recipe variant of every source that stopped using the generic plain-text answer instruction."""
+"""The recipe variant of the sources whose prompts state, or whose converters add, the answer format."""
 RECIPE_VERSIONS = {
     "ultra_sft_step3200_nvarc_transductive": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": ANSWER_FORMAT_RECIPE_VERSION,

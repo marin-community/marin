@@ -351,9 +351,9 @@ def test_gretel_text_to_sql_declares_the_stated_solution_tag_contract():
     assert checks[ANSWER_CONTRACT_CHECK_NAME] is CheckStatus.PASS
 
 
-@pytest.mark.parametrize("name", ["apps", "dapo_math", "eurus2_code", "verifiable_code"])
+@pytest.mark.parametrize("name", ["apps", "dapo_math", "eurus2_code", "nemotron_if", "verifiable_code"])
 def test_source_with_a_stated_format_gets_no_second_instruction(name):
-    """The prompt already asks for a fenced program or an "Answer:" line."""
+    """The prompt already asks for a fenced program, an "Answer:" line or a checked constraint."""
     task = converted_task(RECIPES[name], ROWS[name])
     assert list(task_prompt(task, None, ()).messages) == conversation_messages(task.context.events)
 
@@ -421,13 +421,6 @@ def test_nemotron_task_gives_verifyit_the_ifeval_instructions_without_null_argum
         {"name": "length_constraints:number_paragraphs", "params": {"num_paragraphs": 2}},
         {"name": "keywords:letter_frequency", "params": {"letter": "q", "let_frequency": 3, "let_relation": "at least"}},
     ]
-
-
-def test_nemotron_if_sends_its_prompt_without_a_plain_text_instruction():
-    task = converted_task(RECIPES["nemotron_if"], ROWS["nemotron_if"])
-    assert task_prompt(task, None, ()).messages == tuple(
-        {"role": event.role, "content": event.content} for event in task.context.events
-    )
 
 
 @pytest.mark.parametrize("name", sorted(PREFERENCE_SOURCES))

@@ -222,8 +222,8 @@ def blend_task(
     """A conversation task that ``package`` grades in its own machine.
 
     The request's tools stay advertised as final actions; the agent never executes them.
-    ``changes`` are edits made to the row before decoding. A native-action task declares
-    ``FinalAction`` so its reply stays the action itself.
+    ``changes`` are edits made to the row before decoding. Pass ``FinalAction`` as the
+    ``answer_format`` of a native-action task, so its reply stays the action itself.
     """
     return NormalizedTask(
         TaskSpec(
