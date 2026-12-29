@@ -34,9 +34,12 @@ uploads screenshots for inspection through the `Marin - Unit` run.
 ## Community evaluation issues
 
 Create `community-eval` before enabling the [issue form](../ISSUE_TEMPLATE/submit-eval.yml).
-GitHub only applies existing labels. The label keeps these issues out of
-Loom triage and mention handling. If it changes, update both guards in
-[the Loom workflow](ops-loom-github.yaml) and the Project filter together.
+GitHub only applies existing labels. Loom skips triage and ignores
+`@claude` mentions on labeled issues, including mentions from maintainers,
+so it won't act on instructions in a public submission. If the label changes,
+update both guards in [the Loom workflow](ops-loom-github.yaml), the Project
+filter and the [shared stale policy](https://github.com/marin-community/marin-style/blob/main/.github/workflows/reusable-stale.yaml)
+that exempts these issues from automatic closure.
 
 The public Project tracks [five review stages](../../docs/tutorials/add-evaluation.md#propose-a-benchmark).
 Configure its built-in workflows as follows.
@@ -46,10 +49,7 @@ Configure its built-in workflows as follows.
 - Disable **Item closed** so closing an issue cannot override a review decision.
 
 Track the issue on the board. Use the contributor's linked Marin PR or link
-one when implementation starts. Set **Accepted** only after review, testing
-and merge. For **Declined**, record the reason. Close the issue after either
-decision. The [shared stale policy](https://github.com/marin-community/marin-style/blob/main/.github/workflows/reusable-stale.yaml)
-must exempt `community-eval` before rollout.
+one when implementation starts.
 
 For a periodic check, compare [labeled issues](https://github.com/marin-community/marin/issues?q=is%3Aissue+label%3Acommunity-eval)
 and [submission titles](https://github.com/marin-community/marin/issues?q=is%3Aissue+in%3Atitle+%22eval-submission%22)

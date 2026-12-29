@@ -33,17 +33,17 @@ choices. For a draft, stop after preparing the answers.
 
 ## Submit with approval
 
-Check that the form label and `agent-generated` exist with
-`gh label list --repo marin-community/marin --limit 500`. If the form label
-is missing, flag it to the user before filing. The form cannot apply a
-missing label.
+Check the form label and `agent-generated` with
+`gh label list --repo marin-community/marin --limit 500`. If you cannot
+confirm the form label exists, stop at the draft and explain why. Neither
+submission path can apply a missing label.
 
 Check `gh api repos/marin-community/marin --jq .permissions.push`.
 [GitHub can silently drop labels](https://docs.github.com/en/rest/issues/issues#create-an-issue)
-without push access. If push access or issue write permission is uncertain,
-or the agent label is missing, give the contributor the
-[form link](https://github.com/marin-community/marin/issues/new?template=submit-eval.yml)
-and copy-ready title and answers. The form applies its own label.
+without push access. File via API only if the result is `true`, the token
+can write issues and `agent-generated` exists. Otherwise, give the contributor
+the [form link](https://github.com/marin-community/marin/issues/new?template=submit-eval.yml)
+and copy-ready title and answers, then stop. The form applies its own label.
 
 For agent filing, show the exact public title, body and both labels. Use the
 form's Markdown headings (`### <label>`) in order. Wait for explicit approval

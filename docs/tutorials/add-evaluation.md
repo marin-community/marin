@@ -21,6 +21,9 @@ or ask an agent in a Marin checkout to draft the answers. For example,
 > Use submit-eval to propose `[benchmark name]` from `[GitHub or Hugging Face data repository URL]`.
 > Check for existing submissions and show me the completed form before posting.
 
+If your agent lacks write access to Marin, paste its draft into the form
+and submit it yourself.
+
 Link the repository that hosts the benchmark data on GitHub or Hugging Face.
 Use the license and revision for that data. If you know of a GitHub repository
 with code to run or score the benchmark, link it under **Reference implementation**.
