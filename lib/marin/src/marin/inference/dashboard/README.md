@@ -281,12 +281,15 @@ holds, `/info` reports it in `web_search_availability` (`no_credit` or
 tooltip gives the reason. The server repeats the probe every 10 minutes until
 Parallel accepts searches again. The dashboard reads `/info` every 15 seconds.
 
+Store the key in OpenBao once, then give the entry to the serving job:
+
 ```bash
-uv run marin-serve iris MODEL --cluster marin --secret PARALLEL_API_KEY file:/path/to/parallel-key
+uv run iris --cluster=marin secret put parallel PARALLEL_API_KEY  # prompts for the value
+uv run marin-serve iris MODEL --cluster marin --secret-ref secret/tasks/users/me/parallel
 ```
 
 A custom launcher that calls `build_dashboard_app` directly must submit the same
-secret and pass `web_search=parallel_web_search_from_secret()` from
+secret ref and pass `web_search=parallel_web_search_from_secret()` from
 `marin.inference.web_search`. In brokered mode, the model worker jobs do not
 receive the key; in direct mode, the model server shares the dashboard's task
 and can read it.

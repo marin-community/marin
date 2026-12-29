@@ -10,12 +10,15 @@ CUDA-graph settings follow the Hero final-SFT deployment from 2026-11-06
 
 Example::
 
-    PARALLEL_API_KEY=... uv run python -m experiments.evaluation.serve.hero_dashboard \\
+    uv run python -m experiments.evaluation.serve.hero_dashboard \\
       --weights s3://marin-us-east-02a/marin/exports/... --model-id hero-sft-step400407 \\
       --name hero-sft-step400407-bf16 --nodes 4 --max-model-len 262144 --quantization none --default-thinking enabled \\
       --decode-stack fast \\
       --tokenizer marin-community/marin-tokenizer-tools --tokenizer-revision <commit> \\
-      --secret PARALLEL_API_KEY env:PARALLEL_API_KEY
+      --secret-ref secret/tasks/users/me/parallel
+
+Web search needs the Parallel API key in OpenBao. Store it once with
+``uv run iris --cluster=marin secret put parallel PARALLEL_API_KEY``, which prompts for the value.
 
 To replace a running deployment without downtime, submit the new job under a new ``--name`` with
 ``--endpoint /serve/<old name>``, wait until it is healthy, then cancel the old job. While both run,
@@ -62,7 +65,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.log_setup import configure_logging
 from rigging.network import interface_for_ipv4
-from rigging.secrets import resolve_secret_spec
+from rigging.secrets import SecretBehavior
 from rigging.timing import Duration
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
@@ -484,11 +487,10 @@ _PRIORITIES = {
 @click.option("--target-cluster", default="cw-us-east-08a", show_default=True)
 @click.option("--priority", type=click.Choice(sorted(_PRIORITIES)), default="interactive", show_default=True)
 @click.option(
-    "--secret",
-    "secret_sources",
+    "--secret-ref",
+    "secret_refs",
     multiple=True,
-    type=(str, str),
-    help="Deliver a named secret (NAME SOURCE), e.g. --secret PARALLEL_API_KEY env:PARALLEL_API_KEY.",
+    help="OpenBao secret entry for the job, e.g. --secret-ref secret/tasks/users/me/parallel. Can be repeated.",
 )
 @click.option("--dry-run", is_flag=True)
 def main(
@@ -507,7 +509,7 @@ def main(
     cluster: str,
     target_cluster: str,
     priority: str,
-    secret_sources: tuple[tuple[str, str], ...],
+    secret_refs: tuple[str, ...],
     dry_run: bool,
 ) -> None:
     """Submit one Hero dashboard serving gang."""
@@ -537,13 +539,14 @@ def main(
         preemptible=False,
     )
     coscheduling = resolve_coscheduling(resources, nodes)
-    secrets = {name: resolve_secret_spec(source).value for name, source in secret_sources}
     task_timeout = None
     if lifetime_hours is not None:
         task_timeout = Duration.from_seconds(lifetime_hours * 3600 + STARTUP_TIMEOUT_SECONDS)
     click.echo(f"config: {config}")
     click.echo(f"export schema: {hf_config.get('grugmoe_artifact_schema_version')}; vLLM: {_release_tag(config)}")
-    click.echo(f"resources: {nodes} x GB200x{GPUS_PER_NODE}; coscheduling: {coscheduling}; secrets: {sorted(secrets)}")
+    click.echo(
+        f"resources: {nodes} x GB200x{GPUS_PER_NODE}; coscheduling: {coscheduling}; secret refs: {list(secret_refs)}"
+    )
     if dry_run:
         return
     with connect_controller(cluster_name=cluster) as endpoint_info:
@@ -560,7 +563,8 @@ def main(
                 environment=EnvironmentSpec(
                     sync_packages=["marin-core"],
                     env_vars={"TMPDIR": "/cache", "JAX_PLATFORMS": "cpu"},
-                    secrets=secrets,
+                    secret_behavior=SecretBehavior.ISOLATE,
+                    secret_refs=secret_refs,
                 ),
                 constraints=convert_constraints(resources) or None,
                 coscheduling=coscheduling,
