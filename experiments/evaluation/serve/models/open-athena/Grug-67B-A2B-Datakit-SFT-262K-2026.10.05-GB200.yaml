@@ -1,0 +1,24 @@
+# The 2026.10.05 Datakit SFT of the 67B-A2B Grug MoE on one GB200x4 host: the 134 GB BF16 checkpoint fits in four
+# 186 GB GPUs, served data- and expert-parallel with shards streamed across the ranks, as on H100.
+name: grug-67b-a2b-datakit-sft-262k-2026-10-05-gb200
+location: open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05
+revision: ac60d9401820953943f5a56e06f36e13c86b12d6
+apply_chat_template: true
+resource_hint:
+  gpu:
+    GB200: 4
+  memory: 512g
+  disk: 500g
+serve:
+  tensor_parallel_size: 1
+  data_parallel_size: 4
+  max_model_len: 262144
+  reasoning_parser: grug
+  auto_overrides: false
+  vllm_extra_args:
+  - --enable-expert-parallel
+  - --model-loader-extra-config
+  - '{"distributed":true}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
