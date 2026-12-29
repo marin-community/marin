@@ -28,6 +28,7 @@ from tempfile import TemporaryDirectory
 
 import tomlkit
 from finestore.rl.curation import source_identifier
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from shellbox.machine import NetworkPolicy
@@ -57,6 +58,8 @@ RECIPE_VERSION = "2026.12.28.1"
 COUNT = 6611
 """The published rows: 6,611 of the 7,484 sealed rows passed their official fix offline."""
 
+RELEASE_README_SHA256 = "b5967839300e347a628ce29510263171389dd646468d1ce4b03d54f3cf9e9ae9"
+LICENSE_RESOLVED_AT = "2026-12-29T18:00:00+00:00"
 SOURCE_UPSTREAM = "ibragim-bad/SWE-rebench-V2.1"
 SOURCE_VARIANT = "sealed-20261124"
 SOURCE_ID = source_identifier(SourceOrigin.SWE_REBENCH, SOURCE_UPSTREAM, None, SOURCE_VARIANT)
@@ -140,6 +143,35 @@ def import_sealed_release(
     return import_canonical_prebuilt(source, options, read_task=sealed_task)
 
 
+def license_receipt() -> LicenseReceipt:
+    """The rebuilt release card's provenance line, at the pinned revision.
+
+    The 2026-12-28 card states the upstream dataset and its license (``cc-by-4.0``); the rebuild
+    changes only the embedded grading controller and retains the rows whose official fix passed
+    offline, so the receipt cites the card the release ships.
+    """
+    return LicenseReceipt(
+        source_id=source_identifier(SourceOrigin.SWE_REBENCH, SOURCE_UPSTREAM, None, SOURCE_VARIANT),
+        dataset_id=RELEASE_REPO,
+        revision=RELEASE_REVISION,
+        resolved_at=LICENSE_RESOLVED_AT,
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[
+            LicenseEvidence(
+                url=f"https://huggingface.co/datasets/{RELEASE_REPO}/blob/{RELEASE_REVISION}/README.md",
+                kind="readme_license",
+                sha256=RELEASE_README_SHA256,
+                license_ids=["cc-by-4.0"],
+                quoted_lines=[
+                    "- Upstream dataset: `ibragim-bad/SWE-rebench-V2.1` (license `cc-by-4.0`).",
+                ],
+            )
+        ],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
+
+
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
     return [
         RlDataSource(
@@ -173,6 +205,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                     "overwrite a passing suite (issue #13933); every retained row now embeds the maintained "
                     "controller and re-binds its integrity contract."
                 ),
+                license_receipt=license_receipt(),
             ),
         )
     ]

@@ -76,7 +76,7 @@ def _infer_source_format(decl: dict[str, Any], task_format: str | None) -> Sourc
     pipeline = decl.get("pipeline")
     if isinstance(pipeline, dict):
         files = pipeline.get("files") or []
-        if any(str(f).endswith(".jsonl") for f in files):
+        if any(str(f).endswith((".jsonl", ".json")) for f in files):
             return SourceFormat.JSONL
     return SourceFormat.PARQUET
 
