@@ -245,8 +245,8 @@ Launch the promoted Marin wheel for Snowball with
 
 `experiments.benchmarks.speed_bench` measures a draft on the qualitative split
 of [SPEED-Bench](https://huggingface.co/datasets/nvidia/SPEED-Bench). It serves a model from the
-[evaluation catalog](../../experiments/evaluation/serve/models/README.md)
-twice, as its entry describes it and then with the draft, and sends every turn
+[evaluation catalog](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/README.md)
+twice, first without a draft and then with the given draft, and sends every turn
 to each server once through [NVIDIA AIPerf](https://github.com/ai-dynamo/aiperf).
 Follow-up turns carry the server's live reply. Acceptance length per category
 comes from vLLM's per-request speculative-decoding metrics. The speedup is the
