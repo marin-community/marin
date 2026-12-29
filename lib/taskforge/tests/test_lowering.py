@@ -12,6 +12,7 @@ from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics, UnsupportedMachineSpec
 from shellbox.requirements import machine_spec
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -20,12 +21,14 @@ from taskcompendium.models import (
     GraderMachine,
     NoGrader,
     PlainText,
+    ResourceGroups,
     ScriptGrader,
     ShellToolBinding,
     StdoutReward,
     grader_environment,
 )
-from verifyit.spec import JudgeSpec
+from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import JudgeSpec, MathSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
@@ -194,3 +197,22 @@ async def test_authored_interface_errors_return_tool_feedback(
     result = await tool(ctx, {})
     assert isinstance(result, ToolResult) and message in result.content
     await ctx.drain()
+
+
+@pytest.mark.parametrize(
+    "spec, resources, finding",
+    [
+        (MathSpec("4"), ResourceGroups(), "math_conflicting_boxes"),
+        (JudgeSpec(references=("4",), model="fixed-endpoint"), ResourceGroups(), "verifyit_judge_uses_counterpart"),
+        (
+            JudgeSpec(references=("4",)),
+            ResourceGroups(verifier=(inline_resource("grader.py", b"print(1)"),)),
+            "verifyit_judge_has_executable_resources",
+        ),
+    ],
+)
+def test_verifyit_policy_rejects_noncompliant_drafts_before_lowering(spec, resources, finding) -> None:
+    task = arithmetic_task(grader=verifyit_package(spec).grader, resources=resources)
+    settings = LoweringSettings(machine_runtime(), rollout_limits(), verifyit_modes=("math", "judge"))
+    with pytest.raises(InvalidTaskSpec, match=finding):
+        lower(task, settings, ShellboxContext())

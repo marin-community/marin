@@ -127,7 +127,7 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
 
 
 async def quality_report(root: str, manifest: str | None) -> bytes:
-    """Build a family report using the latest validation evidence for each published submission."""
+    """Build a family report over stored workpieces using matching validation receipts."""
     policies = ()
     if manifest is not None:
         with open_url(manifest, "rb") as source:
