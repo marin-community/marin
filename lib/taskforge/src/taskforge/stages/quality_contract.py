@@ -53,6 +53,7 @@ PROOF_JUDGE_INSTRUCTIONS = (
 )
 MIN_REASONING_JUDGE_COMPLETION_TOKENS = 8192
 RESEARCH_PROMPT_ONLY_FILE = "solution/prompt-only.txt"
+RESEARCH_PROMPT_ONLY_REQUIRED = "research_checklist_needs_prompt_only_control"
 IFBENCH_NAMESPACES = ("count", "words", "sentences", "copy", "letters", "first_word", "last_word", "paragraphs")
 SCIENCE_UNIT = re.compile(r"\\(?:mathrm|text|operatorname|mu)\b|%|(?:[0-9}]\s+[A-Za-z]+|[0-9]e)$")
 SCIENCE_TIMES_TEN = re.compile(
@@ -268,7 +269,7 @@ def grader_contract_findings(
         resource.path == RESEARCH_PROMPT_ONLY_FILE and resource_bytes(resource).strip()
         for resource in task.resources.oracle
     ):
-        findings.append(QualityFinding("research_checklist_needs_prompt_only_control", RESEARCH_PROMPT_ONLY_FILE))
+        findings.append(QualityFinding(RESEARCH_PROMPT_ONLY_REQUIRED, RESEARCH_PROMPT_ONLY_FILE))
     if profile is QualityProfile.SCIENCE_SCALAR and isinstance(task.grader, VerifyitGrader):
         spec = verifyit_spec(task.grader)
         if isinstance(spec, MathSpec):

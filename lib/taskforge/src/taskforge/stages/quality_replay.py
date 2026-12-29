@@ -55,7 +55,7 @@ from taskforge.stages.quality import (
     visible_text,
     words,
 )
-from taskforge.stages.quality_contract import RESEARCH_PROMPT_ONLY_FILE, uses_script
+from taskforge.stages.quality_contract import RESEARCH_PROMPT_ONLY_FILE, RESEARCH_PROMPT_ONLY_REQUIRED, uses_script
 
 NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
 CONSTANT_REPLY = "No answer available."
@@ -368,7 +368,7 @@ async def replay_grader(
         ):
             required_probes.update((JUDGE_HEDGE, JUDGE_RETRACTION))
     if profile is QualityProfile.RESEARCH_CHECKLIST and RESEARCH_PROMPT_ONLY not in probe_names:
-        finding = QualityFinding("research_checklist_needs_prompt_only_control", RESEARCH_PROMPT_ONLY_FILE)
+        finding = QualityFinding(RESEARCH_PROMPT_ONLY_REQUIRED, RESEARCH_PROMPT_ONLY_FILE)
         return checked(QualityCheck.GRADER_REPLAY, (finding,)), observations
     if required_probes - probe_names:
         observations += (
