@@ -1229,6 +1229,7 @@ def create_api(services: AppletServices) -> FastAPI:
                     "previous_load_id": v2_load["previous_load_id"],
                     "main_commit_sha": v2_load["main_commit_sha"],
                     "available_sources": v2_load["available_sources"],
+                    "drifted_sources": v2_load["drifted_sources"],
                     "pending_sources": v2_load["pending_sources"],
                     "excluded_sources": v2_load["excluded_sources"],
                     "deprecated_sources": v2_load["deprecated_sources"],
@@ -1257,6 +1258,7 @@ def create_api(services: AppletServices) -> FastAPI:
                 "load_id": v2_load["load_id"],
                 "status_counts": {
                     "Available": v2_load["available_sources"],
+                    "Drifted": v2_load["drifted_sources"],
                     "Pending": v2_load["pending_sources"],
                     "Excluded": v2_load["excluded_sources"],
                     "Deprecated": v2_load["deprecated_sources"],

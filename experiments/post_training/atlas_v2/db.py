@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
-from finestore.rl.status_taxonomy import ExclusionReason
+from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES, ExclusionReason
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -99,7 +99,7 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column(
             "status",
             Text,
-            CheckConstraint("status IN ('Pending', 'Available', 'Excluded', 'Deprecated', 'Removed')"),
+            CheckConstraint("status IN ('Pending', 'Available', 'Drifted', 'Excluded', 'Deprecated', 'Removed')"),
             nullable=False,
         ),
         Column("exclusion_reason", Text),
@@ -119,6 +119,7 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("final_tasks_sha256", Text),
         Column("final_task_count", Integer),
         Column("commit_receipt_id", String(36)),
+        Column("drift_json", Text),
         Column("updated_at", Text, nullable=False),
     )
 
@@ -204,6 +205,7 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("pending_sources", Integer, nullable=False),
         Column("excluded_sources", Integer, nullable=False),
         Column("deprecated_sources", Integer, nullable=False, default=0),
+        Column("drifted_sources", Integer, nullable=False, default=0),
         Column("total_tasks", Integer, nullable=False),
         Column("open_action_items_json", Text, nullable=False, default="[]"),
         Column("created_at", Text, nullable=False),
@@ -233,6 +235,7 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("qc_issue_rate", Float),
         Column("qc_panel_uri", Text),
         Column("qc_panel_sha256", Text),
+        Column("drift_json", Text),
     )
 
     release_receipts = Table(
@@ -1324,8 +1327,9 @@ class _SqlAtlasTx:
             "pending_sources": sum(source.status == SourceStatus.PENDING for source in sources),
             "excluded_sources": sum(source.status == SourceStatus.EXCLUDED for source in sources),
             "deprecated_sources": sum(source.status == SourceStatus.DEPRECATED for source in sources),
+            "drifted_sources": sum(source.status == SourceStatus.DRIFTED for source in sources),
             "total_tasks": sum(
-                source.final_task_count or 0 for source in sources if source.status == SourceStatus.AVAILABLE
+                source.final_task_count or 0 for source in sources if source.status in USABLE_SOURCE_STATUSES
             ),
         }
         self._conn.execute(
