@@ -313,6 +313,7 @@ def run_worker(
                 endpoint=endpoint,
                 backend=backend,
                 claimant=claimant,
+                accept_observed_egress=arguments.accept_observed_egress,
                 report_pending_trials=sandbox_demand.report if sandbox_demand else None,
             )
         finally:
@@ -362,6 +363,9 @@ def main() -> None:
     parser.add_argument("--source-pin", action="append", nargs=3, default=[], metavar=("SOURCE", "REVISION", "PREFIX"))
     parser.add_argument("--coverage-receipt", help="A plan-bound receipt of fully covered shards by teacher.")
     parser.add_argument("--route-stop-marker", help="Drain this route after its handoff marker is published.")
+    parser.add_argument(
+        "--accept-observed-egress", action="store_true", help="Audit Daytona egress and allow a measured OPEN guest."
+    )
     parser.add_argument("--pi-bundle", help="Prebuilt Pi bundle URI ending in <install-key>/<sha256>.tar.gz.")
     parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this root.")
     parser.add_argument(

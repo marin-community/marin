@@ -80,6 +80,7 @@ from shellbox.machine import (
     MachineTerminated,
     NetworkPolicy,
 )
+from shellbox.network_observation import capture_network_observations
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
@@ -1086,8 +1087,10 @@ async def _score_rollout(
     # request's content, that grade stands.
     graded_after_rejection = False
     verifier_ran = True
+    attempt_id = f"{attempt.dataset}/{attempt.task_id}/{attempt.trial}/{attempt.retry}"
     try:
-        result = await engine.run_task(spec, policy_model)
+        with capture_network_observations(attempt_id) as network_observations:
+            result = await engine.run_task(spec, policy_model)
         rollout, grade = result.rollout, result.grade
         if isinstance(task.grader, NoGrader):
             # A task that declares no grader has nothing to score: its rollout is complete when the harness ends.
@@ -1157,6 +1160,7 @@ async def _score_rollout(
         "grade": dataclasses.asdict(grade),
         "conversations": [dataclasses.asdict(conversation) for conversation in rollout.conversations],
         "rollout_metrics": rollout.metrics,
+        "sandbox_network": [dataclasses.asdict(observation) for observation in network_observations],
         "stop_reason": rollout.stop_reason,
         "failure": rollout.failure.model_dump(mode="json") if rollout.failure else None,
         "failure_evidence": failure_evidence,

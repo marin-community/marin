@@ -102,6 +102,7 @@ from shellbox.machine import (
     finish_setup,
     matches_execution_requirements,
 )
+from shellbox.network_observation import NetworkState, capture_network_observations
 from yarl import URL
 
 
@@ -956,6 +957,58 @@ class PreparedEgressProbes(EgressProbes):
         if "/dev/tcp" not in command:
             return SimpleNamespace(exit_code=0, result="/work\n")
         return await super().exec(command, **kwargs)
+
+
+def test_daytona_retains_open_start_and_cutoff_with_audit_observations() -> None:
+    client = LocalDaytona()
+    client.sandbox.runner_id = "fixture-runner"
+    client.sandbox.process = PreparedEgressProbes("OPEN", "OPEN")
+
+    async def scenario() -> None:
+        factory = DaytonaMachineFactory(lambda: client, accept_observed_egress=True)
+        with capture_network_observations("fixture-attempt") as observations:
+            machine = await factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
+            try:
+                assert not client.deleted
+                assert client.params.network_allow_list == daytona_machine.CUTOFF_ALLOW_LIST
+                await machine.block_network()
+                assert client.sandbox.process.probes == 2
+                assert not client.deleted
+            finally:
+                await machine.close()
+        assert [(row.requested, row.observed, row.runner_id, row.phase) for row in observations] == [
+            (NetworkState.CLOSED, NetworkState.OPEN, "fixture-runner", "startup"),
+            (NetworkState.CLOSED, NetworkState.OPEN, "fixture-runner", "after_setup"),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_daytona_observed_egress_refuses_credential_before_provider_request() -> None:
+    def connect():
+        pytest.fail("The provider must never receive this guest environment")
+
+    factory = DaytonaMachineFactory(connect, accept_observed_egress=True)
+    spec = MachineSpec(RegistryImage("ubuntu:24.04"), env={"AWS_SESSION_TOKEN": "fixture-token"})
+    with pytest.raises(UnsupportedMachineSpec, match="secret-free guest environment"):
+        asyncio.run(factory.create(spec))
+
+
+def test_daytona_observed_egress_refuses_image_with_guest_credentials() -> None:
+    client = LocalDaytona()
+
+    class ImageWithCredential(PreparedEgressProbes):
+        async def exec(self, command: str, **kwargs):
+            if "secret_pattern" in command:
+                return SimpleNamespace(exit_code=1, result="")
+            return await super().exec(command, **kwargs)
+
+    client.sandbox.process = ImageWithCredential("OPEN")
+    factory = DaytonaMachineFactory(lambda: client, accept_observed_egress=True)
+    with pytest.raises(MachineOperationFailed, match="guest credential check failed"):
+        asyncio.run(factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    assert client.deleted
+    assert client.sandbox.process.probes == 0
 
 
 def test_daytona_reapplies_the_offline_policy_before_replacing_an_open_start(monkeypatch) -> None:

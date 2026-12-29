@@ -393,7 +393,17 @@ def test_a_rollout_row_measures_the_attempt(tmp_path):
         "completion_tokens": 340,
         "stop_reason": "stop",
     }
+    network = [
+        {
+            "requested": "closed",
+            "observed": "open",
+            "runner_id": "fixture-runner",
+            "sandbox_id": "fixture-sandbox",
+            "phase": "startup",
+        }
+    ]
     raw = {
+        "sandbox_network": network,
         "task": {"labels": {"declared_disk_gb": "32", "applied_disk_gb": "10"}},
         "conversations": [
             {
@@ -411,6 +421,9 @@ def test_a_rollout_row_measures_the_attempt(tmp_path):
 
     assert (row["prompt_tokens"], row["completion_tokens"], row["turns"]) == (120, 340, 2)
     assert row["wall_seconds"] == 12.5
+    path = str(tmp_path / "rollouts.parquet")
+    shards.write_rollout_parquet(path, [row])
+    assert shards.merge_rollout_rows(path, [])[0]["sandbox_network"] == network
     assert (row["error_class"], row["outcome"]) == (None, "graded")
     assert (row["declared_disk_gb"], row["applied_disk_gb"]) == (32, 10)
     assert json.loads(row["transcript"])[1] == {"role": "assistant", "content": "hello"}

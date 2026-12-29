@@ -1387,7 +1387,8 @@ def run_pass(
     rl_closed = not rl_enabled or r13_draining or (shared / HANDOFF_RL_FILE).exists()
     eligible = tuple(account for account in accounts if account is not Account.RL or not rl_closed)
     discard_root = directory / "offline-discards"
-    discards = offline_discards(log, now, discard_root)
+    accept_observed_egress = feeder.get("accept_observed_egress", False)
+    discards = DiscardSummary({}, Counter(), {}) if accept_observed_egress else offline_discards(log, now, discard_root)
     out_root = feeder["out_root"]
     all_routes = tuple(Route(**entry) for entry in feeder["routes"])
     jobs = active_streams(client, all_routes, parent)
@@ -1543,6 +1544,7 @@ def run_pass(
                     "release_prefix": runway.release_prefix,
                     "canonical_shards": runway.canonical_shards,
                     "discard_receipt_root": str(discard_root),
+                    "accept_observed_egress": accept_observed_egress,
                 },
                 runway.sources,
                 str(handoff_marker) if route.handoff else None,

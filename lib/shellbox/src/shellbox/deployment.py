@@ -39,6 +39,7 @@ class _DaytonaOptions(BaseModel):
     create_timeout: float | None = None
     output_collection_timeout: float | None = None
     network_policy: dict[str, str] | None = None
+    accept_observed_egress: bool = False
     labels: dict[str, str] | None = None
 
     def credential_name(self) -> str | None:
@@ -149,6 +150,7 @@ def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> Machi
     return DaytonaMachineFactory(
         client_factory=cast(Callable[[], AsyncDaytona] | None, client_factory),
         image_build=DaytonaImageBuild(settings.image_build),
+        accept_observed_egress=settings.accept_observed_egress,
         ttl_minutes=DEFAULT_SANDBOX_TTL_MINUTES if settings.ttl_minutes is None else settings.ttl_minutes,
         network_policy=(
             DaytonaNetworkPolicy.from_config(settings.network_policy) if settings.network_policy is not None else None

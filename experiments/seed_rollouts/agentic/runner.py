@@ -355,6 +355,7 @@ def run_one(
     rollout_parquet: str,
     endpoint: str,
     backend: str = "daytona",
+    accept_observed_egress: bool = False,
     claimant: str | None = None,
     report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
@@ -397,16 +398,19 @@ def run_one(
             )
         )
         deployment_config = config.deployment
-        if claimant and backend == "daytona":
+        if backend == "daytona" and (claimant or accept_observed_egress):
+            if accept_observed_egress and config.task_secrets:
+                raise ValueError("Observed Daytona egress requires a secret-free task configuration")
             daytona = deployment_config.options[Backend.DAYTONA]
+            if claimant:
+                daytona = {**daytona, "labels": {SANDBOX_CLAIMANT_LABEL: sandbox_claimant_id(claimant)}}
+            if accept_observed_egress:
+                daytona = {**daytona, "accept_observed_egress": True}
             deployment_config = deployment_config.model_copy(
                 update={
                     "options": {
                         **deployment_config.options,
-                        Backend.DAYTONA: {
-                            **daytona,
-                            "labels": {SANDBOX_CLAIMANT_LABEL: sandbox_claimant_id(claimant)},
-                        },
+                        Backend.DAYTONA: daytona,
                     }
                 }
             )
@@ -602,6 +606,7 @@ def run_shard_row(
     out_root: str,
     endpoint: str,
     backend: str = "daytona",
+    accept_observed_egress: bool = False,
     claimant: str | None = None,
     report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
@@ -634,6 +639,7 @@ def run_shard_row(
         rollout_parquet=f"{root}/rollouts/{shard.shard_id}.parquet",
         endpoint=endpoint,
         backend=backend,
+        accept_observed_egress=accept_observed_egress,
         claimant=claimant,
         report_pending_trials=report_pending_trials,
     )

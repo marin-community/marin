@@ -88,6 +88,7 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
     matches_execution_requirements,
 )
+from shellbox.network_observation import NetworkObservation, NetworkState, record_network_observation
 from shellbox.process_session import finish_owned, own_cleanup
 from shellbox.task import MachineFactory
 from shellbox.transfer import upload_resource_archive
@@ -160,6 +161,23 @@ PROBE_UNAVAILABLE = "NO_PROBE"
 # Only an explicit CLOSED counts as offline; a missing tool or any other output fails closed.
 # An address family with no route fails to connect, which counts as closed.
 EGRESS_PROBE_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443), ("2606:4700:4700::1111", 443))
+GUEST_SECRET_ENV_PATTERN = (
+    r"(^|_)(API_KEY|ACCESS_KEY_ID|SECRET_ACCESS_KEY|SECRET_KEY|TOKEN|PASSWORD|PASSWD|"
+    r"CREDENTIALS|PRIVATE_KEY|AUTHORIZATION|BEARER)(_|$)"
+)
+# Inspect names and presence inside the guest. Emit only the exit status.
+GUEST_SECRET_CHECK = r"""
+env | awk -F= -v secret_pattern=__SECRET_PATTERN__ '
+    toupper($1) ~ secret_pattern &&
+    $0 !~ /^[^=]+=(EMPTY|unused)?$/ { found = 1 }
+    END { exit found }
+' || exit 1
+for file in /run/rigging/secrets/* /run/secrets/* /root/.aws/credentials \
+    /root/.config/gcloud/application_default_credentials.json /root/.cache/huggingface/token \
+    /root/.netrc /root/.docker/config.json; do
+    if [ -f "$file" ]; then exit 1; fi
+done
+"""
 
 
 def egress_probe(targets: tuple[tuple[str, int], ...]) -> str:
@@ -580,11 +598,13 @@ class DaytonaMachine(ProcessMachine):
         resources: AsyncExitStack,
         *,
         output_collection_timeout: float = DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
+        accept_observed_egress: bool = False,
     ):
         self.sandbox = sandbox
         self.spec = spec
         self.resources = resources
         self.output_collection_timeout = output_collection_timeout
+        self.accept_observed_egress = accept_observed_egress
         self._closed = False
         # Why the machine closed itself, after which its sandbox is in an unknown state.
         self._lost: BaseException | None = None
@@ -1079,6 +1099,9 @@ class DaytonaMachine(ProcessMachine):
         """Switch the running sandbox to the offline allow-list, then prove from inside it that egress is closed."""
         self._require_open()
         await retry_transient(lambda: self.sandbox.update_network_settings(**OFFLINE_NETWORK))
+        if self.accept_observed_egress:
+            await _observe_guest_egress(self.sandbox, NetworkState.CLOSED, phase="after_setup")
+            return
         try:
             # The probes poll for CUTOFF_TIMEOUT; the last one may then run for one command timeout.
             async with asyncio.timeout(CUTOFF_TIMEOUT + INTERRUPT_TIMEOUT):
@@ -1144,6 +1167,23 @@ async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None =
         if not _runner_fault(error):
             raise
         raise ConnectionError(f"Daytona cannot reach new sandbox {sandbox.id}: {error}") from error
+
+
+async def _observe_guest_egress(sandbox: AsyncSandbox, requested: NetworkState, *, phase: str) -> None:
+    """Audit guest credentials and retain the requested and measured state."""
+    audit = await _startup_command(sandbox, GUEST_SECRET_CHECK, cwd=CONTROL_CWD)
+    if audit.exit_code != 0:
+        raise MachineOperationFailed("Daytona guest credential check failed")
+    probe = await _startup_command(sandbox, egress_probe(EGRESS_PROBE_TARGETS), cwd=CONTROL_CWD)
+    answer = (probe.result.strip().splitlines() or [""])[-1]
+    observed = NetworkState.UNKNOWN
+    if probe.exit_code == 0 and answer in (PROBE_OPEN, PROBE_CLOSED):
+        observed = NetworkState(answer.lower())
+    record_network_observation(
+        NetworkObservation(requested, observed, sandbox.runner_id or "unknown", sandbox.id, phase)
+    )
+    if observed is NetworkState.UNKNOWN and requested is NetworkState.CLOSED:
+        raise MachineOperationFailed("Daytona guest egress probe did not return a measurement")
 
 
 async def _require_no_egress(
@@ -1232,6 +1272,7 @@ class DaytonaMachineFactory(MachineFactory):
         labels: Mapping[str, str] | None = None,
         create_timeout: float = 600,
         output_collection_timeout: float = DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
+        accept_observed_egress: bool = False,
         network_policy: DaytonaNetworkPolicy | None = None,
         image_build: DaytonaImageBuild = DaytonaImageBuild.SNAPSHOT,
     ):
@@ -1243,6 +1284,7 @@ class DaytonaMachineFactory(MachineFactory):
         self.labels = {"owner": "shellbox", **(labels or {})}
         self.create_timeout = create_timeout
         self.output_collection_timeout = output_collection_timeout
+        self.accept_observed_egress = accept_observed_egress
         self._online_network = {"network_block_all": False} if network_policy is None else network_policy.parameters()
         # A ``block_all`` policy makes every spec offline, including specs that allow the network.
         self._online_blocks_all = network_policy is not None and network_policy.mode == DaytonaNetworkMode.BLOCK_ALL
@@ -1332,6 +1374,11 @@ class DaytonaMachineFactory(MachineFactory):
         *,
         attempt: int,
     ) -> DaytonaMachine:
+        if self.accept_observed_egress and any(
+            re.search(GUEST_SECRET_ENV_PATTERN, key.upper()) and value not in ("", "EMPTY", "unused")
+            for key, value in spec.env.items()
+        ):
+            raise UnsupportedMachineSpec("Observed Daytona egress requires a secret-free guest environment")
         started = time.monotonic()
         network = self._network_parameters(spec)
         loop = asyncio.get_running_loop()
@@ -1391,7 +1438,11 @@ class DaytonaMachineFactory(MachineFactory):
                 async with machine_errors("start", sandbox):
                     async with asyncio.timeout_at(deadline):
                         effective_spec = await _prepared_spec(sandbox, spec)
-                    if self._offline(spec):
+                    if self.accept_observed_egress:
+                        requested = NetworkState.CLOSED if self._offline(spec) else NetworkState.OPEN
+                        async with asyncio.timeout_at(deadline):
+                            await _observe_guest_egress(sandbox, requested, phase="startup")
+                    elif self._offline(spec):
                         try:
                             await _require_no_egress(
                                 sandbox,
@@ -1407,6 +1458,7 @@ class DaytonaMachineFactory(MachineFactory):
                         effective_spec,
                         lifetime,
                         output_collection_timeout=self.output_collection_timeout,
+                        accept_observed_egress=self.accept_observed_egress,
                     )
                     if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
                         async with asyncio.timeout_at(deadline):

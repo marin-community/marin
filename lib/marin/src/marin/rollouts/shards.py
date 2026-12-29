@@ -159,6 +159,12 @@ ROLLOUT_COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
     ("harness", pa.string()),
     ("environment_spec", pa.string()),
     ("sandbox_org", pa.string()),
+    (
+        "sandbox_network",
+        pa.list_(
+            pa.struct([(field, pa.string()) for field in ("requested", "observed", "runner_id", "sandbox_id", "phase")])
+        ),
+    ),
     ("transcript", pa.string()),
     ("stop_reason", pa.string()),
     ("prompt_tokens", pa.int64()),
@@ -708,6 +714,7 @@ def rollout_row(
         "harness": shard.harness,
         "environment_spec": row["ENVIRONMENT"] or None,
         "sandbox_org": shard.sandbox_org,
+        "sandbox_network": raw.get("sandbox_network"),
         "transcript": _transcript(raw),
         "stop_reason": raw.get("stop_reason") or attempt.get("stop_reason"),
         "prompt_tokens": attempt.get("prompt_tokens"),
