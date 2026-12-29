@@ -13,7 +13,7 @@ from iris.rpc.proto_display import priority_band_value
 from marin.evaluation.hardware import Platform
 from marin.evaluation.model_config import ModelConfig, ResourceHint, load_model_config
 from marin.evaluation.runner import wait_and_report
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
 from experiments.evaluation.evals import evaluation_for
@@ -57,15 +57,15 @@ def evaluation_model(
     if checkpoint == "start":
         step = LCE_START_STEP
         location = model_location or prefix_join(regional_prefix, f"models/{HF_MODEL.replace('/', '--')}--{HF_REVISION}")
-        identity = HF_REVISION
+        identity = model_location or HF_REVISION
     else:
-        # The trainer exports its last update as step-{steps - 1}; a sealed run names the update it
-        # actually reached. Both forms agree on the export they serve.
+        # The trainer exports its last update as step-{steps - 1}, so the default serves step 999;
+        # a sealed run passes the update it reached (916) and is served as that export.
         export_step = trained_steps if trained_steps is not None else LCE_STEPS - 1
         step = LCE_START_STEP + export_step
         export = f"hf/step-{export_step}"
-        location = model_location or prefix_join(regional_prefix, f"{LCE_RUN_NAME}/{LCE_RUN_VERSION}/{export}")
-        identity = f"{LCE_RUN_NAME}@{LCE_RUN_VERSION}:{export}"
+        location = model_location or str(StoragePath.parse(regional_prefix) / LCE_RUN_NAME / LCE_RUN_VERSION / export)
+        identity = model_location or f"{LCE_RUN_NAME}@{LCE_RUN_VERSION}:{export}"
 
     model = load_model_config(MODEL_CATALOG_DIR / "open-athena/Marin-Snowball-67B-A2B-v0.1.yaml")
     return replace(

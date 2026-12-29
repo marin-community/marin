@@ -326,16 +326,15 @@ def _scheme_of(ref: str) -> str:
     return "unknown"
 
 
-def resolve_optional_secret_spec(spec: str | Sequence[str]) -> ResolvedSecret | None:
-    """Resolve an ordered secret path, first PRESENT source wins, or return None if all are absent.
+def resolve_optional_secret_spec(spec: SecretSpec) -> ResolvedSecret | None:
+    """Resolve a normalized ordered secret spec, or return None if every source is absent.
 
     An absent source (unset env / missing file / NOT_FOUND) skips to the next.
     `None` means no source held the credential, so a caller with an optional
     credential can carry on. A configured-but-erroring source still raises, so an
     optional credential never masks denied IAM or an unreadable mount.
     """
-    refs = as_secret_spec(spec)
-    for ref in refs:
+    for ref in spec:
         value = _fetch(ref)  # None ⇒ ABSENT (next); raise ⇒ FAILED (propagate)
         if value is not None:
             logger.info("resolved a secret from a %s source", _scheme_of(ref))

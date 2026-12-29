@@ -624,10 +624,10 @@ def resolved_evaluation_secrets(secret_env: Mapping[str, SecretSpec]) -> dict[st
     """Read each declared credential by name, falling back to its ordered secret spec.
 
     An evaluation names credentials the job is expected to mount; a judge key is configured as a
-    spec such as ``secret:TOGETHER_API_KEY`` instead, which resolves through OpenBao or the
-    environment when the mount holds no file of that exact name. A credential no source holds is
-    left unset, so a step that never reads it cannot fail the batch; a source that is configured
-    but unreadable still raises rather than leaving the key silently empty.
+    spec such as ``secret:TOGETHER_API_KEY`` instead, which resolves through the mounted secret
+    bundle or the environment when the mount holds no file of that exact name. A credential no
+    source holds is left unset, so a step that never reads it cannot fail the batch; a source that
+    is configured but unreadable still raises rather than leaving the key silently empty.
     """
     values: dict[str, str] = {}
     for name, spec in secret_env.items():

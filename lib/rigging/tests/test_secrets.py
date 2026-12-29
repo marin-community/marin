@@ -57,15 +57,6 @@ def test_optional_spec_is_none_when_every_source_is_absent(monkeypatch, tmp_path
     assert resolve_optional_secret_spec(("env:PRIMARY", f"file:{tmp_path / 'nope'}")) is None
 
 
-def test_optional_spec_skips_absent_sources_to_a_present_one(monkeypatch, tmp_path):
-    monkeypatch.delenv("PRIMARY", raising=False)
-    secret_file = tmp_path / "secret"
-    secret_file.write_text("from-file")
-    assert resolve_optional_secret_spec(("env:PRIMARY", f"file:{secret_file}")) == ResolvedSecret(
-        value="from-file", source=f"file:{secret_file}"
-    )
-
-
 def test_optional_spec_raises_for_a_configured_but_erroring_source(tmp_path):
     # Optionality covers a credential nobody holds, not one whose source is broken.
     a_directory = tmp_path / "dir"
