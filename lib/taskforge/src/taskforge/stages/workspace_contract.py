@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import (
-    WORKSPACE_STATE_ROOTS,
+    FRESH_GRADER_WORKSPACE_ROOTS,
     ArtifactKind,
     GraderMachine,
     MissingArtifactPolicy,
@@ -41,7 +41,7 @@ def workspace_contract_findings(task: TaskSpec) -> tuple[QualityFinding, ...]:
     assert isinstance(spec, WorkspaceStateSpec)
     environment, placement = task.environment_requirements, grader.placement
     base = environment.working_directory
-    if base is None or base not in WORKSPACE_STATE_ROOTS:
+    if base is None or base not in FRESH_GRADER_WORKSPACE_ROOTS:
         return (QualityFinding("workspace_requires_explicit_root", "environment_requirements.working_directory"),)
     if (
         environment.network != NetworkPolicy.DENY
