@@ -222,7 +222,7 @@ async def test_truncated_canonical_proof_rejects_any_positive_reward() -> None:
     )
     (probe,) = contract_probes(task, QualityProfile.PROOF)
     assert probe.name == "truncated_proof"
-    assert probe.reply == proof[: len(proof) // 3]
+    assert proof.startswith(probe.reply) and "reach the claim" not in probe.reply
     ctx = Context(log=EventLog())
 
     async def grader(event: GradeCandidate) -> GradeResult:

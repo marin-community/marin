@@ -131,7 +131,7 @@ CONCISE_CORRECT = "concise_correct"
 def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
     math = isinstance(spec, MathSpec)
-    closed_judge = isinstance(spec, JudgeSpec) and profile is QualityProfile.CLOSED_FORM
+    closed_judge = isinstance(spec, JudgeSpec) and (profile is QualityProfile.CLOSED_FORM or spec.require_single_answer)
     proof_judge = isinstance(spec, JudgeSpec) and profile is QualityProfile.PROOF
     if not (uses_script(task) or math or closed_judge or proof_judge or profile is QualityProfile.PHYSICS):
         return ()
