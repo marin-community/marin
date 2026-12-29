@@ -97,8 +97,11 @@ BUG_COMMIT_RECORD = "swesmith-bug-commit"
 CONFIG_FILE = "config.json"
 VERIFIER_SCRIPT = "test.sh"
 FIX_PATCH = "/tmp/swesmith-fix.patch"
+"""The released mutation the gold control applies in reverse."""
 FIX_LOG = "/tmp/swesmith-fix.log"
-"""Where the gold control writes the released mutation it applies in reverse."""
+"""The apply output the gold control prints when the reverse patch fails."""
+SUBSET = "train"
+"""The one split both releases publish and every id here names."""
 JAVA_TEST_PATH = r"(^|/)(src/(test|it)|test|tests)/|Tests?\.java$"
 """The tracked files the release treats as Java tests, restored before the suite runs."""
 GO_TEST_PATH = r"_test\.go$"
@@ -448,7 +451,7 @@ def convert_go(row: RawRow, context: ConversionContext) -> TaskSpec | ImportReje
 def java_license_receipt() -> LicenseReceipt:
     """The SWE-smith project's MIT licence, which the card omits, at the release's upstream commit."""
     return LicenseReceipt(
-        source_id=source_identifier(SourceOrigin.SWE_BENCH, JAVA_DATASET, "train", None),
+        source_id=source_identifier(SourceOrigin.SWE_BENCH, JAVA_DATASET, SUBSET, None),
         dataset_id=JAVA_REPO,
         revision=JAVA_REVISION,
         resolved_at=RESOLVED_AT,
@@ -477,7 +480,7 @@ def java_license_receipt() -> LicenseReceipt:
 def go_license_receipt() -> LicenseReceipt:
     """The card's MIT declaration at the pinned revision."""
     return LicenseReceipt(
-        source_id=source_identifier(SourceOrigin.SWE_BENCH, GO_DATASET, "train", None),
+        source_id=source_identifier(SourceOrigin.SWE_BENCH, GO_DATASET, SUBSET, None),
         dataset_id=GO_REPO,
         revision=GO_REVISION,
         resolved_at=RESOLVED_AT,
@@ -516,7 +519,7 @@ def _source(
             upstream_dataset=dataset,
             upstream_name=f"SWE-smith {language.value} repository repairs",
             upstream_url=f"https://huggingface.co/datasets/{repo}/tree/{revision}",
-            subset="train",
+            subset=SUBSET,
             family=FAMILY,
             task_format=TaskFormat.TASKCOMPENDIUM,
             build_path="Per-repository release images with the source's own instance branches and test ids",
