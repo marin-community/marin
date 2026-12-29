@@ -22,7 +22,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 | `review-pr` | Independent security and correctness passes on every review, plus holistic design review | Only holistic analysis can reuse a trusted Loom overview. Posting requires an explicit request. |
 | `triage-pr` | Deciding whether a PR needs human review and requesting reviewers | Advisory; finding defects belongs to `review-pr`, and GitHub settings own merge enforcement |
 | `simplify-code` | Explicitly requested cleanup of a branch or diff | Review findings alone do not authorize edits; publication belongs to `manage-pr` |
-| `file-issue` | Deduplicating and filing an issue | Implementing an assigned issue belongs to `manage-pr` |
+| `file-issue` | Deduplicating and filing an issue | Benchmark proposals use `submit-eval`. Implementing an assigned issue belongs to `manage-pr` |
 | `use-echo` | Searching prior work and maintaining shared knowledge or incident records | Repository procedures belong in `OPS.md` or `docs/`; search alone does not require a write |
 | `echo-log` | Reading and appending the shared agent work log, one entry per milestone | Search, wiki notes, and incident records belong to `use-echo`; an entry links evidence and does not replace the PR, issue, or report |
 | `research-engineering` | Iterative design and data exploration, experiments, runnable research branches, notebooks, and promotion into Marin | Background research uses experiment records; domain skills own execution and `manage-pr` owns contribution PRs |
@@ -58,6 +58,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 |---|---|---|
 | `refresh-fork` | External fork refresh and validated adoption | Fork-specific references govern source promotion and release |
 | `add-dataset` | Dataset registration with verified schema and content mapping | Uses existing dataset builders; general graph design belongs to `write-pipeline` |
+| `submit-eval` | Preparing and filing a community benchmark proposal through the [issue form](../tutorials/add-evaluation.md#propose-a-benchmark) | Implementation and evaluation runs are separate. |
 | `add-eval` | Curated non-agentic benchmarks, including source pins, prompts, scorers, protocols, reference comparisons, and smoke runs | Follow the [evaluation task reference](../references/evaluation-tasks.md) for curated agent benchmarks. Judge audits belong to `audit-grader`. |
 | `document-eval-policy` | Public code-backed evaluation policy docs, baseline model cards, benchmark family cards, and release-time doc freezes under `docs/evaluations/` | Benchmark implementation belongs to `add-eval`; PR publication belongs to `manage-pr` |
 | `add-pallas-kernel` | Kernel implementation, reference parity, and requested tuning | Uses profiling evidence; does not own production deployment |

@@ -10,6 +10,12 @@ If you are new to Marin, ask for code review in the `#code-review` channel of
 the [Marin Discord](https://discord.gg/J9CTk7pqcM). If you are unable to join
 the Discord, tag a Marin maintainer in the issue or pull request.
 
+## Propose an evaluation
+
+[Submit a benchmark](https://github.com/marin-community/marin/issues/new?template=submit-eval.yml)
+or ask your agent to use `submit-eval`. You can propose a benchmark without
+implementing it. See [how review works](../tutorials/add-evaluation.md#propose-a-benchmark).
+
 ## AI-generated contributions
 
 We use coding agents ourselves and accept contributions made with them. We do
