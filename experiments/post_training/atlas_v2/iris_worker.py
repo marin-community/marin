@@ -44,6 +44,7 @@ from experiments.post_training.atlas_v2.adapters.s3_store import open_object_sto
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     DeclarationLicenseFetcher,
     convert_rl_data_source,
+    current_git_branch,
     current_git_sha,
     declaration_license_ids,
 )
@@ -100,6 +101,8 @@ class IrisWorkerReport:
     executed_stages: dict[str, list[str]]
     action_list: list[GroupedActionItem]
     action_list_text: str
+    spec_commit_sha: str | None = None
+    worker_branch: str | None = None
     report_uri: str | None = None
     report_sha256: str | None = None
 
@@ -108,6 +111,8 @@ class IrisWorkerReport:
             "run_id": self.run_id,
             "iris_job_id": self.iris_job_id,
             "stage_commit_sha": self.stage_commit_sha,
+            "spec_commit_sha": self.spec_commit_sha,
+            "worker_branch": self.worker_branch,
             "main_commit_sha": self.main_commit_sha,
             "sources_processed": self.sources_processed,
             "source_statuses": self.source_statuses,
@@ -126,6 +131,8 @@ def run_iris_ingest_worker(
     specs: Sequence[RLSource],
     stage_commit_sha: str,
     main_commit_sha: str,
+    spec_commit_sha: str | None = None,
+    worker_branch: str | None = None,
     iris_job_id: str | None = None,
     run_id: UUID | None = None,
     verb: RunVerb = RunVerb.INGEST,
@@ -143,6 +150,8 @@ def run_iris_ingest_worker(
         iris_job_id=iris_job_id,
         stage_commit_sha=stage_commit_sha,
         main_commit_sha=main_commit_sha,
+        spec_commit_sha=spec_commit_sha,
+        worker_branch=worker_branch,
         on_main=on_main,
         stop_after=stop_after,
     )
@@ -151,6 +160,8 @@ def run_iris_ingest_worker(
         run_id=str(batch.run_id),
         iris_job_id=iris_job_id,
         stage_commit_sha=stage_commit_sha,
+        spec_commit_sha=spec_commit_sha,
+        worker_branch=worker_branch,
         main_commit_sha=main_commit_sha,
         sources_processed=len(batch.outcomes),
         source_statuses={o.source_id: o.final_status.value for o in batch.outcomes},
@@ -164,6 +175,8 @@ def run_iris_ingest_worker(
             run_id=report.run_id,
             iris_job_id=report.iris_job_id,
             stage_commit_sha=report.stage_commit_sha,
+            spec_commit_sha=report.spec_commit_sha,
+            worker_branch=report.worker_branch,
             main_commit_sha=report.main_commit_sha,
             sources_processed=report.sources_processed,
             source_statuses=report.source_statuses,
@@ -228,6 +241,11 @@ class NoopQcJudge:
 @click.option("--llm-model", default="gpt-5-mini", show_default=True, help="Pinned model ID for triage & QC judges.")
 @click.option("--daytona-api-key", default=None, help=f"Daytona API key (defaults to {DAYTONA_KEY_ENV}).")
 @click.option(
+    "--spec-commit-sha",
+    default=None,
+    help="Git ref/SHA the RLSource definitions were synced from (defaults to origin/main in production).",
+)
+@click.option(
     "--dry-run",
     is_flag=True,
     default=False,
@@ -246,6 +264,7 @@ def main(
     llm_api_key: str | None,
     llm_model: str,
     daytona_api_key: str | None,
+    spec_commit_sha: str | None,
     dry_run: bool,
 ) -> None:
     """Execute an Atlas v2 ingestion batch inside an Iris worker (or local --dry-run)."""
@@ -264,15 +283,24 @@ def main(
         if unsupported:
             raise click.UsageError(f"Production ingestion requires a task-curation recipe for {unsupported}")
 
-    git_sha = current_git_sha()
-    main_git_sha = git_sha
+    worker_sha = current_git_sha()
+    worker_branch = current_git_branch()
+    main_git_sha = worker_sha
+    resolved_spec_sha = worker_sha
     if not dry_run:
         try:
             main_git_sha = current_git_sha(ref="refs/remotes/origin/main")
         except subprocess.CalledProcessError as error:
             raise click.UsageError("Production iris-worker requires a checkout with origin/main available") from error
-        if not git_is_ancestor(git_sha, main_git_sha):
-            raise click.UsageError(f"Production iris-worker requires HEAD ({git_sha[:10]}) to be on origin/main")
+        try:
+            resolved_spec_sha = current_git_sha(ref=spec_commit_sha) if spec_commit_sha else main_git_sha
+        except subprocess.CalledProcessError as error:
+            raise click.UsageError(f"Unknown --spec-commit-sha ref: {spec_commit_sha!r}") from error
+        if not git_is_ancestor(resolved_spec_sha, main_git_sha):
+            raise click.UsageError(
+                f"Production iris-worker requires spec commit ({resolved_spec_sha[:10]}) "
+                f"to be an ancestor of origin/main ({main_git_sha[:10]})"
+            )
         if not decon_keys_path:
             raise click.UsageError("Production iris-worker requires --decon-keys-path")
 
@@ -335,7 +363,7 @@ def main(
             return ShellboxContext((ShellSimMachineFactory(), daytona_factory, LocalMachineFactory()))
 
         open_control_machines = control_context
-    specs = [convert_rl_data_source(selected_raw[sid], spec_commit_sha=git_sha) for sid in source_ids]
+    specs = [convert_rl_data_source(selected_raw[sid], spec_commit_sha=resolved_spec_sha) for sid in source_ids]
     licenses_by_repo = {spec.upstream.repo: declaration_license_ids(selected_raw[spec.source_id]) for spec in specs}
 
     db = open_atlas_db(dsn)
@@ -370,7 +398,9 @@ def main(
         db=db,
         deps=deps,
         specs=specs,
-        stage_commit_sha=git_sha,
+        stage_commit_sha=worker_sha,
+        spec_commit_sha=resolved_spec_sha,
+        worker_branch=worker_branch,
         main_commit_sha=main_git_sha,
         iris_job_id=effective_iris_job_id,
         on_main=not dry_run,

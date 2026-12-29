@@ -17,6 +17,7 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     RunContext,
     RunVerb,
+    SourceDrift,
     SourceInfraBlock,
     SourceStatus,
     StageName,
@@ -103,6 +104,7 @@ class SourceRunOutcome:
     executed_stages: list[StageName]
     receipts: dict[StageName, StageReceipt]
     infra_block: SourceInfraBlock | None = None
+    source_drift: SourceDrift | None = None
 
 
 @dataclass(frozen=True)
@@ -315,7 +317,13 @@ def run_source_pipeline(
     on_main: bool = True,
     stop_after: StageName = StageName.COMMIT_DB,
 ) -> SourceRunOutcome:
-    """Run the unified single-loop pipeline for one source from its earliest missing valid stage."""
+    """Run the unified single-loop pipeline for one source from its earliest missing valid stage.
+
+    A declaration change revokes every receipt from the source's recorded drift entry stage
+    onward, so the loop resumes no later than that stage even when a retained receipt
+    survives there; a successful commit_db promotes a ``Drifted`` source back to
+    ``Available``.
+    """
     ctx = RunContext(
         run_id=run_id or uuid4(),
         iris_job_id=iris_job_id,
@@ -362,6 +370,7 @@ def run_source_pipeline(
         executed_stages=executed,
         receipts=db.get_valid_receipts(source.source_id),
         infra_block=infra_block,
+        source_drift=reg.source_drift if reg is not None else None,
     )
 
 
@@ -375,12 +384,20 @@ def run_batch_pipeline(
     iris_job_id: str | None = None,
     stage_commit_sha: str,
     main_commit_sha: str,
+    spec_commit_sha: str | None = None,
+    worker_branch: str | None = None,
     on_main: bool = True,
     stop_after: StageName = StageName.COMMIT_DB,
 ) -> BatchRunOutcome:
     """Execute Stage 0 spec_sync + unified per-source loop + end-of-run Infra Action List."""
     effective_run_id = run_id or uuid4()
-    revocations = run_spec_sync(db=db, specs=specs, git_commit_sha=stage_commit_sha, on_main=on_main)
+    db.set_worker_branch(worker_branch)
+    revocations = run_spec_sync(
+        db=db,
+        specs=specs,
+        git_commit_sha=spec_commit_sha or stage_commit_sha,
+        on_main=on_main,
+    )
 
     outcomes = [
         run_source_pipeline(
