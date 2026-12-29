@@ -26,7 +26,6 @@ from experiments.post_training.atlas_v2.runner import (
     run_release_pipeline,
 )
 from experiments.post_training.atlas_v2.stages.convert import ConversionResult
-from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
     FakeApiProber,
@@ -35,6 +34,7 @@ from tests.post_training.atlas_v2.support import (
     FakeQcJudge,
     FakeRuntimeRunner,
     FakeTriageJudge,
+    infra_failure_runner,
     make_per_source_deps,
     make_release_deps,
     make_source,
@@ -118,17 +118,7 @@ def test_runtime_check_infra_triage_holds_pending_and_auto_resumes_without_revok
     source = make_source(source_id="demo/infra-hold", repo="demo/infra-hold")
 
     # First run: infra failure occurs -> LLM triage classifies as infra_or_non_source.
-    failing_runner = FakeRuntimeRunner(
-        failures=[
-            ControlFailure(
-                task_id="t1",
-                control_kind="infra",
-                reward=None,
-                exit_code=137,
-                stderr="No space left on device",
-            )
-        ]
-    )
+    failing_runner = infra_failure_runner()
     infra_judge = FakeTriageJudge(
         default_classification=TriageClassification.INFRA_OR_NON_SOURCE,
         signature="daytona_disk_limit",
