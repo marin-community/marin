@@ -149,6 +149,46 @@ claims and no population or receipt.
 A source the decision registry has not registered yet publishes no row here: no
 card license or population is established for it, so there is nothing to review.
 
+### SFT content QC and PII findings
+
+An SFT source has no grader and no oracle, so its content review checks the
+conversations themselves: coherence, formatting and truncation, refusals and
+leakage, synthetic slop, and turn-structure integrity. The reviewer is one pinned
+`verifyit.spec.JudgeSpec` answering a JSON verdict of `good`, `some_issues`, `bad`
+or `unknown` per conversation, and the receipt's `qc` record names it by its
+stable id, so editing the rubric mints a new id and a stored record that cites the
+old one no longer resolves.
+
+The panel is the fixed floor over the retained population: when a source holds at
+least 100 conversations the review reads 100 of them (`basis=sample_floor`),
+otherwise it reads all of them. The record states how many conversations it
+reviewed, how many it could not conclude on, and the issue count, with one finding
+per non-good conversation and the reviewer's note. A review that concludes on
+fewer than 95% of the panel produces no record, so a published record always
+states a conclusive verdict, and the verdict follows the same boundaries as a
+sampled task grade. The Atlas loader refuses a receipt whose record is incomplete,
+cites an undefined reviewer, or describes a panel the receipt's scan did not read.
+
+The receipt's `pii_scan` is a deterministic pass over that same panel for emails,
+phone numbers, API keys and tokens, private-key headers and SSN-shaped strings.
+Each hit names its kind, the conversation and message index, and how many matches
+it holds; it never repeats the matched text. A hit is a finding, never a block:
+QC reports a source and never holds or excludes one, so a source with hits stays
+Available and its review verdict is unchanged. A receipt written before the scan
+or the review existed reports neither.
+
+### SFT curriculum panel
+
+Curriculum classification reads a deterministic sample of each source rather than
+every conversation: 2,000 conversations per source, or the whole source when it
+holds fewer. The sample is the head of one seeded ordering — the same sampler the
+task curriculum pipeline uses — and the receipt's `curriculum_sample` states
+`population_size`, `sample_size`, `seed` and the digest of the sampled
+conversations, so a reader can rebuild exactly the panel the classifier read
+([Task curriculum](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curriculum/README.md)).
+The content-QC panel is the first 100 conversations of that same ordering, so both
+panels rest on one sample basis.
+
 ## Collapsed duplicate sources
 
 Atlas lists one top-level row per source. When one source already holds another's tasks,

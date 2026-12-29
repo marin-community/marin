@@ -98,7 +98,10 @@ a fingerprint change alone does not schedule a fresh build of a fixed version.
 A registered variant's preparation writes a `SftPreparationReceipt`, whose
 `mixing_stats` summary lets a mixture weigh the source from the receipt instead of
 re-measuring it; [Atlas](rl-data-atlas.md#sft-mixing-summary) documents the
-measurements.
+measurements. The same receipt states the content-QC review and PII findings
+([Atlas](rl-data-atlas.md#sft-content-qc-and-pii-findings)) and the seeded
+2,000-conversation curriculum panel
+([Atlas](rl-data-atlas.md#sft-curriculum-panel)).
 
 ## Mix
 

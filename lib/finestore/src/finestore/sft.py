@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from finestore.rl.curation import ContentEvidenceReference as SftEvidenceReference
 from finestore.rl.curation import DeconReceiptStatus
 from finestore.schema import SHA256_PATTERN
+from finestore.sft_qc import SftPiiScan, SftQcRecord
 
 Sha256 = Annotated[str, Field(pattern=SHA256_PATTERN)]
 
@@ -127,6 +128,25 @@ class SftMixingStats(SftRecord):
         return self
 
 
+SFT_CURRICULUM_SAMPLE_SIZE = 2000
+"""The conversation floor a curriculum classifier samples from each SFT source."""
+
+
+class SftCurriculumSample(SftRecord):
+    """The seeded curriculum-classification panel one SFT source was sampled on."""
+
+    population_size: int = Field(gt=0)
+    sample_size: int = Field(gt=0)
+    seed: int = Field(ge=0)
+    sample_sha256: Sha256
+
+    @model_validator(mode="after")
+    def _fixed_floor(self) -> Self:
+        if self.sample_size != min(self.population_size, SFT_CURRICULUM_SAMPLE_SIZE):
+            raise ValueError("An SFT curriculum panel is the fixed floor over the retained population")
+        return self
+
+
 class SftEvalCoverage(SftRecord):
     """Readable coverage of the eval corpus used for decontamination."""
 
@@ -174,6 +194,12 @@ class SftPreparationReceipt(SftRecord):
     supervised_tokens: int = Field(gt=0)
     mixing_stats: SftMixingStats | None = None
     """The retained conversations' mixing shape; None on receipts written before it was measured."""
+    pii_scan: SftPiiScan | None = None
+    """Deterministic PII and credential findings on the content-QC panel; a finding never blocks."""
+    qc: SftQcRecord | None = None
+    """The model content review of that panel; None when no reviewer ran on this receipt."""
+    curriculum_sample: SftCurriculumSample | None = None
+    """The seeded panel the curriculum classifier reads; None on receipts written before it."""
     training_sha256: Sha256
     completed_at: datetime
 
@@ -202,6 +228,15 @@ class SftPreparationReceipt(SftRecord):
             self.mixing_stats.conversations,
         ) != (self.input_rows, self.training_rows):
             raise ValueError("SFT mixing stats describe another population")
+        panels = [panel for panel in (self.pii_scan, self.qc, self.curriculum_sample) if panel is not None]
+        if any(panel.population_size != self.training_rows for panel in panels):
+            raise ValueError("SFT QC and curriculum panels describe another retained population")
+        if (
+            self.pii_scan is not None
+            and self.qc is not None
+            and (self.pii_scan.panel_sha256 != self.qc.panel_sha256 or self.pii_scan.panel_size != self.qc.panel_size)
+        ):
+            raise ValueError("The SFT PII scan and content QC review describe different panels")
         return self
 
     def admission_blocker(self, selected: DatasetVariantInput) -> str | None:

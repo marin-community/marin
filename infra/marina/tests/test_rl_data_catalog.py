@@ -33,6 +33,7 @@ from finestore.rl.curation import (
     DeconReceiptStatus,
     SnapshotSource,
     SourceDeclaration,
+    Verdict,
     register_catalog,
 )
 from finestore.rl.status_taxonomy import ExclusionReason
@@ -47,6 +48,15 @@ from finestore.sft import (
     SftStage,
 )
 from finestore.sft_mixing import ConversationMeasurement, SftMixingMeasurements
+from finestore.sft_qc import (
+    SFT_QC_CHECKS,
+    SFT_QC_PANEL_SIZE,
+    SftPiiHit,
+    SftPiiKind,
+    SftPiiScan,
+    SftQcFinding,
+    SftQcRecord,
+)
 from finestore.store import DataStore
 from marin.datakit.sft_license import review_sft_license, unresolved_teacher_license
 from marin.datakit.sft_sources import all_sft_registrations, registered_source_pin
@@ -756,8 +766,33 @@ def sft_mixing(rows: int, conversations: int) -> SftMixingStats:
     return measurements.stats(rows=rows)
 
 
+def sft_content_qc(*, population: int, verdict: Verdict, issues: int) -> SftQcRecord:
+    """A content-QC record over a 100-conversation panel of one source."""
+    return SftQcRecord(
+        judge_spec_id="1" * 64,
+        judge_model="reviewer",
+        population_size=population,
+        panel_size=min(population, SFT_QC_PANEL_SIZE),
+        panel_sha256="2" * 64,
+        reviewed=min(population, SFT_QC_PANEL_SIZE),
+        inconclusive_count=0,
+        issue_count=issues,
+        verdict=verdict,
+        checks=tuple(sorted(SFT_QC_CHECKS)),
+        findings=[
+            SftQcFinding(conversation_id=f"row-{index}", verdict=Verdict.BAD, note="cut off mid-sentence")
+            for index in range(issues)
+        ],
+    )
+
+
 def sft_receipt(
-    name: str, *, chat_rows: int = 1_000, training_rows: int = 1_000, revision: str | None = None
+    name: str,
+    *,
+    chat_rows: int = 1_000,
+    training_rows: int = 1_000,
+    revision: str | None = None,
+    qc: SftQcRecord | None = None,
 ) -> SftPreparationReceipt:
     """A registration receipt for one registered source with the requested population."""
     repository, source_revision = registered_source_pin(name)
@@ -803,6 +838,18 @@ def sft_receipt(
         training_tokens=chat_rows * 10,
         supervised_tokens=chat_rows * 5,
         mixing_stats=sft_mixing(chat_rows, training_rows),
+        pii_scan=(
+            SftPiiScan(
+                population_size=training_rows,
+                panel_size=min(training_rows, SFT_QC_PANEL_SIZE),
+                panel_sha256="2" * 64 if qc is not None else "3" * 64,
+                hits=[],
+                kind_counts={},
+            )
+            if qc is not None
+            else None
+        ),
+        qc=qc,
         training_sha256="0" * 64,
         completed_at=datetime(2026, 12, 29, tzinfo=UTC),
     )
@@ -857,6 +904,63 @@ def test_atlas_serves_admitted_and_excluded_sft_sources_beside_rl_rows(catalog_d
         assert row["independent_qc"] is None
         assert row["task_count"] is None
         assert row["assessment"]["status"] == "skipped"
+
+
+def test_a_content_qc_record_is_the_rows_independent_qc_and_never_excludes_it():
+    """A review reports the source: its verdict reaches the served row unchanged, with
+    its PII findings beside it, and a bad verdict leaves the source Available."""
+    name = "matlab-questions-answers"
+    receipts = sft_receipts(chat_rows=1_000, training_rows=900)
+    receipt = sft_receipt(
+        name,
+        chat_rows=1_000,
+        training_rows=900,
+        qc=sft_content_qc(population=900, verdict=Verdict.BAD, issues=60),
+    )
+    assert receipt.pii_scan is not None
+    receivers = receipt.pii_scan.model_copy(
+        update={
+            "hits": [
+                SftPiiHit(kind=SftPiiKind.EMAIL, conversation_id="row-0", message_index=1, matches=1, characters=21)
+            ],
+            "kind_counts": {SftPiiKind.EMAIL: 1},
+        }
+    )
+    receipts[name] = receipt.model_copy(update={"pii_scan": receivers})
+    rows = datakit_sft_inventory(receipts)
+    row = next(row for row in rows if row.declaration.name == name)
+    assert row.declaration.status == "Available"
+    qc = row.declaration.independent_qc
+    assert qc is not None
+    assert (qc.verdict, qc.reviewed, qc.admitted) == (Verdict.BAD, SFT_QC_PANEL_SIZE, None)
+    assert qc.method.startswith("Datakit SFT registration receipt content QC by reviewer")
+    assert qc.evidence_url == filer_url(all_sft_registrations()[name].receipt_uri)
+    assert row.declaration.sft_registration == receipts[name]
+    # The PII finding is published beside the review and changes neither the verdict nor the status.
+    assert row.declaration.sft_registration.pii_scan.hits[0].kind is SftPiiKind.EMAIL
+    assert row.measured_task_count == 900
+
+
+def test_the_atlas_load_refuses_a_qc_record_that_cites_an_undefined_reviewer():
+    receipts = sft_receipts(chat_rows=1_000, training_rows=900)
+    name = "matlab-questions-answers"
+    receipts[name] = sft_receipt(
+        name,
+        chat_rows=1_000,
+        training_rows=900,
+        qc=sft_content_qc(population=900, verdict=Verdict.GOOD, issues=0),
+    )
+    registrations = all_sft_registrations()
+    stored = {key: receipt.model_dump_json() for key, receipt in receipts.items()}
+    stored[name] = json.dumps(
+        {
+            **json.loads(stored[name]),
+            "qc": {**json.loads(stored[name])["qc"], "judge_spec_id": "9" * 64},
+        }
+    )
+    by_uri = {registration.receipt_uri: key for key, registration in registrations.items()}
+    with pytest.raises(ValueError, match="cites an undefined SFT reviewer"):
+        read_sft_receipts(registrations, lambda uri: stored[by_uri[uri]].encode())
 
 
 def test_a_published_sft_row_carries_the_receipt_and_review_that_admitted_it():

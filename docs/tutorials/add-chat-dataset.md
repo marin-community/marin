@@ -153,6 +153,9 @@ Atlas then projects it as an Available `type=SFT` source whose independent QC is
 the receipt, unless its license review blocks the admission, in which case the
 row publishes the review's claims and no population
 ([SFT license review](../references/rl-data-atlas.md#sft-license-review)).
+The same receipt states the content-QC review, its deterministic PII findings and
+the seeded curriculum panel, so neither has to be re-measured to read the source
+([SFT content QC](../references/rl-data-atlas.md#sft-content-qc-and-pii-findings)).
 
 `SFT_EXCLUSIONS` records a candidate the review rejected instead: its name,
 upstream repository, the pinned revision when the review established one, one
