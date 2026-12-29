@@ -6,6 +6,7 @@
 from types import MethodType
 
 from loguru import logger
+from marinskyrl.runtime_options import H3_ORTH_METADATA_PATH
 from torch import Tensor
 from vllm.model_executor.models.grugmoe import GrugMoeDecoderLayer, GrugMoeForCausalLM
 from vllm.v1.worker.gpu_worker import Worker
@@ -69,7 +70,7 @@ class H3OrthWorker(Worker):
         parallel = self.vllm_config.parallel_config
         if parallel.tensor_parallel_size != 1 or parallel.pipeline_parallel_size != 1:
             raise ValueError("H3-orth rollout serving requires TP1 and PP1")
-        arrays = load_sidecar(self.model_config.model)
+        arrays = load_sidecar(self.vllm_config.additional_config[H3_ORTH_METADATA_PATH])
         super().load_model(load_dummy_weights=load_dummy_weights)
         model = self.model_runner.get_model()
         if not isinstance(model, GrugMoeForCausalLM):

@@ -38,6 +38,8 @@ from marinskyrl.speculative_decoding import (
     runai_model_uri,
 )
 from marinskyrl.runtime_options import (
+    H3_ORTH_METADATA_PATH,
+    H3_ORTH_VLLM_WORKER,
     POLICY_MODEL_ID,
     RayTeardownOwner,
     WeightSyncTransport,
@@ -174,6 +176,12 @@ def create_ray_wrapped_inference_engines_from_config(
         model_loader_extra_config = engine_init_kwargs.setdefault("model_loader_extra_config", {})
         model_loader_extra_config.setdefault("distributed", True)
         engine_init_kwargs[MODEL_METADATA_PATH_KEY] = cfg.trainer.policy.model.path
+    if engine_init_kwargs.get("worker_cls") == H3_ORTH_VLLM_WORKER:
+        # The RunAI weight loader uses a separate cache for its Hugging Face metadata.
+        engine_init_kwargs["additional_config"] = {
+            **engine_init_kwargs.get("additional_config", {}),
+            H3_ORTH_METADATA_PATH: cfg.trainer.policy.model.path,
+        }
     if speculative_decoding is not None:
         engine_init_kwargs["speculative_config"] = speculative_decoding.vllm_speculative_config()
         if speculative_decoding.training is not None:
