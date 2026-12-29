@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from taskcompendium.direct_chat import unsupported_direct_chat_features
-from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, conversation_messages
+from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec
+from taskcompendium.submission import conversation_messages
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits

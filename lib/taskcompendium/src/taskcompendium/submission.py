@@ -50,7 +50,6 @@ from taskcompendium.models import (
     TextSubmission,
     ToolCallArgument,
     VerifyitGrader,
-    conversation_messages,
     format_conversation,
     verifyit_spec,
 )
@@ -246,6 +245,11 @@ def render_instruction(task: TaskSpec) -> str:
     if not instruction:
         return f"{conversation}\n"
     return f"{conversation}\n\n{instruction}\n"
+
+
+def conversation_messages(events: tuple[ConversationEvent, ...]) -> list[dict[str, Any]]:
+    """Convert conversation events to OpenAI-compatible chat messages."""
+    return [event.chat_message() for event in events]
 
 
 def chat_request(task: TaskSpec) -> dict[str, Any]:

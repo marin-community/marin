@@ -118,12 +118,12 @@ from taskcompendium.models import (
     ScriptGrader,
     TaskSpec,
     VerifyitGrader,
-    conversation_messages,
     grader_environment,
     grades_with_judge,
     judge_spec,
 )
 from taskcompendium.runtime.environment import host_variables
+from taskcompendium.submission import conversation_messages
 from verifyit.modes.grade_judge import JudgeConnection, judge_grading_time
 
 logger = logging.getLogger(__name__)

@@ -14,10 +14,11 @@ from shellbox.machine import CommandSemantics
 from taskcompendium.evaluation.response import completion_text
 from taskcompendium.importers import pdbthink
 from taskcompendium.importers.evalchemy.scorers.pdbthink import grade_pdbthink
-from taskcompendium.models import EnvironmentRequirements, Source, conversation_messages
+from taskcompendium.models import EnvironmentRequirements, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.submission import conversation_messages
 
 
 @pytest.fixture

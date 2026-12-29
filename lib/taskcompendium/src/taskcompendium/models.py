@@ -138,6 +138,10 @@ class TextMessage(BaseModel):
             raise ValueError("Conversation messages require a supported role")
         return self
 
+    def chat_message(self) -> dict[str, Any]:
+        """Render this turn as an OpenAI-compatible chat message."""
+        return {"role": self.role, "content": self.content}
+
 
 class ConversationToolCall(BaseModel):
     """A recorded call, including JSON arguments rejected by the tool."""
@@ -164,6 +168,24 @@ class AssistantToolCalls(BaseModel):
     calls: tuple[ConversationToolCall, ...] = Field(min_length=1)
     content: str | None = None
 
+    def chat_message(self) -> dict[str, Any]:
+        """Render this call batch as an OpenAI-compatible assistant message."""
+        return {
+            "role": "assistant",
+            "content": self.content,
+            "tool_calls": [
+                {
+                    "id": call.call_id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
+                    },
+                }
+                for call in self.calls
+            ],
+        }
+
 
 class ToolResult(BaseModel):
     """A historical result for a function call in the conversation prefix."""
@@ -173,6 +195,10 @@ class ToolResult(BaseModel):
     type: Literal["tool_result"] = "tool_result"
     call_id: str
     content: str
+
+    def chat_message(self) -> dict[str, Any]:
+        """Render this result as an OpenAI-compatible tool message."""
+        return {"role": "tool", "tool_call_id": self.call_id, "content": self.content}
 
 
 type AssistantMessage = TextMessage | AssistantToolCalls
@@ -194,35 +220,6 @@ def format_conversation(events: tuple[ConversationEvent, ...]) -> str:
         else:
             sections.append(f"Tool result {event.call_id}:\n{event.content}")
     return "\n\n".join(sections)
-
-
-def conversation_messages(events: tuple[ConversationEvent, ...]) -> list[dict[str, Any]]:
-    """Convert conversation events to OpenAI-compatible chat messages."""
-    messages: list[dict[str, Any]] = []
-    for event in events:
-        if isinstance(event, TextMessage):
-            messages.append({"role": event.role, "content": event.content})
-        elif isinstance(event, AssistantToolCalls):
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": event.content,
-                    "tool_calls": [
-                        {
-                            "id": call.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": call.name,
-                                "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
-                            },
-                        }
-                        for call in event.calls
-                    ],
-                }
-            )
-        else:
-            messages.append({"role": "tool", "tool_call_id": event.call_id, "content": event.content})
-    return messages
 
 
 class ConversationInput(BaseModel):
@@ -893,7 +890,7 @@ class ConversationTranscript(BaseAnswerFormat):
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
-        messages = conversation_messages(attempt.conversation.events)
+        messages = [event.chat_message() for event in attempt.conversation.events]
         return TextSubmission(json.dumps(messages, ensure_ascii=False))
 
 
