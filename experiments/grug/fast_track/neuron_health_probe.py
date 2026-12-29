@@ -57,27 +57,43 @@ RARE = 1e-3
 ZERO_NORM = 0.01
 ALWAYS = 0.999
 MIN_TOKENS = 1000
+CAPACITY_FACTOR = 8
 
 
 def routed_sums(x: jax.Array, sel: jax.Array, w_up: jax.Array) -> dict[str, jax.Array]:
     """Per-unit sums for one layer: ``x [T, R]`` routed inputs, ``sel [T, K]`` experts (< 0: none) and
-    ``w_up [E, R, I]``."""
+    ``w_up [E, R, I]``.
+
+    Each expert's routed rows go into a fixed ``[E, C, R]`` buffer, ``C = CAPACITY_FACTOR x T K / E`` (a dense
+    ``ragged_dot`` would expand to every expert); rows past an expert's capacity are skipped and counted
+    (``overflow``), and ``tokens`` counts only the rows evaluated."""
     num_experts = w_up.shape[0]
-    k = sel.shape[-1]
+    t, k = sel.shape
+    capacity = max(1, CAPACITY_FACTOR * t * k // num_experts)
     flat = sel.reshape(-1)
     ids = jnp.where(flat < 0, num_experts, flat)
     order = jnp.argsort(ids)
     sorted_ids = ids[order]
-    rows = x[order // k]
-    group_sizes = jnp.bincount(ids, length=num_experts + 1)[:num_experts].astype(jnp.int32)
-    pre = jax.lax.ragged_dot(rows, w_up, group_sizes, preferred_element_type=jnp.float32)
-    act = jnp.square(jax.nn.relu(pre))
-    segs = num_experts + 1
+    counts = jnp.bincount(ids, length=num_experts + 1)
+    starts = jnp.cumsum(counts) - counts
+    pos = jnp.arange(ids.shape[0]) - starts[sorted_ids]
+    keep = (sorted_ids < num_experts) & (pos < capacity)
+    row_e = jnp.where(keep, sorted_ids, num_experts)  # out of bounds: dropped
+    buf = (
+        jnp.zeros((num_experts, capacity, x.shape[-1]), x.dtype)
+        .at[row_e, jnp.where(keep, pos, 0)]
+        .set(x[order // k], mode="drop")
+    )
+    group_sizes = counts[:num_experts]
+    evaluated = jnp.minimum(group_sizes, capacity)
+    valid = (jnp.arange(capacity)[None, :] < evaluated[:, None])[..., None]  # [E, C, 1]
+    pre = jnp.einsum("ecr,eri->eci", buf, w_up, preferred_element_type=jnp.float32)
     return {
-        "fire": jax.ops.segment_sum((pre > 0).astype(jnp.float32), sorted_ids, segs)[:num_experts],
-        "act": jax.ops.segment_sum(act, sorted_ids, segs)[:num_experts],
-        "max_pre": jax.ops.segment_max(pre, sorted_ids, segs)[:num_experts],
-        "tokens": group_sizes.astype(jnp.float32),
+        "fire": jnp.sum(((pre > 0) & valid).astype(jnp.float32), axis=1),
+        "act": jnp.sum(jnp.where(valid, jnp.square(jax.nn.relu(pre)), 0.0), axis=1),
+        "max_pre": jnp.max(jnp.where(valid, pre, -jnp.inf), axis=1),
+        "tokens": evaluated.astype(jnp.float32),
+        "overflow": jnp.sum(group_sizes - evaluated).astype(jnp.float32),
     }
 
 
@@ -190,6 +206,7 @@ def summarize(acc: dict) -> dict[str, np.ndarray]:
             f"always-on {int((s_rate[layer] > ALWAYS).sum())} of {s_rate.shape[1]}",
             flush=True,
         )
+    print(f"routed rows skipped past expert capacity per layer: {out['overflow'].astype(int).tolist()}", flush=True)
     print(
         f"TOTAL routed dead {int(dead.sum())} rare {int(rare.sum())} always-on {int(always.sum())} of "
         f"{int(seen.sum())} seen ({out['fire'].size} units); shared dead {int(s_dead.sum())} "
@@ -204,7 +221,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--artifact", required=True)
     parser.add_argument("--sequences", type=int, default=256)
-    parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--batch", type=int, default=8)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     cfg = dataclasses.replace(model_config(), moe_shared_placement=SharedExpertPlacement.FUSED)
