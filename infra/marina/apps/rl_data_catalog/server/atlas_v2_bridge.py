@@ -230,6 +230,51 @@ def _v2_load_sources_by_id(connection: Connection, load_id: str) -> dict[str, di
     return {str(r["source_id"]): dict(r) for r in rows}
 
 
+def _v2_source_parents(connection: Connection) -> dict[str, str | None]:
+    """The top-level/subset hierarchy from the Atlas v2 source registry.
+
+    The registry is the ground truth the Curriculum and Status views use: an
+    Available source is top-level when ``parent_source_id`` is null. The load
+    rows keep their own snapshot-time parent link, which can disagree, so every
+    served source carries the registry's answer.
+    """
+    if not _table_exists(connection, "atlas_v2_source_registry"):
+        return {}
+    rows = connection.execute(text("SELECT source_id, parent_source_id FROM atlas_v2_source_registry")).mappings()
+    return {str(row["source_id"]): str(row["parent_source_id"]) if row["parent_source_id"] else None for row in rows}
+
+
+def _parse_upstream_pin(raw: Any) -> tuple[str, str] | None:
+    """Extract a ``(repo, revision)`` pair from ``atlas_v2_source_registry.upstream_json``."""
+    obj = _parse_json_obj(raw)
+    if not obj:
+        return None
+    repo = str(obj.get("repo") or "").strip()
+    revision = str(obj.get("revision") or "").strip()
+    prefix = "https://huggingface.co/datasets/"
+    if repo.startswith(prefix) and "/tree/" in repo:
+        rest = repo[len(prefix) :]
+        repo_part, _, rev_part = rest.partition("/tree/")
+        repo = repo_part.strip("/")
+        revision = revision or rev_part.strip("/")
+    if not repo or not revision:
+        return None
+    return repo, revision
+
+
+def _v2_source_pins(connection: Connection) -> dict[str, tuple[str, str]]:
+    """Committed ``(repo, revision)`` pins from ``atlas_v2_source_registry``."""
+    if not _table_exists(connection, "atlas_v2_source_registry"):
+        return {}
+    rows = connection.execute(text("SELECT source_id, upstream_json FROM atlas_v2_source_registry")).mappings()
+    pins: dict[str, tuple[str, str]] = {}
+    for row in rows:
+        pin = _parse_upstream_pin(row.get("upstream_json"))
+        if pin is not None:
+            pins[str(row["source_id"])] = pin
+    return pins
+
+
 _USABLE_STATUS_VALUES: frozenset[str] = frozenset(status.value for status in USABLE_SOURCE_STATUSES)
 
 ATLAS_V2_TAG = "atlas-v2"
@@ -969,16 +1014,17 @@ def _declared_tags(v2: dict[str, Any], lc: dict[str, Any]) -> list[str]:
     return sorted({*tags, ATLAS_V2_TAG})
 
 
-def _declared_use(v2: dict[str, Any], lc: dict[str, Any]) -> str | None:
+def _served_use(v2: dict[str, Any], lc: dict[str, Any]) -> str:
     """The frozen load row's declared use, else the catalog row it was promoted from.
 
-    Returns ``None`` when neither row states a training or evaluation use, so an
-    undeclared source serves no use rather than a fabricated one.
+    The catalog has two uses, so a source that declares neither training nor
+    evaluation is served as Eval: the landing page's tiles, charts, history and
+    table then split one task total into Train and Eval with no third category.
     """
     for candidate in (v2.get("intended_use"), lc.get("intended_use")):
         if candidate in _DECLARED_USE_VALUES:
             return str(candidate)
-    return None
+    return SourceUse.EVAL.value
 
 
 def _synthesize_usable_v2_source(
@@ -1018,7 +1064,7 @@ def _synthesize_usable_v2_source(
         or _normalize_grader_type(next(iter(grader_counts.keys()), None))
     )
     method_tags = lc.get("method_tags") or ["RL"]
-    intended_use = _declared_use(v2, lc)
+    intended_use = _served_use(v2, lc)
     tags = _declared_tags(v2, lc)
     updated_at = _iso_timestamp(v2_load.get("flipped_at") or v2_load.get("created_at"))
     snapshot_count = int(build_ref.get("unique_envs") or build_ref.get("snapshot_count") or 0)
@@ -1277,6 +1323,7 @@ def overlay_v2_source_statuses(
 ) -> list[dict[str, Any]]:
     """Overlay active Atlas v2 load_sources status onto v49 /source-statuses records."""
     by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
+    parents = _v2_source_parents(connection)
     action_items_by_source = _v2_open_action_items_by_source(connection)
     seen: set[str] = set()
     updated: list[dict[str, Any]] = []
@@ -1288,7 +1335,7 @@ def overlay_v2_source_statuses(
             updated.append(rec)
             continue
         new_status = str(v2["status"])
-        patched = {**rec, "status": new_status}
+        patched = {**rec, "status": new_status, "parent_source_id": parents.get(sid)}
         if new_status in _USABLE_STATUS_VALUES:
             patched["exclusion_claims"] = []
             patched["pending_claims"] = []
@@ -1321,12 +1368,13 @@ def overlay_v2_source_statuses(
                 "id": sid,
                 "display_name": display_name,
                 "status": new_status,
+                "parent_source_id": parents.get(sid),
                 "stage": stage,
                 "owner": "atlas-v2",
                 "exclusion_claims": [{"reason": v2["exclusion_reason"]}] if v2["exclusion_reason"] else [],
                 "pending_claims": pending_claims,
                 "consumer_findings": [],
-                "intended_use": _declared_use(v2, {}),
+                "intended_use": _served_use(v2, {}),
                 "tags": _declared_tags(v2, {}),
                 "data_restriction": "open",
                 "content_withheld": False,
@@ -1348,6 +1396,7 @@ def overlay_v2_sources_payload(
 ) -> dict[str, Any]:
     """Overlay active Atlas v2 load_sources onto v49 /sources payload while preserving all UI fields."""
     by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
+    v2_pins = _v2_source_pins(connection)
     lc_map = lifecycle_rows or {}
     seen_ids: set[str] = set()
     patched_sources: list[dict[str, Any]] = []
@@ -1368,6 +1417,16 @@ def overlay_v2_sources_payload(
         }
         if v2["final_task_count"] is not None and int(v2["final_task_count"]) > 0:
             patched["task_count"] = int(v2["final_task_count"])
+        v2_pin = v2_pins.get(sid)
+        if v2_pin is not None:
+            repo, revision = v2_pin
+            patched["dataset_id"] = repo
+            patched["dataset_revision"] = revision
+            patched["current_release"] = {
+                "repo": repo,
+                "revision": revision,
+                "url": f"https://huggingface.co/datasets/{repo}/tree/{revision}",
+            }
         lifecycle = patched.get("lifecycle")
         if isinstance(lifecycle, dict):
             lc = {**lifecycle, "status": new_status}
@@ -1411,6 +1470,11 @@ def overlay_v2_sources_payload(
             _fill_qc_fields(row, qref)
 
     patched_sources.sort(key=lambda row: str(row.get("id") or ""))
+    parents = _v2_source_parents(connection)
+    for row in patched_sources:
+        sid = str(row.get("id") or "")
+        if sid in parents:
+            row["parent_source_id"] = parents[sid]
 
     return {
         **payload,

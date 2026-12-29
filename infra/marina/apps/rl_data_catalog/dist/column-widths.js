@@ -16,13 +16,18 @@ window.AtlasColumns = (() => {
     const canvas = document.createElement('canvas'), context = canvas.getContext('2d');
     const content = header.querySelector('button,.header-label'), style = getComputedStyle(content);
     context.font = style.font;
-    let width = context.measureText(content.textContent).width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + 18;
+    let width = context.measureText(content.textContent).width + parseFloat(style.paddingLeft) +
+      parseFloat(style.paddingRight) + 24;
     for (const cell of cells) {
       const cellStyle = getComputedStyle(cell), padding = parseFloat(cellStyle.paddingLeft) + parseFloat(cellStyle.paddingRight);
+      // A chip is a fixed badge, so the column keeps the widest one whole.
       for (const chip of cell.querySelectorAll('.chip,.difficulty-comparison,.backends-link')) {
         width = Math.max(width, chip.getBoundingClientRect().width + padding + 2);
       }
-      if (cell.classList.contains('num') || cellStyle.whiteSpace === 'nowrap') {
+      // Numbers read badly when truncated; plain text sits behind an ellipsis
+      // by design and never sets a floor, or a long source name would pin its
+      // column wide enough that a drag could only ever make it wider.
+      if (cell.classList.contains('num')) {
         context.font = cellStyle.font;
         width = Math.max(width, context.measureText(cell.textContent).width + padding + 2);
       }
@@ -34,7 +39,12 @@ window.AtlasColumns = (() => {
     table.classList.remove('resized-columns'); table.style.width = '';
     const headers = [...table.tHead.rows[0].cells];
     const defaults = headers.map(header => header.getBoundingClientRect().width);
-    const minimum = headers.map((header, index) => minimumWidth(header, [...table.tBodies[0].rows].map(row => row.cells[index])));
+    const cellsByColumn = headers.map((header, index) => [...table.tBodies[0].rows].map(row => row.cells[index]));
+    // A column may shrink to what its header and badges need but never below
+    // the width it already renders at: the designed width is the floor's cap,
+    // so the first drag grows smoothly instead of jumping to a measured minimum.
+    const minimum = headers.map((header, index) =>
+      Math.min(minimumWidth(header, cellsByColumn[index]), Math.ceil(defaults[index])));
     const widths = columns.map(([key], index) => saved[key] == null ? defaults[index] : Math.max(minimum[index], saved[key]));
     const group = document.createElement('colgroup');
     for (const width of widths) { const col = document.createElement('col'); col.style.width = `${width}px`; group.append(col); }
@@ -71,10 +81,14 @@ window.AtlasColumns = (() => {
         table.classList.add('resizing-column');
         function move(next) { resize(width + next.clientX - start); }
         function finish(next) {
+          // A drag that ends without a further move still lands where the
+          // pointer was released; a plain click leaves the column alone.
+          if (next.clientX !== start) resize(width + next.clientX - start);
           handle.removeEventListener('pointermove', move);
           handle.removeEventListener('pointerup', finish); handle.removeEventListener('pointercancel', finish);
           if (handle.hasPointerCapture(next.pointerId)) handle.releasePointerCapture(next.pointerId);
-          table.classList.remove('resizing-column'); persist();
+          table.classList.remove('resizing-column');
+          if (next.clientX !== start) persist();
         }
         handle.addEventListener('pointermove', move);
         handle.addEventListener('pointerup', finish); handle.addEventListener('pointercancel', finish);

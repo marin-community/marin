@@ -63,12 +63,66 @@ assessment page shows the curation associated with its selected grade.
 
 ## Browsing sources
 
+The landing page opens on a dashboard of stat tiles and one switchable chart
+panel, then the source table. The tiles report Available sources, committed
+tasks with the TRAIN and EVAL split, Pending and Excluded sources, and the
+Atlas release revision serving the page. Every task figure counts committed
+task releases, so the tiles and the release history add up to one total and each
+panel draws its rows from that same arithmetic. The catalog has two uses: a
+source that declares no training use counts as EVAL, so the tiles, charts,
+history and table split every task total into Train plus Eval and never carry a
+third category. The panels are **Tasks by source** (committed tasks split by
+use, grouped by source, origin or curriculum domain), **Train / eval** (tasks
+and sources by use), **Ingest history**
+(committed tasks and available sources at every released catalog load),
+**Revisions** (releases per day, the latest changes to already-released sources,
+and the sources-by-pin histogram), **Origins** (sources per origin) and **Status**
+(catalog rows per lifecycle status). The chosen panel and grouping are kept in
+the URL hash as `chart` and `group`, each panel offers **Show as table**, and the
+status tiles filter the table.
+
+**Tasks by source** draws the datasets chipped in the token input above the
+plot. A fresh page chips the 15 largest committed task releases; typing in the
+box autocompletes every Available source by display name or source id, arrow
+keys move through the matches and Enter adds one, Backspace on the empty box
+removes the last chip, and each chip's `×` removes it. **Reset to top 15**
+restores the default. The plot and its table view draw exactly the chipped
+datasets, largest first.
+
+**Ingest history** reads `/api/catalog-history`. Every released catalog load is
+one Atlas release: the retained legacy loads plus every Atlas v2 load with a
+valid `flip_live` release receipt, each with its status counts, admitted task
+split and drift summary. A load the release pipeline never flipped is not a
+release and stays out, and a release whose frozen source rows the retention
+policy pruned is left out rather than reported as zero. A wave of Drifted
+sources is marked on the chart: a Drifted source keeps the task release it last
+committed but leaves the Available count until it is re-pinned, so the marker
+names the drift event behind a dip. The response also reports the first release
+that served each source as Available, which the source details and cards show,
+the per-source revision counts, and the latest changes to already-released
+sources.
+
+**Revisions** reports catalog activity: releases per day, the last ten changes
+to sources an earlier release already carried (status, declared use or task
+release), and the histogram of distinct published dataset pins per source — the
+archived upstream revision recorded by the archive stage plus the published
+task-release hash recorded by the commit stage. The catalog stores no per-source
+commit history, so no panel claims one.
+
 **By source** lists individual sources with their catalog, converted example
 count, training/evaluation use, current sampled quality, any independent QC the
 pinned release performed, whether the source is Daytona safe, and the curriculum domain
 with the most mapped examples. Search names, datasets or tags; filter by catalog,
-use or quality; select a column heading to sort. Filters and sorting are included in the URL. CSV export
-includes the filtered rows in the displayed order.
+origin, use or quality; select a column heading to sort. Filters, sorting and
+columns are included in the URL. A column whose displayed value repeats for four
+rows in five hides by default behind the **Columns** menu, which names the share.
+CSV export
+includes the filtered rows in the displayed order. Rows are one line high with a
+sticky header whose column borders drag to resize the column; a double-click on a
+border restores that column's drafted width and the **Columns** menu's **Reset
+column widths** restores every column. Resized widths persist in local storage.
+Below 700 px the table becomes a card list carrying name and status on one line
+and tasks, use, quality and result on the next, with tap-to-expand detail.
 
 **Daytona safe** marks sources whose execution needs at most ten unique Daytona
 snapshots. Every non-agentic source is safe because it never provisions a
@@ -89,8 +143,61 @@ where the release claims one, and a link to its pinned manifest — beside, and
 distinct from, the sampled quality. Open a source for
 pipeline details and links to its original dataset, assessment and curriculum
 coverage. The leading curriculum domain links directly to that source's coverage
-within the domain. On small screens, the table keeps name, count and quality
-visible; source details contain the remaining fields.
+within the domain. On small screens the card list carries name, status, tasks,
+use, quality and result, and opening a card shows the remaining fields.
+
+## Palette and design notes
+
+The landing dashboard paints its bars, areas and legend swatches from the
+`--chart-*` and `--st-*` custom properties in
+`dist/dashboard.css`. The categorical pair is Okabe-Ito blue and vermillion, the
+published colorblind-safe encoding; the single-series counts use one neutral
+slate; status keeps its own reserved hues. Light and dark each carry their own
+tint so every fill clears WCAG 3:1 against the surface it is drawn on.
+
+| Role | Light | Dark | Light contrast | Dark contrast |
+| --- | --- | --- | --- | --- |
+| Train tasks | `#0072b2` | `#56b4e9` | 5.19:1 | 7.04:1 |
+| Eval tasks | `#d55e00` | `#e69f00` | 3.87:1 | 7.21:1 |
+| Single series (sources, releases, pins) | `#3d5560` | `#8d9791` | 7.87:1 | 5.39:1 |
+| Status Available | `#007a5e` | `#4fd1a5` | 5.32:1 | 8.51:1 |
+| Status Pending | `#b26b00` | `#f0c04c` | 4.20:1 | 9.55:1 |
+| Status Excluded | `#c0392b` | `#ff8a7a` | 5.44:1 | 7.09:1 |
+| Status Deprecated | `#6a5c7b` | `#b9a6cc` | 6.12:1 | 7.26:1 |
+| Status Drifted | `#7a5230` | `#c89a6b` | 6.82:1 | 6.41:1 |
+| Status Removed | `#8a938c` | `#cfd4c6` | 3.17:1 | 10.74:1 |
+
+Contrast is the WCAG 2.1 ratio against `--surface` (`#ffffff` light,
+`#17231b` dark) and 3:1 is SC 1.4.11's non-text minimum. Train and Eval are the
+only series that encode meaning by hue alone, so the check also simulates
+protanopia, deuteranopia and tritanopia (Machado, Oliveira and Fernandes 2009,
+severity 1.0) and measures CIEDE2000 separation: 49.6 ΔE for a normal viewer and
+50.0, 56.5 and 54.6 under the three simulations in light mode, 53.6 normal and
+50.6, 54.3 and 53.5 in dark mode. Status and single-series colors stay at least
+15 ΔE apart from each other and from the series colors. Magnitude scales keep
+one hue: the curriculum heat ramp (`--heat-1` to `--heat-5`) and the difficulty
+tracks are single-hue steps, never categorical colors.
+
+Tiles and chart panels carry no secondary text. A tile is its label and one
+number; a panel is a short title above its bars or time series plus a legend, and
+nothing else. There is no subtitle, no share line, no explanation note and no
+prose summary under a chart: definitions live in the element's tooltip. A panel
+draws its rows and stops. The datasets the chips leave off the chart, and the
+child/subset rows a parent folds, stay in the KPI tiles and in the
+reconciliation arithmetic `dashboard-metrics.js` checks; the plot never adds an
+`Other (…)` or `Child/subset sources (…)` row for them.
+
+These rules are enforced. `tests/test_atlas_palette_contrast.py` reads the served
+stylesheet and recomputes the contrast and colorblind checks, and
+`tests/dashboard_render_check.mjs` renders every tile and panel through the
+page's own scripts and fails if a second line of text appears or a remainder row
+returns. `tests/dataset_picker_check.mjs` drives the chip picker's add, remove,
+keyboard and reset behavior through the same rendered page.
+
+```bash
+uv run pytest infra/marina/apps/rl_data_catalog/tests/test_atlas_palette_contrast.py \
+  infra/marina/apps/rl_data_catalog/tests/test_atlas_landing_page.py
+```
 
 ## Untracked candidates
 
