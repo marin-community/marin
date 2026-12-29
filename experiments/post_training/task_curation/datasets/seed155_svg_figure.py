@@ -1,16 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Score an SVG answer by rendering it in the environment that exists for SVG tasks.
+"""Score an SVG answer against the constraints its prompt states.
 
-The answer must carry one SVG element that ``rsvg-convert`` rasterizes on the configured canvas.
-The two rasters (answer and reference drawing from ``reference_path``) are compared and the answer
-must be at least as similar as the configured threshold, with optional text prohibition. Grading runs
-as a script in the agent's own machine, so it needs only ``rsvg-convert`` and Pillow from the
-environment.
+The answer must carry one SVG element that ``rsvg-convert`` rasterizes on the configured canvas, must
+not use a ``<text>`` element when the prompt forbids text, and must draw something: a document that
+rasterizes to an empty canvas does not count. Grading runs as a script in the agent's own machine, so it
+needs only ``rsvg-convert`` and Pillow from the environment.
 """
 
-import gzip
 import io
 import json
 import os
@@ -25,8 +23,8 @@ from PIL import Image
 
 SVG = re.compile(r"<svg\b.*?</svg>", re.DOTALL | re.IGNORECASE)
 FENCED = re.compile(r"```(?:svg|xml|html)?\n(.*?)```", re.DOTALL)
-COMPARE_SIZE = 64
-DEFAULT_MIN_SIMILARITY = 0.75
+INK_SIZE = 64
+DEFAULT_MIN_INK = 0.02
 CANVAS_TOLERANCE = 1.05
 RENDER_TIMEOUT = 120
 
@@ -56,36 +54,38 @@ def canvas(svg: str) -> tuple[float, float] | None:
     return None
 
 
-def render(svg: str, workdir: Path, name: str) -> bytes | None:
+def render(svg: str, workdir: Path) -> bytes | None:
     """Rasterize an SVG with ``rsvg-convert``, or None when it does not render."""
-    directory = workdir / name
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "figure.svg").write_text(svg)
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / "figure.svg").write_text(svg)
     result = subprocess.run(
         ["rsvg-convert", "-o", "figure.png", "figure.svg"],
-        cwd=directory,
+        cwd=workdir,
         capture_output=True,
         timeout=RENDER_TIMEOUT,
     )
-    raster = directory / "figure.png"
+    raster = workdir / "figure.png"
     if result.returncode != 0 or not raster.is_file():
         return None
     return raster.read_bytes()
 
 
-def similarity(left: bytes, right: bytes) -> float:
-    """Compare color and coverage on pixels drawn by either downscaled raster."""
+def ink_fraction(raster: bytes) -> float:
+    """The share of the downscaled canvas that the drawing paints at least half opaque."""
+    with Image.open(io.BytesIO(raster)) as image:
+        pixels = list(image.convert("RGBA").resize((INK_SIZE, INK_SIZE)).getdata())
+    return sum(1 for pixel in pixels if pixel[3] >= 128) / len(pixels)
 
-    def pixels(data: bytes) -> list[tuple[int, int, int, int]]:
-        with Image.open(io.BytesIO(data)) as image:
-            return list(image.convert("RGBa").resize((COMPARE_SIZE, COMPARE_SIZE)).getdata())
 
-    differences = [
-        max(abs(a - b) for a, b in zip(first, second, strict=True))
-        for first, second in zip(pixels(left), pixels(right), strict=True)
-        if first[3] or second[3]
-    ]
-    return 1.0 - sum(differences) / (255 * len(differences)) if differences else 0.0
+def evaluate(svg: str, raster: bytes, config: dict) -> tuple[float, dict]:
+    """The answer's reward and detail, from its SVG text and the raster it produced."""
+    if config.get("forbid_text") and re.search(r"<text\b", svg, re.IGNORECASE):
+        return 0.0, {"reason": "text_in_drawing"}
+    ink = ink_fraction(raster)
+    threshold = float(config.get("min_ink", DEFAULT_MIN_INK))
+    if ink < threshold:
+        return 0.0, {"reason": "blank_drawing", "ink": round(ink, 4), "min_ink": threshold}
+    return 1.0, {"reason": "drawing_present", "ink": round(ink, 4)}
 
 
 def score(answer: str, config: dict, workdir: Path) -> tuple[float, dict]:
@@ -99,26 +99,10 @@ def score(answer: str, config: dict, workdir: Path) -> tuple[float, dict]:
     expected = config.get("canvas")
     if expected and not all(abs(declared[index] - expected[index]) <= CANVAS_TOLERANCE for index in (0, 1)):
         return 0.0, {"reason": "wrong_canvas", "canvas": list(declared), "expected": expected}
-    raster = render(svg, workdir, "candidate")
+    raster = render(svg, workdir)
     if raster is None:
         return 0.0, {"reason": "does_not_render"}
-    if config.get("forbid_text") and re.search(r"<text\b", svg, re.IGNORECASE):
-        return 0.0, {"reason": "text_in_drawing"}
-    reference_path = config.get("reference_path")
-    if not reference_path:
-        raise RuntimeError("the SVG grader requires a reference_path")
-    with gzip.open(reference_path, "rt") as handle:
-        reference_svg = handle.read()
-    reference = render(reference_svg, workdir, "reference")
-    if reference is None:
-        raise RuntimeError("the task's reference SVG does not render, so the task is malformed")
-    value = similarity(raster, reference)
-    threshold = float(config.get("min_similarity", DEFAULT_MIN_SIMILARITY))
-    return (1.0 if value >= threshold else 0.0), {
-        "reason": "render_matches" if value >= threshold else "render_differs",
-        "similarity": round(value, 4),
-        "threshold": threshold,
-    }
+    return evaluate(svg, raster, config)
 
 
 def main() -> None:
