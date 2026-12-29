@@ -10,6 +10,8 @@ on:
         type: choice
         options:
           - eval-mini-grader
+          - cua-desktop-office
+          - cua-desktop-full
 
 permissions:
   contents: read
@@ -21,6 +23,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Free disk space for desktop images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune --all --force --volumes || true
+          df -h
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -35,7 +43,11 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
 
-      - name: Build, scan, and push grader image
+      # For cua-desktop-office and cua-desktop-full, the publish command secret-scans
+      # the OCI layout, then validates the uncompressed size gate (<=3 GiB office,
+      # <=5 GiB full), smoke imports the Python dependency stack, and checks
+      # `cua-desktop-session start` inside the built image before pushing to GHCR.
+      - name: Build, scan, gate, and push grader image
         env:
           RECIPE: ${{ inputs.recipe }}
         run: |
