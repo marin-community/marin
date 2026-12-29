@@ -145,8 +145,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     names = [args.source] if args.source else sorted(all_sft_registrations())
-    judge = None if args.no_judge else ServeSftQcJudge(judge_connection(args.judge_base_url, args.judge_key))
     if args.mode == "refresh":
+        judge = None if args.no_judge else ServeSftQcJudge(judge_connection(args.judge_base_url, args.judge_key))
         refreshed_receipts(names, args.scratch_prefix, judge)
         return 0
     registrations = all_sft_registrations()
