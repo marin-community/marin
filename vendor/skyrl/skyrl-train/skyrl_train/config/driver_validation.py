@@ -363,7 +363,7 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
         path = f"{FAMILY_ROLLOUT_OVERRIDES}[{family!r}]"
         if not isinstance(family, str) or not family or not isinstance(settings, Mapping):
             raise ValueError(f"{path} must name a selection family and map its settings")
-        if unknown := set(settings) - {"session", "task_machine"}:
+        if unknown := set(settings) - {"session", "task_machine", "verifier_machine"}:
             raise ValueError(f"{path} sets unknown sections: {', '.join(sorted(unknown))}")
 
     if cfg.generator.max_turns == 1:

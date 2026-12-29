@@ -24,6 +24,23 @@ class LearnerCudaMetrics:
         self._device: int | None = None
         self._identity: dict[str, str] = {}
 
+    def trim_pinned_host_cache(self, step: int) -> None:
+        """Return idle pinned buffers after all CUDA work for the update completes."""
+        torch.cuda.synchronize()
+        before = torch.cuda.host_memory_stats()
+        torch.accelerator.memory.empty_host_cache()
+        after = torch.cuda.host_memory_stats()
+        record_event(
+            "pinned_host_cache_trim",
+            {
+                "allocated_bytes_before": before["allocated_bytes.current"],
+                "active_bytes_before": before["active_bytes.current"],
+                "allocated_bytes_after": after["allocated_bytes.current"],
+                "active_bytes_after": after["active_bytes.current"],
+            },
+            attributes={"role": WORKER_ROLE, "rank": str(self._rank), "step": str(step)},
+        )
+
     def _identified_device(self) -> int:
         if self._device is None:
             device = torch.cuda.current_device()

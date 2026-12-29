@@ -53,6 +53,11 @@ class WorkerShard:
     count: int
 
 
+def training_machine_slots_per_worker(total: int | None, worker_count: int) -> int | None:
+    """Divide the sandbox limit using the same capacity in each worker and the dispatcher."""
+    return None if total is None else max(1, total // worker_count)
+
+
 class WorkerRunner(TrajectoryRunner, Protocol):
     activity: ResponseActivity
 
@@ -76,7 +81,7 @@ class RolloutWorkerResources:
     num_workers: int
     cpus_per_worker: int
     executor_threads: int
-    progress_timeout_seconds: float
+    progress_timeout_seconds: float | None
     start_interval_seconds: float
     placement: RolloutWorkerPlacement = RolloutWorkerPlacement.DRIVER
 
@@ -88,7 +93,7 @@ class RolloutWorkerResources:
             num_workers=int(workers.num_workers),
             cpus_per_worker=int(workers.cpus_per_worker),
             executor_threads=int(workers.executor_threads),
-            progress_timeout_seconds=float(workers.progress_timeout_seconds),
+            progress_timeout_seconds=workers.progress_timeout_seconds,
             start_interval_seconds=float(workers.start_interval_seconds),
         )
 
@@ -162,8 +167,8 @@ class RolloutWorker:
 class RolloutWorkerPool:
     """Rollout worker actors that the trainer uses as its trajectory runner.
 
-    Each training task or ``run`` request goes whole to the least-loaded worker; training tasks write their groups
-    straight to the rollout buffer. Evaluation uses the same pool and blocks new training submissions.
+    Each training request goes whole to one worker. Sandbox groups reserve their worker's machine permits,
+    and other groups use pending request counts. Evaluation uses the same pool and blocks new training submissions.
     Active training requests drain first unless the runner permits overlap. A request fails with
     ``RolloutWorkerStalledError`` when its worker completes nothing for the progress timeout.
 
@@ -180,6 +185,11 @@ class RolloutWorkerPool:
         self._last_progress: list[float | None] = [None] * resources.num_workers
         self._routing = asyncio.Condition()
         self._eval_session_active = False
+        self._machine_slots = training_machine_slots_per_worker(
+            OmegaConf.select(spec.config, "trajectory_runner.max_concurrent_training_machine_tasks"),
+            resources.num_workers,
+        )
+        self._reserved_machine_slots = [0] * resources.num_workers
 
     def activity_readers(self) -> list[Callable[[], Awaitable[Snapshot]]]:
         return [actor.response_activity.remote for actor in self._actors]
@@ -244,12 +254,12 @@ class RolloutWorkerPool:
 
     async def run(self, input_batch: TaskRequestBatch) -> TrajectoryBatch:
         return await self._observed(
-            _training_phase(input_batch), lambda actor, observe: actor.run.remote(input_batch, observe)
+            input_batch, lambda actor, observe: actor.run.remote(input_batch, observe)
         )
 
     async def run_task(self, task: RolloutTask, writer: RolloutWriter) -> int:
         return await self._observed(
-            _training_phase(task.request), lambda actor, observe: actor.run_task.remote(task, writer, observe)
+            task.request, lambda actor, observe: actor.run_task.remote(task, writer, observe)
         )
 
     async def start_eval_session(
@@ -295,15 +305,20 @@ class RolloutWorkerPool:
             self._eval_session_active = False
             self._routing.notify_all()
 
-    def _training_worker(self) -> int | None:
-        """The least-loaded worker that may take training work now, if any."""
+    def _training_worker(self, machine_slots: int) -> int | None:
+        """Choose an eligible worker while holding the routing condition."""
         if self._eval_session_active:
             return None
-        return min(range(len(self._actors)), key=self._pending.__getitem__, default=None)
+        candidates = range(len(self._actors))
+        if not machine_slots:
+            return min(candidates, key=self._pending.__getitem__, default=None)
+        assert self._machine_slots is not None
+        eligible = (index for index in candidates if self._reserved_machine_slots[index] + machine_slots <= self._machine_slots)
+        return min(eligible, key=lambda index: (self._reserved_machine_slots[index], self._pending[index]), default=None)
 
     async def _observed(
         self,
-        phase: TrainingPhase,
+        request: TaskRequestBatch,
         submit: Callable[[ActorHandle, bool], Awaitable[tuple[_Result, RolloutTimings | None]]],
     ) -> _Result:
         """Run one request on a worker, adding the waits and phases it measured to the caller's rollout observation.
@@ -311,12 +326,20 @@ class RolloutWorkerPool:
         Rollout waits happen inside the worker, but the caller's observation publishes them with the call.
         """
         observation = current_rollout_observation()
-        result, timings = await self._dispatch(phase, lambda actor: submit(actor, observation is not None))
+        phase = _training_phase(request)
+        machine_slots = 0
+        if phase == "train" and self._machine_slots is not None:
+            sandbox_rows = sum(row.spec.task_machine is not None for row in request.rows)
+            # A group larger than a worker's capacity runs there in waves.
+            machine_slots = min(sandbox_rows, self._machine_slots)
+        result, timings = await self._dispatch(phase, machine_slots, lambda actor: submit(actor, observation is not None))
         if observation is not None and timings is not None:
             observation.absorb(timings)
         return result
 
-    async def _dispatch(self, phase: TrainingPhase, submit: Callable[[ActorHandle], Awaitable[_Result]]) -> _Result:
+    async def _dispatch(
+        self, phase: TrainingPhase, machine_slots: int, submit: Callable[[ActorHandle], Awaitable[_Result]]
+    ) -> _Result:
         async with self._routing:
             if phase == "eval":
                 if not self._eval_session_active:
@@ -324,17 +347,20 @@ class RolloutWorkerPool:
                 index = min(range(len(self._actors)), key=self._pending.__getitem__)
                 self._eval_dispatch_counts[index] += 1
             else:
-                await self._routing.wait_for(lambda: self._training_worker() is not None)
-                index = self._training_worker()
+                await self._routing.wait_for(lambda: self._training_worker(machine_slots) is not None)
+                index = self._training_worker(machine_slots)
+                assert index is not None
             loop = asyncio.get_running_loop()
             if self._pending[index] == 0:
                 self._last_progress[index] = loop.time()
             self._pending[index] += 1
+            self._reserved_machine_slots[index] += machine_slots
         try:
             return await self._await_progress(index, submit(self._actors[index]))
         finally:
             async with self._routing:
                 self._pending[index] -= 1
+                self._reserved_machine_slots[index] -= machine_slots
                 if self._pending[index] == 0:
                     self._last_progress[index] = None
                 self._routing.notify_all()
@@ -344,10 +370,13 @@ class RolloutWorkerPool:
         loop = asyncio.get_running_loop()
         result = asyncio.ensure_future(request)
         try:
+            timeout = self._resources.progress_timeout_seconds
+            if timeout is None:
+                return await result
             while True:
                 observed = self._last_progress[index]
                 assert observed is not None
-                deadline = asyncio.timeout_at(observed + self._resources.progress_timeout_seconds)
+                deadline = asyncio.timeout_at(observed + timeout)
                 try:
                     async with deadline:
                         output = await asyncio.shield(result)
@@ -360,7 +389,7 @@ class RolloutWorkerPool:
                     # Cancel the remote request too, so the runner unwinds its work instead of leaving it detached.
                     ray.cancel(request, force=False, recursive=True)
                     raise RolloutWorkerStalledError(
-                        f"rollout worker {index} completed no request for {self._resources.progress_timeout_seconds:g}s"
+                        f"rollout worker {index} completed no request for {timeout:g}s"
                     ) from error
                 self._last_progress[index] = loop.time()
                 return output

@@ -37,6 +37,9 @@ def validate_megatron_config(cfg: DictConfig):
     assert cfg.generator.weight_sync_backend == "nccl", "only nccl is supported for megatron weight sync"
 
     policy = cfg.trainer.policy
+    if policy.megatron_config.get("offload_master_weights_during_backward", False):
+        if str(policy.optimizer_config.optimizer).lower() != "muonh":
+            raise ValueError("offload_master_weights_during_backward requires MuonH")
     projection_chunk = policy.megatron_config.get("output_projection_chunk_size")
     profile = policy.megatron_config.get("memory_profile", {})
     if projection_chunk is not None:
@@ -130,9 +133,6 @@ def validate_training_settings(cfg: DictConfig) -> None:
         "trajectory_runner.rollout_workers.num_workers": cfg.trajectory_runner.rollout_workers.num_workers,
         "trajectory_runner.rollout_workers.cpus_per_worker": cfg.trajectory_runner.rollout_workers.cpus_per_worker,
         "trajectory_runner.rollout_workers.executor_threads": cfg.trajectory_runner.rollout_workers.executor_threads,
-        "trajectory_runner.rollout_workers.progress_timeout_seconds": (
-            cfg.trajectory_runner.rollout_workers.progress_timeout_seconds
-        ),
     }
     for path, value in runtime_values.items():
         if value <= 0:
@@ -147,10 +147,18 @@ def validate_training_settings(cfg: DictConfig) -> None:
             f"trainer.model_load_retry.max_retries must be non-negative; got {cfg.trainer.model_load_retry.max_retries}"
         )
     group_admission_stall_timeout = cfg.trainer.algorithm.group_admission.stall_timeout
-    if group_admission_stall_timeout is not None and group_admission_stall_timeout <= 0:
+    if group_admission_stall_timeout not in (None, "disabled") and (
+        not isinstance(group_admission_stall_timeout, (int, float)) or group_admission_stall_timeout <= 0
+    ):
         raise ValueError(
-            "trainer.algorithm.group_admission.stall_timeout must be positive when set; got "
+            "trainer.algorithm.group_admission.stall_timeout must be positive, null, or disabled; got "
             f"{group_admission_stall_timeout}"
+        )
+    worker_progress_timeout = cfg.trajectory_runner.rollout_workers.progress_timeout_seconds
+    if worker_progress_timeout is not None and worker_progress_timeout <= 0:
+        raise ValueError(
+            f"trajectory_runner.rollout_workers.progress_timeout_seconds must be positive or null; got "
+            f"{worker_progress_timeout}"
         )
     if cfg.trainer.progress.mode not in {"auto", "tqdm", "logging"}:
         raise ValueError(f"trainer.progress.mode must be one of auto, tqdm, logging; got {cfg.trainer.progress.mode!r}")

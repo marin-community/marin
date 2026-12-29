@@ -341,7 +341,7 @@ class TrainingContext:
     async def next_batch(
         self,
         *,
-        stall_timeout: float,
+        stall_timeout: float | None,
         on_admitted: Callable[[list[RolloutGroup]], Awaitable[None]],
     ) -> tuple[list[RolloutGroup], RolloutBatchMetadata]:
         """Wait for the current step's batch and return its groups with selection and prompt-order metrics.
@@ -365,22 +365,22 @@ class TrainingContext:
         metadata = await self.next_batch_metadata(stall_timeout=stall_timeout, on_admitted=fetch_admitted)
         return groups, metadata
 
-    def reader(self, metadata: RolloutBatchMetadata, *, stall_timeout: float) -> RolloutReader:
-        """Construct the bounded reader for an admitted batch's ordered groups."""
+    def reader(self, metadata: RolloutBatchMetadata, *, stall_timeout: float | None) -> RolloutReader:
+        """Construct the reader for an admitted batch's ordered groups."""
         return RolloutReader(self._buffer, self._payloads, metadata.groups, stall_timeout)
 
     async def next_batch_metadata(
         self,
         *,
-        stall_timeout: float,
+        stall_timeout: float | None,
         on_admitted: Callable[[tuple[AdmittedRollout, ...]], Awaitable[None]] | None = None,
     ) -> RolloutBatchMetadata:
         """Wait for a selected batch without reading its trajectory payloads."""
         loop = asyncio.get_running_loop()
         groups: list[AdmittedRollout] = []
-        deadline = loop.time() + stall_timeout
+        deadline = None if stall_timeout is None else loop.time() + stall_timeout
         while True:
-            timeout = max(deadline - loop.time(), 0.0)
+            timeout = None if deadline is None else max(deadline - loop.time(), 0.0)
             admission = await self.wait(self._buffer.admit.remote(timeout, observe=self._monitor is not None))
             for reading in admission.readings:
                 _report_buffer(reading)
@@ -396,7 +396,7 @@ class TrainingContext:
                 groups.extend(admitted)
                 if on_admitted is not None:
                     await on_admitted(admitted)
-                deadline = loop.time() + stall_timeout
+                deadline = None if stall_timeout is None else loop.time() + stall_timeout
             if admission.selection is not None:
                 if len(groups) != self.config.batch_size:
                     raise ValueError(f"selected batch has {len(groups)} groups, expected {self.config.batch_size}")

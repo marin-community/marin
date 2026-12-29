@@ -1,0 +1,112 @@
+{
+  "admitted_graders": [
+    "harness",
+    "image",
+    "in_process",
+    "package"
+  ],
+  "exclusions": [
+    {
+      "format": "task_spec",
+      "rows": 384,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.09.1/protocol_full.parquet",
+      "version": "2026.12.09.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 910,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/snowball-100k/2026.11.25.1/full_validation.parquet",
+      "version": "2026.11.25.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 2695,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3/2026.12.15.2/drops.parquet",
+      "version": "2026.12.15.2"
+    }
+  ],
+  "family_limits": {
+    "calibforge": null,
+    "polaris": null,
+    "reasoning_gym": null,
+    "swe_rebench": null,
+    "systemverilog": null,
+    "lean": null
+  },
+  "held_out_sets": [
+    "eval-lite"
+  ],
+  "heldout": [],
+  "kind": "selection",
+  "released": [
+    {
+      "agentic": true,
+      "family": "calibforge",
+      "format": "task_spec",
+      "license": "cc-by-4.0",
+      "rows": 1294,
+      "sha256": "d65c657fcac48f07511c8e86ca02bfe496c167bb11c0a28c4bdd44c1d5e483c2",
+      "source_id": "TaskTrove:smartie-calibforge-rebuilt-v1",
+      "uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/tasktrove-smartie-calibforge-rebuilt-v1/d65c657fcac4/v2/tasks.parquet",
+      "version": "883c460ade70afd067d2bca64886e754638368bd"
+    },
+    {
+      "source_id": "GoedelLM:RL_dataset_V2/lean4_revision",
+      "family": "lean",
+      "format": "task_spec",
+      "agentic": true,
+      "license": "Apache-2.0",
+      "rows": 46801,
+      "sha256": "e82352ee4ae37850d9c618ba322bdd5399461fe5dc200c6bf7572c2d9a073faf",
+      "uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/decontamination/goedellm-rl_dataset_v2-lean4_revision/4eccfb1c-3fd7-49c0-bcca-1c7bf06a3015/a9fc4ed7bd7e8c950fa6449379ea40e04b24f54e4e35777e983a23683bf529ab/remediated.parquet",
+      "version": "ee81e28b184e7f8e89718c101252861421c4404e"
+    },
+    {
+      "agentic": false,
+      "family": "polaris",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 48457,
+      "sha256": "0b45a190d52d085274f81a44f8e27be798716bb570ae1ef9f1f06cff4f1b2d38",
+      "source_id": "POLARIS-Project:Polaris-Dataset-53K",
+      "uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/decontamination/polaris-project-polaris-dataset-53k/9f47ccde-c4af-4b66-8e84-311e425f415b/749132bf322bc66c36f43467110eab89c786e0a9c5dbe59694380be2257a935e/remediated.parquet",
+      "version": "23fab1d4c64766868cf93022566d7f90c61e57d4"
+    },
+    {
+      "agentic": false,
+      "family": "reasoning_gym",
+      "format": "task_spec",
+      "license": "cc-by-4.0",
+      "rows": 1849,
+      "sha256": "b202a9853ea6bac6ed707158f49e48eba0888acda988cd1196b2224a2ca14ba0",
+      "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_reasoning_gym/e43aa632-88f4-4d71-b84b-0a6a661915ae/49a760f3e3ed95507542812211692a11eacbb468b25b769778cb74bc236def31/remediated.parquet",
+      "version": "e30b2811d1e6f0a3a1a83bce45476d485f802612"
+    },
+    {
+      "agentic": true,
+      "family": "swe_rebench",
+      "format": "task_spec",
+      "license": "cc-by-4.0",
+      "rows": 6611,
+      "sha256": "4e1024ea6c03e9772f4ed1db270eb4a2a0f29535a99a7c101789b813dda0f242",
+      "source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
+      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/sft2-rl-r13/2026.12.29/swe-rebench-8d4925d5/tasks.parquet",
+      "version": "8d4925d5a05ef2b5259197137c63edc297dc8623"
+    },
+    {
+      "agentic": true,
+      "family": "systemverilog",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 10563,
+      "sha256": "2ba1cd64522873cca4e7421bc6b91684146147fabd555a4855139b17586775a8",
+      "source_id": "AI-Institute-BSC:SystemVerilog-RL-12k",
+      "uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/deduped/ai-institute-bsc-systemverilog-rl-12k/2ba1cd645228/v2/tasks.parquet",
+      "version": "d20f2987a088fbf83fbc6b36a2a992d790e53903"
+    }
+  ],
+  "seed": 20261227,
+  "sources": {},
+  "validation_per_family": 28
+}

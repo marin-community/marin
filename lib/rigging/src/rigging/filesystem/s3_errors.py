@@ -20,6 +20,7 @@ _TRANSIENT_S3_TRANSPORT_ERRORS = (
 
 _TRANSIENT_S3_ERROR_CODES = frozenset(
     {
+        "502",  # A gateway can return the HTTP status as the S3 error code.
         "InvalidPart",
         "InternalError",
         "ServiceUnavailable",

@@ -828,6 +828,9 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
         def uid(self, index):
             return self[index]
 
+        def collate_fn(self, rows):
+            return [{"uid": uid} for uid in rows]
+
     # Keep the real loader and buffer. Only replace the Ray actor boundary.
     restored = None
 
@@ -887,7 +890,7 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
             assert prompt["uid"] == uid
             await context._writer.write_rollout(await restored.acquire_lease(), rollout(uid, fresh_ids, fresh_scores))
 
-    groups, _ = await context.next_batch(stall_timeout=5, on_admitted=AsyncMock())
+    groups, _ = await context.next_batch(stall_timeout=None, on_admitted=AsyncMock())
     batch = concatenate_trajectory_batches([group.trajectory_batch for group in groups])
     assert sorted(group.uid for group in groups) == sorted(uids)
     if width:

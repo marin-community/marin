@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import shutil
 import signal
 import socket
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -44,9 +45,9 @@ from taskcompendium.models import (
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
 from rolloutengine.agents.pi import agent as pi_agent
+from rolloutengine.agents.pi import install as pi_install
 from rolloutengine.agents.pi.agent import (
     CONNECTION_FAILURE_MARKER,
-    MCP_INTERFACE,
     AgentKilledBySignalError,
     ContextLengthExceededError,
     ModelAuthenticationError,
@@ -55,10 +56,12 @@ from rolloutengine.agents.pi.agent import (
     PiOptions,
     PiThinking,
     PiThinkingFormat,
-    mcp_servers,
     pi_harness,
+    pi_mcp_servers,
 )
+from rolloutengine.agents.pi.install import PiBundle, PiInstall
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
+from rolloutengine.agents.taskcontext import MCP_INTERFACE
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import (
@@ -146,8 +149,8 @@ while (( $# )); do
     *) exit 2 ;;
   esac
 done
-[[ $# == 1 ]] || exit 2
-printf '%s' "$1" > instruction.txt
+[[ $# == 0 ]] || exit 2
+cat > instruction.txt
 cat pi-events.jsonl
 """
     )
@@ -157,6 +160,89 @@ cat pi-events.jsonl
     monkeypatch.setattr(pi_agent, "MCP_CONFIGURE_PATH", str(tmp_path / "installed-agent" / "pi_configure_mcp.cjs"))
     monkeypatch.setattr(pi_agent, "STAGING_DIR_TEMPLATE", str(tmp_path / "pi.XXXXXXXX"))
     return MachineEnvironment(LocalPi(), "fixture")
+
+
+PI_INSTALL = PiInstall(
+    node_url="https://example.invalid/node.tar.xz",
+    node_sha256="a" * 64,
+    package="@mariozechner/pi-coding-agent@9.9.9",
+    version=INSTALLED_PI_VERSION,
+)
+
+
+def test_pi_install_rejects_a_bundle_without_a_pin_or_a_version():
+    with pytest.raises(ValueError, match="pinned sha256"):
+        PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="abc", package="pi@1", version="1")
+    with pytest.raises(ValueError, match="the version it provides"):
+        PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="a" * 64, package="pi@1", version="")
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_pi_reuses_a_digest_pinned_guest_bundle(tmp_path, corrupt):
+    original = f"Pi guest archive {corrupt}".encode()
+    release = tmp_path / "archived-pi.tar.gz"
+    release.write_bytes(b"corrupt archive" if corrupt else original)
+    config = replace(PI_INSTALL, bundle=PiBundle(str(release), hashlib.sha256(original).hexdigest()))
+
+    if corrupt:
+        with pytest.raises(ValueError, match="prebuilt bundle checksum"):
+            pi_install.bundle_tarball(config)
+    else:
+        archived = pi_install.bundle_tarball(config)
+        assert archived.read_bytes() == original
+        release.unlink()
+        assert pi_install.bundle_tarball(config) == archived
+
+
+def test_pi_options_must_agree_with_the_installs_version():
+    with pytest.raises(ValueError, match="pinned install provides"):
+        PiOptions(
+            model=MODEL,
+            thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+            max_input_tokens=32768,
+            max_output_tokens=4096,
+            version="another-version",
+            install=PI_INSTALL,
+        )
+
+
+async def test_pi_installs_its_bundle_before_checking_the_version(tmp_path, monkeypatch):
+    commands = []
+    uploads = []
+
+    class FakeEnvironment:
+        async def exec(self, command, **kwargs):
+            commands.append((command, kwargs.get("user"), kwargs.get("env")))
+            if command.endswith("--version"):
+                return pi_agent.ExecResult(stdout=f"{INSTALLED_PI_VERSION}\n", stderr="", return_code=0)
+            return pi_agent.ExecResult(stdout="", stderr="", return_code=0)
+
+        async def upload_file(self, source_path, target_path):
+            uploads.append((str(source_path), target_path))
+
+    tarball = tmp_path / "pi-bundle.tar.gz"
+    tarball.write_bytes(b"fixture")
+    monkeypatch.setattr(pi_install, "bundle_tarball", lambda install: tarball)
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        install=PI_INSTALL,
+    )
+    agent = PiAgent(options, FakeEnvironment(), {})
+
+    await agent.setup()
+
+    assert uploads == [(str(tarball), "/tmp/pi-bundle.tar.gz")]
+    assert commands[-1] == ("set -o pipefail; pi --version", None, commands[-1][2])
+    installed = [
+        index for index, (command, _, _) in enumerate(commands) if command.startswith("mkdir -p /opt/harbor-pi")
+    ]
+    version = [index for index, (command, _, _) in enumerate(commands) if command.endswith("--version")]
+    assert installed and installed[0] < version[0]
+    assert commands[-1][2]["PATH"].startswith("/opt/harbor-pi/bin:")
+    assert agent.version == INSTALLED_PI_VERSION
 
 
 @pytest.mark.skipif(
@@ -175,7 +261,7 @@ async def test_pi_launch_and_error_classification(local_pi_environment, tmp_path
     mcp_extension.touch()
     monkeypatch.setattr(pi_agent, "MCP_EXTENSION_PATH", str(mcp_extension))
     server_url = "http://127.0.0.1:8000/sse"
-    servers = mcp_servers({"search": mcp_provider("sse", server_url)})
+    servers = pi_mcp_servers({"search": mcp_provider("sse", server_url)})
     settings_path = tmp_path / ".pi" / "agent" / "settings.json"
     settings_path.parent.mkdir(parents=True)
     settings_path.write_text(
