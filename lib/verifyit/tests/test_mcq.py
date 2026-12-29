@@ -366,3 +366,33 @@ def test_final_choice_grades_answer_file_through_dispatch(tmp_path):
     _answer(tmp_path, r"The answer is \boxed{\textbf{(D)}~182}")
     result = dispatch(FINAL_CHOICE_SPEC, tmp_path, tmp_path)
     assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 1.0, "D")
+
+
+@pytest.mark.parametrize("extraction", [McqExtraction.ANSWER_LINE, McqExtraction.FINAL_CHOICE])
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [
+        (r"\boxed{A}" + "\n\n" + r"\boxed{C}", 0),
+        (r"\boxed{C}" + "\n\n" + r"\boxed{A}", 0),
+        (r"\boxed{A} \boxed{C}", 0),
+        ("Answer: A\nAnswer: C", 0),
+        ("Answer: C\nAnswer: A", 0),
+        ("A\nC", 0),
+        ("Answer: C\nAnswer: C", 1),
+        ("Option A is close.\nAnswer: C", 1),
+        ("C", 1),
+    ],
+)
+def test_strict_mcq_file_and_candidate_require_agreeing_claims(tmp_path, extraction, reply, reward):
+    spec = McqSpec("C", extraction=extraction, require_single_answer=True)
+    _answer(tmp_path, reply)
+    assert dispatch(spec, tmp_path, tmp_path).reward == reward
+    assert grade_mcq.grade_mcq_candidate(spec, reply).reward == reward
+
+
+@pytest.mark.parametrize("reply", [r"\boxed{C}", r"\boxed{399}", r"\boxed{399}" + "\n" + r"\boxed{C}"])
+def test_strict_final_choice_keeps_equivalent_letter_and_option_text(reply):
+    spec = McqSpec(
+        "C", extraction=McqExtraction.FINAL_CHOICE, option_texts=("378", "390", "399", "414"), require_single_answer=True
+    )
+    assert grade_mcq.grade_mcq_candidate(spec, reply).reward == 1.0

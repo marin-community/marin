@@ -168,6 +168,7 @@ class McqSpec:
     # instead of a guess; the task chooses the share.
     abstention: str | None = field(default=None, kw_only=True)
     abstention_reward: float = field(default=0.0, kw_only=True)
+    require_single_answer: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,7 @@ class NumericSpec:
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     sech_scale: float | None = field(default=None, kw_only=True)
+    require_single_answer: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
