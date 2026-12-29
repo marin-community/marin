@@ -32,7 +32,7 @@ from shellbox.machine import (
 )
 from shellbox.machine import Machine as ShellboxMachine
 from verifyit.grade import main as verifyit_main
-from verifyit.spec import NumericSpec
+from verifyit.spec import NumericSpec, WorkspaceStateSpec, parse_spec, render_spec
 
 import taskcompendium.runtime.grading as grading
 from taskcompendium.grader import verifyit_package
@@ -87,9 +87,10 @@ class VerifyitImageMachine(ShellboxMachine):
     machine: Machine
 
     async def run(self, command: Command) -> Result:
-        if command.argv[:3] != VERIFYIT_ENTRYPOINT:
+        bundled = command.argv[:3] == ("python3", "-I", "-c")
+        if not bundled and command.argv[:3] != VERIFYIT_ENTRYPOINT:
             return await self.machine.run(command)
-        spec_path, workspace_flag, workspace = command.argv[3:]
+        spec_path, workspace_flag, workspace = command.argv[4 if bundled else 3 :]
         assert workspace_flag == "--workspace"
         spec = PurePosixPath(spec_path)
         with TemporaryDirectory() as directory:
@@ -98,6 +99,12 @@ class VerifyitImageMachine(ShellboxMachine):
             tests.mkdir()
             local_workspace.mkdir()
             await self.machine.download(str(spec.parent), tests)
+            if bundled:
+                assert (tests / PurePosixPath(grading.VERIFYIT_RUNTIME).name).is_file()
+                staged_spec = tests / spec.name
+                parsed = parse_spec(staged_spec.read_text())
+                assert isinstance(parsed, WorkspaceStateSpec)
+                staged_spec.write_text(render_spec(replace(parsed, workspace=str(local_workspace))))
             await self.machine.download(workspace, local_workspace)
             code = verifyit_main([str(tests / spec.name), "--workspace", str(local_workspace), "--logs-dir", str(logs)])
             await self.machine.upload(logs / "verdict.json", "/logs/verifier/verdict.json")
@@ -773,4 +780,50 @@ async def test_verifyit_grader_with_environment_runs_verifyit_cli_in_grading_mac
         task, answered(task, answer), ShellboxContext((FixtureImageFactory(),)), GRADER_MACHINE
     )
 
+    assert (result.status, result.reward) == (Outcome.GRADED, reward), result.error
+
+
+@pytest.mark.parametrize("contents, reward", [("done", 1.0), ("wrong", 0.0)])
+async def test_verifyit_workspace_mode_grades_artifacts_without_a_reply(
+    local_artifact_factory, contents: str, reward: float
+):
+    def prepare_artifacts(machine):
+        root = machine.path("/workspace/result")
+        root.mkdir()
+        (root / "report").write_text(contents)
+
+    source = local_artifact_factory(prepare_artifacts)
+    agent = await source.create(MachineSpec(RegistryImage(FIXTURE_IMAGE), env={"ARTIFACT_TASK_MACHINE": "1"}))
+    placement = GraderMachine(
+        environment=GRADER_ENVIRONMENT,
+        artifacts=(
+            VerifierArtifact(source="/workspace/result", target="/workspace/result", kind=ArtifactKind.DIRECTORY),
+        ),
+    )
+    resources = (
+        inline_resource(
+            "workspace-state.json",
+            b'[{"path":"report","kind":"file","reference":"expected"}]',
+        ),
+        inline_resource("expected", b"done"),
+    )
+    package = verifyit_package(WorkspaceStateSpec(workspace="/workspace/result"), resources, placement)
+    task = arithmetic_task(verifyit_package(NumericSpec("12", 0.0, 0.0)).grader).model_copy(
+        update={
+            "grader": package.grader,
+            "answer_type": AnswerType.WORKSPACE_STATE,
+            "resources": ResourceGroups(verifier=package.resources),
+        }
+    )
+    task = TaskSpec.model_validate_json(task.model_dump_json())
+    try:
+        result = await grade_in_sandbox(
+            task,
+            answered(task, ""),
+            ShellboxContext((FixtureImageFactory(),)),
+            GRADER_MACHINE,
+            task_machine=agent,
+        )
+    finally:
+        await agent.close()
     assert (result.status, result.reward) == (Outcome.GRADED, reward), result.error

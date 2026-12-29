@@ -525,6 +525,18 @@ class VerifyitGrader(BaseModel):
     @model_validator(mode="after")
     def validate_grader(self) -> "VerifyitGrader":
         spec = verifyit_spec(self)
+        if isinstance(spec, WorkspaceStateSpec) and isinstance(self.placement, GraderMachine):
+            workspace = PurePosixPath(spec.workspace)
+            if (
+                not any(workspace.is_relative_to(root) for root in (DEFAULT_WORKSPACE, "/workspace"))
+                or ".." in workspace.parts
+                or self.placement.collect
+                or not self.placement.artifacts
+                or any(
+                    not PurePosixPath(artifact.target).is_relative_to(workspace) for artifact in self.placement.artifacts
+                )
+            ):
+                raise ValueError("A fresh workspace grader needs only artifacts under its declared workspace")
         if self.placement is not None:
             answer = verifyit_answer_file(spec)
             if answer is not None and under_grader_root(answer):
