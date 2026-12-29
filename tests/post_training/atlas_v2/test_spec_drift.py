@@ -67,7 +67,9 @@ COMPONENT_CHANGES = [
         {"revision": "a" * 40},
         {"revision": "b" * 40},
         "upstream_digest",
-        tuple(PER_SOURCE_STAGES),
+        # An upstream-pin revision inherits the source_id's ingest-time license_check and
+        # re-enters at archive (user ruling 2026-11-27).
+        tuple(stage for stage in PER_SOURCE_STAGES if stage is not StageName.LICENSE_CHECK),
         id="upstream-pin",
     ),
     pytest.param(
@@ -258,12 +260,12 @@ def test_converter_change_revokes_no_stage_and_writes_nothing(
     assert _db_state(atlas_db, [source_id]) == before
 
 
-@pytest.mark.parametrize(("stored", "declared", "component", "revoked_stages"), COMPONENT_CHANGES)
+@pytest.mark.parametrize(("stored", "declared", "_component", "revoked_stages"), COMPONENT_CHANGES)
 def test_remaining_components_still_revoke_their_stages(
     atlas_db: LocalAtlasDb,
     stored: dict[str, Any],
     declared: dict[str, Any],
-    component: str,
+    _component: str,
     revoked_stages: tuple[StageName, ...],
 ) -> None:
     source_id = "demo/still-drifts"

@@ -62,3 +62,18 @@ def test_excluded_catalog_import_preserves_qualification_provenance_and_restrict
     assert restored.owner == "repair-env-grader-lexical"
     assert restored.intended_use is SourceUse.EVAL
     assert restored.data_restriction is DataRestriction.PRIVATE_ALWAYS and restored.content_withheld
+
+
+def test_drifted_lifecycle_row_roundtrips_without_a_pending_stage():
+    row = LifecycleRow(
+        id="Marin:drifted",
+        display_name="Marin · drifted",
+        status=SourceStatus.DRIFTED,
+        owner="atlas-v2",
+    )
+    stored = row.storage_row()
+    assert stored["status"] == "Drifted" and stored["stage"] is None
+    restored = LifecycleRow.model_validate(
+        {**stored["record"], **{key: stored[key] for key in ("id", "status", "stage")}}
+    )
+    assert restored.status is SourceStatus.DRIFTED
