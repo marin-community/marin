@@ -5,7 +5,7 @@
 
 Each check takes the candidate text and the constraint's params and returns ``(passed, detail)``.
 The detail is a short human-readable string that lands in the reward's ``detail`` field. The harness
-language check uses the optional langdetect package supplied by its grader image; other checks use stdlib.
+language check needs langdetect, from the ``language`` extra or the grader image; other checks use stdlib.
 
 ``language:response_language`` describes an instruction the model was given rather than a property
 that can be measured exactly, so its check is an approximation, and its docstring says so. The
