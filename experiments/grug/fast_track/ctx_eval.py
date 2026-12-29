@@ -54,6 +54,8 @@ logger = logging.getLogger(__name__)
 SPLIT = 4096
 """The training context: losses at document positions >= SPLIT are past it."""
 GPUS_PER_NODE = 4
+TOKENS_PER_DEVICE = 32768
+"""Eval tokens per GPU per step."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -116,7 +118,7 @@ def _score(config, params, mesh, cfg, *, seq_len: int, max_sequences: int | None
     sets = pool.submit(
         lambda: {k: v.as_sync_dataset() for k, v in config.data.validation_sets(Axis("position", seq_len)).items()}
     ).result()
-    batch = jax.device_count()
+    batch = jax.device_count() * max(1, TOKENS_PER_DEVICE // seq_len)
     sharding = NamedSharding(mesh, P(train._BATCH_AXES, None))
     step = eqx.filter_jit(functools.partial(_bucket_sums, split=SPLIT))
     out: dict[str, list[float]] = {}
@@ -125,12 +127,18 @@ def _score(config, params, mesh, cfg, *, seq_len: int, max_sequences: int | None
         n = pool.submit(len, dataset).result()
         n = n if max_sequences is None else min(n, max_sequences)
         total = np.zeros(4, np.float64)
-        for start in range(0, n, batch):
-            indices = list(range(start, min(start + batch, n)))
-            # The dataset's per-example jit pins its output to a CPU device; the mesh context is thread-local, so
-            # fetch on a worker thread (as ``train.write_token_dump`` does).
-            tokens, segments, weight = pool.submit(_example_arrays, dataset, indices, seq_len).result()
-            pad = batch - len(indices)
+        starts = list(range(0, n, batch))
+        # The dataset's per-example jit pins its output to a CPU device and the mesh context is thread-local, so
+        # fetch on the worker thread (as ``train.write_token_dump`` does), one batch ahead of the device.
+
+        def fetch(start, dataset=dataset, n=n):
+            return pool.submit(_example_arrays, dataset, list(range(start, min(start + batch, n))), seq_len)
+
+        pending = fetch(starts[0]) if starts else None
+        for i, start in enumerate(starts):
+            tokens, segments, weight = pending.result()
+            pending = fetch(starts[i + 1]) if i + 1 < len(starts) else None
+            pad = batch - tokens.shape[0]
             if pad:
                 tokens = np.concatenate([tokens, np.zeros((pad, seq_len), np.int32)])
                 segments = np.concatenate([segments, np.zeros((pad, seq_len), np.int32)])
