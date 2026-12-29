@@ -37,6 +37,7 @@ from taskcompendium.models import (
     StatedFormat,
     TaskSpec,
     TextMessage,
+    ToolCallArgument,
     ToolResult,
 )
 from taskcompendium.submission import chat_request, render_instruction, submission_compatibility
@@ -422,6 +423,64 @@ def test_unsupported_runtime_does_not_become_unsolvable(specification):
     assert task.grader == specification.grader
     with pytest.raises(NotImplementedError):
         chat_request(enable_ejection(task))
+
+
+def _tool_argument_call(answer: str, name: str = "submit_final_result", field: str = "final_result"):
+    return AssistantToolCalls(calls=(ConversationToolCall(call_id="call-submit", name=name, arguments={field: answer}),))
+
+
+@pytest.mark.parametrize(
+    "response,status,reward",
+    [
+        (_tool_argument_call("12"), Outcome.GRADED, 1.0),
+        (_tool_argument_call("13"), Outcome.GRADED, 0.0),
+        (_tool_argument_call("12", name="lookup"), Outcome.SUBMISSION_FAILURE, 0.0),
+        (_tool_argument_call("12", field="answer"), Outcome.SUBMISSION_FAILURE, 0.0),
+        (_reply("12"), Outcome.SUBMISSION_FAILURE, 0.0),
+    ],
+)
+def test_tool_call_argument_grades_its_named_tool_argument(specification, response, status, reward):
+    task = _revised(
+        specification,
+        answer_type=AnswerType.TEXT,
+        answer_format=ToolCallArgument(tool_name="submit_final_result", argument_name="final_result"),
+        final_tools=(
+            FunctionDefinition(
+                name="submit_final_result",
+                parameters={"type": "object", "properties": {"final_result": {"type": "string"}}},
+            ),
+        ),
+        grader=verifyit_package(ExactSpec(expected=("12",))).grader,
+    )
+    result = grade_answer(task, _attempt(task, response))
+    assert (result.status, result.reward) == (status, reward)
+
+
+def test_tool_call_argument_leaves_the_source_submission_tool_alone(specification):
+    task = _revised(
+        specification,
+        answer_type=AnswerType.TEXT,
+        answer_format=ToolCallArgument(tool_name="submit_final_result", argument_name="final_result"),
+        final_tools=(FunctionDefinition(name="submit_final_result", parameters={"type": "object"}),),
+        grader=verifyit_package(ExactSpec(expected=("12",))).grader,
+    )
+    request = chat_request(task)
+    assert [tool["function"]["name"] for tool in request["tools"]] == ["submit_final_result"]
+    assert request.get("tool_choice") is None
+    assert "submit_answer" not in render_instruction(task)
+    assert "12" not in render_instruction(task)
+
+
+def test_tool_call_argument_round_trips_through_the_schema(specification):
+    task = _revised(
+        specification,
+        answer_type=AnswerType.TEXT,
+        answer_format=ToolCallArgument(tool_name="submit_final_result", argument_name="final_result"),
+        final_tools=(FunctionDefinition(name="submit_final_result", parameters={"type": "object"}),),
+    )
+    restored = TaskSpec.model_validate_json(task.model_dump_json())
+    assert restored == task
+    assert restored.schema_version == task.schema_version
 
 
 def test_continuation_after_ejection_cannot_use_gradeable_empty_answer(specification):
