@@ -12,7 +12,11 @@ from marin.datakit.chat_render import render_chat_step
 from marin.datakit.download.agenttrove import agenttrove_chat_normalize_steps
 from marin.datakit.download.calibforge_relay import SOURCE_NAME as CALIBFORGE_RELAY_SOURCE
 from marin.datakit.download.calibforge_relay import calibforge_relay_chat_normalize_steps
+from marin.datakit.download.codefeedback_instruction import SOURCE_NAME as CODEFEEDBACK_INSTRUCTION_SOURCE
+from marin.datakit.download.codefeedback_instruction import codefeedback_instruction_chat_normalize_steps
 from marin.datakit.download.coderforge import coderforge_chat_normalize_steps
+from marin.datakit.download.csharp_code_review import SOURCE_NAME as CSHARP_CODE_REVIEW_SOURCE
+from marin.datakit.download.csharp_code_review import csharp_code_review_chat_normalize_steps
 from marin.datakit.download.davinci_dev import davinci_dev_env_native_chat_normalize_steps
 from marin.datakit.download.glm53_compaction import glm53_compaction_chat_normalize_steps
 from marin.datakit.download.glm53_format_following import glm53_format_following_chat_normalize_steps
@@ -21,7 +25,19 @@ from marin.datakit.download.goedel_prover_v3 import ITERATIONS as GOEDEL_ITERATI
 from marin.datakit.download.goedel_prover_v3 import SOURCE_PREFIX as GOEDEL_SOURCE_PREFIX
 from marin.datakit.download.goedel_prover_v3 import goedel_prover_v3_chat_normalize_steps
 from marin.datakit.download.gpt_oss_rollouts import gpt_oss_rollouts_chat_normalize_steps
+from marin.datakit.download.ling_coder_sft import SOURCE_NAME as LING_CODER_SFT_SOURCE
+from marin.datakit.download.ling_coder_sft import ling_coder_sft_chat_normalize_steps
+from marin.datakit.download.magicoder_oss_instruct import SOURCE_NAME as MAGICODER_OSS_INSTRUCT_SOURCE
+from marin.datakit.download.magicoder_oss_instruct import magicoder_oss_instruct_chat_normalize_steps
+from marin.datakit.download.magicoder_rust import SOURCE_NAME as MAGICODER_RUST_SOURCE
+from marin.datakit.download.magicoder_rust import magicoder_rust_chat_normalize_steps
 from marin.datakit.download.massive import massive_chat_normalize_steps
+from marin.datakit.download.matlab_questions_answers import SOURCE_NAME as MATLAB_QUESTIONS_ANSWERS_SOURCE
+from marin.datakit.download.matlab_questions_answers import matlab_questions_answers_chat_normalize_steps
+from marin.datakit.download.mceval_asm import SOURCE_NAME as MCEVAL_ASM_SOURCE
+from marin.datakit.download.mceval_asm import mceval_asm_chat_normalize_steps
+from marin.datakit.download.mceval_instruct import SOURCE_NAME as MCEVAL_INSTRUCT_SOURCE
+from marin.datakit.download.mceval_instruct import mceval_instruct_chat_normalize_steps
 from marin.datakit.download.nemotron_sft_v3 import nemotron_sft_v3_chat_normalize_steps
 from marin.datakit.download.nemotron_terminal import nemotron_terminal_chat_normalize_steps
 from marin.datakit.download.nemotron_v2 import nemotron_sft_chat_normalize_steps
@@ -30,6 +46,12 @@ from marin.datakit.download.numinamath_v1_5 import numinamath_v1_5_chat_normaliz
 from marin.datakit.download.open_swe_traces import OPEN_SWE_TRACES_PARTITIONS, open_swe_traces_chat_normalize_steps
 from marin.datakit.download.openthoughts4_code import openthoughts4_code_chat_normalize_steps
 from marin.datakit.download.penfever_rollouts import penfever_rollouts_chat_normalize_steps
+from marin.datakit.download.rust_coder import SOURCE_NAME as RUST_CODER_SOURCE
+from marin.datakit.download.rust_coder import rust_coder_chat_normalize_steps
+from marin.datakit.download.sonar_dsp_instructions import SOURCE_NAME as SONAR_DSP_INSTRUCTIONS_SOURCE
+from marin.datakit.download.sonar_dsp_instructions import sonar_dsp_instructions_chat_normalize_steps
+from marin.datakit.download.strandset_rust import SOURCE_NAME as STRANDSET_RUST_SOURCE
+from marin.datakit.download.strandset_rust import strandset_rust_chat_normalize_steps
 from marin.datakit.download.superior_reasoning import superior_reasoning_chat_normalize_steps
 from marin.datakit.download.swe_rebench_openhands import swe_rebench_openhands_chat_normalize_steps
 from marin.datakit.download.swe_zero_12m import swe_zero_12m_chat_normalize_steps
@@ -189,6 +211,17 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
         ("swe-zero-12m", swe_zero_12m_chat_normalize_steps),
         ("synthetic-1", synthetic1_chat_normalize_steps),
         ("synthetic-misconceptions-conversations", synthetic_misconceptions_chat_normalize_steps),
+        (CODEFEEDBACK_INSTRUCTION_SOURCE, codefeedback_instruction_chat_normalize_steps),
+        (CSHARP_CODE_REVIEW_SOURCE, csharp_code_review_chat_normalize_steps),
+        (LING_CODER_SFT_SOURCE, ling_coder_sft_chat_normalize_steps),
+        (MAGICODER_OSS_INSTRUCT_SOURCE, magicoder_oss_instruct_chat_normalize_steps),
+        (MAGICODER_RUST_SOURCE, magicoder_rust_chat_normalize_steps),
+        (MATLAB_QUESTIONS_ANSWERS_SOURCE, matlab_questions_answers_chat_normalize_steps),
+        (MCEVAL_ASM_SOURCE, mceval_asm_chat_normalize_steps),
+        (MCEVAL_INSTRUCT_SOURCE, mceval_instruct_chat_normalize_steps),
+        (RUST_CODER_SOURCE, rust_coder_chat_normalize_steps),
+        (SONAR_DSP_INSTRUCTIONS_SOURCE, sonar_dsp_instructions_chat_normalize_steps),
+        (STRANDSET_RUST_SOURCE, strandset_rust_chat_normalize_steps),
     ]
     rows.extend(
         (
@@ -232,6 +265,19 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
     )
     # 09-21-tokenizer count of the relay rows plus a four-bytes-per-token estimate for the Kimi traces.
     token_counts[CALIBFORGE_RELAY_SOURCE] = 0.32
+    # Language-gap SFT sources. Each count is the registered receipt's measured
+    # training_tokens in billions; the counts precede any later mixture policy.
+    token_counts[STRANDSET_RUST_SOURCE] = 0.0706
+    token_counts[LING_CODER_SFT_SOURCE] = 0.0740
+    token_counts[CODEFEEDBACK_INSTRUCTION_SOURCE] = 0.0771
+    token_counts[MAGICODER_OSS_INSTRUCT_SOURCE] = 0.0437
+    token_counts[MAGICODER_RUST_SOURCE] = 0.0024
+    token_counts[MCEVAL_INSTRUCT_SOURCE] = 0.0315
+    token_counts[RUST_CODER_SOURCE] = 0.0019
+    token_counts[MCEVAL_ASM_SOURCE] = 0.0011
+    token_counts[CSHARP_CODE_REVIEW_SOURCE] = 0.00054
+    token_counts[MATLAB_QUESTIONS_ANSWERS_SOURCE] = 0.000012
+    token_counts[SONAR_DSP_INSTRUCTIONS_SOURCE] = 0.0011
     return {
         name: DatakitChatSource(
             name=name,
