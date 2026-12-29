@@ -260,13 +260,23 @@ def test_general_package_mcp_servers_are_rejected_by_the_importer():
 
 
 def test_the_permissive_sources_pass_the_pinned_license_policy():
+    """Every declared source's dataset evidence passes, and admission follows the model records.
+
+    ``fineproof-envs-train`` grades with a host judge and its receipt marks model-generated
+    outputs without naming the model, so it escalates on the model check even though its dataset
+    evidence is permissive: naming a model is what would let it be admitted.
+    """
     for source_id in PERMISSIVE_IDS:
         source = next(source for source in sources() if source.info.id == source_id)
         receipt = source.info.license_receipt
 
-        source.require_license()
         assert receipt is not None
         assert check_license(receipt).verdict is LicenseCheckVerdict.PASS
+        if receipt.model_generated_outputs and not receipt.models:
+            with pytest.raises(ValueError, match="blocks ingest"):
+                source.require_license()
+            continue
+        source.require_license()
 
 
 def test_the_cli_gym_mixed_source_card_requires_review():
