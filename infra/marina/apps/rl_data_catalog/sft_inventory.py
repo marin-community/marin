@@ -13,6 +13,7 @@ never an assessment.
 
 import hashlib
 import json
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
@@ -30,20 +31,23 @@ from finestore.rl.curation import (
     source_identifier,
     source_title,
 )
-from finestore.rl.status_taxonomy import REASON_EXPLANATIONS, SourceStatus
+from finestore.rl.status_taxonomy import REASON_EXPLANATIONS, ExclusionReason, SourceStatus
+from finestore.sft import DatasetVariantInput
 from marin.datakit.sft_sources import (
     ExcludedSftSource,
     SftRegistration,
     all_sft_registrations,
     excluded_sft_sources,
+    registered_source_pin,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 FILER_HOST = "https://filer.marina.oa.dev"
 """Marina storage browser; a Filer link opens a pinned receipt from the source details."""
 
 SFT_FAMILY = "sft"
 SFT_TYPE = "SFT"
+SFT_KIND = "Dataset"
 ADMITTED_REASON = "Admission rests on the Datakit SFT registration receipt; no TaskSpec curation applies"
 EXCLUDED_REASON = "Excluded by the Datakit SFT source review; each exclusion claim records its evidence"
 
@@ -54,25 +58,33 @@ class AtlasRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class SftRegistrationSummary(AtlasRecord):
-    """The registration facts Atlas serves for one admitted SFT source."""
+class SftExclusionClaim(AtlasRecord):
+    """One typed exclusion claim with its finding and pinned evidence."""
 
-    registry_source: str
-    license: str
+    reason: ExclusionReason
+    label: str
+    detail: str
+    evidence_url: str
+
+
+class SftSourceDeclaration(SourceDeclaration):
+    """A source declaration carrying the Datakit SFT decision it publishes."""
+
+    intended_use: SourceUse
+    sft_registration: SftRegistration | None = None
+    exclusion_claims: list[SftExclusionClaim] = Field(default_factory=list)
+
+
+class SftReceiptFacts(BaseModel):
+    """The pinned receipt fields the registry restates, read back for reconciliation."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    input: DatasetVariantInput
     chat_rows: int
     training_rows: int
     training_tokens: int
     status: DeconReceiptStatus
-    receipt_uri: str
-
-
-class SftExclusionClaim(AtlasRecord):
-    """One typed exclusion claim with its finding and pinned evidence."""
-
-    reason: str
-    label: str
-    detail: str
-    evidence_url: str
 
 
 def filer_url(uri: str) -> str:
@@ -80,27 +92,31 @@ def filer_url(uri: str) -> str:
     return f"{FILER_HOST}/#{quote(uri, safe='')}"
 
 
-def registration_summary(registration: SftRegistration) -> SftRegistrationSummary:
-    """Project a registration into the facts Atlas serves."""
-    return SftRegistrationSummary(
-        registry_source=registration.registry_source,
-        license=registration.license,
-        chat_rows=registration.chat_rows,
-        training_rows=registration.training_rows,
-        training_tokens=registration.training_tokens,
-        status=registration.status,
-        receipt_uri=registration.receipt_uri,
-    )
-
-
 def exclusion_claim(excluded: ExcludedSftSource) -> SftExclusionClaim:
     """Project an excluded candidate into its typed claim."""
     return SftExclusionClaim(
-        reason=excluded.exclusion_reason.value,
+        reason=excluded.exclusion_reason,
         label=REASON_EXPLANATIONS[excluded.exclusion_reason].label,
         detail=excluded.detail,
         evidence_url=excluded.evidence_url,
     )
+
+
+def require_receipt_facts(registrations: Mapping[str, SftRegistration], read: Callable[[str], bytes]) -> None:
+    """Refuse a registry whose recorded pin, counts or status differ from its receipt."""
+    for name, registration in registrations.items():
+        facts = SftReceiptFacts.model_validate_json(read(registration.receipt_uri))
+        if (facts.input.repository, facts.input.revision) != registered_source_pin(name):
+            raise ValueError(f"SFT registration receipt covers another source pin: {name}")
+        recorded = (facts.chat_rows, facts.training_rows, facts.training_tokens, facts.status)
+        declared = (
+            registration.chat_rows,
+            registration.training_rows,
+            registration.training_tokens,
+            registration.status,
+        )
+        if recorded != declared:
+            raise ValueError(f"SFT registration differs from its receipt: {name}")
 
 
 @dataclass(frozen=True)
@@ -108,7 +124,7 @@ class AtlasSftSource:
     """One Atlas source-inventory row projected from a Datakit SFT decision."""
 
     id: str
-    declaration: dict[str, Any]
+    declaration: SftSourceDeclaration
     measured_task_count: int | None
     reason: str
 
@@ -116,7 +132,7 @@ class AtlasSftSource:
         """Return this row's ``atlas_sources`` insert payload."""
         return {
             "id": self.id,
-            "declaration": self.declaration,
+            "declaration": self.declaration.model_dump(mode="json"),
             "assessment_key": None,
             "latest_attempt_key": None,
             "latest_attempt_status": AssessmentStatus.SKIPPED.value,
@@ -130,7 +146,7 @@ class AtlasSftSource:
 def admitted_sft_source(registration: SftRegistration) -> AtlasSftSource:
     """Project a registered SFT source as an Available training source."""
     source_id = source_identifier(SourceOrigin.DATAKIT, registration.hf_repo, None, None)
-    declaration = SourceDeclaration(
+    declaration = SftSourceDeclaration(
         id=source_id,
         name=registration.registry_source,
         display_name=source_title(registration.hf_repo, None, None),
@@ -148,7 +164,7 @@ def admitted_sft_source(registration: SftRegistration) -> AtlasSftSource:
         type=SFT_TYPE,
         turns="",
         is_benchmark=False,
-        kind="Dataset",
+        kind=SFT_KIND,
         status=SourceStatus.AVAILABLE.value,
         pipeline=None,
         independent_qc=IndependentQC(
@@ -159,14 +175,12 @@ def admitted_sft_source(registration: SftRegistration) -> AtlasSftSource:
             evidence_url=filer_url(registration.receipt_uri),
         ),
         daytona_safety=daytona_verdict(snapshot_count=None, execution_failures=None, agentic=False),
+        intended_use=SourceUse.TRAIN,
+        sft_registration=registration,
     )
     return AtlasSftSource(
         id=source_id,
-        declaration={
-            **declaration.model_dump(mode="json"),
-            "intended_use": SourceUse.TRAIN.value,
-            "sft_registration": registration_summary(registration).model_dump(mode="json"),
-        },
+        declaration=declaration,
         # The registered training population is this source's measured count at its pin.
         measured_task_count=registration.training_rows,
         reason=ADMITTED_REASON,
@@ -176,7 +190,7 @@ def admitted_sft_source(registration: SftRegistration) -> AtlasSftSource:
 def excluded_sft_source(excluded: ExcludedSftSource) -> AtlasSftSource:
     """Project an excluded SFT candidate as an Excluded source with its typed claim."""
     source_id = source_identifier(SourceOrigin.DATAKIT, excluded.hf_repo, None, None)
-    declaration = SourceDeclaration(
+    declaration = SftSourceDeclaration(
         id=source_id,
         name=excluded.name,
         display_name=source_title(excluded.hf_repo, None, None),
@@ -190,18 +204,16 @@ def excluded_sft_source(excluded: ExcludedSftSource) -> AtlasSftSource:
         type=SFT_TYPE,
         turns="",
         is_benchmark=False,
-        kind="Dataset",
+        kind=SFT_KIND,
         status=SourceStatus.EXCLUDED.value,
         pipeline=None,
         daytona_safety=DaytonaSafety.NOT_APPLICABLE,
+        intended_use=excluded.intended_use,
+        exclusion_claims=[exclusion_claim(excluded)],
     )
     return AtlasSftSource(
         id=source_id,
-        declaration={
-            **declaration.model_dump(mode="json"),
-            "intended_use": excluded.intended_use.value,
-            "exclusion_claims": [exclusion_claim(excluded).model_dump(mode="json")],
-        },
+        declaration=declaration,
         measured_task_count=None,
         reason=EXCLUDED_REASON,
     )

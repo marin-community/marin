@@ -35,6 +35,7 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import ExclusionReason
 from finestore.store import DataStore
+from marin.datakit.sft_sources import all_sft_registrations
 from marina.applets import AppletServices, validate_query
 from marina.client import AppletQuery
 from sqlalchemy import create_engine, event, text
@@ -44,7 +45,11 @@ from taskcompendium.pipeline.curriculum.models import AlignmentRelease, Curricul
 from infra.marina.apps.rl_data_catalog.load import assessment_belongs_to_source, load_catalog, load_is_current
 from infra.marina.apps.rl_data_catalog.load_curriculum import load_curriculum
 from infra.marina.apps.rl_data_catalog.server.app import create_api, migrate
-from infra.marina.apps.rl_data_catalog.sft_inventory import datakit_sft_inventory
+from infra.marina.apps.rl_data_catalog.sft_inventory import (
+    datakit_sft_inventory,
+    filer_url,
+    require_receipt_facts,
+)
 
 
 def test_a_selected_assessment_may_carry_its_source_historical_id():
@@ -755,8 +760,7 @@ def test_atlas_serves_admitted_and_excluded_sft_sources_beside_rl_rows(catalog_d
         assert row["intended_use"] == "train"
         assert row["task_count"] == registration["training_rows"] == row["independent_qc"]["admitted"]
         assert row["independent_qc"]["reviewed"] == registration["chat_rows"]
-        assert registration["receipt_uri"].startswith("s3://marin-us-east-02a/marin/datakit/sft-registration/")
-        assert row["independent_qc"]["evidence_url"].startswith("https://")
+        assert row["independent_qc"]["evidence_url"] == filer_url(registration["receipt_uri"])
         assert row["assessment"]["status"] == "skipped"
 
     for row in excluded:
@@ -799,3 +803,38 @@ def test_a_serving_load_is_current_only_for_its_snapshot_and_sft_inventory():
         sft_inventory_sha256="a" * 64,
     )
     assert not load_is_current(None, catalog_root="root", snapshot_id="graded", sft_inventory_sha256="a" * 64)
+
+
+def test_a_registration_must_match_its_pinned_receipt(tmp_path):
+    """Atlas publishes receipt facts, so a count or pin that disagrees with the
+    pinned receipt is refused instead of shown."""
+    registration = all_sft_registrations()["matlab-questions-answers"]
+    receipt = {
+        "input": {
+            "source_id": registration.registry_source,
+            "variant_id": registration.registry_source,
+            "repository": registration.hf_repo,
+            "revision": registration.revision,
+            "data_sha256": "0" * 64,
+        },
+        "chat_rows": registration.chat_rows,
+        "training_rows": registration.training_rows,
+        "training_tokens": registration.training_tokens,
+        "status": registration.status.value,
+    }
+    path = tmp_path / "receipt.json"
+    path.write_text(json.dumps(receipt))
+
+    def read(_uri: str) -> bytes:
+        return path.read_bytes()
+
+    require_receipt_facts({registration.registry_source: registration}, read)
+
+    path.write_text(json.dumps({**receipt, "training_rows": registration.training_rows - 1}))
+    with pytest.raises(ValueError, match="differs from its receipt"):
+        require_receipt_facts({registration.registry_source: registration}, read)
+
+    moved = {**receipt, "input": {**receipt["input"], "revision": "1" * 40}}
+    path.write_text(json.dumps(moved))
+    with pytest.raises(ValueError, match="another source pin"):
+        require_receipt_facts({registration.registry_source: registration}, read)

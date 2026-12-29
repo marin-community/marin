@@ -12,12 +12,15 @@ from typing import Any
 import click
 from finestore.rl.curation import MAX_UNAVAILABLE_JUDGMENT_SHARE, CurationCatalog, JudgmentStatus, validate_items
 from finestore.rl.source_identity import canonical_source_id
+from marin.datakit.sft_sources import all_sft_registrations
 from marina.client import DEFAULT_MARINA_URL, AppletQuery, applet_query
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 
 from infra.marina.apps.rl_data_catalog.sft_inventory import (
     AtlasSftSource,
     datakit_sft_inventory,
+    require_receipt_facts,
     sft_inventory_digest,
 )
 
@@ -236,6 +239,7 @@ def load_catalog(
 @click.option("--url", "service_url", default=DEFAULT_MARINA_URL, show_default=True)
 def main(catalog_root: str, applet_id: str, service_url: str) -> None:
     configure_coreweave_s3()
+    require_receipt_facts(all_sft_registrations(), lambda uri: StoragePath(uri).read_bytes())
     click.echo(
         json.dumps(
             load_catalog(
