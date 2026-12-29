@@ -15,8 +15,8 @@ import pytest
 from experiments.seed_rollouts.hublot.store import SeedRolloutStore, parse_grader_evidence
 
 
-@pytest.mark.parametrize("mode", ["chat", "agentic"])
-def test_overlay_fails_closed_and_does_not_regrade_a_different_response(tmp_path: Path, mode: str) -> None:
+@pytest.mark.parametrize(("mode", "split_retry"), [("chat", False), ("agentic", False), ("chat", True)])
+def test_overlay_keeps_attempt_identity(tmp_path: Path, mode: str, split_retry: bool) -> None:
     chat = tmp_path / "chat"
     agentic = tmp_path / "agentic"
     path = (chat if mode == "chat" else agentic) / "rollouts" / "shard.parquet"
@@ -74,6 +74,35 @@ def test_overlay_fails_closed_and_does_not_regrade_a_different_response(tmp_path
         }
         first.update(location)
         second.update(location | {"match_status": "exact"})
+    if split_retry:
+        # The retry is a child of a distinct canonical shard that also assigns key a.
+        second["match_status"] = "exact"
+        pq.write_table(
+            pa.table(
+                {
+                    "shard_id": ["shard", "second-parent"],
+                    "teacher": [teacher, teacher],
+                    "source": [source, source],
+                    "task_keys": [["a", "b"], ["a"]],
+                }
+            ),
+            chat / "shards.chat.graded.v97.parquet",
+        )
+        pq.write_table(
+            pa.table(
+                {
+                    "task_id": ["a", "b"],
+                    "pool_task_key": ["a", "b"],
+                    "source": [source] * 2,
+                    "teacher_repo": [teacher] * 2,
+                    "outcome": ["graded"] * 2,
+                    "grade": [0.75, 0.8],
+                    "stop_reason": ["stop", "stop"],
+                    "completion_tokens": [13, 14],
+                }
+            ),
+            path.with_name("second-parent--slead1815.parquet"),
+        )
     pq.write_table(pa.Table.from_pylist([first, second]), overlay_path)
     (directory.parent / "current.json").write_text(
         json.dumps({"release": release, "rows": 2, "sha256": hashlib.sha256(overlay_path.read_bytes()).hexdigest()})
@@ -87,9 +116,13 @@ def test_overlay_fails_closed_and_does_not_regrade_a_different_response(tmp_path
     store.refresh()
     with store._connect() as conn:
         first, second = [dict(row) for row in conn.execute("SELECT * FROM rollouts ORDER BY pool_task_key")]
-    assert (first["grade"], first["outcome"]) == (None, "infra_error")
-    assert first["superseded_grade"] == 1.0
-    assert parse_grader_evidence(None, first)["original_grade"]["reward"] == 1.0
-    assert (second["grade"], second["outcome"]) == (1.0, "graded")
+    if split_retry:
+        assert (first["shard_id"], first["grade"], first["outcome"]) == ("second-parent--slead1815", 0.75, "graded")
+        assert (second["shard_id"], second["grade"], second["outcome"]) == ("shard", None, "infra_error")
+    else:
+        assert (first["grade"], first["outcome"]) == (None, "infra_error")
+        assert first["superseded_grade"] == 1.0
+        assert parse_grader_evidence(None, first)["original_grade"]["reward"] == 1.0
+        assert (second["grade"], second["outcome"]) == (1.0, "graded")
     assert path.read_bytes() == original
     assert store.get_health()["grade_overlays"]["visible_regrades_by_source"] == {source: 1}

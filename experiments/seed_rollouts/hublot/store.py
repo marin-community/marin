@@ -44,6 +44,7 @@ DEFAULT_NONAGENTIC_ROOT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollo
 DEFAULT_AGENTIC_ROOT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic-v2"
 EXTRA_AGENTIC_MANIFEST_DIR_RE = re.compile(r"^enigma-ultracyber-r(\d+)$")
 OPEN_ARCHIVE_RE = re.compile(r"[0-9a-f]{64}")
+CHAT_CHILD_REVISION = re.compile(r"(?:s(?:[0-9]+|lead[0-9]+)|chat[0-9]+-[a-f0-9]{12})")
 LAG_WINDOW_SECONDS = 3600
 LAG_LIMIT_SECONDS = 900
 FACET_SOURCE = "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k"
@@ -1271,6 +1272,18 @@ def _source_from_shard_id(shard_id: str, shard_sources: dict[str, str]) -> str:
     return "unknown"
 
 
+def canonical_chat_parent(shard_id: str, manifests: dict[str, dict[str, Any]], teacher: str) -> str | None:
+    """Resolve a published chat split or continuation to the matching canonical parent."""
+    parent = shard_id
+    while parent not in manifests:
+        prefix, _, suffix = parent.rpartition("--")
+        if not prefix or not CHAT_CHILD_REVISION.fullmatch(suffix):
+            return None
+        parent = prefix
+    assigned = manifests[parent]
+    return parent if assigned["mode"] == "chat" and assigned["teacher"] == teacher else None
+
+
 @dataclass
 class RefreshStatus:
     indexing: bool = False
@@ -1999,8 +2012,18 @@ class SeedRolloutStore:
             records.append((*(row[column] for column in GRADE_OVERLAY_COLUMNS), release, mode, *location))
         return digest, records
 
-    def _materialize_rollouts(self, conn: sqlite3.Connection) -> None:
+    def _materialize_rollouts(self, conn: sqlite3.Connection, shards: dict[str, dict[str, Any]]) -> None:
         """Materialize production rollouts while preserving raw attempts for diagnostics."""
+        chat_parents = {sid: shard for sid, shard in shards.items() if shard["mode"] == "chat" and shard["in_manifest"]}
+        children = []
+        for sid, shard in shards.items():
+            if shard["mode"] != "chat" or shard["in_manifest"]:
+                continue
+            parent = canonical_chat_parent(sid, chat_parents, shard["teacher"])
+            if parent is not None and chat_parents[parent].get("task_keys"):
+                children.append((sid, json.dumps(chat_parents[parent]["task_keys"])))
+        conn.execute("CREATE TEMP TABLE verified_chat_children (shard_id TEXT PRIMARY KEY, task_keys TEXT NOT NULL)")
+        conn.executemany("INSERT INTO verified_chat_children VALUES (?, ?)", children)
         conn.execute("DELETE FROM rollouts")
         conn.execute(
             """
@@ -2061,20 +2084,28 @@ class SeedRolloutStore:
             -- Evaluate the canonical choice once per ranked row before joining its payload.
             selected AS MATERIALIZED (
                 SELECT COALESCE(
-                    CASE WHEN p.in_manifest = 1 AND p.grade IS NULL AND original.release IS NULL THEN (
+                    CASE WHEN p.in_manifest = 1 AND (
+                        (original.release IS NULL AND p.grade IS NULL)
+                        OR (p.mode = 'chat' AND original.canonical_grade IS NULL
+                            AND original.canonical_outcome IN ('infra_error', 'unavailable'))
+                    ) THEN (
                         SELECT child.rowid
                         FROM rollout_rows child
                         LEFT JOIN indexed_files cf ON cf.path = child.parquet_path
                         LEFT JOIN shards cs ON cs.shard_id = child.shard_id
                         LEFT JOIN matched_overlays correction ON correction.raw_id = child.rowid
+                        LEFT JOIN verified_chat_children lineage ON lineage.shard_id = child.shard_id
                         WHERE child.pool_task_key = p.pool_task_key AND child.teacher = p.teacher
                           AND child.mode = p.mode AND child.source = p.source AND child.task_id = p.task_id
                           AND child.teacher_revision IS p.teacher_revision
                           AND (
-                              (child.shard_revision = p.shard_revision
-                               AND substr(child.shard_id, 1, length(p.shard_id) + 3) = p.shard_id || '--s')
-                              OR (child.shard_revision = p.manifest_version
-                                  AND p.manifest_version > 0 AND COALESCE(cs.in_manifest, 0) = 0)
+                              EXISTS (SELECT 1 FROM json_each(lineage.task_keys) WHERE value = p.pool_task_key)
+                              OR (original.release IS NULL AND (
+                                  (child.shard_revision = p.shard_revision
+                                   AND substr(child.shard_id, 1, length(p.shard_id) + 3) = p.shard_id || '--s')
+                                  OR (child.shard_revision = p.manifest_version
+                                      AND p.manifest_version > 0 AND COALESCE(cs.in_manifest, 0) = 0)
+                              ))
                           )
                           AND typeof(CASE WHEN correction.release IS NULL THEN child.grade
                                           ELSE correction.canonical_grade END) IN ('integer', 'real')
@@ -2113,6 +2144,7 @@ class SeedRolloutStore:
                OR (CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END) IS NOT NULL
             """
         )
+        conn.execute("DROP TABLE verified_chat_children")
 
     @staticmethod
     def _reconcile_checklist(conn: sqlite3.Connection, shards: dict[str, dict[str, Any]]) -> None:
@@ -2412,7 +2444,7 @@ class SeedRolloutStore:
                     or manifest_changed
                     or (rollouts_empty and raw_nonempty)
                 ):
-                    self._materialize_rollouts(conn)
+                    self._materialize_rollouts(conn, shards_by_id)
                     conn.execute("UPDATE indexed_files SET indexed_at = ? WHERE indexed_at = 0", (time.time(),))
                 self._reconcile_checklist(conn, shards_by_id)
                 conn.execute(

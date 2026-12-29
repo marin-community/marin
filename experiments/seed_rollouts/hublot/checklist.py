@@ -6,7 +6,6 @@
 import hashlib
 import json
 import logging
-import re
 import sqlite3
 import threading
 import time
@@ -28,14 +27,13 @@ from rigging.filesystem.factory import url_to_fs
 
 from experiments.seed_rollouts.agentic.teachers import RETIRED_TEACHERS
 from experiments.seed_rollouts.hublot.source_intent import SFT_ONLY_SOURCES
-from experiments.seed_rollouts.hublot.store import SeedRolloutStore, normalize_teacher
+from experiments.seed_rollouts.hublot.store import SeedRolloutStore, canonical_chat_parent, normalize_teacher
 
 logger = logging.getLogger(__name__)
 COUNT_SOURCE = "Canonical queue and leases + graded archive index"
 REFRESH_INTERVAL = 120
 STALE_AFTER = 900
 FLEET_FILE = Path(__file__).resolve().parents[1] / "autobalance" / "fleet.json"
-CHAT_CHILD_REVISION = re.compile(r"(?:s(?:[0-9]+|lead[0-9]+)|chat[0-9]+-[a-f0-9]{12})")
 STATES = ("finished", "partial", "unstarted", "excluded")
 
 
@@ -122,18 +120,6 @@ def _queue_status(manifests: dict[str, dict[str, Any]]) -> tuple[set[str], set[s
             partial.update(queue_partial)
             terminal.update(queue_terminal)
     return leased, partial, terminal
-
-
-def _chat_parent(shard_id: str, manifests: dict[str, dict[str, Any]], teacher: str) -> str | None:
-    """Resolve a published chat split or continuation to the matching canonical parent."""
-    parent = shard_id
-    while parent not in manifests:
-        prefix, _, suffix = parent.rpartition("--")
-        if not prefix or not CHAT_CHILD_REVISION.fullmatch(suffix):
-            return None
-        parent = prefix
-    assigned = manifests[parent]
-    return parent if assigned["mode"] == "chat" and assigned["teacher"] == teacher else None
 
 
 def _chat_running(client: IrisClient, records: dict[str, set[str]]) -> set[str]:
@@ -241,7 +227,7 @@ class Checklist:
                 for shard_id, record in records.items():
                     state = record["state"]
                     if record["mode"] == "chat":
-                        parent = _chat_parent(shard_id, manifests, record["teacher"])
+                        parent = canonical_chat_parent(shard_id, manifests, record["teacher"])
                         if parent is None:
                             continue
                         if state == "running" and record.get("root"):
