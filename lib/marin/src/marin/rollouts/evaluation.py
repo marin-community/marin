@@ -8,6 +8,7 @@ import dataclasses
 import json
 import logging
 import threading
+import uuid
 from collections.abc import Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -134,6 +135,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
 EVALUATION_EXECUTION_REVISION = "2026.12.14"
+SESSION_ID_HEADER = "X-Session-ID"
 
 
 # Time for a judge-graded attempt's grading beyond the time its grader declares.
@@ -620,6 +622,15 @@ async def generation_turn(
     )
 
 
+async def _session_turn(request: ModelRequest, *, model: Model, session_id: str) -> ModelTurn:
+    """Attach routing after response lookup so the session ID stays out of stored request identities."""
+    headers = request.options.get("extra_headers") or {}
+    if any(name.lower() == SESSION_ID_HEADER.lower() for name in headers):
+        return await model(request)
+    options = {**request.options, "extra_headers": {**headers, SESSION_ID_HEADER: session_id}}
+    return await model(dataclasses.replace(request, options=options))
+
+
 async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[str, Any]) -> ModelTurn:
     """Apply the protocol's sampling to a harness request, keeping the harness's tools and extra body keys.
 
@@ -986,6 +997,8 @@ async def _score_rollout(
     stored: tuple[dict[str, str], ModelTurn] | None,
 ) -> _Scored:
     task = case.task
+    # Without a session ID, independent chat trials can all hash to the same data-parallel rank.
+    model = partial(_session_turn, model=model, session_id=uuid.uuid4().hex)
     options = generation_options(protocol, config, attempt.trial)
     options["max_tokens"] = max_tokens
     operation = case.item.operation
