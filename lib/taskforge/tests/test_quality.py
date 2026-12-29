@@ -4,6 +4,7 @@
 import json
 
 import pytest
+from pydantic import JsonValue
 from rolloutengine.test_support import arithmetic_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
@@ -116,7 +117,7 @@ def test_document_only_is_a_run_policy_and_visible_inputs_are_screened() -> None
     ],
 )
 def test_grid_answer_leak_requires_the_complete_visible_grid(visible: str, leaks: bool) -> None:
-    grid = [[0, 1, 1, 2, 2], [0, 1, 2, 1, 0], [2, 2, 1, 0, 0]]
+    grid: list[JsonValue] = [[0, 1, 1, 2, 2], [0, 1, 2, 1, 0], [2, 2, 1, 0, 0]]
     task = arithmetic_task(
         grader=verifyit_package(StructuredExactSpec(expected=grid)).grader,
         resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, json.dumps(grid).encode()),)),
