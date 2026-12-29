@@ -313,6 +313,7 @@ class EnvironmentRequirements(MachineRequirements):
         return self
 
 
+FRESH_GRADER_WORKSPACE_ROOTS = (DEFAULT_WORKSPACE, "/workspace")
 GRADER_ROOTS = ("/tests", "/logs/verifier")
 """Paths the grading machine reserves for grader files and verdicts."""
 
@@ -532,7 +533,7 @@ class VerifyitGrader(BaseModel):
             workspace = PurePosixPath(normalized_absolute_path(spec.workspace))
             if (
                 not isinstance(self.placement, GraderMachine)
-                or not any(workspace.is_relative_to(root) for root in (DEFAULT_WORKSPACE, "/workspace"))
+                or not any(workspace.is_relative_to(root) for root in FRESH_GRADER_WORKSPACE_ROOTS)
                 or not submission.is_relative_to(workspace)
                 or submission == workspace
                 or self.placement.collect
@@ -542,7 +543,7 @@ class VerifyitGrader(BaseModel):
         if isinstance(spec, WorkspaceStateSpec) and isinstance(self.placement, GraderMachine):
             workspace = PurePosixPath(spec.workspace)
             if (
-                not any(workspace.is_relative_to(root) for root in (DEFAULT_WORKSPACE, "/workspace"))
+                not any(workspace.is_relative_to(root) for root in FRESH_GRADER_WORKSPACE_ROOTS)
                 or ".." in workspace.parts
                 or self.placement.collect
                 or not self.placement.artifacts

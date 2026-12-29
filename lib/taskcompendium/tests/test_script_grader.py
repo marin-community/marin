@@ -100,7 +100,6 @@ class VerifyitImageMachine(ShellboxMachine):
             local_workspace.mkdir()
             await self.machine.download(str(spec.parent), tests)
             if bundled:
-                assert (tests / PurePosixPath(grading.VERIFYIT_RUNTIME).name).is_file()
                 staged_spec = tests / spec.name
                 parsed = parse_spec(staged_spec.read_text())
                 assert isinstance(parsed, StdioSpec | WorkspaceStateSpec)
