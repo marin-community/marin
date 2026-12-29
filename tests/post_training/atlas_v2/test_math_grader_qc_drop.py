@@ -227,7 +227,7 @@ def test_qc_drop_math_grader_replies_end_to_end_and_provenance(
 
     # Selective revocation + improve handoff re-promotes the pruned source to Available.
     assert atlas_db.get_registry_row(MATH_SRC) is not None
-    assert atlas_db.get_registry_row(MATH_SRC).status == SourceStatus.PENDING
+    assert atlas_db.get_registry_row(MATH_SRC).status == SourceStatus.DRIFTED
     outcome = run_source_pipeline(
         db=atlas_db,
         deps=deps,

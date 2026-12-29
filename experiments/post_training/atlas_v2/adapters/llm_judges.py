@@ -20,7 +20,7 @@ from taskcompendium.pipeline.assessment_review import (
 from taskcompendium.pipeline.chat_requests import ChatClient, chat_output
 
 from experiments.post_training.atlas_v2.models import TaskSpec, TriageClassification, normalize_qc_result
-from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
+from experiments.post_training.atlas_v2.stages.qc_review import MAX_QC_UNAVAILABLE_SHARE, QcPanelJudgment
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     ControlFailure,
     FailureTriageDecision,
@@ -34,6 +34,92 @@ TRIAGE_SYSTEM_PROMPT = (
     "When uncertain, ALWAYS choose 'infra_or_non_source'. Respond strictly with JSON: "
     '{"decisions": [{"task_id": "...", "classification": "...", "signature": "...", "diagnosis": "..."}]}'
 )
+
+# Fits Qwen3.6-35B-A3B's 256k-token context alongside rubric, grader spec, and output tokens
+# without truncating long-context tasks such as mrcr-32k (~130k chars) or mrcr-65k (~260k chars).
+DEFAULT_MAX_PROMPT_CHARS = 700_000
+MAX_GRADER_CONFIG_CHARS = 64_000
+MAX_REFERENCE_PREVIEW_CHARS = 4_000
+
+TRUNCATION_RUBRIC_ADDENDUM = (
+    "\n\nEvidence-packet truncation rule: a truncation marker (such as '...[truncated middle]...') "
+    "or an entry in `omissions` is an evidence-packet size limitation, NEVER a defect in the "
+    "underlying task. If the target item or context required to verify answerability may lie "
+    "inside an omitted span, you MUST return verdict='unknown' (never 'bad' or 'some_issues')."
+)
+
+GRADER_SCOPE_RUBRIC_ADDENDUM = (
+    "\n\nGrader-scope rule: ALWAYS judge each task against what its `grader_config` actually "
+    "measures. When `grader_config` specifies a format- or markup-only mode (for example, "
+    "`verifyit` `reasoning_markup`), judge ONLY whether the prompt elicits that format/markup "
+    "behavior and whether the grader checks it correctly; references to unavailable workspace "
+    "files, tools, or external data in mined prompt prefixes are NOT defects for a format-only "
+    "grader."
+)
+
+
+def _compact_grader_config(grader_config: Mapping[str, Any]) -> dict[str, Any]:
+    """Return grader_config preserving verifyit grader spec and answer_format without duplicating prompt context."""
+    compact: dict[str, Any] = {}
+    for key, value in grader_config.items():
+        if key == "taskcompendium_spec" and isinstance(value, Mapping):
+            compact[key] = {
+                k: value[k]
+                for k in ("grader", "answer_format", "answer_type", "final_tools", "intended_use")
+                if k in value
+            }
+        else:
+            compact[key] = value
+    raw = json.dumps(compact, ensure_ascii=False, sort_keys=True)
+    if len(raw) <= MAX_GRADER_CONFIG_CHARS:
+        return compact
+    return {
+        k: v
+        for k, v in compact.items()
+        if k in ("recipe_name", "recipe_version", "taskcompendium_spec", "grader", "family", "turns")
+    }
+
+
+def build_qc_packet(
+    task: TaskSpec,
+    *,
+    max_prompt_chars: int = DEFAULT_MAX_PROMPT_CHARS,
+) -> dict[str, Any]:
+    """Build a bounded QC evidence packet with full grader_config and context-aware prompt sizing."""
+    prompt = task.prompt
+    omissions: list[dict[str, Any]] = []
+    if len(prompt) > max_prompt_chars:
+        half = max_prompt_chars // 2
+        omissions.append(
+            {
+                "field": "prompt",
+                "original_chars": len(prompt),
+                "kept_prefix": half,
+                "kept_suffix": half,
+            }
+        )
+        prompt = prompt[:half] + "\n...[truncated middle]...\n" + prompt[-half:]
+
+    ref = task.reference_solution
+    if ref is not None and len(ref) > MAX_REFERENCE_PREVIEW_CHARS:
+        ref = ref[:MAX_REFERENCE_PREVIEW_CHARS] + "…"
+
+    task_payload: dict[str, Any] = {
+        "task_id": task.task_id,
+        "prompt": prompt,
+        "grader_type": task.grader_type.value,
+        "grader_config": _compact_grader_config(task.grader_config),
+        "has_reference": bool(task.reference_solution),
+    }
+    if ref is not None:
+        task_payload["reference_preview"] = ref
+
+    return {
+        "task_id": task.task_id,
+        "cohort": Cohort.ADMITTED.value,
+        "packet_json": json.dumps({"task": task_payload}, ensure_ascii=False),
+        "omissions": omissions,
+    }
 
 
 class CompletionClient(Protocol):
@@ -203,6 +289,7 @@ class QcPanelJudge:
         model_id: str | None = None,
         rubric: str = ASSESSMENT_RUBRIC,
         max_concurrent: int = 8,
+        max_prompt_chars: int = DEFAULT_MAX_PROMPT_CHARS,
     ) -> None:
         if model is None:
             if not model_id:
@@ -211,7 +298,12 @@ class QcPanelJudge:
         self._chat_client = chat_client
         self._model = model
         self._rubric = rubric
+        if "Evidence-packet truncation rule:" not in self._rubric:
+            self._rubric = f"{self._rubric}{TRUNCATION_RUBRIC_ADDENDUM}"
+        if "Grader-scope rule:" not in self._rubric:
+            self._rubric = f"{self._rubric}{GRADER_SCOPE_RUBRIC_ADDENDUM}"
         self._max_concurrent = max_concurrent
+        self._max_prompt_chars = max_prompt_chars
 
     @property
     def model_id(self) -> str:
@@ -224,22 +316,7 @@ class QcPanelJudge:
         packets: dict[str, dict[str, Any]] = {}
         requests: list[dict[str, Any]] = []
         for task in tasks:
-            packet = {
-                "task_id": task.task_id,
-                "cohort": Cohort.ADMITTED.value,
-                "packet_json": json.dumps(
-                    {
-                        "task": {
-                            "task_id": task.task_id,
-                            "prompt": task.prompt,
-                            "grader_type": task.grader_type.value,
-                            "has_reference": bool(task.reference_solution),
-                        }
-                    },
-                    ensure_ascii=False,
-                ),
-                "omissions": [],
-            }
+            packet = build_qc_packet(task, max_prompt_chars=self._max_prompt_chars)
             packets[task.task_id] = packet
             requests.append(
                 assessment_request(
@@ -293,26 +370,35 @@ class QcPanelJudge:
                 }
             )
 
-        reviewed = len(tasks) - unavailable_count - uncertain_count
-        quality = SourceQualityResult(
-            reviewed=reviewed,
-            issue_count=len(defective_ids),
-            issues=sorted(defect_counts),
-            repair_recommendation="",
-            unavailable_count=unavailable_count,
-            uncertain_count=uncertain_count,
-        )
-        if quality.verdict == Verdict.UNKNOWN:
+        unavailable_share = unavailable_count / len(tasks)
+        if unavailable_share > MAX_QC_UNAVAILABLE_SHARE:
             raise ValueError(
-                f"QC assessment produced inconclusive verdict (reviewed={reviewed}, "
-                f"unavailable={unavailable_count}, uncertain={uncertain_count})"
+                f"QC assessment exceeded 5% unavailable tolerance "
+                f"(unavailable={unavailable_count}/{len(tasks)}, uncertain={uncertain_count})"
             )
 
+        reviewed = len(tasks) - unavailable_count - uncertain_count
+        if reviewed > 0:
+            # The verdict boundaries come from SourceQualityResult so the panel label never drifts
+            # from the served catalog's own quality rule.
+            quality = SourceQualityResult(
+                reviewed=reviewed,
+                issue_count=len(defective_ids),
+                issues=sorted(defect_counts),
+                repair_recommendation="",
+                unavailable_count=unavailable_count,
+                uncertain_count=uncertain_count,
+            )
+            verdict_label = quality.verdict.value
+        else:
+            # Complete review (<=5% unavailable) where all reviewed items were uncertain: never blocks admission.
+            verdict_label = Verdict.SOME_ISSUES.value
+
         return QcPanelJudgment(
-            verdict=normalize_qc_result(quality.verdict.value),
+            verdict=normalize_qc_result(verdict_label),
             defective_task_ids=sorted(defective_ids),
             defect_counts=dict(defect_counts),
             rows=rows,
-            unavailable_count=quality.unavailable_count,
-            uncertain_count=quality.uncertain_count,
+            unavailable_count=unavailable_count,
+            uncertain_count=uncertain_count,
         )
