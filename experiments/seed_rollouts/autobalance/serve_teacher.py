@@ -35,7 +35,7 @@ from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
 from marin.evaluation.hardware import AcceleratorChoice, Platform, serving_geometry
-from marin.evaluation.model_config import load_model_config
+from marin.evaluation.model_config import ServeBackend, load_model_config
 from marin.evaluation.serving_config import inference_config_for_model
 from marin.inference.config import BrokerConfig, InferenceProxyConfig, InferenceWorkerConfig
 from marin.inference.iris import IrisServiceConfig, run_iris_service
@@ -131,9 +131,13 @@ def _service_for(
     model = load_model_config(model_config_path)
     if is_retired_teacher(model.name) or model.name.lower().startswith("hy4-"):
         raise ValueError(f"Teacher {model.name} is retired")
-    if model_location is not None:
-        # Same pinned snapshot, read from a region-local copy: a storage choice, not a serving one.
-        model = replace(model, location=model_location)
+    if model.location.startswith(("s3://", "gs://", "mirror://")):
+        if model.serve.backend is ServeBackend.VLLM and model.serve.auto_overrides:
+            raise ValueError(
+                "Object-store catalog entries require explicit serve settings (serve.auto_overrides: false)"
+            )
+        if model.resource_hint.memory is None:
+            raise ValueError("Object-store catalog entries require resource_hint.memory for Iris placement")
     accelerator = _accelerator(gpu or _default_gpu(model))
     accelerator = replace(accelerator, geometry=serving_geometry(model.serve, accelerator, model.resource_hint))
     priority_band = priority_band_value(priority)
@@ -157,8 +161,12 @@ def _service_for(
         worker_resources=worker_resources,
         worker_environment=_workspace_environment(secret_refs, {**base_env_vars, **(worker_env or {})}),
     )
+    served_model = remote.model
+    if model_location is not None:
+        # The catalog pins metadata and placement. Only the Iris worker opens the snapshot override.
+        served_model = replace(served_model, weights=model_location, tokenizer=model.tokenizer or model_location)
     service = IrisServiceConfig(
-        model=remote.model,
+        model=served_model,
         engine=remote.engine,
         iris=iris,
         endpoint_name=endpoint_name,
@@ -277,8 +285,7 @@ def main() -> int:
     parser.add_argument(
         "--model-location",
         default=None,
-        help="read the same pinned snapshot from this object-store/region copy instead of the catalog's"
-        " location; the launch identity (name, geometry, engine, parsers) is unchanged",
+        help="Iris worker path for a copy of the catalog's pinned snapshot; the catalog supplies serving metadata",
     )
     parser.add_argument(
         "--worker-env",
