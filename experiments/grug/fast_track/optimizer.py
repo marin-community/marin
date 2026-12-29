@@ -425,16 +425,25 @@ def scale_by_long_axis_normuon(beta2: float, eps: float) -> optax.GradientTransf
         def init(p):
             if p.ndim != 4:
                 return jnp.zeros((), jnp.float32)
+            axis = _normuon_stat_axis(p.shape)
             shape = list(p.shape)
-            shape[_normuon_stat_axis(p.shape)] = 1
-            return jnp.zeros(shape, jnp.float32)
+            shape[axis] = 1
+            nu = jnp.zeros(shape, jnp.float32)
+            sharding = _target_named_sharding(p)
+            if sharding is None:
+                return nu
+            # The param's sharding with the averaged (size-1) axis replicated.
+            spec = list(sharding.spec) + [None] * (p.ndim - len(sharding.spec))
+            spec[axis] = None
+            return jax.sharding.reshard(nu, jax.sharding.NamedSharding(sharding.mesh, jax.sharding.PartitionSpec(*spec)))
 
         return jax.tree.map(init, params)
 
     def update_fn(updates, state, params=None):
         del params
 
-        def one(u, nu):
+        def one(u, state_nu):
+            nu = state_nu
             if u.ndim != 4:
                 return u, nu
             x = u.astype(jnp.float32)
@@ -444,6 +453,9 @@ def scale_by_long_axis_normuon(beta2: float, eps: float) -> optax.GradientTransf
                 jnp.sum(jnp.square(x), axis=(-2, -1), keepdims=True)
                 / (jnp.sum(jnp.square(normed), axis=(-2, -1), keepdims=True) + 1e-30)
             )
+            sharding = _target_named_sharding(state_nu)
+            if sharding is not None:
+                nu = jax.sharding.reshard(nu, sharding)  # keep the state's layout step to step
             return (normed * ratio).astype(u.dtype), nu
 
         leaves, treedef = jax.tree.flatten(updates)
