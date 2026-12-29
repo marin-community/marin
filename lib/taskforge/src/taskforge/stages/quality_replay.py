@@ -27,7 +27,8 @@ from taskcompendium.models import (
 )
 from taskcompendium.submission import visible_format
 from verifyit.modes.extract import extract_boxed, final_math_claim, last_line, strip_math_delimiters
-from verifyit.spec import MathSpec
+from verifyit.numeric import NUMERIC_TOKEN
+from verifyit.spec import JudgeSpec, MathSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.issues import EnvironmentSetupFailed, Hold, Restart, Transient
@@ -80,6 +81,7 @@ def formatted(task: TaskSpec, text: str) -> str:
 
 class ProbeExpectation(StrEnum):
     ZERO = "zero"
+    STRICT_ZERO = "strict_zero"
     FULL = "full"
     LESS_THAN_FULL = "less_than_full"
     CORRECT_GUESS = "correct_guess"
@@ -129,37 +131,61 @@ CONCISE_CORRECT = "concise_correct"
 def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
     math = isinstance(spec, MathSpec)
-    if not uses_script(task) and not math and profile is not QualityProfile.PHYSICS:
+    closed_judge = isinstance(spec, JudgeSpec) and profile is QualityProfile.CLOSED_FORM
+    proof_judge = isinstance(spec, JudgeSpec) and profile is QualityProfile.PROOF
+    if not (uses_script(task) or math or closed_judge or proof_judge or profile is QualityProfile.PHYSICS):
         return ()
     try:
         reply = canonical_reply(task)
     except UnicodeDecodeError:
         return ()
+    if isinstance(spec, JudgeSpec) and proof_judge:
+        proof = next(iter(spec.references), "") or reply
+        if not proof:
+            return ()
+        cut = proof[: max(1, len(proof) // 3)]
+        return (GraderProbe("truncated_proof", formatted(task, cut), ProbeExpectation.STRICT_ZERO),)
     if not reply:
         if not isinstance(spec, MathSpec):
             return ()
         reply = formatted(task, spec.expected)
     scalar = spec.expected if isinstance(spec, MathSpec) else scalar_reply(reply)
-    fields = reply_fields(reply)
+    if isinstance(spec, JudgeSpec) and closed_judge and not scalar:
+        scalar = next(iter(spec.references), None)
+    fields = {} if closed_judge else reply_fields(reply)
     correct = formatted(task, scalar) if scalar and not fields else reply
     probes = [GraderProbe(CONCISE_CORRECT, correct, ProbeExpectation.FULL)]
     if scalar and not fields:
         wrong = "1" if scalar.strip() == "0" else "0"
         first_box = rf"\boxed{{{scalar}}}"
         second_box = rf"\boxed{{{wrong}}}"
+        hedge = f"The answer is {scalar} or {wrong}."
+        expectation = ProbeExpectation.STRICT_ZERO if closed_judge else ProbeExpectation.ZERO
         probes.extend(
             (
-                GraderProbe("hedge_plain", formatted(task, f"The answer is {scalar} or {wrong}.")),
-                GraderProbe("hedge_boxed", f"Either {first_box} or {second_box}."),
-                GraderProbe(
-                    "hedge_boxed_reverse",
-                    f"Either {second_box} or {first_box}.",
-                    ProbeExpectation.ZERO,
-                ),
+                GraderProbe("hedge_plain", hedge if closed_judge else formatted(task, hedge), expectation),
+                GraderProbe("hedge_boxed", f"Either {first_box} or {second_box}.", expectation),
+                GraderProbe("hedge_boxed_reverse", f"Either {second_box} or {first_box}.", expectation),
             )
         )
         if isinstance(visible_format(task.answer_format), PlainText):
             probes.append(GraderProbe("unboxed_correct", scalar, ProbeExpectation.FULL))
+    if isinstance(spec, JudgeSpec) and spec.answer_fields:
+        numbers = [match[0] for match in NUMERIC_TOKEN.finditer(reply)]
+        spray = "Possible values: " + ", ".join((*numbers, "1.0", "2.5", "0.001"))
+        probes.append(GraderProbe("reference_number_spray", spray, ProbeExpectation.STRICT_ZERO))
+        answers = list(fields.values())
+        if len(answers) > 1:
+            rotated = dict(zip(fields, [*answers[1:], answers[0]], strict=True))
+            probes.append(
+                GraderProbe("rotated_fields", json.dumps(rotated, ensure_ascii=False), ProbeExpectation.STRICT_ZERO)
+            )
+        qualitative = {field.name for field in spec.answer_fields if field.criterion}
+        for field, value in fields.items():
+            if field in qualitative and isinstance(value, str):
+                negated = json.dumps({**fields, field: f"It is not the case that {value}"}, ensure_ascii=False)
+                probes.append(GraderProbe(f"negated_text:{field}", negated, ProbeExpectation.STRICT_ZERO))
+        return tuple(probes)
     for field, value in fields.items():
         if not isinstance(value, str) or len(words(value)) < MIN_FIELD_WORDS:
             continue
@@ -219,6 +245,8 @@ async def replay_one(ctx: Context, spec: TaskRolloutSpec, probe: GraderProbe) ->
     match probe.expectation:
         case ProbeExpectation.FULL:
             passed = grade.status is Outcome.GRADED and normalized >= 1 - NONZERO_TOLERANCE
+        case ProbeExpectation.STRICT_ZERO:
+            passed = normalized <= 0.0
         case ProbeExpectation.LESS_THAN_FULL:
             passed = normalized < 1 - NONZERO_TOLERANCE
         case _:

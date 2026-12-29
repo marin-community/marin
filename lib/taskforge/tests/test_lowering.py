@@ -204,6 +204,7 @@ async def test_authored_interface_errors_return_tool_feedback(
     [
         (MathSpec("4"), ResourceGroups(), "math_conflicting_boxes"),
         (JudgeSpec(references=("4",), model="fixed-endpoint"), ResourceGroups(), "verifyit_judge_uses_counterpart"),
+        (JudgeSpec(references=("4",)), ResourceGroups(), "verifyit_judge_commitment_required"),
         (
             JudgeSpec(references=("4",)),
             ResourceGroups(verifier=(inline_resource("grader.py", b"print(1)"),)),

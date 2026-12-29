@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from verifyit.grade import InvalidTask, empty_output_policy
 from verifyit.modes.grade_ifeval import resolve_checks
+from verifyit.modes.grade_math import validate_numeric
 from verifyit.modes.ifeval import Check
 from verifyit.reasoning_markup import REASONING_DELIMITERS
 from verifyit.spec import (
@@ -43,6 +44,22 @@ class ValidatedJudgeSpec:
     criteria: tuple[str, ...]
     checks: list[tuple[Constraint, Check]]
     candidate_steps: tuple[Callable[[str], str], ...]
+
+
+def _validate_answer_fields(spec: JudgeSpec) -> None:
+    if spec.rubric != RUBRIC_CHECKLIST or spec.criteria:
+        raise InvalidTask("answer_fields requires a checklist without a separate criteria list")
+    names = {field.name for field in spec.answer_fields}
+    if len(names) != len(spec.answer_fields) or any(not name.strip() or name.strip() != name for name in names):
+        raise InvalidTask("answer_fields requires distinct nonempty names")
+    if not any(field.criterion.strip() for field in spec.answer_fields):
+        raise InvalidTask("answer_fields needs a qualitative criterion when using a judge")
+    for field in spec.answer_fields:
+        numeric = field.numeric_spec()
+        if bool(field.criterion.strip()) == (numeric is not None):
+            raise InvalidTask("Each answer field needs exactly one numeric target or qualitative criterion")
+        if numeric is not None:
+            validate_numeric(numeric)
 
 
 def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
@@ -98,8 +115,17 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
     criteria = tuple(criterion for criterion in spec.criteria if criterion.strip())
     if spec.rubric == RUBRIC_REFERENCE and not references:
         raise InvalidTask("judge rubric 'reference' needs non-empty reference answers")
-    if spec.rubric == RUBRIC_CHECKLIST and not criteria:
+    if spec.answer_fields:
+        _validate_answer_fields(spec)
+    if spec.rubric == RUBRIC_CHECKLIST and not criteria and not spec.answer_fields:
         raise InvalidTask("judge rubric 'checklist' needs non-empty criteria")
+    if spec.positive_label_requires_true and (
+        spec.rubric != RUBRIC_LABELS
+        or spec.label_scan != "json"
+        or spec.positive_label_requires_true == spec.label_field
+        or spec.exact_gate_answers
+    ):
+        raise InvalidTask("positive_label_requires_true needs a separate JSON boolean and no exact-label shortcuts")
     if spec.rubric == RUBRIC_LABELS:
         _validate_label_spec(spec, references)
     if spec.rubric == RUBRIC_ANSWERS:

@@ -10,7 +10,7 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import AgentMachine, PlainText, ResourceGroups, ScriptGrader
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import MathSpec, ScriptSpec, StdioSpec
+from verifyit.spec import JudgeField, JudgeSpec, MathSpec, ScriptSpec, StdioSpec
 
 from taskforge.cohort_quality import summarize_quality
 from taskforge.effects.context import Context
@@ -212,3 +212,53 @@ def test_verifyit_script_exception_requires_documented_standard_and_declarative_
     assert [
         finding.rule for finding in verifyit_mode_findings(justified.model_copy(update={"grader": like}), modes)
     ] == ["verifyit_mode_required"]
+
+
+async def test_truncated_canonical_proof_rejects_any_positive_reward() -> None:
+    proof = "First derive the lemma, then apply it in both cases and reach the claim."
+    task = arithmetic_task(
+        grader=verifyit_package(canonical_proof_spec("Prove the claim.", proof)).grader,
+        answer_format=PlainText(),
+    )
+    (probe,) = contract_probes(task, QualityProfile.PROOF)
+    assert probe.name == "truncated_proof"
+    assert probe.reply == proof[: len(proof) // 3]
+    ctx = Context(log=EventLog())
+
+    async def grader(event: GradeCandidate) -> GradeResult:
+        assert event.candidate.reply == probe.reply
+        return GradeResult(Outcome.GRADED, 0.001)
+
+    ctx.handle(GradeCandidate, grader)
+    result = await replay_one(ctx, rollout_spec(task), probe)
+    await ctx.drain()
+    assert result.status is QualityStatus.FAIL
+
+
+def test_physics_judge_probes_keep_named_negations_and_rotations() -> None:
+    task = arithmetic_task(
+        grader=verifyit_package(
+            JudgeSpec(
+                rubric="checklist",
+                answer_fields=(
+                    JudgeField("speed", expected="3"),
+                    JudgeField("effect", criterion="The flow accelerates."),
+                ),
+            )
+        ).grader,
+        answer_format=PlainText(),
+        resources=ResourceGroups(
+            oracle=(inline_resource(CANONICAL_REPLY, b'{"speed":3,"effect":"The flow accelerates."}'),)
+        ),
+    )
+
+    probes = {probe.name: probe for probe in contract_probes(task, QualityProfile.PHYSICS)}
+
+    assert "3" in probes["reference_number_spray"].reply and "speed" not in probes["reference_number_spray"].reply
+    assert json.loads(probes["rotated_fields"].reply) == {"speed": "The flow accelerates.", "effect": 3}
+    negated = json.loads(probes["negated_text:effect"].reply)
+    assert negated["speed"] == 3 and "not" in negated["effect"]
+    assert all(
+        probes[name].expectation is ProbeExpectation.STRICT_ZERO
+        for name in ("reference_number_spray", "rotated_fields", "negated_text:effect")
+    )
