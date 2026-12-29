@@ -3,6 +3,7 @@
 
 """Bridge reusing CurationRecipe converters and taskcompendium/verifyit graders."""
 
+import hashlib
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -58,6 +59,12 @@ from experiments.post_training.atlas_v2.models import (
 from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, ControlRunResult
 from experiments.post_training.task_curation.images.build import compile_lock, runtime_requirements
+from experiments.post_training.task_curation.prebuilt import (
+    TASK_SPEC_COLUMN,
+    TASK_SPEC_SHA256_COLUMN,
+    PrebuiltCohort,
+    import_canonical_prebuilt,
+)
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     Environment,
@@ -116,6 +123,76 @@ def _resolve_grader_environment(grader: Environment | None) -> EnvironmentRequir
     return None
 
 
+def _atlas_task(
+    converted: TaskCompendiumSpec,
+    *,
+    source_id: str,
+    dataset: str,
+    recipe_name: str,
+    recipe_version: str,
+    intended_use: str,
+    golden: Reply | None,
+) -> TaskSpec:
+    """Map one TaskCompendium task onto the Atlas row that serves it."""
+    return TaskSpec(
+        task_id=converted.id,
+        prompt=_extract_prompt_text(converted),
+        reference_solution=golden.event.content if isinstance(golden, Reply) else None,
+        grader_type=_classify_grader_type(converted),
+        grader_config={
+            TASKCOMPENDIUM_SPEC_KEY: converted.model_dump(mode="json"),
+            "recipe_name": recipe_name,
+            "recipe_version": recipe_version,
+        },
+        intended_use=intended_use,
+        has_golden_control=golden is not None,
+        metadata={"source_id": source_id, "dataset": dataset},
+    )
+
+
+def convert_canonical_cohort_rows(
+    *,
+    source: RlDataSource[PrebuiltCohort],
+    rows: Sequence[Mapping[str, Any]],
+) -> ConversionResult:
+    """Read a published canonical cohort back as Atlas tasks.
+
+    ``import_canonical_prebuilt`` validates every published row as a TaskSpec document and admits
+    it unchanged; the Atlas conversion is the same row, so the document is re-validated here and a
+    row whose recorded digest disagrees is refused instead of served.
+    """
+    config = source.config
+    assert isinstance(config, PrebuiltCohort)
+    tasks: list[TaskSpec] = []
+    rejections: Counter[str] = Counter()
+    for row in rows:
+        document = row.get(TASK_SPEC_COLUMN)
+        recorded = row.get(TASK_SPEC_SHA256_COLUMN)
+        if not isinstance(document, str):
+            rejections["missing_task_spec"] += 1
+            continue
+        if isinstance(recorded, str) and recorded and hashlib.sha256(document.encode()).hexdigest() != recorded:
+            rejections["task_spec_digest_mismatch"] += 1
+            continue
+        try:
+            converted = TaskCompendiumSpec.model_validate_json(document)
+        except ValueError:
+            rejections["invalid_task_spec"] += 1
+            continue
+        tasks.append(
+            _atlas_task(
+                converted,
+                source_id=source.info.id,
+                dataset=config.name,
+                recipe_name=config.name,
+                recipe_version=config.version,
+                intended_use=config.intended_use.value,
+                golden=None,
+            )
+        )
+    return ConversionResult(tasks=tasks, raw_rows=len(rows), rejection_reasons=dict(sorted(rejections.items())))
+
+
 def convert_raw_rows_with_main_recipe(
     *,
     source: RlDataSource[Any],
@@ -163,25 +240,16 @@ def convert_raw_rows_with_main_recipe(
         if isinstance(converted, NormalizedTask):
             converted = converted.task
 
-        grader_type = _classify_grader_type(converted)
         golden = golden_control(converted) if golden_control is not None else None
         tasks.append(
-            TaskSpec(
-                task_id=converted.id,
-                prompt=_extract_prompt_text(converted),
-                reference_solution=golden.event.content if isinstance(golden, Reply) else None,
-                grader_type=grader_type,
-                grader_config={
-                    TASKCOMPENDIUM_SPEC_KEY: converted.model_dump(mode="json"),
-                    "recipe_name": recipe.name,
-                    "recipe_version": recipe.version,
-                },
+            _atlas_task(
+                converted,
+                source_id=source.info.id,
+                dataset=dataset_name,
+                recipe_name=recipe.name,
+                recipe_version=recipe.version,
                 intended_use=recipe.intended_use.value,
-                has_golden_control=golden is not None,
-                metadata={
-                    "source_id": source.info.id,
-                    "dataset": dataset_name,
-                },
+                golden=golden,
             )
         )
 
@@ -207,7 +275,16 @@ class MainRecipeRowConverter:
         stage_commit_sha: str,
     ) -> ConversionResult | None:
         raw_source = self._raw_sources.get(source.source_id)
-        if raw_source is None or not isinstance(raw_source.config, CurationRecipe):
+        if raw_source is None:
+            return None
+        if isinstance(raw_source.config, PrebuiltCohort):
+            if raw_source.pipeline is not import_canonical_prebuilt:
+                raise ValueError(
+                    f"{source.source_id}: the declared pipeline is not the canonical prebuilt import; "
+                    "a cohort that lowers its packages needs its own reader"
+                )
+            return convert_canonical_cohort_rows(source=raw_source, rows=raw_rows)
+        if not isinstance(raw_source.config, CurationRecipe):
             return None
         return convert_raw_rows_with_main_recipe(
             source=raw_source,
