@@ -345,6 +345,42 @@ def test_bounded_stream_preserves_the_opt_in_and_route_guards(minimum, running, 
     assert placement.start is None
 
 
+@pytest.mark.parametrize(
+    ("running", "waiting", "broker_queue", "expected_width"),
+    [(77, 2, 0, 6), (77, 0, 0, 6), (105, 2, 0, None), (77, 9, 0, None), (77, 2, 1, None)],
+)
+def test_expanded_route_uses_residual_sandboxes_only_with_low_serving_load(
+    running, waiting, broker_queue, expected_width
+):
+    route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=2)
+    load = replace(
+        WEST_LOAD, workers=13, running=running, waiting=waiting, broker_queue=broker_queue, kv_cache_usage=0.11
+    )
+    budget = {Account.DATA: 1, Account.EVAL: 6}
+    target = 16 if not waiting else running / load.workers
+    standard = decide_streams(
+        route,
+        load,
+        (),
+        starting=False,
+        unclaimed_tasks=256,
+        headroom=budget,
+        handed_off=False,
+        measured_running_per_worker=target,
+    )
+    placement = feeder.decide_fallback_stream(
+        route,
+        load,
+        standard,
+        budget,
+        (Account.DATA, Account.EVAL),
+        measured_running_per_worker=target,
+        fallback_active=False,
+    )
+    assert placement.concurrency == expected_width
+    assert placement.start == (Account.EVAL if expected_width else None)
+
+
 def test_unpressured_route_recovers_low_target_under_the_sandbox_reserve():
     route = replace(MISTRAL, running_per_worker=35, concurrency=8)
     load = replace(WEST_LOAD, workers=1, running=12, kv_cache_usage=0.24)

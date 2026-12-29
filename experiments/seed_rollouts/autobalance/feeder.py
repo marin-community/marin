@@ -372,9 +372,15 @@ def decide_fallback_stream(
     minimum = route.fallback_min_concurrency
     if minimum is None or decision.reason != "daytona_reserve" or fallback_active:
         return decision
-    if load.running > route.concurrency / 2:
+    low_load_limit = route.concurrency / 2
+    if load.workers > 1:
+        low_load_limit = load.workers * route.running_per_worker / 2
+    if load.running > low_load_limit:
         return decision
-    serving_spare = int(load.workers * measured_running_per_worker - load.running)
+    if load.waiting > 0:
+        serving_spare = int(spare_on_unqueued_workers(route, load))
+    else:
+        serving_spare = int(load.workers * measured_running_per_worker - load.running)
     for account in account_priority:
         if account in (Account.DATA, Account.EVAL):
             concurrency = min(route.concurrency - 1, serving_spare, headroom.get(account, 0))
