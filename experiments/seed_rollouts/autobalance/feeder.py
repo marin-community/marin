@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 from collections import Counter, defaultdict
@@ -263,11 +264,20 @@ def one_waiting_request_below_half_load(route: Route, load: AliasLoad) -> bool:
     )
 
 
+def spare_on_unqueued_workers(route: Route, load: AliasLoad) -> float:
+    """Bound the headroom available to the request router during local queueing."""
+    if load.waiting <= 0 or load.broker_queue > 0 or load.kv_cache_usage >= RECOVERY_KV_LIMIT:
+        return 0.0
+    # Charge each queued request to a different worker and every running request to the workers left.
+    unqueued_workers = load.workers - math.ceil(load.waiting)
+    return max(0.0, unqueued_workers * route.running_per_worker - load.running)
+
+
 def measured_saturation(route: Route, load: AliasLoad | None) -> float | None:
     """Use queue pressure to calibrate once a full stream's worth of requests is running."""
     if load is None or load.workers <= 0 or load.waiting <= 0 or load.running < route.concurrency:
         return None
-    if one_waiting_request_below_half_load(route, load):
+    if spare_on_unqueued_workers(route, load) >= route.concurrency or one_waiting_request_below_half_load(route, load):
         return None
     return load.running / load.workers
 
@@ -321,7 +331,9 @@ def decide_streams(
         return StreamDecision("daytona_account_handoff", fence=closed_account_roots)
     if load is None:
         return StreamDecision("metrics_unavailable")
-    if load.kv_cache_usage >= HIGH_KV or load.waiting > 0 or load.broker_queue > 0:
+    unqueued_spare = spare_on_unqueued_workers(route, load)
+    has_pressure = load.kv_cache_usage >= HIGH_KV or load.waiting > 0 or load.broker_queue > 0
+    if has_pressure and unqueued_spare < route.concurrency:
         if starting or one_waiting_request_below_half_load(route, load):
             return StreamDecision("serving_pressure")
         return StreamDecision("serving_pressure", fence=roots[-1:])
@@ -330,7 +342,7 @@ def decide_streams(
     if unclaimed_tasks <= 0:
         return StreamDecision("queue_drained")
     target = measured_running_per_worker or route.running_per_worker
-    spare = load.workers * target - load.running
+    spare = unqueued_spare if has_pressure else load.workers * target - load.running
     if spare < route.concurrency / 2:
         return StreamDecision("near_saturation")
     account = next(
@@ -1540,7 +1552,15 @@ def run_pass(
             "daytona_discard_backoff": sorted(spiking),
             "load": asdict(load) if load else None,
             "target_running_per_worker": target.running_per_worker,
-            "open_serving_slots": max(0, int(load.workers * target.running_per_worker - load.running)) if load else None,
+            "open_serving_slots": (
+                max(
+                    0,
+                    int(load.workers * target.running_per_worker - load.running),
+                    int(spare_on_unqueued_workers(route, load)),
+                )
+                if load
+                else None
+            ),
         }
         route_reports.append(report)
         if (

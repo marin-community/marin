@@ -595,8 +595,7 @@ def test_one_waiting_request_on_multiworker_route_preserves_existing_streams(run
         route, replace(snapshot, waiting=0), roots, measured_running_per_worker=target.running_per_worker, **options
     )
 
-    assert waiting.reason == "serving_pressure"
-    assert waiting.start is None
+    assert waiting.start is Account.EVAL
     assert waiting.fence == ()
     assert refilled.start is Account.EVAL
 
@@ -622,7 +621,42 @@ def test_single_waiting_request_at_low_load_does_not_prevent_refill_after_drain(
         measured_running_per_worker=measured_saturation(route, spike),
     )
     assert decision.start is Account.DATA
-    assert measured_saturation(route, replace(spike, running=24)) == 8
+    assert measured_saturation(route, replace(spike, running=24)) is None
+    assert measured_saturation(route, replace(spike, running=25)) == 25 / 3
+
+
+@pytest.mark.parametrize(
+    ("workers", "running", "waiting", "kv", "broker_queue", "account_slots", "reason"),
+    [
+        (12, 89, 4, 0.125, 0, 14, "spare_serving_capacity"),
+        (8, 47, 3, 0.070, 0, 8, "spare_serving_capacity"),
+        (12, 89, 4, 0.125, 0, 7, "daytona_reserve"),
+        (12, 89, 4, 0.125, 1, 14, "serving_pressure"),
+        (12, 89, 4, 0.650, 0, 14, "serving_pressure"),
+        (6, 54, 7, 0.080, 0, 14, "serving_pressure"),
+    ],
+)
+def test_rno_admits_when_unqueued_workers_can_hold_a_full_stream(
+    workers, running, waiting, kv, broker_queue, account_slots, reason
+):
+    route = replace(MISTRAL, concurrency=8)
+    load = replace(
+        WEST_LOAD, workers=workers, running=running, waiting=waiting, kv_cache_usage=kv, broker_queue=broker_queue
+    )
+    decision = decide_streams(
+        route,
+        load,
+        ("existing-stream",),
+        starting=False,
+        unclaimed_tasks=256,
+        headroom={Account.EVAL: account_slots},
+        handed_off=False,
+        measured_running_per_worker=running / workers,
+    )
+
+    assert decision.reason == reason
+    assert decision.start == (Account.EVAL if reason == "spare_serving_capacity" else None)
+    assert decision.fence == (("existing-stream",) if reason == "serving_pressure" else ())
 
 
 def test_account_handoff_drains_only_the_closed_account():
