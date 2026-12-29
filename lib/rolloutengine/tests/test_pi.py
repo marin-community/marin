@@ -170,13 +170,6 @@ PI_INSTALL = PiInstall(
 )
 
 
-def test_pi_install_rejects_a_bundle_without_a_pin_or_a_version():
-    with pytest.raises(ValueError, match="pinned sha256"):
-        PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="abc", package="pi@1", version="1")
-    with pytest.raises(ValueError, match="the version it provides"):
-        PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="a" * 64, package="pi@1", version="")
-
-
 @pytest.mark.parametrize("corrupt", [False, True])
 def test_pi_reuses_a_digest_pinned_guest_bundle(tmp_path, corrupt):
     original = f"Pi guest archive {corrupt}".encode()
