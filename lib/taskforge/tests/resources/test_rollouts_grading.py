@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris_machine
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine, twelve
-from rolloutengine.engine import RolloutEngine
+from rolloutengine.engine import RolloutEngine, WorkspaceHooks
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
@@ -26,6 +26,7 @@ from shellbox.backends.iris.machine import IrisMachine, IrisMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
+    Command,
     ExecSetupFailed,
     ExitReason,
     MachineCancelled,
@@ -42,6 +43,7 @@ from taskcompendium.models import (
     ConversationInput,
     ConversationToolCall,
     ConversationTrace,
+    EnvironmentRequirements,
     GraderMachine,
     ResourceGroups,
     ScriptGrader,
@@ -49,7 +51,7 @@ from taskcompendium.models import (
     TextMessage,
     ToolResult,
 )
-from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.spec import NumericSpec
 
 from taskforge.effects.context import Context
@@ -62,7 +64,7 @@ from taskforge.lowering import LoweringSettings, lower, requirements, rollout_en
 from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Candidate
 from taskforge.resources import workspace_guest
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
-from taskforge.resources.grading import GradeCandidate, GradingResource, candidate_turns, grade
+from taskforge.resources.grading import GradeCandidate, GradingResource, WorkspaceControl, candidate_turns, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
 from taskforge.stages.author import install_env
 
@@ -431,3 +433,70 @@ async def test_solver_rollout_continues_after_iris_command_timeout(tmp_path: Pat
         "exited",
         "12",
     )
+
+
+class _WorkspaceControlWorker:
+    def __init__(self, status: int):
+        self.status = status
+        self.files = {"/workspace/input.txt": b"seed"}
+
+    async def upload(self, source_path: Path, target: str) -> None:
+        self.files[target] = source_path.read_bytes()
+
+    async def upload_resource(self, resource) -> None:
+        self.files["/" + resource.path] = resource_bytes(resource)
+
+    async def run(self, command: Command) -> Result:
+        if command.argv[0] == "mktemp":
+            return Result(0, b"/tmp/.shellbox-workspace-test", b"", False, False, ExitReason.EXITED)
+        if command.argv[0] == "rm":
+            return Result(0, b"", b"", False, False, ExitReason.EXITED)
+        assert command.argv[0] == "sh"
+        assert command.cwd == "/workspace"
+        assert self.files["/workspace/input.txt"] == b"seed"
+        assert self.files[command.argv[1]] == b"cp input.txt output.txt"
+        self.files["/workspace/output.txt"] = self.files["/workspace/input.txt"]
+        return Result(self.status, b"", b"", False, False, ExitReason.EXITED)
+
+
+class _WorkspaceControlEngine:
+    def __init__(self, worker_status: int):
+        self.worker_status = worker_status
+        self.workers = []
+
+    async def run_task(self, _spec, _model, *, rollout_id, workspace: WorkspaceHooks | None = None):
+        machine = _WorkspaceControlWorker(self.worker_status)
+        self.workers.append(machine)
+        if workspace is not None:
+            await workspace.prepared(machine)
+            await workspace.finished(machine)
+        reward = float(machine.files.get("/workspace/output.txt") == b"seed")
+        return GradedRollout(Rollout(rollout_id, (), "stop"), GradeResult(Outcome.GRADED, reward))
+
+
+@pytest.mark.parametrize("oracle_exit_code", [0, 1])
+async def test_workspace_controls_grade_a_fresh_reference_run_and_an_untouched_workspace(oracle_exit_code):
+    task = arithmetic_task(
+        environment_requirements=EnvironmentRequirements(working_directory="/workspace"),
+        resources=ResourceGroups(
+            worker=(inline_resource("workspace/input.txt", b"seed"),),
+            oracle=(inline_resource("solution/oracle.sh", b"cp input.txt output.txt"),),
+        ),
+    )
+    spec = rollout_spec(task, machine=machine_runtime())
+    fresh = _WorkspaceControlEngine(oracle_exit_code)
+    resource = GradingResource(FakeEngine(()), "config", fresh_engine=fresh)
+    empty = Candidate("")
+    oracle = await resource.grade(
+        GradeCandidate(spec, empty, fresh_verifier=True, workspace_control=WorkspaceControl.ORACLE)
+    )
+    noop = await resource.grade(
+        GradeCandidate(spec, empty, fresh_verifier=True, workspace_control=WorkspaceControl.NOOP)
+    )
+    assert len(fresh.workers) == 2
+    assert noop.status is Outcome.GRADED and noop.reward == 0
+    if oracle_exit_code:
+        assert oracle.status is Outcome.INVALID_TASK
+    else:
+        assert oracle.status is Outcome.GRADED and oracle.reward == 1
+        assert oracle.diagnostics["workspace_control"] == "workspace_oracle"
