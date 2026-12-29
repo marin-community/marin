@@ -127,29 +127,9 @@ def refreshed_receipts(names: Iterable[str], scratch_prefix: str, judge: ServeSf
     return refreshed
 
 
-def show_panel(name: str) -> None:
-    """Print the first conversations of a receipt's retained panel as the reviewer read them."""
-    from finestore.sft_qc import SftConversation  # noqa: PLC0415 - diagnostic path
-
-    registration = all_sft_registrations()[name]
-    receipt = SftPreparationReceipt.model_validate_json(StoragePath(registration.receipt_uri).read_bytes())
-    from marin.datakit.sft_registration import SftFileManifest, read_pinned  # noqa: PLC0415 - diagnostic path
-
-    manifest = SftFileManifest.model_validate_json(read_pinned(receipt.output_manifest))
-    for reference in manifest.files:
-        with StoragePath(reference.uri).open("rb") as stream:
-            import pyarrow.parquet as pq  # noqa: PLC0415 - diagnostic path
-
-            batch = next(pq.ParquetFile(stream).iter_batches(batch_size=2))
-            for row in batch.to_pylist():
-                conversation = SftConversation(conversation_id=row["id"], messages=tuple(row["messages"]))
-                print(json.dumps({"id": row["id"], "chars": len(conversation.text), "text": conversation.text[:1200]}))
-        break
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("refresh", "inventory", "panel"), required=True)
+    parser.add_argument("--mode", choices=("refresh", "inventory"), required=True)
     parser.add_argument("--scratch-prefix", default=DEFAULT_SCRATCH_PREFIX)
     parser.add_argument("--source", help="One registry source to refresh; defaults to every registration")
     parser.add_argument("--judge-base-url", default=DEFAULT_JUDGE_BASE_URL)
@@ -159,9 +139,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     names = [args.source] if args.source else sorted(all_sft_registrations())
-    if args.mode == "panel":
-        show_panel(names[0])
-        return 0
     judge = None if args.no_judge else ServeSftQcJudge(judge_connection(args.judge_base_url, args.judge_key))
     if args.mode == "refresh":
         refreshed_receipts(names, args.scratch_prefix, judge)
