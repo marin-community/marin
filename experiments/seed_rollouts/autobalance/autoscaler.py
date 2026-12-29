@@ -127,6 +127,14 @@ class ActionRecord:
 
 
 @dataclass(frozen=True)
+class UnqueuedLoad:
+    """Worker count and running requests on replicas with an empty queue."""
+
+    workers: int
+    running: float
+
+
+@dataclass(frozen=True)
 class AliasLoad:
     """Telemetry aggregate for one alias in this region."""
 
@@ -138,6 +146,7 @@ class AliasLoad:
     queue_time_share: float
     generated_tokens: float
     observed_roots: int = 0
+    unqueued: UnqueuedLoad | None = None
 
 
 @dataclass(frozen=True)
@@ -303,6 +312,7 @@ class TelemetrySnapshot:
         }
         if not vllm:
             return None
+        available = [values for values in vllm.values() if values[WAITING] == 0.0]
         return AliasLoad(
             workers=len(vllm),
             running=sum(values[RUNNING] for values in vllm.values()),
@@ -312,6 +322,7 @@ class TelemetrySnapshot:
             queue_time_share=0.0,
             generated_tokens=0.0,
             observed_roots=sum(any(job == root or job.startswith(f"{root}/") for job in vllm) for root in roots),
+            unqueued=UnqueuedLoad(len(available), sum(values[RUNNING] for values in available)),
         )
 
 
@@ -343,6 +354,7 @@ def probe_vllm(addresses: list[str]) -> AliasLoad | None:
             loads.append((running, waiting, kv))
     if not loads:
         return None
+    available = [running for running, waiting, _ in loads if waiting == 0.0]
     return AliasLoad(
         workers=len(loads),
         running=sum(item[0] for item in loads),
@@ -351,6 +363,7 @@ def probe_vllm(addresses: list[str]) -> AliasLoad | None:
         broker_queue=0.0,
         queue_time_share=0.0,
         generated_tokens=0.0,
+        unqueued=UnqueuedLoad(len(available), sum(available)),
     )
 
 

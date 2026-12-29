@@ -70,6 +70,7 @@ from experiments.seed_rollouts.autobalance.autoscaler import (
     DEFAULT_CONFIG,
     AliasLoad,
     TelemetrySnapshot,
+    UnqueuedLoad,
     _log_server_url,
     probe_vllm,
 )
@@ -273,6 +274,8 @@ def spare_on_unqueued_workers(route: Route, load: AliasLoad) -> float:
     """Bound the headroom available to the request router during local queueing."""
     if load.waiting <= 0 or load.broker_queue > 0 or load.kv_cache_usage >= RECOVERY_KV_LIMIT:
         return 0.0
+    if load.unqueued is not None:
+        return max(0.0, load.unqueued.workers * route.running_per_worker - load.unqueued.running)
     # Charge each queued request to a different worker and every running request to the workers left.
     unqueued_workers = load.workers - math.ceil(load.waiting)
     return max(0.0, unqueued_workers * route.running_per_worker - load.running)
@@ -721,6 +724,7 @@ def read_route_load(
     if not loads:
         return series
 
+    unqueued = [load.unqueued for load in loads if load.unqueued is not None]
     direct = AliasLoad(
         workers=sum(load.workers for load in loads),
         running=sum(load.running for load in loads),
@@ -730,14 +734,21 @@ def read_route_load(
         queue_time_share=0.0,
         generated_tokens=0.0,
         observed_roots=len(loads),
+        unqueued=(
+            UnqueuedLoad(sum(group.workers for group in unqueued), sum(group.running for group in unqueued))
+            if len(unqueued) == len(loads)
+            else None
+        ),
     )
     if series is None:
         return direct
     preferred = max((direct, series), key=lambda load: (load.observed_roots, load.workers))
-    # Carry forward any pressure observed by the regional reader.
+    # Carry forward pressure and use worker details only from a sample that observed it.
+    waiting = max(direct.waiting, series.waiting)
     return replace(
         preferred,
-        waiting=max(direct.waiting, series.waiting),
+        waiting=waiting,
+        unqueued=preferred.unqueued if preferred.waiting == waiting else None,
         kv_cache_usage=max(direct.kv_cache_usage, series.kv_cache_usage),
         broker_queue=series.broker_queue,
     )

@@ -1160,6 +1160,25 @@ def test_held_shard_does_not_block_an_appended_successor(tmp_path, monkeypatch):
     assert replacement.root == "/feeder/replacement"
 
 
+def test_route_uses_measured_unqueued_workers_with_local_pressure():
+    route = replace(MISTRAL, running_per_worker=16, concurrency=8)
+    load = replace(
+        WEST_LOAD, workers=14, running=133, waiting=11, kv_cache_usage=0.18, unqueued=feeder.UnqueuedLoad(7, 63)
+    )
+    options = dict(
+        starting=False,
+        unclaimed_tasks=128,
+        headroom={Account.RL: 250},
+        handed_off=False,
+        account_priority=(Account.RL,),
+    )
+    placement = decide_streams(route, load, (), **options)
+    assert placement.start == Account.RL
+    assert feeder.spare_on_unqueued_workers(route, load) == 49
+    assert decide_streams(route, replace(load, unqueued=None), (), **options).reason == "serving_pressure"
+    assert decide_streams(route, replace(load, broker_queue=1), (), **options).reason == "serving_pressure"
+
+
 def test_route_load_excludes_gauges_duplicated_by_broker():
     root = "/benfeuer/teacher-mistral-west"
     finelog = Mock()
@@ -1178,6 +1197,7 @@ def test_route_load_excludes_gauges_duplicated_by_broker():
     load = snapshot.load_for_roots({root}, regional=True)
     assert load is not None
     assert (load.workers, load.running, load.kv_cache_usage) == (2, 23, 0.2)
+    assert load.unqueued == feeder.UnqueuedLoad(2, 23)
 
 
 @pytest.mark.parametrize("broker_gauge_present", [False, True])
