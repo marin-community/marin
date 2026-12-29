@@ -246,6 +246,10 @@ def test_overview_headline_totals_reconcile_with_teacher_table(tmp_path: Path, m
     ov = store.get_overview(mode=mode)
     totals = ov["totals"]
     teachers = ov["teachers"]
+    assert totals["tasks_planned"] == {"all": 8, "chat": 2, "agentic": 6}[mode]
+    glm = next(t for t in teachers if t["teacher"] == "glm-5.3-awq-int4")
+    assert glm["indexed_rows"] == (1 if mode in ("all", "chat") else 0)
+    assert all(t["tasks_planned"] == t["shards_total"] == 0 for t in teachers if t["retired"])
 
     for field in (
         "shards_complete",

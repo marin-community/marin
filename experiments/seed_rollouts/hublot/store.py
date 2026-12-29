@@ -2773,6 +2773,8 @@ class SeedRolloutStore:
 
         for t in all_teachers:
             s = shard_map.get(t, {})
+            retired = t in RETIRED_TEACHERS
+            plan = {} if retired else s
             r = rollout_map.get(t, {})
             indexed_rows = int(r.get("indexed_rows") or 0)
             ledger_rows = int(s.get("ledger_rows") or 0)
@@ -2791,15 +2793,15 @@ class SeedRolloutStore:
             rec = {
                 "teacher": t,
                 "display_name": TEACHER_DISPLAY.get(t, t),
-                "retired": t in RETIRED_TEACHERS,
-                "shards_complete": int(s.get("shards_complete") or 0),
-                "shards_running": int(s.get("shards_running") or 0),
-                "shards_failed": int(s.get("shards_failed") or 0),
-                "shards_partial": int(s.get("shards_partial") or 0),
-                "shards_not_started": int(s.get("shards_not_started") or 0),
+                "retired": retired,
+                "shards_complete": int(plan.get("shards_complete") or 0),
+                "shards_running": int(plan.get("shards_running") or 0),
+                "shards_failed": int(plan.get("shards_failed") or 0),
+                "shards_partial": int(plan.get("shards_partial") or 0),
+                "shards_not_started": int(plan.get("shards_not_started") or 0),
                 "shards_superseded": int(s.get("shards_superseded") or 0),
-                "shards_total": int(s.get("shards_total") or 0),
-                "tasks_planned": int(s.get("tasks_planned") or 0),
+                "shards_total": int(plan.get("shards_total") or 0),
+                "tasks_planned": int(plan.get("tasks_planned") or 0),
                 "rows_written": rows_written,
                 "indexed_rows": indexed_rows,
                 "unique_tasks": int(r.get("unique_tasks") or 0),
