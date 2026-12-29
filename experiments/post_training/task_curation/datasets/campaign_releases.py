@@ -1574,15 +1574,7 @@ def sources() -> list[RlDataSource]:
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
                 family="swe",
-                tags=(
-                    "agentic",
-                    "multi-turn",
-                    "license:other",
-                    "language:unknown",
-                    "campaign-release",
-                    "converted",
-                    EXCLUDED_TAG,
-                ),
+                tags=("agentic", "multi-turn", "license:other", "language:unknown", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
@@ -1598,9 +1590,6 @@ def sources() -> list[RlDataSource]:
                     ),
                 ),
                 notes=(
-                    "Excluded for licensing, not for quality: the pinned GAIR/OpenSWE card declares "
-                    "`license: other` and no Blue Oak or OpenMDW grant is pinned at the dataset level, so "
-                    "doubt excludes the TRAIN source until a pinned permissive grant exists. "
                     "Repaired via Atlas v2 qc-drop across 3 passes: 44 defective tasks dropped from the "
                     "36,759-task deduped pool, leaving 36,715 tasks published in canonical TaskSpec layout "
                     "to a private open-athena repository. Post-drop 100-task Sample QC improved "

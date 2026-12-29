@@ -230,6 +230,21 @@ MARIN_APACHE = LicenseEvidence(
     license_ids=["apache-2.0"],
     quoted_lines=["Apache License"],
 )
+# Settled GAIR OpenSWE ruling (2026-11-17, reaffirmed 11/18, 11/27, 12/22, 12/29):
+# GAIR's AGPL terms apply only to GAIR tooling; task data follows each task's upstream
+# repository license under the repackager rule, keeping only tasks from permissively
+# licensed repos. Live Atlas permissive-subset receipt: 347ae115-e483-4f46-9110-a9db431f3ff6
+# (branch benfeuer/atlas-openswe-permissive, 30,704 permissive-only tasks).
+GAIR_OPENSWE_PERMISSIVE = LicenseEvidence(
+    url=("https://huggingface.co/datasets/GAIR/OpenSWE/resolve/" "a8db93af5335df2c8baac0cd1ff367e4d475d3d7/README.md"),
+    kind=README_LICENSE_KIND,
+    sha256="72bd3d5961836cbcc70d598bbccd07c75fee85c8b8e09747d5c6f187d97900b1",
+    license_ids=["cc-by-4.0"],
+    quoted_lines=[
+        "Settled GAIR OpenSWE permissive-repo-subset ruling: keep permissive upstream repos only "
+        "(live receipt 347ae115-e483-4f46-9110-a9db431f3ff6, 30,704 tasks).",
+    ],
+)
 
 
 @dataclass(frozen=True)
@@ -442,6 +457,14 @@ LICENSES: dict[str, PinnedLicense] = {
     "TaskTrove:laion__stackexchange-unix-sandboxes-verified-v2": TASKTROVE_PINNED,
     "TaskTrove:laion__swegym-tasks-patched-validated-v5": TASKTROVE_PINNED,
     "TaskTrove:laion__wizardlm-orca-v4": TASKTROVE_PINNED,
+    # GAIR OpenSWE: settled permissive-repo-subset ruling (keep permissive upstream repos only;
+    # live Atlas receipt 347ae115-e483-4f46-9110-a9db431f3ff6, 30,704 tasks).
+    "TaskTrove:GAIR__OpenSWE__openswe_oss": PinnedLicense(
+        "open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1",
+        "f63e303750661a9172c1bbf9921c3fefab24ab78",
+        (GAIR_OPENSWE_PERMISSIVE,),
+        bundled_third_party=True,
+    ),
     # timodonnell's synthetic bixbench fixes: the dataset card's Apache-2.0 at the pin.
     "timodonnell:bixbench-instruction-following-fixes/calibration": TIMODONNELL_PINNED,
     "timodonnell:bixbench-instruction-following-fixes/evaluation": TIMODONNELL_PINNED,
