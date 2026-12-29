@@ -30,6 +30,7 @@ def dataset_shellbox_configs(settings: Mapping[str, Any]) -> dict[str, ShellboxC
 
 
 POLICY_MODEL_ID = "policy"
+H3_ORTH_METADATA_PATH = "h3_orth_metadata_path"
 H3_ORTH_VLLM_WORKER = "skyrl_train.inference_engines.vllm.grug_h3_worker.H3OrthWorker"
 
 
