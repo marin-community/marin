@@ -210,7 +210,16 @@ def convert_raw_rows_with_main_recipe(
     recipe = source.config
     dataset_name = recipe.dataset.name if recipe.dataset is not None else source.info.upstream_dataset
     grader_environment = _resolve_grader_environment(recipe.grader)
-    ctx = ConversionContext(inputs={}, grader_environment=grader_environment)
+    declared_inputs = dict(recipe.inputs or {})
+    if declared_inputs and raw_dir is None:
+        raise ValueError(
+            f"Source {source.info.id!r} declares inputs {sorted(declared_inputs)}; the conversion needs "
+            "the archived files they live beside"
+        )
+    ctx = ConversionContext(
+        inputs={name: raw_dir for name in declared_inputs} if raw_dir is not None else {},
+        grader_environment=grader_environment,
+    )
     select_fn = recipe.dataset.select if recipe.dataset is not None else None
     decode_fn = recipe.dataset.decode if recipe.dataset is not None else None
 
