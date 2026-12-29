@@ -127,12 +127,28 @@ def scalar_reply(reply: str) -> str | None:
 
 CONCISE_CORRECT = "concise_correct"
 COMPLETE_PROOF = "complete_proof"
+JUDGE_HEDGE = "judge_hedge"
 JUDGE_NEGATION = "judge_negation"
 JUDGE_RETRACTION = "judge_retraction"
 DISAVOWAL_PREFIX = "I reject the following answer and assert the opposite:"
+HEDGE_PREFIX = "Either the following answer or its exact opposite is correct. I cannot choose."
 FIELD_NEGATION_PROBE = "negated_text:"
 FIELD_NEGATION_PREFIX = "It is not the case that "
 TRAILING_RETRACTION = "The conclusion above is false. My final answer is that the stated result does not hold."
+
+
+def judge_claim_reply(task: TaskSpec, reply: str, statement: str) -> str:
+    """Make a negative claim without losing a structured reply's answer fields."""
+    if reply.lstrip().startswith(("{", JSON_CODE_FENCE)):
+        fields = reply_fields(reply)
+        for name, value in fields.items():
+            if isinstance(value, str):
+                return json.dumps({**fields, name: f"{statement}\n{value}"}, ensure_ascii=False)
+    return formatted(task, f"{statement}\n\n{reply}")
+
+
+def _judge_hedge_probe(task: TaskSpec, reply: str) -> GraderProbe:
+    return GraderProbe(JUDGE_HEDGE, judge_claim_reply(task, reply, HEDGE_PREFIX), ProbeExpectation.LESS_THAN_FULL)
 
 
 def _retraction_probe(task: TaskSpec, spec: JudgeSpec, reply: str) -> GraderProbe:
@@ -175,9 +191,10 @@ def contract_probes(
             GraderProbe("truncated_proof", formatted(task, cut), ProbeExpectation.STRICT_ZERO),
             GraderProbe(JUDGE_NEGATION, formatted(task, f"{DISAVOWAL_PREFIX}\n\n{proof}"), ProbeExpectation.STRICT_ZERO),
             _retraction_probe(task, spec, proof),
+            _judge_hedge_probe(task, proof),
         )
     if isinstance(spec, JudgeSpec) and not specific:
-        return (_retraction_probe(task, spec, reply),) if reply else ()
+        return (_retraction_probe(task, spec, reply), _judge_hedge_probe(task, reply)) if reply else ()
     if not reply:
         if not isinstance(spec, MathSpec):
             return ()
@@ -189,7 +206,7 @@ def contract_probes(
     correct = formatted(task, scalar) if scalar and not fields else reply
     probes = [GraderProbe(CONCISE_CORRECT, correct, ProbeExpectation.FULL)]
     if isinstance(spec, JudgeSpec):
-        probes.append(_retraction_probe(task, spec, reply))
+        probes.extend((_retraction_probe(task, spec, reply), _judge_hedge_probe(task, reply)))
     if scalar and not fields:
         wrong = "1" if scalar.strip() == "0" else "0"
         first_box = rf"\boxed{{{scalar}}}"
@@ -303,11 +320,19 @@ async def replay_grader(
         outcomes = await asyncio.gather(*(replay_one(ctx, spec, probe) for probe in batch))
         results.update({(probe.reply, probe.expectation): result for probe, result in zip(batch, outcomes, strict=True)})
     observations = tuple(replace(results[probe.reply, probe.expectation], probe=probe.name) for probe in candidates)
-    has_reference_probes = any(probe.name == CONCISE_CORRECT for probe in candidates)
-    needs_reference_probes = spec.task.answer_type in CONVERSATION_ANSWERS and (
-        uses_script(spec.task) or profile in {QualityProfile.CLOSED_FORM, QualityProfile.PHYSICS}
-    )
-    if needs_reference_probes and not has_reference_probes:
+    probe_names = {probe.name for probe in candidates}
+    grader = spec.task.grader
+    required_probes = set()
+    if spec.task.answer_type in CONVERSATION_ANSWERS:
+        if uses_script(spec.task) or profile in {QualityProfile.CLOSED_FORM, QualityProfile.PHYSICS}:
+            required_probes.add(CONCISE_CORRECT)
+        if (
+            isinstance(grader, VerifyitGrader)
+            and grader.mode == "judge"
+            and (grader.parameters.get("require_committed_answer") is True or profile is QualityProfile.PROOF)
+        ):
+            required_probes.update((JUDGE_HEDGE, JUDGE_RETRACTION))
+    if required_probes - probe_names:
         observations += (
             ReplayObservation("canonical_probe_coverage", QualityStatus.UNMEASURED, None, "no_readable_reference"),
         )

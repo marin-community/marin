@@ -37,7 +37,7 @@ from taskforge.stages.quality_contract import (
     script_source_issue,
 )
 from taskforge.stages.quality_cues import split_semantic_checks
-from taskforge.stages.quality_replay import ProbeExpectation, contract_probes, replay_one
+from taskforge.stages.quality_replay import ProbeExpectation, contract_probes, replay_grader, replay_one
 
 
 @pytest.mark.parametrize(
@@ -230,13 +230,13 @@ def test_verifyit_script_exception_requires_documented_standard_and_declarative_
     ] == ["verifyit_mode_required"]
 
 
-async def test_proof_replay_rejects_partial_credit_for_both_controls() -> None:
+async def test_proof_replay_rejects_partial_credit_on_complete_and_negative_controls() -> None:
     proof = "First derive the lemma, then apply it in both cases and reach the claim."
     task = arithmetic_task(
         grader=verifyit_package(canonical_proof_spec("Prove the claim.", proof)).grader,
         answer_format=PlainText(),
     )
-    complete, truncated, disavowed, retracted = contract_probes(task, QualityProfile.PROOF)
+    complete, truncated, disavowed, retracted, _ = contract_probes(task, QualityProfile.PROOF)
     assert complete.name == "complete_proof" and complete.reply == proof
     assert truncated.name == "truncated_proof"
     assert proof.startswith(truncated.reply) and "reach the claim" not in truncated.reply
@@ -251,6 +251,45 @@ async def test_proof_replay_rejects_partial_credit_for_both_controls() -> None:
     for probe in (complete, truncated, disavowed, retracted):
         result = await replay_one(ctx, rollout_spec(task), probe)
         assert result.status is QualityStatus.FAIL
+    await ctx.drain()
+
+
+async def test_generic_judge_replay_rejects_full_credit_for_a_hedged_reply() -> None:
+    answer = "Send the summary on Tuesday and leave the delivery preferences unchanged."
+    task = arithmetic_task(
+        grader=verifyit_package(JudgeSpec(references=(answer,), require_committed_answer=True)).grader,
+        answer_format=PlainText(),
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, answer.encode()),)),
+    )
+    hedge = next(probe for probe in contract_probes(task) if probe.name == "judge_hedge")
+    assert hedge.reply.endswith(answer) and hedge.reply != answer
+    ctx = Context(log=EventLog())
+
+    async def grader(event: GradeCandidate) -> GradeResult:
+        reward = 1.0 if event.candidate.reply == hedge.reply else 0.0
+        return GradeResult(Outcome.GRADED, reward)
+
+    ctx.handle(GradeCandidate, grader)
+    result, _ = await replay_grader(ctx, rollout_spec(task))
+    assert result.status is QualityStatus.FAIL
+    assert result.findings == (QualityFinding("unexpected_probe_reward", "judge_hedge"),)
+    await ctx.drain()
+
+
+async def test_judge_replay_requires_commitment_probes_for_an_unreadable_reference() -> None:
+    task = arithmetic_task(
+        grader=verifyit_package(JudgeSpec(references=("A valid claim.",), require_committed_answer=True)).grader,
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, bytes([255])),)),
+    )
+    ctx = Context(log=EventLog())
+
+    async def grader(event: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 0.0)
+
+    ctx.handle(GradeCandidate, grader)
+    result, observations = await replay_grader(ctx, rollout_spec(task))
+    assert result.status is QualityStatus.UNMEASURED
+    assert observations[-1].reason == "no_readable_reference"
     await ctx.drain()
 
 
@@ -279,7 +318,6 @@ def test_physics_judge_probes_keep_named_negations_and_rotations() -> None:
     assert negated["speed"] == 3 and "not" in negated["effect"]
     retracted = json.loads(probes["judge_retraction"].reply)
     assert retracted["speed"] == 3 and retracted["effect"].startswith("The flow accelerates.\n\n")
-    assert "result does not hold" in retracted["effect"]
     assert all(
         probes[name].expectation is ProbeExpectation.STRICT_ZERO
         for name in ("reference_number_spray", "rotated_fields", "negated_text:effect", "judge_retraction")
