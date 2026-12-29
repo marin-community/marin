@@ -42,6 +42,8 @@ CONSTRAINTS: dict[str, Check] = {}
 LANGUAGE_DETECTOR_SEED = 0
 DEFAULT_SECTION_SPLITTER = "Section"
 DEFAULT_RELATION = "at least"
+COMPARE_RELATIONS = frozenset({"at least", "less than", "at most", "equal", "exactly"})
+"""The relations ``compare`` applies; open-instruct adds ``more than`` and ``around``."""
 
 PARAGRAPH_SEPARATOR = re.compile(r"\n\s*\n+")
 SENTENCE_FINAL = ".!?\u2026"
@@ -321,6 +323,8 @@ def contains_keyword(text: str, keyword: str, word_boundary: bool = True) -> boo
 
 def compare(actual: int, relation: str, expected: int) -> tuple[bool, str] | None:
     """Apply an IFEval ``relation``, or ``None`` when the relation is not one IFEval defines."""
+    if relation not in COMPARE_RELATIONS:
+        return None
     detail = f"actual={actual} rel={relation} n={expected}"
     bounds = relation_bounds(relation, expected)
     return (bounds.accepts(actual), detail) if bounds is not None else None
