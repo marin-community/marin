@@ -697,7 +697,15 @@ def _coerce(name: str, annotation: Any, value: Any) -> Any:
             raise ValueError(f"field {name!r} expects strings")
         return tuple(value)
     if annotation == tuple[Constraint, ...]:
-        return tuple(Constraint(name=c["name"], params=dict(c.get("params", {}))) for c in value)
+        if not isinstance(value, (list, tuple)) or any(
+            not isinstance(entry, dict)
+            or set(entry) - {"name", "params"}
+            or not isinstance(entry.get("name"), str)
+            or not isinstance(entry.get("params", {}), dict)
+            for entry in value
+        ):
+            raise ValueError(f"field {name!r} expects a list of constraint tables with a name and optional params table")
+        return tuple(Constraint(name=entry["name"], params=dict(entry.get("params", {}))) for entry in value)
     if annotation == tuple[JudgeField, ...]:
         if not isinstance(value, (list, tuple)) or any(not isinstance(entry, dict) for entry in value):
             raise ValueError("answer_fields expects a list of named field tables")
