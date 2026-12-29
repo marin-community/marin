@@ -116,6 +116,8 @@ KDA_CHUNK_TILES: dict[int, int | None] = {16: None, 32: 32, 64: 32}
 _HEAD_GATE_OFF = 0.1
 # Under a pre-norm probe: each token's RMS of the residual entering final_norm, [B, S] float32 (stop-gradient).
 FINAL_NORM_INPUT_RMS_KEY = "_final_norm_input_rms"
+# With ``aux_lm_layers``: the residual stream after the first ``aux_lm_layers`` layers, [B, S, D].
+AUX_LM_HIDDEN_KEY = "_aux_lm_hidden"
 # Branch output SConv sites (``sconv_sites``).
 SCONV_SITES = ("k", "attn", "mlp")
 
@@ -468,6 +470,14 @@ class GrugModelConfig:
     channels come from the previous token (within documents), enabling one-layer induction."""
     logit_soft_cap: float | None = None
     """Tanh soft-cap on the lm_head logits, ``c * tanh(z / c)`` (Gemma 2); None: off."""
+    aux_lm_layers: int = 0
+    """Transient early LM loss (LLAL, arXiv 2612.17604): next-token cross-entropy of the RMS-normed residual stream
+    after this many layers, through the lm_head (its gradient into the head stopped), weighted
+    ``aux_lm_weight * (1 - step / T)`` with T = ``aux_lm_frac`` of the training steps, then off. 0: off."""
+    aux_lm_weight: float = 0.1
+    """With ``aux_lm_layers``: the aux loss weight at step 0."""
+    aux_lm_frac: float = 0.02
+    """With ``aux_lm_layers``: the fraction of training steps over which the aux weight decays linearly to 0."""
     lm_head_grad_probe: bool = False
     """Log each token's gradient norm w.r.t. the lm_head input (the final normed hidden state) every step
     (``lm_head_grad_probe``; train-step stats under ``train/lm_head_grad/``). Without ``lm_head_grad_clip`` the
@@ -584,6 +594,10 @@ class GrugModelConfig:
             raise ValueError("random_active_experts and random_active_experts_per_layer are exclusive")
         if self.lm_head_grad_dump_every and not self.lm_head_grad_probe:
             raise ValueError("lm_head_grad_dump_every needs lm_head_grad_probe")
+        if self.aux_lm_layers and (not self.attn_res or not 0 < self.aux_lm_layers < self.num_layers):
+            raise ValueError("aux_lm_layers needs attn_res and must be between 1 and num_layers - 1")
+        if self.aux_lm_layers and not (self.aux_lm_weight > 0 and 0 < self.aux_lm_frac <= 1):
+            raise ValueError("aux_lm_layers needs a positive aux_lm_weight and aux_lm_frac in (0, 1]")
         if self.lm_head_grad_clip is not None and (not self.lm_head_grad_probe or self.lm_head_grad_clip <= 0):
             raise ValueError("lm_head_grad_clip needs lm_head_grad_probe and a positive threshold")
         if self.lm_head_grad_clip_relative is not None and (
@@ -2639,7 +2653,10 @@ class Transformer(eqx.Module):
             _logit_rows(_attn_res_source_logits(src, queries, eps)) for src in extra_sources
         )
         partial: jax.Array | None = hidden
+        aux_lm_hidden: jax.Array | None = None
         for i, layer in enumerate(layers):
+            if i == cfg.aux_lm_layers:
+                aux_lm_hidden = _residual_stream(blocks, partial)
             if i in starts:
                 assert partial is not None
                 blocks = (*blocks, partial)
@@ -2711,6 +2728,8 @@ class Transformer(eqx.Module):
             skipped = (~layer_skip.keep)[..., None].astype(mixed.dtype)
             mixed = mixed + skipped * adapted.astype(mixed.dtype)
         final_stats = {"attn_res_final_max_weight": max_weight, "attn_res_final_entropy": entropy}
+        if aux_lm_hidden is not None:
+            final_stats[AUX_LM_HIDDEN_KEY] = aux_lm_hidden
         final_stats.update(ark_logs)
         # ``ark_lin_frac`` (the mean over Ark layers) drives the train step's adaptive budget weight.
         final_stats.update({name: jnp.mean(jnp.stack(values)) for name, values in ark_layer_values.items()})
@@ -2793,13 +2812,15 @@ class Transformer(eqx.Module):
         pre_norm_grad_probe: Float[Array, "B S"] | None = None,
         active_k: Float[Array, "B S"] | None = None,
         bigram_grad_probe: Float[Array, "B S D"] | None = None,
+        aux_lm_scale: jax.Array | None = None,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
         """``train_terms`` adds the training-only objectives (the entropy head's loss); evals leave it off so they
         score the plain next-token loss. ``head_grad_probe`` (zeros ``[B, S]``) passes the lm_head cross-entropy's
         input through ``lm_head_grad_probe``: its gradient is each token's input-gradient norm, and
         ``lm_head_grad_clip`` clips that gradient per token. ``pre_norm_grad_probe`` does the same at the stream
         entering ``final_norm`` (``Transformer.__call__``). ``active_k`` and ``bigram_grad_probe`` are
-        ``Transformer.__call__``'s."""
+        ``Transformer.__call__``'s. ``aux_lm_scale`` (with ``train_terms``) weights the ``aux_lm_layers`` loss; at
+        0 that loss is skipped (``lax.cond``)."""
         hidden, router_metrics = self(
             token_ids,
             mask=mask,
@@ -2812,6 +2833,7 @@ class Transformer(eqx.Module):
         final_norm_rms = router_metrics.pop(FINAL_NORM_INPUT_RMS_KEY, None)
         probe_metrics = {} if final_norm_rms is None else {FINAL_NORM_INPUT_RMS_KEY: final_norm_rms}
         entropy_pred = router_metrics.pop(_ENTROPY_PRED, None)
+        aux_lm_hidden = router_metrics.pop(AUX_LM_HIDDEN_KEY, None)
         outstats = {k: router_metrics.pop(k) for k in list(router_metrics) if k.startswith(_OUTSTAT_PREFIX)}
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
         loss_weight = loss_weight.astype(loss_dtype)
@@ -2842,6 +2864,27 @@ class Transformer(eqx.Module):
         )
         # Router z-loss is logged for monitoring only; it is not added to the training loss.
         loss = cross_entropy_loss
+        aux_lm_metrics: dict[str, jax.Array] = {}
+        if aux_lm_hidden is not None and train_terms and aux_lm_scale is not None:
+            head = jax.lax.stop_gradient(self.output_proj)
+
+            def aux_lm_loss(h):
+                return fused_linear_softmax_cross_entropy_loss(
+                    rms_norm(h, self.config.layer_norm_eps),
+                    head,
+                    labels,
+                    weight=loss_weight,
+                    reduction=reduction,
+                    dtype=loss_dtype,
+                    implementation="xla_fast_bwd",
+                    block_sizes=_CE_BLOCK_SIZES,
+                    logit_soft_cap=self.config.logit_soft_cap,
+                ).astype(loss_dtype)
+
+            scale = jnp.asarray(aux_lm_scale, loss_dtype)
+            aux = jax.lax.cond(scale > 0, aux_lm_loss, lambda h: jnp.zeros((), loss_dtype), aux_lm_hidden)
+            loss = loss + scale * aux
+            aux_lm_metrics = {"train/aux/aux_lm_loss": jax.lax.stop_gradient(aux), "train/aux/aux_lm_scale": scale}
         entropy_metrics: dict[str, jax.Array] = {}
         if entropy_pred is not None and train_terms:
             target = _vocab_entropy(hidden, self.output_proj, self.config.logit_soft_cap)
@@ -2880,10 +2923,12 @@ class Transformer(eqx.Module):
                 **probe_metrics,
                 **final_gate_metrics,
                 **entropy_metrics,
+                **aux_lm_metrics,
             }
         summarized_metrics = summarize_router_metrics(router_metrics)
         summarized_metrics.update(final_gate_metrics)
         summarized_metrics.update(entropy_metrics)
+        summarized_metrics.update(aux_lm_metrics)
         summarized_metrics["train/cross_entropy_loss"] = cross_entropy_loss
         summarized_metrics.update(probe_metrics)
         for name, per_layer in outstats.items():

@@ -942,6 +942,7 @@ def _loss_and_grads(
     lm_head_grad_probe_site: GradProbeSite | None = None,
     lm_head_grad_clip: float | None = None,
     bigram_grad_probe: jax.Array | None = None,
+    aux_lm_scale: jax.Array | None = None,
 ):
     """With ``lm_head_grad_probe_site`` the metrics also hold ``_lm_head_grad_metrics``: the per-token norms come
     back as the gradients of zeros probes (``model.lm_head_grad_probe``) differentiated next to the params. With
@@ -964,6 +965,7 @@ def _loss_and_grads(
             head_grad_probe=probes.get(GradProbeSite.POST_NORM),
             pre_norm_grad_probe=probes.get(GradProbeSite.PRE_NORM),
             bigram_grad_probe=probes.get(_BIGRAM_ROW_GRADS_KEY),
+            aux_lm_scale=aux_lm_scale,
         )
         if skip is not None:
             metrics = {**metrics, "train/aux/layer_skip_frac": jnp.mean(1.0 - skip.keep.astype(jnp.float32))}
@@ -1000,6 +1002,7 @@ def _accumulated_loss_and_grads(
     z_loss,
     layer_skip: LayerSkipRule | None = None,
     extra_mlp_active: jax.Array | bool = True,
+    aux_lm_scale: jax.Array | None = None,
 ):
     """``_loss_and_grads`` over ``num_microbatches`` equal slices of ``batch``, one at a time: the loss, gradients
     and float metrics are averaged, integer metrics (counts) summed. Every microbatch runs in one ``lax.scan``
@@ -1008,7 +1011,7 @@ def _accumulated_loss_and_grads(
     micro = reshape_batch_into_microbatches(batch, num_microbatches)
 
     def one(microbatch):
-        return _loss_and_grads(params, microbatch, mp, z_loss, layer_skip, extra_mlp_active)
+        return _loss_and_grads(params, microbatch, mp, z_loss, layer_skip, extra_mlp_active, aux_lm_scale=aux_lm_scale)
 
     shapes = jax.eval_shape(one, jax.tree.map(lambda x: x[0], micro))
     zeros = jax.tree.map(lambda s: jnp.zeros(s.shape, s.dtype, out_sharding=getattr(s.sharding, "spec", None)), shapes)
@@ -1035,8 +1038,10 @@ def _make_train_step(
     token_embed_stats: bool = False,
     sparse_bigram: SparseBigramUpdate | None = None,
     sparse_bigram_apply: bool | None = None,
+    aux_lm: tuple[float, int] | None = None,
 ):
-    """``sparse_bigram``: the ``bigram_sparse_rows`` table's update rule (``sparse_bigram_step``), and
+    """``aux_lm``: (weight at step 0, steps to decay to 0) of the ``aux_lm_layers`` loss.
+    ``sparse_bigram``: the ``bigram_sparse_rows`` table's update rule (``sparse_bigram_step``), and
     ``sparse_bigram_apply`` its ``apply_update``: with ``GrugModelConfig.bigram_sparse_host_update`` the training
     loop builds one step for each value and runs the one for the step at hand (``is_bigram_update_step``).
     ``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
@@ -1064,10 +1069,14 @@ def _make_train_step(
         with jax.named_scope("qb_apply"):
             qb_params = _apply_ark_budget_lambda(_apply_qb_betas(state.params, state.pending_qb_betas), state.ark_budget)
         extra_active = state.step >= extra_mlp_start_step
+        aux_lm_scale = None
+        if aux_lm is not None:
+            aux_weight, aux_steps = aux_lm
+            aux_lm_scale = aux_weight * jnp.maximum(1.0 - state.step.astype(jnp.float32) / aux_steps, 0.0)
 
         if grad_accum_microbatches > 1:
             (loss, summarized_metrics), grads = _accumulated_loss_and_grads(
-                grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active
+                grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active, aux_lm_scale
             )
         else:
             bigram_grad_probe = None
@@ -1086,6 +1095,7 @@ def _make_train_step(
                 lm_head_grad_probe_site,
                 lm_head_grad_clip,
                 bigram_grad_probe,
+                aux_lm_scale,
             )
         bigram_row_grads = summarized_metrics.pop(_BIGRAM_ROW_GRADS_KEY, None)
         metrics = {"train/loss": loss, **summarized_metrics}
@@ -1742,6 +1752,11 @@ def _build_train_step(config: GrugRunConfig, optimizer, sparse_bigram_apply: boo
         token_embed_stats=config.model.token_embed_stats,
         sparse_bigram=_sparse_bigram_update(config) if config.model.bigram_sparse_rows else None,
         sparse_bigram_apply=sparse_bigram_apply,
+        aux_lm=(
+            (config.model.aux_lm_weight, max(1, round(trainer.num_train_steps * config.model.aux_lm_frac)))
+            if config.model.aux_lm_layers
+            else None
+        ),
     )
 
 
