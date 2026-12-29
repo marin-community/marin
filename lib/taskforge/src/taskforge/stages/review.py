@@ -12,14 +12,7 @@ from taskforge.model.review import Accept, Modify
 from taskforge.model.workpiece import Workpiece
 from taskforge.resources.bundle import Resources
 from taskforge.stages.exits import Decided
-from taskforge.stages.quality import CANONICAL_REPLY
-
-CANONICAL_REPLY_REQUEST = (
-    "Author the complete canonical reply in the requested format. In task.json, embed its UTF-8 bytes "
-    f"in the inline oracle resource {CANONICAL_REPLY}. Put the exact same response in a positive reply-only "
-    "control with a passing reward. Generate both fields from one independently worked reply and keep "
-    "alternate-form probes separate."
-)
+from taskforge.stages.quality import CANONICAL_REPLY_REQUEST, REQUIRE_CANONICAL_REPLY
 
 
 def needs_canonical_reply(workpiece: Workpiece, decision: Accept | Modify) -> bool:
@@ -45,11 +38,11 @@ async def review(_ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, _
     discard_baseline = False
     if (
         isinstance(decision, (Accept, Modify))
-        and config.policy.setting("quality.require_canonical_reply", bool)
+        and config.policy.setting(REQUIRE_CANONICAL_REPLY, bool)
         and needs_canonical_reply(workpiece, decision)
     ):
         if isinstance(decision, Modify):
-            decision = replace(decision, findings=(*decision.findings, CANONICAL_REPLY_REQUEST))
+            decision = replace(decision, findings=(*decision.findings, CANONICAL_REPLY_REQUEST), placement=None)
         elif decision.revert:
             discard_baseline = True
             decision = Modify((*decision.reasons, CANONICAL_REPLY_REQUEST))

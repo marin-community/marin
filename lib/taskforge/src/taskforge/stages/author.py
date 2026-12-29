@@ -37,6 +37,7 @@ from taskforge.resources.env import (
     write_files,
 )
 from taskforge.resources.execution import close_resource
+from taskforge.stages.quality import CANONICAL_REPLY_REQUEST, REQUIRE_CANONICAL_REPLY
 from taskforge.stages.summary import validation_path
 
 
@@ -66,7 +67,7 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements) -> str:
     environment = (
         "Python 3.12 Debian container" if image == GRADER_BASE_IMAGE else ("container" if image else "ShellSim")
     )
-    return policy.prompt("author.system").render(
+    prompt = policy.prompt("author.system").render(
         reference=reference,
         environment=environment,
         author_image=image or "none (ShellSim)",
@@ -80,6 +81,9 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements) -> str:
             tuple(dict(value, capabilities=["shell"]) for value in environments), sort_keys=True
         ),
     )
+    if policy.setting(REQUIRE_CANONICAL_REPLY, bool):
+        return f"{prompt}\n\n## Canonical conversation replies\n\n{CANONICAL_REPLY_REQUEST}"
+    return prompt
 
 
 def sandbox_limits(policy: Policy) -> str:

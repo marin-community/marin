@@ -43,6 +43,13 @@ from taskforge.model.review import ControlResult
 from taskforge.model.workpiece import Submission
 
 CANONICAL_REPLY = "solution/answer.txt"
+REQUIRE_CANONICAL_REPLY = "quality.require_canonical_reply"
+CANONICAL_REPLY_REQUEST = (
+    "Author the complete canonical reply in the requested format. In task.json, embed its UTF-8 bytes "
+    f"in the inline oracle resource {CANONICAL_REPLY}. Put the exact same response in a positive reply-only "
+    "control with a passing reward. Generate both fields from one independently worked reply and keep "
+    "alternate-form probes separate."
+)
 VERIFIER_PREFIX = "/tests/"
 TURN_LOCATION = "context.events[{}]"
 MIN_LEAK_WORDS = 7
@@ -134,7 +141,9 @@ def oracle_check(submission: Submission, controls: tuple[ControlResult, ...]) ->
     matches = {
         index
         for index, control in enumerate(submission.controls)
-        if control.kind is ControlKind.POSITIVE and not control.candidate.files and control.candidate.reply == reply
+        if control.kind is ControlKind.POSITIVE
+        and not control.candidate.files
+        and control.candidate.reply.rstrip("\r\n") == reply
     }
     graded = tuple(
         result

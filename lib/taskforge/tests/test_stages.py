@@ -399,12 +399,15 @@ async def test_author_reference_describes_valid_wire_values_and_supported_enviro
     harness = RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ())))
     ctx = Context(log=EventLog())
     setup = config(harness)
-    setup = replace(setup, policy=setup.policy.overlaid({"sandbox.memory_mb": 16384}))
+    setup = replace(
+        setup, policy=setup.policy.overlaid({"sandbox.memory_mb": 16384, "quality.require_canonical_reply": True})
+    )
     await author(ctx, workpiece, setup, resources(ctx))
     await ctx.drain()
     assert harness.session is not None and workpiece.submission is not None
     system = harness.session.messages[0].content
     assert "memory limit: 16384 MiB" in system and "defaults to 30 seconds per command" in system
+    assert CANONICAL_REPLY in system
     environments, task_environments, schemas = (
         json.loads(block.split("```", 1)[0]) for block in system.split("```json\n")[1:]
     )
