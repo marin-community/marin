@@ -279,6 +279,11 @@ class ExclusionReason(StrEnum):
     GRADER_BROKEN = "grader-broken"
     POSITIVE_CONTROL_FAILED = "positive-control-failed"
 
+    # A Datakit SFT source review states these about a pinned upstream payload.
+    LICENSE_NOT_ESTABLISHED = "license-not-established"
+    PAYLOAD_FORMAT_UNSUPPORTED = "payload-format-unsupported"
+    PAYLOAD_NOT_FAITHFUL = "payload-not-faithful"
+
 
 TERMINAL_EXCLUSION_REASONS: frozenset["ExclusionReason"] = frozenset(
     {
@@ -456,6 +461,15 @@ REASON_ROUTES: dict[ExclusionReason, ReasonRoute] = {
     ),
     ExclusionReason.GRADER_BROKEN: ReasonRoute(
         owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.LICENSE_NOT_ESTABLISHED: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
+    ),
+    ExclusionReason.PAYLOAD_FORMAT_UNSUPPORTED: ReasonRoute(
+        owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
+    ),
+    ExclusionReason.PAYLOAD_NOT_FAITHFUL: ReasonRoute(
+        owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
     ),
     ExclusionReason.POSITIVE_CONTROL_FAILED: ReasonRoute(
         owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
@@ -719,6 +733,21 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         label="Positive control failed",
         meaning="The grader failed an oracle submission with a known expected reward.",
         clears="A repaired population whose oracle controls earn their expected reward.",
+    ),
+    ExclusionReason.LICENSE_NOT_ESTABLISHED: ReasonExplanation(
+        label="License not established",
+        meaning="The pinned license claim does not establish training rights for every payload row.",
+        clears="A recorded license or per-row grant that covers the payload at the pin.",
+    ),
+    ExclusionReason.PAYLOAD_FORMAT_UNSUPPORTED: ReasonExplanation(
+        label="Payload format unsupported",
+        meaning="The pinned payload's storage format cannot be read by the source's ingest contract.",
+        clears="A repinned payload in a format the ingest contract reads.",
+    ),
+    ExclusionReason.PAYLOAD_NOT_FAITHFUL: ReasonExplanation(
+        label="Payload not faithful",
+        meaning="The pinned payload does not faithfully carry the content the source declares.",
+        clears="A repinned payload that carries the declared content in recoverable form.",
     ),
 }
 

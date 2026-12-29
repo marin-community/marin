@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 from finestore.rl.curation import Verdict
+from finestore.rl.status_taxonomy import ExclusionReason
 from finestore.sft import (
     SFT_FILE_STAGES,
     DatasetVariantInput,
@@ -41,7 +42,7 @@ from rl_data_catalog.server.atlas_v2_bridge import (
     overlay_v2_sources_payload,
     v2_source_response,
 )
-from rl_data_catalog.server.sft_ledger import sft_status_rows
+from rl_data_catalog.server.sft_ledger import sft_source_row, sft_status_rows
 from rl_data_catalog.sft_inventory import datakit_sft_inventory, filer_url, read_sft_receipts
 from sqlalchemy import Engine, text
 
@@ -208,6 +209,28 @@ def _insert_sft_load(connection) -> None:
                 "declaration": json.dumps(declaration),
             },
         )
+
+
+def test_a_frozen_sft_declaration_projects_into_the_served_row_shape() -> None:
+    load = {"created_at": datetime(2026, 12, 29, tzinfo=UTC)}
+    rows = declarations()
+    admitted_id = next(source_id for source_id, (status, _) in rows.items() if status == "Available")
+    excluded_id = next(source_id for source_id, (status, _) in rows.items() if status == "Excluded")
+
+    admitted = sft_source_row(rows[admitted_id][1], load)
+    assert admitted["status"] == "Available"
+    assert admitted["type"] == "SFT"
+    assert admitted["intended_use"] == "train"
+    assert admitted["method_tags"] == ["SFT-viable"]
+    assert admitted["filtration"]["example_count"] == admitted["sft_registration"]["training_rows"]
+    assert admitted["independent_qc"]["admitted"] == admitted["sft_registration"]["training_rows"]
+    assert admitted["difficulty"]["models"]
+    assert "within_source_dedup" not in admitted
+
+    excluded = sft_source_row(rows[excluded_id][1], load)
+    assert excluded["status"] == "Excluded"
+    assert excluded["filtration"]["example_count"] is None
+    assert excluded["exclusion_claims"][0]["reason"] in {reason.value for reason in ExclusionReason}
 
 
 @pytest.fixture(scope="module")
