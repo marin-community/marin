@@ -7,13 +7,13 @@ import json
 import re
 
 from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.models import VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
     Controls,
-    ImportFailureKind,
     ImportRejection,
     IntendedUse,
     NormalizedTask,
@@ -73,10 +73,10 @@ def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask | Import
     assert isinstance(spec, StructureClosureSpec)
     if splits_word(spec.prefix, spec.expected):
         cut = len(spec.prefix)
-        return ImportRejection(
-            kind=ImportFailureKind.SOURCE_DEFECT,
-            reason=PREFIX_SPLITS_WORD,
-            detail=f"{row.id}: prefix ends inside a word ({spec.expected[max(0, cut - 12) : cut + 12]!r})",
+        # Not a source defect: those count toward rejecting the whole source, and the other rows are sound.
+        return unsupported(
+            PREFIX_SPLITS_WORD,
+            f"{row.id}: prefix ends inside a word ({spec.expected[max(0, cut - 12) : cut + 12]!r})",
         )
     return converted
 

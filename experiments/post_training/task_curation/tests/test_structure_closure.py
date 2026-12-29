@@ -76,4 +76,4 @@ def test_structure_closure_source_rejects_a_prefix_cut_inside_a_word():
     ).model_dump(mode="json")
     result = convert_row(config, {**row, "lowered_task_spec": json.dumps(lowered)})
     assert isinstance(result, ImportRejection)
-    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, PREFIX_SPLITS_WORD)
+    assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, PREFIX_SPLITS_WORD)
