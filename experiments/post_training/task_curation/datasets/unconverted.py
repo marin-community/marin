@@ -6,7 +6,7 @@
 
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
+from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_INPUT, TASKTROVE_RELEASE
 from experiments.post_training.task_curation.source import (
     DEPRECATED_TAG,
     EXCLUDED_TAG,
@@ -15,17 +15,6 @@ from experiments.post_training.task_curation.source import (
     SourceOrigin,
     SourceReference,
     TaskFormat,
-)
-
-TASKTROVE_INPUT = SourceReference(
-    TASKTROVE_REPO,
-    TASKTROVE_REVISION,
-    f"https://huggingface.co/datasets/{TASKTROVE_REPO}/tree/{TASKTROVE_REVISION}",
-)
-TASKTROVE_RELEASE = SourceReference(
-    "open-athena/task-trove",
-    "ec049a4fb541ffbe5bbccb803e826563f5718dbf",
-    ("https://huggingface.co/datasets/open-athena/task-trove/tree/" "ec049a4fb541ffbe5bbccb803e826563f5718dbf"),
 )
 
 
@@ -861,24 +850,6 @@ def sources() -> list[RlDataSource]:
                     "Instruction asks for ((answer)), verifier greps boxed or last number; SMILES tasks "
                     "with no RDKit. Fix format contract and install cheminformatics."
                 ),
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-multichallenge-vanilla-v3",
-                upstream_name="laion/nemotron-gym-multichallenge-vanilla-v3",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="llm-judge-freeform",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Single subjective criterion with 'Expected answer: YES' embedded in the judge prompt.",
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
