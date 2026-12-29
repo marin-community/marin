@@ -180,8 +180,7 @@ teacher activations.
 ## Serve a Mochi draft
 
 Serving Mochi drafts requires ShortConv state to survive rejected proposals.
-The fix is in the Marin vLLM release `marin-vllm-gpu-20261212-ea031fb0a6d6`, newer
-than the global pin, so the catalog entry `mochi-sft-step400407` names that release.
+The catalog entry `mochi-sft-step400407` names the Marin vLLM release that carries the fix.
 [ShortConv verifier fix](https://github.com/marin-community/vllm/pull/140)
 
 The Mochi fit stage publishes a SkyRL-ready checkpoint under `MARIN_PREFIX`

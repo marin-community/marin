@@ -106,7 +106,7 @@ def _download_prompts(scratch: Path) -> Path:
 
 def attempt_output(output: str, attempt_id: int) -> str:
     """Return the directory one Iris task attempt writes to: ``output`` itself first, then a sibling per retry."""
-    return output if attempt_id == 0 else f"{output}-retry{attempt_id}"
+    return output if attempt_id == 0 else f"{output.rstrip('/')}-retry{attempt_id}"
 
 
 def _split_ref(ref: str, what: str) -> tuple[str, str]:
