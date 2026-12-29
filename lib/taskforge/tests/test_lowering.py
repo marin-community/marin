@@ -15,6 +15,7 @@ from shellbox.requirements import machine_spec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
+    AnswerType,
     ArtifactKind,
     EnvironmentRequirements,
     FinalAction,
@@ -110,7 +111,7 @@ def test_workspace_state_admits_only_the_pinned_fresh_grader_without_changing_th
     solver = requirements(image=SOURCE_IMAGE, workdir="/testbed")
     artifacts = (VerifierArtifact(source="/testbed/results", target="/workspace/results", kind=ArtifactKind.DIRECTORY),)
     shared_image = verifyit_package(spec, placement=GraderMachine(environment=solver, artifacts=artifacts)).grader
-    task = arithmetic_task(environment_requirements=solver, grader=shared_image)
+    task = arithmetic_task(environment_requirements=solver, grader=shared_image, answer_type=AnswerType.WORKSPACE_STATE)
     with pytest.raises(InvalidTaskSpec, match="requires a fresh grader"):
         lower(task, settings, machines)
 
@@ -123,7 +124,7 @@ def test_workspace_state_admits_only_the_pinned_fresh_grader_without_changing_th
     assert grader_environment(lowered.task.grader) == placement.environment
 
 
-def test_offline_lowering_returns_an_authored_network_requirement() -> None:
+def test_offline_lowering_rejects_network_before_machine_admission() -> None:
     environment = requirements(image=SOURCE_IMAGE, workdir="/testbed").model_copy(
         update={"network": NetworkPolicy.ALLOW}
     )
