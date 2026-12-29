@@ -135,7 +135,7 @@ def _score(config, params, mesh, cfg, *, seq_len: int, max_sequences: int | None
             return pool.submit(_example_arrays, dataset, list(range(start, min(start + batch, n))), seq_len)
 
         pending = fetch(starts[0]) if starts else None
-        for i, start in enumerate(starts):
+        for i in range(len(starts)):
             tokens, segments, weight = pending.result()
             pending = fetch(starts[i + 1]) if i + 1 < len(starts) else None
             pad = batch - tokens.shape[0]
