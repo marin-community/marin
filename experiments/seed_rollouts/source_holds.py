@@ -10,3 +10,9 @@ AGGREGATE_ONLY_SOURCES = (
     "EnvCommons/BioActive",
     "wanglab/bioreason-pro-rl-reasoning-data",
 )
+
+# Preserve prior SFT rollouts while skipping new work that has no runnable verifier.
+CHAT_ADMISSION_BLOCKED_SOURCES = (
+    *AGGREGATE_ONLY_SOURCES,
+    "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B",
+)

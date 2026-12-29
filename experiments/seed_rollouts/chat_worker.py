@@ -18,7 +18,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 
-from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
+from experiments.seed_rollouts.source_holds import CHAT_ADMISSION_BLOCKED_SOURCES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -245,7 +245,7 @@ def main() -> None:
     for index, entry in enumerate(slot_queue["shards"], start=1):
         if handed_off():
             return
-        if rows[entry["shard_id"]].source in AGGREGATE_ONLY_SOURCES:
+        if rows[entry["shard_id"]].source in CHAT_ADMISSION_BLOCKED_SOURCES:
             logger.warning("slot %s skipped held shard %s", slot, entry["shard_id"])
             continue
         done = work(entry, 1)
