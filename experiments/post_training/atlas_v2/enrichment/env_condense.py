@@ -237,6 +237,17 @@ def run_env_condense(
         build_mode=child_source.modes.build_mode,
         storage_root=storage_root,
     )
+    if isinstance(env_receipt, SourceInfraBlock):
+        return EnvCondenseResult(
+            parent_source_id=parent_source_id,
+            child_source_id=child_source.source_id,
+            group_id=f"dup:{slug(parent_source_id)}",
+            retained_tasks=len(dedup_out.unique_tasks),
+            dropped_from_parent=len(parent_tasks) - len(dedup_out.unique_tasks),
+            final_status=SourceStatus.PENDING,
+            commit_receipt=None,
+            infra_block=env_receipt,
+        )
     if env_receipt.output_ref.get("disposition") != "pass":
         return EnvCondenseResult(
             parent_source_id=parent_source_id,
