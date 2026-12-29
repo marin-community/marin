@@ -1,24 +1,36 @@
 # Loom on CoreWeave (`marin-loom-cw`)
 
-This stack runs one private [Loom](https://github.com/marin-community/loom) for each owner in the
-`loom` namespace on `cw-us-east-02a`. An owner signs in to Claude, Codex, and Antigravity (`agy`)
-with a personal subscription. The stack holds no credentials.
+This stack runs one [Loom](https://github.com/marin-community/loom) for each owner in the `loom`
+namespace on `cw-us-east-02a`. An owner signs in to Claude, Codex, and Antigravity (`agy`) with a
+personal subscription. The stack holds no credentials. It has no public endpoint, GitHub App, Slack
+integration, or Iris access.
 
 ## Security model
 
-- **One VM per owner.** Each pod runs in a Kata VM (`cw-kata-qemu`) with its own kernel and its own
-  home volume. Sessions of one owner are not isolated from each other: they share the VM, the
-  logins, and the Loom owner authority. Do not put a credential in the VM that the owner's agents
-  must not read.
-- **No privileges after startup.** [`start.sh`](start.sh) starts as root with `SYS_ADMIN`, unmounts
-  the `/proc` masks so that `bubblewrap` works, and then drops root and every capability.
+- **Access.** Every cluster admin can use every Loom and read its logins. Loom trusts loopback
+  callers in its VM as the owner, and `kubectl exec` gives that access. Owners need `exec` too, so
+  today each owner must be a cluster admin.
+- **One VM per owner.** Each pod runs in a Kata VM (`cw-kata-qemu`) with its own kernel and home
+  volume. The VM is the boundary: sessions of one owner share its files and logins. Do not put a
+  credential in the VM that the owner's agents must not read.
+- **No privileges for agents.** [`start.sh`](start.sh) starts as root with `SYS_ADMIN`, unmounts the
+  `/proc` masks, and then drops root and every capability. The unmount lets the agents sandbox their
+  commands with `bubblewrap`. That sandbox limits mistakes, and an agent can turn it off.
+- **Root commands use absolute paths.** `kubectl exec` starts as root, and the image `PATH` begins
+  with directories that agents can write. Start with `/usr/sbin/runuser -u app --`.
 - **Network.** `infra/control-plane` owns the `NetworkPolicy` of the namespace. Loom pods accept no
   connections, and reach only DNS and public HTTPS. Services with a public name, such as
   `iris.oa.dev`, stay reachable and depend on their own authentication.
-- **Access.** Loom listens on loopback in the VM and trusts loopback callers as the owner. A person
-  who can `exec` into pods in the `loom` namespace can use every Loom there and read its logins.
 
-There is no public endpoint, GitHub App, Slack integration, or Iris access.
+## Limits
+
+- Pods run on the CPU nodes outside the control plane. `cw-us-east-02a` has one such node. When it
+  is down or full, Loom waits. Production Iris jobs can evict a Loom.
+- All sessions of one owner share 16 GiB of memory. Loom's limit for each session does not work in
+  Kata.
+- The home volume is network storage without a backup, and it holds Loom's SQLite database. Push the
+  work that you want to keep.
+- Agents cannot use `sudo`.
 
 ## Use your Loom
 
@@ -27,7 +39,7 @@ Set `KUBECONFIG=~/.kube/coreweave-iris`. The examples use the owner `rav`.
 1. Sign in once. The logins stay on the home volume:
 
    ```bash
-   alias loom-exec='kubectl --context marin-gpu_US-EAST-02A -n loom exec -it loom-rav-0 -- runuser -u app --'
+   alias loom-exec='kubectl --context marin-gpu_US-EAST-02A -n loom exec -it loom-rav-0 -- /usr/sbin/runuser -u app --'
    loom-exec claude auth login
    loom-exec codex login --device-auth
    loom-exec agy login --no-browser
@@ -39,34 +51,63 @@ Set `KUBECONFIG=~/.kube/coreweave-iris`. The examples use the owner `rav`.
    python3 infra/loom-cw/connect.py rav
    ```
 
-Claude asks for a new sign-in about once a month. After a pod restart, Loom resumes the sessions
-that were running.
+Claude shows the end date of its sign-in with `loom-exec claude auth status --text`. Update
+Antigravity with `loom-exec agy update`. The Loom image pins the other two.
+
+After a pod restart, Loom resumes the sessions that were running. An agent that needs more than 30
+seconds to start leaves its session `orphaned`. Resume it with
+`loom-exec loom sessions recover <session>`.
 
 ## Deploy
 
 Set up the Pulumi environment with
 [CoreWeave operations](../../docs/ops/coreweave-operations.md#2-running-pulumi-against-coreweave-s3),
-and run `docker login ghcr.io` with permission to push packages.
+and run `docker login ghcr.io` with permission to push packages. Run the commands from the repository
+root.
 
-1. Make sure that the live `NetworkPolicy` is the one in `infra/control-plane`. Its egress must list
-   only `kube-system` port 53 and public port 443:
+1. Compare the live network policies with the ones in `infra/control-plane`. The diff must be empty:
 
    ```bash
-   kubectl --context marin-gpu_US-EAST-02A -n loom get networkpolicy loom-allow-ingress-egress -o yaml
+   PYTHONPATH=infra/control-plane uv run --all-packages --extra deploy python -c '
+   import json, substrate
+   items = substrate.build_control_plane_network_policies()["loom"]
+   print(json.dumps({"apiVersion": "v1", "kind": "List", "items": items}))
+   ' > /tmp/loom-policies.json
+   kubectl --context marin-gpu_US-EAST-02A diff -f /tmp/loom-policies.json
    ```
 
-2. Preview and apply. Pulumi builds the image from `loomRevision` and pushes it:
+   If it is not empty, deploy `infra/control-plane` first, or run `kubectl apply` with the same file.
+
+2. List all policies in the namespace. Kubernetes joins them, so only `loom-allow-ingress-egress` can
+   allow egress:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n loom get networkpolicy \
+     -o custom-columns=NAME:.metadata.name,EGRESS:.spec.egress
+   ```
+
+3. For the first deployment only, create the stack, push the image, and set the
+   `ghcr.io/marin-community/loom` package to public. The pods have no registry credentials:
+
+   ```bash
+   pulumi -C infra/loom-cw stack init cw-us-east-02a --secrets-provider=passphrase
+   pulumi -C infra/loom-cw up --stack cw-us-east-02a --target '**loom-image'
+   ```
+
+4. Preview and apply. Pulumi builds the image from `loomRevision`:
 
    ```bash
    uv run --all-packages --extra deploy marin-deploy loom-cw rollout
    ```
 
-3. After the first push, set the `ghcr.io/marin-community/loom` package to public. The pods have no
-   registry credentials.
-
 To add an owner, add a line to `owners` in
 [`Pulumi.cw-us-east-02a.yaml`](Pulumi.cw-us-east-02a.yaml) and deploy. To upgrade Loom, change
 `loomRevision`. A change to the image or to `start.sh` restarts every Loom.
 
-The home volumes are protected in Pulumi. To remove an owner, sign out of the three tools, unprotect
-the volume with `pulumi state unprotect`, and then delete the line and deploy.
+To remove an owner:
+
+1. Sign out of the three tools.
+2. Unprotect the home volume with `pulumi state unprotect`.
+3. Delete the line from `owners` and deploy.
+4. Delete the released `PersistentVolume`. Its reclaim policy is `Retain`, so it still holds the
+   logins.

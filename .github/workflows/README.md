@@ -6,7 +6,7 @@ This directory contains thin trigger YAML around behavior implemented in `script
 
 The GitHub App webhook starts Loom sessions for holistic review and agentic
 lint. These sessions need a shared Loom with a GitHub App. The
-[CoreWeave stack](../../infra/loom-cw/README.md) runs only private Looms and does
+[CoreWeave stack](../../infra/loom-cw/README.md) runs only personal Looms and does
 not start them.
 
 Agentic lint runs when a PR from this repository opens, reopens, or becomes

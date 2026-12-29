@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""One private Loom for each owner, in a Kata VM on CoreWeave.
+"""One Loom for each owner, in a Kata VM on CoreWeave.
 
 Each owner gets a StatefulSet with one pod and one persistent home volume. The owner signs in to
 Claude, Codex, and Antigravity inside the pod, so this stack holds no credentials. The namespace
@@ -20,13 +20,19 @@ import pulumi_kubernetes as k8s
 NAMESPACE = "loom"
 CONTAINER_NAME = "loom"
 HOME = "/home/app"
-READY_URL = "http://127.0.0.1:7878/api/ready"
+# Loom listens on loopback inside the VM, where an httpGet probe cannot connect. The command drops
+# root first, because agents can write curl's configuration file in the home volume.
+READY_COMMAND = [
+    *("/usr/sbin/runuser", "-u", "app", "--"),
+    *("/usr/bin/curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:7878/api/ready"),
+]
 SOURCE_REPOSITORY = "https://github.com/marin-community/loom"
 IMAGE_REPOSITORY = "ghcr.io/marin-community/loom"
 GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
 START_SCRIPT = (Path(__file__).resolve().parent / "start.sh").read_text()
 
-# The Loom image installs Claude and Codex at boot and leaves other runtimes to this hook.
+# The Loom image installs pinned versions of Claude and Codex at boot and leaves other runtimes to
+# this hook. The Antigravity installer offers only the latest version.
 INSTALL_ANTIGRAVITY = "command -v agy || curl -fsSL https://antigravity.google/cli/install.sh | bash"
 
 
@@ -67,6 +73,8 @@ def build_image(revision: str) -> docker_build.Image:
 def pod_spec(image: pulumi.Input[str], github_login: str, home_claim: pulumi.Input[str]) -> k8s.core.v1.PodSpecArgs:
     return k8s.core.v1.PodSpecArgs(
         runtime_class_name="cw-kata-qemu",
+        # An interactive Iris job cannot evict Loom at the same priority.
+        priority_class_name="iris-interactive",
         # Keeps Loom off GPU nodes. The control-plane nodes are tainted.
         node_selector={"node.coreweave.cloud/class": "cpu"},
         automount_service_account_token=False,
@@ -75,7 +83,7 @@ def pod_spec(image: pulumi.Input[str], github_login: str, home_claim: pulumi.Inp
             k8s.core.v1.ContainerArgs(
                 name=CONTAINER_NAME,
                 image=image,
-                command=["bash", "-c", START_SCRIPT],
+                command=["/bin/bash", "-c", START_SCRIPT],
                 env=[
                     k8s.core.v1.EnvVarArgs(name="LOOM_OWNER_GITHUB", value=github_login),
                     k8s.core.v1.EnvVarArgs(name="LOOM_RUNNER", value="local"),
@@ -86,9 +94,8 @@ def pod_spec(image: pulumi.Input[str], github_login: str, home_claim: pulumi.Inp
                     run_as_user=0,
                     capabilities=k8s.core.v1.CapabilitiesArgs(add=["SYS_ADMIN"]),
                 ),
-                # Loom listens on loopback inside the VM, where an httpGet probe cannot connect.
                 readiness_probe=k8s.core.v1.ProbeArgs(
-                    exec_=k8s.core.v1.ExecActionArgs(command=["curl", "-fsS", "-o", "/dev/null", READY_URL]),
+                    exec_=k8s.core.v1.ExecActionArgs(command=READY_COMMAND),
                     period_seconds=10,
                     timeout_seconds=5,
                 ),

@@ -364,7 +364,7 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
    done
    ```
 4. **Flip DNS for `openbao.oa.dev`, `iris.oa.dev`, and `finelog.oa.dev`:**
-   Update Cloudflare DNS (via `infra/control-plane` once Loom is ready in Phase 3, or flip `openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev` first via Cloudflare API/Dashboard to `control-plane.208261-marin-gpu.coreweave.app` — **proxied** for `iris.oa.dev`; **DNS-only** for `openbao.oa.dev` and `finelog.oa.dev`), and confirm `cert-manager` issues `letsencrypt-dns01-prod` (`openbao-api-tls`) and `letsencrypt-http01-prod` certificates:
+   Update Cloudflare DNS (via `infra/control-plane` in Phase 3, or flip `openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev` first via Cloudflare API/Dashboard to `control-plane.208261-marin-gpu.coreweave.app` — **proxied** for `iris.oa.dev`; **DNS-only** for `openbao.oa.dev` and `finelog.oa.dev`), and confirm `cert-manager` issues `letsencrypt-dns01-prod` (`openbao-api-tls`) and `letsencrypt-http01-prod` certificates:
    ```bash
    kubectl --context marin-gpu_US-EAST-02A get certificates -A
    ```
@@ -373,10 +373,10 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
 
 ---
 
-## Phase 3 — Private Looms (`infra/loom-cw`)
+## Phase 3 — Personal Looms (`infra/loom-cw`)
 
 Never copy `.env` files, secrets, or `loom-hyperdisk` off the retired GCE `loom` VM. Each owner gets a
-private Loom and signs in with personal accounts. Follow the
+personal Loom and signs in with personal accounts. Follow the
 [Loom CoreWeave guide](../../infra/loom-cw/README.md).
 
 Then enable the DNS cutover in `infra/control-plane/Pulumi.cw-us-east-02a.yaml`

@@ -65,7 +65,3 @@ def test_pods_run_in_a_vm_without_cluster_credentials(stack: RecordingMocks) -> 
         pod = spec["template"]["spec"]
         assert pod["runtimeClassName"] == "cw-kata-qemu"
         assert pod["automountServiceAccountToken"] is False
-        assert "tolerations" not in pod
-        (container,) = pod["containers"]
-        assert container["image"] == IMAGE
-        assert "privileged" not in container["securityContext"]

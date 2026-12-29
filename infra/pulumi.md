@@ -49,7 +49,7 @@ has an independent image and rollout lifecycle:
 - **`infra/finelog`** deploys the Finelog hub (`marin-cw`) and regional
   CoreWeave senders (`cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a`) via
   `iac.kubernetes.finelog` and `marin-deploy finelog rollout`.
-- **`infra/loom-cw`** deploys one private Loom for each owner on `cw-us-east-02a`,
+- **`infra/loom-cw`** deploys one Loom for each owner on `cw-us-east-02a`,
   each in a Kata VM with its own home volume.
 - **`infra/grafana/k8s/cw-us-east-02a.yaml`** holds the CoreWeave Kubernetes
   manifest for Grafana (`grafana.oa.dev`).
