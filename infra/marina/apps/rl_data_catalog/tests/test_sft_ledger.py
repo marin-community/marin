@@ -44,7 +44,13 @@ from rl_data_catalog.server.atlas_v2_bridge import (
     v2_source_response,
 )
 from rl_data_catalog.server.sft_ledger import sft_source_response, sft_source_row, sft_status_rows
-from rl_data_catalog.sft_inventory import datakit_sft_inventory, filer_url, read_sft_receipts, sft_source_identity
+from rl_data_catalog.sft_inventory import (
+    datakit_sft_inventory,
+    excluded_sft_sources,
+    filer_url,
+    read_sft_receipts,
+    sft_source_identity,
+)
 from sqlalchemy import Engine, text
 
 APP = "atlas_sft_ledger"
@@ -293,7 +299,7 @@ def test_an_excluded_sft_candidate_is_served_in_the_sources_payload(sft_load_eng
     with sft_load_engine.connect() as connection:
         rows = served_rows(connection)
     excluded = [row for row in rows.values() if row["type"] == "SFT" and row["status"] == "Excluded"]
-    assert len(excluded) == 9
+    assert len(excluded) == len(excluded_sft_sources())
     assert all(row["exclusion_claims"] for row in excluded)
 
 
