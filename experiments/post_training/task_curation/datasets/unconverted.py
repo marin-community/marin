@@ -6,7 +6,7 @@
 
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
+from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_INPUT, TASKTROVE_RELEASE
 from experiments.post_training.task_curation.source import (
     DEPRECATED_TAG,
     EXCLUDED_TAG,
@@ -17,20 +17,40 @@ from experiments.post_training.task_curation.source import (
     TaskFormat,
 )
 
-TASKTROVE_INPUT = SourceReference(
-    TASKTROVE_REPO,
-    TASKTROVE_REVISION,
-    f"https://huggingface.co/datasets/{TASKTROVE_REPO}/tree/{TASKTROVE_REVISION}",
-)
-TASKTROVE_RELEASE = SourceReference(
-    "open-athena/task-trove",
-    "ec049a4fb541ffbe5bbccb803e826563f5718dbf",
-    ("https://huggingface.co/datasets/open-athena/task-trove/tree/" "ec049a4fb541ffbe5bbccb803e826563f5718dbf"),
-)
-
 
 def sources() -> list[RlDataSource]:
     return [
+        RlDataSource(
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="cyberforge-projects",
+                upstream_name="CyberForge Projects",
+                subset=None,
+                build_path="AmL-hug",
+                origin=SourceOrigin.AML_HUG,
+                family="vulnerability-repair",
+                tags=("agentic", "multi-turn", "security", "language:c", "license:mit"),
+                notes=(
+                    "One tarball per OSS-Fuzz C/C++ project: 100 project trees holding 7,313 injected "
+                    "vulnerabilities in all (25 projects ship none; the card's 1,034 predates the current "
+                    "pin), each with the diff that injects it, the sanitizer report and exploit script that "
+                    "prove it against real silicon-free builds, a natural-language bug report, and the "
+                    "project's own ctest/pytest-style unit tests with an expected passing count. The corpus "
+                    "is permissively licensed and verifiable, so the work a conversion needs is the "
+                    "lowering, not a decision: it must synthesize a Harbor task per vulnerability over the "
+                    "project's OSS-Fuzz image (pinned by digest, one distinct image for almost every "
+                    "project), take the reverted injection diff as the oracle, and pair the exploit "
+                    "script's pre/post verdicts with the released unit-test counts. Retained in the "
+                    "inventory until that lowering exists."
+                ),
+                dataset=SourceReference(
+                    "AmL-hug/cyberforge-projects",
+                    "02d0191c28d322bd22db6c97f8cb0688e7b1cdcd",
+                    "https://huggingface.co/datasets/AmL-hug/cyberforge-projects/tree/"
+                    "02d0191c28d322bd22db6c97f8cb0688e7b1cdcd",
+                ),
+            )
+        ),
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -830,24 +850,6 @@ def sources() -> list[RlDataSource]:
                     "Instruction asks for ((answer)), verifier greps boxed or last number; SMILES tasks "
                     "with no RDKit. Fix format contract and install cheminformatics."
                 ),
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-multichallenge-vanilla-v3",
-                upstream_name="laion/nemotron-gym-multichallenge-vanilla-v3",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="llm-judge-freeform",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Single subjective criterion with 'Expected answer: YES' embedded in the judge prompt.",
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
