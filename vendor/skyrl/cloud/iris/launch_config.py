@@ -161,7 +161,7 @@ class IrisConfig:
     allocation: IrisAllocationConfig = field(default_factory=IrisAllocationConfig)
     priority: str = "interactive"
     max_retries: int = 3
-    timeout: int = 0
+    timeout: int | None = None
     target_cluster: str | None = None
     parent_cluster_config: str | None = None
     container_profile: str | None = None
@@ -473,7 +473,8 @@ def validate_launch_config(config: DictConfig) -> LaunchTopology:
         raise ValueError(f"unsupported run.submission: {raw['run']['submission']!r}")
     if raw["inputs"]["data_kind"] not in {"tasks", "parquet"}:
         raise ValueError(f"unsupported inputs.data_kind: {raw['inputs']['data_kind']!r}")
-    if raw["iris"]["timeout"] < 0:
+    iris_timeout = raw["iris"]["timeout"]
+    if iris_timeout is not None and iris_timeout < 0:
         raise ValueError("iris.timeout cannot be negative")
     _validate_inputs(raw["inputs"])
     backends = raw["skyrl"].get("trainer", {}).get("logger", ())

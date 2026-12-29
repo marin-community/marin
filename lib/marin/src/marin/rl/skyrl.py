@@ -596,7 +596,7 @@ class IrisSkyRLExecution:
     max_retries: int
     target_cluster: str | None
     parent_cluster_config: str | None
-    coordinator_timeout_hours: int
+    coordinator_timeout_hours: int | None
     wandb_entity: str | None = None
     job_timeout_seconds: int = 0
     required_env_vars: tuple[str, ...] = ()
@@ -604,7 +604,7 @@ class IrisSkyRLExecution:
     role_topology: RoleTopologyMode | None = None
 
     def __post_init__(self) -> None:
-        if self.coordinator_timeout_hours <= 0:
+        if self.coordinator_timeout_hours is not None and self.coordinator_timeout_hours <= 0:
             raise ValueError("SkyRL coordinator_timeout_hours must be positive")
         if self.job_timeout_seconds < 0:
             raise ValueError("SkyRL job_timeout_seconds cannot be negative")
@@ -1087,7 +1087,7 @@ def _launch_config_yaml(
             },
             "priority": execution.priority,
             "max_retries": execution.max_retries,
-            "timeout": execution.job_timeout_seconds,
+            **({"timeout": execution.job_timeout_seconds} if execution.job_timeout_seconds else {}),
             "target_cluster": execution.target_cluster,
             "parent_cluster_config": execution.parent_cluster_config,
         },
