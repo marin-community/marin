@@ -92,13 +92,18 @@ from experiments.post_training.task_curation.datasets.tasktrove import identity_
 from experiments.post_training.task_curation.datasets.tasktrove import instruction_following as tasktrove_instructions
 from experiments.post_training.task_curation.datasets.tasktrove import judged as tasktrove_judged
 from experiments.post_training.task_curation.datasets.tasktrove import math as tasktrove_math
-from experiments.post_training.task_curation.datasets.tasktrove import multichallenge as tasktrove_multichallenge
 from experiments.post_training.task_curation.datasets.tasktrove import nl2bash as tasktrove_nl2bash
 from experiments.post_training.task_curation.datasets.tasktrove import puzzles as tasktrove_puzzles
 from experiments.post_training.task_curation.datasets.tasktrove import python_tests as tasktrove_python_tests
 from experiments.post_training.task_curation.datasets.tasktrove import qa as tasktrove_qa
 from experiments.post_training.task_curation.datasets.tasktrove import repositories as tasktrove_repositories
 from experiments.post_training.task_curation.datasets.tasktrove import structured_outputs as tasktrove_structured_outputs
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge import (
+    repaired as tasktrove_multichallenge_repaired,
+)
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge import (
+    sources as tasktrove_multichallenge,
+)
 from experiments.post_training.task_curation.source import GRANDFATHERED_MARINSKYRL_SOURCES, RlDataSource, TaskFormat
 
 
@@ -139,6 +144,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *tasktrove_calendar.sources(),
         *tasktrove_instructions.sources(),
         *tasktrove_multichallenge.sources(),
+        *tasktrove_multichallenge_repaired.sources(),
         *tasktrove_puzzles.sources(),
         *tasktrove_identity_following.sources(),
         *lean_proofs.sources(),
