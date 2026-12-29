@@ -119,7 +119,7 @@ FAMILY_QUALITY = TypeAdapter(tuple[FamilyQuality, ...])
 
 
 def modes(workpiece: Workpiece, assignment: SeedAssignment | None) -> tuple[tuple[Axis, str], ...]:
-    """Bucket the first-sentence hash, turn roles, seed rule and one-based option ranks."""
+    """Bucket normalized opening words, turn roles, seed rule and one-based option ranks."""
     if workpiece.submission is None:
         return ()
     result = []
@@ -156,8 +156,7 @@ def final_quality(workpiece: Workpiece) -> TaskQuality | None:
     submission = workpiece.submission
     if submission is None:
         return None
-    submission_digest = submission.digest
-    latest = next((item for item in reversed(workpiece.evidence) if item.task_digest == submission_digest), None)
+    latest = workpiece.evidence_for(submission)
     return latest.quality if latest is not None else None
 
 
@@ -166,13 +165,13 @@ def check_reports(workpieces: Sequence[Workpiece]) -> dict[str, CheckReport]:
     names = sorted({check.check.value for _, quality in receipts if quality is not None for check in quality.checks})
     counts: dict[str, Counter[QualityStatus]] = {name: Counter() for name in names}
     failed: dict[str, list[str]] = defaultdict(list)
-    for task_id, quality in receipts:
+    for workpiece_id, quality in receipts:
         results = {check.check.value: check.status for check in quality.checks} if quality is not None else {}
         for name in names:
             status = results.get(name, QualityStatus.UNMEASURED)
             counts[name][status] += 1
             if status is QualityStatus.FAIL:
-                failed[name].append(task_id)
+                failed[name].append(workpiece_id)
     if not names:
         return {
             "validation_receipt": CheckReport(QualityStatus.UNMEASURED, {QualityStatus.UNMEASURED: len(receipts)}, ())

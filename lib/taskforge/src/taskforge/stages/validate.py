@@ -296,13 +296,13 @@ async def assess_quality(
             if spec is not None and policy.setting("quality.replay_grader", bool)
             else None
         )
-    replay_check, grades = (
+    replay_check, probe_observations = (
         replay.result()
         if replay is not None
         else (QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.UNMEASURED), ())
     )
     checks = (*basic.checks, semantic.result(), context_check(measured, floor), replay_check)
-    return Validated(replace(evidence, quality=replace(basic, checks=checks, replay=grades)))
+    return Validated(replace(evidence, quality=replace(basic, checks=checks, replay=probe_observations)))
 
 
 async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:

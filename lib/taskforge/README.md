@@ -54,7 +54,8 @@ For document-grounding runs, set `quality.document_only` in the policy overlay t
 instructions limiting the answer to the supplied material. Put the canonical conversation reply
 in the private oracle resource `solution/answer.txt` in the task's submission format. Validation
 checks the format and records the result of a matching positive replay when one is present.
-
+Set `quality.require_canonical_reply` in a policy overlay to send conversation tasks back for
+revision when the canonical reply and its passing replay are missing.
 
 The validation receipt also records negative-probe rewards, a semantic cue review when a judge
 or author inference route is available, and the measured first solver prompt length. Set

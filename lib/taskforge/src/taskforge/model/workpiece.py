@@ -18,7 +18,7 @@ from taskforge.model.content_hash import digest
 from taskforge.model.controls import Control
 from taskforge.model.llm import Message, ToolSchema
 from taskforge.model.proposal import TaskProposal
-from taskforge.model.review import BandOutcome, Decision, ValidationResult
+from taskforge.model.review import Accept, BandOutcome, Decision, ValidationResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +122,17 @@ class Workpiece:
 
     def with_(self, **changes: Unpack[WorkpieceChanges]) -> "Workpiece":
         return replace(self, **changes)
+
+    def accepted_submission(self, decision: Accept) -> Submission | None:
+        """Return the submission this acceptance would publish."""
+        if decision.revert and self.too_easy_baseline is None:
+            raise ValueError("Cannot revert hardening without the too-easy baseline")
+        return self.too_easy_baseline if decision.revert else self.submission
+
+    def evidence_for(self, submission: Submission) -> ValidationResult | None:
+        """Return the latest validation receipt for the supplied submission."""
+        submission_digest = submission.digest
+        return next((item for item in reversed(self.evidence) if item.task_digest == submission_digest), None)
 
 
 WORKPIECE = TypeAdapter(Workpiece)

@@ -3,13 +3,36 @@
 
 from dataclasses import replace
 
+from taskcompendium.models import CONVERSATION_ANSWERS
+
 from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
-from taskforge.model.quality import QualityStatus
-from taskforge.model.review import Modify
+from taskforge.model.quality import QualityCheck, QualityStatus
+from taskforge.model.review import Accept, Modify
 from taskforge.model.workpiece import Workpiece
 from taskforge.resources.bundle import Resources
 from taskforge.stages.exits import Decided
+from taskforge.stages.quality import CANONICAL_REPLY
+
+CANONICAL_REPLY_REQUEST = (
+    "Author the complete canonical reply in the requested format. In task.json, embed its UTF-8 bytes "
+    f"in the inline oracle resource {CANONICAL_REPLY}. Put the exact same response in a positive reply-only "
+    "control with a passing reward. Generate both fields from one independently worked reply and keep "
+    "alternate-form probes separate."
+)
+
+
+def needs_canonical_reply(workpiece: Workpiece, decision: Accept | Modify) -> bool:
+    """Check the authored oracle and replay for the submission selected by review."""
+    submission = workpiece.accepted_submission(decision) if isinstance(decision, Accept) else workpiece.submission
+    if submission is None or submission.task.answer_type not in CONVERSATION_ANSWERS:
+        return False
+    evidence = workpiece.evidence_for(submission)
+    if evidence is None or evidence.quality is None:
+        return True
+    return not any(
+        check.check is QualityCheck.ORACLE and check.status is QualityStatus.PASS for check in evidence.quality.checks
+    )
 
 
 async def review(_ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, _resources: Resources) -> Decided:
@@ -19,6 +42,19 @@ async def review(_ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, _
     if workpiece.submission is None or result.task_digest != workpiece.submission.digest:
         raise ValueError("Validation evidence does not cover the current submission")
     decision = config.review(workpiece, config.band, config.budget)
+    discard_baseline = False
+    if (
+        isinstance(decision, (Accept, Modify))
+        and config.policy.setting("quality.require_canonical_reply", bool)
+        and needs_canonical_reply(workpiece, decision)
+    ):
+        if isinstance(decision, Modify):
+            decision = replace(decision, findings=(*decision.findings, CANONICAL_REPLY_REQUEST))
+        elif decision.revert:
+            discard_baseline = True
+            decision = Modify((*decision.reasons, CANONICAL_REPLY_REQUEST))
+        else:
+            decision = Modify((CANONICAL_REPLY_REQUEST,))
     if isinstance(decision, Modify) and result.quality is not None:
         findings = tuple(
             f"Quality check {check.check}: {finding.rule} at {finding.location}"
@@ -27,4 +63,4 @@ async def review(_ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, _
             for finding in check.findings
         )
         decision = replace(decision, findings=(*decision.findings, *findings))
-    return Decided(decision)
+    return Decided(decision, discard_baseline=discard_baseline)
