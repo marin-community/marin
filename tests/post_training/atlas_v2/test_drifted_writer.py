@@ -31,6 +31,7 @@ def test_load_snapshot_counts_drifted_sources_and_their_tasks(atlas_db: LocalAtl
             final_task_count=7,
             commit_receipt_id=None,
             valid_receipts={},
+            intended_use="train",
             grader_type="rule-based",
             shared_vs_separate_grader="shared",
             qc_result="GOOD",
