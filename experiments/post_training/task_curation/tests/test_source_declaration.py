@@ -25,8 +25,14 @@ from finestore.rl.licenses import (
 from finestore.rl.status_taxonomy import DataRestriction
 
 from experiments.post_training.task_curation.datasets.skyrl import preference
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.sealed import SOURCE_ID as SEALED_SWE_REBENCH_SOURCE
 from experiments.post_training.task_curation.datasets.upstream_licenses import UPSTREAM_LICENSES
-from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceInfo, SourceOrigin
+from experiments.post_training.task_curation.source import (
+    EXCLUDED_TAG,
+    RlDataSource,
+    SourceInfo,
+    SourceOrigin,
+)
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 MEASURED = {"daytona_snapshot_count": 5, "daytona_count_basis": "shellbox-identity over pinned payloads"}
@@ -42,6 +48,53 @@ RESOLVED_TASK_TROVE_POINTERS = {
     "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__webdev": ("Excluded", None),
 }
 """The seven TaskTrove pointers this branch resolves, and the release that replaces each population."""
+
+SUPERSEDED_SWE_REBENCH_SOURCES = {
+    "TaskTrove:DCAgent__swe_rebench_v2_patched_oracle-v2",
+    "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/nebius/SWE-rebench-V2",
+    "Nemotron:nemotron_ultra_mopd/swe_pivot_len40k/nebius/SWE-rebench-V2",
+    "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2",
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
+}
+"""The TaskTrove and Nemotron SWE-rebench-V2 declarations the sealed cohort supersedes."""
+
+SWE_GYM_COMPONENTS = {
+    "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/SWE-Gym/SWE-Gym",
+    "Nemotron:nemotron_ultra_mopd/swe_pivot_len40k/SWE-Gym/SWE-Gym",
+    "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym",
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+}
+"""The blends' SWE-Gym components, which the SWE-rebench-V2 deprecation leaves alone."""
+
+
+def test_the_sealed_cohort_supersedes_every_task_trove_and_nemotron_swe_rebench_source():
+    """Each SWE-rebench-V2 declaration is Deprecated and never selected, while the sealed cohort stays selectable."""
+    sources = all_sources()
+    runnable = runnable_sources()
+    runnable_ids = {source.info.id for source in runnable.values()}
+    replacement = sources[SEALED_SWE_REBENCH_SOURCE]
+    assert replacement.declaration.status == "Available"
+    assert replacement.name in runnable
+    deprecated = {
+        source_id
+        for source_id in SUPERSEDED_SWE_REBENCH_SOURCES
+        if sources[source_id].declaration.status == "Deprecated"
+    }
+    assert deprecated == SUPERSEDED_SWE_REBENCH_SOURCES
+    assert not SUPERSEDED_SWE_REBENCH_SOURCES & runnable_ids
+
+
+def test_the_swe_gym_components_stay_available():
+    """The SWE-rebench-V2 deprecation covers one split; each blend's SWE-Gym component still converts."""
+    sources = all_sources()
+    runnable = runnable_sources()
+    for source_id in SWE_GYM_COMPONENTS:
+        declaration = sources[source_id].declaration
+        assert declaration.status == "Available", source_id
+        assert declaration.name in runnable, source_id
+
 
 SUPERSEDED_MULTICHALLENGE_PINS = (
     "TaskTrove:laion__nemotron-gym-multichallenge-advanced-v4",
