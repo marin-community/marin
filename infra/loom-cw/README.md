@@ -53,6 +53,11 @@ It has no GitHub App or Slack integration.
    Claude's sandbox is off by default. If you turn it on, also set `sandbox.enableWeakerNestedSandbox`
    to `true` in `~/.claude/settings.json`.
 
+Loom does not start a session on a GitHub repository, even a public one, before you give it a GitHub
+credential. Add a fine-grained personal token for the repositories that you use under **Settings →
+Account**, with an expiry date. Your agents can read it. This stack has no GitHub App, so select a
+local checkout, for example `/home/app/marin`, and not a repository name.
+
 To let the agents use Iris, sign in from **Shell** and open the link that the command prints. The
 sign-in ends after 24 hours, and jobs continue to run:
 
