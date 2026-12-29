@@ -422,14 +422,14 @@ def test_short_answer_replay_checks_sentence_hedges_wrong_answers_and_abstention
         "12 x",
     ],
 )
-def test_science_math_contract_rejects_units_and_undefined_symbols(expected):
+def test_science_math_contract_rejects_units_and_undefined_symbols(expected: str) -> None:
     task = arithmetic_task(grader=verifyit_package(MathSpec(expected)).grader)
     findings = grader_contract_findings(task, QualityProfile.SCIENCE_SCALAR)
     assert [finding.rule for finding in findings] == ["science_math_reference_needs_unit_free_value"]
 
 
 @pytest.mark.parametrize("expected", [r"\frac{125}{12}", "6.501", r"1.14\times10^{2}", "+0.300", "24.0", "26.5"])
-def test_science_math_contract_accepts_unit_free_constants(expected):
+def test_science_math_contract_accepts_unit_free_constants(expected: str) -> None:
     assert not science_scalar_findings(MathSpec(expected))
 
 
@@ -441,7 +441,7 @@ def test_science_math_contract_accepts_unit_free_constants(expected):
         (Constraint("count:lowercase_counting", {"N": 2}), "sentences", False),
     ],
 )
-def test_ifbench_requires_its_assigned_native_constraint(constraint, capability, passes):
+def test_ifbench_requires_its_assigned_native_constraint(constraint: Constraint, capability: str, passes: bool) -> None:
     base = arithmetic_task(grader=verifyit_package(IfevalSpec((constraint,))).grader)
     task = base.model_copy(update={"labels": {**base.labels, "capability_category": capability}})
     assert (not grader_contract_findings(task, QualityProfile.IFBENCH)) is passes
@@ -457,7 +457,7 @@ def test_ifbench_requires_its_assigned_native_constraint(constraint, capability,
         ("Which album won the award in the third quarter (Q3)?", False),
     ],
 )
-def test_short_answer_cue_rejects_database_scaffolding(prompt, leaks):
+def test_short_answer_cue_rejects_database_scaffolding(prompt: str, leaks: bool) -> None:
     awareness, *_ = visible_checks(
         arithmetic_task(), (("solver turn", prompt),), document_only=False, profile=QualityProfile.SHORT_ANSWER
     )
