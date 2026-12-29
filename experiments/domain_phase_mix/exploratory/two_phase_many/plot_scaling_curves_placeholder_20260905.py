@@ -56,7 +56,7 @@ PANELS = (
     (
         "uncheatable",
         "eval_uncheatable_eval_bpb",
-        "Uncheatable BPB",
+        "Uncheatable Eval BPB",
         (
             ("proportional", "Proportional", PROPORTIONAL_COLOR, "-"),
             ("unimax8", "UniMax-8", UNIMAX_COLOR, "-"),

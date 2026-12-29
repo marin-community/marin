@@ -25,6 +25,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib import font_manager
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[3]
@@ -36,6 +37,10 @@ from experiments.domain_phase_mix.exploratory.two_phase_many import (  # noqa: E
     plot_olmix_vs_mariner_weights_compact_20260921 as weights_figure,
 )
 
+for _file in ("NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSans-Italic.ttf"):  # Figure 1's typeface
+    if (_font := Path.home() / "Library/Fonts" / _file).is_file():
+        font_manager.fontManager.addfont(str(_font))
+
 REFERENCE = SCRIPT_DIR / "reference_outputs"
 FROZEN = REFERENCE / "delphi_offline_selection_20260906"
 OPTIMA = (
@@ -43,17 +48,21 @@ OPTIMA = (
 )
 OUTPUT_DIR = REFERENCE / "delphi_swarm_support_20260907"
 CANDIDATES = {
-    "lwspu_u_snc_cap06": ("MARINER proposal, Uncheatable", "#1b9e77", "D"),
+    "lwspu_u_snc_cap06": ("MARINER proposal, Uncheatable Eval", "#1b9e77", "D"),
     "lwspu_t9_snc_cap08": ("MARINER proposal, OlmoBaseEval Easy", "#d95f02", "o"),
 }
 PROPORTIONAL_EPOCHS = 6_325_183_647_689 / 6_986_431_605_135
 INK = "#222222"
 CORE_COLOR = "#7f97ad"
 PLOT_STYLE = {
-    "font.family": "DejaVu Sans",
+    "font.family": ["Noto Sans", "DejaVu Sans"],  # DejaVu only for glyphs Noto lacks (arrows and a few math signs)
     "font.size": 7.5,
     "text.usetex": False,  # a user-level matplotlibrc turns LaTeX text on; the paper's figures never use it
-    "mathtext.fontset": "dejavusans",
+    "mathtext.fontset": "custom",
+    "mathtext.rm": "Noto Sans",
+    "mathtext.it": "Noto Sans:italic",
+    "mathtext.bf": "Noto Sans:bold",
+    "mathtext.fallback": "stixsans",
     "pdf.fonttype": 42,
     "ps.fonttype": 42,
     "axes.titlesize": 8.5,

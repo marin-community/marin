@@ -39,6 +39,7 @@ for entry in (str(SCRIPT_DIR), str(REPO_ROOT)):
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+from matplotlib import font_manager  # noqa: E402
 from matplotlib.colors import Normalize  # noqa: E402
 from matplotlib.transforms import blended_transform_factory  # noqa: E402
 from scipy.stats import t as student_t  # noqa: E402
@@ -55,6 +56,10 @@ from experiments.domain_phase_mix.exploratory.two_phase_many import (  # noqa: E
 from experiments.domain_phase_mix.exploratory.two_phase_many.plot_olmix_vs_mariner_weights_compact_20260921 import (  # noqa: E402
     CC_TOPIC_LABELS,
 )
+
+for _file in ("NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSans-Italic.ttf"):  # Figure 1's typeface
+    if (_font := Path.home() / "Library/Fonts" / _file).is_file():
+        font_manager.fontManager.addfont(str(_font))
 
 DEFAULT_OUTPUT_DIR = SCRIPT_DIR / "reference_outputs" / "table9_reliability_20260905"
 BASELINE_RUN = "singleavg_fit_000_baseline_proportional"
@@ -73,8 +78,16 @@ INK = "#111111"
 GRID = "#b8b8b8"
 FIGURE_SIZE = (11.6, 8.4)
 STATIC_DPI = 300
+NOTO_RC = {
+    "font.family": ["Noto Sans", "DejaVu Sans"],  # DejaVu only for glyphs Noto lacks (arrows and a few math signs)
+    "mathtext.fontset": "custom",
+    "mathtext.rm": "Noto Sans",
+    "mathtext.it": "Noto Sans:italic",
+    "mathtext.bf": "Noto Sans:bold",
+    "mathtext.fallback": "stixsans",
+}
 PLOT_STYLE = {
-    "font.family": "DejaVu Sans",
+    **NOTO_RC,
     "font.size": 8,
     "text.usetex": False,
     "axes.grid": False,
@@ -425,8 +438,9 @@ def main() -> None:
         ("deletion_matrix_main", detectable),
     ):
         figure = build_figure(cells, subset)
-        figure.savefig(args.output_dir / f"{stem}.png", dpi=STATIC_DPI)
-        figure.savefig(args.output_dir / f"{stem}.pdf")
+        with plt.rc_context(NOTO_RC):  # mathtext reads its fonts at savefig, outside build_figure's context
+            figure.savefig(args.output_dir / f"{stem}.png", dpi=STATIC_DPI)
+            figure.savefig(args.output_dir / f"{stem}.pdf")
         plt.close(figure)
     summary = {
         "reference_runs": int(cells["reference_n"].iloc[0]),

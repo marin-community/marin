@@ -21,6 +21,11 @@ import pandas as pd
 
 mpl.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
+
+for _file in ("NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSans-Italic.ttf"):  # Figure 1's typeface
+    if (_font := Path.home() / "Library/Fonts" / _file).is_file():
+        font_manager.fontManager.addfont(str(_font))
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[3]
@@ -45,7 +50,12 @@ INK = "#111111"
 GRID = "#b8b8b8"
 PAPER = "white"
 PLOT_STYLE = {
-    "font.family": "DejaVu Sans",
+    "font.family": ["Noto Sans", "DejaVu Sans"],  # DejaVu only for glyphs Noto lacks (arrows and a few math signs)
+    "mathtext.fontset": "custom",
+    "mathtext.rm": "Noto Sans",
+    "mathtext.it": "Noto Sans:italic",
+    "mathtext.bf": "Noto Sans:bold",
+    "mathtext.fallback": "stixsans",
     "font.size": 8,
     "text.usetex": False,
     "axes.grid": False,

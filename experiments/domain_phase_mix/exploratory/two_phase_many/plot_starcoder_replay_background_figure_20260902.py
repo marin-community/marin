@@ -22,12 +22,17 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.io as pio
+from matplotlib import font_manager
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure as MatplotlibFigure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import FuncFormatter
 from plotly.subplots import make_subplots
+
+for _file in ("NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSans-Italic.ttf"):  # Figure 1's typeface
+    if (_font := Path.home() / "Library/Fonts" / _file).is_file():
+        font_manager.fontManager.addfont(str(_font))
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REFERENCE_OUTPUTS = SCRIPT_DIR / "reference_outputs"
@@ -65,7 +70,12 @@ BUDGET_MARGINS_IN = {"left": 0.42, "right": 0.04, "bottom": 0.34, "top": 0.2}
 BUDGET_YLIM = (0.68, 4.3)
 BUDGET_MARK_SCALE = 0.7
 STATIC_RC = {
-    "font.family": "DejaVu Sans",
+    "font.family": ["Noto Sans", "DejaVu Sans"],  # DejaVu only for glyphs Noto lacks (arrows and a few math signs)
+    "mathtext.fontset": "custom",
+    "mathtext.rm": "Noto Sans",
+    "mathtext.it": "Noto Sans:italic",
+    "mathtext.bf": "Noto Sans:bold",
+    "mathtext.fallback": "stixsans",
     "font.size": 7,
     "text.usetex": False,
     "pdf.fonttype": 42,
@@ -865,7 +875,8 @@ def write_outputs(
         config=PLOTLY_CONFIG,
     )
     (output_dir / "index.html").write_text(html, encoding="utf-8")
-    with plt.rc_context({"pdf.fonttype": 42, "ps.fonttype": 42}):
+    # Mathtext reads its fonts when the figure is drawn, so saving needs the figure's style too.
+    with plt.rc_context(STATIC_RC):
         builder, stem = STATIC_BUILDERS[layout]
         static_figure = builder(points, metadata, height)
         static_figure.savefig(output_dir / f"{stem}.png", dpi=STATIC_DPI)

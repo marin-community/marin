@@ -33,7 +33,12 @@ import pandas as pd
 mpl.use("Agg")
 import matplotlib.patheffects as path_effects
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
 from matplotlib.lines import Line2D
+
+for _file in ("NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSans-Italic.ttf"):  # Figure 1's typeface
+    if (_font := Path.home() / "Library/Fonts" / _file).is_file():
+        font_manager.fontManager.addfont(str(_font))
 
 REFERENCE_OUTPUTS = Path(__file__).resolve().parent / "reference_outputs"
 FIT_DIR = REFERENCE_OUTPUTS / "motivation_composite_figure_20260908"
@@ -55,12 +60,16 @@ OLMIX_STYLE = {
 }
 OLMIX_PICK = {"marker": "D", "s": 20, "facecolor": OLMIX_PINK, "edgecolor": INK, "linewidth": 0.45}
 PLOT_STYLE = {
-    "font.family": "DejaVu Sans",
+    "font.family": ["Noto Sans", "DejaVu Sans"],  # DejaVu only for glyphs Noto lacks (arrows and a few math signs)
     "font.size": 7,
     "axes.labelsize": 7,
     "axes.formatter.use_mathtext": False,
     "text.usetex": False,
-    "mathtext.fontset": "dejavusans",
+    "mathtext.fontset": "custom",
+    "mathtext.rm": "Noto Sans",
+    "mathtext.it": "Noto Sans:italic",
+    "mathtext.bf": "Noto Sans:bold",
+    "mathtext.fallback": "stixsans",
     "lines.scale_dashes": False,
     "pdf.fonttype": 42,
     "ps.fonttype": 42,

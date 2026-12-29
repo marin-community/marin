@@ -12,7 +12,9 @@ share them:
 
 - ``learning_curve_mariner_delphi_3e18_20260908/regmix_oof_20260924``: MARINER, Olmix, quadratic, spline, both RegMix;
 - ``learning_curve_pbt_delphi_3e18_20260929``: the per-bucket-threshold ablation;
-- ``learning_curve_extra_delphi_3e18_20261006``: the fully convex and additive ablations and kernel ridge.
+- ``learning_curve_extra_delphi_3e18_20261006``: the fully convex and additive ablations and kernel ridge;
+- ``learning_curve_mariner_delphi_3e18_20260908/sedova_oof_jit_20261210``: Sedova et al.'s law extended to every bucket
+  (``learning_curve_sedova_oof_20261210``; out of fold only, so it adds no held-out rows).
 
 Models whose study has not been summarized yet are left out and listed in the run's output.
 
@@ -27,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from matplotlib import font_manager
 from scipy import stats
 
 REPO = Path(__file__).resolve().parents[4]
@@ -35,12 +38,26 @@ from experiments.domain_phase_mix.exploratory.two_phase_many import (  # noqa: E
     plot_learning_curve_20260905 as plot,
 )
 
+for _file in ("NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSans-Italic.ttf"):  # Figure 1's typeface
+    if (_font := Path.home() / "Library/Fonts" / _file).is_file():
+        font_manager.fontManager.addfont(str(_font))
+
+# Overrides the shared PLOT_STYLE's DejaVu Sans with Figure 1's Noto Sans.
+NOTO_RC = {
+    "font.family": ["Noto Sans", "DejaVu Sans"],  # DejaVu only for glyphs Noto lacks (arrows and a few math signs)
+    "mathtext.fontset": "custom",
+    "mathtext.rm": "Noto Sans",
+    "mathtext.it": "Noto Sans:italic",
+    "mathtext.bf": "Noto Sans:bold",
+    "mathtext.fallback": "stixsans",
+}
 SCRIPT_DIR = Path(__file__).resolve().parent
 OUTPUTS = SCRIPT_DIR / "reference_outputs"
 SOURCES = (
     OUTPUTS / "learning_curve_mariner_delphi_3e18_20260908" / "regmix_oof_20260924" / "metrics_long.csv",
     OUTPUTS / "learning_curve_pbt_delphi_3e18_20260929" / "metrics_long.csv",
     OUTPUTS / "learning_curve_extra_delphi_3e18_20261006" / "metrics_long.csv",
+    OUTPUTS / "learning_curve_mariner_delphi_3e18_20260908" / "sedova_oof_jit_20261210" / "metrics_long.csv",
 )
 OUTPUT_DIR = OUTPUTS / "learning_curve_appendix_pair_20261006"
 
@@ -54,7 +71,8 @@ LABELS = {
     "spline": "Natural cubic spline",
     "regmix": "RegMix (tuned)",
     "regmix_official": "RegMix (released)",
-    "krr": "Hellinger kernel ridge",
+    "krr": "Kernel ridge",
+    "sedova": "Sedova et al. (per bucket)",
 }
 COLORS = {
     "mariner": plot.MODEL_COLORS["mariner"],
@@ -71,16 +89,28 @@ COLORS = {
     "regmix": "#B35806",
     "regmix_official": "#E69F00",
     "krr": "#882255",
+    # Dark purple with triangles (2026-12-11): CAM02-UCS distance at least 26 from the other seven, and 8.3 under
+    # deuteranomaly against the spline, whose squares tell the two apart.
+    "sedova": "#6A3D9A",
 }
 # The spline keeps Figure 9's squares.
-MARKERS = {"spline": "s"}
+MARKERS = {"spline": "s", "sedova": "^"}
 FIGURES = {
     "a_learning_curve_ablations": ("mariner", "mariner_cvx", "mariner_add", "mariner_pbt"),
-    "a_learning_curve_baselines": ("mariner", "olmix", "regmix", "regmix_official", "quadratic", "spline", "krr"),
+    "a_learning_curve_baselines": (
+        "mariner",
+        "olmix",
+        "regmix",
+        "regmix_official",
+        "quadratic",
+        "spline",
+        "krr",
+        "sedova",
+    ),
 }
-TARGETS = (("uncheatable", "Uncheatable"), ("table9", "OlmoBaseEval Easy"))
+TARGETS = (("uncheatable", "Uncheatable Eval"), ("table9", "OlmoBaseEval Easy"))
 RATIO_TICKS = (0.01, 0.03, 0.1, 0.3, 1.0)
-CORRELATIONS = {"spearman": "Out-of-fold Spearman", "pearson": "Out-of-fold Pearson"}
+CORRELATIONS = {"spearman": "Cross-validated Spearman", "pearson": "Cross-validated Pearson"}
 X_TICKS = (21, 41, 81, 161, 280)
 
 
@@ -245,7 +275,7 @@ def main() -> None:
     parser.add_argument("--drive-dir", type=Path, help="copy the PDFs and PNGs into the paper's figures directory")
     args = parser.parse_args()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    plot.plt.rcParams.update(plot.PLOT_STYLE)
+    plot.plt.rcParams.update({**plot.PLOT_STYLE, **NOTO_RC})
     summary = summarize(load_metrics())
     summary.to_csv(OUTPUT_DIR / "learning_curve_appendix_pair_summary.csv", index=False)
     for stem, models in FIGURES.items():
