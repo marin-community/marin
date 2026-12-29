@@ -591,7 +591,10 @@ Collect commands and artifacts require a task machine.
 
 When the grader has an `AgentMachine` placement, the engine grades in the task machine after the harness returns,
 as Harbor's shared verifier does. As root, it empties `/logs/verifier` and installs the verifier resources under
-`/tests`, the verifyit specification, the conversation and the answer file, with the same captured-file rule.
+`/tests`, the verifyit specification, the conversation and the answer file.
+Only a `ScriptGrader` with an `answer_path` takes the attempt's captured file at that path, and only when the task
+declares the path in `output_paths`. Otherwise a verifyit grader stages the extracted conversation answer at the
+specification's answer file, and any other combination stages no answer file.
 The grader then runs with the task machine's default user and network policy, and reads every file and change the
 agent left, not only `output_paths`.
 Resources the harness pushed for cleanup, such as tool sessions and the agent itself, close before grading;
