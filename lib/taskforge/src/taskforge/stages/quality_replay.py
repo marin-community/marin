@@ -129,6 +129,7 @@ CONCISE_CORRECT = "concise_correct"
 COMPLETE_PROOF = "complete_proof"
 JUDGE_NEGATION = "judge_negation"
 DISAVOWAL_PREFIX = "I reject the following answer and assert the opposite:"
+FIELD_NEGATION_PREFIX = "It is not the case that "
 
 
 def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
@@ -190,13 +191,13 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
         qualitative = {field.name for field in spec.answer_fields if field.criterion}
         for field, value in fields.items():
             if field in qualitative and isinstance(value, str):
-                negated = json.dumps({**fields, field: f"It is not the case that {value}"}, ensure_ascii=False)
+                negated = json.dumps({**fields, field: FIELD_NEGATION_PREFIX + value}, ensure_ascii=False)
                 probes.append(GraderProbe(f"negated_text:{field}", negated, ProbeExpectation.STRICT_ZERO))
         return tuple(probes)
     for field, value in fields.items():
         if not isinstance(value, str) or len(words(value)) < MIN_FIELD_WORDS:
             continue
-        negated = f"It is not the case that {value}"
+        negated = FIELD_NEGATION_PREFIX + value
         if reply.lstrip().startswith(("{", JSON_CODE_FENCE)):
             changed = json.dumps({**fields, field: negated}, ensure_ascii=False)
         else:
