@@ -24,10 +24,9 @@ import math
 import re
 import tempfile
 import time
-import traceback
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from enum import StrEnum
-from multiprocessing.queues import Queue as MpQueue
 from pathlib import Path
 from typing import Any
 
@@ -211,9 +210,6 @@ class ShardResult:
         )
 
 
-type _WorkerMessage = tuple[str, int, list[ShardResult] | str]
-
-
 def classify_tensor(name: str, scope: QuantizationScope = QuantizationScope.EXPERTS_ONLY) -> tuple[bool, str]:
     """Return ``(should_quantize, family_name)`` for a GrugMoE tensor name.
 
@@ -290,6 +286,8 @@ def quantize_tensor_mxfp8(
     m, k = weight.shape
     if k % MXFP8_BLOCK_SIZE != 0:
         raise ValueError(f"Input dim K={k} must be divisible by {MXFP8_BLOCK_SIZE}")
+    if not torch.isfinite(weight).all():
+        raise ValueError("Weight tensor contains non-finite values (NaN or Inf)")
 
     num_blocks = k // MXFP8_BLOCK_SIZE
     x_fp32 = weight.to(torch.float32)
@@ -450,6 +448,8 @@ def process_shard(
         kept_count = 0
 
         for name, tensor in tensors.items():
+            if not torch.isfinite(tensor).all():
+                raise ValueError(f"Non-finite values (NaN or Inf) in tensor {name!r} of shard {shard_name!r}")
             should_quant, family = classify_tensor(name, scope=scope)
             if should_quant:
                 gpu_t = tensor.to(device=device, non_blocking=True)
@@ -517,7 +517,7 @@ def process_shard(
                 p.unlink()
 
 
-def _worker_main(
+def _run_worker_bucket(
     worker_idx: int,
     shards: list[str],
     src_dir: str,
@@ -525,21 +525,13 @@ def _worker_main(
     scale_mode: ScaleMode,
     scope: QuantizationScope,
     use_cuda: bool,
-    result_queue: MpQueue[_WorkerMessage],
-) -> None:
-    try:
-        device = torch.device(f"cuda:{worker_idx}") if use_cuda else torch.device("cpu")
-        if use_cuda:
-            torch.cuda.set_device(device)
-        with tempfile.TemporaryDirectory(prefix=f"mxfp8_w{worker_idx}_") as tmp:
-            tmp_dir = Path(tmp)
-            results = [
-                process_shard(shard_name, src_dir, dst_dir, device, scale_mode, scope, tmp_dir) for shard_name in shards
-            ]
-            result_queue.put(("ok", worker_idx, results))
-    except Exception:
-        result_queue.put(("err", worker_idx, traceback.format_exc()))
-        raise
+) -> list[ShardResult]:
+    device = torch.device(f"cuda:{worker_idx}") if use_cuda else torch.device("cpu")
+    if use_cuda:
+        torch.cuda.set_device(device)
+    with tempfile.TemporaryDirectory(prefix=f"mxfp8_w{worker_idx}_") as tmp:
+        tmp_dir = Path(tmp)
+        return [process_shard(shard_name, src_dir, dst_dir, device, scale_mode, scope, tmp_dir) for shard_name in shards]
 
 
 def _run_shard_workers(
@@ -553,43 +545,30 @@ def _run_shard_workers(
     use_cuda: bool,
 ) -> list[ShardResult]:
     if num_workers == 1:
-        device = torch.device("cuda:0") if use_cuda else torch.device("cpu")
-        with tempfile.TemporaryDirectory(prefix="mxfp8_w0_") as tmp:
-            tmp_dir = Path(tmp)
-            return [
-                process_shard(shard_name, src_dir, dst_dir, device, scale_mode, scope, tmp_dir)
-                for shard_name in all_shards
-            ]
+        return _run_worker_bucket(0, all_shards, src_dir, dst_dir, scale_mode, scope, use_cuda)
 
     ctx = mp.get_context("spawn")
-    result_queue: MpQueue[_WorkerMessage] = ctx.Queue()
     buckets: list[list[str]] = [[] for _ in range(num_workers)]
     for i, shard_name in enumerate(all_shards):
         buckets[i % num_workers].append(shard_name)
 
-    procs = []
-    for worker_idx in range(num_workers):
-        proc = ctx.Process(
-            target=_worker_main,
-            args=(worker_idx, buckets[worker_idx], src_dir, dst_dir, scale_mode, scope, use_cuda, result_queue),
-            name=f"gpu-worker-{worker_idx}",
-        )
-        proc.start()
-        procs.append(proc)
-
     shard_results: list[ShardResult] = []
-    for _ in range(num_workers):
-        status, worker_idx, payload = result_queue.get()
-        if status != "ok" or isinstance(payload, str):
-            for proc in procs:
-                proc.terminate()
-            raise RuntimeError(f"Worker gpu-worker-{worker_idx} failed:\n{payload}")
-        shard_results.extend(payload)
-
-    for proc in procs:
-        proc.join()
-        if proc.exitcode != 0:
-            raise RuntimeError(f"Worker {proc.name} exited with code {proc.exitcode}")
+    with ProcessPoolExecutor(max_workers=num_workers, mp_context=ctx) as executor:
+        futures = [
+            executor.submit(
+                _run_worker_bucket,
+                worker_idx,
+                buckets[worker_idx],
+                src_dir,
+                dst_dir,
+                scale_mode,
+                scope,
+                use_cuda,
+            )
+            for worker_idx in range(num_workers)
+        ]
+        for future in as_completed(futures):
+            shard_results.extend(future.result())
     return shard_results
 
 
@@ -631,41 +610,76 @@ def _copy_auxiliary_files(src_dir: str, dst_dir: str) -> list[str]:
     return sorted(copied)
 
 
+def _validate_output_weight_map(
+    src_weight_map: dict[str, str],
+    selected_shards: set[str],
+    output_weight_map: dict[str, str],
+    scope: QuantizationScope,
+) -> None:
+    expected_weight_map: dict[str, str] = {}
+    for key, shard_name in src_weight_map.items():
+        if shard_name not in selected_shards:
+            continue
+        should_quant, _ = classify_tensor(key, scope=scope)
+        expected_weight_map[key] = shard_name
+        if should_quant:
+            scale_key = key[: -len(".weight")] + ".weight_scale"
+            expected_weight_map[scale_key] = shard_name
+
+    missing = sorted(set(expected_weight_map) - set(output_weight_map))
+    if missing:
+        raise ValueError(f"Output checkpoint is missing {len(missing)} weight(s) from source index: {missing[:5]}")
+    extra = sorted(set(output_weight_map) - set(expected_weight_map))
+    if extra:
+        raise ValueError(f"Output checkpoint has {len(extra)} unexpected weight(s) not in source index: {extra[:5]}")
+    mismatched = [k for k, shard in expected_weight_map.items() if output_weight_map[k] != shard]
+    if mismatched:
+        raise ValueError(f"Output weights mapped to unexpected shards: {mismatched[:5]}")
+
+
 def _write_checkpoint_metadata(
     src_dir: str,
     dst_dir: str,
     shard_results: list[ShardResult],
     *,
+    src_weight_map: dict[str, str],
+    total_source_shards: int,
+    partial: bool,
     scope: QuantizationScope,
     scale_mode: ScaleMode,
     aux_files_copied: list[str],
     elapsed: float,
 ) -> dict[str, Any]:
     new_weight_map = {key: result.shard_name for result in shard_results for key in result.weight_keys}
+    selected_shards = {result.shard_name for result in shard_results}
+    _validate_output_weight_map(src_weight_map, selected_shards, new_weight_map, scope)
+
     total_tensor_bytes = sum(result.tensor_bytes_total for result in shard_results)
     total_src_bytes = sum(result.src_file_bytes for result in shard_results)
     total_dst_bytes = sum(result.dst_file_bytes for result in shard_results)
     family_summary = _summarize_families(shard_results)
 
-    _write_json(
-        prefix_join(dst_dir, "model.safetensors.index.json"),
-        {"metadata": {"total_size": total_tensor_bytes}, "weight_map": new_weight_map},
-    )
-
-    cfg = _read_json(prefix_join(src_dir, "config.json"))
-    cfg["quantization_config"] = build_quantization_config(scope=scope)
-    _write_json(prefix_join(dst_dir, "config.json"), cfg)
+    if not partial:
+        _write_json(
+            prefix_join(dst_dir, "model.safetensors.index.json"),
+            {"metadata": {"total_size": total_tensor_bytes}, "weight_map": new_weight_map},
+        )
+        cfg = _read_json(prefix_join(src_dir, "config.json"))
+        cfg["quantization_config"] = build_quantization_config(scope=scope)
+        _write_json(prefix_join(dst_dir, "config.json"), cfg)
 
     manifest: dict[str, Any] = {
         "source": src_dir,
         "destination": dst_dir,
         "format": "compressed-tensors-mxfp8",
+        "partial": partial,
         "scope": scope.value,
         "scale_mode": scale_mode.value,
         "block_size": MXFP8_BLOCK_SIZE,
         "value_dtype": "float8_e4m3fn",
         "scale_dtype": "uint8_e8m0",
         "num_shards": len(shard_results),
+        "total_source_shards": total_source_shards,
         "total_src_bytes": total_src_bytes,
         "total_dst_bytes": total_dst_bytes,
         "compression_ratio": total_src_bytes / max(total_dst_bytes, 1),
@@ -696,33 +710,44 @@ def quantize_checkpoint(
     num_workers: int | None = None,
     max_shards: int | None = None,
 ) -> dict[str, Any]:
-    """Quantize a sharded BF16 GrugMoE checkpoint into a compressed-tensors MXFP8 checkpoint."""
+    """Quantize a sharded BF16 GrugMoE checkpoint into a compressed-tensors MXFP8 checkpoint.
+
+    When ``max_shards`` is set (smoke testing), final serving metadata (``config.json`` and
+    ``model.safetensors.index.json``) is omitted and the manifest is marked ``partial=True`` so
+    a partial output cannot be mistaken for a complete checkpoint.
+    """
     t_start = time.monotonic()
     dst_fs, dst_path = filesystem_for(dst_dir)
     dst_fs.makedirs(dst_path, exist_ok=True)
     dst_fs.makedirs(prefix_join(dst_path, "_quant_stats"), exist_ok=True)
 
     index = _read_json(prefix_join(src_dir, "model.safetensors.index.json"))
-    all_shards = sorted(set(index["weight_map"].values()))
-    if max_shards is not None:
-        all_shards = all_shards[:max_shards]
+    src_weight_map: dict[str, str] = index["weight_map"]
+    all_shards = sorted(set(src_weight_map.values()))
+    total_source_shards = len(all_shards)
+    partial = max_shards is not None
+    selected_shards = all_shards[:max_shards] if max_shards is not None else all_shards
+    if not selected_shards:
+        raise ValueError("No shards selected for quantization")
 
     use_cuda = torch.cuda.is_available()
     worker_count = torch.cuda.device_count() if (num_workers is None and use_cuda) else (num_workers or 1)
-    worker_count = max(1, min(worker_count, len(all_shards)))
+    worker_count = max(1, min(worker_count, len(selected_shards)))
     logger.info(
-        "Quantizing %d shards from %s -> %s (scope=%s, scale_mode=%s, workers=%d, cuda=%s)",
-        len(all_shards),
+        "Quantizing %d/%d shards from %s -> %s (scope=%s, scale_mode=%s, workers=%d, cuda=%s, partial=%s)",
+        len(selected_shards),
+        total_source_shards,
         src_dir,
         dst_dir,
         scope.value,
         scale_mode.value,
         worker_count,
         use_cuda,
+        partial,
     )
 
     shard_results = _run_shard_workers(
-        all_shards,
+        selected_shards,
         src_dir,
         dst_dir,
         scope=scope,
@@ -731,12 +756,15 @@ def quantize_checkpoint(
         use_cuda=use_cuda,
     )
     shard_results.sort(key=lambda result: result.shard_name)
-    aux_files = _copy_auxiliary_files(src_dir, dst_dir)
+    aux_files = [] if partial else _copy_auxiliary_files(src_dir, dst_dir)
     elapsed = time.monotonic() - t_start
     manifest = _write_checkpoint_metadata(
         src_dir,
         dst_dir,
         shard_results,
+        src_weight_map=src_weight_map,
+        total_source_shards=total_source_shards,
+        partial=partial,
         scope=scope,
         scale_mode=scale_mode,
         aux_files_copied=aux_files,

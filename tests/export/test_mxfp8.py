@@ -6,7 +6,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -287,3 +290,86 @@ def test_mxfp8_resume_invalidates_cache_on_source_or_destination_change(tmp_path
     )
     orig_new = updated_shard2["model.layers.0.mlp.experts.0.gate_proj.weight"]
     assert (orig_new.float() - dq_new.float()).norm() / orig_new.float().norm() < 0.03
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")], ids=["nan", "pos_inf", "neg_inf"])
+def test_mxfp8_quantize_tensor_rejects_non_finite_weights(bad_value: float) -> None:
+    weight = torch.zeros(4, MXFP8_BLOCK_SIZE, dtype=torch.bfloat16)
+    weight[1, 3] = bad_value
+    with pytest.raises(ValueError, match="non-finite"):
+        quantize_tensor_mxfp8(weight)
+
+
+def test_mxfp8_quantize_checkpoint_rejects_missing_index_weights(tmp_path: Path) -> None:
+    src = tmp_path / "src_ckpt"
+    dst = tmp_path / "dst_ckpt"
+    _write_synthetic_grug_checkpoint(src)
+
+    index_path = src / "model.safetensors.index.json"
+    index = json.loads(index_path.read_text())
+    index["weight_map"]["model.layers.0.mlp.experts.99.gate_proj.weight"] = "model-00002-of-00002.safetensors"
+    index_path.write_text(json.dumps(index))
+
+    with pytest.raises(ValueError, match="missing 2 weight"):
+        quantize_checkpoint(str(src), str(dst), num_workers=1)
+
+    assert not (dst / "config.json").exists()
+    assert not (dst / "model.safetensors.index.json").exists()
+
+
+def test_mxfp8_quantize_checkpoint_max_shards_omits_final_metadata(tmp_path: Path) -> None:
+    src = tmp_path / "src_ckpt"
+    dst = tmp_path / "dst_ckpt"
+    _write_synthetic_grug_checkpoint(src)
+
+    manifest = quantize_checkpoint(str(src), str(dst), num_workers=1, max_shards=1)
+
+    assert manifest["partial"] is True
+    assert manifest["num_shards"] == 1
+    assert manifest["total_source_shards"] == 2
+    assert (dst / "model-00001-of-00002.safetensors").exists()
+    assert not (dst / "config.json").exists()
+    assert not (dst / "model.safetensors.index.json").exists()
+
+
+def test_mxfp8_worker_sigkill_raises_instead_of_hanging(tmp_path: Path) -> None:
+    src = tmp_path / "src_ckpt"
+    dst = tmp_path / "dst_ckpt"
+    _write_synthetic_grug_checkpoint(src)
+
+    # Inject a sitecustomize hook that SIGKILLs spawned worker processes when they load a shard,
+    # reproducing an OOM/SIGKILL without touching production code or polling.
+    inject_dir = tmp_path / "inject"
+    inject_dir.mkdir()
+    (inject_dir / "sitecustomize.py").write_text(
+        "import os, signal, sys\n"
+        "if any('spawn_main' in arg for arg in sys.orig_argv):\n"
+        "    import safetensors.torch\n"
+        "    def _sigkill_worker(*args, **kwargs):\n"
+        "        os.kill(os.getpid(), signal.SIGKILL)\n"
+        "    safetensors.torch.load_file = _sigkill_worker\n"
+    )
+    env = dict(os.environ)
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{inject_dir}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(inject_dir)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "marin.export.mxfp8",
+            "--src",
+            str(src),
+            "--dst",
+            str(dst),
+            "--num-workers",
+            "2",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "BrokenProcessPool" in result.stderr, result.stderr
