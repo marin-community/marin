@@ -32,6 +32,7 @@ from taskcompendium.submission import require_submission_compatibility
 from verifyit.grade import InvalidTask
 from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import Mode
 
 from taskforge.model.controls import Candidate
 from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy
@@ -219,7 +220,10 @@ def check_images(task: TaskSpec, settings: LoweringSettings) -> None:
     """
     admitted = tuple(sorted(settings.source_images)) or (GRADER_BASE_IMAGE,)
     grader = grading_environment(task)
-    if grader is not None and grader.docker_image not in (None, *admitted):
+    if isinstance(task.grader, VerifyitGrader) and task.grader.mode == Mode.WORKSPACE_STATE:
+        if grader is None or grader.docker_image != GRADER_BASE_IMAGE:
+            raise InvalidTaskSpec(f"VerifyIt workspace_state requires a fresh grader on {GRADER_BASE_IMAGE}")
+    elif grader is not None and grader.docker_image not in (None, *admitted):
         raise InvalidTaskSpec(
             f"grader image must be {' or '.join(admitted)}, or null for ShellSim; got {grader.docker_image}"
         )
@@ -253,6 +257,10 @@ def lower(task: TaskSpec, settings: LoweringSettings, machines: ShellboxContext)
     task = _hosted_task(task)
     environment = task.environment_requirements
     grading = grading_environment(task)
+    if settings.runtime.network is NetworkPolicy.DENY and any(
+        item is not None and item.network is NetworkPolicy.ALLOW for item in (environment, grading)
+    ):
+        raise InvalidTaskSpec("The solver and verifier must run without network access under this policy")
     spec = TaskRolloutSpec(
         task=task,
         harness=TOOL_HARNESS,

@@ -10,8 +10,9 @@ from shellbox.backends.gvisor.machine import GvisorMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.machine import CommandSemantics, UnsupportedMachineSpec
+from shellbox.machine import CommandSemantics, NetworkPolicy, UnsupportedMachineSpec
 from shellbox.requirements import machine_spec
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -25,7 +26,7 @@ from taskcompendium.models import (
     StdoutReward,
     grader_environment,
 )
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeSpec, WorkspaceStateSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
@@ -98,6 +99,34 @@ def test_source_images_admit_only_the_source_tasks_own_images(
     assert lowered.task.environment_requirements.docker_image == task_image
     environment = grader_environment(lowered.task.grader)
     assert environment is not None and environment.docker_image == grader_image
+
+
+def test_workspace_state_admits_only_the_pinned_fresh_grader_without_changing_the_solver() -> None:
+    spec = WorkspaceStateSpec(workspace="/workspace/results")
+    settings = LoweringSettings(machine_runtime(), rollout_limits(), source_images=frozenset({SOURCE_IMAGE}))
+    machines = ShellboxContext((GvisorMachineFactory(),))
+    solver = requirements(image=SOURCE_IMAGE, workdir="/testbed")
+    shared_image = verifyit_package(spec, placement=GraderMachine(environment=solver)).grader
+    task = arithmetic_task(environment_requirements=solver, grader=shared_image)
+    with pytest.raises(InvalidTaskSpec, match="requires a fresh grader"):
+        lower(task, settings, machines)
+
+    placement = GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE, workdir="/workspace/results"))
+    approved = task.model_copy(update={"grader": verifyit_package(spec, placement=placement).grader})
+    lowered = lower(approved, settings, machines)
+    assert lowered.task.environment_requirements.docker_image == SOURCE_IMAGE
+    assert grader_environment(lowered.task.grader) == placement.environment
+
+
+def test_offline_lowering_returns_an_authored_network_requirement() -> None:
+    environment = requirements(image=SOURCE_IMAGE, workdir="/testbed").model_copy(
+        update={"network": NetworkPolicy.ALLOW}
+    )
+    runtime = machine_runtime().model_copy(update={"network": NetworkPolicy.DENY})
+    settings = LoweringSettings(runtime, rollout_limits())
+    task = arithmetic_task(environment_requirements=environment)
+    with pytest.raises(InvalidTaskSpec, match="must run without network access"):
+        lower(task, settings, ShellboxContext())
 
 
 @pytest.mark.parametrize("directory", [None, "/custom"])
