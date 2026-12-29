@@ -8,7 +8,7 @@ let statusLabels = {};
 // the first render; the frontend defines no Use or Status label of its own.
 const oracleValidationLabels = {executed: 'Oracle executed', verifier_executed: 'Verifier executed', skipped: 'Skipped'};
 const columns = [
-  ['display_name', 'Source'], ['tasks', 'Tasks'], ['examples', 'Retained examples'], ['filtration', 'Filtration'], ['use', 'Use'], ['method', 'Method'], ['quality', 'Quality'], ['result', 'Result'],
+  ['display_name', 'Source'], ['tasks', 'Tasks'], ['examples', 'Retained examples'], ['filtration', 'Filtration'], ['use', 'Use'], ['type', 'Type'], ['method', 'Method'], ['quality', 'Quality'], ['independent', 'Independent QC'], ['result', 'Result'],
   ['issue_rate', 'Issue rate'], ['contamination', 'Contamination'], ['overlap', 'Overlap'], ['backends', 'Backends'], ['grading', 'Grading'], ['grader_type', 'Grader'], ['area', 'Top curriculum area'], ['updated', 'Last updated'], ['evidence', 'Evidence'], ['difficulty', 'Difficulty'],
 ];
 // The identity and evidence columns stay visible whatever the rows say; the
@@ -32,6 +32,8 @@ function value(row, key) {
   if (key === 'examples') return row.filtration.example_count;
   if (key === 'filtration') return row.filtration.state;
   if (key === 'use') return AtlasDashboardMetrics.useOf(row);
+  if (key === 'type') return row.type;
+  if (key === 'independent') return row.independent_qc?.verdict;
   if (key === 'method') return (row.method_tags || ['RL']).join(' / ');
   if (key === 'quality') return qualityOrder[row.quality];
   if (key === 'result') return resultKey(row);
@@ -56,7 +58,10 @@ function statusChip(row) {
   return chip;
 }
 function shownByDefault(row) {
-  return row.quality !== 'QUICK' && row.result !== 'BAD' && row.status !== 'Excluded' && row.status !== 'Pending';
+  // A Datakit SFT source carries its registration receipt as Independent QC instead
+  // of a sampled assessment, so it is never hidden for lack of a QUICK grade.
+  const reviewed = row.type === 'SFT' || row.quality !== 'QUICK';
+  return reviewed && row.result !== 'BAD' && row.status !== 'Excluded' && row.status !== 'Pending';
 }
 function eligible(row) {
   // Excluded and Pending rows stay out of the default view; one Status-filter click brings each back.
@@ -68,6 +73,7 @@ function matchesFilters(row) {
   const search = $('search').value.trim().toLowerCase();
   if (state.origin !== 'all' && originOf(row) !== state.origin) return false;
   if ($('use').value !== 'all' && value(row, 'use') !== $('use').value) return false;
+  if ($('type').value !== 'all' && (row.type || '') !== $('type').value) return false;
   if ($('method').value !== 'all' && !(row.method_tags || ['rl']).includes($('method').value)) return false;
   if ($('status').value !== 'all' && statusOf(row) !== $('status').value) return false;
   if ($('grader').value !== 'all' && (row.grader_type || 'pending') !== $('grader').value) return false;
@@ -202,6 +208,21 @@ const cellBuilders = {
     } else {
       const gap = node('span', 'Unknown', 'muted'); gap.title = row.coverage?.unavailable_reason || 'No curriculum release covers this source'; cell.append(gap);
     }
+    return cell;
+  },
+  type(row) {
+    return node('td', row.type || '—');
+  },
+  independent(row) {
+    const cell = node('td');
+    const qc = row.independent_qc;
+    if (!qc) return node('td', '—', 'muted');
+    const chip = node('span', resultLabels[qc.verdict] ?? qc.verdict, `chip quality-${resultClasses[qc.verdict] ?? 'unassessed'}`);
+    chip.title = qc.method || '';
+    const subtitle = qc.admitted === null || qc.admitted === undefined
+      ? `${number.format(qc.reviewed)} reviewed`
+      : `${number.format(qc.admitted)} of ${number.format(qc.reviewed)} reviewed`;
+    cell.append(chip, node('span', subtitle, 'source-subtitle'));
     return cell;
   },
   updated(row) {
@@ -480,7 +501,7 @@ async function load() {
 }
 function viewUrl() {
   const params = new URLSearchParams();
-  for (const id of ['search', 'status', 'use', 'method', 'quality', 'result', 'grader', 'difficulty-model']) {
+  for (const id of ['search', 'status', 'use', 'type', 'method', 'quality', 'result', 'grader', 'difficulty-model']) {
     const item = $(id).value.trim();
     if (item && item !== 'all') params.set(id, item);
   }
@@ -497,7 +518,7 @@ function viewUrl() {
 function readLocation() {
   const params = new URLSearchParams(location.hash.slice(1));
   $('filters').reset(); $('search').value = params.get('search') || '';
-  for (const id of ['status', 'use', 'method', 'quality', 'result', 'grader']) if (params.has(id)) $(id).value = params.get(id);
+  for (const id of ['status', 'use', 'type', 'method', 'quality', 'result', 'grader']) if (params.has(id)) $(id).value = params.get(id);
   if (AtlasDifficulty.solvers.includes(params.get('difficulty-model'))) $('difficulty-model').value = params.get('difficulty-model');
   $('show-all').checked = params.get('all') === '1';
   expandedGroups.clear();
@@ -516,7 +537,7 @@ function update(replace = false) {
   history[replace ? 'replaceState' : 'pushState'](null, '', viewUrl());
   render();
 }
-for (const id of ['status', 'use', 'method', 'quality', 'result', 'grader']) $(id).addEventListener('change', () => update());
+for (const id of ['status', 'use', 'type', 'method', 'quality', 'result', 'grader']) $(id).addEventListener('change', () => update());
 $('origin').addEventListener('change', () => { state.origin = $('origin').value; update(); });
 $('difficulty-model').addEventListener('change', () => {
   state.sort = $('difficulty-model').value === 'all' ? 'display_name' : 'difficulty';

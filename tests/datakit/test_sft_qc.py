@@ -33,7 +33,7 @@ from marin.datakit.sft_qc import (
 from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes.grade_judge import JudgeConnection
 
-PINNED_SPEC_ID = "1252a38403fd6434122239672b74d42fe9a74e89a2873e1fc2d2a48f085891b7"
+PINNED_SPEC_ID = "e99f1ad2864f42a2f8c225a6deeb5fce007a776f15b24faf74e0173a499c6527"
 """The reviewer id this template hashes to; editing the rubric must mint a new one."""
 
 

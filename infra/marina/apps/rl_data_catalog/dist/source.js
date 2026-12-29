@@ -243,6 +243,33 @@ function render(data, sourceId, auxiliary) {
     ['Judge spec id', d.independent_qc.reviewer?.spec_id], ['Method', d.independent_qc.method], ['Reviewed', d.independent_qc.reviewed],
     ['Evidence', d.independent_qc.evidence_url && pointer(d.independent_qc.evidence_url, 'Release manifest ↗')],
   ] : [], 'Quality control recorded by the pinned release. The reviewer is a JudgeSpec defined in the codebase, linked to its entry in Getting started. Every non-good reviewed task carries its own finding with a reviewer note; a record without them is refused by the writer and the release gate. Complete content-review coverage is shown separately from execution qualification. QC never rejects a source.'));
+  const sft = d.sft_registration, sftMixing = sft?.mixing_stats, sftScan = sft?.pii_scan, sftQc = sft?.qc, sftPanel = sft?.curriculum_sample;
+  const percent = share => `${(100 * share).toFixed(1)}%`;
+  if (d.type === 'SFT') sections.push(card('Datakit SFT registration', sft ? [
+    ['Receipt status', sft.status],
+    ['Chat rows', number.format(sft.chat_rows)], ['Training conversations', number.format(sft.training_rows)],
+    ['Training tokens', number.format(sft.training_tokens)], ['Supervised tokens', number.format(sft.supervised_tokens)],
+    ['Decontaminated drops', number.format(sft.dropped_rows)], ['Duplicate drops', number.format(sft.duplicate_dropped_rows)],
+    ['License', d.sft_license],
+    ['License review', d.sft_license_review && (d.sft_license_review.admitted ? 'Admitted' : `Blocked: ${(d.sft_license_review.claims || []).map(claim => claim.reason).join(', ')}`)],
+    ['Mixing turns per conversation', sftMixing && `mean ${sftMixing.turns_per_conversation.mean.toFixed(2)}, p50 ${sftMixing.turns_per_conversation.p50}, p90 ${sftMixing.turns_per_conversation.p90}`],
+    ['Mixing tokens p50 / p90 / p99', sftMixing && `${number.format(sftMixing.token_length_distribution.p50)} / ${number.format(sftMixing.token_length_distribution.p90)} / ${number.format(sftMixing.token_length_distribution.p99)}`],
+    ['Conversations over 32k / 65k tokens', sftMixing && `${percent(sftMixing.token_length_distribution.share_over_32k)} / ${percent(sftMixing.token_length_distribution.share_over_65k)}`],
+    ['Language mix', sftMixing && Object.entries(sftMixing.language_id_mix).map(([language, share]) => `${language} ${percent(share)}`)],
+    ['Supervised token share', sftMixing && percent(sftMixing.supervised_token_share)],
+    ['Curriculum panel', sftPanel && `${number.format(sftPanel.sample_size)} of ${number.format(sftPanel.population_size)} conversations, seed ${sftPanel.seed}`],
+    ['Content review', sftQc && `${sftQc.verdict}: ${number.format(sftQc.reviewed)} of ${number.format(sftQc.sample_size)} reviewed, ${number.format(sftQc.issue_count)} with a finding`],
+    ['Content reviewer', sftQc && `${sftQc.judge_model} (${sftQc.judge_spec_id})`],
+    ['Content findings', sftQc?.findings?.length ? list(sftQc.findings.map(finding => `${finding.conversation_id}: ${finding.verdict} — ${finding.note}`)) : null],
+    ['PII and credential scan', sftScan && `${number.format(sftScan.sample_size)} conversations scanned, ${number.format(sftScan.hits.length)} findings${Object.keys(sftScan.kind_counts || {}).length ? ` (${Object.entries(sftScan.kind_counts).map(([kind, count]) => `${kind} ${count}`).join(', ')})` : ''}`],
+    ['PII findings', sftScan?.hits?.length ? list(sftScan.hits.map(hit => `${hit.kind} in ${hit.conversation_id} message ${hit.message_index}`)) : null],
+    ['Stage receipts', list(Object.entries(sft.stages || {}).map(([stage, reference]) => { const span = node('span'); span.append(`${stage}: `, pointer(reference.uri)); return span; }))],
+    ['Training output', sft.output_manifest && pointer(sft.output_manifest.uri)],
+  ] : [], 'A Datakit SFT source is admitted by its registration receipt: the measured conversation population, the deterministic PII findings, the pinned content review and the seeded curriculum panel. A finding never blocks the source.'));
+  if (d.type === 'SFT' && d.exclusion_claims?.length) sections.push(card('Exclusion claims', d.exclusion_claims.flatMap(claim => [
+    [`Reason (${claim.reason})`, claim.reason], ['Finding', claim.evidence?.message],
+    ['Evidence', claim.evidence?.uri && pointer(claim.evidence.uri, 'Pinned upstream evidence ↗')],
+  ]), 'The Datakit SFT source review excluded this candidate before registration. Each claim states the typed reason and the pinned evidence it was made on.'));
   sections.push(card('Converted examples', d.converted_examples ? [
     ['TaskSpecs', number.format(d.converted_examples.count)], ['Input revision', d.converted_examples.source_revision],
     ['Converter revision', d.converted_examples.converter_revision], ['Conversion basis', d.converted_examples.converter_version],

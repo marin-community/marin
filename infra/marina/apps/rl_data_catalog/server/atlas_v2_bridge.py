@@ -19,6 +19,7 @@ from ._qc_contract_compat import (
     require_qc_judge_spec,
 )
 from .quality import SAMPLE_MAX_MISSING_FRACTION
+from .sft_ledger import ADMITTED_REASON, EXCLUDED_REASON, sft_source_response, sft_source_row
 
 ATLAS_V2_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS atlas_v2_source_registry (
@@ -225,7 +226,7 @@ def _v2_load_sources_by_id(connection: Connection, load_id: str) -> dict[str, di
         SELECT source_id, status, exclusion_reason, replacement_source_id,
                duplicate_group_id, parent_source_id, overlap_fraction, relation,
                final_tasks_uri, final_tasks_sha256, final_task_count, receipts_json, drift_json,
-               intended_use, declared_tags_json
+               intended_use, declared_tags_json, declaration
         FROM atlas_v2_load_sources
         WHERE load_id = :load_id
         ORDER BY source_id ASC
@@ -315,6 +316,12 @@ def _parse_json_obj(raw: Any) -> dict[str, Any]:
         except ValueError:
             return {}
     return {}
+
+
+def _declaration_object(raw: Any) -> dict[str, Any] | None:
+    """The served declaration a frozen load row carries, when it carries one."""
+    parsed = _parse_json_obj(raw)
+    return parsed or None
 
 
 def _iso_timestamp(value: Any) -> str:
@@ -957,6 +964,13 @@ def v2_source_response(
     v2 = by_id.get(source_id)
     if v2 is None:
         return None
+    declaration = _declaration_object(v2.get("declaration"))
+    if declaration is not None:
+        return sft_source_response(
+            declaration,
+            v2_load,
+            reason=EXCLUDED_REASON if str(v2["status"]) == "Excluded" else ADMITTED_REASON,
+        )
     receipts_by_src = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
     dup_groups = _v2_duplicate_groups(connection)
     synth = _synthesize_usable_v2_source(
@@ -1464,7 +1478,11 @@ def overlay_v2_sources_payload(
     for sid, v2 in by_id.items():
         if sid in seen_ids or str(v2["status"]) not in _USABLE_STATUS_VALUES:
             continue
-        row = _synthesize_usable_v2_source(sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid))
+        declaration = _declaration_object(v2.get("declaration"))
+        if declaration is not None:
+            row = sft_source_row(declaration, v2_load)
+        else:
+            row = _synthesize_usable_v2_source(sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid))
         if sid in dup_groups:
             row["duplicate_group"] = dup_groups[sid]
         patched_sources.append(row)

@@ -47,7 +47,7 @@ from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 from verifyit.spec import RUBRIC_LABELS, JudgePromptFormat, JudgeSamplingParams, JudgeSpec
 
-SFT_QC_JUDGE_MODEL = "zai-org/GLM-5.3"
+SFT_QC_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 """The served reviewer this rubric is pinned to; the endpoint is the caller's."""
 
 SFT_QC_NOTE_CHARACTERS = 400

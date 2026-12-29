@@ -157,6 +157,14 @@ The same receipt states the content-QC review, its deterministic PII findings an
 the seeded curriculum panel, so neither has to be re-measured to read the source
 ([SFT content QC](../references/rl-data-atlas.md#sft-content-qc-and-pii-findings)).
 
+Re-measure a completed registration rather than re-registering it: run
+`python -m experiments.datakit.refresh_sft_inventory --mode refresh --source <registry source>`
+beside the bucket. It re-runs the audit over the receipt's pinned stages, records
+the mixing summary, the PII scan, the curriculum panel and the pinned content-QC
+review on the receipt, and archives the refreshed receipt under the release's
+scratch prefix. `--mode inventory` then projects the whole decision registry into
+the Atlas rows the load freezes.
+
 `SFT_EXCLUSIONS` records a candidate the review rejected instead: its name,
 upstream repository, the pinned revision when the review established one, one
 typed `ExclusionReason`, and the finding at the pin. Its evidence link is the

@@ -77,6 +77,7 @@ from .review_content import task_request_evidence
 from .reviews import register_review_routes
 from .rollouts import register_rollout_routes
 from .sealed_difficulty import sealed_difficulty_records, sealed_difficulty_summary
+from .sft_ledger import sft_status_rows
 from .source_areas import materialize_source_areas
 from .source_counts import SourceCountEvidence
 from .source_identity import canonical_source_id, original_source_id
@@ -153,6 +154,8 @@ TABLE_SOURCE_FIELDS = frozenset(
         "partial_overlaps",
         "duplicate_group",
         "assessment",
+        "type",
+        "independent_qc",
     }
 )
 
@@ -804,6 +807,7 @@ def create_api(services: AppletServices) -> FastAPI:
             counts_out = inventory["counts"]
             if v2_load is not None:
                 records = overlay_v2_source_statuses(connection, v2_load, records)
+                records = [*records, *sft_status_rows(connection, v2_load)]
                 counts_out = v2_status_counts(v2_load)
         return {
             "sources": records,
@@ -1355,6 +1359,11 @@ def create_api(services: AppletServices) -> FastAPI:
                     if v2_load is not None:
                         v2_source = v2_source_response(connection, v2_load, source_id)
                         if v2_source is not None:
+                            metadata = loaded_catalog(connection)
+                            v2_source.setdefault(
+                                "catalog",
+                                {"root": metadata["catalog_root"], "snapshot_id": metadata["snapshot_id"]},
+                            )
                             return v2_source
                 raise
             counts = selected_count_evidence(connection, source["load_id"])

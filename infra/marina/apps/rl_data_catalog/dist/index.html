@@ -14,7 +14,7 @@
     <div class="hero-copy">
       <p class="eyebrow">POST-TRAINING / DATA INVENTORY</p>
       <h1 class="hero-title">RL Data Atlas<span>.</span></h1>
-      <p class="intro">Every RL task source Marin has declared, with its curation status and admission evidence. <a href="guide.html">Read the guide</a>.</p>
+      <p class="intro">Every RL task source and Datakit SFT source Marin has declared, with its curation status and admission evidence. <a href="guide.html">Read the guide</a>.</p>
     </div>
     <div class="hero-actions"><button id="export" class="secondary">Export CSV</button></div>
   </section>
@@ -48,6 +48,7 @@
       <label>Status<select id="status" aria-label="Status"><option value="all">All</option></select></label>
       <label>Origin<select id="origin" aria-label="Origin"><option value="all">All</option></select></label>
       <label>Use<select id="use" aria-label="Use"><option value="all">All</option><option value="train">Training</option><option value="eval">Evaluation</option></select></label>
+      <label>Type<select id="type" aria-label="Type"><option value="all">All</option><option value="SFT">SFT</option><option value="RLVR">RLVR</option><option value="Agentic">Agentic</option><option value="Alignment">Alignment</option><option value="eval">Evaluation</option></select></label>
       <label data-secondary>Method<select id="method" aria-label="Method"><option value="all">All</option><option value="RL">RL</option><option value="SFT-viable">SFT-viable</option></select></label>
       <label data-secondary>Quality<select id="quality" aria-label="Quality"><option value="all">All</option><option value="FULL">FULL</option><option value="SAMPLE">SAMPLE</option><option value="QUICK">QUICK</option></select></label>
       <label data-secondary>Result<select id="result" aria-label="Result"><option value="all">All</option><option value="GOOD">Good</option><option value="SOME_ISSUES">Some issues</option><option value="BAD">Bad</option><option value="UNKNOWN">Unknown</option><option value="none">Not assessed</option></select></label>

@@ -32,7 +32,13 @@ from finestore.rl.curation import (
     source_identifier,
     source_title,
 )
-from finestore.rl.status_taxonomy import REASON_EXPLANATIONS, ExclusionClaim, ExclusionReason, SourceStatus
+from finestore.rl.status_taxonomy import (
+    ExclusionClaim,
+    ExclusionEvidence,
+    ExclusionEvidenceKind,
+    ExclusionReason,
+    SourceStatus,
+)
 from finestore.sft import SftPreparationReceipt
 from marin.datakit.sft_license import (
     SftLicenseDecision,
@@ -49,7 +55,7 @@ from marin.datakit.sft_sources import (
     excluded_sft_sources,
     registered_source_pin,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 FILER_HOST = "https://filer.marina.oa.dev"
 """Marina storage browser; a Filer link opens a pinned receipt from the source details."""
@@ -88,17 +94,6 @@ def independent_sft_qc(receipt: SftPreparationReceipt, registration: SftRegistra
     )
 
 
-class SftExclusionClaim(BaseModel):
-    """One typed exclusion claim with its finding and pinned evidence."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    reason: ExclusionReason
-    label: str
-    detail: str
-    evidence_url: str
-
-
 class SftSourceDeclaration(SourceDeclaration):
     """A source declaration carrying the Datakit SFT decision it publishes."""
 
@@ -106,7 +101,7 @@ class SftSourceDeclaration(SourceDeclaration):
     sft_license: str | None = None
     sft_registration: SftPreparationReceipt | None = None
     sft_license_review: SftLicenseReview | None = None
-    exclusion_claims: list[SftExclusionClaim] = Field(default_factory=list)
+    exclusion_claims: list[ExclusionClaim] = Field(default_factory=list)
 
 
 def filer_url(uri: str) -> str:
@@ -114,21 +109,23 @@ def filer_url(uri: str) -> str:
     return f"{FILER_HOST}/#{quote(uri, safe='')}"
 
 
-def claim_row(reason: ExclusionReason, detail: str, evidence_url: str) -> SftExclusionClaim:
-    """Project one exclusion claim into its Atlas row form, with its canonical label."""
-    return SftExclusionClaim(
+def claim_row(reason: ExclusionReason, detail: str, evidence_url: str) -> ExclusionClaim:
+    """Project one exclusion claim with its finding and the pinned page the finding was made on."""
+    return ExclusionClaim(
         reason=reason,
-        label=REASON_EXPLANATIONS[reason].label,
-        detail=detail,
-        evidence_url=evidence_url,
+        evidence=ExclusionEvidence(
+            kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+            message=detail,
+            uri=evidence_url,
+        ),
     )
 
 
-def review_claim_row(claim: ExclusionClaim) -> SftExclusionClaim:
-    """Project a license review's claim, which always records the location it was made on."""
+def review_claim_row(claim: ExclusionClaim) -> ExclusionClaim:
+    """Keep a license review's claim, which always records the location it was made on."""
     if claim.evidence.uri is None:
         raise ValueError("A published exclusion claim records its evidence location")
-    return claim_row(claim.reason, claim.evidence.message, claim.evidence.uri)
+    return claim
 
 
 def read_sft_receipts(
@@ -185,7 +182,7 @@ def sft_declaration(
     notes: str,
     intended_use: SourceUse,
     daytona_safety: DaytonaSafety,
-    claims: list[SftExclusionClaim] | None = None,
+    claims: list[ExclusionClaim] | None = None,
     independent_qc: IndependentQC | None = None,
     sft_license: str | None = None,
     receipt: SftPreparationReceipt | None = None,
@@ -257,7 +254,7 @@ def _excluded_source(
     repository: str,
     revision: str | None,
     notes: str,
-    claims: list[SftExclusionClaim],
+    claims: list[ExclusionClaim],
     intended_use: SourceUse,
     sft_license: str | None = None,
     review: SftLicenseReview | None = None,

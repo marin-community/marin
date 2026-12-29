@@ -290,7 +290,11 @@ registration receipt, and their **Use** is Training.
   abbreviation, so the row never publishes a pin the review did not establish.
 
 Both kinds appear in **By source**, and the Type and Status filters select `SFT`
-and `Excluded` directly. Registering or dropping an SFT source reaches Atlas
+and `Excluded` directly. A Datakit SFT source has no catalog row, so its
+declaration is frozen with the release that published it: the load carries the
+receipt-backed declaration, the load's counters include the decisions, and the
+source detail page reads the registration, mixing, PII and content-QC records
+from that frozen evidence. Registering or dropping an SFT source reaches Atlas
 without a curation campaign, so a new decision appears after the next
 [Atlas update](#updating-atlas).
 

@@ -22,16 +22,19 @@ from marin.datakit.decon import (
     decon_scan_step,
     decon_score_step,
 )
+from marin.datakit.sft_qc import SftQcJudge
 from marin.datakit.sft_registration import (
     TRAINING_MANIFEST_FILENAME,
     PreparedSftData,
     SftEvalRequirement,
+    SftFileManifest,
     SftPreparationInput,
     SftRegistrationPlan,
     pin_file,
     prepare_sft_training,
     qualification_implementation_sha256,
     qualify_sft_variant,
+    read_pinned,
 )
 from marin.datakit.sft_sources import DatakitChatSource, all_sft_sources
 from marin.execution.artifact import RECORD_FILENAME, read_record
@@ -54,6 +57,9 @@ from experiments.datakit.decontam.required_binding import required_eval_binding
 from experiments.datakit.reference_pipeline import DEFAULT_SCALE, require_prebuilt_inputs, select_sources
 
 _SCORE_WORKERS = {"gpu": GPU_SCORE_WORKERS, "cpu": CPU_SCORE_WORKERS}
+
+SFT_PIN_PREFIX = "s3://marin-us-east-02a/marin/datakit/sft-pins/"
+"""Where the registration lanes pinned the shared tokenizer manifest and chat template."""
 
 
 class SftRegistrationRequest(SftRecord):
@@ -142,6 +148,68 @@ def _register(
 def prepared_keys_step(keys_path: str) -> StepSpec:
     """Reference a pre-built ``DeconKeys`` directory as a step the pipeline reads without rebuilding."""
     return StepSpec(name="datakit/decontam/_keys", override_output_path=keys_path)
+
+
+def chat_template_reference(receipt: SftPreparationReceipt) -> SftEvidenceReference:
+    """The pinned chat template a receipt measured.
+
+    A registration request pins the template separately from the tokenizer files,
+    and the receipt records only its digest. The template is the Marin chat
+    template the registration lanes pinned beside the tokenizer, whose directory
+    is named by the first twelve digits of that digest; the reference keeps the
+    recorded digest, so reading it verifies the bytes the receipt measured.
+    """
+    manifest = SftFileManifest.model_validate_json(read_pinned(receipt.tokenizer))
+    for reference in manifest.files:
+        if reference.sha256 == receipt.chat_template_sha256:
+            return reference
+    pinned = f"{SFT_PIN_PREFIX}marin-chat-template-{receipt.chat_template_sha256[:12]}/chat_template.jinja"
+    if not StoragePath(pinned).exists():
+        raise ValueError(f"The chat template a receipt measured is not pinned: {pinned}")
+    reference = SftEvidenceReference(uri=pinned, sha256=receipt.chat_template_sha256)
+    read_pinned(reference)
+    return reference
+
+
+def registration_plan_from_receipt(receipt: SftPreparationReceipt) -> SftRegistrationPlan:
+    """Rebuild the pinned inputs of a completed registration from its own receipt.
+
+    Everything the audit reads is recorded: the variant identity, every stage and
+    stage-file pin, the prepared output and the tokenizer. The eval requirements
+    are re-derived from the current binding, so the audit's own receipt comparison
+    refuses a reconstruction that no longer states the same eval policy.
+    """
+    filtering_record = read_record(str(StoragePath(receipt.stages[SftStage.FILTER].uri).parent))
+    if filtering_record is None:
+        raise ValueError("The receipt's FILTER stage record is missing")
+    filtering = PreparedSftData.model_validate(filtering_record.result)
+    return SftRegistrationPlan(
+        input=receipt.input,
+        registry_source=receipt.registry_source,
+        input_manifest=filtering.input_manifest,
+        stages=receipt.stages,
+        stage_files=receipt.stage_files,
+        evals=required_sft_evals(),
+        output_manifest=receipt.output_manifest,
+        tokenizer=receipt.tokenizer,
+        chat_template=chat_template_reference(receipt),
+    )
+
+
+def refresh_sft_receipt(
+    receipt_uri: str, *, qc_judge: SftQcJudge | None, output_uri: str | None = None
+) -> SftPreparationReceipt:
+    """Re-measure a completed registration, refreshing its content panels.
+
+    The audit re-reads every pinned stage and re-encodes the retained
+    conversations, so the mixing summary, the deterministic PII scan, the seeded
+    curriculum panel and (when a reviewer is supplied) the content-QC record
+    describe the same population the receipt already certified. The previous
+    receipt at the destination refuses any difference in evidence.
+    """
+    receipt = SftPreparationReceipt.model_validate_json(StoragePath(receipt_uri).read_bytes())
+    plan = registration_plan_from_receipt(receipt)
+    return qualify_sft_variant(plan, output_uri or receipt_uri, qc_judge=qc_judge)
 
 
 def registration_step(

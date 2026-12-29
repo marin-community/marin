@@ -82,6 +82,25 @@ check('tiles, charts, status bar and history reconcile', () => {
   assert.deepEqual(metrics.reconcile(fixture()), []);
 });
 
+check('a Datakit SFT source counts as Available without committing RL tasks', () => {
+  const payload = fixture();
+  payload.sources.push({
+    id: 'Datakit:org/sft-set', display_name: 'SFT set', origin: 'Datakit', status: 'Available',
+    type: 'SFT', intended_use: 'train', task_count: null, parent_source_id: null, duplicate_group: null,
+    independent_qc: {verdict: 'GOOD', reviewed: 100, admitted: 5000},
+  });
+  payload.sources.push({
+    id: 'Datakit:org/excluded-set', display_name: 'Excluded set', origin: 'Datakit', status: 'Excluded',
+    type: 'SFT', intended_use: 'train', task_count: null, parent_source_id: null, duplicate_group: null,
+  });
+  payload.counts = {...payload.counts, Available: 4, Excluded: 1};
+  payload.history = {basis: 'atlas_v2_loads', releases: [{available_sources: 4, total_tasks: 175}]};
+  assert.equal(metrics.tileValues(payload).sourcesAvailable, 4);
+  assert.equal(metrics.tileValues(payload).tasksAvailable, 175);
+  assert.equal(metrics.tileValues(payload).sourcesExcluded, 1);
+  assert.deepEqual(metrics.reconcile(payload), []);
+});
+
 check('Status tab Available bar equals the tile', () => {
   const payload = fixture();
   assert.equal(metrics.statusCounts(payload).Available, metrics.tileValues(payload).sourcesAvailable);
