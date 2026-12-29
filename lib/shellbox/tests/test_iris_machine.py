@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -751,6 +752,10 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path: Path) -> None:
     (tmp_path / "proc/1").mkdir()
     (tmp_path / "proc/1/stat").write_text(f"1 (init) {stat_fields}\n")
     inodes = {name: (tmp_path / name).stat().st_ino for name in ("tmp", "workspace", "tests", "app")}
+    nested = tmp_path / "workspace/nested"
+    nested.mkdir()
+    nested.chmod(0o750)
+    pristine_modes = {path: stat.S_IMODE(path.stat().st_mode) for path in (tmp_path / "workspace", nested)}
     runtime = tmp_path / "tmp/.shellbox-state"
     runtime.write_text("keep")
     baseline_file = tmp_path / "baseline file\nwith newline"
@@ -762,8 +767,11 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path: Path) -> None:
     async def scenario() -> None:
         try:
             assert await machine.reset()
+            assert {path: stat.S_IMODE(path.stat().st_mode) for path in pristine_modes} == pristine_modes
             for name in inodes:
                 (tmp_path / name / "residue").write_text("old candidate")
+            for path in pristine_modes:
+                path.chmod(0o2770)
             new_file.write_text("old candidate")
             child = subprocess.Popen(("sleep", "60"))
             proc_stat = tmp_path / "proc" / str(child.pid) / "stat"
@@ -786,6 +794,7 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path: Path) -> None:
                 assert not new_file.exists()
                 assert baseline_file.read_text() == "keep"
                 assert (tmp_path / "workspace/nested").is_dir()
+                assert {path: stat.S_IMODE(path.stat().st_mode) for path in pristine_modes} == pristine_modes
                 assert runtime.read_text() == "keep"
                 assert not job.cancelled
         finally:
