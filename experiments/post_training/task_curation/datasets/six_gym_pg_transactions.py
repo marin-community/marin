@@ -5,9 +5,15 @@
 
 The vendored evaluator commits after every statement it executes, so the setup DDL a task declares
 would outlive the grading run and the next run would fail on ``relation ... already exists``. This
-module keeps the run's statements visible to each other while leaving the database exactly as it was:
+module keeps the run's statements visible to each other while leaving the database as it found it:
 the connection's commits release a savepoint inside one open transaction instead of ending it, and
 the evaluation closes that transaction with a rollback.
+
+PostgreSQL refuses to use an enum value that the same transaction added (SQLSTATE 55P04), which
+some tasks' setup SQL does (``ALTER TYPE ... ADD VALUE``) before a query that filters on it. The
+guard answers that one rule by committing the open transaction and retrying the statement: the
+setup SQL becomes durable for the rest of this run, and the pre-run template restore and the
+evaluator's own reset at the end keep it from reaching any other run.
 
 The guard wraps the evaluator's own connection rather than cloning the database template per run:
 the evaluator already resets its database from the task's template when it finishes, and a second
@@ -22,6 +28,8 @@ from typing import Any, Protocol
 QUERY_FUNCTION = "perform_query_on_postgresql_databases"
 CLOSE_FUNCTION = "close_postgresql_connection"
 SAVEPOINT = "six_gym_pg_rollback_only"
+UNSAFE_NEW_ENUM_VALUE = "55P04"
+"""PostgreSQL's SQLSTATE for using an enum value added by the open transaction."""
 
 
 class Connection(Protocol):
@@ -58,6 +66,11 @@ class RollbackOnlyConnection:
 
     def rollback(self) -> None:
         self._execute(f"ROLLBACK TO SAVEPOINT {SAVEPOINT}")
+        self._execute(f"SAVEPOINT {SAVEPOINT}")
+
+    def commit_transaction(self) -> None:
+        """Commit the enclosing transaction and open a fresh one, for DDL that PostgreSQL cannot use in place."""
+        self._connection.commit()
         self._execute(f"SAVEPOINT {SAVEPOINT}")
 
     def cursor(self) -> Any:
@@ -97,7 +110,13 @@ def rollback_only_transactions(postgresql: ModuleType, *importing_modules: Modul
 
     def staged_query(query: str, db_name: str, conn: Connection | None = None) -> tuple[Any, RollbackOnlyConnection]:
         guard = conn if isinstance(conn, RollbackOnlyConnection) else guard_for(db_name)
-        result, _ = original_query(query, db_name, conn=guard)
+        try:
+            result, _ = original_query(query, db_name, conn=guard)
+        except Exception as error:
+            if getattr(error, "pgcode", None) != UNSAFE_NEW_ENUM_VALUE:
+                raise
+            guard.commit_transaction()
+            result, _ = original_query(query, db_name, conn=guard)
         return result, guard
 
     def staged_close(db_name: str, conn: Connection | None = None) -> None:

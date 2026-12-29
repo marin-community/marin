@@ -181,6 +181,35 @@ def test_evaluation_statements_run_on_one_guarded_connection_and_are_rolled_back
     assert evaluator.close_postgresql_connection is original_close
 
 
+def test_an_enum_value_added_by_the_open_transaction_commits_and_retries():
+    connection = FakeConnection()
+    postgresql, evaluator = _fake_vendored_modules(connection)
+    calls: list[str] = []
+
+    class UnsafeNewEnumValue(Exception):
+        pgcode = six_gym_pg_transactions.UNSAFE_NEW_ENUM_VALUE
+
+    def flaky(query: str, db_name: str, conn=None):
+        calls.append(query)
+        if len(calls) == 1:
+            conn.cursor().execute(query)
+            raise UnsafeNewEnumValue("unsafe use of new value")
+        conn.cursor().execute(query)
+        conn.commit()
+        return ["row"], conn
+
+    postgresql.perform_query_on_postgresql_databases = flaky
+    evaluator.perform_query_on_postgresql_databases = flaky
+    with rollback_only_transactions(postgresql, evaluator):
+        rows, _ = evaluator.perform_query_on_postgresql_databases("SELECT season FROM games", "olympics")
+    assert rows == ["row"]
+    assert calls == ["SELECT season FROM games", "SELECT season FROM games"]
+    assert connection.commits == 1
+    savepoint = six_gym_pg_transactions.SAVEPOINT
+    assert connection.executed.count(f"SAVEPOINT {savepoint}") == 3
+    assert f"RELEASE SAVEPOINT {savepoint}" in connection.executed
+
+
 def test_open_guarded_connections_are_discarded_when_the_block_raises():
     connection = FakeConnection()
     postgresql, evaluator = _fake_vendored_modules(connection)
