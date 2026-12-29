@@ -7,8 +7,10 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS atlas_loads (
     load_id TEXT PRIMARY KEY, catalog_root TEXT NOT NULL,
     snapshot_id TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL,
+    sft_inventory_sha256 TEXT,
     loaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE atlas_loads ADD COLUMN IF NOT EXISTS sft_inventory_sha256 TEXT;
 CREATE TABLE IF NOT EXISTS atlas_current (
     name TEXT PRIMARY KEY, load_id TEXT
 );

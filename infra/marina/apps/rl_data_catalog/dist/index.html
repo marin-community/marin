@@ -18,6 +18,8 @@
     <label class="search-control"><span>Find a source</span><input id="search" type="search" placeholder="Search names, datasets, or tags…" aria-label="Search sources"></label>
     <label><span>Catalog</span><select id="origin"><option value="all">All catalogs</option></select></label>
     <label><span>Use</span><select id="use"><option value="all">All uses</option><option value="train">Training</option><option value="eval">Evaluation</option><option value="unprocessed">Not processed</option></select></label>
+    <label><span>Type</span><select id="type"><option value="all">All types</option><option value="SFT">SFT</option><option value="RLVR">RLVR</option><option value="Agentic">Agentic</option><option value="Alignment">Alignment</option><option value="eval">Evaluation</option></select></label>
+    <label><span>Status</span><select id="status"><option value="all">All statuses</option><option value="Available">Available</option><option value="Excluded">Excluded</option><option value="Deprecated">Deprecated</option><option value="Inventory">Inventory</option></select></label>
     <label><span>Quality</span><select id="quality"><option value="all">All quality</option><option value="good">Good</option><option value="some_issues">Some issues</option><option value="bad">Bad</option><option value="unknown">Unknown</option><option value="unassessed">Not assessed</option></select></label>
     <button id="clear-filters" class="text-button" type="button">Clear filters</button>
   </form>
@@ -28,7 +30,7 @@
     </div>
     <footer class="table-footer"><span id="visible-count"></span><span>Open a source for details and evidence.</span></footer>
   </section>
-  <details class="data-notes"><summary>About examples and quality</summary><p>Examples are successfully converted tasks before curation admission. A dash means the source has no processed examples in this release. Quality is the current sampled assessment of retained tasks; older reviews are in the archive.</p><p id="snapshot-info"></p></details>
+  <details class="data-notes"><summary>About examples and quality</summary><p>Examples are successfully converted tasks before curation admission. A dash means the source has no processed examples in this release. Quality is the current sampled assessment of retained tasks; older reviews are in the archive.</p><p>Datakit SFT sources carry their registration receipt as independent QC and have no sampled RL assessment. Excluded SFT candidates carry a typed exclusion claim with its pinned evidence.</p><p id="snapshot-info"></p></details>
 </main>
 <dialog id="details" aria-labelledby="detail-name">
   <div class="drawer-header"><span>Source details</span><button id="close-details" class="close" aria-label="Close source details">×</button></div>

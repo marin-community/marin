@@ -117,6 +117,9 @@ class ExclusionReason(StrEnum):
     NO_SUPPORTED_BACKEND = "no-supported-backend"
     GRADER_JUDGE_UNAVAILABLE = "grader-judge-unavailable"
     INVALID_REFERENCE = "invalid-reference"
+    LICENSE_NOT_ESTABLISHED = "license-not-established"
+    PAYLOAD_FORMAT_UNSUPPORTED = "payload-format-unsupported"
+    PAYLOAD_NOT_FAITHFUL = "payload-not-faithful"
 
 
 class ReasonExplanation(BaseModel):
@@ -273,6 +276,21 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         label="Invalid reference",
         meaning="The population references an expected target that does not exist in its frozen sample.",
         clears="A faithfully repaired private remediation version whose references resolve.",
+    ),
+    ExclusionReason.LICENSE_NOT_ESTABLISHED: ReasonExplanation(
+        label="License not established",
+        meaning="The pinned license claim does not establish training rights for every payload row.",
+        clears="A recorded license or per-row grant that covers the payload at the pin.",
+    ),
+    ExclusionReason.PAYLOAD_FORMAT_UNSUPPORTED: ReasonExplanation(
+        label="Payload format unsupported",
+        meaning="The pinned payload's storage format cannot be read by the source's ingest contract.",
+        clears="A repinned payload in a format the ingest contract reads.",
+    ),
+    ExclusionReason.PAYLOAD_NOT_FAITHFUL: ReasonExplanation(
+        label="Payload not faithful",
+        meaning="The pinned payload does not faithfully carry the content the source declares.",
+        clears="A repinned payload that carries the declared content in recoverable form.",
     ),
 }
 

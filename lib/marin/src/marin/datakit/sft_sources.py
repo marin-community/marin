@@ -3,10 +3,16 @@
 
 """Canonical registry of Datakit sources that retain structured conversations."""
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
 from types import MappingProxyType
+from typing import Literal
+from urllib.parse import urlsplit
+
+from finestore.rl.curation import DeconReceiptStatus
+from finestore.rl.status_taxonomy import REASON_EXPLANATIONS, ExclusionReason
 
 from marin.datakit.chat_render import render_chat_step
 from marin.datakit.download.agenttrove import agenttrove_chat_normalize_steps
@@ -85,6 +91,351 @@ class DatakitChatSource:
     @property
     def normalize_steps(self) -> tuple[StepSpec, ...]:
         return (*self.chat_steps, self.rendered, self.normalized)
+
+
+SFT_RECEIPT_PREFIX = "s3://marin-us-east-02a/marin/datakit/sft-registration/"
+"""Prefix holding one immutable registration receipt per registered SFT source."""
+
+SFT_INTENDED_USE: Literal["train"] = "train"
+"""Datakit SFT sources are declared for supervised training use."""
+
+_FULL_REVISION = re.compile(r"[0-9a-f]{40}")
+
+
+@dataclass(frozen=True)
+class SftRegistration:
+    """One completed Datakit SFT registration that admits a source variant for training.
+
+    The receipt is the admission evidence: it binds the pinned revision to the
+    prepared training population, its tokenizer, chat template, eval manifests
+    and decontamination drops. ``training_tokens`` is the receipt's measured
+    count, independent of the rough mixture weight on ``DatakitChatSource``.
+    """
+
+    registry_source: str
+    hf_repo: str
+    revision: str
+    license: str
+    chat_rows: int
+    training_rows: int
+    training_tokens: int
+    status: DeconReceiptStatus
+    receipt_uri: str
+
+    @property
+    def dataset_url(self) -> str:
+        return f"https://huggingface.co/datasets/{self.hf_repo}/tree/{self.revision}"
+
+
+@dataclass(frozen=True)
+class ExcludedSftSource:
+    """An SFT candidate the source review excluded before registration.
+
+    The typed reason states the ruling; ``detail`` records the finding at the
+    pin and ``evidence_url`` points at the pinned upstream it was made on.
+    """
+
+    name: str
+    hf_repo: str
+    revision: str | None
+    exclusion_reason: ExclusionReason
+    detail: str
+    evidence_url: str
+    intended_use: Literal["train"] = SFT_INTENDED_USE
+
+
+# Registrations issued for the license-clean language-gap SFT sources of #13921.
+# Counts are the receipts' measured populations; the receipt URI is the
+# admission evidence for each pinned source.
+SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
+    {
+        registration.registry_source: registration
+        for registration in (
+            SftRegistration(
+                registry_source="strandset-rust",
+                hf_repo="Fortytwo-Network/Strandset-Rust-v1",
+                revision="0a8d223302712a2b34a6ad4ce1fd679031894b3d",
+                license="Apache-2.0",
+                chat_rows=190_156,
+                training_rows=190_156,
+                training_tokens=70_593_995,
+                status=DeconReceiptStatus.CLEAN,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}strandset-rust_682b3de7/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="ling-coder-sft-r-julia",
+                hf_repo="MnemicAI/Ling-Coder-SFT-English-Clean",
+                revision="b2ce7ec4a63f0ef3985793a0e62ecdaa0f1d158c",
+                license="Apache-2.0",
+                chat_rows=94_273,
+                training_rows=94_273,
+                training_tokens=73_951_406,
+                status=DeconReceiptStatus.CLEAN,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}ling-coder-sft-r-julia_d58074d8/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="codefeedback-filtered-instruction",
+                hf_repo="m-a-p/CodeFeedback-Filtered-Instruction",
+                revision="a08c213a9748c66c15d0225814be80a2e77adf4a",
+                license="Apache-2.0",
+                chat_rows=144_010,
+                training_rows=143_909,
+                training_tokens=77_060_093,
+                status=DeconReceiptStatus.REMEDIATED,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}codefeedback-filtered-instruction_091b0583/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="magicoder-oss-instruct",
+                hf_repo="ise-uiuc/Magicoder-OSS-Instruct-75K",
+                revision="5f839b1f368a76b161028bb9edff055db34022b2",
+                license="MIT",
+                chat_rows=75_197,
+                training_rows=75_197,
+                training_tokens=43_709_408,
+                status=DeconReceiptStatus.CLEAN,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}magicoder-oss-instruct_9e102b43/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="mceval-instruct",
+                hf_repo="Multilingual-Multimodal-NLP/McEval-Instruct",
+                revision="57bd46727e49ac3e2890218a146d35c2454a8496",
+                license="CC-BY-SA-4.0",
+                chat_rows=35_943,
+                training_rows=35_943,
+                training_tokens=31_486_693,
+                status=DeconReceiptStatus.CLEAN,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}mceval-instruct_db15e294/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="magicoder-oss-instruct-rust",
+                hf_repo="WrittenWithRust/Magicoder-OSS-Instruct-Rust-cleaned-3.9K",
+                revision="fb7d211e9fa56a03916b1b85b1b9dcebf47a9c12",
+                license="MIT",
+                chat_rows=3_909,
+                training_rows=3_909,
+                training_tokens=2_370_722,
+                status=DeconReceiptStatus.CLEAN,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}magicoder-oss-instruct-rust_296a4e06/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="rust-coder",
+                hf_repo="Convence/Rust-Coder",
+                revision="ca81dd669fbc5cb5814b860698727a27a3c08dd4",
+                license="Apache-2.0",
+                chat_rows=12_000,
+                training_rows=12_000,
+                training_tokens=1_870_639,
+                status=DeconReceiptStatus.CLEAN,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}rust-coder_028a21bb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="mceval-asm",
+                hf_repo="murodbek/mceval_asm",
+                revision="9e8d0e485f672cfab902a47f11c7c53950d6d40a",
+                license="CC-BY-SA-4.0",
+                chat_rows=799,
+                training_rows=799,
+                training_tokens=1_079_499,
+                status=DeconReceiptStatus.CLEAN,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}mceval-asm_ce35e19f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="csharp-code-review",
+                hf_repo="kdrapel/csharp-dotnet-reviewing-reasoning-traces",
+                revision="42719518ffd3de8023ba251c3317b216d17a5192",
+                license="Apache-2.0",
+                chat_rows=244,
+                training_rows=244,
+                training_tokens=538_396,
+                status=DeconReceiptStatus.CLEAN,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}csharp-code-review_186697cb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="sonar-dsp-instructions",
+                hf_repo="ALEXJMATHEW/adaption-sonar-dsp-instructions",
+                revision="d92c5f558957f70eac117da541c3fbd4f57bafce",
+                license="MIT",
+                chat_rows=260,
+                training_rows=260,
+                training_tokens=1_113_438,
+                status=DeconReceiptStatus.CLEAN,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}sonar-dsp-instructions_0841b410/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="matlab-questions-answers",
+                hf_repo="EmAllen-TW/MatLab-Questions-Answers",
+                revision="178572f1cbcbb4d6c20789ec377956fb366c7064",
+                license="Apache-2.0",
+                chat_rows=139,
+                training_rows=139,
+                training_tokens=11_708,
+                status=DeconReceiptStatus.CLEAN,
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}matlab-questions-answers_17f87f26/receipt.json",
+            ),
+        )
+    }
+)
+
+# Candidates the language-gap review rejected before registration (#13921). Two
+# of them were only reviewed at a short commit abbreviation; their ``revision``
+# stays None rather than publishing a pin the review never established.
+SFT_EXCLUSIONS: Mapping[str, ExcludedSftSource] = MappingProxyType(
+    {
+        excluded.name: excluded
+        for excluded in (
+            ExcludedSftSource(
+                name="smcleod/golang-coder",
+                hf_repo="smcleod/golang-coder",
+                revision="2269d63809631ea98609ecfb242d2671336bc4c1",
+                exclusion_reason=ExclusionReason.LICENSE_NOT_ESTABLISHED,
+                detail=(
+                    "The pinned MIT card covers an aggregate that includes "
+                    "google/code_x_glue_ct_code_to_text (C-UDA) rows, and no per-row license is recorded."
+                ),
+                evidence_url=(
+                    "https://huggingface.co/datasets/smcleod/golang-coder"
+                    "/tree/2269d63809631ea98609ecfb242d2671336bc4c1"
+                ),
+            ),
+            ExcludedSftSource(
+                name="open-r1/codeforces-submissions",
+                hf_repo="open-r1/codeforces-submissions",
+                revision=None,
+                exclusion_reason=ExclusionReason.LICENSE_NOT_ESTABLISHED,
+                detail=(
+                    "The card claims CC-BY-4.0 over 12.6M scraped Codeforces user submissions with no "
+                    "per-submission provenance. The review recorded the pin only as 07e7bf31."
+                ),
+                evidence_url="https://huggingface.co/datasets/open-r1/codeforces-submissions",
+            ),
+            ExcludedSftSource(
+                name="AmareshHebbar/leetcode-codegen-javascript",
+                hf_repo="AmareshHebbar/leetcode-codegen-javascript",
+                revision="4e7a738e0d8c384e89c2c7bf338113b931521111",
+                exclusion_reason=ExclusionReason.LICENSE_NOT_ESTABLISHED,
+                detail=(
+                    "The MIT claim covers solutions extracted from the third-party doocs/leetcode "
+                    "repository, which records no upstream license."
+                ),
+                evidence_url=(
+                    "https://huggingface.co/datasets/AmareshHebbar/leetcode-codegen-javascript"
+                    "/tree/4e7a738e0d8c384e89c2c7bf338113b931521111"
+                ),
+            ),
+            ExcludedSftSource(
+                name="HPC-Forran2Cpp/HPC_Fortran_CPP",
+                hf_repo="HPC-Forran2Cpp/HPC_Fortran_CPP",
+                revision="aa4ba8ec5240b20d4f60d25f13e7641777d2b548",
+                exclusion_reason=ExclusionReason.LICENSE_NOT_ESTABLISHED,
+                detail=(
+                    "The MIT claim covers republished NAS, DRB and Polybench benchmark sources whose "
+                    "licenses are not restated."
+                ),
+                evidence_url=(
+                    "https://huggingface.co/datasets/HPC-Forran2Cpp/HPC_Fortran_CPP"
+                    "/tree/aa4ba8ec5240b20d4f60d25f13e7641777d2b548"
+                ),
+            ),
+            ExcludedSftSource(
+                name="codeparrot/xlcost-text-to-code",
+                hf_repo="codeparrot/xlcost-text-to-code",
+                revision="60c5c133f043a5cffe162f9de1c62b9d88f309cf",
+                exclusion_reason=ExclusionReason.PAYLOAD_NOT_FAITHFUL,
+                detail=(
+                    "The payload's ``code`` field holds whitespace-stripped token streams, so the "
+                    "source code cannot be restored faithfully."
+                ),
+                evidence_url=(
+                    "https://huggingface.co/datasets/codeparrot/xlcost-text-to-code"
+                    "/tree/60c5c133f043a5cffe162f9de1c62b9d88f309cf"
+                ),
+            ),
+            ExcludedSftSource(
+                name="LLM4Binary/decompile-bench",
+                hf_repo="LLM4Binary/decompile-bench",
+                revision=None,
+                exclusion_reason=ExclusionReason.PAYLOAD_FORMAT_UNSUPPORTED,
+                detail=(
+                    "The payload is Hub ``.arrow`` shards, which the download and row-count contract "
+                    "does not read. The review recorded the pin only as 4b708c22."
+                ),
+                evidence_url="https://huggingface.co/datasets/LLM4Binary/decompile-bench",
+            ),
+            ExcludedSftSource(
+                name="MCES10-Software/SwiftUI-Code-Examples",
+                hf_repo="MCES10-Software/SwiftUI-Code-Examples",
+                revision="cc488ff86ded229b4b30c9dc9b8073949818aa70",
+                exclusion_reason=ExclusionReason.PAYLOAD_FORMAT_UNSUPPORTED,
+                detail="The payload is CSV only.",
+                evidence_url=(
+                    "https://huggingface.co/datasets/MCES10-Software/SwiftUI-Code-Examples"
+                    "/tree/cc488ff86ded229b4b30c9dc9b8073949818aa70"
+                ),
+            ),
+            ExcludedSftSource(
+                name="gauravsirola/sas_to_python_base_dataset",
+                hf_repo="gauravsirola/sas_to_python_base_dataset",
+                revision="17a132d9ae2cd907e300b75d0278903fd911c19c",
+                exclusion_reason=ExclusionReason.PAYLOAD_FORMAT_UNSUPPORTED,
+                detail="The payload is a 30-row CSV.",
+                evidence_url=(
+                    "https://huggingface.co/datasets/gauravsirola/sas_to_python_base_dataset"
+                    "/tree/17a132d9ae2cd907e300b75d0278903fd911c19c"
+                ),
+            ),
+            ExcludedSftSource(
+                name="ALEXJMATHEW/hydroacoustic-instruct-rahab",
+                hf_repo="ALEXJMATHEW/hydroacoustic-instruct-rahab",
+                revision="174153d1f75f3ef4d5701483cce20a4eb0d8a765",
+                exclusion_reason=ExclusionReason.PAYLOAD_NOT_FAITHFUL,
+                detail=(
+                    "Only 32 of 29,507 rows carry a fenced MATLAB block; the rest is generic "
+                    "multi-domain instruction data."
+                ),
+                evidence_url=(
+                    "https://huggingface.co/datasets/ALEXJMATHEW/hydroacoustic-instruct-rahab"
+                    "/tree/174153d1f75f3ef4d5701483cce20a4eb0d8a765"
+                ),
+            ),
+        )
+    }
+)
+
+
+@cache
+def all_sft_registrations() -> dict[str, SftRegistration]:
+    """Return registered SFT sources keyed by registry source, checking their receipts."""
+    sources = all_sft_sources()
+    for name, registration in SFT_REGISTRATIONS.items():
+        if name not in sources:
+            raise ValueError(f"SFT registration names an unregistered source: {name}")
+        if registration.registry_source != name:
+            raise ValueError(f"SFT registration key differs from its source: {name}")
+        if _FULL_REVISION.fullmatch(registration.revision) is None:
+            raise ValueError(f"SFT registration requires an immutable revision: {name}")
+        if registration.training_rows > registration.chat_rows:
+            raise ValueError(f"SFT registration retains more rows than its chat population: {name}")
+        if not registration.receipt_uri.startswith(SFT_RECEIPT_PREFIX):
+            raise ValueError(f"SFT registration receipt is outside the registry prefix: {name}")
+    return dict(SFT_REGISTRATIONS)
+
+
+@cache
+def excluded_sft_sources() -> dict[str, ExcludedSftSource]:
+    """Return excluded SFT candidates keyed by name, checking their evidence."""
+    admitted = {registration.hf_repo for registration in all_sft_registrations().values()}
+    for name, excluded in SFT_EXCLUSIONS.items():
+        if excluded.name != name:
+            raise ValueError(f"Excluded SFT source key differs from its name: {name}")
+        if excluded.hf_repo in admitted:
+            raise ValueError(f"Excluded SFT candidate is registered for training: {name}")
+        if excluded.exclusion_reason not in REASON_EXPLANATIONS:
+            raise ValueError(f"Excluded SFT source carries an unexplained reason: {name}")
+        if excluded.revision is not None and _FULL_REVISION.fullmatch(excluded.revision) is None:
+            raise ValueError(f"Excluded SFT source pins a partial revision: {name}")
+        if urlsplit(excluded.evidence_url).scheme != "https":
+            raise ValueError(f"Excluded SFT source requires an https evidence URL: {name}")
+    return dict(SFT_EXCLUSIONS)
 
 
 _EXCLUDED_CHAT_SOURCES = frozenset(

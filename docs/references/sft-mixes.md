@@ -14,7 +14,11 @@ RL task sources are cataloged as `RlDataSource` entries
 with pinned inputs and a
 [`SourceRecipe`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/models.py),
 and their curation receipts live in the Atlas registry
-([RL Data Atlas](rl-data-atlas.md)). RL task mixes (which sources, route weights
+([RL Data Atlas](rl-data-atlas.md)). Datakit SFT sources are cataloged as
+`DatakitChatSource` entries, and their registration receipts and excluded
+candidates are tracked in the same Atlas
+([Datakit SFT sources](rl-data-atlas.md#datakit-sft-sources)). RL task mixes
+(which sources, route weights
 via `weighted_quotas` in
 [domain_sampling.py](https://github.com/marin-community/marin/blob/main/vendor/skyrl/skyrl-train/skyrl_train/domain_sampling.py),
 input versions) currently have no versioned mix object and are out of scope for

@@ -33,6 +33,7 @@ from finestore.rl.curation import (
     SourceDeclaration,
     register_catalog,
 )
+from finestore.rl.status_taxonomy import ExclusionReason
 from finestore.store import DataStore
 from marina.applets import AppletServices, validate_query
 from marina.client import AppletQuery
@@ -40,9 +41,10 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from taskcompendium.pipeline.curriculum.models import AlignmentRelease, CurriculumCoverage
 
-from infra.marina.apps.rl_data_catalog.load import assessment_belongs_to_source, load_catalog
+from infra.marina.apps.rl_data_catalog.load import assessment_belongs_to_source, load_catalog, load_is_current
 from infra.marina.apps.rl_data_catalog.load_curriculum import load_curriculum
 from infra.marina.apps.rl_data_catalog.server.app import create_api, migrate
+from infra.marina.apps.rl_data_catalog.sft_inventory import datakit_sft_inventory
 
 
 def test_a_selected_assessment_may_carry_its_source_historical_id():
@@ -257,7 +259,7 @@ def test_source_task_count_is_the_published_measurement(catalog_database, catalo
             ),
         ],
     )
-    load_catalog(CurationCatalog(str(tmp_path / "catalog")), catalog_query)
+    load_catalog(CurationCatalog(str(tmp_path / "catalog")), catalog_query, sft_sources=[])
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         sources = {row["id"]: row for row in client.get("/sources").json()["sources"]}
         assert sources["measured"]["task_count"] == 7
@@ -448,7 +450,7 @@ def test_curriculum_precomputed_population_samples_pagination_and_atomic_load(
     assert load_curriculum(str(path), str(coverage_path), query)["changed"] is False
     catalog_root = str(tmp_path / "catalog")
     publish_sample(catalog_root, "graded", source_id="a")
-    load_catalog(CurationCatalog(catalog_root), query)
+    load_catalog(CurationCatalog(catalog_root), query, sft_sources=[])
     with TestClient(create_api(cast(AppletServices, CatalogServices(engine)))) as client:
         source = client.get("/sources").json()["sources"][0]
         assert source["task_count"] == 3
@@ -541,9 +543,9 @@ def test_atlas_load_serves_grades_packets_and_archive_without_object_storage(
 
     query = catalog_query
 
-    loaded = load_catalog(CurationCatalog(root), query)
+    loaded = load_catalog(CurationCatalog(root), query, sft_sources=[])
     assert loaded["counts"] == {"sources": 1, "assessments": 1, "populations": 2, "items": 3, "packets": 3}
-    assert load_catalog(CurationCatalog(root), query)["changed"] is False
+    assert load_catalog(CurationCatalog(root), query, sft_sources=[])["changed"] is False
     with engine.begin() as connection:
         connection.execute(
             text(
@@ -582,11 +584,11 @@ def test_atlas_load_serves_grades_packets_and_archive_without_object_storage(
         assert client.get("/archive/reviews/legacy/artifacts/nested/trace.txt").text == "saved trace"
         publish_sample(root, "broken", missing_packet=True)
         with pytest.raises(FileNotFoundError):
-            load_catalog(CurationCatalog(root), query)
+            load_catalog(CurationCatalog(root), query, sft_sources=[])
         assert client.get("/sources").json()["snapshot_id"] == "first"
         assert client.get("/evidence", params={"source_id": "math", "task_id": "one"}).json() == packet
         publish_sample(root, "next")
-        assert load_catalog(CurationCatalog(root), query)["changed"] is True
+        assert load_catalog(CurationCatalog(root), query, sft_sources=[])["changed"] is True
         shutil.rmtree(root)
         assert client.get("/sources").json()["snapshot_id"] == "next"
         assert client.get("/evidence", params={"source_id": "math", "task_id": "one"}).json() == packet
@@ -604,11 +606,11 @@ def test_a_competing_atlas_cutover_prevents_an_older_load_from_being_selected(ca
         result = catalog_query(sql, parameters)
         if sql.startswith("INSERT INTO atlas_packets") and not interrupted:
             interrupted = True
-            assert load_catalog(CurationCatalog(newer), catalog_query)["changed"]
+            assert load_catalog(CurationCatalog(newer), catalog_query, sft_sources=[])["changed"]
         return result
 
     with pytest.raises(RuntimeError, match="Atlas selection changed"):
-        load_catalog(CurationCatalog(older), overlapping_query)
+        load_catalog(CurationCatalog(older), overlapping_query, sft_sources=[])
     selected = catalog_query(
         "SELECT l.snapshot_id, count(p.*) AS packets FROM atlas_current c JOIN atlas_loads l USING(load_id) "
         "JOIN atlas_packets p USING(load_id) GROUP BY l.snapshot_id",
@@ -620,7 +622,7 @@ def test_a_competing_atlas_cutover_prevents_an_older_load_from_being_selected(ca
 def test_a_new_catalog_snapshot_during_import_leaves_the_serving_load_unchanged(catalog_query, tmp_path):
     root = str(tmp_path / "catalog")
     publish_sample(root, "first")
-    load_catalog(CurationCatalog(root), catalog_query)
+    load_catalog(CurationCatalog(root), catalog_query, sft_sources=[])
     publish_sample(root, "next")
 
     def changing_catalog_query(sql, parameters):
@@ -630,18 +632,18 @@ def test_a_new_catalog_snapshot_during_import_leaves_the_serving_load_unchanged(
         return result
 
     with pytest.raises(RuntimeError, match="Catalog selection changed"):
-        load_catalog(CurationCatalog(root), changing_catalog_query)
+        load_catalog(CurationCatalog(root), changing_catalog_query, sft_sources=[])
     assert catalog_query("SELECT l.snapshot_id FROM atlas_current c JOIN atlas_loads l USING(load_id)", {})["rows"] == [
         {"snapshot_id": "first"}
     ]
-    assert load_catalog(CurationCatalog(root), catalog_query)["changed"]
+    assert load_catalog(CurationCatalog(root), catalog_query, sft_sources=[])["changed"]
 
 
 def test_atlas_cleanup_preserves_a_load_started_after_its_cutover(catalog_query, tmp_path):
     roots = [str(tmp_path / name) for name in ("baseline", "first", "later")]
     for root, name in zip(roots, ("baseline", "first", "later"), strict=True):
         publish_sample(root, name)
-    load_catalog(CurationCatalog(roots[0]), catalog_query)
+    load_catalog(CurationCatalog(roots[0]), catalog_query, sft_sources=[])
     staged, continue_load = Event(), Event()
     later = None
 
@@ -662,7 +664,7 @@ def test_atlas_cleanup_preserves_a_load_started_after_its_cutover(catalog_query,
             return catalog_query(sql, parameters)
 
         try:
-            assert load_catalog(CurationCatalog(roots[1]), first_query)["changed"]
+            assert load_catalog(CurationCatalog(roots[1]), first_query, sft_sources=[])["changed"]
         finally:
             continue_load.set()
         assert later is not None
@@ -724,3 +726,76 @@ def test_source_grade_uses_sample_fractions_and_zero_output(catalog_database, ve
     assert row["grade"] == expected
     if verdicts == ["good"] * 99 + ["bad"]:
         assert row["good_fraction"] == 0.99
+
+
+def test_atlas_serves_admitted_and_excluded_sft_sources_beside_rl_rows(catalog_database, catalog_query, tmp_path):
+    """Datakit SFT rows join one catalog load. Admitted rows show their registration
+    receipt and measured counts, excluded rows show a typed claim with its evidence,
+    and neither changes the RL row's sampled grade."""
+    root = str(tmp_path / "catalog")
+    publish_sample(root, "graded")
+    sft = datakit_sft_inventory()
+    loaded = load_catalog(CurationCatalog(root), catalog_query, sft_sources=sft)
+    assert loaded["counts"]["sources"] == len(sft) + 1
+
+    with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
+        sources = {row["id"]: row for row in client.get("/sources").json()["sources"]}
+
+    assert sources["math"]["task_count"] == 3
+    assert sources["math"]["assessment"]["admitted"]["grade"] == "unknown"
+    assert sources["math"]["assessment"]["excluded"]["grade"] == "bad"
+
+    admitted = [row for row in sources.values() if row["status"] == "Available" and row["type"] == "SFT"]
+    excluded = [row for row in sources.values() if row["status"] == "Excluded" and row["type"] == "SFT"]
+    assert len(admitted) + len(excluded) == len(sft)
+    assert admitted and excluded
+
+    for row in admitted:
+        registration = row["sft_registration"]
+        assert row["intended_use"] == "train"
+        assert row["task_count"] == registration["training_rows"] == row["independent_qc"]["admitted"]
+        assert row["independent_qc"]["reviewed"] == registration["chat_rows"]
+        assert registration["receipt_uri"].startswith("s3://marin-us-east-02a/marin/datakit/sft-registration/")
+        assert row["independent_qc"]["evidence_url"].startswith("https://")
+        assert row["assessment"]["status"] == "skipped"
+
+    for row in excluded:
+        claim = row["exclusion_claims"][0]
+        assert claim["reason"] in {reason.value for reason in ExclusionReason}
+        assert claim["label"] and claim["detail"]
+        assert claim["evidence_url"].startswith("https://")
+        assert row["intended_use"] == "train"
+        assert row["independent_qc"] is None
+        assert row["task_count"] is None
+        assert row["assessment"]["status"] == "skipped"
+
+
+def test_a_changed_sft_inventory_alone_selects_a_new_atlas_load(catalog_database, catalog_query, tmp_path):
+    """Registering or dropping an SFT source refreshes Atlas even when the curation
+    snapshot it is loaded beside has not changed."""
+    root = str(tmp_path / "catalog")
+    publish_sample(root, "graded")
+    sft = datakit_sft_inventory()
+    assert load_catalog(CurationCatalog(root), catalog_query, sft_sources=sft)["changed"] is True
+    assert load_catalog(CurationCatalog(root), catalog_query, sft_sources=sft)["changed"] is False
+    assert load_catalog(CurationCatalog(root), catalog_query, sft_sources=sft[:-1])["changed"] is True
+
+    with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
+        served = {row["id"] for row in client.get("/sources").json()["sources"]}
+    assert sft[-1].id not in served
+    assert {row.id for row in sft[:-1]} | {"math"} == served
+
+
+def test_a_serving_load_is_current_only_for_its_snapshot_and_sft_inventory():
+    """A catalog whose publication predates SFT tracking (null digest) reloads once,
+    and a re-published SFT registry reloads without a new curation snapshot."""
+    current = {"catalog_root": "root", "snapshot_id": "graded", "sft_inventory_sha256": "a" * 64}
+    assert load_is_current(current, catalog_root="root", snapshot_id="graded", sft_inventory_sha256="a" * 64)
+    assert not load_is_current(current, catalog_root="root", snapshot_id="graded", sft_inventory_sha256="b" * 64)
+    assert not load_is_current(
+        {**current, "sft_inventory_sha256": None},
+        catalog_root="root",
+        snapshot_id="graded",
+        sft_inventory_sha256="a" * 64,
+    )
+    assert not load_is_current(None, catalog_root="root", snapshot_id="graded", sft_inventory_sha256="a" * 64)

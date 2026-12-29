@@ -96,6 +96,34 @@ A source another source already covers folds under its parent and is not counted
 separate Available source. [Collapsed duplicate sources](#collapsed-duplicate-sources)
 describes the rule, the data it reads and the commands that apply it.
 
+## Datakit SFT sources
+
+Atlas also lists the Datakit SFT decisions declared in
+[`sft_sources.py`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/datakit/sft_sources.py):
+every registered SFT source and every candidate the source review excluded. SFT
+rows come from that decision registry, not from a TaskSpec curation campaign, so
+they carry no assessment and no cohort summaries. **Quality** stays *Not
+assessed*; **Independent QC** is the Datakit registration receipt, and their
+**Use** is Training.
+
+- **Admitted** rows are `Available` with `type=SFT`. They carry the pinned
+  Hugging Face revision, the license its pinned card states, the receipt's chat
+  rows, training rows and training tokens, and the S3 receipt URI, which the
+  source details open in the storage browser. The row's measured count is the
+  receipt's training population at that pin.
+- **Excluded** rows are `Excluded` with `type=SFT` and one typed claim from
+  [`finestore.rl.status_taxonomy`](https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/status_taxonomy.py):
+  the reason code, its label and canonical explanation, the finding recorded at
+  the pin, and the pinned upstream link the finding was made on. A candidate's
+  revision stays empty when the review recorded only a short commit abbreviation,
+  so the row never publishes a pin the review did not establish.
+
+Both kinds appear in **By source**, and the Type and Status filters select `SFT`
+and `Excluded` directly. The loader joins the SFT registry to the catalog rows in
+one load and records the registry's digest beside the snapshot, so publishing an
+SFT decision refreshes Atlas without a curation campaign or a new catalog
+snapshot. See [Updating Atlas](#updating-atlas).
+
 ## Collapsed duplicate sources
 
 Atlas lists one top-level row per source. When one source already holds another's tasks,
@@ -244,6 +272,8 @@ The loader defaults to the published catalog in CoreWeave's `us-east-02a` bucket
 `s3://marin-us-east-02a/marin/rl-data/catalog/production`.
 Use `--catalog-root` to explicitly select another catalog, such as a local preview.
 The default keeps production updates independent of an operator's local curation cache.
+The same loader also mirrors the Datakit SFT decision inventory and reloads when
+that registry changes, so an SFT-only change needs no curation campaign.
 
 Use a production FULL [curation campaign](task-curation.md#storage-and-publication)
 to update the shared catalog. Select changed sources with `--source`; publishing a

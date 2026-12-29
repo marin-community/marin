@@ -141,7 +141,23 @@ inherit their counts. Keep chat-only sources out of that pretraining registry.
 The registry creates a `DatakitChatSource` and adds rendering and text
 normalization steps automatically.
 
-## 4. Verify the output
+## 4. Record the review decision
+
+`SFT_REGISTRATIONS` in the same module records each source the registration
+workflow admitted: its registry source, pinned repository and revision, license,
+the receipt's chat rows, training rows and training tokens, its clean or
+remediated decontamination status, and the S3 receipt URI. Add an entry there
+once registration writes the receipt; the Atlas loader projects it as an
+Available `type=SFT` source whose independent QC is that receipt.
+
+`SFT_EXCLUSIONS` records a candidate the review rejected instead: its name,
+upstream repository, the pinned revision when the review established one, one
+typed `ExclusionReason`, the finding at the pin, and the pinned upstream link.
+Both registries validate on read, so a registration that names an unregistered
+source or a partial revision, and an exclusion that repeats an admitted
+repository, fail before Atlas publishes them.
+
+## 5. Verify the output
 
 First, put a few representative source records in local JSONL files under
 `scratch/chat-fixture/`, using the filenames in `STAGES`. Include any format
