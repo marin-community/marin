@@ -5,8 +5,12 @@
 
 Each row is one generated long-context document with a single question about an ordinal position or a
 counted item list. The row carries its chat messages, the accepted answers and whether case is ignored.
-Conversion binds the row's own ``verifyit.ExactSpec`` over those answers; the golden control replies
-with the accepted answer, and an empty reply scores zero by the spec's ``EmptyOutputPolicy.ZERO``.
+Conversion binds the row's own ``verifyit.ExactSpec`` over those answers. Every prompt asks the solver
+to put its answer in ``\\boxed{...}``, so the reply is read as ``Boxed``: the last ``\\boxed{...}``
+when the reply carries one and the whole message when it does not, which keeps a bare accepted answer
+scoring one. The golden control replies with the accepted answer, the negative control states that
+answer and then boxes a different one, and an empty reply scores zero by the spec's
+``EmptyOutputPolicy.ZERO``.
 """
 
 import json
@@ -15,7 +19,7 @@ from typing import Any
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import StatedFormat, TaskSpec, TextMessage
+from taskcompendium.models import Boxed, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import Controls, ImportRejection, RawRow
@@ -138,7 +142,9 @@ def convert_row(row: RawRow, *, split: str) -> TaskSpec | ImportRejection:
     except (TypeError, ValueError, json.JSONDecodeError) as error:
         return source_defect("malformed_row", str(error))
     package = verifyit_package(spec)
-    task = conversation_task(row, events=events, package=package, answer_format=StatedFormat())
+    # The prompt states a boxed contract, so the grader reads the boxed answer rather than the
+    # whole message: with ``StatedFormat`` every boxed reply compared its wrapper and scored zero.
+    task = conversation_task(row, events=events, package=package, answer_format=Boxed())
     return task.model_copy(
         update={
             "id": task_id,
@@ -160,4 +166,8 @@ def convert_eval(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRe
 
 CONTROLS = Controls(golden=reference_reply)
 """The golden control replies with the row's accepted answer; the spec's empty-output policy scores the
-default empty control zero."""
+default empty control zero.
+
+``run_controls`` grades one control submission per sampled task and prefers ``golden``, so a source
+cannot also declare a ``negative`` control; the box-reading negative case is covered by
+``test_a_boxed_reply_scores_one_and_a_wrong_final_box_scores_zero`` instead."""

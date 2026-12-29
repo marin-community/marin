@@ -117,7 +117,8 @@ def test_conversion_keeps_the_rows_own_prompt_and_binds_its_spec():
     assert task.id == ROW["task_id"]
     assert [event.role for event in task.context.events] == ["system", "user"]
     assert task.context.events[1].content == USER
-    assert task.answer_format.kind == "stated_format"
+    # The prompt asks for a boxed answer, so the reply is read as the final box.
+    assert task.answer_format.kind == "boxed"
     assert isinstance(task.grader, VerifyitGrader)
     assert task.grader.placement is None
 
@@ -196,6 +197,20 @@ def test_the_golden_control_scores_one_and_the_empty_reply_scores_zero():
 
 def _controls(task: TaskSpec, controls: Controls):
     return run_controls(task, controls=controls, machines=None).checks
+
+
+def test_a_boxed_reply_scores_one_and_a_wrong_final_box_scores_zero():
+    """Every prompt asks for ``\\boxed{...}``, so the grader reads the box rather than the message.
+
+    A whole-message comparison scored every boxed reply zero, which made the source unlearnable; these
+    are the cases the audit measured on the published rows.
+    """
+    task = _task(ROW)
+    assert _grade(task, r"\boxed{AWG-14}").reward == 1.0
+    assert _grade(task, r"The airport code is AWG-14.\n\n\boxed{AWG-14}").reward == 1.0
+    assert _grade(task, r"The airport code is AWG-14.\n\n\boxed{AWG-12}").reward == 0.0
+    assert _grade(task, r"\boxed{}").reward == 0.0
+    assert _grade(task, r"\boxed{AWG-14").reward == 0.0
 
 
 def test_the_spec_grades_the_rows_own_answers_and_rejects_other_ones():
