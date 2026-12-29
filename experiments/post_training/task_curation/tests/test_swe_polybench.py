@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from finestore.rl.licenses import LicenseClass
+from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.models import AgentMachine, FileReward, ScriptGrader, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -147,6 +148,30 @@ def test_each_language_selects_only_its_own_rows():
     assert not javascript.config.source.select({"language": "TypeScript"}, context)
     assert typescript.config.source.select({"language": "TypeScript"}, context)
     assert not typescript.config.source.select({"language": "JavaScript"}, context)
+
+
+def test_the_release_reader_reads_a_patch_past_pythons_csv_field_limit(tmp_path):
+    """A released patch quotes its whole diff in one CSV field, well past the standard library's 128 KiB cap."""
+    patch = GOLD_PATCH + "+added();\n" * 20_000
+    assert len(patch) > 128 * 1024
+    quoted = patch.replace(chr(34), chr(34) * 2)
+    path = tmp_path / "test.csv"
+    path.write_text(
+        "instance_id,repo,patch,problem_statement\n"
+        f'"{INSTANCE}","sveltejs/svelte","{quoted}","first line\nsecond line"\n',
+        encoding="utf-8",
+    )
+
+    rows = list(swe_polybench.read_release(StoragePath(str(path)), ConversionContext({}, None)))
+
+    assert rows == [
+        {
+            "instance_id": INSTANCE,
+            "repo": "sveltejs/svelte",
+            "patch": patch,
+            "problem_statement": "first line\nsecond line",
+        }
+    ]
 
 
 def _git(repository: Path, *arguments: str) -> str:

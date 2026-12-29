@@ -27,12 +27,16 @@ import hashlib
 import json
 import re
 from ast import literal_eval
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+import pyarrow.csv as pacsv
 from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
+from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.grader import grader_config
@@ -114,6 +118,8 @@ ID_PREVIEW = 40
 """Fail-to-pass ids shown in the instruction; the suite itself lists the rest."""
 PATCH_BUDGET_BYTES = 600_000
 """A verifier's resources hold both patches and must stay inside the 1 MB resource budget."""
+CSV_BLOCK_BYTES = 1 << 25
+"""The release's quoted patches and Dockerfiles are larger than pyarrow's 1 MiB default block."""
 WORKDIR_RE = re.compile(r"(?m)^\s*WORKDIR\s+(\S+)")
 
 
@@ -386,6 +392,17 @@ def license_receipt(language: str) -> LicenseReceipt:
     )
 
 
+def read_release(file: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
+    """Yield the release's rows; its quoted patches and Dockerfiles exceed the standard library's CSV field limit."""
+    with file.open("rb") as stream:
+        table = pacsv.read_csv(
+            stream,
+            read_options=pacsv.ReadOptions(block_size=CSV_BLOCK_BYTES),
+            parse_options=pacsv.ParseOptions(newlines_in_values=True),
+        )
+    yield from table.to_pylist()
+
+
 def _select_language(language: str):
     def select(row: dict, _context: ConversionContext) -> bool:
         return str(row.get("language") or "") == language
@@ -427,7 +444,14 @@ def _source(
         config=CurationRecipe(
             name=f"swe-polybench-{name}",
             version=VERSION,
-            source=HfSource(REPO, REVISION, ("test.csv",), SourceFormat.CSV, select=_select_language(language)),
+            source=HfSource(
+                REPO,
+                REVISION,
+                ("test.csv",),
+                SourceFormat.CSV,
+                select=_select_language(language),
+                read=read_release,
+            ),
             convert=convert,
             intended_use=IntendedUse.EVAL,
             controls=Controls(

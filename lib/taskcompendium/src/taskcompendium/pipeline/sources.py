@@ -6,7 +6,7 @@
 import csv
 import hashlib
 import json
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from typing import Any
@@ -24,19 +24,6 @@ from taskcompendium.pipeline.models import SourceRecipe
 
 PARQUET_SHARD_BYTES = 128 * 1024 * 1024
 PREPARED_SHARD_ROWS = 256
-CSV_FIELD_BYTES = 32 * 1024 * 1024
-"""Dataset CSV rows carry issue text, patches and Dockerfiles, well past Python's 128 KiB default."""
-
-
-def csv_rows(stream: Iterable[str]) -> Iterator[dict[str, Any]]:
-    """Read CSV records from ``stream``, allowing the large quoted fields dataset payloads carry.
-
-    Python caps one field at 128 KiB by default, and the cap is interpreter-wide. Raising it to
-    ``CSV_FIELD_BYTES`` only relaxes a defensive bound for every other reader in the process, which is
-    the documented remedy for payloads that quote a patch inside one field.
-    """
-    csv.field_size_limit(CSV_FIELD_BYTES)
-    yield from csv.DictReader(stream)
 
 
 def _binary_hash_identity(value: Any) -> dict[str, Any]:
@@ -182,7 +169,7 @@ def _decoded_rows(path: StoragePath, source_format: SourceFormat) -> Iterator[di
         yield from payload
     elif source_format == SourceFormat.CSV:
         with path.open("rt", encoding="utf-8-sig") as stream:
-            yield from csv_rows(stream)
+            yield from csv.DictReader(stream)
     else:
         raise ValueError(f"Unsupported staged source format: {source_format}")
 
