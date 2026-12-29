@@ -46,7 +46,7 @@ from levanter.grug.sharding import compact_grug_mesh
 from rigging.filesystem.storage_path import prefix_join
 
 from experiments.grug.dispatch import dispatch_grug_training_run
-from experiments.grug.fast_track import launch, mvb_d2048, train
+from experiments.grug.fast_track import launch, train
 from experiments.grug.fast_track.model import Transformer
 
 logger = logging.getLogger(__name__)
@@ -251,8 +251,9 @@ def main() -> None:
     # The launcher's step runs ``launch.run_grug(config)``; this swaps in the eval.
     launch.run_grug = functools.partial(run_eval, spec=spec)
     argv = ["--run-id", args.run_id, "--output-path", args.output_path, "--xla-autotune", "off", "--run"]
-    sys.argv = [sys.argv[0]]
-    mvb_d2048.launch_recipe(recipe.recipe_args(), argv)
+    args = [*recipe.recipe_args(), *argv]
+    sys.argv = [sys.argv[0], *args]
+    launch.main.main(args=args)
 
 
 if __name__ == "__main__":
