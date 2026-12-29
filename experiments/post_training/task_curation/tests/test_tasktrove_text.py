@@ -737,6 +737,29 @@ def test_ifeval_rejects_an_exclusive_non_latin_language_with_a_mandatory_latin_w
     assert (rejection.kind, rejection.reason) == (ImportFailureKind.SOURCE_DEFECT, "exclusive_language_positional_word")
 
 
+@pytest.mark.parametrize(
+    ("language", "right", "wrong"),
+    [
+        (
+            "ta",
+            "இலையுதிர் காலத்தில் மரங்களின் இலைகள் நிறம் மாறி விழுகின்றன.",
+            "秋天的树叶变成金黄色然后慢慢地落在地上。",
+        ),
+        ("pt", "No outono, as folhas mudam de cor e caem no chão.", "In autumn the leaves turn a golden colour."),
+        (
+            "bg",
+            "Наесен листата на дърветата променят цвета си и падат.",
+            "Осенью листья на деревьях меняют цвет и падают.",
+        ),
+    ],
+)
+def test_ifeval_grades_the_detected_response_language(language, right, wrong):
+    row = ifeval_row("Describe autumn.", ["language:response_language"], [{"language": language}])
+    task = task_of("tasktrove-ifeval", row)
+    assert grade_reply(task, answer_reply(task, right)) == 1.0
+    assert grade_reply(task, answer_reply(task, wrong)) == 0.0
+
+
 def test_ifeval_rejects_unknown_constraints():
     row = ifeval_row("Describe autumn.", ["made_up:constraint"], [{}])
     assert rejection_of("tasktrove-ifeval", row).reason == "invalid_constraints"

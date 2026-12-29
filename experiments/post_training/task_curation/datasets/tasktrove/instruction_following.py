@@ -3,9 +3,10 @@
 
 """TaskTrove instruction-following sources, graded in process by verifyit.
 
-The IFEval source's constraints map directly to verifyit's IFEval checks; the reward is 1 only when
-all of them pass. Structured tasks accept any schema-valid instance. Conversion excludes malformed,
-vacuous or contradictory schemas and conflicting public language requirements.
+The IFEval source's constraints map directly to verifyit's IFEval checks, except that the response
+language is graded with verifyit's language detector; the reward is 1 only when all of them pass.
+Structured tasks accept any schema-valid instance. Conversion excludes malformed, vacuous or
+contradictory schemas and conflicting public language requirements.
 """
 
 import json
@@ -37,6 +38,9 @@ PREAMBLE_SEPARATOR = "\n---\n"
 IFEVAL_REWRITE_REASON = "Remove the source's shell answer-file preamble"
 EXCLUSIVE_LANGUAGE = ("Your ENTIRE response should be in ", "no other language is allowed")
 NON_LATIN_LANGUAGES = frozenset({"ar", "bg", "bn", "he", "hi", "ja", "ko", "ne", "ru", "ta", "te", "th", "zh"})
+SOURCE_LANGUAGE_CONSTRAINT = "language:response_language"
+DETECTED_LANGUAGE_CONSTRAINT = "harness:response_language"
+"""The source's own name selects a check that one hint word or any non-ASCII script passes."""
 LATIN_WORD = re.compile(r"[A-Za-z]+")
 POSITIONAL_WORDS = {
     "first_word:first_word_answer": "first_word",
@@ -90,8 +94,9 @@ letter or digit precedes, directly or through combining marks, and no letter, di
 underscore next to it does not hide it; Han and kana letters do not count here. A sentence ends at a line break, at a
 Chinese, Japanese, Devanagari, Arabic, Armenian or Ethiopic sentence-final mark, and at ., !, ? or an ellipsis before
 whitespace, after any closing quotes or brackets. Outside detectable_format:sentence_hyphens, the dot of an abbreviation
-such as "Dr." ends a sentence too. The language check is approximate, and change_case:english_capital and
-change_case:english_lowercase look only at letter case. Passing a check does not repair a bad prompt.
+such as "Dr." ends a sentence too. The language check requires the main language detected in the whole reply to be the
+requested one, and change_case:english_capital and change_case:english_lowercase look only at letter case. Passing a
+check does not repair a bad prompt.
 
 Shared checker details: copy:repeat_phrase requires exactly N copies of the phrase, each with one word other than the
 first and last replaced. letters:letter_counting counts letters of every script, so each Han character is one letter.
@@ -147,7 +152,7 @@ def language_conflicts(prompt: str, constraints: tuple[Constraint, ...]) -> list
     languages = {
         constraint.params.get("language")
         for constraint in constraints
-        if constraint.name == "language:response_language"
+        if constraint.name == DETECTED_LANGUAGE_CONSTRAINT
     }
     if not languages & NON_LATIN_LANGUAGES:
         return []
@@ -175,7 +180,10 @@ def convert_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | Norma
         isinstance(name, str) and isinstance(params, dict) for name, params in zip(names, parameters, strict=True)
     ):
         return unsupported("invalid_constraints", "Constraint names and parameters must be objects")
-    constraints = tuple(Constraint(name=name, params=params) for name, params in zip(names, parameters, strict=True))
+    constraints = tuple(
+        Constraint(name=DETECTED_LANGUAGE_CONSTRAINT if name == SOURCE_LANGUAGE_CONSTRAINT else name, params=params)
+        for name, params in zip(names, parameters, strict=True)
+    )
     try:
         resolve_checks(constraints)
     except (InvalidTask, ValueError) as error:
@@ -244,7 +252,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-ifeval",
                 source=tasktrove_source(IFEVAL_CONFIG),
                 convert=TaskTroveConverter(IFEVAL_CONFIG, convert_ifeval),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=IFEVAL_RUBRIC,
             ),
