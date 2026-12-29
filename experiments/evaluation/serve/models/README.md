@@ -37,6 +37,7 @@ resource_hint:                  # ResourceHint -> experiment fleet placement
 serve:                          # ServeConfig -> model-server behavior
   tensor_parallel_size: 2
   data_parallel_size: null
+  router: null                 # set to {} for session routing across native vLLM DP ranks
   pipeline_parallel_size: 1
   pipeline_layer_partition: []  # VLLM_PP_LAYER_PARTITION; layers per pipeline stage, e.g. [35, 37]
   gpu_memory_utilization: null
@@ -221,6 +222,11 @@ tokenizer files beside the checkpoint.
 
 `marin-serve local` and `marin-serve iris` accept `--session-router`. With prefix caching enabled,
 reuse `X-Session-ID` on later turns to reach the same DP rank and KV cache. Direct serving remains the default.
+
+For curated evaluations, set `router: {}` under `serve` with `data_parallel_size` greater than one
+and a single serving instance. The evaluation worker sends the same `X-Session-ID` on every model
+turn of an agent attempt. Each new attempt gets its own ID. The router sends that attempt to one
+rank so vLLM can reuse cached prefixes as the conversation grows.
 
 Two local replicas:
 

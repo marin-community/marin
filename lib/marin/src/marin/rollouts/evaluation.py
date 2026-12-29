@@ -8,6 +8,7 @@ import dataclasses
 import json
 import logging
 import threading
+import uuid
 from collections.abc import Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -134,6 +135,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
 EVALUATION_EXECUTION_REVISION = "2026.12.14"
+SESSION_ID_HEADER = "X-Session-ID"
 
 
 # Time for a judge-graded attempt's grading beyond the time its grader declares.
@@ -620,15 +622,22 @@ async def generation_turn(
     )
 
 
-async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[str, Any]) -> ModelTurn:
-    """Apply the protocol's sampling to a harness request, keeping the harness's tools and extra body keys.
+async def episode_turn(
+    request: ModelRequest, *, model: Model, session_id: str, options: Mapping[str, Any] | None
+) -> ModelTurn:
+    """Route turns by attempt unless the harness supplies its own session header.
 
-    The protocol's ``max_tokens`` caps the output limit the harness asks for, such as a summary's reserved budget.
+    Protocol sampling caps the harness's requested output limit when the harness delegates sampling.
     """
-    extra_body = {**request.options.get("extra_body", {}), **options["extra_body"]}
-    merged = {**request.options, **options, "extra_body": extra_body}
-    if (requested := request.options.get("max_tokens")) is not None:
-        merged["max_tokens"] = min(requested, options["max_tokens"])
+    merged = dict(request.options)
+    if options is not None:
+        extra_body = {**merged.get("extra_body", {}), **options["extra_body"]}
+        merged.update(options, extra_body=extra_body)
+        if (requested := request.options.get("max_tokens")) is not None:
+            merged["max_tokens"] = min(requested, options["max_tokens"])
+    headers = merged.get("extra_headers") or {}
+    if not any(name.lower() == SESSION_ID_HEADER.lower() for name in headers):
+        merged["extra_headers"] = {**headers, SESSION_ID_HEADER: session_id}
     return await model(dataclasses.replace(request, options=merged))
 
 
@@ -997,12 +1006,10 @@ async def _score_rollout(
         limits = episode_limits(config, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
-        agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
-        policy_model = (
-            model
-            if isinstance(operation.harness, PiAgent | MiniSweAgent)
-            else partial(episode_turn, model=model, options=agent_options)
-        )
+        agent_options = None
+        if not isinstance(operation.harness, PiAgent | MiniSweAgent):
+            agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
+        policy_model = partial(episode_turn, model=model, session_id=uuid.uuid4().hex, options=agent_options)
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
         harness = EXACT_CHAT_HARNESS

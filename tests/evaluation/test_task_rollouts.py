@@ -1724,6 +1724,51 @@ async def test_task_machines_read_only_host_variables_the_run_supplies(tmp_path,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent", [ShellAgent(), MiniSweAgent()], ids=lambda agent: agent.kind)
+async def test_agent_turns_share_one_http_session_per_attempt(tmp_path, run_config, agent):
+    questions = ("episode/a", "episode/b")
+    corpus = publish_episodes(tmp_path, questions, agent)
+    sessions = {question: [] for question in questions}
+
+    async def serve(request):
+        messages = json.loads(request.content)["messages"]
+        sessions[messages[0]["content"]].append(request.headers.get("X-Session-ID"))
+        message = {"role": "assistant", "content": "red"}
+        if messages[-1]["role"] != "tool":
+            call = {"name": "shell", "arguments": json.dumps({"command": "echo red"})}
+            message = {"role": "assistant", "tool_calls": [{"id": "call", "type": "function", "function": call}]}
+        return httpx.Response(
+            200,
+            json={
+                "id": "response",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "fixture",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+            },
+        )
+
+    async with openai.AsyncOpenAI(
+        api_key="test",
+        base_url="http://fixture.test/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+    ) as client:
+        await run_evaluation(
+            (corpus,),
+            str(tmp_path / "results"),
+            run_config.model_copy(update={"task_machine": machine_runtime()}),
+            ChatModel(client, "fixture", max_tokens=None),
+            factory=ShellSimMachineFactory(),
+            harnesses={agent.kind: lambda _agent, _budget: ShellHarness(command_timeout=None)},
+        )
+
+    for first, second in sessions.values():
+        assert first and first == second
+    assert sessions["episode/a"] != sessions["episode/b"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("agent", [PiAgent(), MiniSweAgent()], ids=lambda agent: agent.kind)
 async def test_agents_that_send_their_own_request_options_reach_the_model_without_the_protocols(
     tmp_path, run_config, agent
@@ -1747,7 +1792,7 @@ async def test_agents_that_send_their_own_request_options_reach_the_model_withou
     )
 
     [request] = requests
-    assert set(request.options) == {"tools"}
+    assert set(request.options) == {"tools", "extra_headers"}
 
 
 @pytest.mark.asyncio
@@ -2652,10 +2697,25 @@ async def test_episode_requests_keep_a_smaller_output_limit_than_the_protocols(r
         received.append(request.options)
 
     options = {} if requested is None else {"max_tokens": requested}
-    request = ModelRequest(({"role": "user", "content": "Summarize."},), {**options, "extra_body": {"a": 1}})
-    await episode_turn(request, model=model, options={"max_tokens": 8192, "temperature": 0.6, "extra_body": {"b": 2}})
+    headers = {"x-session-id": "caller", "X-Trace": "trace"}
+    request = ModelRequest(
+        ({"role": "user", "content": "Summarize."},), {**options, "extra_body": {"a": 1}, "extra_headers": headers}
+    )
+    await episode_turn(
+        request,
+        model=model,
+        session_id="attempt",
+        options={"max_tokens": 8192, "temperature": 0.6, "extra_body": {"b": 2}},
+    )
 
-    assert received == [{"max_tokens": sent, "temperature": 0.6, "extra_body": {"a": 1, "b": 2}}]
+    assert received == [
+        {
+            "max_tokens": sent,
+            "temperature": 0.6,
+            "extra_body": {"a": 1, "b": 2},
+            "extra_headers": {"x-session-id": "caller", "X-Trace": "trace"},
+        }
+    ]
 
 
 def convert_ignoring_case(row: RawRow, _context: ConversionContext):
