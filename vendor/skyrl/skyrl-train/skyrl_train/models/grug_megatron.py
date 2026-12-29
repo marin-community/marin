@@ -52,6 +52,15 @@ from torch import nn
 
 from skyrl_train.models.grug_log_scaling import grug_log_scaling_factor, thd_visible_keys
 from skyrl_train.models.megatron_router_replay import RouterScoreType
+from skyrl_train.models.grug_h3_orth import (
+    F2_LAYERS,
+    FINAL_CLAMP_LAYER,
+    LATCH_LAYER,
+    LoopProbe,
+    SparseClamp,
+    load_sidecar,
+    scale_attention_heads,
+)
 from skyrl_train.models.grug_shortconv import causal_short_conv
 from skyrl_train.models.grug_sliding_attention import bounded_sliding_attention
 from skyrl_train.models.grug_moe import (
@@ -113,6 +122,7 @@ class GrugSelfAttention(SelfAttention):
 
     def __init__(self, config: TransformerConfig, submodules: SelfAttentionSubmodules, layer_number: int, **kwargs):
         super().__init__(config, submodules, layer_number, **kwargs)
+        self.h3_head_scale: torch.Tensor | None = None
         self.attn_gate = TEColumnParallelLinear(
             config.hidden_size,
             config.num_attention_heads,
@@ -237,6 +247,8 @@ class GrugSelfAttention(SelfAttention):
 
         gate, _ = self.attn_gate(hidden_states)
         core_attn_out = self._apply_head_gate(core_attn_out, gate)
+        if self.h3_head_scale is not None:
+            core_attn_out = scale_attention_heads(core_attn_out, self.h3_head_scale)
         output, bias = apply_module(self.linear_proj)(core_attn_out)
         if self.sconv_attn is not None:
             output = self.sconv_attn(output, packed_seq_params)
@@ -395,6 +407,11 @@ class GrugGPTModel(GPTModel):
 
     def __init__(self, config: TransformerConfig, *args, **kwargs):
         super().__init__(config, *args, **kwargs)
+        if config.grug_h3_orth_model_path is not None:
+            local_layers = {layer.layer_number - 1 for layer in self.decoder.layers}
+            clamp_layers = {LATCH_LAYER, FINAL_CLAMP_LAYER}
+            if local_layers.intersection(clamp_layers) not in (set(), clamp_layers):
+                raise ValueError("H3-orth's latched layers must share a pipeline stage")
         if self.pre_process:
             self.embed_norm = GrugGatedRMSNorm(
                 config=config, hidden_size=config.hidden_size, eps=config.layernorm_epsilon
@@ -591,9 +608,33 @@ class GrugTransformerLayer(TransformerLayer):
     def __init__(self, config, *args, **kwargs):
         super().__init__(config, *args, **kwargs)
         self.sconv_mlp = GrugShortConv(config, config.hidden_size, self.pg_collection)
+        self.h3_head_probe = None
+        self.h3_latch_probe = None
+        self.h3_clamp = None
+        self.h3_layer = self.layer_number - 1
+        path = config.grug_h3_orth_model_path
+        if path is not None and self.h3_layer in (*F2_LAYERS, LATCH_LAYER):
+            arrays = load_sidecar(path)
+            device = next(self.parameters()).device
+            if self.h3_layer in F2_LAYERS:
+                self.h3_head_probe = LoopProbe(arrays, f"f2_L{self.h3_layer}_", device, head_scaling=True)
+            if self.h3_layer == LATCH_LAYER:
+                self.h3_latch_probe = LoopProbe(arrays, "f1_latch_", device)
+            if self.h3_layer in (LATCH_LAYER, FINAL_CLAMP_LAYER):
+                self.h3_clamp = SparseClamp(arrays, self.h3_layer, device)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
-        hidden_states, context = self._forward_attention(hidden_states, attention_mask, **kwargs)
+        # The decoder has no cross attention. Its existing context tensor carries
+        # the latch across the activation-checkpoint boundary on this pipeline stage.
+        latched = kwargs.pop("context", None) if self.h3_clamp is not None else None
+        if self.h3_head_probe is not None:
+            self.self_attention.h3_head_scale = self.h3_head_probe.head_scale(hidden_states)
+            try:
+                hidden_states, context = self._forward_attention(hidden_states, attention_mask, **kwargs)
+            finally:
+                self.self_attention.h3_head_scale = None
+        else:
+            hidden_states, context = self._forward_attention(hidden_states, attention_mask, **kwargs)
         normalized = self._forward_pre_mlp_layernorm(hidden_states)
         padding_mask = kwargs.get("padding_mask")
         packed_seq_params = kwargs.get("packed_seq_params")
@@ -606,7 +647,15 @@ class GrugTransformerLayer(TransformerLayer):
         else:
             output, bias = mlp_forward(normalized)
         output = self.sconv_mlp(output, packed_seq_params)
-        return self._forward_post_mlp((output, bias), hidden_states), context
+        residual = self._forward_post_mlp((output, bias), hidden_states)
+        if self.h3_clamp is not None:
+            if self.h3_latch_probe is not None:
+                latched = self.h3_latch_probe(residual)
+                context = latched
+            if latched is None:
+                raise RuntimeError("H3-orth's layer 46 received no layer-45 gate")
+            residual = self.h3_clamp(residual, latched)
+        return residual, context
 
 
 def grug_layer_spec(config: TransformerConfig) -> ModuleSpec:
