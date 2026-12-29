@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training.task_curation.task_edits import TaskEditsPin
+
 TASK_SETS_DIRECTORY = Path(__file__).parent
 _SHA256 = r"^[0-9a-f]{64}$"
 
@@ -38,6 +40,7 @@ class TaskSetLock(BaseModel):
     sources: dict[str, SourcePin] = {}
     held_out: dict[str, str] = {}
     skip_lists: tuple[str, ...] = ()
+    edits: TaskEditsPin | None = None
     rows: dict[str, NonNegativeInt] = {}
 
 

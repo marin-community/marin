@@ -66,6 +66,13 @@ from zephyr.writers import write_parquet_file
 
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
+from experiments.post_training.task_curation.task_edits import (
+    LEFT_OUT,
+    EditOutcome,
+    SourceEdits,
+    TaskEditsPin,
+    pinned_edits,
+)
 
 SELECTION_PREFIX = "rl-data/task-selection"
 SELECTION_INPUT_PREFIX = "rl-data/selection-inputs"
@@ -194,6 +201,7 @@ class SelectionRecipe(BaseModel):
     skip: dict[str, Annotated[str, Field(min_length=1)]] = Field(
         default_factory=dict, max_length=50, exclude_if=lambda skip: not skip
     )
+    edits: TaskEditsPin | None = Field(default=None, exclude_if=lambda edits: edits is None)
 
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
@@ -205,6 +213,10 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
         fields.pop("released")
     if not recipe.skip:
         fields.pop("skip")
+    if recipe.edits is None:
+        fields.pop("edits")
+    else:
+        fields["edits"] = recipe.edits.model_dump()
     recipe_type = type(recipe)
     return {"__repr__": f"{recipe_type.__module__}.{recipe_type.__qualname__}", "vars": fields}
 
@@ -328,6 +340,7 @@ class Candidate:
     source_id: str
     # Semantic deduplication key, including private grader inputs for opaque contracts.
     contract: str
+    left_out: bool
 
 
 @dataclass
@@ -629,6 +642,11 @@ def _grader_counts(path: Path) -> dict[str, int]:
     return {kind.value: counts[kind] for kind in GraderKind}
 
 
+def _source_edits(source: TaskSource, pin: TaskEditsPin | None) -> SourceEdits:
+    edits = pinned_edits(pin, (source.source_id,)) if pin is not None else ()
+    return SourceEdits.match(edits, source.records() if edits else ())
+
+
 def write_training(
     config: SelectionConfig,
     heldout: tuple[TaskSpec, ...],
@@ -636,8 +654,8 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
-) -> tuple[dict[str, SourceCounts], list[str], dict[str, int]]:
-    """Sample admitted training tasks after excluding panel overlaps and duplicates."""
+) -> tuple[dict[str, SourceCounts], list[str], dict[str, int], dict[str, dict[EditOutcome, list[str]]]]:
+    """Sample admitted training tasks, with their edits, after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
     excluded_keys = {key for task in exclusions for key in _panel_keys(task).exclusion}
     selected_ids: set[str] = set()
@@ -648,12 +666,15 @@ def write_training(
     inputs: tuple[TaskSource, ...] = (*config.sources, *config.recipe.released)
     counts = {source.source_id: SourceCounts() for source in inputs}
     families = {source.source_id: source.family for source in inputs}
+    edits = {source.source_id: _source_edits(source, config.recipe.edits) for source in inputs}
 
     def candidates(sources: tuple[TaskSource, ...]) -> Iterator[Candidate]:
         seen_ids: set[str] = set()
         seen_contracts: set[str] = set()
         for source in sources:
-            for task, task_json in source.records():
+            for published, published_json in source.records():
+                record = edits[source.source_id].apply(published, published_json)
+                task, outcome = record.task, record.outcome
                 source_counts = counts[source.source_id]
                 source_counts.input += 1
                 unknown_skip_ids.discard(task.id)
@@ -663,6 +684,9 @@ def write_training(
                 if grader == GraderKind.HARNESS and "harbor" not in task.tags:
                     raise ValueError(f"Training task with a harness grader requires the harbor tag: {task.id}")
                 exclusion = _panel_keys(task).exclusion
+                if outcome is not None:
+                    excluded = not (heldout_keys.isdisjoint(exclusion) and excluded_keys.isdisjoint(exclusion))
+                    edits[source.source_id].outcomes[EditOutcome.EXCLUDED if excluded else outcome].append(task.id)
                 if not heldout_keys.isdisjoint(exclusion):
                     source_counts.heldout_overlap += 1
                     continue
@@ -681,7 +705,7 @@ def write_training(
                 seen_ids.add(task.id)
                 seen_contracts.add(contract)
                 source_counts.eligible += 1
-                yield Candidate(task.id, task_json, source.source_id, contract)
+                yield Candidate(task.id, record.task_json, source.source_id, contract, outcome in LEFT_OUT)
 
     def selected_records() -> Iterator[dict[str, Any]]:
         groups = (
@@ -704,8 +728,10 @@ def write_training(
             for row in sample:
                 selected_ids.add(row.task_id)
                 selected_contracts.add(row.contract)
-                if row.task_id in config.recipe.skip or (
-                    excluded_digests and stored_task_digest(row.task_json) in excluded_digests
+                if (
+                    row.left_out
+                    or row.task_id in config.recipe.skip
+                    or (excluded_digests and stored_task_digest(row.task_json) in excluded_digests)
                 ):
                     counts[row.source_id].skipped += 1
                     skipped_ids.append(row.task_id)
@@ -731,7 +757,8 @@ def write_training(
     family_counts = dict.fromkeys(sorted(config.recipe.family_limits), 0)
     for source, count in counts.items():
         family_counts[families[source]] += count.selected
-    return counts, skipped_ids, family_counts
+    outcomes = {source: dict(source_edits.outcomes) for source, source_edits in edits.items() if source_edits.outcomes}
+    return counts, skipped_ids, family_counts, outcomes
 
 
 def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
@@ -761,7 +788,7 @@ def prepare(config: SelectionConfig) -> None:
                 digests.update(stored_task_digest(row[TASK_SPEC_COLUMN]) for row in rows)
             else:
                 excluded.extend(_panel_source_tasks(source, environments))
-        counts, skipped_ids, training_families = write_training(
+        counts, skipped_ids, training_families, edit_outcomes = write_training(
             config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
         )
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
@@ -811,6 +838,8 @@ def prepare(config: SelectionConfig) -> None:
             "validation_family_counts": selection.family_counts,
             "validation_task_ids": [task.id for task in selection.sample],
         }
+        if edit_outcomes:
+            summary["task_edits"] = edit_outcomes
         if harness_datasets:
             summary["harness_graded_datasets"] = sorted(harness_datasets)
         task_files = (TRAIN_FILENAME, VALIDATION_FILENAME, FULL_VALIDATION_FILENAME)
