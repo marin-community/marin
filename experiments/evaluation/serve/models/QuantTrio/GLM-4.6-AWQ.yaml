@@ -1,5 +1,6 @@
 name: glm-4.6-awq
 location: QuantTrio/GLM-4.6-AWQ
+revision: 3a3cbf64f69a00da6bf20294e76e5de2dcc3bcb5
 apply_chat_template: true
 resource_hint:
   gpu:

@@ -53,7 +53,7 @@ from experiments.post_training.task_curation.environment import (
     dockerfile_instructions,
     dockerfile_lines,
 )
-from experiments.post_training.task_curation.environment_fidelity import DOCKERFILE_FROM as DOCKERFILE_FROM_RE
+from experiments.post_training.task_curation.environment_fidelity import DOCKERFILE_FROM
 
 BUILD_ENV_LEASE_TTL = 3600
 STARTUP_TIMEOUT_SAFETY_FACTOR = 1.5
@@ -254,7 +254,7 @@ def static_check_dockerfile(env: UniqueEnvSpec) -> str | None:
             tokens.pop(0)
         if tokens:
             from_images.append(tokens[0])
-        elif match := DOCKERFILE_FROM_RE.match(line):
+        elif match := DOCKERFILE_FROM.match(line):
             from_images.append(match.group(1))
 
     if not from_images:

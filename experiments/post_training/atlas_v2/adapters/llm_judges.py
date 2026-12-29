@@ -12,11 +12,10 @@ from typing import Any, Protocol
 from finestore.rl.curation import Cohort, SourceQualityResult, Verdict
 from marin.inference.openai_chat import OpenAIChatClient
 from taskcompendium.pipeline.assessment_review import (
-    ASSESSMENT_RUBRIC,
-    AssessmentModel,
     assessment_records,
     assessment_request,
 )
+from taskcompendium.pipeline.assessment_specs import AssessmentJudgeSpec
 from taskcompendium.pipeline.chat_requests import ChatClient, chat_output
 
 from experiments.post_training.atlas_v2.models import TaskSpec, TriageClassification, normalize_qc_result
@@ -182,29 +181,26 @@ class RuntimeFailureTriageJudge:
 
 
 class QcPanelJudge:
-    """Review a panel of retained Atlas tasks with cited judgments."""
+    """Review a panel of retained Atlas tasks with the pinned ``JudgeSpec`` it declares."""
 
     def __init__(
         self,
         chat_client: ChatClient,
         *,
-        model: AssessmentModel | None = None,
-        model_id: str | None = None,
-        rubric: str = ASSESSMENT_RUBRIC,
+        judge: AssessmentJudgeSpec,
         max_concurrent: int = 8,
     ) -> None:
-        if model is None:
-            if not model_id:
-                raise ValueError("QcPanelJudge requires either model or model_id")
-            model = AssessmentModel(model=model_id, revision=model_id)
         self._chat_client = chat_client
-        self._model = model
-        self._rubric = rubric
+        self._judge = judge
         self._max_concurrent = max_concurrent
 
     @property
     def model_id(self) -> str:
-        return self._model.model
+        return self._judge.spec.model
+
+    @property
+    def judge_spec_id(self) -> str:
+        return self._judge.spec_id
 
     def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment:
         if not tasks:
@@ -234,9 +230,10 @@ class QcPanelJudge:
                 assessment_request(
                     packet,
                     curation={"source_id": task.metadata.get("source_id")},
-                    rubric=self._rubric,
-                    model=self._model.model,
-                    max_tokens=self._model.max_tokens,
+                    rubric=self._judge.spec.system_prompt,
+                    model=self._judge.spec.model,
+                    max_tokens=self._judge.spec.max_completion_tokens,
+                    reasoning_effort=self._judge.spec.reasoning_effort,
                 )
             )
 

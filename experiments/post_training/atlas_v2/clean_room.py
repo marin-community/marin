@@ -19,6 +19,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.pipeline.qc_record import QcFinding, require_complete_qc_record
 
 from experiments.post_training.atlas_v2.adapters.source_specs import license_ids_from_tags
 from experiments.post_training.atlas_v2.db import AtlasDb
@@ -122,6 +123,10 @@ class LiveSourceSnapshot:
     qc_issue_rate: float | None = None
     qc_panel_uri: str | None = None
     qc_panel_sha256: str | None = None
+    qc_reviewed: int | None = None
+    qc_issue_count: int | None = None
+    qc_findings: tuple[QcFinding, ...] = ()
+    qc_judge_spec: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -157,6 +162,10 @@ class LiveSourceSnapshot:
             qc_issue_rate=raw.get("qc_issue_rate"),
             qc_panel_uri=raw.get("qc_panel_uri"),
             qc_panel_sha256=raw.get("qc_panel_sha256"),
+            qc_reviewed=raw.get("qc_reviewed"),
+            qc_issue_count=raw.get("qc_issue_count"),
+            qc_findings=tuple(QcFinding.from_row(finding) for finding in raw.get("qc_findings") or ()),
+            qc_judge_spec=raw.get("qc_judge_spec"),
         )
 
 
@@ -253,7 +262,11 @@ def fetch_live_catalog_reference(
                metadata->'declaration'->'independent_qc'->>'verdict' AS qc_verdict,
                metadata->'declaration'->'independent_qc'->'issue_rate' AS qc_issue_rate,
                metadata->'declaration'->'independent_qc'->>'panel_uri' AS qc_panel_uri,
-               metadata->'declaration'->'independent_qc'->>'panel_sha256' AS qc_panel_sha256
+               metadata->'declaration'->'independent_qc'->>'panel_sha256' AS qc_panel_sha256,
+               metadata->'declaration'->'quality_result'->>'reviewed' AS qc_reviewed,
+               metadata->'declaration'->'quality_result'->>'issue_count' AS qc_issue_count,
+               metadata->'declaration'->'quality_result'->'issues' AS qc_findings,
+               metadata->'declaration'->'independent_qc'->'reviewer'->>'spec_id' AS qc_judge_spec
         FROM atlas_source_registry
         ORDER BY source_id ASC
         """,
@@ -290,6 +303,12 @@ def fetch_live_catalog_reference(
                 qc_issue_rate=row.get("qc_issue_rate"),
                 qc_panel_uri=row.get("qc_panel_uri"),
                 qc_panel_sha256=row.get("qc_panel_sha256"),
+                qc_reviewed=int(row["qc_reviewed"]) if row.get("qc_reviewed") is not None else None,
+                qc_issue_count=int(row["qc_issue_count"]) if row.get("qc_issue_count") is not None else None,
+                qc_findings=tuple(
+                    QcFinding.from_row(finding) for finding in row.get("qc_findings") or () if isinstance(finding, dict)
+                ),
+                qc_judge_spec=row.get("qc_judge_spec"),
             )
         )
     return snapshots
@@ -346,6 +365,23 @@ class _CleanRoomLicenseFetcher:
             evidence_uri=f"clean-room://{upstream.repo}@{upstream.revision}/LICENSE",
             raw_metadata={"source_id": self._snapshot.source_id},
         )
+
+
+def _qc_review_output(snapshot: LiveSourceSnapshot) -> dict[str, Any]:
+    """The Stage 7 receipt a recorded snapshot replays, carrying its full QC record."""
+    return {
+        "disposition": "pass",
+        "verdict": snapshot.qc_verdict,
+        "qc_result": normalize_qc_result(snapshot.qc_verdict) if snapshot.qc_verdict else None,
+        "issue_rate": snapshot.qc_issue_rate,
+        "panel_uri": snapshot.qc_panel_uri,
+        "panel_sha256": snapshot.qc_panel_sha256,
+        "reviewed": snapshot.qc_reviewed,
+        "issue_count": snapshot.qc_issue_count,
+        "findings": [finding.to_dict() for finding in snapshot.qc_findings],
+        "judge_spec": snapshot.qc_judge_spec,
+        "dropped_task_ids": [],
+    }
 
 
 def _commit_clean_room_stage_receipt(
@@ -429,14 +465,7 @@ def _commit_clean_room_stage_receipt(
                 "dropped_task_ids": [],
                 "oracle_status": "not_available",
             },
-            StageName.QC_REVIEW: {
-                "disposition": "pass",
-                "verdict": snapshot.qc_verdict,
-                "issue_rate": snapshot.qc_issue_rate,
-                "panel_uri": snapshot.qc_panel_uri,
-                "panel_sha256": snapshot.qc_panel_sha256,
-                "dropped_task_ids": [],
-            },
+            StageName.QC_REVIEW: _qc_review_output(snapshot),
             StageName.DECONTAMINATE: {
                 "disposition": "pass",
                 "contamination_status": "NO ISSUES",
@@ -637,6 +666,7 @@ def recreate_catalog_clean_room(
             or not re.fullmatch(r"[0-9a-f]{64}", snapshot.qc_panel_sha256)
         ):
             raise PrerequisiteMissingError(f"{snapshot.source_id}: replay requires a QC issue rate and pinned panel")
+        require_complete_qc_record(_qc_review_output(snapshot), source_id=snapshot.source_id)
 
     started = time.perf_counter()
     effective_run_id = run_id or uuid4()

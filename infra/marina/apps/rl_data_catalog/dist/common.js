@@ -64,6 +64,16 @@ function qualityChip(quality, sourceId, prefix = '', explanation = null) {
   return chip;
 }
 
+// A QC record's reviewer names a JudgeSpec defined in the codebase, never free text. The chip
+// links to the spec catalog in the guide, which documents each spec's model, sampling and prompt.
+function reviewerChip(reviewer) {
+  if (!reviewer?.spec_id) return node('span', 'Not recorded', 'muted');
+  const chip = node('a', `${reviewer.name} · ${reviewer.model}`, 'chip level level-sample');
+  chip.href = `guide.html#judge-spec-${encodeURIComponent(reviewer.name)}`;
+  chip.dataset.judgeSpec = reviewer.spec_id;
+  return chip;
+}
+
 const QC_DEFECT_LABELS = {
   missing_context: 'Missing context', ambiguity: 'Ambiguity', wrong_reference: 'Wrong reference',
   answer_leakage: 'Answer leakage', malformed: 'Malformed', rubric_mismatch: 'Rubric mismatch',

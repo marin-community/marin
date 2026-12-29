@@ -260,6 +260,7 @@ def judge_reply(
                 messages,
                 spec.max_completion_tokens,
                 spec.sampling.temperature,
+                spec.sampling.top_p,
             )
     except GradingInfraError as error:
         raise GradingInfraError(str(error), model=model, **error.detail) from error
@@ -359,6 +360,7 @@ def _judge_labels(
             messages,
             attempt_detail={"parse_attempt": parse_attempt, "previous_parse_attempts": list(parse_history)},
             temperature=spec.sampling.temperature,
+            top_p=spec.sampling.top_p,
         )
         final = _reply_label(spec, answer, labels)
         if final is not None:
@@ -405,6 +407,7 @@ def _strict_label_answer(
             [*messages[:-1], user_message],
             attempt_detail=attempt_detail,
             temperature=spec.sampling.temperature,
+            top_p=spec.sampling.top_p,
         )
     except GradingInfraError as error:
         raise GradingInfraError(str(error), **(attempt_detail | error.detail)) from error
@@ -452,6 +455,7 @@ def _judged_answer(
     *,
     attempt_detail: dict[str, Any],
     temperature: float | None,
+    top_p: float | None,
 ) -> tuple[str, dict[str, Any], int]:
     """Return the final answer, its detail, and the budget that completed it.
 
@@ -459,7 +463,7 @@ def _judged_answer(
     """
     budgets = _completion_budgets(spec)
     for index, budget in enumerate(budgets):
-        completion = _label_completion(spec, client, model, messages, budget, temperature)
+        completion = _label_completion(spec, client, model, messages, budget, temperature, top_p)
         detail: dict[str, Any] = {
             "model": model,
             "requested_model": model,
@@ -529,7 +533,13 @@ def _judge_pairwise(spec: JudgeSpec, baseline: str, candidate: str, client: _Jud
     for candidate_position, answer_a, answer_b in (("B", baseline, candidate), ("A", candidate, baseline)):
         messages = _judge_messages(spec, {"question": spec.question, "answer_a": answer_a, "answer_b": answer_b})
         answer, detail, _ = _judged_answer(
-            spec, client, model, messages, attempt_detail={}, temperature=spec.sampling.temperature
+            spec,
+            client,
+            model,
+            messages,
+            attempt_detail={},
+            temperature=spec.sampling.temperature,
+            top_p=spec.sampling.top_p,
         )
         verdict = _last_verdict(_label_cased(spec, answer), spec.verdict_patterns)
         if verdict is None or verdict not in labels:
@@ -563,7 +573,7 @@ def _judge_answers(
 ) -> Reward:
     listed = "\n".join(f"{index}. {reference}" for index, reference in enumerate(references))
     messages = _judge_messages(spec, {"question": spec.question, "references": listed, "candidate": candidate})
-    reply, detail, _ = _judged_answer(spec, client, model, messages, attempt_detail={}, temperature=None)
+    reply, detail, _ = _judged_answer(spec, client, model, messages, attempt_detail={}, temperature=None, top_p=None)
     verdicts = _answer_verdicts(reply, len(references))
     if verdicts is None:
         raise GradingInfraError("judge returned malformed per-answer verdicts", **detail)
@@ -620,10 +630,16 @@ def _last_verdict(reply: str, patterns: tuple[str, ...]) -> str | None:
 
 
 def _label_completion(
-    spec: JudgeSpec, client: _JudgeClient, model: str, messages: list, budget: int, temperature: float | None
+    spec: JudgeSpec,
+    client: _JudgeClient,
+    model: str,
+    messages: list,
+    budget: int,
+    temperature: float | None,
+    top_p: float | None,
 ) -> _LabelCompletion:
     if spec.api == "chat_completions":
-        result = _chat_result(spec, client, model, messages, budget, temperature)
+        result = _chat_result(spec, client, model, messages, budget, temperature, top_p)
         response, attempts, request = result.response, result.transport_attempts, result.request
         if spec.completion_policy is JudgeCompletionPolicy.CONTENT:
             if len(response.choices) != 1:
@@ -674,6 +690,8 @@ def _label_completion(
     options: dict[str, Any] = {"reasoning": {"effort": reasoning_effort}} if reasoning_effort else {}
     if temperature is not None:
         options["temperature"] = temperature
+    if top_p is not None:
+        options["top_p"] = top_p
     request = {
         "model": model,
         "input": messages if spec.system_prompt else messages[0]["content"],
@@ -977,12 +995,24 @@ def _completion_budgets(spec: JudgeSpec) -> tuple[int, ...]:
 
 def _complete(spec: JudgeSpec, client: _JudgeClient, model: str, prompt: str, budget: int) -> ChatCompletion:
     return _chat_result(
-        spec, client, model, [{"role": "user", "content": prompt}], budget, temperature=spec.sampling.temperature
+        spec,
+        client,
+        model,
+        [{"role": "user", "content": prompt}],
+        budget,
+        temperature=spec.sampling.temperature,
+        top_p=spec.sampling.top_p,
     ).response
 
 
 def _chat_result(
-    spec: JudgeSpec, client: _JudgeClient, model: str, messages: list, budget: int, temperature: float | None
+    spec: JudgeSpec,
+    client: _JudgeClient,
+    model: str,
+    messages: list,
+    budget: int,
+    temperature: float | None,
+    top_p: float | None,
 ) -> _ChatResult:
     reasoning_effort, extra_body = split_judge_reasoning_effort(client.extra_body, spec.reasoning_effort)
     options: dict[str, Any] = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
@@ -994,6 +1024,8 @@ def _chat_result(
         options["extra_body"] = extra_body
     if temperature is not None:
         options["temperature"] = temperature
+    if top_p is not None:
+        options["top_p"] = top_p
     request = {"model": model, "messages": messages, "max_completion_tokens": budget, **options}
     response, attempts = _judge_transport(
         spec, lambda timeout: _chat_completion(client, timeout=timeout, **request), request

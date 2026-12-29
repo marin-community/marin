@@ -12,6 +12,12 @@ from sqlalchemy.engine import Connection
 
 from ._finestore_compat.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT, SourceUse
 from ._finestore_compat.status_taxonomy import USABLE_SOURCE_STATUSES, SourceStatus
+from ._qc_contract_compat import (
+    AssessmentJudgeSpec,
+    qc_record_findings,
+    require_complete_qc_record,
+    require_qc_judge_spec,
+)
 from .quality import SAMPLE_MAX_MISSING_FRACTION
 
 ATLAS_V2_SCHEMA_SQL = """
@@ -671,37 +677,39 @@ def _qc_summary(qc_ref: dict[str, Any]) -> QcSummary:
     )
 
 
-def _qc_method(summary: QcSummary, qc_ref: dict[str, Any]) -> str:
+def _qc_method(summary: QcSummary, judge: AssessmentJudgeSpec) -> str:
     counts = summary.verdict_counts
     rate = "n/a" if summary.issue_rate is None else f"{summary.issue_rate:.3f}"
     return (
-        f"Atlas v2 qc_review ({qc_ref.get('judge_model') or 'unknown judge'}, {summary.tier}): "
+        f"Atlas v2 qc_review ({judge.name}, {judge.spec.model}, {summary.tier}): "
         f"{counts['good']} good, {counts['some_issues']} some_issues, {counts['bad']} bad, "
         f"{counts['unknown']} unknown (issue_rate={rate})."
     )
 
 
-def _qc_projection(qc_ref: dict[str, Any]) -> dict[str, Any] | None:
-    """Serve every QC field the Atlas UI reads from a qc_review receipt's summary scalars.
+def _qc_projection(qc_ref: dict[str, Any], *, source_id: str) -> dict[str, Any] | None:
+    """Serve every QC field the Atlas UI reads from one frozen qc_review receipt.
 
     The receipt's panel may be summarized only by scalars and ``panel_uri`` with no
-    inline ``sample_rows``; those scalars are the same evidence the stage recorded.
+    inline ``sample_rows``; those scalars are the same evidence the stage recorded. The
+    record must carry its per-task findings and a reviewer JudgeSpec this codebase
+    defines: an incomplete record stops the projection instead of serving counts alone.
     """
     summary = _qc_summary(qc_ref)
     if summary.verdict is None:
         return None
+    require_complete_qc_record(qc_ref, source_id=source_id)
+    judge = require_qc_judge_spec(qc_ref.get("judge_spec"), source_id=source_id)
     panel_uri = str(qc_ref.get("panel_uri") or "")
-    independent_qc = (
-        {
-            "verdict": summary.verdict.lower(),
-            "method": _qc_method(summary, qc_ref),
-            "reviewed": summary.reviewed,
-            "evidence_url": panel_uri,
-            "panel_currency": "current-pin",
-        }
-        if panel_uri
-        else None
-    )
+    reviewer = judge.reviewer()
+    independent_qc = {
+        "verdict": summary.verdict.lower(),
+        "method": _qc_method(summary, judge),
+        "reviewed": summary.reviewed,
+        "evidence_url": panel_uri,
+        "panel_currency": "current-pin",
+        "reviewer": reviewer,
+    }
     return {
         "quality": summary.tier,
         "review_scope": summary.tier,
@@ -710,7 +718,7 @@ def _qc_projection(qc_ref: dict[str, Any]) -> dict[str, Any] | None:
         "quality_result": {
             "reviewed": summary.reviewed,
             "issue_count": summary.issue_count,
-            "issues": [],
+            "issues": qc_record_findings(qc_ref),
             "repair_recommendation": "See the sampled assessment evidence",
             "unavailable_count": summary.unavailable_count,
             "uncertain_count": summary.uncertain_count,
@@ -740,20 +748,35 @@ def _qc_projection(qc_ref: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _fill_qc_fields(row: dict[str, Any], qc_ref: dict[str, Any]) -> None:
-    """Fill QC fields a source row lacks without replacing stored assessment evidence."""
-    projection = _qc_projection(qc_ref)
+QC_RECEIPT_FIELDS: tuple[str, ...] = (
+    "quality",
+    "review_scope",
+    "result",
+    "issue_rate",
+    "quality_result",
+    "review_coverage",
+    "review_completeness",
+    "result_provisional",
+    "independent_qc",
+)
+"""The QC fields one frozen ``qc_review`` receipt owns on a served source row."""
+
+
+def overlay_qc_fields(row: dict[str, Any], qc_ref: dict[str, Any], *, source_id: str) -> None:
+    """Serve a source row's QC fields from its frozen ``qc_review`` receipt.
+
+    The receipt is the source's current review evidence, so it replaces what a legacy
+    catalog row recorded before the receipt existed: a stale verdict, a counts-only
+    summary or a reviewer label with no spec never outranks the frozen record. Keys the
+    row owns outside QC, and a legacy ``assessment`` payload, are preserved.
+    """
+    projection = _qc_projection(qc_ref, source_id=source_id)
     if projection is None:
         return
-    for key, value in projection.items():
-        if row.get(key) is None:
-            row[key] = value
-    if row.get("quality") == "QUICK" and projection["quality"] != "QUICK":
-        row["quality"] = projection["quality"]
-        row["review_scope"] = projection["review_scope"]
+    for key in QC_RECEIPT_FIELDS:
+        row[key] = projection[key]
     assessment = row.get("assessment")
-    if isinstance(assessment, dict) and assessment.get("status") != "complete":
-        row["assessment"] = {**assessment, "status": "complete"}
+    row["assessment"] = {**(assessment if isinstance(assessment, dict) else {}), "status": "complete"}
 
 
 def v2_assessment_response(
@@ -780,6 +803,8 @@ def v2_assessment_response(
         return None
     if not sample_rows and not qc_ref.get("panel_uri"):
         return None
+    require_complete_qc_record(qc_ref, source_id=source_id)
+    judge = require_qc_judge_spec(qc_ref.get("judge_spec"), source_id=source_id)
     task_count = int(v2.get("final_task_count") or 0)
     origin, _, upstream = source_id.partition(":")
     display_name = f"{origin} · {upstream}" if ":" in source_id else source_id
@@ -862,11 +887,9 @@ def v2_assessment_response(
             "pipeline_key": f"atlas-v2-qc:{v2_load['load_id'][:16]}",
             "source_id": source_id,
             "scope": qc_tier.lower(),
-            "model": {
-                "model": str(qc_ref.get("judge_model") or "glm-5.3"),
-                "revision": str(qc_ref.get("judge_revision") or "unrecorded"),
-            },
-            "rubric": str(qc_ref.get("rubric_version") or "taskcompendium-assessment"),
+            "model": {"model": judge.spec.model, "revision": judge.revision},
+            "reviewer": judge.reviewer(),
+            "rubric": judge.spec.system_prompt,
             "curation": {
                 "mode": qc_tier.lower(),
                 "status": "complete",
@@ -886,7 +909,7 @@ def v2_assessment_response(
                     "defect_counts": defect_counts,
                     "confidence_counts": confidence_counts,
                     "good_fraction": good_fraction,
-                    "grade_reason": f"Atlas v2 Stage 8 QC via {qc_ref.get('judge_model') or 'glm-5.3'}",
+                    "grade_reason": f"Atlas v2 Stage 7 QC via {judge.name} ({judge.spec.model})",
                     "missing_evidence": summary.unavailable_count,
                     "packets_with_omissions": 0,
                     "examples": examples,
@@ -947,14 +970,13 @@ def v2_source_response(
     sample_rows = qc_ref.get("sample_rows") if isinstance(qc_ref.get("sample_rows"), list) else []
     assessment = None
     if sample_rows:
+        judge = require_qc_judge_spec(qc_ref.get("judge_spec"), source_id=source_id)
         assessment = {
             "pipeline_key": f"atlas-v2-qc:{v2_load['load_id'][:16]}",
             "scope": str(qc_ref.get("qc_tier") or "SAMPLE").lower(),
-            "model": {
-                "model": str(qc_ref.get("judge_model") or "glm-5.3"),
-                "revision": str(qc_ref.get("judge_revision") or "unrecorded"),
-            },
-            "rubric": str(qc_ref.get("rubric_version") or "taskcompendium-assessment"),
+            "model": {"model": judge.spec.model, "revision": judge.revision},
+            "reviewer": judge.reviewer(),
+            "rubric": judge.spec.system_prompt,
             "curation_uri": str(qc_ref.get("panel_json_uri") or qc_ref.get("panel_uri") or ""),
             "traces": [],
             "sample_items": len(sample_rows),
@@ -1077,7 +1099,7 @@ def _synthesize_usable_v2_source(
     qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
     if qc_tier not in {"QUICK", "SAMPLE", "FULL"}:
         qc_tier = "SAMPLE"
-    qc = _qc_projection(qc_ref) if qc_ref else None
+    qc = _qc_projection(qc_ref, source_id=source_id) if qc_ref else None
 
     contam_status = str(decontam_ref.get("contamination_status") or "REMEDIATED")
     lexical_contamination = None
@@ -1467,7 +1489,7 @@ def overlay_v2_sources_payload(
                 }
         qref = _parse_json_obj(sr.get("qc_review"))
         if qref:
-            _fill_qc_fields(row, qref)
+            overlay_qc_fields(row, qref, source_id=sid)
 
     patched_sources.sort(key=lambda row: str(row.get("id") or ""))
     parents = _v2_source_parents(connection)

@@ -41,6 +41,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection, Engine, RowMapping
 from sqlalchemy.exc import IntegrityError as SqlAlchemyIntegrityError
 from sqlalchemy.pool import StaticPool
+from taskcompendium.pipeline.qc_record import require_complete_qc_record
 
 from experiments.post_training.atlas_v2.models import (
     CANONICAL_QC_RESULTS,
@@ -1226,6 +1227,14 @@ class _SqlAtlasTx:
             receipts = self.get_valid_receipts(sid)
             grader_type, shared_vs_separate, grading_env = self._extract_grading(receipts)
             qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256 = self._extract_qc_review(receipts)
+            qc_receipt = receipts.get(StageName.QC_REVIEW)
+            if qc_receipt is not None and (
+                qc_receipt.output_ref.get("qc_result") or qc_receipt.output_ref.get("verdict")
+            ):
+                # The release gate: a QC record that states a verdict must carry its summary
+                # counts, one finding per non-good reviewed task and a reviewer JudgeSpec this
+                # codebase defines. A receipt that states no verdict is not a QC record.
+                require_complete_qc_record(qc_receipt.output_ref, source_id=sid)
             inputs.append(
                 SnapshotSourceInput(
                     source_id=sid,

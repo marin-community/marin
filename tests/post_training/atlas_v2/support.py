@@ -11,6 +11,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from taskcompendium.pipeline.assessment_specs import DRY_RUN_QC_JUDGE
+from taskcompendium.pipeline.qc_record import verdict_for_counts
+
 from experiments.post_training.atlas_v2.clean_room import LiveSourceSnapshot
 from experiments.post_training.atlas_v2.models import (
     ControlMode,
@@ -61,6 +64,10 @@ def recorded_available_source(
         qc_issue_rate=0.0,
         qc_panel_uri=f"file:///fixtures/{source_id}/review.parquet",
         qc_panel_sha256="a" * 64,
+        qc_reviewed=100,
+        qc_issue_count=0,
+        qc_findings=(),
+        qc_judge_spec=DRY_RUN_QC_JUDGE.spec_id,
     )
 
 
@@ -154,17 +161,27 @@ class FakeTriageJudge:
 
 @dataclass
 class FakeQcJudge:
-    verdict: str = "Good"
     defective_task_ids: list[str] = field(default_factory=list)
-    model_id: str = "fake-qc-v1"
+    model_id: str = DRY_RUN_QC_JUDGE.spec.model
+    judge_spec_id: str = DRY_RUN_QC_JUDGE.spec_id
 
     def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment:
         defective = [t.task_id for t in tasks if t.task_id in self.defective_task_ids]
+        verdict = verdict_for_counts(len(tasks), len(defective))
+        issue_verdict = "bad" if verdict == "bad" else "some_issues"
         return QcPanelJudgment(
-            verdict=self.verdict,
+            verdict={"bad": "Bad", "good": "Good"}.get(verdict, "Some issues"),
             defective_task_ids=defective,
             defect_counts={"ambiguous": len(defective)} if defective else {},
-            rows=[{"task_id": t.task_id, "defective": t.task_id in defective} for t in tasks],
+            rows=[
+                {
+                    "task_id": t.task_id,
+                    "verdict": issue_verdict if t.task_id in defective else "good",
+                    "defective": t.task_id in defective,
+                    "explanation": "Task prompt is ambiguous" if t.task_id in defective else "Task is well specified",
+                }
+                for t in tasks
+            ],
         )
 
 

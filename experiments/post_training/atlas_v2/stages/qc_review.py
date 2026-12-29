@@ -8,6 +8,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.pipeline.qc_record import qc_findings, require_complete_qc_record
 from taskcompendium.task_key import format_task_key
 
 from experiments.post_training.atlas_v2.db import AtlasDb
@@ -39,10 +40,15 @@ class QcPanelJudgment:
 
 
 class QcJudgeClient(Protocol):
-    """LLM content quality judge over a SAMPLE or FULL panel."""
+    """LLM content quality judge over a SAMPLE or FULL panel, pinned to one JudgeSpec."""
 
     @property
     def model_id(self) -> str: ...
+
+    @property
+    def judge_spec_id(self) -> str:
+        """The stable id of the ``verifyit.spec.JudgeSpec`` this judge runs."""
+        ...
 
     def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment: ...
 
@@ -103,23 +109,47 @@ def run_qc_review(
         reviewed = len(panel) - judgment.unavailable_count - judgment.uncertain_count
         if reviewed <= 0 or len(defective_unique) > reviewed:
             raise ValueError(f"Invalid QC review counts for {source_id!r}")
-        issue_rate = round(len(defective_unique) / reviewed, 6)
-        raw_evidence_rows = judgment.rows or [
-            {"task_id": t.task_id, "defective": t.task_id in defective_unique} for t in panel
-        ]
+        if not judgment.rows:
+            raise ValueError(f"qc_review for {source_id!r} requires one findings row per reviewed task")
         evidence_rows = [
             {
                 **row,
                 "task_key": format_task_key(source_id, str(row["task_id"])),
             }
-            for row in raw_evidence_rows
+            for row in judgment.rows
         ]
+        # One finding per non-good reviewed task, with the reviewer's note; the record gate
+        # below refuses a panel whose rows do not account for every defective task.
+        findings = [finding.to_dict() for finding in qc_findings(evidence_rows)]
+        issue_rate = round(len(defective_unique) / reviewed, 6)
         panel_path = str(
             StoragePath.parse(storage_root) / "qc" / slug(source_id) / qc_tier.value.lower() / f"{run_id}.parquet"
         )
         panel_uri, panel_sha256 = store.write_parquet_immutable(panel_path, evidence_rows)
 
         dropped_ids = defective_unique if qc_mode == ExecutionMode.STRICT else []
+
+        record = {
+            "disposition": "pass",
+            "qc_tier": qc_tier.value,
+            "qc_mode": qc_mode.value,
+            "verdict": judgment.verdict,
+            "qc_result": qc_result,
+            "issue_rate": issue_rate,
+            "judge_model": judge.model_id,
+            "judge_spec": judge.judge_spec_id,
+            "panel_size": len(panel),
+            "reviewed": reviewed,
+            "issue_count": len(defective_unique),
+            "findings": findings,
+            "unavailable_count": judgment.unavailable_count,
+            "uncertain_count": judgment.uncertain_count,
+            "defect_counts": judgment.defect_counts,
+            "dropped_task_ids": dropped_ids,
+            "panel_uri": panel_uri,
+            "panel_sha256": panel_sha256,
+        }
+        require_complete_qc_record(record, source_id=source_id)
 
         with db.transaction() as tx:
             if existing is not None:
@@ -138,24 +168,9 @@ def run_qc_review(
                     "qc_tier": qc_tier.value,
                     "qc_mode": qc_mode.value,
                     "judge_model": judge.model_id,
+                    "judge_spec": judge.judge_spec_id,
                 },
-                output_ref={
-                    "disposition": "pass",
-                    "qc_tier": qc_tier.value,
-                    "qc_mode": qc_mode.value,
-                    "verdict": judgment.verdict,
-                    "qc_result": qc_result,
-                    "issue_rate": issue_rate,
-                    "judge_model": judge.model_id,
-                    "panel_size": len(panel),
-                    "reviewed": reviewed,
-                    "unavailable_count": judgment.unavailable_count,
-                    "uncertain_count": judgment.uncertain_count,
-                    "defect_counts": judgment.defect_counts,
-                    "dropped_task_ids": dropped_ids,
-                    "panel_uri": panel_uri,
-                    "panel_sha256": panel_sha256,
-                },
+                output_ref=record,
             )
             tx.release_source_lock(lock)
         return receipt

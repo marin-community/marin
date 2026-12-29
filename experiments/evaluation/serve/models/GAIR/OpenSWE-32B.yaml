@@ -1,5 +1,6 @@
 name: openswe-32b
 location: GAIR/OpenSWE-32B
+revision: 292c3c9b0c5bb0c7de3a335d7b7e60cbc7026a8b
 apply_chat_template: true
 resource_hint:
   gpu:

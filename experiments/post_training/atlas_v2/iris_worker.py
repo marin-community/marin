@@ -19,6 +19,7 @@ from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, Dayt
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
+from taskcompendium.pipeline.assessment_specs import ATLAS_QC_JUDGE, DRY_RUN_QC_JUDGE
 from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.post_training.atlas_v2.adapters.datakit_decontamination import (
@@ -84,7 +85,8 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
 
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
-DRY_RUN_JUDGE_MODEL = "atlas-v2-noop"
+DRY_RUN_MODEL_PIN = DRY_RUN_QC_JUDGE.spec.model
+"""The no-op model id every dry-run judge records."""
 
 
 @dataclass(frozen=True)
@@ -199,7 +201,7 @@ class NoopBackendStartProber:
 class NoopTriageJudge:
     """Dry-run Stage 6 FailureTriageJudge for clean-room and local worker runs."""
 
-    model_pin = DRY_RUN_JUDGE_MODEL
+    model_pin = DRY_RUN_MODEL_PIN
 
     def judge(self, *, failures: list[ControlFailure], backend: str) -> TriageSummary:
         return TriageSummary()
@@ -208,10 +210,17 @@ class NoopTriageJudge:
 class NoopQcJudge:
     """Dry-run Stage 7 QcJudgeClient for clean-room and local worker runs."""
 
-    model_id = DRY_RUN_JUDGE_MODEL
+    model_id = DRY_RUN_MODEL_PIN
+    judge_spec_id = DRY_RUN_QC_JUDGE.spec_id
 
     def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment:
-        return QcPanelJudgment(verdict="Good", rows=[{"task_id": t.task_id, "defective": False} for t in tasks])
+        return QcPanelJudgment(
+            verdict="Good",
+            rows=[
+                {"task_id": t.task_id, "verdict": "good", "defective": False, "explanation": "Dry-run: not reviewed"}
+                for t in tasks
+            ],
+        )
 
 
 @click.command(name="iris-worker")
@@ -225,7 +234,7 @@ class NoopQcJudge:
 @click.option("--report-uri", default=None, help="Optional immutable ObjectStore URI to write the worker JSON report.")
 @click.option("--llm-base-url", default=None, help="OpenAI-compatible LLM endpoint URL (for triage + QC judges).")
 @click.option("--llm-api-key", default=None, help="LLM API key (falls back to OPENAI_API_KEY at CLI boundary).")
-@click.option("--llm-model", default="gpt-5-mini", show_default=True, help="Pinned model ID for triage & QC judges.")
+@click.option("--llm-model", default="gpt-5-mini", show_default=True, help="Pinned model ID for triage & grader judges.")
 @click.option("--daytona-api-key", default=None, help=f"Daytona API key (defaults to {DAYTONA_KEY_ENV}).")
 @click.option(
     "--dry-run",
@@ -328,7 +337,7 @@ def main(
         daytona_factory = DaytonaMachineFactory(client_factory=daytona_client_factory)
         start_prober = DaytonaStartProber(daytona_factory)
         triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=llm_model)
-        qc_judge = QcPanelJudge(chat_client, model_id=llm_model)
+        qc_judge = QcPanelJudge(chat_client, judge=ATLAS_QC_JUDGE)
         grader_judge = JudgeConnection(llm_base_url, effective_llm_key, default_model=llm_model)
 
         def control_context() -> ShellboxContext:

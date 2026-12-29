@@ -19,11 +19,11 @@ from taskcompendium.pipeline.assessment import (
     prepare_assessment,
 )
 from taskcompendium.pipeline.assessment_review import (
-    ASSESSMENT_RUBRIC,
     AssessmentModel,
     IncompleteAssessment,
     grade_assessment,
 )
+from taskcompendium.pipeline.assessment_specs import ASSESSMENT_RUBRIC
 from taskcompendium.pipeline.models import FilterPolicy
 from taskcompendium.pipeline.review_requests import RequestObservation, RequestOutput
 from taskcompendium.pipeline.source_processing import SourcePipelineConfig, SourceProcessingMode, run_source_pipeline

@@ -22,6 +22,8 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.models import TaskSpec as TaskCompendiumSpec
+from taskcompendium.pipeline.assessment_specs import ATLAS_QC_JUDGE
+from taskcompendium.pipeline.qc_record import IncompleteQcRecord
 
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
@@ -169,6 +171,10 @@ def test_snapshot_freezes_grader_mapping_and_fails_closed_when_missing(
                     "verdict": "Good",
                     "qc_result": "GOOD",
                     "issue_rate": 0.0,
+                    "reviewed": 1,
+                    "issue_count": 0,
+                    "findings": [],
+                    "judge_spec": ATLAS_QC_JUDGE.spec_id,
                     "panel_uri": f"s3://bucket/qc/{src.source_id}/sample.parquet",
                     "panel_sha256": "b" * 64,
                 },
@@ -248,6 +254,59 @@ def test_snapshot_freezes_grader_mapping_and_fails_closed_when_missing(
         run_snapshot_db(
             db=bad_qc_db,
             specs=[src_missing_qc],
+            run_id=uuid4(),
+            iris_job_id=None,
+            stage_commit_sha=sha,
+            main_commit_sha=sha,
+        )
+
+
+def test_snapshot_refuses_a_counts_only_qc_record(atlas_db: LocalAtlasDb) -> None:
+    """A frozen QC record must carry its per-task findings, not just the summary counts."""
+    sha = "d" * 40
+    src = make_source(source_id="org/counts-only-qc", spec_commit_sha=sha)
+    with atlas_db.transaction() as tx:
+        tx.upsert_registry_status(
+            source_id=src.source_id,
+            status=SourceStatus.AVAILABLE,
+            upstream=src.upstream,
+            digests=src.component_digests(),
+            spec_commit_sha=sha,
+            on_main=True,
+        )
+        tx.insert_stage_receipt(
+            source_id=src.source_id,
+            stage=StageName.DEDUP,
+            stage_commit_sha=sha,
+            input_pin={},
+            output_ref={
+                "disposition": "pass",
+                "grader_type": "rule_based",
+                "shared_vs_separate_grader": "shared",
+            },
+        )
+        tx.insert_stage_receipt(
+            source_id=src.source_id,
+            stage=StageName.QC_REVIEW,
+            stage_commit_sha=sha,
+            input_pin={},
+            output_ref={
+                "disposition": "pass",
+                "qc_tier": "SAMPLE",
+                "qc_result": "SOME_ISSUES",
+                "issue_rate": 0.24,
+                "reviewed": 100,
+                "issue_count": 24,
+                "findings": [],
+                "judge_spec": ATLAS_QC_JUDGE.spec_id,
+                "panel_uri": "s3://bucket/qc/counts-only/sample.parquet",
+                "panel_sha256": "b" * 64,
+            },
+        )
+    with pytest.raises(IncompleteQcRecord, match="org/counts-only-qc"):
+        run_snapshot_db(
+            db=atlas_db,
+            specs=[src],
             run_id=uuid4(),
             iris_job_id=None,
             stage_commit_sha=sha,

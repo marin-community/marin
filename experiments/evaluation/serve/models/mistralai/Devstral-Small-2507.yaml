@@ -1,5 +1,6 @@
 name: devstral-small-2507
 location: mistralai/Devstral-Small-2507
+revision: bd165ab26cebbcc2eea2c4ecbfc07f3ac42b3c39
 apply_chat_template: true
 resource_hint:
   gpu:

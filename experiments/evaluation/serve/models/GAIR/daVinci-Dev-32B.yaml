@@ -1,5 +1,6 @@
 name: davinci-dev-32b
 location: GAIR/daVinci-Dev-32B
+revision: 25134f3db245cb19c42ee8ea2ffcf15a04a41696
 apply_chat_template: true
 resource_hint:
   gpu:

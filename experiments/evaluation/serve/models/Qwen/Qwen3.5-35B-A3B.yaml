@@ -1,5 +1,6 @@
 name: qwen3.5-35b-a3b
 location: Qwen/Qwen3.5-35B-A3B
+revision: 2508b2437e382c605eb0fc52b83f5545960f6b4a
 apply_chat_template: true
 resource_hint:
   gpu:
