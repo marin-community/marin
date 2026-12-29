@@ -913,7 +913,8 @@ async def test_target_hardens_once_and_keeps_the_validated_version(
     assert baseline is not None
     pending = await target_step(workpiece, setup, 3)
     assert pending.terminal is None and pending.hardening_rounds == 1
-    assert "Make the task harder" in str(pending.decisions[-1])
+    hardening = pending.decisions[-1]
+    assert isinstance(hardening, Modify) and hardening.placement is BandOutcome.TOO_EASY
     revised = replace(baseline, task=baseline.task.model_copy(update={"labels": {"revision": "harder"}}))
     final = await target_step(pending.with_(submission=revised), setup, solved, controls_met=controls_met)
     final = WORKPIECE.validate_json(WORKPIECE.dump_json(final))
