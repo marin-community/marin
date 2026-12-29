@@ -45,12 +45,17 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="decompile-eval-") as root:
         program = Path(root) / SOURCE
         program.write_text(harness, encoding="utf-8")
-        build = subprocess.run(
-            ("gcc", "-std=c11", "-O0", "-w", "-o", str(Path(root) / BINARY), str(program), "-lm"),
-            capture_output=True,
-            text=True,
-            timeout=COMPILE_TIMEOUT,
-        )
+        try:
+            build = subprocess.run(
+                ("gcc", "-std=c11", "-O0", "-w", "-o", str(Path(root) / BINARY), str(program), "-lm"),
+                capture_output=True,
+                text=True,
+                timeout=COMPILE_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            print(f"compile timed out after {COMPILE_TIMEOUT}s", file=sys.stderr)
+            print(PENALTY)
+            return 0
         if build.returncode != 0:
             print(build.stdout, file=sys.stderr)
             print(build.stderr, file=sys.stderr)
