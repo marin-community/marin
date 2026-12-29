@@ -60,9 +60,18 @@ def check(checkpoint: str) -> None:
             zeros += zero
             units += norms.size
             flag = "  <--" if counts[0.01] or zero else ""
+            experts = ""
+            if norms.ndim == 2:  # routed [E, I]: whole experts vs scattered units
+                tiny_frac = np.mean(norms < 0.01 * med, axis=1)
+                whole = tiny_frac > 0.9
+                scattered = int((norms[~whole] < 0.01 * med).sum())
+                experts = (
+                    f" | experts >90% tiny {int(whole.sum())}, 10-90% {int(((tiny_frac > 0.1) & ~whole).sum())}; "
+                    f"tiny units outside dead experts {scattered}"
+                )
             print(
                 f"  [{layer:2d}] median {med:.4g} min/median {norms.min() / med:.4f} "
-                f"<0.1x {counts[0.1]} <0.01x {counts[0.01]} zero {zero} of {norms.size}{flag}",
+                f"<0.1x {counts[0.1]} <0.01x {counts[0.01]} zero {zero} of {norms.size}{experts}{flag}",
                 flush=True,
             )
     print(
