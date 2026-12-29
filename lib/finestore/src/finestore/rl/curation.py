@@ -208,6 +208,8 @@ class SourceOrigin(StrEnum):
     SPREADSHEET_RL = "Spreadsheet-RL"
     SWE_REBENCH = "SWE-rebench"
     SYNTHLABS = "SynthLabs"
+    SYSUSELAB = "SYSUSELab"
+    TANKOHA = "Tankoha"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
     TIMODONNELL = "timodonnell"
