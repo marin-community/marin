@@ -73,10 +73,6 @@ def name_only_outcomes(outcomes: Mapping[str, bool], required: Sequence[str]) ->
     whitespace are ignored because reporters disagree about whether they print them. A required id
     that carries a prefix must still match the report's id, and a bare name the report repeats across
     packages or classes passes only when every reported occurrence passed.
-
-    A prefix ends in a dot, so a released ``go test`` case whose own name holds dots, such as
-    ``TestLookup/module github.com/x/y``, resolves against the same case in a report that prefixes its
-    package.
     """
     reported = dict(outcomes)
     for test_id, passed in outcomes.items():

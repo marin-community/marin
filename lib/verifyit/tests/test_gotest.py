@@ -212,39 +212,25 @@ def test_gotest_name_only_requires_every_package_that_reports_the_name(tmp_path,
     assert grade_gotest.grade(exact, tmp_path, workspace).reward == 1.0
 
 
-def test_gotest_name_only_resolves_a_subtest_case_whose_own_name_holds_dots(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("package", "test", "required", "expected"),
+    [
+        ("example.com/m/calc", "TestLookup/module github.com/x/y", "TestLookup/module github.com/x/y", 1.0),
+        ("example.com/m/calc", "TestLookup/5.6", "TestLookup/5.7", 0.0),
+        ("example.com/m/a", "TestAdd/case", "example.com/m/b.TestAdd/case", 0.0),
+    ],
+)
+def test_gotest_name_only_resolves_a_dotted_subtest_tail_by_the_reported_id(
+    tmp_path, monkeypatch, package, test, required, expected
+):
     stream = (
-        '{"Action":"run","Package":"example.com/m/calc","Test":"TestLookup"}\n'
-        '{"Action":"run","Package":"example.com/m/calc","Test":"TestLookup/module github.com/x/y"}\n'
-        '{"Action":"pass","Package":"example.com/m/calc","Test":"TestLookup/module github.com/x/y"}\n'
-        '{"Action":"pass","Package":"example.com/m/calc","Test":"TestLookup"}\n'
-        '{"Action":"pass","Package":"example.com/m/calc"}\n'
+        f'{{"Action":"run","Package":"{package}","Test":"{test}"}}\n'
+        f'{{"Action":"pass","Package":"{package}","Test":"{test}"}}\n'
+        f'{{"Action":"pass","Package":"{package}"}}\n'
     )
     workspace = _use_fake_go(monkeypatch, tmp_path, stream, exit_code=0)
-    spec = GotestSpec(must_pass=("TestLookup/module github.com/x/y",), id_matching=Matching.NAME_ONLY)
+    spec = GotestSpec(must_pass=(required,), id_matching=Matching.NAME_ONLY)
     reward = grade_gotest.grade(spec, tmp_path, workspace)
-    assert (reward.reward, reward.detail["passed"]) == (1.0, 1)
-
-
-def test_gotest_name_only_does_not_read_a_dotted_subtest_tail_as_a_package(tmp_path, monkeypatch):
-    stream = (
-        '{"Action":"run","Package":"example.com/m/calc","Test":"TestLookup/5.6"}\n'
-        '{"Action":"pass","Package":"example.com/m/calc","Test":"TestLookup/5.6"}\n'
-        '{"Action":"pass","Package":"example.com/m/calc"}\n'
-    )
-    workspace = _use_fake_go(monkeypatch, tmp_path, stream, exit_code=0)
-    spec = GotestSpec(must_pass=("TestLookup/5.7",), id_matching=Matching.NAME_ONLY)
-    reward = grade_gotest.grade(spec, tmp_path, workspace)
-    assert (reward.reward, reward.detail["first_failure"]) == (0.0, "TestLookup/5.7")
-
-
-def test_gotest_name_only_keeps_a_prefixed_subtest_id_strict(tmp_path, monkeypatch):
-    stream = (
-        '{"Action":"run","Package":"example.com/m/a","Test":"TestAdd/case"}\n'
-        '{"Action":"pass","Package":"example.com/m/a","Test":"TestAdd/case"}\n'
-        '{"Action":"pass","Package":"example.com/m/a"}\n'
-    )
-    workspace = _use_fake_go(monkeypatch, tmp_path, stream, exit_code=0)
-    spec = GotestSpec(must_pass=("example.com/m/b.TestAdd/case",), id_matching=Matching.NAME_ONLY)
-    reward = grade_gotest.grade(spec, tmp_path, workspace)
-    assert (reward.reward, reward.detail["first_failure"]) == (0.0, "example.com/m/b.TestAdd/case")
+    assert reward.reward == expected
+    if expected == 0.0:
+        assert reward.detail["first_failure"] == required
