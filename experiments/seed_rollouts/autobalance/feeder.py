@@ -29,7 +29,7 @@ from iris.client.workload import JobStatus
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import Entrypoint, JobName, ResourceSpec
 from iris.resources.state import JobState, is_job_finished
-from iris.rpc import job_pb2
+from iris.rpc import controller_pb2, job_pb2
 from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
 from marin.rollouts.shard_sizing import TARGET_TASKS_PER_SHARD
@@ -598,28 +598,29 @@ def offline_discards(log: LogClient, now: int, receipt_root: StoragePath) -> Dis
     return DiscardSummary({runner: count * 3600 / DISCARD_WINDOW for runner, count in counts.items()}, accounts, routes)
 
 
-def read_route_load(client: IrisClient, log: LogClient, route: Route, now: int) -> AliasLoad | None:
+def read_route_load(
+    log: LogClient, route: Route, now: int, registrations: list[controller_pb2.Controller.Endpoint]
+) -> AliasLoad | None:
     aliases: dict[str, set[str]] = defaultdict(set)
-    for instance in client.list_endpoint_instances(route.endpoint):
-        if instance.task_id:
+    auxiliaries: dict[str, set[str]] = defaultdict(set)
+    for instance in registrations:
+        if not instance.task_id or not instance.address:
+            continue
+        if instance.name == route.endpoint:
             root = str(JobName.from_string(instance.task_id).root_job)
-            if instance.address:
-                aliases[root].add(instance.address)
+            aliases[root].add(instance.address)
+        elif instance.name.endswith("-auxiliary"):
+            root = str(JobName.from_string(instance.task_id).root_job)
+            auxiliaries[root].add(instance.address)
     if not aliases:
         return None
 
     roots = set(aliases)
     series = TelemetrySnapshot(log, route.cluster, (), now * 1000).load_for_roots(roots, regional=True)
-    if series is not None and series.observed_roots == len(roots):
+    # A complete set of broker roots can still omit workers behind those brokers.
+    registered_workers = sum(len(auxiliaries[root] or addresses) for root, addresses in aliases.items())
+    if series is not None and series.observed_roots == len(roots) and series.workers >= registered_workers:
         return series
-
-    # The auxiliary registrations expose individual workers behind each broker.
-    auxiliaries: dict[str, set[str]] = defaultdict(set)
-    for instance in client.list_endpoints("/serve"):
-        if instance.task_id and instance.address and instance.name.endswith("-auxiliary"):
-            root = str(JobName.from_string(instance.task_id).root_job)
-            if root in roots:
-                auxiliaries[root].add(instance.address)
 
     loads = []
     for root, addresses in aliases.items():
@@ -1332,7 +1333,8 @@ def run_pass(
         fallback = unclaimed[0] if unclaimed else route.queue_key
         route_queues[route] = next((key for key in unclaimed if key in resume_queues), fallback)
 
-    route_loads = {route: read_route_load(client, log, route, int(time.time())) for route in routes}
+    registrations = client.list_endpoints("/serve/") if routes else []
+    route_loads = {route: read_route_load(log, route, int(time.time()), registrations) for route in routes}
     capacity = asyncio.run(daytona_capacity(accounts))
     headroom = {account: limits.headroom for account, limits in capacity.items()}
     if rl_closed:

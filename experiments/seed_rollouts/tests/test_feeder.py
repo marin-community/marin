@@ -440,6 +440,7 @@ def test_pass_refills_around_draining_claimants(
     job = Mock(job_id=child, state=state, started_at=None)
     client = Mock()
     client.list_jobs.side_effect = lambda *, prefix, state: [job] if state == job.state else []
+    client.list_endpoints.return_value = []
     log = Mock()
     log.list_namespaces.return_value = []
     log.query.return_value = pa.Table.from_pylist([])
@@ -1051,7 +1052,8 @@ def test_route_load_excludes_gauges_duplicated_by_broker():
     assert (load.workers, load.running, load.kv_cache_usage) == (2, 23, 0.2)
 
 
-def test_partial_regional_route_load_uses_worker_gauges_and_preserves_pressure(monkeypatch):
+@pytest.mark.parametrize("broker_gauge_present", [False, True])
+def test_partial_regional_route_load_uses_worker_gauges_and_preserves_pressure(monkeypatch, broker_gauge_present):
     broker = "/unit/inkling-broker"
     single = "/unit/inkling-single"
     route = Route("inkling-east", "inkling", "cw-us-east-02a", "/serve/teacher-inkling", 16, 12)
@@ -1065,18 +1067,17 @@ def test_partial_regional_route_load_uses_worker_gauges_and_preserves_pressure(m
         )
         for worker in ("worker-a", "worker-b")
     ]
-    client = Mock()
-    client.list_endpoint_instances.return_value = primary
-    client.list_endpoints.return_value = [*primary, *auxiliaries]
+    visible_roots = [single, broker] if broker_gauge_present else [single]
     finelog = Mock()
     finelog.query.return_value = pa.Table.from_pylist(
         [
-            {"job_id": f"{single}/0", "name": name, "value": value}
+            {"job_id": f"{root}/0", "name": name, "value": value}
+            for root in visible_roots
             for name, value in (
                 ("num_requests_running", 4.0),
                 ("num_requests_waiting", 0.0),
                 ("kv_cache_usage_perc", 0.1),
-                ("queue_depth", 2.0),
+                ("queue_depth", 2.0 if root == single else 0.0),
             )
         ]
     )
@@ -1086,7 +1087,7 @@ def test_partial_regional_route_load_uses_worker_gauges_and_preserves_pressure(m
     }
     monkeypatch.setattr(feeder, "probe_vllm", lambda addresses: probes[tuple(addresses)])
 
-    load = feeder.read_route_load(client, finelog, route, 100)
+    load = feeder.read_route_load(finelog, route, 100, [*primary, *auxiliaries])
 
     assert load is not None
     assert (load.workers, load.running, load.waiting, load.broker_queue, load.observed_roots) == (3, 33, 4, 2, 2)
