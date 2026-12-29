@@ -30,7 +30,7 @@ def test_load_snapshot_counts_drifted_sources_and_their_tasks(atlas_db: LocalAtl
             final_tasks_sha256="1" * 64,
             final_task_count=7,
             commit_receipt_id=None,
-            valid_receipts={},
+            pinned_receipts={},
             intended_use="train",
             grader_type="rule-based",
             shared_vs_separate_grader="shared",
@@ -48,7 +48,7 @@ def test_load_snapshot_counts_drifted_sources_and_their_tasks(atlas_db: LocalAtl
             final_tasks_sha256="3" * 64,
             final_task_count=5,
             commit_receipt_id=None,
-            valid_receipts={},
+            pinned_receipts={},
         ),
     )
     with atlas_db.transaction() as tx:
