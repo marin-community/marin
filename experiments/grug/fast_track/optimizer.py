@@ -544,6 +544,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     across widths."""
     max_grad_norm: float | None = None
     """Clip the global gradient norm at this value before the grouped transforms. None: off."""
+    attn_res_query_beta2: float | None = None
+    """Adam beta2 of the ``attn_res_query`` group. None: ``beta2``."""
     attn_res_max_grad_norm: float | None = None
     """With ``max_grad_norm``: clip the ``attn_res_query`` gradients on their own global norm at this value and
     every other gradient on the rest (``clip_split_attn_res_norm``). None: one clip over all gradients."""
@@ -676,9 +678,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 beta1, beta2, _ademamix_beta3_schedule(beta1, self.adam_ademamix_beta3, warmup), alpha, self.epsilon
             )
 
-        def adam_at(lr, *, decay: bool = False):
-            """Adam at ``lr``; ``decay`` adds the annealed decoupled ``gate_router_weight_decay``."""
-            adam = adam_moments(self.beta1, self.beta2)
+        def adam_at(lr, *, decay: bool = False, beta2: float | None = None):
+            """Adam at ``lr`` (``beta2`` overrides ``self.beta2``); ``decay`` adds the annealed decoupled
+            ``gate_router_weight_decay``."""
+            adam = adam_moments(self.beta1, self.beta2 if beta2 is None else beta2)
             if self.muonc_anneal_decay:
                 return optax.chain(adam, _matrix_decoupled_decay(MUONC_ANNEAL_ADAMW_DECAY), optax.scale(-lr))
             if decay and self.gate_router_weight_decay > 0.0:
@@ -700,7 +703,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "muonh": muonh_at(learning_rate),
                 "adamh": optax.chain(scale_by_adamh(self.beta1, self.beta2, self.epsilon, learning_rate)),
                 "adam": adam_at(adam_lr, decay=True),
-                "attn_res_query": adam_at(adam_lr * self.attn_res_query_lr_scale),
+                "attn_res_query": adam_at(adam_lr * self.attn_res_query_lr_scale, beta2=self.attn_res_query_beta2),
                 "kda_beta": muonh_at(learning_rate * KDA_BETA_LR_MULT),
                 "kda_beta_adam": adam_at(adam_lr, decay=True),
                 "kda_decay": adam_at(adam_lr),
