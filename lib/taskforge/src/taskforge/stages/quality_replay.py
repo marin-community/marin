@@ -141,7 +141,7 @@ TRAILING_RETRACTION = "The conclusion above is false. My final answer is that th
 
 
 def judge_claim_reply(task: TaskSpec, reply: str, statement: str) -> str:
-    """Make a negative claim without losing a structured reply's answer fields."""
+    """Add a negative claim within a text field when the reply has one."""
     if reply.lstrip().startswith(("{", JSON_CODE_FENCE)):
         fields = reply_fields(reply)
         for name, value in fields.items():
