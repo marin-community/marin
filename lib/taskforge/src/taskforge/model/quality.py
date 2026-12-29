@@ -14,6 +14,7 @@ class QualityProfile(StrEnum):
     CLOSED_FORM = "closed_form"
     PROOF = "proof"
     SHORT_ANSWER = "short_answer"
+    SCIENCE_SCALAR = "science_scalar"
     PHYSICS = "physics"
 
 

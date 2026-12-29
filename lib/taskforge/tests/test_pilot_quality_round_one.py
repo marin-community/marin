@@ -36,6 +36,7 @@ from taskforge.stages.quality_contract import (
     prepare_proof_draft,
     prepare_short_answer_draft,
     proof_grader_issues,
+    science_scalar_findings,
     script_source_issue,
 )
 from taskforge.stages.quality_cues import split_semantic_checks
@@ -365,3 +366,26 @@ def test_short_answer_replay_checks_sentence_hedges_wrong_answers_and_abstention
         assert probes[name].expectation is ProbeExpectation.STRICT_ZERO
     assert probes["hedge_right_first"].reply.startswith("12 or ")
     assert probes["hedge_wrong_first"].reply.endswith(" or 12")
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        r"\frac{125}{12}\ \mu\mathrm{L}",
+        r"6.501\ \mu\mathrm{M}",
+        r"1.14\times10^{2}\ \mathrm{s^{-1}}",
+        "+0.300 e",
+        r"24.0\%",
+        "26.5%",
+        "12 x",
+    ],
+)
+def test_science_math_contract_rejects_units_and_undefined_symbols(expected):
+    task = arithmetic_task(grader=verifyit_package(MathSpec(expected)).grader)
+    findings = grader_contract_findings(task, QualityProfile.SCIENCE_SCALAR)
+    assert [finding.rule for finding in findings] == ["science_math_reference_needs_unit_free_value"]
+
+
+@pytest.mark.parametrize("expected", [r"\frac{125}{12}", "6.501", r"1.14\times10^{2}", "+0.300", "24.0", "26.5"])
+def test_science_math_contract_accepts_unit_free_constants(expected):
+    assert not science_scalar_findings(MathSpec(expected))

@@ -22,6 +22,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.submission import visible_format
+from verifyit.modes.grade_math import canonical_math_members
 from verifyit.spec import RUBRIC_LABELS, JudgePromptFormat, JudgeSpec, MathSpec, ScriptSpec
 
 from taskforge.lowering import verifyit_mode_findings
@@ -51,6 +52,10 @@ PROOF_JUDGE_INSTRUCTIONS = (
     f'object with "{PROOF_LABEL_FIELD}" set to one of those four labels and "{PROOF_CONCLUSION_FIELD}" set to a boolean.'
 )
 MIN_REASONING_JUDGE_COMPLETION_TOKENS = 8192
+SCIENCE_UNIT = re.compile(r"\\(?:mathrm|text|operatorname|mu)\b|%|(?:[0-9}]\s+[A-Za-z]+|[0-9]e)$")
+SCIENCE_TIMES_TEN = re.compile(
+    r"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))\s*\\(?:times|cdot)\s*10\s*\^\s*(?:\{([+-]?[0-9]+)\}|([+-]?[0-9]+))"
+)
 SHORT_ANSWER_JUDGE_INSTRUCTIONS = (
     "Grade the candidate's answer to the exact question. The reference field is a JSON array of accepted replies. "
     "Award CORRECT only if the candidate commits to one factual answer matching a reference or an equivalent alias. "
@@ -203,6 +208,21 @@ def script_source_issue(path: str, source: str) -> str | None:
     return None
 
 
+def science_scalar_findings(spec: MathSpec) -> tuple[QualityFinding, ...]:
+    """Use the numeric scale in the prompt and a finite unit-free constant in the verifier."""
+    issue = (QualityFinding("science_math_reference_needs_unit_free_value", "grader.parameters.expected"),)
+    if SCIENCE_UNIT.search(spec.expected):
+        return issue
+    value = spec.expected.strip()
+    if scientific := SCIENCE_TIMES_TEN.fullmatch(value):
+        value = f"{scientific[1]}e{scientific[2] or scientific[3]}"
+    try:
+        constants = canonical_math_members(value)
+    except ValueError:
+        return issue
+    return () if len(constants) == 1 else issue
+
+
 def grader_contract_findings(
     task: TaskSpec, profile: QualityProfile, *, enforce_scripts: bool = False, verifyit_modes: tuple[str, ...] = ()
 ) -> tuple[QualityFinding, ...]:
@@ -220,6 +240,10 @@ def grader_contract_findings(
         findings.append(QualityFinding("short_answer_judge_needs_canonical_contract", "grader"))
     if profile is QualityProfile.PROOF:
         findings.extend(QualityFinding(code, "grader") for code in proof_grader_issues(task))
+    if profile is QualityProfile.SCIENCE_SCALAR and isinstance(task.grader, VerifyitGrader):
+        spec = verifyit_spec(task.grader)
+        if isinstance(spec, MathSpec):
+            findings.extend(science_scalar_findings(spec))
     if profile is QualityProfile.CLOSED_FORM:
         grader = task.grader
         spec = verifyit_spec(grader) if isinstance(grader, VerifyitGrader) else None
