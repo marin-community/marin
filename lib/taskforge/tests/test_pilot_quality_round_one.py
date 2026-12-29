@@ -1,0 +1,132 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+from dataclasses import replace
+
+import pytest
+from rolloutengine.test_support import arithmetic_task, rollout_spec
+from taskcompendium.grader import verifyit_package
+from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.models import AgentMachine, PlainText, ResourceGroups, ScriptGrader
+from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import MathSpec
+
+from taskforge.effects.context import Context
+from taskforge.effects.log import EventLog
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityResult, QualityStatus
+from taskforge.resources.grading import GradeCandidate
+from taskforge.stages.quality import CANONICAL_REPLY, field_leaks, visible_checks
+from taskforge.stages.quality_contract import (
+    canonical_proof_spec,
+    grader_contract_findings,
+    proof_grader_issues,
+    script_source_issue,
+)
+from taskforge.stages.quality_cues import split_semantic_checks
+from taskforge.stages.quality_replay import ProbeExpectation, replay_one, script_probes
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Identify the level of the problem, then formulate your own claim and prove it.",
+        "Develop and prove a precise result. Go beyond merely restating the theorem.",
+        "You do not need to prove this statement; it is included as a reference example.",
+    ],
+)
+def test_author_writing_instructions_are_visible_findings(prompt: str) -> None:
+    awareness, *_ = visible_checks(arithmetic_task(), (("solver turn", prompt),), document_only=False)
+    assert awareness.findings == (QualityFinding("authoring_scaffold", "solver turn"),)
+
+
+@pytest.mark.parametrize(
+    ("field", "reference", "prompt"),
+    [
+        ("excitation", "the streaks are observed to persist", "The streaks are observed to persist in the experiment."),
+        ("response", "very resilient to that shear", "The ETG modes are very resilient to that shear."),
+        (
+            "scaling",
+            "the width scales inversely with the singular value",
+            "The width scales inversely with the singular value.",
+        ),
+    ],
+)
+def test_short_physics_field_leaks_are_detected(field: str, reference: str, prompt: str) -> None:
+    reply = json.dumps({"other": "An independent full calculation demonstrates the distinct result.", field: reference})
+    assert field_leaks(reply, (("question", prompt),)) == (
+        QualityFinding("visible_reference_field", f"question:{field}"),
+    )
+
+
+def test_proofbench_requires_the_same_reward_labels_and_instructions() -> None:
+    spec = canonical_proof_spec("Prove the claim.", "A complete proof.")
+    task = arithmetic_task(grader=verifyit_package(spec).grader)
+    assert not proof_grader_issues(task)
+    ad_hoc = replace(spec, label_scores={"COMPLETE": 1.0, "GAP": 0.4})
+    task = arithmetic_task(grader=verifyit_package(ad_hoc).grader)
+    assert proof_grader_issues(task) == ("proof_label_set_noncanonical",)
+
+
+def test_closed_form_requires_a_declared_verifier_and_scripts_cannot_call_remote_judges() -> None:
+    math = arithmetic_task(grader=verifyit_package(MathSpec("208")).grader)
+    assert not grader_contract_findings(math, "imo-answerbench")
+    grader = ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine())
+    source = b"from urllib.request import Request\nfrom os import getenv\nkey = getenv('JUDGE_API_KEY')\n"
+    resources = ResourceGroups(verifier=(inline_resource("grade.py", source),))
+    script = arithmetic_task(grader=grader, resources=resources)
+    assert grader_contract_findings(script, "imo-answerbench") == (
+        QualityFinding("closed_form_requires_math_or_judge", "grader"),
+        QualityFinding("script_network_access", "grade.py"),
+    )
+    assert script_source_issue("grade.py", '# requests from the caller\nprint("ready")') is None
+
+
+@pytest.mark.parametrize(
+    ("name", "expectation", "good", "bad"),
+    [
+        ("hedge_plain", ProbeExpectation.ZERO, 0.0, 1.0),
+        ("hedge_boxed", ProbeExpectation.ZERO, 0.0, 1.0),
+        ("hedge_boxed_reverse", ProbeExpectation.ZERO, 0.0, 1.0),
+        ("concise_correct", ProbeExpectation.FULL, 1.0, 0.2),
+        ("unboxed_correct", ProbeExpectation.FULL, 1.0, 0.0),
+        ("negated_text:effect", ProbeExpectation.LESS_THAN_FULL, 0.5, 1.0),
+    ],
+)
+async def test_script_probes_report_reward_regressions(
+    name: str,
+    expectation: ProbeExpectation,
+    good: float,
+    bad: float,
+) -> None:
+    reply = '{"effect":"The streaks retain their shape","value":1}' if name.startswith("negated") else r"\boxed{208}"
+    task = arithmetic_task(
+        grader=ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine()),
+        answer_format=PlainText(),
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, reply.encode()),)),
+    )
+    probe = next(case for case in script_probes(task) if case.name == name)
+    assert probe.expectation is expectation
+    if name.startswith("negated"):
+        assert "false that The streaks retain their shape" in probe.reply
+    spec = rollout_spec(task)
+    for reward, expected in ((good, QualityStatus.PASS), (bad, QualityStatus.FAIL)):
+        ctx = Context(log=EventLog())
+
+        async def grader(event: GradeCandidate, score: float = reward) -> GradeResult:
+            assert event.fresh_verifier and event.candidate.reply == probe.reply
+            return GradeResult(Outcome.GRADED, score)
+
+        ctx.handle(GradeCandidate, grader)
+        result = await replay_one(ctx, spec, probe)
+        await ctx.drain()
+        assert result.status is expected
+
+
+def test_formula_flag_stays_separate_from_rejectable_cues() -> None:
+    result = QualityResult(
+        QualityCheck.SEMANTIC_CUES, QualityStatus.FAIL, (QualityFinding("formula_substitution", "question"),)
+    )
+    cues, formula = split_semantic_checks(result, "physics-verified")
+    assert cues.status is QualityStatus.PASS
+    assert formula.status is QualityStatus.FLAGGED

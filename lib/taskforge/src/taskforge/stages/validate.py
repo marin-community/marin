@@ -3,7 +3,6 @@
 
 """Build validation evidence through concurrent grading, solver and adversary effects."""
 
-
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
@@ -51,7 +50,8 @@ from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
 from taskforge.stages.quality import checked, task_quality
-from taskforge.stages.quality_cues import semantic_cues
+from taskforge.stages.quality_contract import GRADED_FAMILY, grader_contract_findings
+from taskforge.stages.quality_cues import semantic_cues, split_semantic_checks
 from taskforge.stages.quality_replay import replay_grader
 from taskforge.stages.summary import task_manifest
 
@@ -282,13 +282,19 @@ async def assess_quality(
     if floor < 0:
         raise ValueError("The quality context token floor cannot be negative")
     documents = policy.setting("quality.document_only", bool)
-    basic = task_quality(submission, evidence.controls, document_only=documents)
+    family = policy.setting(GRADED_FAMILY, str)
+    basic = task_quality(submission, evidence.controls, document_only=documents, family=family)
     measured = tuple(trial.first_prompt_tokens for trial in evidence.solver if trial.first_prompt_tokens is not None)
     semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
     async with asyncio.TaskGroup() as group:
         semantic = group.create_task(
             semantic_cues(
-                ctx, submission.task, policy.prompt("quality.cue_review"), semantic_client, document_only=documents
+                ctx,
+                submission.task,
+                policy.prompt("quality.cue_review"),
+                semantic_client,
+                document_only=documents,
+                family=family,
             )
         )
         replay = (
@@ -301,7 +307,12 @@ async def assess_quality(
         if replay is not None
         else (QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.UNMEASURED), ())
     )
-    checks = (*basic.checks, semantic.result(), context_check(measured, floor), replay_check)
+    checks = (
+        *basic.checks,
+        *split_semantic_checks(semantic.result(), family),
+        context_check(measured, floor),
+        replay_check,
+    )
     return Validated(replace(evidence, quality=replace(basic, checks=checks, replay=probe_observations)))
 
 
@@ -309,6 +320,17 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     submission = workpiece.submission
     if submission is None:
         raise ValueError("Validation requires a submission")
+    family = config.policy.setting(GRADED_FAMILY, str)
+    if grader_contract_findings(submission.task, family):
+        evidence = ValidationResult(
+            submission.digest,
+            (),
+            (),
+            (),
+            lowering_error="The draft grader violates the required family contract.",
+            lowering_cause=Cause.INVALID_TASK,
+        )
+        return await assess_quality(ctx, submission, evidence, config.policy, resources)
     settings = lowering_settings(config.policy)
     try:
         spec = lower(submission.task, settings, resources.machines).model_copy(update={"trace": TraceMode.MESSAGES})

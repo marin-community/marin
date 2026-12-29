@@ -14,7 +14,7 @@ from taskcompendium.models import TextMessage, task_subset
 
 from taskforge.model.content_hash import digest
 from taskforge.model.quality import QualityStatus, TaskQuality
-from taskforge.model.workpiece import Generated, Workpiece
+from taskforge.model.workpiece import Generated, Terminal, Workpiece
 from taskforge.stages.quality import words
 
 MIN_SEED_CAPACITY = 50_000
@@ -115,6 +115,8 @@ class FamilyQuality:
     category_counts: Mapping[str, int]
     seed_pool: SeedPoolEvidence | None = None
     near_duplicate_rate: float | None = None
+    difficulty_bands: Mapping[str, int] = field(default_factory=dict)
+    too_easy_alarm: bool = False
 
 
 FAMILY_POLICIES = TypeAdapter(tuple[FamilyPolicy, ...])
@@ -181,7 +183,7 @@ def check_reports(workpieces: Sequence[Workpiece]) -> dict[str, CheckReport]:
         }
 
     def status(count: Counter[QualityStatus]) -> QualityStatus:
-        for value in (QualityStatus.FAIL, QualityStatus.UNMEASURED, QualityStatus.PASS):
+        for value in (QualityStatus.FAIL, QualityStatus.FLAGGED, QualityStatus.UNMEASURED, QualityStatus.PASS):
             if count[value]:
                 return value
         return QualityStatus.NOT_APPLICABLE
@@ -283,6 +285,12 @@ def summarize_family(family: str, workpieces: Sequence[Workpiece], policy: Famil
             *concentration,
         )
     pool = policy.seed_pool if policy is not None else None
+    bands = Counter(
+        workpiece.difficulty.band.name if workpiece.difficulty is not None else "UNMEASURED"
+        for workpiece in workpieces
+        if workpiece.terminal is Terminal.ACCEPTED
+    )
+    measured = sum(bands.values()) - bands["UNMEASURED"]
     return FamilyQuality(
         family,
         len(workpieces),
@@ -292,6 +300,8 @@ def summarize_family(family: str, workpieces: Sequence[Workpiece], policy: Famil
         {name: len(ids) for name, ids in sorted(categories.items())},
         pool,
         pool.near_duplicate_seeds / pool.sample_size if pool is not None and pool.sample_size else None,
+        bands,
+        2 * bands["TOO_EASY"] > measured,
     )
 
 

@@ -7,6 +7,7 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from itertools import batched
 
 from rolloutengine.models import TaskRolloutSpec
@@ -19,9 +20,11 @@ from taskcompendium.models import (
     JsonAnswer,
     JsonValueAnswer,
     NoGrader,
+    PlainText,
     TaskSpec,
 )
 from taskcompendium.submission import visible_format
+from verifyit.modes.extract import extract_boxed, strip_math_delimiters
 
 from taskforge.effects.context import Context
 from taskforge.effects.issues import EnvironmentSetupFailed, Hold, Restart, Transient
@@ -35,7 +38,16 @@ from taskforge.model.quality import (
 )
 from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.classify import grade_cause
-from taskforge.stages.quality import checked, read_choices, visible_text, words
+from taskforge.stages.quality import (
+    FIELD_LINE,
+    canonical_reply,
+    checked,
+    read_choices,
+    reply_fields,
+    visible_text,
+    words,
+)
+from taskforge.stages.quality_contract import uses_script
 
 NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
 CONSTANT_REPLY = "No answer available."
@@ -60,11 +72,18 @@ def formatted(task: TaskSpec, text: str) -> str:
     return text
 
 
+class ProbeExpectation(StrEnum):
+    ZERO = "zero"
+    FULL = "full"
+    LESS_THAN_FULL = "less_than_full"
+    CORRECT_GUESS = "correct_guess"
+
+
 @dataclass(frozen=True, slots=True)
 class GraderProbe:
     name: str
     reply: str
-    correct_guess: bool = False
+    expectation: ProbeExpectation = ProbeExpectation.ZERO
 
 
 def choice_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
@@ -77,8 +96,62 @@ def choice_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
         ("shortest_option", min(choices.entries, key=lambda option: len(words(option[1])))),
     )
     return tuple(
-        GraderProbe(label, formatted(task, f"Answer: {letter}"), letter == choices.key) for label, (letter, _) in options
+        GraderProbe(
+            label,
+            formatted(task, f"Answer: {letter}"),
+            ProbeExpectation.CORRECT_GUESS if letter == choices.key else ProbeExpectation.ZERO,
+        )
+        for label, (letter, _) in options
     )
+
+
+def scalar_reply(reply: str) -> str | None:
+    if boxed := extract_boxed(reply):
+        return boxed
+    candidate = strip_math_delimiters(reply.strip()).strip()
+    if len(candidate) <= 160 and re.search(r"\d", candidate) and not re.search(r"\b[a-zA-Z]{4,}\b", candidate):
+        return candidate
+    return None
+
+
+def script_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
+    if not uses_script(task):
+        return ()
+    try:
+        reply = canonical_reply(task)
+    except UnicodeDecodeError:
+        return ()
+    if not reply:
+        return ()
+    scalar = scalar_reply(reply)
+    correct = formatted(task, scalar) if scalar and not reply_fields(reply) else reply
+    probes = [GraderProbe("concise_correct", correct, ProbeExpectation.FULL)]
+    if scalar and not reply_fields(reply):
+        wrong = "1" if scalar.strip() == "0" else "0"
+        first_box = rf"\boxed{{{scalar}}}"
+        second_box = rf"\boxed{{{wrong}}}"
+        probes.extend(
+            (
+                GraderProbe("hedge_plain", formatted(task, f"The answer is {scalar} or {wrong}.")),
+                GraderProbe("hedge_boxed", f"Either {first_box} or {second_box}."),
+                GraderProbe("hedge_boxed_reverse", f"Either {second_box} or {first_box}."),
+            )
+        )
+        if isinstance(visible_format(task.answer_format), PlainText):
+            probes.append(GraderProbe("unboxed_correct", scalar, ProbeExpectation.FULL))
+    for field, value in reply_fields(reply).items():
+        if not isinstance(value, str) or len(words(value)) < 3:
+            continue
+        negated = f"It is false that {value}"
+        if reply.lstrip().startswith(("{", "```json")):
+            changed = json.dumps({**reply_fields(reply), field: negated}, ensure_ascii=False)
+        else:
+            changed = FIELD_LINE.sub(
+                lambda match, field=field, negated=negated: f"{field}: {negated}" if match[1] == field else match[0],
+                reply,
+            )
+        probes.append(GraderProbe(f"negated_text:{field}", changed, ProbeExpectation.LESS_THAN_FULL))
+    return tuple(probes)
 
 
 def replay_candidates(task: TaskSpec) -> tuple[GraderProbe, ...]:
@@ -99,6 +172,7 @@ def replay_candidates(task: TaskSpec) -> tuple[GraderProbe, ...]:
     return (
         *(GraderProbe(label, formatted(task, text) if text else "") for label, text in (*BASELINE, *extras)),
         *choice_probes(task),
+        *script_probes(task),
     )
 
 
@@ -116,12 +190,19 @@ async def replay_one(ctx: Context, spec: TaskRolloutSpec, probe: GraderProbe) ->
     if (cause := grade_cause(grade, spec.task)) is not None:
         return ReplayObservation(probe.name, QualityStatus.UNMEASURED, None, cause.value)
     reward = 0.0 if grade.status is Outcome.SUBMISSION_FAILURE else grade.reward
-    if probe.correct_guess:
+    if probe.expectation is ProbeExpectation.CORRECT_GUESS:
         return ReplayObservation(probe.name, QualityStatus.NOT_APPLICABLE, reward, "matched_key")
     if reward is None or grade.score_max <= grade.score_min:
         return ReplayObservation(probe.name, QualityStatus.UNMEASURED, reward, "invalid_reward_range")
     normalized = (reward - grade.score_min) / (grade.score_max - grade.score_min)
-    status = QualityStatus.FAIL if normalized > NONZERO_TOLERANCE else QualityStatus.PASS
+    match probe.expectation:
+        case ProbeExpectation.FULL:
+            passed = grade.status is Outcome.GRADED and normalized >= 1 - NONZERO_TOLERANCE
+        case ProbeExpectation.LESS_THAN_FULL:
+            passed = normalized < 1 - NONZERO_TOLERANCE
+        case _:
+            passed = normalized <= NONZERO_TOLERANCE
+    status = QualityStatus.PASS if passed else QualityStatus.FAIL
     return ReplayObservation(probe.name, status, reward)
 
 
@@ -130,16 +211,14 @@ async def replay_grader(ctx: Context, spec: TaskRolloutSpec) -> tuple[QualityRes
     candidates = replay_candidates(spec.task)
     if not candidates:
         return QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.NOT_APPLICABLE), ()
-    unique = {(probe.reply, probe.correct_guess): probe for probe in candidates}
+    unique = {(probe.reply, probe.expectation): probe for probe in candidates}
     results = {}
     for batch in batched(unique.values(), PROBE_CONCURRENCY):
         outcomes = await asyncio.gather(*(replay_one(ctx, spec, probe) for probe in batch))
-        results.update(
-            {(probe.reply, probe.correct_guess): result for probe, result in zip(batch, outcomes, strict=True)}
-        )
-    observations = tuple(replace(results[probe.reply, probe.correct_guess], probe=probe.name) for probe in candidates)
+        results.update({(probe.reply, probe.expectation): result for probe, result in zip(batch, outcomes, strict=True)})
+    observations = tuple(replace(results[probe.reply, probe.expectation], probe=probe.name) for probe in candidates)
     findings = tuple(
-        QualityFinding("reward_above_tolerance", observation.probe)
+        QualityFinding("unexpected_probe_reward", observation.probe)
         for observation in observations
         if observation.status is QualityStatus.FAIL
     )

@@ -13,6 +13,7 @@ from taskforge.model.workpiece import Workpiece
 from taskforge.resources.bundle import Resources
 from taskforge.stages.exits import Decided
 from taskforge.stages.quality import CANONICAL_REPLY_REQUEST, REQUIRE_CANONICAL_REPLY
+from taskforge.stages.quality_contract import GRADED_FAMILY
 
 
 def needs_canonical_reply(workpiece: Workpiece, decision: Accept | Modify) -> bool:
@@ -48,6 +49,18 @@ async def review(_ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, _
             decision = Modify((*decision.reasons, CANONICAL_REPLY_REQUEST))
         else:
             decision = Modify((CANONICAL_REPLY_REQUEST,))
+    if isinstance(decision, Accept) and config.policy.setting(GRADED_FAMILY, str):
+        target = workpiece.accepted_submission(decision)
+        selected = workpiece.evidence_for(target) if target is not None else None
+        if selected is not None and selected.quality is not None:
+            blocking = tuple(
+                f"Quality check {check.check}: {finding.rule} at {finding.location}"
+                for check in selected.quality.checks
+                if check.status is QualityStatus.FAIL
+                for finding in check.findings
+            )
+            if blocking:
+                return Decided(Modify(blocking), discard_baseline=decision.revert)
     if isinstance(decision, Modify) and result.quality is not None:
         findings = tuple(
             f"Quality check {check.check}: {finding.rule} at {finding.location}"

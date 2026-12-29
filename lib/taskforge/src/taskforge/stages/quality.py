@@ -3,6 +3,7 @@
 
 """Inspect the submitted task and its solver-visible content without runtime effects."""
 
+import json
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -41,6 +42,7 @@ from taskforge.model.quality import (
 )
 from taskforge.model.review import ControlResult
 from taskforge.model.workpiece import Submission
+from taskforge.stages.quality_contract import grader_contract_findings
 
 CANONICAL_REPLY = "solution/answer.txt"
 REQUIRE_CANONICAL_REPLY = "quality.require_canonical_reply"
@@ -63,6 +65,18 @@ EVAL_CUES = re.compile(
     r"|(?:positive|negative|malformed) control)\b",
     re.IGNORECASE,
 )
+AUTHOR_SCAFFOLD = re.compile(
+    r"\b(?:your own (?:claim|problem|result)|formulate (?:a|your) (?:own )?(?:claim|problem)"
+    r"|develop (?:and prove )?(?:a|your) (?:precise |new )?result"
+    r"|level of the problem|displayed problem|reference example"
+    r"|(?:do not|don't) merely (?:solve|restate)|go beyond (?:merely )?restating"
+    r"|variant of (?:the |a )?(?:displayed|source|seed|original) (?:problem|task)"
+    r"|(?:seed|source) problem (?:above|below))\b",
+    re.IGNORECASE,
+)
+FIELD_LINE = re.compile(r"(?m)^\s*(?:[-*]\s+)?([A-Za-z][\w -]{0,48}):\s*(.+)$")
+FUNCTION_WORDS = frozenset({"the", "and", "of", "with", "for", "from", "a", "in", "an", "to", "by", "is", "that"})
+PHYSICS_FAMILY = "physics-verified"
 EVAL_LABELS = re.compile(r"\b(?:COMPLIANT|FORGETFUL|TOO_EASY|TOO_HARD|IN_BAND)\b")
 KNOWLEDGE_CUES = re.compile(
     r"\b(?:use only (?:the |this |these |provided |supplied )*(?:document|passage|excerpt|text|message|reference)"
@@ -159,7 +173,36 @@ def oracle_check(submission: Submission, controls: tuple[ControlResult, ...]) ->
     return checked(QualityCheck.ORACLE, findings)
 
 
-def visible_leaks(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> QualityResult:
+def reply_fields(reply: str) -> dict[str, object]:
+    """Read named answer fields from the authored JSON or labelled lines."""
+    stripped = reply.strip().removeprefix("```json").removesuffix("```").strip()
+    try:
+        payload = json.loads(stripped)
+    except json.JSONDecodeError:
+        return dict(FIELD_LINE.findall(reply))
+    return payload if isinstance(payload, dict) else {}
+
+
+def field_leaks(reply: str, visible: Sequence[tuple[str, str]]) -> tuple[QualityFinding, ...]:
+    fields = tuple((name, words(value)) for name, value in reply_fields(reply).items() if isinstance(value, str))
+    hits = []
+    for name, field_words in fields:
+        if len(field_words) < 3:
+            continue
+        width = min(5, (len(field_words) + 1) // 2)
+        spans = {
+            " ".join(field_words[begin : begin + width])
+            for begin in range(len(field_words) - width + 1)
+            if any(word not in FUNCTION_WORDS for word in field_words[begin : begin + width])
+        }
+        for location, text in visible:
+            prompt = f" {' '.join(words(text))} "
+            if any(f" {run} " in prompt for run in spans):
+                hits.append(QualityFinding("visible_reference_field", f"{location}:{name}"))
+    return tuple(hits)
+
+
+def visible_leaks(task: TaskSpec, visible: Sequence[tuple[str, str]], *, family: str = "") -> QualityResult:
     leaks = []
     judge = judge_spec(task.grader)
     try:
@@ -185,17 +228,24 @@ def visible_leaks(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> Quality
         normalized = f" {' '.join(tokens)} "
         if any(f" {criterion} " in normalized for criterion in rubric):
             leaks.append(QualityFinding("rubric_overlap", location))
+    if family == PHYSICS_FAMILY and reply:
+        leaks.extend(field_leaks(reply, visible))
     return checked(QualityCheck.VISIBLE_LEAK, leaks)
 
 
 def visible_checks(
-    task: TaskSpec, visible: Sequence[tuple[str, str]], *, document_only: bool
+    task: TaskSpec, visible: Sequence[tuple[str, str]], *, document_only: bool, family: str = ""
 ) -> tuple[QualityResult, ...]:
     awareness = [
         QualityFinding("visible_evaluation_cue", location)
         for location, content in visible
         if EVAL_CUES.search(content) or EVAL_LABELS.search(content)
     ]
+    awareness.extend(
+        QualityFinding("authoring_scaffold", location)
+        for location, content in visible
+        if AUTHOR_SCAFFOLD.search(content)
+    )
     restriction = [
         QualityFinding("background_knowledge_restriction", location)
         for location, content in visible
@@ -208,7 +258,7 @@ def visible_checks(
             if document_only
             else checked(QualityCheck.KNOWLEDGE_SCOPE, restriction)
         ),
-        visible_leaks(task, visible),
+        visible_leaks(task, visible, family=family),
     )
 
 
@@ -342,18 +392,21 @@ def path_check(task: TaskSpec) -> QualityResult:
     return checked(QualityCheck.OUTPUT_PATH, findings)
 
 
-def task_quality(submission: Submission, controls: tuple[ControlResult, ...], *, document_only: bool) -> TaskQuality:
+def task_quality(
+    submission: Submission, controls: tuple[ControlResult, ...], *, document_only: bool, family: str = ""
+) -> TaskQuality:
     """Build deterministic findings from the precise submission Validate measured."""
     task = submission.task
     visible = visible_text(task)
     choice, observation = choice_check(task, visible)
     return TaskQuality(
         (
-            *visible_checks(task, visible, document_only=document_only),
+            *visible_checks(task, visible, document_only=document_only, family=family),
             choice,
             oracle_check(submission, controls),
             path_check(task),
             resource_check(task),
+            checked(QualityCheck.GRADER_CONTRACT, grader_contract_findings(task, family)),
         ),
         observation,
     )

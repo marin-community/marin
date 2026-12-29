@@ -16,12 +16,15 @@ class QualityCheck(StrEnum):
     OUTPUT_PATH = "output_path"
     RESOURCES = "resources"
     GRADER_REPLAY = "grader_replay"
+    GRADER_CONTRACT = "grader_contract"
+    FORMULA_SUBSTITUTION = "formula_substitution"
     SEMANTIC_CUES = "semantic_cues"
     CONTEXT_LENGTH = "context_length"
 
 
 class QualityStatus(StrEnum):
     PASS = "pass"
+    FLAGGED = "flagged"
     FAIL = "fail"
     UNMEASURED = "unmeasured"
     NOT_APPLICABLE = "not_applicable"
