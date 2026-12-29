@@ -403,9 +403,6 @@ curl -s -o /dev/null -w "finelog.oa.dev: %{http_code}\n" https://finelog.oa.dev/
 curl -s -o /dev/null -w "openbao.oa.dev /v1/sys/health: %{http_code}\n" https://openbao.oa.dev/v1/sys/health
 curl -s -o /dev/null -w "openbao.oa.dev /ui/: %{http_code}\n" https://openbao.oa.dev/ui/
 curl -s -o /dev/null -w "openbao.oa.dev /.well-known: %{http_code}\n" https://openbao.oa.dev/v1/identity/oidc/.well-known/openid-configuration
-
-# 4. loom.oa.dev must serve nothing (404)
-curl -s -o /dev/null -w "loom.oa.dev: %{http_code}\n" https://loom.oa.dev/
 ```
 
 ### Gate 2 — Task pod in `iris` namespace cannot reach controller admin or OpenBao

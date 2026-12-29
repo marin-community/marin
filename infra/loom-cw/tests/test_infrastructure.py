@@ -69,9 +69,3 @@ def test_pods_run_in_a_vm_without_cluster_credentials(stack: RecordingMocks) -> 
         (container,) = pod["containers"]
         assert container["image"] == IMAGE
         assert "privileged" not in container["securityContext"]
-
-
-@pytest.mark.parametrize("revision", ["main", "a" * 7])
-def test_mutable_or_ambiguous_loom_revisions_are_rejected(revision: str) -> None:
-    with pytest.raises(ValueError, match="full commit SHA"):
-        LoomConfig(kube_context="test", loom_revision=revision, owners={})

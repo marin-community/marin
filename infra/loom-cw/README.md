@@ -68,5 +68,5 @@ To add an owner, add a line to `owners` in
 [`Pulumi.cw-us-east-02a.yaml`](Pulumi.cw-us-east-02a.yaml) and deploy. To upgrade Loom, change
 `loomRevision`. A change to the image or to `start.sh` restarts every Loom.
 
-The home volumes are protected in Pulumi. To remove an owner, sign out of the three tools, delete the
-line, and then unprotect the volume with `pulumi state unprotect`.
+The home volumes are protected in Pulumi. To remove an owner, sign out of the three tools, unprotect
+the volume with `pulumi state unprotect`, and then delete the line and deploy.

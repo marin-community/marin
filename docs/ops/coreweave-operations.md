@@ -1,6 +1,6 @@
 # CoreWeave Control-Plane Operations
 
-Operator runbook for deploying and maintaining the CoreWeave control plane on `cw-us-east-02a` (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`, `loom.oa.dev`) and the CoreWeave Iris/Finelog spokes (`cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a`, `cw-us-west-01a`, `cw-us-west-04a`).
+Operator runbook for deploying and maintaining the CoreWeave control plane on `cw-us-east-02a` (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`) and the CoreWeave Iris/Finelog spokes (`cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a`, `cw-us-west-01a`, `cw-us-west-04a`).
 
 For end-user CLI login and job submission, see [CoreWeave User Migration](coreweave-user-migration.md). For cluster-level node, Kueue, and networking details, see `lib/iris/docs/coreweave.md` and `infra/pulumi.md`.
 
@@ -212,7 +212,7 @@ pulumi -C infra/control-plane import --stack cw-us-east-02a <type> <name> <provi
 Once `pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff` is clean with `enableDnsCutover: "false"`:
 
 1. Set `marin-control-plane:enableDnsCutover: "true"` in `infra/control-plane/Pulumi.cw-us-east-02a.yaml`.
-2. Import the four live Cloudflare DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`, `loom.oa.dev`) under `marin-control-plane` so Pulumi adopts them without recreating records.
+2. Import the three live Cloudflare DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`) under `marin-control-plane` so Pulumi adopts them without recreating records.
 3. Verify `pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff` shows zero unintended diffs, then run `pulumi -C infra/control-plane up --stack cw-us-east-02a`.
 
 ### Reconciling `infra/finelog` and `infra/buckets` on CoreWeave S3

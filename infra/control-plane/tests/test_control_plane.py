@@ -235,7 +235,6 @@ def test_openbao_network_policy_only_admits_the_iris_controller_from_the_spoke()
         "iris",
         "iris-hub",
         "finelog-hub",
-        "loom",
         "grafana",
         "cert-manager",
         "postgres",
@@ -258,7 +257,7 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
 
     iris_hub_sources = _allowed_ingress_sources_by_port(policies[IRIS_HUB_NAMESPACE])
     assert iris_hub_sources == {
-        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub", "marina"},
+        IRIS_HUB_PORT: {"traefik", "iris-hub", "marina"},
         ACME_HTTP01_SOLVER_PORT: {"traefik"},
     }
     assert "iris" not in iris_hub_sources[IRIS_HUB_PORT]
@@ -323,7 +322,7 @@ def test_postgres_and_marina_network_policies_enforce_isolation() -> None:
 
     marina_ingress = _allowed_ingress_sources_by_port(marina_policies)
     assert marina_ingress == {
-        MARINA_PORT: {"traefik", LOOM_NAMESPACE, IRIS_HUB_NAMESPACE},
+        MARINA_PORT: {"traefik", IRIS_HUB_NAMESPACE},
         ACME_HTTP01_SOLVER_PORT: {"traefik"},
     }
     assert "iris" not in marina_ingress[MARINA_PORT]
@@ -722,7 +721,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
         by_host = {r.inputs["name"]: r.inputs for r in dns_resources}
         expected_hosts: set[str] = set()
         if enable_dns_cutover:
-            expected_hosts.update({"openbao.oa.dev", "iris.oa.dev", "finelog.oa.dev", "loom.oa.dev"})
+            expected_hosts.update({"openbao.oa.dev", "iris.oa.dev", "finelog.oa.dev"})
         if enable_grafana_cutover:
             expected_hosts.add("grafana.oa.dev")
         expected_marina_dns_hosts = {
@@ -745,7 +744,6 @@ def test_cloudflare_access_gating_and_policy_isolation(
             assert by_host["openbao.oa.dev"]["proxied"] is False
             assert by_host["iris.oa.dev"]["proxied"] is True
             assert by_host["finelog.oa.dev"]["proxied"] is False
-            assert by_host["loom.oa.dev"]["proxied"] is False
         if enable_grafana_cutover:
             assert by_host["grafana.oa.dev"]["proxied"] is True
         if enable_marina_cutover:
