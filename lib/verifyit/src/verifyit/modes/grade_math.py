@@ -43,9 +43,9 @@ from verifyit.modes.extract import (
     BOXED,
     CLAIM_QUALIFIERS,
     boxed_expressions,
-    explicit_math_claims,
     extract_boxed,
     final_math_claim,
+    labelled_numeric_or_math_claims,
     last_line,
     strip_math_delimiters,
     strip_trailing_sentence_punctuation,
@@ -722,23 +722,23 @@ def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
 
 
 def _grade_extracted_math(
-    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_boxes: tuple[str, ...] = ()
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
 ) -> Reward:
     validate_math(spec)
     if threading.current_thread() is threading.main_thread():
-        return _grade_with_deadlines(spec, candidate, parse_candidate, other_boxes)
-    return _grade_in_child(spec, candidate, parse_candidate, other_boxes)
+        return _grade_with_deadlines(spec, candidate, parse_candidate, other_claims)
+    return _grade_in_child(spec, candidate, parse_candidate, other_claims)
 
 
 def _grade_with_deadlines(
-    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_boxes: tuple[str, ...] = ()
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
 ) -> Reward:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         verdict = _grade_math_candidate(spec, candidate, parse_candidate)
         if verdict.reward == 1.0:
-            for box in other_boxes:
+            for box in other_claims:
                 if box != candidate and (not box or _grade_math_candidate(spec, box, parse_candidate).reward != 1.0):
                     return scored(0.0, reason="conflicting_boxed_answers", expected=spec.expected)
         return verdict
@@ -759,7 +759,7 @@ def _grade_with_deadlines(
 
 
 def _grade_in_child(
-    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_boxes: tuple[str, ...] = ()
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
 ) -> Reward:
     """Grade in a forked child, whose main thread arms math-verify's timeouts.
 
@@ -773,7 +773,7 @@ def _grade_in_child(
             spec,
             candidate,
             parse_candidate,
-            other_boxes,
+            other_claims,
             timeout=GRADE_PROCESS_TIMEOUT,
             preload=(__name__, "math_verify"),
         )
@@ -977,12 +977,7 @@ def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
 
 def _strict_math_claims(text: str, boxes: tuple[str, ...]) -> tuple[str, ...]:
     lines = tuple(line.strip() for line in text.splitlines() if line.strip())
-    marked = tuple(
-        (extract_boxed(claim) or "") if BOXED in claim else claim
-        for line in lines
-        for claim in explicit_math_claims(line)
-        if BOXED not in claim or extract_boxed(claim) is not None
-    )
+    marked = tuple(extract_boxed(claim) or claim for claim in labelled_numeric_or_math_claims(lines))
     return tuple(dict.fromkeys((*boxes, *marked, *trailing_numeric_literals(lines))))
 
 

@@ -10,6 +10,7 @@ these as its own extraction rule.
 """
 
 import re
+from collections.abc import Sequence
 
 BOXED = r"\boxed{"
 
@@ -188,6 +189,16 @@ def explicit_math_claims(line: str) -> tuple[str, ...]:
     end_positions = [match.start() for match in claims[1:]] + [len(value)]
     return tuple(
         final_math_claim(value[claim.start() : end].strip()) for claim, end in zip(claims, end_positions, strict=True)
+    )
+
+
+def labelled_numeric_or_math_claims(lines: Sequence[str]) -> tuple[str, ...]:
+    """Read explicit final claims, with malformed boxes left to the box extractor."""
+    return tuple(
+        claim
+        for line in lines
+        for claim in explicit_math_claims(line)
+        if BOXED not in claim or extract_boxed(claim) is not None
     )
 
 

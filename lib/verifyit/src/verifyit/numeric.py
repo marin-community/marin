@@ -4,13 +4,14 @@
 """Exact scalar literals and final-answer extraction for numeric grading."""
 
 import re
+from collections.abc import Sequence
 from fractions import Fraction
 
 from verifyit.modes.extract import (
     BOXED,
     boxed_expressions,
-    explicit_math_claims,
     extract_boxed,
+    labelled_numeric_or_math_claims,
     last_line,
     strip_math_delimiters,
 )
@@ -71,7 +72,7 @@ def _line_literal(line: str) -> str:
     return match.group()
 
 
-def trailing_numeric_literals(lines: list[str]) -> tuple[str, ...]:
+def trailing_numeric_literals(lines: Sequence[str]) -> tuple[str, ...]:
     """Read a contiguous final block of bare scalar claims, newest first."""
     trailing = []
     for line in reversed(lines):
@@ -84,12 +85,7 @@ def trailing_numeric_literals(lines: list[str]) -> tuple[str, ...]:
 def _numeric_claims(text: str) -> tuple[str, ...]:
     boxes = tuple(strip_math_delimiters(box) for box in boxed_expressions(text))
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    labelled = tuple(
-        _line_literal(claim)
-        for line in lines
-        for claim in explicit_math_claims(line)
-        if BOXED not in claim or extract_boxed(claim) is not None
-    )
+    labelled = tuple(_line_literal(claim) for claim in labelled_numeric_or_math_claims(lines))
     return (*boxes, *labelled, *trailing_numeric_literals(lines))
 
 
