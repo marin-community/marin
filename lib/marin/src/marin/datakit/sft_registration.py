@@ -7,7 +7,7 @@ import hashlib
 import json
 import sqlite3
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -24,6 +24,7 @@ from finestore.sft import (
     SFT_FILE_STAGES,
     UNDETERMINED_LANGUAGE_ID,
     DatasetVariantInput,
+    SftCurriculumSample,
     SftDecontaminationEvidence,
     SftEvalCoverage,
     SftEvalFamily,
@@ -35,6 +36,7 @@ from finestore.sft import (
     require_decontamination,
 )
 from finestore.sft_mixing import ConversationMeasurement, SftMixingMeasurements
+from finestore.sft_qc import SftConversation, SftPiiScan, SftQcRecord, pii_scan
 from levanter.data.text.formats import ChatProcessor
 from levanter.tokenizers import load_tokenizer
 from openai_harmony import Message
@@ -53,6 +55,8 @@ from marin.datakit.decon import ITEMS_SUBDIR, DeconAttributes, DeconKeys, DeconS
 from marin.datakit.eval_manifests import validate_best_effort_manifest, validate_required_manifest
 from marin.datakit.low_value.model import read_pinned_bytes
 from marin.datakit.normalize import NormalizedData
+from marin.datakit.sft_curriculum import SftCurriculumPanel, qc_panel_ids, sft_curriculum_panel
+from marin.datakit.sft_qc import SftQcJudge, sft_qc_record
 from marin.datakit.source_key import datakit_source_key, datakit_source_path
 from marin.execution.artifact import ARTIFACT_LOAD_CONTEXT_KEY, RECORD_FILENAME, ArtifactRecord
 from marin.execution.step_status import StatusFile
@@ -68,6 +72,26 @@ _DECON_STAGES = (
     SftStage.DECONTAM,
 )
 _COPIED_PREBUILT_STAGES = frozenset({SftStage.EVAL_ITEMS, SftStage.DECON_KEYS})
+
+_REFRESHABLE_RECEIPT_FIELDS = frozenset(
+    {
+        "completed_at",
+        "implementation_sha256",
+        "mixing_stats",
+        "pii_scan",
+        "qc",
+        "curriculum_sample",
+    }
+)
+"""Receipt fields a re-qualification refreshes without changing the evidence it rests on.
+
+Every measurement here reads the pinned input, output and stage evidence the rest
+of the receipt states, so an older receipt that predates one of them still belongs
+to the same dataset variant and keeps its pin. ``implementation_sha256`` is
+refreshed because the re-qualification names the code that measured the evidence
+again; the population, token and stage counts below it are what decide whether two
+receipts describe one variant.
+"""
 
 
 class SftFileManifest(SftRecord):
@@ -94,6 +118,15 @@ class EncodedChat:
 
 
 @dataclass(frozen=True)
+class _ContentPanels:
+    """The sampled measurements the receipt publishes beside its population."""
+
+    pii_scan: SftPiiScan
+    qc: SftQcRecord | None
+    curriculum_sample: SftCurriculumSample
+
+
+@dataclass(frozen=True)
 class TrainingSummary:
     rows: int
     chat_rows: int
@@ -103,6 +136,7 @@ class TrainingSummary:
     training_tokens: int
     supervised_tokens: int
     mixing_stats: SftMixingStats
+    content_panels: _ContentPanels
     sha256: str
 
 
@@ -163,6 +197,14 @@ def _rows(files: tuple[SftEvidenceReference, ...]) -> Iterator[dict[str, Any]]:
     for reference in files:
         _verify_file(reference)
         yield from _parquet_rows([StoragePath(reference.uri)])
+
+
+def _row_ids(files: tuple[SftEvidenceReference, ...]) -> Iterator[str]:
+    """Read only the retained conversation ids, so a panel is drawn before its rows are audited."""
+    for reference in files:
+        with StoragePath(reference.uri).open("rb") as stream:
+            for batch in pq.ParquetFile(stream).iter_batches(batch_size=1024, columns=["id"]):
+                yield from batch.column("id").to_pylist()
 
 
 def _stage_rows(
@@ -540,6 +582,28 @@ def _conversation_measurement(row: dict[str, Any], encoded: EncodedChat) -> Conv
     )
 
 
+def _content_panels(
+    curriculum: SftCurriculumPanel,
+    messages: Mapping[str, tuple[dict[str, Any], ...]],
+    *,
+    population_size: int,
+    qc_judge: SftQcJudge | None,
+) -> _ContentPanels:
+    """Scan and review the conversations of the panel the curriculum draw selected."""
+    panel_ids = qc_panel_ids(curriculum)
+    if set(messages) != set(panel_ids):
+        raise ValueError("SFT preparation did not present every sampled conversation")
+    panel = [
+        SftConversation(conversation_id=conversation_id, messages=messages[conversation_id])
+        for conversation_id in panel_ids
+    ]
+    return _ContentPanels(
+        pii_scan=pii_scan(population_size, panel, seed=curriculum.sample.seed),
+        qc=None if qc_judge is None else sft_qc_record(panel, qc_judge, population_size=population_size),
+        curriculum_sample=curriculum.sample,
+    )
+
+
 def _audit_training(
     plan: SftRegistrationPlan,
     inputs: SftFileManifest,
@@ -547,12 +611,17 @@ def _audit_training(
     output: SftFileManifest,
     filtering: PreparedSftData,
     evals: ValidatedSftEvals,
+    qc_judge: SftQcJudge | None,
 ) -> TrainingSummary:
     template = read_pinned(plan.chat_template).decode("utf-8")
     tokenizer_files = SftFileManifest.model_validate_json(read_pinned(plan.tokenizer))
     count = tokens = supervised = 0
     mixing = SftMixingMeasurements()
     training_digest = hashlib.sha256()
+    curriculum = sft_curriculum_panel(_row_ids(output.files), population_size=output.rows)
+    panel_ids = qc_panel_ids(curriculum)
+    panel_id_set = set(panel_ids)
+    messages_by_id: dict[str, tuple[dict[str, Any], ...]] = {}
     with tempfile.TemporaryDirectory(prefix="datakit-sft-registration-") as temporary:
         root = Path(temporary)
         processor = _load_processor(root, tokenizer_files, template)
@@ -604,6 +673,8 @@ def _audit_training(
                 tokens += len(encoded.input_ids)
                 supervised += int(encoded.assistant_masks.sum())
                 mixing.add(_conversation_measurement(row, encoded))
+                if row["id"] in panel_id_set:
+                    messages_by_id[row["id"]] = tuple(row["messages"])
             dropped, duplicate_dropped = _audit_dropped_rows(
                 db, _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT], ChatSourceData), processor, template
             )
@@ -614,6 +685,7 @@ def _audit_training(
             ):
                 raise ValueError("SFT preparation does not reconcile its complete population")
             matched_evals = _count_contaminated_by_eval(db, evals)
+    content = _content_panels(curriculum, messages_by_id, population_size=count, qc_judge=qc_judge)
     return TrainingSummary(
         rows=count,
         chat_rows=chat_rows,
@@ -623,16 +695,23 @@ def _audit_training(
         training_tokens=tokens,
         supervised_tokens=supervised,
         mixing_stats=mixing.stats(rows=inputs.rows),
+        content_panels=content,
         sha256=training_digest.hexdigest(),
     )
 
 
-def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPreparationReceipt:
+def qualify_sft_variant(
+    plan: SftRegistrationPlan, output_path: str, *, qc_judge: SftQcJudge | None = None
+) -> SftPreparationReceipt:
     """Check full input/output content, original chats, filtering, and actual masks.
 
     Run beside the data. Prepared Parquet retains canonical messages and their
     normalized-text ID beside input_ids/assistant_masks; it is the training input,
     not a sampled audit. No teacher calls, conversion or label backfill occur here.
+
+    ``qc_judge`` is the pinned content reviewer; without one the receipt still
+    records the deterministic PII scan and the seeded curriculum panel, and the
+    content-QC record stays absent rather than blocking registration.
     """
     inputs, records = _load_completed_stages(plan)
     evals = _validate_evals(plan, records)
@@ -644,7 +723,7 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
     if filtering.input != plan.input or filtering.output_manifest != plan.output_manifest:
         raise ValueError("SFT filtering evidence belongs to another input or training selection")
     output = SftFileManifest.model_validate_json(read_pinned(plan.output_manifest))
-    training = _audit_training(plan, inputs, records, output, filtering, evals)
+    training = _audit_training(plan, inputs, records, output, filtering, evals, qc_judge)
     receipt = SftPreparationReceipt(
         input=plan.input,
         registry_source=plan.registry_source,
@@ -671,6 +750,9 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
         training_tokens=training.training_tokens,
         supervised_tokens=training.supervised_tokens,
         mixing_stats=training.mixing_stats,
+        pii_scan=training.content_panels.pii_scan,
+        qc=training.content_panels.qc,
+        curriculum_sample=training.content_panels.curriculum_sample,
         training_sha256=training.sha256,
         completed_at=datetime.now(UTC),
     )
@@ -678,9 +760,12 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
     if destination_path.exists():
         previous = SftPreparationReceipt.model_validate_json(destination_path.read_bytes())
         require_decontamination(previous, plan.input)
-        if previous.model_dump(exclude={"completed_at"}) != receipt.model_dump(exclude={"completed_at"}):
+        if previous.model_dump(exclude=_REFRESHABLE_RECEIPT_FIELDS) != receipt.model_dump(
+            exclude=_REFRESHABLE_RECEIPT_FIELDS
+        ):
             raise ValueError("Existing SFT receipt belongs to different preparation evidence")
-        return previous
+        if previous.model_dump(exclude={"completed_at"}) == receipt.model_dump(exclude={"completed_at"}):
+            return previous
     destination_path.parent.mkdirs()
     with destination_path.open("wt") as destination:
         destination.write(receipt.model_dump_json(indent=2) + "\n")

@@ -9,7 +9,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from finestore.rl.curation import DeconReceiptStatus
+from finestore.rl.curation import DeconReceiptStatus, Verdict
 from finestore.sft import (
     REQUIRED_SFT_EVAL_FAMILIES,
     DatasetVariantInput,
@@ -18,9 +18,11 @@ from finestore.sft import (
     SftPreparationReceipt,
     SftStage,
 )
+from finestore.sft_qc import SftConversation, SftPiiHit, SftPiiKind, SftPiiScan
 from marin.datakit.chat_normalize import CHAT_SCHEMA, ChatChannel, _normalize_chat_record
 from marin.datakit.chat_render import render_chat_record
 from marin.datakit.normalize import _make_normalize_fn
+from marin.datakit.sft_qc import SFT_QC_JUDGE_MODEL, SFT_QC_JUDGE_SPEC_ID, SftQcJudgment, require_published_sft_qc
 from marin.datakit.sft_registration import (
     SftEvalRequirement,
     SftFileManifest,
@@ -158,6 +160,21 @@ class RegistrationFixture:
     plan: SftRegistrationPlan
     root: Path
     training_row: dict
+
+
+class _GoodJudge:
+    """The pinned reviewer answering ``good`` for every conversation."""
+
+    @property
+    def model_id(self) -> str:
+        return SFT_QC_JUDGE_MODEL
+
+    @property
+    def judge_spec_id(self) -> str:
+        return SFT_QC_JUDGE_SPEC_ID
+
+    def review(self, conversation: SftConversation) -> SftQcJudgment:
+        return SftQcJudgment(verdict=Verdict.GOOD, note="coherent and complete")
 
 
 @pytest.fixture(params=["parquet", "jsonl"])
@@ -392,6 +409,79 @@ def test_registration_writes_only_content_bound_complete_receipt(registration):
     json_file(receipt_path, stale)
     with pytest.raises(ValueError, match="decontamination receipt belongs to a different dataset pin"):
         qualify_sft_variant(plan, str(receipt_path))
+
+
+def test_registration_records_the_content_panels_on_the_retained_population(registration):
+    plan, root = registration.plan, registration.root
+    receipt = qualify_sft_variant(plan, str(root / "receipt.json"))
+    # One retained conversation: the fixed floors are censuses of what the source holds.
+    assert receipt.curriculum_sample is not None
+    assert (
+        receipt.curriculum_sample.population_size,
+        receipt.curriculum_sample.sample_size,
+        receipt.curriculum_sample.seed,
+    ) == (1, 1, 0)
+    assert receipt.pii_scan is not None
+    assert (receipt.pii_scan.sample_size, receipt.pii_scan.hits) == (1, [])
+    assert receipt.qc is None
+
+
+def test_registration_records_a_pinned_content_review(registration):
+    plan, root = registration.plan, registration.root
+    receipt_path = root / "receipt.json"
+    assert qualify_sft_variant(plan, str(receipt_path)).qc is None
+    # Re-qualification measures the same evidence more fully and keeps the pin.
+    receipt = qualify_sft_variant(plan, str(receipt_path), qc_judge=_GoodJudge())
+    assert receipt.qc is not None
+    assert receipt.qc.judge_spec_id == SFT_QC_JUDGE_SPEC_ID
+    assert (receipt.qc.reviewed, receipt.qc.issue_count, receipt.qc.verdict) == (1, 0, Verdict.GOOD)
+    assert receipt.qc.sample_sha256 == receipt.pii_scan.sample_sha256
+    require_published_sft_qc(receipt, source_id="fixture")
+    assert SftPreparationReceipt.model_validate_json(receipt_path.read_text()) == receipt
+
+
+def test_requalification_refreshes_the_measurements_of_the_same_evidence(registration):
+    plan, root = registration.plan, registration.root
+    receipt_path = root / "receipt.json"
+    receipt = qualify_sft_variant(plan, str(receipt_path))
+    # A receipt written before these measurements existed names the same variant.
+    legacy = receipt.model_dump(mode="json")
+    legacy["implementation_sha256"] = "d" * 64
+    for field in ("mixing_stats", "pii_scan", "curriculum_sample"):
+        legacy.pop(field)
+    json_file(receipt_path, legacy)
+    refreshed = qualify_sft_variant(plan, str(receipt_path))
+    assert refreshed.mixing_stats is not None
+    assert refreshed.pii_scan is not None
+    assert refreshed.curriculum_sample is not None
+    assert refreshed.implementation_sha256 == receipt.implementation_sha256
+    assert SftPreparationReceipt.model_validate_json(receipt_path.read_text()) == refreshed
+
+
+def test_personal_data_in_a_source_is_recorded_and_never_blocks_it(registration):
+    plan, root = registration.plan, registration.root
+    receipt = qualify_sft_variant(plan, str(root / "receipt.json"), qc_judge=_GoodJudge())
+    hit = SftPiiHit(
+        kind=SftPiiKind.EMAIL,
+        conversation_id=registration.training_row["id"],
+        message_index=0,
+        matches=1,
+        characters=21,
+    )
+    scanned = SftPiiScan(
+        population_size=receipt.pii_scan.population_size,
+        sample_size=receipt.pii_scan.sample_size,
+        seed=receipt.pii_scan.seed,
+        sample_sha256=receipt.pii_scan.sample_sha256,
+        hits=[hit],
+        kind_counts={SftPiiKind.EMAIL: 1},
+    )
+    with_hits = receipt.model_copy(update={"pii_scan": scanned})
+    # A hit is a finding: the pin still admits, the scan states no verdict, and the review is unchanged.
+    assert with_hits.admission_blocker(with_hits.input) is None
+    assert with_hits.qc == receipt.qc
+    assert with_hits.pii_scan.hits == [hit]
+    require_published_sft_qc(with_hits, source_id="fixture")
 
 
 @pytest.mark.parametrize(

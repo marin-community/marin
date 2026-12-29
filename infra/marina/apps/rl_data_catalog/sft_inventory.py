@@ -40,6 +40,7 @@ from marin.datakit.sft_license import (
     sft_license_reviews,
     unresolved_teacher_license,
 )
+from marin.datakit.sft_qc import require_published_sft_qc
 from marin.datakit.sft_sources import (
     SFT_TEACHER_MODELS,
     ExcludedSftSource,
@@ -58,6 +59,33 @@ SFT_TYPE = "SFT"
 SFT_KIND = "Dataset"
 ADMITTED_REASON = "Admission rests on the Datakit SFT registration receipt; no TaskSpec curation applies"
 EXCLUDED_REASON = "Excluded by the Datakit SFT source review; each exclusion claim records its evidence"
+RECEIPT_METHOD = "Datakit SFT registration receipt"
+
+
+def independent_sft_qc(receipt: SftPreparationReceipt, registration: SftRegistration) -> IndependentQC:
+    """The row's Independent QC: the pinned receipt, or the content review it carries.
+
+    A receipt without a model review stands as its own admission evidence. One that
+    carries a review reports that review's verdict and reviewed panel instead, so a
+    row never claims a verdict the review did not reach; the review is advisory and
+    never changes the row's status.
+    """
+    evidence_url = filer_url(registration.receipt_uri)
+    qc = receipt.qc
+    if qc is None:
+        return IndependentQC(
+            verdict=Verdict.GOOD,
+            method=RECEIPT_METHOD,
+            reviewed=receipt.chat_rows,
+            admitted=receipt.training_rows,
+            evidence_url=evidence_url,
+        )
+    return IndependentQC(
+        verdict=qc.verdict,
+        method=f"{RECEIPT_METHOD} content QC by {qc.judge_model} ({qc.judge_spec_id[:12]})",
+        reviewed=qc.reviewed,
+        evidence_url=evidence_url,
+    )
 
 
 class SftExclusionClaim(BaseModel):
@@ -106,7 +134,11 @@ def review_claim_row(claim: ExclusionClaim) -> SftExclusionClaim:
 def read_sft_receipts(
     registrations: Mapping[str, SftRegistration], read: Callable[[str], bytes]
 ) -> dict[str, SftPreparationReceipt]:
-    """Read every registration receipt and require it to cover its registered source."""
+    """Read every registration receipt and require it to cover its registered source.
+
+    A receipt that carries a content-QC record must carry a complete one, so Atlas
+    never serves a review that skips its findings or cites an undefined reviewer.
+    """
     receipts = {}
     for name, registration in registrations.items():
         receipt = SftPreparationReceipt.model_validate_json(read(registration.receipt_uri))
@@ -114,6 +146,7 @@ def read_sft_receipts(
             raise ValueError(f"SFT registration receipt names another source: {name}")
         if (receipt.input.repository, receipt.input.revision) != registered_source_pin(name):
             raise ValueError(f"SFT registration receipt covers another dataset pin: {name}")
+        require_published_sft_qc(receipt, source_id=name)
         receipts[name] = receipt
     return receipts
 
@@ -204,13 +237,7 @@ def admitted_sft_source(
         ),
         intended_use=SourceUse.TRAIN,
         daytona_safety=daytona_verdict(snapshot_count=None, execution_failures=None, agentic=False),
-        independent_qc=IndependentQC(
-            verdict=Verdict.GOOD,
-            method="Datakit SFT registration receipt",
-            reviewed=receipt.chat_rows,
-            admitted=receipt.training_rows,
-            evidence_url=filer_url(registration.receipt_uri),
-        ),
+        independent_qc=independent_sft_qc(receipt, registration),
         sft_license=registration.license,
         receipt=receipt,
         review=review,
