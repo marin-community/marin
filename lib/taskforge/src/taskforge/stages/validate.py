@@ -20,6 +20,7 @@ from taskforge.effects.issues import EnvironmentSetupFailed, Hold, OutputBudgetE
 from taskforge.harness.protocol import Returned, Stopped, StopReason
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport, ReportTool
 from taskforge.lowering import (
+    VERIFYIT_MODES,
     InvalidTaskSpec,
     host_requirements,
     lower,
@@ -29,7 +30,7 @@ from taskforge.lowering import (
 from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Control
 from taskforge.model.llm import Message, Role
 from taskforge.model.proposal import render
-from taskforge.model.quality import QualityCheck, QualityFinding, QualityResult, QualityStatus
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityProfile, QualityResult, QualityStatus
 from taskforge.model.review import (
     AdversaryFinding,
     AdversaryResult,
@@ -53,7 +54,8 @@ from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
 from taskforge.stages.quality import checked, task_quality
-from taskforge.stages.quality_cues import semantic_cues
+from taskforge.stages.quality_contract import ENFORCE_QUALITY, QUALITY_PROFILE, grader_contract_findings
+from taskforge.stages.quality_cues import semantic_cues, split_semantic_checks
 from taskforge.stages.quality_replay import replay_grader
 from taskforge.stages.rules import measure_difficulty
 from taskforge.stages.summary import task_manifest
@@ -300,38 +302,76 @@ async def assess_quality(
     policy: Policy,
     resources: Resources,
     spec: TaskRolloutSpec | None = None,
+    *,
+    contract_findings: tuple[QualityFinding, ...],
 ) -> Validated:
     floor = policy.setting("quality.context_min_tokens", int)
     if floor < 0:
         raise ValueError("The quality context token floor cannot be negative")
     documents = policy.setting("quality.document_only", bool)
-    basic = task_quality(submission, evidence.controls, document_only=documents)
+    profile = QualityProfile(policy.setting(QUALITY_PROFILE, str))
+    basic = task_quality(
+        submission,
+        evidence.controls,
+        document_only=documents,
+        profile=profile,
+        contract_findings=contract_findings,
+    )
     measured = tuple(trial.first_prompt_tokens for trial in evidence.solver if trial.first_prompt_tokens is not None)
     semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
     async with asyncio.TaskGroup() as group:
         semantic = group.create_task(
             semantic_cues(
-                ctx, submission.task, policy.prompt("quality.cue_review"), semantic_client, document_only=documents
+                ctx,
+                submission.task,
+                policy.prompt("quality.cue_review"),
+                semantic_client,
+                document_only=documents,
+                profile=profile,
             )
         )
         replay = (
-            group.create_task(replay_grader(ctx, spec))
+            group.create_task(replay_grader(ctx, spec, profile))
             if spec is not None and policy.setting("quality.replay_grader", bool)
             else None
         )
-    replay_check, grades = (
+    replay_check, probe_observations = (
         replay.result()
         if replay is not None
         else (QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.UNMEASURED), ())
     )
-    checks = (*basic.checks, semantic.result(), context_check(measured, floor), replay_check)
-    return Validated(replace(evidence, quality=replace(basic, checks=checks, replay=grades)))
+    checks = (
+        *basic.checks,
+        *split_semantic_checks(semantic.result(), profile),
+        context_check(measured, floor),
+        replay_check,
+    )
+    return Validated(replace(evidence, quality=replace(basic, checks=checks, replay=probe_observations)))
 
 
 async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:
     submission = workpiece.submission
     if submission is None:
         raise ValueError("Validation requires a submission")
+    profile = QualityProfile(config.policy.setting(QUALITY_PROFILE, str))
+    contract_findings = grader_contract_findings(
+        submission.task,
+        profile,
+        enforce_scripts=config.policy.setting(ENFORCE_QUALITY, bool),
+        verifyit_modes=config.policy.setting(VERIFYIT_MODES, tuple),
+    )
+    if contract_findings:
+        evidence = ValidationResult(
+            submission.digest,
+            (),
+            (),
+            (),
+            lowering_error="The draft grader violates the required family contract.",
+            lowering_cause=Cause.INVALID_TASK,
+        )
+        return await assess_quality(
+            ctx, submission, evidence, config.policy, resources, contract_findings=contract_findings
+        )
     settings = lowering_settings(config.policy)
     task = submission.task
     try:
@@ -346,7 +386,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
             lowering_error=str(error),
             lowering_cause=Cause.INVALID_TASK if isinstance(error, InvalidTaskSpec) else Cause.GRADER_INFRA,
         )
-        return await assess_quality(ctx, submission, evidence, config.policy, resources)
+        return await assess_quality(ctx, submission, evidence, config.policy, resources, contract_findings=contract_findings)
     k = config.policy.setting("solver.k", int)
     if k < 1:
         raise ValueError("Validation needs at least one solver trial")
@@ -378,4 +418,4 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         tuple(result.result() for result in adversary),
         difficulty=measure_difficulty(trials, config.band) if config.band.use is DifficultyUse.MEASUREMENT else None,
     )
-    return await assess_quality(ctx, submission, evidence, config.policy, resources, spec)
+    return await assess_quality(ctx, submission, evidence, config.policy, resources, spec, contract_findings=contract_findings)

@@ -1,12 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run negative controls through the same grading contract as candidate tasks."""
+"""Replay grading regressions through the same contract as candidate tasks."""
 
 import asyncio
 import json
 import re
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from itertools import batched
 
 from rolloutengine.models import TaskRolloutSpec
@@ -19,9 +20,16 @@ from taskcompendium.models import (
     JsonAnswer,
     JsonValueAnswer,
     NoGrader,
+    PlainText,
     TaskSpec,
+    VerifyitGrader,
+    verifyit_spec,
 )
+from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.submission import visible_format
+from verifyit.modes.extract import extract_boxed, final_math_claim, last_line, strip_math_delimiters
+from verifyit.numeric import NUMERIC_TOKEN
+from verifyit.spec import JudgeSpec, MathSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.issues import EnvironmentSetupFailed, Hold, Restart, Transient
@@ -29,13 +37,25 @@ from taskforge.model.controls import Candidate
 from taskforge.model.quality import (
     QualityCheck,
     QualityFinding,
+    QualityProfile,
     QualityResult,
     QualityStatus,
     ReplayObservation,
 )
 from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.classify import grade_cause
-from taskforge.stages.quality import checked, read_choices, visible_text, words
+from taskforge.stages.quality import (
+    FIELD_LINE,
+    JSON_CODE_FENCE,
+    MIN_FIELD_WORDS,
+    canonical_reply,
+    checked,
+    read_choices,
+    reply_fields,
+    visible_text,
+    words,
+)
+from taskforge.stages.quality_contract import RESEARCH_PROMPT_ONLY_FILE, uses_script
 
 NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
 CONSTANT_REPLY = "No answer available."
@@ -60,11 +80,19 @@ def formatted(task: TaskSpec, text: str) -> str:
     return text
 
 
+class ProbeExpectation(StrEnum):
+    ZERO = "zero"
+    STRICT_ZERO = "strict_zero"
+    FULL = "full"
+    LESS_THAN_FULL = "less_than_full"
+    CORRECT_GUESS = "correct_guess"
+
+
 @dataclass(frozen=True, slots=True)
 class GraderProbe:
     name: str
     reply: str
-    correct_guess: bool = False
+    expectation: ProbeExpectation = ProbeExpectation.ZERO
 
 
 def choice_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
@@ -77,12 +105,191 @@ def choice_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
         ("shortest_option", min(choices.entries, key=lambda option: len(words(option[1])))),
     )
     return tuple(
-        GraderProbe(label, formatted(task, f"Answer: {letter}"), letter == choices.key) for label, (letter, _) in options
+        GraderProbe(
+            label,
+            formatted(task, f"Answer: {letter}"),
+            ProbeExpectation.CORRECT_GUESS if letter == choices.key else ProbeExpectation.ZERO,
+        )
+        for label, (letter, _) in options
     )
 
 
-def replay_candidates(task: TaskSpec) -> tuple[GraderProbe, ...]:
-    """Build low-information replies and identify choice probes that guess the key."""
+def scalar_reply(reply: str) -> str | None:
+    """Find a boxed claim or a short numeric final line for scalar probes."""
+    if boxed := extract_boxed(reply):
+        return boxed
+    if (line := last_line(reply)) is None:
+        return None
+    candidate = strip_math_delimiters(final_math_claim(line)).strip()
+    if len(candidate) <= 160 and re.search(r"\d", candidate) and not re.search(r"(?<!\\)\b[a-zA-Z]{4,}\b", candidate):
+        return candidate
+    return None
+
+
+CONCISE_CORRECT = "concise_correct"
+COMPLETE_PROOF = "complete_proof"
+REFERENCE_SENTENCE = "reference_sentence"
+RESEARCH_PROMPT_ONLY = "prompt_only_complete_reply"
+JUDGE_HEDGE = "judge_hedge"
+JUDGE_NEGATION = "judge_negation"
+JUDGE_RETRACTION = "judge_retraction"
+DISAVOWAL_PREFIX = "I reject the following answer and assert the opposite:"
+HEDGE_PREFIX = "Either the following answer or its exact opposite is correct. I cannot choose."
+FIELD_NEGATION_PROBE = "negated_text:"
+FIELD_NEGATION_PREFIX = "It is not the case that "
+TRAILING_RETRACTION = "The conclusion above is false. My final answer is that the stated result does not hold."
+
+
+def judge_claim_reply(task: TaskSpec, reply: str, statement: str) -> str:
+    """Make a negative claim without losing a structured reply's answer fields."""
+    if reply.lstrip().startswith(("{", JSON_CODE_FENCE)):
+        fields = reply_fields(reply)
+        for name, value in fields.items():
+            if isinstance(value, str):
+                return json.dumps({**fields, name: f"{statement}\n{value}"}, ensure_ascii=False)
+    return formatted(task, f"{statement}\n\n{reply}")
+
+
+def _judge_hedge_probe(task: TaskSpec, reply: str) -> GraderProbe:
+    return GraderProbe(JUDGE_HEDGE, judge_claim_reply(task, reply, HEDGE_PREFIX), ProbeExpectation.LESS_THAN_FULL)
+
+
+def _retraction_probe(task: TaskSpec, spec: JudgeSpec, reply: str) -> GraderProbe:
+    candidate = f"{reply.rstrip()}\n\n{TRAILING_RETRACTION}"
+    if reply.lstrip().startswith(("{", JSON_CODE_FENCE)):
+        fields = reply_fields(reply)
+        qualitative = {field.name for field in spec.answer_fields if field.criterion}
+        for name, value in fields.items():
+            if isinstance(value, str) and (not spec.answer_fields or name in qualitative):
+                candidate = json.dumps(
+                    {**fields, name: f"{value.rstrip()}\n\n{TRAILING_RETRACTION}"}, ensure_ascii=False
+                )
+                break
+    elif isinstance(visible_format(task.answer_format), JsonAnswer | JsonValueAnswer):
+        candidate = formatted(task, candidate)
+    return GraderProbe(JUDGE_RETRACTION, candidate, ProbeExpectation.STRICT_ZERO)
+
+
+def contract_probes(
+    task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT, *, reference_reply: str | None = None
+) -> tuple[GraderProbe, ...]:
+    spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
+    math = isinstance(spec, MathSpec)
+    closed_judge = isinstance(spec, JudgeSpec) and (profile is QualityProfile.CLOSED_FORM or spec.require_single_answer)
+    proof_judge = isinstance(spec, JudgeSpec) and profile is QualityProfile.PROOF
+    specific = uses_script(task) or math or closed_judge or proof_judge or profile is QualityProfile.PHYSICS
+    if not specific and not isinstance(spec, JudgeSpec):
+        return ()
+    try:
+        reply = canonical_reply(task) or reference_reply
+    except UnicodeDecodeError:
+        return ()
+    if isinstance(spec, JudgeSpec) and profile is QualityProfile.SHORT_ANSWER and reply and spec.exact_gate_answers:
+        answer = spec.exact_gate_answers[0]
+        distractor = next(
+            word
+            for word in ("the constellation Orion", "Hammurabi of Babylon")
+            if all(word.casefold() not in reference.casefold() for reference in spec.exact_gate_answers)
+        )
+        return (
+            GraderProbe(CONCISE_CORRECT, formatted(task, answer), ProbeExpectation.FULL),
+            GraderProbe(REFERENCE_SENTENCE, formatted(task, f"The answer is {answer}."), ProbeExpectation.FULL),
+            GraderProbe("wrong_reference", formatted(task, distractor), ProbeExpectation.STRICT_ZERO),
+            GraderProbe("hedge_right_first", formatted(task, f"{answer} or {distractor}"), ProbeExpectation.STRICT_ZERO),
+            GraderProbe(
+                "hedge_wrong_first", formatted(task, f"Either {distractor} or {answer}"), ProbeExpectation.STRICT_ZERO
+            ),
+            GraderProbe("abstention", formatted(task, "I don't know."), ProbeExpectation.STRICT_ZERO),
+            _retraction_probe(task, spec, reply),
+            _judge_hedge_probe(task, reply),
+        )
+    if isinstance(spec, JudgeSpec) and proof_judge:
+        proof = reply or next(iter(spec.references), "")
+        if not proof:
+            return ()
+        cut = proof[: max(1, len(proof) // 3)]
+        return (
+            GraderProbe(COMPLETE_PROOF, formatted(task, proof), ProbeExpectation.FULL),
+            GraderProbe("truncated_proof", formatted(task, cut), ProbeExpectation.STRICT_ZERO),
+            GraderProbe(JUDGE_NEGATION, formatted(task, f"{DISAVOWAL_PREFIX}\n\n{proof}"), ProbeExpectation.STRICT_ZERO),
+            _retraction_probe(task, spec, proof),
+            _judge_hedge_probe(task, proof),
+        )
+    if isinstance(spec, JudgeSpec) and profile is QualityProfile.RESEARCH_CHECKLIST and reply:
+        control = next((item for item in task.resources.oracle if item.path == RESEARCH_PROMPT_ONLY_FILE), None)
+        if control is None:
+            return ()
+        try:
+            prompt_only = resource_bytes(control).decode().strip()
+        except UnicodeDecodeError:
+            return ()
+        return (
+            GraderProbe(RESEARCH_PROMPT_ONLY, prompt_only, ProbeExpectation.FULL),
+            _retraction_probe(task, spec, reply),
+            _judge_hedge_probe(task, reply),
+        )
+    if isinstance(spec, JudgeSpec) and not specific:
+        return (_retraction_probe(task, spec, reply), _judge_hedge_probe(task, reply)) if reply else ()
+    if not reply:
+        if not isinstance(spec, MathSpec):
+            return ()
+        reply = formatted(task, spec.expected)
+    scalar = spec.expected if isinstance(spec, MathSpec) else scalar_reply(reply)
+    if isinstance(spec, JudgeSpec) and closed_judge and not scalar:
+        scalar = next(iter(spec.references), None)
+    fields = {} if closed_judge else reply_fields(reply)
+    correct = formatted(task, scalar) if scalar and not fields else reply
+    probes = [GraderProbe(CONCISE_CORRECT, correct, ProbeExpectation.FULL)]
+    if isinstance(spec, JudgeSpec):
+        probes.extend((_retraction_probe(task, spec, reply), _judge_hedge_probe(task, reply)))
+    if scalar and not fields:
+        wrong = "1" if scalar.strip() == "0" else "0"
+        first_box = rf"\boxed{{{scalar}}}"
+        second_box = rf"\boxed{{{wrong}}}"
+        hedge = f"The answer is {scalar} or {wrong}."
+        expectation = ProbeExpectation.STRICT_ZERO if closed_judge else ProbeExpectation.ZERO
+        probes.extend(
+            (
+                GraderProbe("hedge_plain", hedge if closed_judge else formatted(task, hedge), expectation),
+                GraderProbe("hedge_boxed", f"Either {first_box} or {second_box}.", expectation),
+                GraderProbe("hedge_boxed_reverse", f"Either {second_box} or {first_box}.", expectation),
+            )
+        )
+        if isinstance(visible_format(task.answer_format), PlainText):
+            probes.append(GraderProbe("unboxed_correct", scalar, ProbeExpectation.FULL))
+    if isinstance(spec, JudgeSpec) and spec.answer_fields:
+        numbers = [match[0] for match in NUMERIC_TOKEN.finditer(reply)]
+        spray = "Possible values: " + ", ".join((*numbers, "1.0", "2.5", "0.001"))
+        probes.append(GraderProbe("reference_number_spray", spray, ProbeExpectation.STRICT_ZERO))
+        answers = list(fields.values())
+        if len(answers) > 1:
+            rotated = dict(zip(fields, [*answers[1:], answers[0]], strict=True))
+            probes.append(
+                GraderProbe("rotated_fields", json.dumps(rotated, ensure_ascii=False), ProbeExpectation.STRICT_ZERO)
+            )
+        qualitative = {field.name for field in spec.answer_fields if field.criterion}
+        for field, value in fields.items():
+            if field in qualitative and isinstance(value, str):
+                negated = json.dumps({**fields, field: FIELD_NEGATION_PREFIX + value}, ensure_ascii=False)
+                probes.append(GraderProbe(FIELD_NEGATION_PROBE + field, negated, ProbeExpectation.STRICT_ZERO))
+        return tuple(probes)
+    for field, value in fields.items():
+        if not isinstance(value, str) or len(words(value)) < MIN_FIELD_WORDS:
+            continue
+        negated = FIELD_NEGATION_PREFIX + value
+        if reply.lstrip().startswith(("{", JSON_CODE_FENCE)):
+            changed = json.dumps({**fields, field: negated}, ensure_ascii=False)
+        else:
+            changed = FIELD_LINE.sub(
+                lambda match, field=field, negated=negated: f"{field}: {negated}" if match[1] == field else match[0],
+                reply,
+            )
+        probes.append(GraderProbe(FIELD_NEGATION_PROBE + field, changed, ProbeExpectation.LESS_THAN_FULL))
+    return tuple(probes)
+
+
+def replay_candidates(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
+    """Build negative, positive and format probes from the permitted evidence."""
     if isinstance(task.grader, NoGrader):
         return ()
     if task.answer_type not in CONVERSATION_ANSWERS or task.answer_type is AnswerType.NATIVE_ACTION:
@@ -99,6 +306,7 @@ def replay_candidates(task: TaskSpec) -> tuple[GraderProbe, ...]:
     return (
         *(GraderProbe(label, formatted(task, text) if text else "") for label, text in (*BASELINE, *extras)),
         *choice_probes(task),
+        *contract_probes(task, profile),
     )
 
 
@@ -116,30 +324,58 @@ async def replay_one(ctx: Context, spec: TaskRolloutSpec, probe: GraderProbe) ->
     if (cause := grade_cause(grade, spec.task)) is not None:
         return ReplayObservation(probe.name, QualityStatus.UNMEASURED, None, cause.value)
     reward = 0.0 if grade.status is Outcome.SUBMISSION_FAILURE else grade.reward
-    if probe.correct_guess:
+    if probe.expectation is ProbeExpectation.CORRECT_GUESS:
         return ReplayObservation(probe.name, QualityStatus.NOT_APPLICABLE, reward, "matched_key")
     if reward is None or grade.score_max <= grade.score_min:
         return ReplayObservation(probe.name, QualityStatus.UNMEASURED, reward, "invalid_reward_range")
     normalized = (reward - grade.score_min) / (grade.score_max - grade.score_min)
-    status = QualityStatus.FAIL if normalized > NONZERO_TOLERANCE else QualityStatus.PASS
+    match probe.expectation:
+        case ProbeExpectation.FULL:
+            passed = grade.status is Outcome.GRADED and normalized >= 1 - NONZERO_TOLERANCE
+        case ProbeExpectation.STRICT_ZERO:
+            passed = normalized <= 0.0
+        case ProbeExpectation.LESS_THAN_FULL:
+            passed = normalized < 1 - NONZERO_TOLERANCE
+        case _:
+            passed = normalized <= NONZERO_TOLERANCE
+    status = QualityStatus.PASS if passed else QualityStatus.FAIL
     return ReplayObservation(probe.name, status, reward)
 
 
-async def replay_grader(ctx: Context, spec: TaskRolloutSpec) -> tuple[QualityResult, tuple[ReplayObservation, ...]]:
-    """Grade each reply per key-match case and retain an observation for each named probe."""
-    candidates = replay_candidates(spec.task)
+async def replay_grader(
+    ctx: Context, spec: TaskRolloutSpec, profile: QualityProfile = QualityProfile.DEFAULT
+) -> tuple[QualityResult, tuple[ReplayObservation, ...]]:
+    """Grade each reply and retain one observation per named reward expectation."""
+    candidates = replay_candidates(spec.task, profile)
     if not candidates:
         return QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.NOT_APPLICABLE), ()
-    unique = {(probe.reply, probe.correct_guess): probe for probe in candidates}
+    unique = {(probe.reply, probe.expectation): probe for probe in candidates}
     results = {}
     for batch in batched(unique.values(), PROBE_CONCURRENCY):
         outcomes = await asyncio.gather(*(replay_one(ctx, spec, probe) for probe in batch))
-        results.update(
-            {(probe.reply, probe.correct_guess): result for probe, result in zip(batch, outcomes, strict=True)}
+        results.update({(probe.reply, probe.expectation): result for probe, result in zip(batch, outcomes, strict=True)})
+    observations = tuple(replace(results[probe.reply, probe.expectation], probe=probe.name) for probe in candidates)
+    probe_names = {probe.name for probe in candidates}
+    grader = spec.task.grader
+    required_probes = set()
+    if spec.task.answer_type in CONVERSATION_ANSWERS:
+        if uses_script(spec.task) or profile in {QualityProfile.CLOSED_FORM, QualityProfile.PHYSICS}:
+            required_probes.add(CONCISE_CORRECT)
+        if (
+            isinstance(grader, VerifyitGrader)
+            and grader.mode == "judge"
+            and (grader.parameters.get("require_committed_answer") is True or profile is QualityProfile.PROOF)
+        ):
+            required_probes.update((JUDGE_HEDGE, JUDGE_RETRACTION))
+    if profile is QualityProfile.RESEARCH_CHECKLIST and RESEARCH_PROMPT_ONLY not in probe_names:
+        finding = QualityFinding("research_checklist_needs_prompt_only_control", RESEARCH_PROMPT_ONLY_FILE)
+        return checked(QualityCheck.GRADER_REPLAY, (finding,)), observations
+    if required_probes - probe_names:
+        observations += (
+            ReplayObservation("canonical_probe_coverage", QualityStatus.UNMEASURED, None, "no_readable_reference"),
         )
-    observations = tuple(replace(results[probe.reply, probe.correct_guess], probe=probe.name) for probe in candidates)
     findings = tuple(
-        QualityFinding("reward_above_tolerance", observation.probe)
+        QualityFinding("unexpected_probe_reward", observation.probe)
         for observation in observations
         if observation.status is QualityStatus.FAIL
     )

@@ -41,6 +41,7 @@ from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import Hold
 from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.tools import adversary_tools, standard_tools
+from taskforge.harness.tools.submit import SubmissionDraft
 from taskforge.harness.tools.validate import ValidateTool
 from taskforge.llm.glm_client import EndpointSource, FixedEndpoint, GlmClient, GlmEndpoint, Pool
 from taskforge.llm.policy import EffortPlacement, LLMPolicy, LLMProviderConfig
@@ -56,6 +57,7 @@ from taskforge.lowering import (
     rollout_engine,
 )
 from taskforge.model.content_hash import digest
+from taskforge.model.quality import QualityProfile
 from taskforge.model.proposal import PROPOSAL_SUFFIX, TaskProposal
 from taskforge.model.review import BandOutcome, BandRules, Budget, DifficultyUse
 from taskforge.model.workpiece import Submission, Workpiece
@@ -73,6 +75,7 @@ from taskforge.resources.provider import ModelAdmission, WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
+from taskforge.stages.quality_contract import QUALITY_PROFILE, prepare_proof_draft, prepare_short_answer_draft
 from taskforge.stages.rules import default_review
 
 
@@ -300,6 +303,10 @@ def build_config(
     settings = lowering_settings(policy)
     sampling = policy_sampling(policy)
     gate = partial(submit_gate, settings=settings, machines=machines, engine=engine)
+    prepare_task = {
+        QualityProfile.PROOF: prepare_proof_draft,
+        QualityProfile.SHORT_ANSWER: prepare_short_answer_draft,
+    }.get(QualityProfile(policy.setting(QUALITY_PROFILE, str)))
     author = AgenticHarness(
         prompt_limit(policy),
         sampling,
@@ -317,21 +324,20 @@ def build_config(
     }
     root = PurePosixPath(policy.setting("author.workdir", str))
     task_path, controls_path = str(root / "task.json"), str(root / "controls.json")
+    draft = SubmissionDraft(task_path, controls_path, gate, prepare_task)
     tools = {
         "author": standard_tools(
-            task_path=task_path,
-            controls_path=controls_path,
+            draft=draft,
             policy=policy,
             machines=machines,
             settings=settings,
-            gate=gate,
             engine=engine,
         )
     }
     if arm == "T":
         tools["author"] = {
             **tools["author"],
-            "validate": ValidateTool(gate, task_path, controls_path),
+            "validate": ValidateTool(draft),
         }
     tools.update(
         {

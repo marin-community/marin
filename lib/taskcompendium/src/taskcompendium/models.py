@@ -39,10 +39,13 @@ from verifyit.spec import (
     ScriptSpec,
     Spec,
     StdioSpec,
+    WorkspaceStateSpec,
     spec_from_table,
     upgrade_judge_table,
 )
 
+ORACLE_ABSENT_LABEL = "oracle_absent"
+ORACLE_ABSENT_VALUE = "true"
 SUBSET_LABEL = "subset_id"
 
 SCHEMA_VERSION = "0.31"
@@ -500,11 +503,16 @@ def _require_finite_json(value: JsonValue) -> None:
 
 def verifyit_answer_file(spec: Spec) -> str | None:
     """The file a verifyit mode reads its answer from, or ``None`` for a workspace mode."""
-    if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec):
+    if isinstance(spec, StdioSpec):
+        return spec.submission_path
+    if isinstance(spec, PytestSpec | JunitSpec | GotestSpec | WorkspaceStateSpec):
         return None
     if isinstance(spec, ScriptSpec):
         return DEFAULT_OUTPUT
     return spec.output
+
+
+WORKSPACE_STATE_ROOTS = frozenset({DEFAULT_WORKSPACE, "/workspace"})
 
 
 class VerifyitGrader(BaseModel):
@@ -524,6 +532,30 @@ class VerifyitGrader(BaseModel):
     @model_validator(mode="after")
     def validate_grader(self) -> "VerifyitGrader":
         spec = verifyit_spec(self)
+        if isinstance(spec, StdioSpec) and spec.submission_path is not None:
+            submission = PurePosixPath(normalized_absolute_path(spec.submission_path))
+            workspace = PurePosixPath(normalized_absolute_path(spec.workspace))
+            if (
+                not isinstance(self.placement, GraderMachine)
+                or not any(workspace.is_relative_to(root) for root in WORKSPACE_STATE_ROOTS)
+                or not submission.is_relative_to(workspace)
+                or submission == workspace
+                or self.placement.collect
+                or self.placement.artifacts
+            ):
+                raise ValueError("A stdio reply needs an isolated grading machine and a path within its workspace")
+        if isinstance(spec, WorkspaceStateSpec) and isinstance(self.placement, GraderMachine):
+            workspace = PurePosixPath(spec.workspace)
+            if (
+                not any(workspace.is_relative_to(root) for root in WORKSPACE_STATE_ROOTS)
+                or ".." in workspace.parts
+                or self.placement.collect
+                or not self.placement.artifacts
+                or any(
+                    not PurePosixPath(artifact.target).is_relative_to(workspace) for artifact in self.placement.artifacts
+                )
+            ):
+                raise ValueError("A fresh workspace grader needs only artifacts under its declared workspace")
         if self.placement is not None:
             answer = verifyit_answer_file(spec)
             if answer is not None and under_grader_root(answer):
@@ -663,7 +695,7 @@ def grader_workspace(grader: Grader) -> str | None:
         return grader.cwd
     if isinstance(grader, VerifyitGrader):
         spec = verifyit_spec(grader)
-        if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec | ScriptSpec):
+        if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec | ScriptSpec | WorkspaceStateSpec):
             return spec.workspace
     return DEFAULT_WORKSPACE
 
@@ -787,6 +819,33 @@ ANSWER_CALL_NAME = "submit_answer"
 ANSWER_FIELD = "answer"
 
 
+class ToolCallArgument(BaseAnswerFormat):
+    """A string argument of the last terminal function call to a named tool.
+
+    A source that makes its own submission tool the answer contract, such as a finance agent
+    instructed to call ``submit_final_result`` with its answer, keeps that tool's name and
+    argument instead of the reserved answer call.
+    """
+
+    kind: Literal["tool_call_argument"] = "tool_call_argument"
+    tool_name: str = Field(min_length=1)
+    argument_name: str = Field(min_length=1)
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        response = attempt.conversation.events[-1]
+        if not isinstance(response, AssistantToolCalls):
+            raise SubmissionFailure(f"Tool-call answer requires a terminal {self.tool_name} call")
+        matching = [call for call in response.calls if call.name == self.tool_name]
+        if not matching:
+            raise SubmissionFailure(f"Terminal turn has no {self.tool_name} call")
+        arguments = matching[-1].object_arguments()
+        value = arguments.get(self.argument_name)
+        if not isinstance(value, str) or not value.strip():
+            raise SubmissionFailure(f"{self.tool_name} requires a nonempty string {self.argument_name} argument")
+        return TextSubmission(value)
+
+
 class JsonAnswer(BaseAnswerFormat):
     """The string ``answer`` field of a JSON object, or a number for number tasks."""
 
@@ -855,7 +914,8 @@ class AnswerCall(BaseAnswerFormat):
 
 
 NormalAnswerFormat = Annotated[
-    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | ToolCallArgument,
+    Field(discriminator="kind"),
 ]
 
 
@@ -904,7 +964,7 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction,
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | ToolCallArgument | FinalAction,
     Field(discriminator="kind"),
 ]
 

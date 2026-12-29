@@ -61,6 +61,7 @@ class FamilyPolicy:
     seed_pool: SeedPoolEvidence
     max_mode_share: Mapping[Axis, float] = field(default_factory=dict)
     near_duplicate_limit: float | None = None
+    minimum_seed_capacity: int | None = MIN_SEED_CAPACITY
 
     def __post_init__(self) -> None:
         if not self.family or any(not assignment.seed_id for assignment in self.assignments):
@@ -75,6 +76,8 @@ class FamilyPolicy:
             raise ValueError(f"Invalid maximum mode share for {self.family}")
         if self.near_duplicate_limit is not None and not 0 <= self.near_duplicate_limit <= 1:
             raise ValueError(f"Invalid near-duplicate limit for {self.family}")
+        if self.minimum_seed_capacity is not None and self.minimum_seed_capacity < MIN_DUPLICATE_SAMPLE:
+            raise ValueError(f"Minimum seed capacity for {self.family} must cover its duplicate sample")
         pool = self.seed_pool
         if (
             not 0 <= pool.near_duplicate_seeds <= pool.sample_size <= pool.distinct_eligible
@@ -112,6 +115,7 @@ class FamilyQuality:
     category_counts: Mapping[str, int]
     seed_pool: SeedPoolEvidence | None = None
     near_duplicate_rate: float | None = None
+    grader_probes: Mapping[str, CheckReport] = field(default_factory=dict)
 
 
 FAMILY_POLICIES = TypeAdapter(tuple[FamilyPolicy, ...])
@@ -119,7 +123,7 @@ FAMILY_QUALITY = TypeAdapter(tuple[FamilyQuality, ...])
 
 
 def modes(workpiece: Workpiece, assignment: SeedAssignment | None) -> tuple[tuple[Axis, str], ...]:
-    """Bucket the first-sentence hash, turn roles, seed rule and one-based option ranks."""
+    """Bucket normalized opening words, turn roles, seed rule and one-based option ranks."""
     if workpiece.submission is None:
         return ()
     result = []
@@ -156,35 +160,42 @@ def final_quality(workpiece: Workpiece) -> TaskQuality | None:
     submission = workpiece.submission
     if submission is None:
         return None
-    submission_digest = submission.digest
-    latest = next((item for item in reversed(workpiece.evidence) if item.task_digest == submission_digest), None)
+    latest = workpiece.evidence_for(submission)
     return latest.quality if latest is not None else None
 
 
+def check_report(observations: Sequence[tuple[str, QualityStatus]]) -> CheckReport:
+    counts = Counter(status for _, status in observations)
+    order = (QualityStatus.FAIL, QualityStatus.FLAGGED, QualityStatus.UNMEASURED, QualityStatus.PASS)
+    status = next((value for value in order if counts[value]), QualityStatus.NOT_APPLICABLE)
+    failures = tuple(sorted(workpiece_id for workpiece_id, outcome in observations if outcome is QualityStatus.FAIL))
+    return CheckReport(status, dict(counts), failures)
+
+
 def check_reports(workpieces: Sequence[Workpiece]) -> dict[str, CheckReport]:
-    receipts = tuple((workpiece.id, final_quality(workpiece)) for workpiece in workpieces)
-    names = sorted({check.check.value for _, quality in receipts if quality is not None for check in quality.checks})
-    counts: dict[str, Counter[QualityStatus]] = {name: Counter() for name in names}
-    failed: dict[str, list[str]] = defaultdict(list)
-    for task_id, quality in receipts:
+    receipts = []
+    for workpiece in workpieces:
+        quality = final_quality(workpiece)
         results = {check.check.value: check.status for check in quality.checks} if quality is not None else {}
-        for name in names:
-            status = results.get(name, QualityStatus.UNMEASURED)
-            counts[name][status] += 1
-            if status is QualityStatus.FAIL:
-                failed[name].append(task_id)
+        receipts.append((workpiece.id, results))
+    names = sorted({name for _, results in receipts for name in results})
     if not names:
         return {
             "validation_receipt": CheckReport(QualityStatus.UNMEASURED, {QualityStatus.UNMEASURED: len(receipts)}, ())
         }
+    return {
+        name: check_report([(key, results.get(name, QualityStatus.UNMEASURED)) for key, results in receipts])
+        for name in names
+    }
 
-    def status(count: Counter[QualityStatus]) -> QualityStatus:
-        for value in (QualityStatus.FAIL, QualityStatus.UNMEASURED, QualityStatus.PASS):
-            if count[value]:
-                return value
-        return QualityStatus.NOT_APPLICABLE
 
-    return {name: CheckReport(status(count), dict(count), tuple(sorted(failed[name]))) for name, count in counts.items()}
+def replay_reports(workpieces: Sequence[Workpiece]) -> dict[str, CheckReport]:
+    observations: dict[str, list[tuple[str, QualityStatus]]] = defaultdict(list)
+    for workpiece in workpieces:
+        if (quality := final_quality(workpiece)) is not None:
+            for probe in quality.replay:
+                observations[probe.probe].append((workpiece.id, probe.status))
+    return {name: check_report(results) for name, results in sorted(observations.items())}
 
 
 def cohort_finding(check: str, passed: bool, detail: str, ids: Iterable[str] = ()) -> CohortFinding:
@@ -217,7 +228,11 @@ def pool_findings(policy: FamilyPolicy, category: Mapping[str, Sequence[str]]) -
         if pool.eligible_by_category.get(name, 0) < quota or len(category.get(name, ())) < quota
     )
     return (
-        cohort_finding("seed_capacity", pool.distinct_eligible >= MIN_SEED_CAPACITY, str(pool.distinct_eligible)),
+        cohort_finding(
+            "seed_capacity",
+            policy.minimum_seed_capacity is None or pool.distinct_eligible >= policy.minimum_seed_capacity,
+            str(pool.distinct_eligible),
+        ),
         cohort_finding(
             "category_quotas",
             not deficient,
@@ -286,6 +301,7 @@ def summarize_family(family: str, workpieces: Sequence[Workpiece], policy: Famil
         {name: len(ids) for name, ids in sorted(categories.items())},
         pool,
         pool.near_duplicate_seeds / pool.sample_size if pool is not None and pool.sample_size else None,
+        grader_probes=replay_reports(workpieces),
     )
 
 

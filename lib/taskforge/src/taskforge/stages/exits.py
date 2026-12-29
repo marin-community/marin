@@ -15,3 +15,4 @@ class Validated(Exit):
 @dataclass(frozen=True, slots=True)
 class Decided(Exit):
     decision: Decision
+    discard_baseline: bool = False

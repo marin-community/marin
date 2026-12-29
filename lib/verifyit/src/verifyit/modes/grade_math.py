@@ -45,11 +45,18 @@ from verifyit.modes.extract import (
     boxed_expressions,
     extract_boxed,
     final_math_claim,
+    labelled_numeric_or_math_claims,
     last_line,
     strip_math_delimiters,
     strip_trailing_sentence_punctuation,
 )
-from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
+from verifyit.numeric import (
+    LITERAL,
+    NumericCandidateError,
+    extract_numeric_candidate,
+    numeric_literal,
+    trailing_numeric_literals,
+)
 from verifyit.spec import SECH_ZERO_ERROR, MathProfile, MathSpec, MathType, NumericSpec
 
 SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
@@ -715,24 +722,24 @@ def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
 
 
 def _grade_extracted_math(
-    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_boxes: tuple[str, ...] = ()
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
 ) -> Reward:
     validate_math(spec)
     if threading.current_thread() is threading.main_thread():
-        return _grade_with_deadlines(spec, candidate, parse_candidate, other_boxes)
-    return _grade_in_child(spec, candidate, parse_candidate, other_boxes)
+        return _grade_with_deadlines(spec, candidate, parse_candidate, other_claims)
+    return _grade_in_child(spec, candidate, parse_candidate, other_claims)
 
 
 def _grade_with_deadlines(
-    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_boxes: tuple[str, ...] = ()
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
 ) -> Reward:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         verdict = _grade_math_candidate(spec, candidate, parse_candidate)
         if verdict.reward == 1.0:
-            for box in other_boxes:
-                if not box or _grade_math_candidate(spec, box, parse_candidate).reward != 1.0:
+            for box in other_claims:
+                if box != candidate and (not box or _grade_math_candidate(spec, box, parse_candidate).reward != 1.0):
                     return scored(0.0, reason="conflicting_boxed_answers", expected=spec.expected)
         return verdict
     except _ComparisonDeadline:
@@ -752,7 +759,7 @@ def _grade_with_deadlines(
 
 
 def _grade_in_child(
-    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_boxes: tuple[str, ...] = ()
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
 ) -> Reward:
     """Grade in a forked child, whose main thread arms math-verify's timeouts.
 
@@ -766,7 +773,7 @@ def _grade_in_child(
             spec,
             candidate,
             parse_candidate,
-            other_boxes,
+            other_claims,
             timeout=GRADE_PROCESS_TIMEOUT,
             preload=(__name__, "math_verify"),
         )
@@ -968,22 +975,29 @@ def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
     return grade_math_text_candidate(spec, text)
 
 
+def _strict_math_claims(text: str, boxes: tuple[str, ...]) -> tuple[str, ...]:
+    lines = tuple(line.strip() for line in text.splitlines() if line.strip())
+    marked = tuple(extract_boxed(claim) or claim for claim in labelled_numeric_or_math_claims(lines))
+    return tuple(dict.fromkeys((*boxes, *marked, *trailing_numeric_literals(lines))))
+
+
 def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
-    if spec.reject_conflicting_boxes and text.count(BOXED) > 1:
+    alternatives = ()
+    if spec.reject_conflicting_boxes:
         boxes = boxed_expressions(text)
-        final = boxes[-1]
-        alternatives = tuple(dict.fromkeys(box for box in boxes[:-1] if box != final))
-        return _grade_extracted_math(spec, final, _parse, alternatives)
+        alternatives = _strict_math_claims(text, boxes)
+        if boxes:
+            return _grade_extracted_math(spec, boxes[-1], _parse, alternatives)
     if spec.profile is MathProfile.RAW:
-        return grade_math_candidate(spec, text)
+        return _grade_extracted_math(spec, text, _parse, alternatives)
     if BOXED in text:
         return grade_math_candidate(spec, extract_boxed(text) or "")
     line = last_line(text) or ""
     if spec.profile is not MathProfile.ANCHORED:
-        return grade_math_candidate(spec, line)
+        return _grade_extracted_math(spec, line, _parse, alternatives)
 
-    return _grade_extracted_math(spec, final_math_claim(line), _parse_unboxed_candidate)
+    return _grade_extracted_math(spec, final_math_claim(line), _parse_unboxed_candidate, alternatives)
 
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:
@@ -1048,6 +1062,8 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
 
 def validate_numeric(spec: NumericSpec) -> None:
     empty_output_policy(spec)
+    if not isinstance(spec.require_single_answer, bool):
+        raise InvalidTask("numeric require_single_answer must be boolean")
     numeric_tolerance(spec)
     _validate_sech_scale(spec.sech_scale)
 
@@ -1055,7 +1071,7 @@ def validate_numeric(spec: NumericSpec) -> None:
 def grade_numeric_text_candidate(spec: NumericSpec, text: str) -> Reward:
     """Extract one exact numeric literal and apply the task's tolerances."""
     try:
-        value = extract_numeric_candidate(text)
+        value = extract_numeric_candidate(text, require_single_answer=spec.require_single_answer)
     except NumericCandidateError as error:
         return scored(0.0, reason="invalid_numeric_candidate", error=str(error))
     return grade_numeric_candidate(spec, value)

@@ -3,16 +3,20 @@
 
 """Harness contracts shared with the coordinator and stage configuration."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
+
+from taskcompendium.models import TaskSpec
 
 from taskforge.effects.context import Context
 from taskforge.model.llm import ToolSchema
 from taskforge.model.stage import Exit
 from taskforge.model.workpiece import Conversation, Submission
 from taskforge.resources.inference import InferenceClient
+
+type DraftPreparation = Callable[[TaskSpec], TaskSpec]
 
 
 class StopReason(StrEnum):

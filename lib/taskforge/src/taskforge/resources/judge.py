@@ -62,7 +62,11 @@ class JudgeEngine:
             wire = payload["input"] if responses else payload["messages"]
             if isinstance(wire, str):
                 wire = [{"role": "user", "content": wire}]
-            messages = tuple(Message(Role(message["role"]), message["content"]) for message in wire)
+            # VerifyIt allows either role for its system prompt. Served judges use the system role.
+            messages = tuple(
+                Message(Role.SYSTEM if message["role"] == "developer" else Role(message["role"]), message["content"])
+                for message in wire
+            )
             sampling = TypeAdapter(LLMPolicy).validate_python(
                 {
                     "max_tokens": payload["max_output_tokens" if responses else "max_completion_tokens"],

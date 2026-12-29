@@ -10,6 +10,7 @@ these as its own extraction rule.
 """
 
 import re
+from collections.abc import Sequence
 
 BOXED = r"\boxed{"
 
@@ -170,21 +171,43 @@ def unwrap_bold_answer(text: str) -> str:
     return bold["value"].strip() if bold else value
 
 
-def _last_explicit_claim(text: str) -> re.Match[str] | None:
-    claim = None
+def _explicit_claims(text: str) -> list[re.Match[str]]:
+    claims = []
     for match in _FINAL_CLAIM.finditer(text):
         # After a claim, a colon in prose can introduce an incidental value.
-        if match["colon"] is not None and claim:
-            continue
-        claim = match
-    return claim
+        if match["colon"] is None or not claims:
+            claims.append(match)
+    return claims
+
+
+def explicit_math_claims(line: str) -> tuple[str, ...]:
+    """Read every explicitly labelled math answer on the line."""
+    value = unwrap_bold_answer(line)
+    claims = _explicit_claims(_outside_braces(value))
+    if not claims:
+        return ()
+    end_positions = [match.start() for match in claims[1:]] + [len(value)]
+    return tuple(
+        final_math_claim(value[claim.start() : end].strip()) for claim, end in zip(claims, end_positions, strict=True)
+    )
+
+
+def labelled_numeric_or_math_claims(lines: Sequence[str]) -> tuple[str, ...]:
+    """Read explicit final claims, with malformed boxes left to the box extractor."""
+    return tuple(
+        claim
+        for line in lines
+        for claim in explicit_math_claims(line)
+        if BOXED not in claim or extract_boxed(claim) is not None
+    )
 
 
 def final_math_claim(line: str) -> str:
     """Read a labelled claim, counting reply, or bare expression from the final line."""
     line = unwrap_bold_answer(line)
     outside = _outside_braces(line)
-    if claim := _last_explicit_claim(outside):
+    if claims := _explicit_claims(outside):
+        claim = claims[-1]
         if marker := claim["claim_bold"]:
             closing = outside.find(marker, claim.end())
             if closing == -1:

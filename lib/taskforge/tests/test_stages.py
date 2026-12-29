@@ -75,6 +75,7 @@ from taskforge.resources.web import FakeWeb
 from taskforge.stages.author import author
 from taskforge.stages.classify import grade_cause, replayable_grade
 from taskforge.stages.exits import Decided, Validated
+from taskforge.stages.quality import CANONICAL_REPLY, task_quality
 from taskforge.stages.review import review
 from taskforge.stages.rules import NO_CONTROLS, default_review, measure_difficulty
 from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
@@ -742,6 +743,40 @@ async def test_custom_review_owns_hardening_policy(workpiece: Workpiece) -> None
     setup = replace(config(), review=custom_review)
     ctx = Context(log=EventLog())
     assert (await review(ctx, current, setup, resources(ctx))).decision is expected
+    await ctx.drain()
+
+
+@pytest.mark.parametrize(("has_artifact", "require_reply"), [(False, False), (False, True), (True, True)])
+async def test_pilot_review_requests_an_authored_canonical_reply(
+    workpiece: Workpiece, has_artifact: bool, require_reply: bool
+) -> None:
+    assert workpiece.submission is not None
+    original = workpiece.submission
+    artifacts = (inline_resource(CANONICAL_REPLY, b"12"),) if has_artifact else ()
+    task = original.task.model_copy(update={"resources": original.task.resources.model_copy(update={"oracle": artifacts})})
+    submission = replace(original, task=task)
+    controls = (
+        ControlResult(0, GradeResult(Outcome.GRADED, 1.0), True),
+        ControlResult(1, GradeResult(Outcome.GRADED, 0.0), True),
+    )
+    result = ValidationResult(
+        task_digest=submission.digest,
+        solver=(TrialResult(0, GradeResult(Outcome.GRADED, 0.0)),),
+        controls=controls,
+        adversary=(),
+        quality=task_quality(submission, controls, document_only=False),
+    )
+    policy = load_policy(DEFAULTS_DIR).overlaid(
+        {"band.use": "measurement", "quality.require_canonical_reply": require_reply}
+    )
+    setup = build_config(policy, "S", ShellboxContext())
+    ctx = Context(log=EventLog())
+    decision = (await review(ctx, workpiece.with_(submission=submission, evidence=(result,)), setup, resources(ctx))).decision
+    if require_reply and not has_artifact:
+        assert isinstance(decision, Modify)
+        assert CANONICAL_REPLY in decision.findings[0]
+    else:
+        assert isinstance(decision, Accept)
     await ctx.drain()
 
 
