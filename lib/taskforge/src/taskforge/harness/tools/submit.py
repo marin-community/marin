@@ -19,6 +19,12 @@ from taskforge.resources.env import ReadFile
 type Gate = Callable[[Submission], tuple[str, ...]]
 
 
+async def read_draft_task(ctx: Context, path: str, prepare_task: DraftPreparation | None) -> TaskSpec:
+    """Parse authored task data and apply the configured grading contract."""
+    task = TaskSpec.model_validate_json(await ctx.emit(ReadFile(PurePosixPath(path))))
+    return task if prepare_task is None else prepare_task(task)
+
+
 @dataclass(frozen=True, slots=True)
 class SubmissionDraft:
     task_path: str
@@ -27,11 +33,9 @@ class SubmissionDraft:
     prepare_task: DraftPreparation | None = None
 
     async def read(self, ctx: Context, notes: str) -> Submission | ToolResult:
-        """Load and check the current draft used by both author tools."""
+        """Load the draft and check its task and controls before returning a submission."""
         try:
-            task = TaskSpec.model_validate_json(await ctx.emit(ReadFile(PurePosixPath(self.task_path))))
-            if self.prepare_task is not None:
-                task = self.prepare_task(task)
+            task = await read_draft_task(ctx, self.task_path, self.prepare_task)
             controls = CONTROLS.validate_json(await ctx.emit(ReadFile(PurePosixPath(self.controls_path))))
             check_candidates(task, tuple(control.candidate for control in controls))
         except (ValueError, *FILE_ERRORS) as error:

@@ -13,6 +13,7 @@ from taskforge.effects.context import Context
 from taskforge.effects.issues import EnvironmentSetupFailed, Hold, OutputBudgetExhausted
 from taskforge.harness.protocol import DraftPreparation, ToolResult
 from taskforge.harness.tools.base import FILE_ERRORS, ValidatedTool
+from taskforge.harness.tools.submit import read_draft_task
 from taskforge.lowering import InvalidTaskSpec, LoweringSettings, check_candidates, lower
 from taskforge.model.content_hash import pretty_json
 from taskforge.model.controls import Candidate
@@ -61,9 +62,7 @@ class GradeTool(ValidatedTool[CandidateArgs]):
     @override
     async def run(self, ctx: Context, args: CandidateArgs) -> ToolResult:
         try:
-            task = TaskSpec.model_validate_json(await ctx.emit(ReadFile(PurePosixPath(self.task_path))))
-            if self.prepare_task is not None:
-                task = self.prepare_task(task)
+            task = await read_draft_task(ctx, self.task_path, self.prepare_task)
             candidate = await read_candidate(ctx, args, task)
             check_candidates(task, (candidate,))
         except (ValueError, *FILE_ERRORS) as error:

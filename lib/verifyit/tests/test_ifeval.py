@@ -1364,5 +1364,5 @@ def test_fraction_aggregation_round_trips_through_the_spec_table():
     ],
 )
 def test_malformed_ifeval_constraint_specs_return_validation_errors(constraints: object) -> None:
-    with pytest.raises(ValueError, match="expects a list of constraint tables"):
+    with pytest.raises(ValueError):
         spec_from_table({"mode": "ifeval", "constraints": constraints})

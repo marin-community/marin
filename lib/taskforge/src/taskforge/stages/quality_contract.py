@@ -28,6 +28,8 @@ from taskforge.model.quality import QualityFinding, QualityProfile
 QUALITY_PROFILE = "quality.profile"
 ENFORCE_QUALITY = "quality.enforce"
 SCRIPT_NETWORK_ACCESS = "script_network_access"
+PROOF_LABEL_FIELD = "verdict"
+PROOF_CONCLUSION_FIELD = "conclusion_reached"
 # The opt-in proof profile selects one contracted four-label scale for generated proof tasks.
 PROOF_SCORES: Mapping[str, float] = MappingProxyType(
     {
@@ -44,7 +46,7 @@ PROOF_JUDGE_INSTRUCTIONS = (
     "omission must be fixable without a new inference. MAJOR_GAP means the conclusion is unproved, an essential "
     "inference is absent or circular, a needed lemma is unproved, or any case is unfinished. A proof opening "
     "or promising approach earns MAJOR_GAP. WRONG means the argument is wrong or unrelated. Return only a JSON "
-    'object with "verdict" set to one of those four labels and "conclusion_reached" set to a boolean.'
+    f'object with "{PROOF_LABEL_FIELD}" set to one of those four labels and "{PROOF_CONCLUSION_FIELD}" set to a boolean.'
 )
 NETWORK_MODULES = frozenset({"urllib", "requests", "http", "socket", "httpx", "aiohttp"})
 API_KEY = re.compile(r"\b[A-Z][A-Z0-9_]*_API_KEY\b")
@@ -64,20 +66,25 @@ def canonical_proof_spec(question: str, reference: str, criteria: tuple[str, ...
         prompt_format=JudgePromptFormat.JSON,
         label_scores=dict(PROOF_SCORES),
         label_scan="json",
-        label_field="verdict",
-        positive_label_requires_true="conclusion_reached",
+        label_field=PROOF_LABEL_FIELD,
+        positive_label_requires_true=PROOF_CONCLUSION_FIELD,
     )
+
+
+def _proof_template(judge: JudgeSpec) -> JudgeSpec | None:
+    if len(judge.references) != 1 or not judge.references[0].strip() or not judge.question.strip():
+        return None
+    return canonical_proof_spec(judge.question, judge.references[0], judge.criteria)
 
 
 def proof_grader_issues(task: TaskSpec) -> tuple[str, ...]:
     judge = judge_spec(task.grader)
     if not isinstance(task.grader, VerifyitGrader) or judge is None:
         return ("proof_grader_not_judge",)
-    if len(judge.references) != 1 or not judge.references[0].strip() or not judge.question.strip():
+    if (expected := _proof_template(judge)) is None:
         return ("proof_grader_missing_reference",)
     if judge.label_scores != PROOF_SCORES:
         return ("proof_label_set_noncanonical",)
-    expected = canonical_proof_spec(judge.question, judge.references[0], judge.criteria)
     if (
         judge.rubric != expected.rubric
         or judge.system_prompt != expected.system_prompt
@@ -103,9 +110,8 @@ def prepare_proof_draft(task: TaskSpec) -> TaskSpec:
     grader = task.grader
     if not isinstance(grader, VerifyitGrader) or (judge := judge_spec(grader)) is None or judge.model:
         return task
-    if len(judge.references) != 1 or not judge.references[0].strip() or not judge.question.strip():
+    if (spec := _proof_template(judge)) is None:
         return task
-    spec = canonical_proof_spec(judge.question, judge.references[0], judge.criteria)
     canonical = verifyit_package(spec, placement=grader.placement).grader
     return task.model_copy(update={"grader": canonical})
 
