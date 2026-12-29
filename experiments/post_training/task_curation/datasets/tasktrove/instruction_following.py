@@ -161,6 +161,8 @@ when the question, the required parts, and the markers agree; report uncertainty
 
 CITATION_REWRITE_REASON = "Remove the source's shell answer-file preamble and grade the reply's citations"
 INVALID_VERIFIER_DATA = "invalid_verifier_data"
+PART_HEADING = re.compile(rf"^[ \t]*{PART_MARKER.pattern}", re.MULTILINE)
+"""A supplied part's heading: a ``[Part N]`` label that opens its own line."""
 
 
 def missing_input() -> ImportRejection:
@@ -265,8 +267,12 @@ def convert_structured(row: RawRow, _context: ConversionContext) -> TaskSpec | N
 
 
 def part_count(prompt: str) -> int | None:
-    """The highest part number a prompt offers, from its ``[Part N]`` headings, or ``None`` when it offers none."""
-    found = [int(match.group("part")) for match in PART_MARKER.finditer(prompt)]
+    """The highest part number a prompt offers, from its ``[Part N]`` headings, or ``None`` when it offers none.
+
+    Only a label that opens a line heads a supplied part. The same marker quoted inside an example or
+    a question does not name a part the prompt supplies, so it cannot raise the count.
+    """
+    found = [int(match.group("part")) for match in PART_HEADING.finditer(prompt)]
     return max(found) if found else None
 
 

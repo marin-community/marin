@@ -9,6 +9,7 @@ import pytest
 from taskcompendium.convert.answers import ImportRejection
 from taskcompendium.models import EnvironmentRequirements, TextMessage, VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.models import ImportFailureKind, NormalizedTask
+from verifyit.candidate import grade_candidate
 from verifyit.spec import CitationSpec
 
 from experiments.post_training.task_curation.datasets.tasktrove import instruction_following
@@ -26,6 +27,13 @@ BODY = (
     "[Part 1]:\nOne.\n\n[Part 2]:\nTwo.\n\n[Part 3]:\nThree.\n\n[Part 4]:\nFour.\n\n"
     "Question: Which part names the second thing?"
 )
+MENTIONED_PARTS = (
+    "Read the following document parts and answer the question. Cite every source part using [ref:N]; a reply "
+    "quoting [Part 9] verbatim still needs the marker.\n\n"
+    "[Part 1]:\nOne.\n\n[Part 2]:\nTwo.\n\n[Part 3]:\nThree.\n\n"
+    "Question: Which part names the second thing, and does [Part 6] change that?"
+)
+"""A three-part document whose instructions and question mention higher part numbers it never supplies."""
 
 
 def citation_row(needles=("[ref:2]",), mode="all_of", case_sensitive=True, body=BODY) -> dict:
@@ -71,6 +79,17 @@ def test_the_converted_task_carries_no_shipped_grader_script():
 def test_a_prompt_without_part_headings_leaves_the_part_count_open():
     task = converted_task(CITATION, citation_row(body="Answer the question and cite the sources."))
     assert verifyit_spec(task.grader) == CitationSpec(("[ref:2]",), part_count=None)
+
+
+def test_a_part_named_only_in_the_instructions_does_not_raise_the_part_count():
+    task = converted_task(CITATION, citation_row(body=MENTIONED_PARTS))
+    assert verifyit_spec(task.grader) == CitationSpec(("[ref:2]",), part_count=3)
+
+
+def test_a_citation_to_a_part_the_prompt_only_mentions_is_an_invented_part():
+    task = converted_task(CITATION, citation_row(body=MENTIONED_PARTS))
+    result = grade_candidate(verifyit_spec(task.grader), "The second part names it [ref:2], and [ref:6] agrees.", {})
+    assert (result.reward, result.detail["reason"]) == (0.0, "invented_part")
 
 
 @pytest.mark.parametrize("needles", ("[ref 2]", "see the section above"))
