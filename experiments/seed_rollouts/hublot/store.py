@@ -1990,7 +1990,8 @@ class SeedRolloutStore:
                 LEFT JOIN infra_only_packs failures ON failures.parquet_path = r.parquet_path
                 WHERE failures.parquet_path IS NULL
             ),
-            selected AS (
+            -- Evaluate the canonical choice once per ranked row before joining its payload.
+            selected AS MATERIALIZED (
                 SELECT COALESCE(
                     CASE WHEN p.in_manifest = 1 AND p.grade IS NULL AND original.release IS NULL THEN (
                         SELECT child.rowid
