@@ -2,16 +2,36 @@
 
 Atlas v2 records RL data ingestion in separate `atlas_v2_*` tables. Each source
 resumes from its earliest missing valid receipt. Changes to a declaration,
-upstream pin, converter, or grader can invalidate dependent stages.
+upstream pin, environment, grader, or stage mode can invalidate dependent
+stages. A converter change cannot: Atlas serves the archived converted tasks a
+source already produced.
 
 ## Ingestion
 
-The pipeline checks the source license, archives pinned input files, converts
+The pipeline checks the source license (Stage 1), archives pinned input files, converts
 and deduplicates tasks, validates execution environments, and runs grader
-controls. It reviews retained tasks for quality and runs Datakit's benchmark
+controls. Per the 2026-11-27 user ruling, license provenance is established at
+ingest time for each `source_id` and carried forward across revisions of that
+same source (for mixed per-item sources repaired at ingest to permissive-only
+items, such as OpenSWE, the permissive license set is the ingest record carried
+forward). Updating an existing source's upstream pin therefore re-enters at
+`archive` while preserving its valid `license_check` receipt; only a genuinely
+new `source_id` runs a fresh `license_check`. It reviews retained tasks for quality and runs Datakit's benchmark
 key scan followed by mmBERT encoder scoring. A successful commit records the final task
 artifact and marks the source Available. Production workers require the
 checkout commit to be on the locally tracked `origin/main`.
+
+A declaration change to a source that is already Available invalidates the
+stages its changed components feed. Instead of dropping back to Pending, the
+source becomes **Drifted**: it keeps the task artifact, digest, task count and
+commit receipt it last committed, so frozen loads and consumers keep using it,
+and the registry records the drift's entry stage (the earliest invalidated
+stage), the changed components, the old and new digests, and the commit that
+detected it. The next pipeline run resumes from the entry stage; a successful
+commit returns the source to Available and clears the drift record, a terminal
+stage verdict excludes it, and an infrastructure failure leaves it Drifted with
+its last committed tasks intact. Further drift while Drifted only moves the
+entry stage earlier.
 
 The Iris entry point is `python -m experiments.post_training.atlas_v2.iris_worker`.
 It takes explicit source IDs and requires LLM and Daytona credentials for
@@ -68,6 +88,77 @@ verdicts or per-task math grader controls. The command queues the downstream sta
 process over the retained tasks. Other enrichment commands report shared graders,
 calculate cross-source overlap, or derive a source with a smaller environment.
 
+## Drift reports
+
+`drift-report` compares the specs declared on `origin/main` against the
+component digests stored in `atlas_v2_source_registry`. It is report-only: it
+opens no write transaction and never revokes stages, updates digests, or
+registers a pending source, so it is safe to run against the live catalog on a
+schedule. A registered source whose declared spec changed reports each differing
+component digest (`upstream_digest`, `env_digest`, `grader_digest`,
+`modes_digest`), the old and new digest, and the stages a real
+`spec_sync` would revoke, including the downstream cascade of the stage the
+changed digest gates. Sources declared on `main` but absent from the
+registry are listed as `new_sources`. Registry rows absent from `main` are
+listed as `undeclared_sources`: sources still in service that the checked-out
+main no longer declares. The bucket excludes derived rows and rows in the
+`Removed`, `Excluded` or `Deprecated` statuses, so it reports a declaration
+gap rather than restating sources the catalog already took out of service.
+Rows whose digests were never stamped report `uninitialized_digest` instead of
+drift, so backfilled rows are not confused with post-stamp changes. The command
+exits 0 whether or not it finds drift; read the `drift` field or the summary
+line.
+
+`--source` narrows the run to the sources named. A filtered run loads only
+those declarations, so it judges only the registry rows it asked about: a
+declared source it did not select is never reported as `undeclared_sources`.
+A local `--dsn` must already hold an Atlas catalog. The command reads the
+schema before it opens the database, so a path to some other SQLite file is a
+usage error rather than a catalog it would create and then report as empty.
+
+`converter_digest` is not a drift component. A source that was already converted
+is served from its archived converted tasks, so the converter declared on `main`
+has no bearing on it: changing the converter's name, version, source format, or
+config revokes no stage, including `convert` and everything downstream of it.
+The registry row keeps the digest it was stamped with, and neither `spec_sync`
+nor `drift-report` compares it.
+
+```bash
+uv run python -m experiments.post_training.atlas_v2.cli drift-report \
+  --dsn /tmp/atlas_v2.db --commit-sha "$(git rev-parse origin/main)" --json
+```
+
+Without `--commit-sha` the command requires `HEAD` to be on `origin/main`, the
+same rule as `spec-sync`. Pass `--commit-sha` explicitly when the checkout has
+no `origin/main` ref.
+
+On Iris the report runs as a short CPU job in the catalog's region. The command
+reads the DSN from the `ATLAS_DSN` secret, which Iris unpacks from
+`--secret-ref` into `/run/rigging/secrets`, so the credential never appears in
+the job command or its description. Reference the OpenBao entry that holds
+`ATLAS_DSN`:
+
+```bash
+uv run iris --cluster=cw-us-east-02a job run \
+  --job-name atlas-drift-report \
+  --tracking-category data-processing \
+  --description "Atlas v2 spec drift report" \
+  --enable-extra-resources --cpu 1 --memory 4GB --max-retries 1 \
+  --secret-behavior isolate --secret-ref "$ATLAS_SECRET_REF" \
+  -- python -m experiments.post_training.atlas_v2.cli drift-report --json \
+  --output-uri "s3://marin-us-east-02a/atlas/atlas_v2/drift/$(date -u +%Y%m%dT%H%M%SZ).json"
+```
+
+`--output-uri` writes the JSON report once to object storage; the store refuses
+to overwrite an existing report with different content.
+
+Iris schedules no repeating jobs, so the recurring trigger comes from an
+existing Marin schedule mechanism: a watch under `infra/loom/watches/` wired
+into `infra/loom-cw/Pulumi.cw-us-east-02a.yaml`, or a runner in
+`infra/marina/runtime.toml` when the trigger belongs to an app. Both run a
+command on a cron, so neither needs extra job code: point the trigger at the
+`iris job run` command above.
+
 ## Local commands
 
 Run a local preview with fixture data, service stubs, in-memory SQLite and
@@ -99,5 +190,7 @@ The default reference is the hosted Atlas applet with the legacy
 `atlas_source_registry` installed by the `m0005` migration. Pass
 `--reference-json` to replay a saved reference without Marina access.
 Available rows require a recorded grader type and sharing mode, QC verdict,
-issue rate, panel URI and panel digest.
+issue rate, panel URI and panel digest. A Drifted row snapshots the receipts,
+grader metadata and assessment pinned by the frozen load that last served its
+committed release, so the load keeps the caveat beside usable tasks.
 [Atlas stage audit and deployed schema](https://github.com/marin-community/marin/blob/024ef236ccf6775627dc42563fd03476d6917bea/docs/references/atlas-stage-audit.md#live-migration-verification).

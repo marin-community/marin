@@ -12,6 +12,8 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import urlopen
 
+from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES
+
 from experiments.post_training.atlas_v2.models import CANONICAL_QC_RESULTS, GraderType
 from experiments.post_training.atlas_v2.release.compat_probe import (
     ApiProbeReport,
@@ -44,6 +46,7 @@ MAIN_VIEW_METRIC_SELECTORS: tuple[str, ...] = (
 
 INVALID_METRIC_TOKENS: tuple[str, ...] = ("NaN", "undefined")
 CANONICAL_GRADER_TYPES: frozenset[str] = frozenset({*(g.value for g in GraderType), "script", "mixed"})
+USABLE_STATUS_VALUES: frozenset[str] = frozenset(status.value for status in USABLE_SOURCE_STATUSES)
 
 
 def _is_finite_number(val: object) -> bool:
@@ -160,13 +163,16 @@ class HttpApiProber:
                     sources_ids = [sid for row in rows if (sid := _extract_source_id(row)) is not None]
                     has_status_field = any(isinstance(row, dict) and "status" in row for row in rows)
                     if has_status_field:
-                        avail_rows = [row for row in rows if isinstance(row, dict) and row.get("status") == "Available"]
-                        available_sources = len(avail_rows)
-                        for row in avail_rows:
+                        usable_rows = [
+                            row for row in rows if isinstance(row, dict) and row.get("status") in USABLE_STATUS_VALUES
+                        ]
+                        available_sources = len(usable_rows)
+                        for row in usable_rows:
                             sid = _extract_source_id(row) or "<unknown>"
+                            row_status = row.get("status")
                             filtration = row.get("filtration")
                             if not isinstance(filtration, dict):
-                                errors.append(f"/api/sources: Available source {sid!r} missing 'filtration' object")
+                                errors.append(f"/api/sources: {row_status} source {sid!r} missing 'filtration' object")
                             else:
                                 missing_fields = [
                                     field
@@ -175,13 +181,13 @@ class HttpApiProber:
                                 ]
                                 if missing_fields:
                                     errors.append(
-                                        f"/api/sources: Available source {sid!r} has null/missing filtration fields: "
-                                        f"{missing_fields}"
+                                        f"/api/sources: {row_status} source {sid!r} has null/missing filtration "
+                                        f"fields: {missing_fields}"
                                     )
                             grader_type = row.get("grader_type")
                             if not isinstance(grader_type, str) or grader_type not in CANONICAL_GRADER_TYPES:
                                 errors.append(
-                                    f"/api/sources: Available source {sid!r} has invalid/blank grader_type: "
+                                    f"/api/sources: {row_status} source {sid!r} has invalid/blank grader_type: "
                                     f"{grader_type!r}"
                                 )
                             grading_env = row.get("grading_environment")
@@ -194,23 +200,28 @@ class HttpApiProber:
                                 or not status_counts
                             ):
                                 errors.append(
-                                    f"/api/sources: Available source {sid!r} missing non-empty "
+                                    f"/api/sources: {row_status} source {sid!r} missing non-empty "
                                     f"grading_environment.required_counts/status_counts (would render NOT MEASURED)"
                                 )
                             task_count = row.get("task_count")
                             if not _is_finite_number(task_count):
                                 errors.append(
-                                    f"/api/sources: Available source {sid!r} has invalid/NaN task_count: {task_count!r}"
+                                    f"/api/sources: {row_status} source {sid!r} has invalid/NaN task_count: "
+                                    f"{task_count!r}"
                                 )
                             result_val = row.get("result")
                             if not isinstance(result_val, str) or result_val not in CANONICAL_QC_RESULTS:
                                 errors.append(
-                                    f"/api/sources: Available source {sid!r} has missing/invalid QC result "
+                                    f"/api/sources: {row_status} source {sid!r} has missing/invalid QC result "
                                     f"{result_val!r} (expected one of {sorted(CANONICAL_QC_RESULTS)}; "
                                     f"'Not assessed' is forbidden)"
                                 )
+                            # A Drifted row serves a release admitted before its declaration changed; it
+                            # may have no frozen assessment of its own yet.
                             assessment = row.get("assessment")
-                            if not isinstance(assessment, dict) or assessment.get("status") != "complete":
+                            if row_status == "Available" and (
+                                not isinstance(assessment, dict) or assessment.get("status") != "complete"
+                            ):
                                 errors.append(
                                     f"/api/sources: Available source {sid!r} has incomplete assessment status "
                                     f"{assessment!r} (expected status='complete')"
@@ -234,7 +245,7 @@ class HttpApiProber:
                         sid
                         for row in rows
                         if isinstance(row, dict)
-                        and row.get("status") == "Available"
+                        and row.get("status") in USABLE_STATUS_VALUES
                         and (sid := _extract_source_id(row)) is not None
                     ]
 

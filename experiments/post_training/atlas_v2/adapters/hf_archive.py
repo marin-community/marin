@@ -3,6 +3,7 @@
 
 """Resolve pinned Hugging Face dataset files for streaming into the raw archive."""
 
+import fnmatch
 import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -96,7 +97,9 @@ class HuggingFaceUpstreamFetcher:
         self._max_files = max_files
         self._allowed_extensions = tuple(ext.lower() for ext in allowed_extensions) if allowed_extensions else None
 
-    def resolve_and_list(self, upstream: UpstreamPin) -> tuple[str, list[RemoteFile]]:
+    def resolve_and_list(
+        self, upstream: UpstreamPin, *, files: Sequence[str] | None = None
+    ) -> tuple[str, list[RemoteFile]]:
         if upstream.host != UpstreamHost.HF:
             raise ValueError(f"HuggingFaceUpstreamFetcher requires UpstreamHost.HF, got {upstream.host.value!r}")
 
@@ -109,7 +112,8 @@ class HuggingFaceUpstreamFetcher:
                 f"{resolved_sha!r}"
             )
 
-        subpath_prefix = upstream.subpath.strip("/") + "/" if upstream.subpath else None
+        declared_patterns = tuple(p.strip().lstrip("/") for p in files or () if p and p.strip())
+        subpath_prefix = None if declared_patterns else (upstream.subpath.strip("/") + "/" if upstream.subpath else None)
         siblings = sorted(info.siblings or (), key=lambda s: s.rfilename)
 
         selected: list[HfRepoSibling] = []
@@ -117,7 +121,10 @@ class HuggingFaceUpstreamFetcher:
             rfilename = sibling.rfilename
             if Path(rfilename).name in _DEFAULT_SKIP_FILENAMES:
                 continue
-            if subpath_prefix is not None and not rfilename.startswith(subpath_prefix):
+            if declared_patterns:
+                if not any(rfilename == pat or fnmatch.fnmatch(rfilename, pat) for pat in declared_patterns):
+                    continue
+            elif subpath_prefix is not None and not rfilename.startswith(subpath_prefix):
                 continue
             if self._allowed_extensions is not None and not rfilename.lower().endswith(self._allowed_extensions):
                 continue
@@ -125,11 +132,11 @@ class HuggingFaceUpstreamFetcher:
             if self._max_files is not None and len(selected) > self._max_files:
                 raise IntegrityError(f"Hugging Face dataset {upstream.repo!r} exceeds the {self._max_files} file limit")
 
-        files: list[RemoteFile] = []
+        remote_files: list[RemoteFile] = []
         for sibling in selected:
             rfilename = sibling.rfilename
             relpath = rfilename[len(subpath_prefix) :] if subpath_prefix is not None else rfilename
-            files.append(
+            remote_files.append(
                 RemoteFile(
                     relpath=relpath,
                     open=partial(self._file_opener, upstream.repo, rfilename, resolved_sha),
@@ -138,4 +145,4 @@ class HuggingFaceUpstreamFetcher:
                 )
             )
 
-        return resolved_sha, files
+        return resolved_sha, remote_files
