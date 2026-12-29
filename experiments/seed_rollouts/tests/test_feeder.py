@@ -205,6 +205,20 @@ def test_regional_receipts_back_off_only_the_affected_route_and_account(tmp_path
     assert not discards.backoff(SimpleNamespace(name="muse-west"))
 
 
+def test_account_selection_moves_off_a_route_with_a_recent_discard(tmp_path):
+    root = StoragePath(str(tmp_path))
+    job = "/benfeuer/feeder-west/feeder-mistral-west-data-aabbccddeeff"
+    OfflineDiscard(1_798_489_599_000, job, "sandbox-one", "runner").write(root)
+    log = Mock()
+    log.list_namespaces.return_value = []
+    log.query.return_value = pa.Table.from_pylist([])
+    discards = feeder.offline_discards(log, now=1_798_489_600, receipt_root=root)
+    accounts = (Account.DATA, Account.EVAL)
+
+    assert discards.eligible_accounts(SimpleNamespace(name="mistral-west"), accounts) == tuple(reversed(accounts))
+    assert discards.eligible_accounts(SimpleNamespace(name="muse-west"), accounts) == accounts
+
+
 def test_reservation_credit_matches_claimant_and_all_quota_dimensions():
     reserved = {"same": 5, "overlap": 1, "awaiting_sandbox": 4}
     charged = {

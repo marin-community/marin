@@ -550,6 +550,12 @@ class DiscardSummary:
             account for account, count in self.per_route.get(route.name, {}).items() if count >= DISCARD_SPIKE
         )
 
+    def eligible_accounts(self, route: Route, accounts: tuple[Account, ...]) -> tuple[Account, ...]:
+        """Prefer the account with fewer recent discards on this route."""
+        counts = self.per_route.get(route.name, {})
+        blocked = self.backoff(route)
+        return tuple(sorted((account for account in accounts if account not in blocked), key=lambda a: counts.get(a, 0)))
+
 
 def offline_discards(log: LogClient, now: int, receipt_root: StoragePath) -> DiscardSummary:
     """Count distinct offline sandboxes across claimant telemetry and retained logs."""
@@ -1414,7 +1420,7 @@ def run_pass(
         active = jobs[route]
         unfenced = [(job, org) for job, org in active if not stop_marker(out_root, str(job.job_id)).exists()]
         spiking = discards.backoff(route)
-        eligible_accounts = tuple(account for account in accounts if account not in spiking)
+        eligible_accounts = discards.eligible_accounts(route, accounts)
         closed_roots = tuple(str(job.job_id) for job, org in unfenced if rl_closed and org == Account.RL)
         healthy_active = sum(org not in spiking for _, org in active)
         healthy_unfenced = [(job, org) for job, org in unfenced if org not in spiking]
@@ -1491,7 +1497,7 @@ def run_pass(
             load,
             standard_decision,
             available,
-            tuple(account for account in accounts if account not in discards.backoff(route)),
+            discards.eligible_accounts(route, accounts),
             measured_running_per_worker=target.running_per_worker,
             fallback_active=fallback_active,
         )
