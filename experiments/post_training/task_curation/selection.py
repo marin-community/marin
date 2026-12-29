@@ -829,7 +829,7 @@ def prepare(config: SelectionConfig) -> None:
 
 
 def _publish_selection(directory: Path, output_path: str, task_files: tuple[str, ...], summary: dict[str, Any]) -> None:
-    """Upload the task files and manifest, then the summary with each task file's grader-kind counts."""
+    """Upload the task files and manifest, then the summary with grader-kind and remote-judge model counts."""
     graders = {name.removesuffix(".parquet"): _grader_counts(directory / name) for name in task_files}
     summary = {**summary, "grader_kind_counts": {name: counts for name, (counts, _) in graders.items()}}
     if judged := {name: models for name, (_, models) in graders.items() if models}:

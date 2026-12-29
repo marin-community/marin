@@ -25,6 +25,7 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     AnswerType,
+    Grader,
     GraderMachine,
     TaskSpec,
     VerifyitGrader,
@@ -48,7 +49,7 @@ from taskcompendium.pipeline.models import (
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.grade import InvalidTask
 from verifyit.judge_contract import validated_judge_spec
-from verifyit.spec import RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_REFERENCE
+from verifyit.spec import RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_REFERENCE, JudgeSpec
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.environment_fidelity import missing_environment
@@ -90,21 +91,40 @@ def _supports_hosted_judge_placement(grader: VerifyitGrader, answer_type: Answer
     )
 
 
+def _validate_hosted_judge(grader: Grader, answer_type: AnswerType, judge: JudgeSpec) -> None:
+    """Validate that a Verifyit judge grader uses a supported placement, rubric, and hosted counterpart."""
+    if (
+        not isinstance(grader, VerifyitGrader)
+        or not _supports_hosted_judge_placement(grader, answer_type)
+        or judge.rubric not in SUPPORTED_JUDGE_RUBRICS
+        or judge.model not in HOSTED_COUNTERPARTS.values()
+    ):
+        raise InvalidTask("expected a supported judge placement and rubric bound to a hosted counterpart")
+    validated_judge_spec(judge)
+
+
 def bind_hosted_judge(task: TaskSpec, author: str, counterpart: str) -> tuple[TaskSpec, str | None]:
-    """Bind a Taskforge export's judge model to its hosted counterpart, keeping the declared placement."""
+    """Bind a Taskforge release row's judge model to its hosted counterpart, keeping its placement.
+
+    Called by the #188 Taskforge release exporter so exported rows match ``_bound_task``.
+
+    Returns:
+        ``(updated_task, hosted_model)`` when ``task`` uses a judge grader, or ``(task, None)``
+        when ``task`` is not judge-graded.
+    """
     grader = task.grader
     judge = judge_spec(grader)
     if judge is None:
         return task, None
-    if not isinstance(grader, VerifyitGrader) or not _supports_hosted_judge_placement(grader, task.answer_type):
-        raise ValueError(f"Unsupported hosted judge placement for {task.id}")
     hosted = HOSTED_COUNTERPARTS.get(author)
     if hosted is None or judge.model not in ("", counterpart):
         raise ValueError(f"Cannot bind the hosted counterpart for {task.id}")
-    if judge.rubric not in SUPPORTED_JUDGE_RUBRICS:
-        raise ValueError(f"Unsupported judge rubric {judge.rubric!r} for {task.id}")
     bound = replace(judge, model=hosted)
-    validated_judge_spec(bound)
+    try:
+        _validate_hosted_judge(grader, task.answer_type, bound)
+    except InvalidTask as error:
+        raise ValueError(f"{task.id}: {error}") from error
+    assert isinstance(grader, VerifyitGrader)
     package = verifyit_package(bound, placement=grader.placement)
     return task.model_copy(update={"grader": package.grader}), hosted
 
@@ -126,14 +146,7 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=NO_ENVIRONMENT, detail=f"{task.id}: {reason}")
     if (judge := judge_spec(task.grader)) is not None:
         try:
-            if (
-                not isinstance(task.grader, VerifyitGrader)
-                or not _supports_hosted_judge_placement(task.grader, task.answer_type)
-                or judge.rubric not in SUPPORTED_JUDGE_RUBRICS
-                or judge.model not in HOSTED_COUNTERPARTS.values()
-            ):
-                raise InvalidTask("expected a supported judge placement and rubric bound to a hosted counterpart")
-            validated_judge_spec(judge)
+            _validate_hosted_judge(task.grader, task.answer_type, judge)
         except InvalidTask as error:
             return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=JUDGE_GRADED, detail=f"{task.id}: {error}")
     defect = _unbuildable_golden(task)

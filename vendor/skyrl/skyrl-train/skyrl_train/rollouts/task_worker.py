@@ -40,7 +40,7 @@ from rigging.task_errors import (
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandOutputLost, MachineCancelled, MachineOperationFailed, MachineTerminated, MachineUnavailable
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
+from taskcompendium.models import NoGrader, ReasoningMarkupPolicy, judge_spec
 from verifyit.modes.grade_judge import JudgeConnection
 from rolloutengine.agents.model_relay import PromptTokenizationError
 from rolloutengine.harness.core import Harness
@@ -482,6 +482,7 @@ class TaskRolloutWorker:
         concurrent_training_machine_tasks: int | None = None,
         agents: TaskAgentHarnesses | None = None,
         judge_connection: JudgeConnection | None = None,
+        allowed_judge_models: frozenset[str] = frozenset(),
         task_health_export: str | None = None,
         archive: RolloutArchive | None = None,
         dataset_overrides: Mapping[str, Mapping[str, int | float]] | None = None,
@@ -489,6 +490,7 @@ class TaskRolloutWorker:
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
         self.judge_connection = judge_connection
+        self.allowed_judge_models = allowed_judge_models
         self.training_machines = machines
         self.evaluation_machines = machines if evaluation_machines is None else evaluation_machines
         self.activity = ResponseActivity(machine_limit=concurrent_training_machine_tasks, task_limit=concurrent_tasks)
@@ -551,15 +553,22 @@ class TaskRolloutWorker:
             harnesses[lowered.harness] = shell_harness(lowered.harness)
         return harnesses
 
+    def _attach_judge(self, spec: TaskRolloutSpec) -> TaskRolloutSpec:
+        if self.allowed_judge_models and (judge := judge_spec(spec.task.grader)) is not None:
+            if not judge.model or judge.model not in self.allowed_judge_models:
+                raise ValueError(
+                    f"Task {spec.task.id} requests judge model {judge.model!r}, "
+                    f"outside task_sessions.remote_judge.models {sorted(self.allowed_judge_models)}"
+                )
+        return spec.model_copy(update={"judge_connection": self.judge_connection})
+
     async def _generate(
         self,
         request: TaskRequestBatch,
         group: _CompletedGroup,
         finish_response: Callable[[int], Awaitable[None]] | None = None,
     ) -> list[TrainingRollout]:
-        lowered_tasks = [
-            row.spec.model_copy(update={"judge_connection": self.judge_connection}) for row in request.rows
-        ]
+        lowered_tasks = [self._attach_judge(row.spec) for row in request.rows]
         group_graders = [row.group_grader for row in request.rows]
         phase = group.metadata.training_phase
         sampling = group.sampling
@@ -875,10 +884,12 @@ class TaskRolloutWorkerSpec:
         task_sessions = self.config.environment.task_sessions
         judge_config = task_sessions.get("remote_judge")
         judge = None
+        allowed_judge_models: frozenset[str] = frozenset()
         if judge_config is not None:
             judge_options = OmegaConf.to_container(judge_config, resolve=True)
             assert isinstance(judge_options, dict)
             settings = RemoteJudgeSettings(**judge_options)
+            allowed_judge_models = frozenset(settings.models)
             judge = JudgeConnection(
                 settings.base_url, require_secret(settings.api_key_env), extra_body=settings.extra_body
             )
@@ -932,6 +943,7 @@ class TaskRolloutWorkerSpec:
             else max(1, machine_task_limit // shard.count),
             agents=agents,
             judge_connection=judge,
+            allowed_judge_models=allowed_judge_models,
             task_health_export=export_path if agents is not None else None,
             archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
             dataset_overrides=OmegaConf.select(self.config, DATASET_ROLLOUT_OVERRIDES, default={}),
