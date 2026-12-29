@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from functools import partial
 from pathlib import Path
 
@@ -10,22 +11,30 @@ from shellbox.backends.gvisor.machine import GvisorMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.machine import CommandSemantics, UnsupportedMachineSpec
+from shellbox.machine import CommandSemantics, NetworkPolicy, UnsupportedMachineSpec
 from shellbox.requirements import machine_spec
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
+    AnswerType,
+    ArtifactKind,
+    ConversationInput,
     EnvironmentRequirements,
     FinalAction,
     FunctionDefinition,
     GraderMachine,
     NoGrader,
     PlainText,
+    ResourceGroups,
     ScriptGrader,
     ShellToolBinding,
     StdoutReward,
+    TextMessage,
+    VerifierArtifact,
     grader_environment,
 )
-from verifyit.spec import JudgeSpec
+from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import JudgeSpec, MathSpec, WorkspaceStateSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
@@ -41,8 +50,10 @@ from taskforge.lowering import (
     requirements,
 )
 from taskforge.model.controls import CONTROLS, Candidate, Control, ControlKind, RewardBand
+from taskforge.model.quality import QualityProfile
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy
 from taskforge.resources.env import ReadFile
+from taskforge.stages.quality_contract import grader_contract_findings
 from taskforge.wiring import submit_gate
 
 SOURCE_IMAGE = "docker.io/swerebench/sweb.eval.x86_64.astropy_1776_astropy-12907@sha256:" + "b" * 64
@@ -98,6 +109,37 @@ def test_source_images_admit_only_the_source_tasks_own_images(
     assert lowered.task.environment_requirements.docker_image == task_image
     environment = grader_environment(lowered.task.grader)
     assert environment is not None and environment.docker_image == grader_image
+
+
+def test_workspace_state_admits_only_the_pinned_fresh_grader_without_changing_the_solver() -> None:
+    spec = WorkspaceStateSpec(workspace="/workspace/results")
+    settings = LoweringSettings(machine_runtime(), rollout_limits(), source_images=frozenset({SOURCE_IMAGE}))
+    machines = ShellboxContext((GvisorMachineFactory(),))
+    solver = requirements(image=SOURCE_IMAGE, workdir="/testbed")
+    artifacts = (VerifierArtifact(source="/testbed/results", target="/workspace/results", kind=ArtifactKind.DIRECTORY),)
+    shared_image = verifyit_package(spec, placement=GraderMachine(environment=solver, artifacts=artifacts)).grader
+    task = arithmetic_task(environment_requirements=solver, grader=shared_image, answer_type=AnswerType.WORKSPACE_STATE)
+    with pytest.raises(InvalidTaskSpec, match="requires a fresh grader"):
+        lower(task, settings, machines)
+
+    placement = GraderMachine(
+        environment=requirements(image=GRADER_BASE_IMAGE, workdir="/workspace/results"), artifacts=artifacts
+    )
+    approved = task.model_copy(update={"grader": verifyit_package(spec, placement=placement).grader})
+    lowered = lower(approved, settings, machines)
+    assert lowered.task.environment_requirements.docker_image == SOURCE_IMAGE
+    assert grader_environment(lowered.task.grader) == placement.environment
+
+
+def test_offline_lowering_rejects_network_before_machine_admission() -> None:
+    environment = requirements(image=SOURCE_IMAGE, workdir="/testbed").model_copy(
+        update={"network": NetworkPolicy.ALLOW}
+    )
+    runtime = machine_runtime().model_copy(update={"network": NetworkPolicy.DENY})
+    settings = LoweringSettings(runtime, rollout_limits())
+    task = arithmetic_task(environment_requirements=environment)
+    with pytest.raises(InvalidTaskSpec, match="must run without network access"):
+        lower(task, settings, ShellboxContext())
 
 
 @pytest.mark.parametrize("directory", [None, "/custom"])
@@ -194,3 +236,55 @@ async def test_authored_interface_errors_return_tool_feedback(
     result = await tool(ctx, {})
     assert isinstance(result, ToolResult) and message in result.content
     await ctx.drain()
+
+
+@pytest.mark.parametrize(
+    ("input_path", "artifact_source", "stage_input", "expected"),
+    [
+        ("/workspace/data.txt", "/workspace", True, set()),
+        ("/app/data.txt", "/workspace", True, {"workspace_prompt_outside_worker_root", "workspace_input_not_staged"}),
+        ("/workspace/data.txt", "/workspace/results", True, {"workspace_artifact_must_cover_worker_root"}),
+        ("/workspace/data.txt", "/workspace", False, {"workspace_input_not_staged"}),
+    ],
+)
+def test_workspace_quality_matches_the_prompt_inputs_and_artifact_source(
+    input_path: str, artifact_source: str, stage_input: bool, expected: set[str]
+) -> None:
+    placement = GraderMachine(
+        environment=requirements(image=GRADER_BASE_IMAGE, workdir="/workspace/results"),
+        artifacts=(VerifierArtifact(source=artifact_source, target="/workspace/results", kind=ArtifactKind.DIRECTORY),),
+    )
+    worker = (inline_resource("workspace/data.txt", b"seed"),) if stage_input else ()
+    task = arithmetic_task(
+        context=ConversationInput(
+            events=(TextMessage(role="user", content=f"Read {input_path} and write /workspace/result.json."),)
+        ),
+        environment_requirements=EnvironmentRequirements(working_directory="/workspace", network=NetworkPolicy.DENY),
+        labels={"workspace_inputs": json.dumps([input_path])},
+        resources=ResourceGroups(worker=worker, oracle=(inline_resource("solution/oracle.sh", b"exit 0"),)),
+        grader=verifyit_package(WorkspaceStateSpec(workspace="/workspace/results"), placement=placement).grader,
+        answer_type=AnswerType.WORKSPACE_STATE,
+    )
+    findings = grader_contract_findings(task, QualityProfile.WORKSPACE_STATE)
+    assert {finding.rule for finding in findings} == expected
+
+
+@pytest.mark.parametrize(
+    "spec, resources, finding",
+    [
+        (MathSpec("4"), ResourceGroups(), "math_conflicting_boxes"),
+        (JudgeSpec(references=("4",), model="fixed-endpoint"), ResourceGroups(), "verifyit_judge_uses_counterpart"),
+        (
+            JudgeSpec(references=("4",)),
+            ResourceGroups(verifier=(inline_resource("grader.py", b"print(1)"),)),
+            "verifyit_judge_has_executable_resources",
+        ),
+    ],
+)
+def test_verifyit_policy_rejects_noncompliant_drafts_before_lowering(
+    spec: JudgeSpec | MathSpec, resources: ResourceGroups, finding: str
+) -> None:
+    task = arithmetic_task(grader=verifyit_package(spec).grader, resources=resources)
+    settings = LoweringSettings(machine_runtime(), rollout_limits(), verifyit_modes=("math", "judge"))
+    with pytest.raises(InvalidTaskSpec, match=finding):
+        lower(task, settings, ShellboxContext())

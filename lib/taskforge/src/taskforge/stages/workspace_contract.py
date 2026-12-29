@@ -1,0 +1,90 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Check that a private workspace verifier observes the worker paths named in the task."""
+
+import json
+import re
+from pathlib import PurePosixPath
+
+from shellbox.machine import NetworkPolicy
+from taskcompendium.models import (
+    WORKSPACE_STATE_ROOTS,
+    ArtifactKind,
+    GraderMachine,
+    MissingArtifactPolicy,
+    TaskSpec,
+    TextMessage,
+    VerifyitGrader,
+    verifyit_spec,
+)
+from verifyit.spec import Mode, WorkspaceStateSpec
+
+from taskforge.model.quality import QualityFinding
+
+WORKSPACE_ORACLE = "solution/oracle.sh"
+WORKSPACE_INPUTS = "workspace_inputs"
+WORKSPACE_PATH = re.compile(r"(?<![/\w])/(?:app|workspace)(?:/[\w.-]+)*")
+PROMPT_INPUT = re.compile(
+    r"\b(?:read|load|input(?: file| directory)?(?: is| at)?|provided (?:file|directory))\s+"
+    r"[\x60'\" ]*(/(?:app|workspace)(?:/[\w.-]+)+)",
+    re.IGNORECASE,
+)
+
+
+def workspace_contract_findings(task: TaskSpec) -> tuple[QualityFinding, ...]:
+    """Require one worker root, staged inputs, and a fresh artifact-based grader."""
+    grader = task.grader
+    if not isinstance(grader, VerifyitGrader) or grader.mode != Mode.WORKSPACE_STATE:
+        return ()
+    spec = verifyit_spec(grader)
+    assert isinstance(spec, WorkspaceStateSpec)
+    environment, placement = task.environment_requirements, grader.placement
+    base = environment.working_directory
+    if base is None or base not in WORKSPACE_STATE_ROOTS:
+        return (QualityFinding("workspace_requires_explicit_root", "environment_requirements.working_directory"),)
+    if (
+        environment.network != NetworkPolicy.DENY
+        or environment.environment_variables
+        or not isinstance(placement, GraderMachine)
+        or placement.collect
+    ):
+        return (QualityFinding("workspace_requires_offline_artifact_placement", "grader.placement"),)
+
+    root = PurePosixPath(base)
+    findings = []
+    prompts = tuple(event.content for event in task.context.events if isinstance(event, TextMessage))
+    if any(
+        not PurePosixPath(path).is_relative_to(root) for prompt in prompts for path in WORKSPACE_PATH.findall(prompt)
+    ):
+        findings.append(QualityFinding("workspace_prompt_outside_worker_root", "context"))
+    if (
+        len(placement.artifacts) != 1
+        or placement.artifacts[0].source != base
+        or placement.artifacts[0].target != spec.workspace
+        or placement.artifacts[0].kind != ArtifactKind.DIRECTORY
+        or placement.artifacts[0].exclude
+        or placement.artifacts[0].missing != MissingArtifactPolicy.ERROR
+    ):
+        findings.append(QualityFinding("workspace_artifact_must_cover_worker_root", "grader.placement.artifacts"))
+    if not any(resource.path == WORKSPACE_ORACLE for resource in task.resources.oracle):
+        findings.append(QualityFinding("workspace_reference_solution_missing", WORKSPACE_ORACLE))
+
+    try:
+        declared = json.loads(task.labels.get(WORKSPACE_INPUTS, "null"))
+    except json.JSONDecodeError:
+        declared = None
+    if not isinstance(declared, list) or any(not isinstance(path, str) for path in declared):
+        findings.append(QualityFinding("workspace_input_manifest_required", f"labels.{WORKSPACE_INPUTS}"))
+        return tuple(findings)
+    named_inputs = {path for prompt in prompts for path in PROMPT_INPUT.findall(prompt)}
+    staged = {PurePosixPath("/") / item.path for item in (*task.resources.all, *task.resources.worker)}
+    for path in sorted(set(declared) | named_inputs):
+        candidate = PurePosixPath(path)
+        if (
+            not candidate.is_relative_to(root)
+            or ".." in candidate.parts
+            or not any(resource.is_relative_to(candidate) for resource in staged)
+        ):
+            findings.append(QualityFinding("workspace_input_not_staged", path))
+    return tuple(findings)

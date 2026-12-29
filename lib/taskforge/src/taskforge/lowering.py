@@ -5,6 +5,7 @@
 
 """Bind authored tasks to Taskforge's machine factories and RolloutEngine limits."""
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -26,16 +27,21 @@ from taskcompendium.models import (
     grader_environment,
     grades_with_judge,
     judge_spec,
+    verifyit_spec,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
 from taskcompendium.submission import require_submission_compatibility
 from verifyit.grade import InvalidTask
 from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import MODE_DESCRIPTORS, JudgeSpec, Mode, StdioSpec
 
 from taskforge.model.controls import Candidate
+from taskforge.model.quality import QualityFinding
 from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy
 
+VERIFYIT_MODES = "quality.verifyit_modes"
+SCRIPT_JUSTIFICATION = "verifyit_script_justification"
 SANDBOX_SCHEDULING_TIMEOUT = 1800
 SHELL_CAPABILITY = "shell"
 TOOL_HARNESS = "tools"
@@ -51,6 +57,58 @@ def grading_environment(task: TaskSpec) -> EnvironmentRequirements | None:
 
 class InvalidTaskSpec(ValueError):
     """Authored task requirements are inconsistent or unsupported; return them to the author."""
+
+
+def script_justification_valid(task: TaskSpec, modes: tuple[str, ...]) -> bool:
+    """Require a reason for each considered standard mode and for the declarative alternative."""
+    raw = task.labels.get(SCRIPT_JUSTIFICATION)
+    if raw is None:
+        return False
+    try:
+        document = json.loads(raw)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(document, dict) or set(document) != {"standard_modes", "declarative_mode"}:
+        return False
+    standard = document["standard_modes"]
+    declarative = document["declarative_mode"]
+    return (
+        isinstance(standard, dict)
+        and bool(standard)
+        and set(modes) - {Mode.SCRIPT} <= standard.keys()
+        and all(
+            mode in MODE_DESCRIPTORS and mode != Mode.SCRIPT and isinstance(reason, str) and bool(reason.strip())
+            for mode, reason in standard.items()
+        )
+        and isinstance(declarative, str)
+        and bool(declarative.strip())
+    )
+
+
+def verifyit_mode_findings(task: TaskSpec, modes: tuple[str, ...]) -> tuple[QualityFinding, ...]:
+    """Require an approved registry mode and evidence for last-resort scripts."""
+    if set(modes) - MODE_DESCRIPTORS.keys():
+        raise ValueError("VerifyIt policy must name registered modes")
+    grader = task.grader
+    if not isinstance(grader, VerifyitGrader) or grader.mode not in modes:
+        return (QualityFinding("verifyit_mode_required", ", ".join(modes)),)
+    if grader.mode == Mode.WORKSPACE_STATE and not isinstance(grader.placement, GraderMachine):
+        return (QualityFinding("verifyit_workspace_needs_fresh_grader", "grader.placement"),)
+    if grader.mode == Mode.SCRIPT and not script_justification_valid(task, modes):
+        return (QualityFinding("verifyit_script_needs_justification", f"labels.{SCRIPT_JUSTIFICATION}"),)
+    spec = verifyit_spec(grader)
+    if grader.mode == Mode.MATH and grader.parameters.get("reject_conflicting_boxes") is not True:
+        return (QualityFinding("math_conflicting_boxes", "grader.parameters.reject_conflicting_boxes"),)
+    if isinstance(spec, JudgeSpec):
+        if spec.model:
+            return (QualityFinding("verifyit_judge_uses_counterpart", "grader.parameters.model"),)
+        if any(
+            resource.path.endswith((".py", ".sh", ".bash", ".js", ".pl", ".rb")) for resource in task.resources.verifier
+        ):
+            return (QualityFinding("verifyit_judge_has_executable_resources", "resources.verifier"),)
+    if isinstance(spec, StdioSpec) and spec.special_judge is not None:
+        return (QualityFinding("verifyit_custom_scorer", "grader.parameters.special_judge"),)
+    return ()
 
 
 def check_authored(task: TaskSpec) -> None:
@@ -162,6 +220,7 @@ class LoweringSettings:
     judge_model: str = ""
     source_images: frozenset[str] = frozenset()
     source_identity: tuple[str, str] | None = None
+    verifyit_modes: tuple[str, ...] = ()
 
 
 def lowering_settings(policy: Policy) -> LoweringSettings:
@@ -195,6 +254,7 @@ def lowering_settings(policy: Policy) -> LoweringSettings:
         policy.setting("judge.model", str),
         frozenset(policy.setting(SOURCE_IMAGES, tuple)),
         (task_id, policy.setting(SOURCE_TASK_SOURCE, str)) if task_id else None,
+        policy.setting(VERIFYIT_MODES, tuple),
     )
 
 
@@ -219,7 +279,10 @@ def check_images(task: TaskSpec, settings: LoweringSettings) -> None:
     """
     admitted = tuple(sorted(settings.source_images)) or (GRADER_BASE_IMAGE,)
     grader = grading_environment(task)
-    if grader is not None and grader.docker_image not in (None, *admitted):
+    if isinstance(task.grader, VerifyitGrader) and task.grader.mode == Mode.WORKSPACE_STATE:
+        if grader is None or grader.docker_image != GRADER_BASE_IMAGE:
+            raise InvalidTaskSpec(f"VerifyIt workspace_state requires a fresh grader on {GRADER_BASE_IMAGE}")
+    elif grader is not None and grader.docker_image not in (None, *admitted):
         raise InvalidTaskSpec(
             f"grader image must be {' or '.join(admitted)}, or null for ShellSim; got {grader.docker_image}"
         )
@@ -230,6 +293,10 @@ def check_images(task: TaskSpec, settings: LoweringSettings) -> None:
 
 def lower(task: TaskSpec, settings: LoweringSettings, machines: ShellboxContext) -> TaskRolloutSpec:
     """Lower with shared budgets and only the machines the task requires."""
+    if settings.verifyit_modes and (findings := verifyit_mode_findings(task, settings.verifyit_modes)):
+        raise InvalidTaskSpec(
+            f"VerifyIt contract violation: {findings[0].rule}. Allowed modes: {settings.verifyit_modes}"
+        )
     check_authored(task)
     judge = judge_spec(task.grader)
     connection = None
@@ -253,6 +320,10 @@ def lower(task: TaskSpec, settings: LoweringSettings, machines: ShellboxContext)
     task = _hosted_task(task)
     environment = task.environment_requirements
     grading = grading_environment(task)
+    if settings.runtime.network is NetworkPolicy.DENY and any(
+        item is not None and item.network is NetworkPolicy.ALLOW for item in (environment, grading)
+    ):
+        raise InvalidTaskSpec("The solver and verifier must run without network access under this policy")
     spec = TaskRolloutSpec(
         task=task,
         harness=TOOL_HARNESS,

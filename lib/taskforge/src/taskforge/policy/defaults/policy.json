@@ -6,6 +6,7 @@
   "quality.document_only": false,
   "quality.profile": "default",
   "quality.enforce": false,
+  "quality.verifyit_modes": [],
   "quality.context_min_tokens": 0,
   "quality.replay_grader": true,
   "quality.require_canonical_reply": false,

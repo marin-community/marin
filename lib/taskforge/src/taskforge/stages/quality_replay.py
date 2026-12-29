@@ -112,6 +112,7 @@ def choice_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
 
 
 def scalar_reply(reply: str) -> str | None:
+    """Find a boxed claim or a short numeric final line for scalar probes."""
     if boxed := extract_boxed(reply):
         return boxed
     if (line := last_line(reply)) is None:
@@ -122,9 +123,12 @@ def scalar_reply(reply: str) -> str | None:
     return None
 
 
+CONCISE_CORRECT = "concise_correct"
+
+
 def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
-    math = profile is QualityProfile.CLOSED_FORM and isinstance(spec, MathSpec)
+    math = isinstance(spec, MathSpec)
     if not uses_script(task) and not math and profile is not QualityProfile.PHYSICS:
         return ()
     try:
@@ -132,11 +136,14 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
     except UnicodeDecodeError:
         return ()
     if not reply:
-        return ()
-    scalar = spec.expected if math and isinstance(spec, MathSpec) else scalar_reply(reply)
-    correct = formatted(task, scalar) if scalar and not reply_fields(reply) else reply
-    probes = [GraderProbe("concise_correct", correct, ProbeExpectation.FULL)]
-    if scalar and not reply_fields(reply):
+        if not isinstance(spec, MathSpec):
+            return ()
+        reply = formatted(task, spec.expected)
+    scalar = spec.expected if isinstance(spec, MathSpec) else scalar_reply(reply)
+    fields = reply_fields(reply)
+    correct = formatted(task, scalar) if scalar and not fields else reply
+    probes = [GraderProbe(CONCISE_CORRECT, correct, ProbeExpectation.FULL)]
+    if scalar and not fields:
         wrong = "1" if scalar.strip() == "0" else "0"
         first_box = rf"\boxed{{{scalar}}}"
         second_box = rf"\boxed{{{wrong}}}"
@@ -147,18 +154,18 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
                 GraderProbe(
                     "hedge_boxed_reverse",
                     f"Either {second_box} or {first_box}.",
-                    ProbeExpectation.FULL if math else ProbeExpectation.ZERO,
+                    ProbeExpectation.ZERO,
                 ),
             )
         )
         if isinstance(visible_format(task.answer_format), PlainText):
             probes.append(GraderProbe("unboxed_correct", scalar, ProbeExpectation.FULL))
-    for field, value in reply_fields(reply).items():
+    for field, value in fields.items():
         if not isinstance(value, str) or len(words(value)) < MIN_FIELD_WORDS:
             continue
         negated = f"It is not the case that {value}"
         if reply.lstrip().startswith(("{", JSON_CODE_FENCE)):
-            changed = json.dumps({**reply_fields(reply), field: negated}, ensure_ascii=False)
+            changed = json.dumps({**fields, field: negated}, ensure_ascii=False)
         else:
             changed = FIELD_LINE.sub(
                 lambda match, field=field, negated=negated: f"{field}: {negated}" if match[1] == field else match[0],
@@ -233,7 +240,7 @@ async def replay_grader(
         outcomes = await asyncio.gather(*(replay_one(ctx, spec, probe) for probe in batch))
         results.update({(probe.reply, probe.expectation): result for probe, result in zip(batch, outcomes, strict=True)})
     observations = tuple(replace(results[probe.reply, probe.expectation], probe=probe.name) for probe in candidates)
-    has_reference_probes = any(probe.name == "concise_correct" for probe in candidates)
+    has_reference_probes = any(probe.name == CONCISE_CORRECT for probe in candidates)
     needs_reference_probes = spec.task.answer_type in CONVERSATION_ANSWERS and (
         uses_script(spec.task) or profile in {QualityProfile.CLOSED_FORM, QualityProfile.PHYSICS}
     )
