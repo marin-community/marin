@@ -469,7 +469,7 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-deepseek-west-188",
         "running_per_worker": 16,
-        "concurrency": 8,
+        "concurrency": 4,
         "handoff": true
       },
       {
