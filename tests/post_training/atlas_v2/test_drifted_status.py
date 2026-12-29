@@ -232,19 +232,14 @@ def test_later_drift_only_moves_the_entry_stage_earlier(
     first = atlas_db.get_registry_row(SOURCE_ID)
     assert first is not None and drift_of(first).entry_stage == StageName.RUNTIME_CHECK
 
-    # A converter change invalidates an earlier stage: the entry stage moves earlier.
-    converter_v2 = make_source(
-        source_id=SOURCE_ID,
-        repo=SOURCE_ID,
-        grader_version="v2",
-        converter_version="v2",
-    )
-    _sync(atlas_db, converter_v2, commit_sha=LATER_COMMIT)
+    # An upstream-pin revision invalidates an earlier stage: the entry stage moves earlier.
+    revised = make_source(source_id=SOURCE_ID, repo=SOURCE_ID, grader_version="v2", revision="b" * 40)
+    _sync(atlas_db, revised, commit_sha=LATER_COMMIT)
     earlier = atlas_db.get_registry_row(SOURCE_ID)
     assert earlier is not None
     earlier_drift = drift_of(earlier)
-    assert earlier_drift.entry_stage == StageName.CONVERT
-    assert earlier_drift.changed_components == ("converter", "grader")
+    assert earlier_drift.entry_stage == StageName.ARCHIVE
+    assert earlier_drift.changed_components == ("grader", "upstream")
     assert earlier_drift.old_digests is not None
     assert earlier_drift.old_digests.grader_digest == committed.grader_digest
     assert earlier_drift.spec_commit_sha == LATER_COMMIT
@@ -254,15 +249,15 @@ def test_later_drift_only_moves_the_entry_stage_earlier(
         source_id=SOURCE_ID,
         repo=SOURCE_ID,
         grader_version="v3",
-        converter_version="v2",
+        revision="b" * 40,
     )
     _sync(atlas_db, grader_v3, commit_sha="4" * 40)
     latest = atlas_db.get_registry_row(SOURCE_ID)
     assert latest is not None
     latest_drift = drift_of(latest)
     assert latest.status == SourceStatus.DRIFTED
-    assert latest_drift.entry_stage == StageName.CONVERT
-    assert latest_drift.changed_components == ("converter", "grader")
+    assert latest_drift.entry_stage == StageName.ARCHIVE
+    assert latest_drift.changed_components == ("grader", "upstream")
     assert latest_drift.old_digests is not None
     assert latest_drift.old_digests.grader_digest == committed.grader_digest
     assert latest_drift.spec_commit_sha == "4" * 40
@@ -472,9 +467,9 @@ def test_promotion_load_preserves_non_promoted_drifted_sources_and_total_counts(
     committed_b = atlas_db.get_registry_row("test/src_b")
     assert committed_b is not None
 
-    # Drift both sources via converter version bump.
-    src_a_v2 = make_source(source_id="test/src_a", repo="test/src_a", converter_version="v2")
-    src_b_v2 = make_source(source_id="test/src_b", repo="test/src_b", converter_version="v2")
+    # Drift both sources via a grader version bump; converter changes are not drift.
+    src_a_v2 = make_source(source_id="test/src_a", repo="test/src_a", grader_version="v2")
+    src_b_v2 = make_source(source_id="test/src_b", repo="test/src_b", grader_version="v2")
     run_spec_sync(atlas_db, specs=[src_a_v2, src_b_v2], git_commit_sha=DRIFT_COMMIT, on_main=True)
     assert atlas_db.get_registry_row("test/src_a").status == SourceStatus.DRIFTED
     assert atlas_db.get_registry_row("test/src_b").status == SourceStatus.DRIFTED
