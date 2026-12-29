@@ -42,9 +42,9 @@ Human review is `REQUIRED` when the PR does any of these:
   loss masking, graders, or evaluation scoring that an existing preset, task
   source, or benchmark uses. This includes a new pin that swaps a grader or
   dataset. You do not need to prove that a run is active.
-- **Sets a contract others build on.** A new subsystem, a new or changed public
-  interface in `lib/`, or a new dependency. An optional field whose default
-  keeps current behavior does not count alone.
+- **Sets a contract others build on.** A new subsystem, a new dependency, or a
+  change to a public interface in `lib/` that other packages already use. A new
+  function, class, or optional field does not count alone.
 - **Is too large to judge from its description.** As a guide, more than about
   500 hand-written lines of logic. Ignore lockfiles, generated files, fixtures,
   and repeated declarations.
