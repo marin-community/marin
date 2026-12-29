@@ -10,6 +10,7 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import AgentMachine, PlainText, ResourceGroups, ScriptGrader, TextMessage
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.modes.ifeval import CONSTRAINTS
 from verifyit.spec import (
     RUBRIC_CHECKLIST,
     Constraint,
@@ -39,6 +40,7 @@ from taskforge.model.workpiece import Repaired, Submission, Workpiece
 from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.quality import CANONICAL_REPLY, field_leaks, visible_checks
 from taskforge.stages.quality_contract import (
+    IFBENCH_NAMESPACES,
     RESEARCH_PROMPT_ONLY_FILE,
     canonical_proof_spec,
     canonical_short_answer_spec,
@@ -438,13 +440,20 @@ def test_science_math_contract_accepts_unit_free_constants(expected: str) -> Non
     [
         (Constraint("punctuation:no_comma"), "count", False),
         (Constraint("count:lowercase_counting", {"N": 2}), "count", True),
-        (Constraint("count:lowercase_counting", {"N": 2}), "sentences", False),
+        (Constraint("count:lowercase_counting", {"N": 2}), "paragraphs", False),
+        (Constraint("combination:two_responses"), "combination", True),
+        (Constraint("new:copy_span_idx", {"prompt_to_repeat": "abcdef", "n_start": 1, "n_end": 3}), "new", True),
     ],
 )
 def test_ifbench_requires_its_assigned_native_constraint(constraint: Constraint, capability: str, passes: bool) -> None:
     base = arithmetic_task(grader=verifyit_package(IfevalSpec((constraint,))).grader)
     task = base.model_copy(update={"labels": {**base.labels, "capability_category": capability}})
     assert (not grader_contract_findings(task, QualityProfile.IFBENCH)) is passes
+
+
+def test_ifbench_writer_assigns_only_namespaces_with_registered_constraints() -> None:
+    registered = {name.partition(":")[0] for name in CONSTRAINTS}
+    assert set(IFBENCH_NAMESPACES) <= registered
 
 
 @pytest.mark.parametrize(

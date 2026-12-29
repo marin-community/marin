@@ -54,7 +54,7 @@ PROOF_JUDGE_INSTRUCTIONS = (
 MIN_REASONING_JUDGE_COMPLETION_TOKENS = 8192
 RESEARCH_PROMPT_ONLY_FILE = "solution/prompt-only.txt"
 RESEARCH_PROMPT_ONLY_REQUIRED = "research_checklist_needs_prompt_only_control"
-IFBENCH_NAMESPACES = ("count", "words", "sentences", "copy", "letters", "first_word", "last_word", "paragraphs")
+IFBENCH_NAMESPACES = ("count", "copy", "letters", "first_word", "last_word", "paragraphs", "new", "combination")
 SCIENCE_UNIT = re.compile(r"\\(?:mathrm|text|operatorname|mu)\b|%|(?:[0-9}]\s+[A-Za-z]+|[0-9]e)$")
 SCIENCE_TIMES_TEN = re.compile(
     r"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))\s*\\(?:times|cdot)\s*10\s*\^\s*(?:\{([+-]?[0-9]+)\}|([+-]?[0-9]+))"
