@@ -444,15 +444,26 @@ AIR_CUMULATIVE_MULT = 1.05
 _ADAM_LEAVES = re.compile(r"(?:^|\.)(value_embed|ve_lambda|ve_gate|qk_mult)$")
 
 
-def _normuon_stat_axis(shape: tuple[int, ...]) -> int:
-    """The axis ``scale_by_long_axis_normuon`` averages over: the short one of the last two (one EMA per long-axis
-    row)."""
-    return -1 if shape[-2] >= shape[-1] else -2
+class NormuonAxis(StrEnum):
+    """Which rows ``scale_by_expert_normuon`` normalizes in each expert matrix."""
+
+    LONG = "long"
+    """The long-axis rows: the hidden coordinates."""
+    NEURON = "neuron"
+    """The short-axis rows: the expert's neurons (the intermediate axis, shorter than hidden in every rung)."""
 
 
-def scale_by_long_axis_normuon(beta2: float, eps: float) -> optax.GradientTransformation:
+def _normuon_stat_axis(shape: tuple[int, ...], axis: NormuonAxis) -> int:
+    """The axis ``scale_by_expert_normuon`` averages over (one EMA per row along the other)."""
+    long_rows_axis = -1 if shape[-2] >= shape[-1] else -2
+    if axis == NormuonAxis.LONG:
+        return long_rows_axis
+    return -2 if long_rows_axis == -1 else -1
+
+
+def scale_by_expert_normuon(beta2: float, eps: float, axis: NormuonAxis) -> optax.GradientTransformation:
     """NorMuon row normalization on the rank-4 leaves (the stacked routed experts ``[L, E, a, b]``; other matrices
-    pass through). Per expert matrix, each row along the long axis keeps an EMA ``v`` of its mean-square update;
+    pass through). Per expert matrix, each row along ``axis`` keeps an EMA ``v`` of its mean-square update;
     the update is divided by ``sqrt(v)`` and rescaled to its incoming Frobenius norm. The rescale makes the zero
     init's bias uniform across rows, so it needs no bias correction."""
 
@@ -460,16 +471,16 @@ def scale_by_long_axis_normuon(beta2: float, eps: float) -> optax.GradientTransf
         def init(p):
             if p.ndim != 4:
                 return jnp.zeros((), jnp.float32)
-            axis = _normuon_stat_axis(p.shape)
+            stat_axis = _normuon_stat_axis(p.shape, axis)
             shape = list(p.shape)
-            shape[axis] = 1
+            shape[stat_axis] = 1
             nu = jnp.zeros(shape, jnp.float32)
             sharding = _target_named_sharding(p)
             if sharding is None:
                 return nu
             # The param's sharding with the averaged (size-1) axis replicated.
             spec = list(sharding.spec) + [None] * (p.ndim - len(sharding.spec))
-            spec[axis] = None
+            spec[stat_axis] = None
             return jax.sharding.reshard(nu, jax.sharding.NamedSharding(sharding.mesh, jax.sharding.PartitionSpec(*spec)))
 
         return jax.tree.map(init, params)
@@ -482,7 +493,9 @@ def scale_by_long_axis_normuon(beta2: float, eps: float) -> optax.GradientTransf
             if u.ndim != 4:
                 return u, nu
             x = u.astype(jnp.float32)
-            nu = beta2 * nu + (1.0 - beta2) * jnp.mean(jnp.square(x), axis=_normuon_stat_axis(u.shape), keepdims=True)
+            nu = beta2 * nu + (1.0 - beta2) * jnp.mean(
+                jnp.square(x), axis=_normuon_stat_axis(u.shape, axis), keepdims=True
+            )
             normed = x / (jnp.sqrt(nu) + eps)
             ratio = jnp.sqrt(
                 jnp.sum(jnp.square(x), axis=(-2, -1), keepdims=True)
@@ -590,10 +603,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     to ``AIR_CUMULATIVE_MULT`` x ``c(t)``. The matrix decay ``lambda_t`` follows the new ``lr_m``; the head and Adam
     LRs are unchanged."""
     normuon_experts: bool = False
-    """With ``muonc_anneal_decay``: NorMuon (arXiv 2510.05491) on the routed experts (``scale_by_long_axis_normuon``):
-    after Newton-Schulz, each expert matrix's rows along its long axis (the hidden coordinates; the short axis is
-    already balanced by the orthogonalization) are divided by an EMA of their mean square, then the matrix is
-    rescaled to its Muon Frobenius norm, so only the direction changes."""
+    """With ``muonc_anneal_decay``: NorMuon (arXiv 2510.05491) on the routed experts (``scale_by_expert_normuon``):
+    after Newton-Schulz, each expert matrix's rows along ``normuon_axis`` are divided by an EMA of their mean square,
+    then the matrix is rescaled to its Muon Frobenius norm, so only the direction changes."""
+    normuon_axis: NormuonAxis = NormuonAxis.LONG
+    """With ``normuon_experts``: normalize the hidden-coordinate rows (``long``) or the neurons (``neuron``; exact
+    Newton-Schulz would already balance them, so this corrects only its inexactness)."""
     normuon_beta2: float = 0.95
     """With ``normuon_experts``: decay of the per-row second-moment EMA."""
     muonc_init_mult: float = 0.0
@@ -657,7 +672,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     coefficient_type=self.coefficient_type,
                     pre_norm=self.muon_pre_norm,
                 ),
-                *((scale_by_long_axis_normuon(self.normuon_beta2, self.epsilon),) if self.normuon_experts else ()),
+                *(
+                    (scale_by_expert_normuon(self.normuon_beta2, self.epsilon, self.normuon_axis),)
+                    if self.normuon_experts
+                    else ()
+                ),
                 _fixed_decoupled_decay(decay),
                 optax.scale(-lr),
                 _match_named_update_sharding(),
