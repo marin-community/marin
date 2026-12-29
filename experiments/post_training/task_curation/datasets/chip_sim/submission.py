@@ -28,7 +28,12 @@ def _finite_number(candidate: Any) -> float | None:
     """The finite float a JSON value names, rejecting booleans, strings and non-finite values."""
     if isinstance(candidate, bool) or not isinstance(candidate, int | float):
         return None
-    value = float(candidate)
+    try:
+        value = float(candidate)
+    except OverflowError:
+        # A JSON integer can exceed the float range, and the conversion raises rather than
+        # returning an infinity; an out-of-range answer scores zero like any other non-number.
+        return None
     return value if math.isfinite(value) else None
 
 

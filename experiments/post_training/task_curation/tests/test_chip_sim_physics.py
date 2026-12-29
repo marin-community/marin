@@ -143,6 +143,9 @@ def test_the_negative_control_parses_as_a_number_and_is_still_wrong():
         ('```json\n{"value": NaN}\n```', None),
         ('```json\n{"value": true}\n```', None),
         ('```json\n{"value": "12.5"}\n```', None),
+        # A JSON integer can exceed the float range; the conversion raises OverflowError, and an
+        # out-of-range answer must score zero rather than fault the grader.
+        ('```json\n{"value": ' + "9" * 400 + "}\n```", None),
         ('```json\n{"value": 1.0, "value": 2.0}\n```', None),
         ('```text\n{"value": 1.0}\n```', None),
         ("two numbers 1.0 and 2.0", None),
