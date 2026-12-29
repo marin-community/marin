@@ -18,8 +18,6 @@ from marin.export.mxfp8 import (
     E8M0_EXPONENT_BIAS,
     FP8_E4M3_MAX,
     MXFP8_BLOCK_SIZE,
-    QuantizationScope,
-    ScaleMode,
     build_quantization_config,
     classify_tensor,
     dequantize_mxfp8,
@@ -46,29 +44,31 @@ def test_mxfp8_quantize_dequantize_round_trip_and_mse_scale_selection() -> None:
     # Include an all-zero block to confirm no NaN/Inf from zero amax.
     weight[10, :MXFP8_BLOCK_SIZE] = 0.0
 
-    _, _, stats_ceil = quantize_tensor_mxfp8(weight, scale_mode=ScaleMode.CEIL)
-    q_mse, s_mse, stats_mse = quantize_tensor_mxfp8(weight, scale_mode=ScaleMode.MSE)
+    q_weight, scales, _ = quantize_tensor_mxfp8(weight)
 
-    assert q_mse.dtype == torch.float8_e4m3fn
-    assert s_mse.dtype == torch.uint8
-    assert s_mse.shape == (64, 128 // MXFP8_BLOCK_SIZE)
-    assert stats_mse.sq_err <= stats_ceil.sq_err
+    assert q_weight.dtype == torch.float8_e4m3fn
+    assert scales.dtype == torch.uint8
+    assert scales.shape == (64, 128 // MXFP8_BLOCK_SIZE)
 
-    dequant_mse = dequantize_mxfp8(q_mse, s_mse)
-    assert torch.isfinite(dequant_mse).all()
-    assert torch.equal(dequant_mse[10, :MXFP8_BLOCK_SIZE], torch.zeros(MXFP8_BLOCK_SIZE, dtype=torch.bfloat16))
-    rel_err_mse = (weight.float() - dequant_mse.float()).norm() / weight.float().norm()
-    assert rel_err_mse < 0.03
+    dequant = dequantize_mxfp8(q_weight, scales)
+    assert torch.isfinite(dequant).all()
+    assert torch.equal(dequant[10, :MXFP8_BLOCK_SIZE], torch.zeros(MXFP8_BLOCK_SIZE, dtype=torch.bfloat16))
+    rel_err = (weight.float() - dequant.float()).norm() / weight.float().norm()
+    assert rel_err < 0.03
 
-    # Construct a block whose amax barely exceeds FP8_E4M3_MAX (forcing ceil to double the scale)
-    # while the remaining 31 elements sit in the E4M3 subnormal range: MSE mode must pick ceil - 1.
+    # Construct a block whose amax barely exceeds FP8_E4M3_MAX (forcing ceil scale = 2.0, E8M0=128)
+    # while the remaining 31 elements sit in the E4M3 subnormal range: MSE selection must choose
+    # ceil - 1 (scale = 1.0, E8M0=127) and beat ceil-only squared error.
     boundary = torch.full((1, MXFP8_BLOCK_SIZE), 0.014, dtype=torch.float32)
     boundary[0, 0] = FP8_E4M3_MAX + 0.001
-    _, b_scales_ceil, b_stats_ceil = quantize_tensor_mxfp8(boundary, scale_mode=ScaleMode.CEIL)
-    _, b_scales_mse, b_stats_mse = quantize_tensor_mxfp8(boundary, scale_mode=ScaleMode.MSE)
-    assert b_stats_mse.num_lower_scale_blocks == 1
-    assert int(b_scales_mse.item()) == int(b_scales_ceil.item()) - 1
-    assert b_stats_mse.sq_err < b_stats_ceil.sq_err
+    ceil_exp = int(E8M0_EXPONENT_BIAS) + 1
+    ceil_q = (boundary / 2.0).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(torch.float8_e4m3fn)
+    ceil_sq_err = float((boundary - ceil_q.to(torch.float32) * 2.0).square().sum().item())
+
+    _, b_scales, b_stats = quantize_tensor_mxfp8(boundary)
+    assert b_stats.num_lower_scale_blocks == 1
+    assert int(b_scales.item()) == ceil_exp - 1
+    assert b_stats.sq_err < ceil_sq_err
 
 
 def test_mxfp8_e8m0_scale_encoding_matches_vllm_upcast() -> None:
@@ -76,13 +76,13 @@ def test_mxfp8_e8m0_scale_encoding_matches_vllm_upcast() -> None:
     exponents = [-10, -4, -1, 0, 1, 5]
     weight = torch.zeros(len(exponents), MXFP8_BLOCK_SIZE, dtype=torch.float32)
     for row, exp in enumerate(exponents):
-        # Put exact representable power-of-two multiples of FP8_E4M3_MAX so ceil scale is exact 127 + exp.
+        # Exact representable power-of-two multiples of FP8_E4M3_MAX give zero error at E8M0 = 127 + exp.
         scale = 2.0**exp
         weight[row, 0] = FP8_E4M3_MAX * scale
         weight[row, 1] = -256.0 * scale
         weight[row, 2] = 16.0 * scale
 
-    q_weight, scales, _ = quantize_tensor_mxfp8(weight, scale_mode=ScaleMode.CEIL)
+    q_weight, scales, _ = quantize_tensor_mxfp8(weight)
     expected_codes = torch.tensor(
         [[int(E8M0_EXPONENT_BIAS) + exp] for exp in exponents],
         dtype=torch.uint8,
@@ -98,8 +98,7 @@ def test_mxfp8_e8m0_scale_encoding_matches_vllm_upcast() -> None:
     assert torch.equal(reconstructed, weight)
 
 
-@pytest.mark.parametrize("scope", [QuantizationScope.EXPERTS_ONLY, QuantizationScope.ALL_LINEAR])
-def test_mxfp8_ignore_list_matches_kept_linear_tensors_by_scope(scope: QuantizationScope) -> None:
+def test_mxfp8_ignore_list_matches_kept_linear_tensors() -> None:
     """Every linear module kept in BF16/FP32 must match compressed-tensors ignore; quantized ones must not."""
     linear_weights = [
         "model.embed_tokens.weight",
@@ -135,22 +134,22 @@ def test_mxfp8_ignore_list_matches_kept_linear_tensors_by_scope(scope: Quantizat
         "model.layers.0.mlp.latent_norm.weight",
     ]
 
-    ignore_rules = build_quantization_config(scope)["ignore"]
+    ignore_rules = build_quantization_config()["ignore"]
 
     for tensor_name in linear_weights:
-        should_quant, _ = classify_tensor(tensor_name, scope=scope)
+        should_quant, _ = classify_tensor(tensor_name)
         module_name = tensor_name.removesuffix(".weight")
         is_ignored = _matches_compressed_tensors_ignore(module_name, ignore_rules)
         assert (
             is_ignored != should_quant
-        ), f"Mismatch for {tensor_name} under {scope}: should_quant={should_quant}, ignored={is_ignored}"
+        ), f"Mismatch for {tensor_name}: should_quant={should_quant}, ignored={is_ignored}"
 
     for tensor_name in non_linear_weights:
-        should_quant, _ = classify_tensor(tensor_name, scope=scope)
+        should_quant, _ = classify_tensor(tensor_name)
         assert not should_quant
 
     with pytest.raises(ValueError, match="Unclassified tensor name"):
-        classify_tensor("model.layers.0.unexpected_proj.weight", scope=scope)
+        classify_tensor("model.layers.0.unexpected_proj.weight")
 
 
 def _write_synthetic_grug_checkpoint(src: Path) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
@@ -185,24 +184,19 @@ def _write_synthetic_grug_checkpoint(src: Path) -> tuple[dict[str, torch.Tensor]
     return shard1, shard2
 
 
-def test_mxfp8_quantize_checkpoint_experts_only_and_scope_resume(tmp_path: Path) -> None:
+@pytest.mark.parametrize("num_workers", [1, 2], ids=["single_worker", "two_workers"])
+def test_mxfp8_quantize_checkpoint_round_trip_and_deterministic_resume(tmp_path: Path, num_workers: int) -> None:
     src = tmp_path / "src_ckpt"
     dst = tmp_path / "dst_ckpt"
     shard1, shard2 = _write_synthetic_grug_checkpoint(src)
 
-    manifest = quantize_checkpoint(
-        str(src),
-        str(dst),
-        scope=QuantizationScope.EXPERTS_ONLY,
-        scale_mode=ScaleMode.MSE,
-        num_workers=1,
-    )
+    manifest = quantize_checkpoint(str(src), str(dst), num_workers=num_workers)
     assert manifest["num_shards"] == 2
-    assert manifest["scope"] == QuantizationScope.EXPERTS_ONLY.value
+    assert manifest["partial"] is False
     assert (dst / "generation_config.json").exists()
 
     out_cfg = json.loads((dst / "config.json").read_text())
-    assert out_cfg["quantization_config"] == build_quantization_config(QuantizationScope.EXPERTS_ONLY)
+    assert out_cfg["quantization_config"] == build_quantization_config()
 
     out_idx = json.loads((dst / "model.safetensors.index.json").read_text())
     assert "model.layers.0.mlp.experts.0.gate_proj.weight_scale" in out_idx["weight_map"]
@@ -213,7 +207,7 @@ def test_mxfp8_quantize_checkpoint_experts_only_and_scope_resume(tmp_path: Path)
 
     out_s1 = load_file(str(dst / "model-00001-of-00002.safetensors"))
     out_s2 = load_file(str(dst / "model-00002-of-00002.safetensors"))
-    # Dense linear weights stay bit-identical BF16 under EXPERTS_ONLY.
+    # Dense linear weights stay bit-identical BF16.
     assert torch.equal(
         out_s1["model.layers.0.self_attn.q_proj.weight"], shard1["model.layers.0.self_attn.q_proj.weight"]
     )
@@ -231,31 +225,24 @@ def test_mxfp8_quantize_checkpoint_experts_only_and_scope_resume(tmp_path: Path)
     orig_gate = shard2["model.layers.0.mlp.experts.0.gate_proj.weight"]
     assert (orig_gate.float() - dq_gate.float()).norm() / orig_gate.float().norm() < 0.03
 
-    # Re-running with the same scope resumes from cached shard stats without altering outputs.
-    resumed = quantize_checkpoint(
-        str(src),
-        str(dst),
-        scope=QuantizationScope.EXPERTS_ONLY,
-        scale_mode=ScaleMode.MSE,
-        num_workers=1,
-    )
-    assert resumed["shards"] == manifest["shards"]
+    # Re-running on a finished export must produce bit-identical manifest bytes so checkpoint digests stay stable.
+    manifest_path = dst / "mxfp8_quant_manifest.json"
+    first_manifest_bytes = manifest_path.read_bytes()
+    resumed = quantize_checkpoint(str(src), str(dst), num_workers=num_workers)
+    assert resumed == manifest
+    assert manifest_path.read_bytes() == first_manifest_bytes
 
-    # Switching to ALL_LINEAR invalidates the cached experts_only shards and quantizes dense linears.
-    all_linear = quantize_checkpoint(
-        str(src),
-        str(dst),
-        scope=QuantizationScope.ALL_LINEAR,
-        scale_mode=ScaleMode.MSE,
-        num_workers=1,
-    )
-    assert all_linear["scope"] == QuantizationScope.ALL_LINEAR.value
-    all_idx = json.loads((dst / "model.safetensors.index.json").read_text())
-    assert "model.layers.0.self_attn.q_proj.weight_scale" in all_idx["weight_map"]
-    assert "model.layers.0.mlp.latent_down_proj.weight_scale" in all_idx["weight_map"]
-    assert "model.layers.0.shared_experts.0.gate_proj.weight_scale" in all_idx["weight_map"]
-    assert "model.layers.0.mlp.router.weight_scale" not in all_idx["weight_map"]
-    assert "model.layers.0.self_attn.attn_gate.weight_scale" not in all_idx["weight_map"]
+
+def test_mxfp8_quantize_checkpoint_rejects_same_source_and_destination(tmp_path: Path) -> None:
+    src = tmp_path / "src_ckpt"
+    _write_synthetic_grug_checkpoint(src)
+    shard1_path = src / "model-00001-of-00002.safetensors"
+    original_bytes = shard1_path.read_bytes()
+
+    with pytest.raises(ValueError, match="must differ"):
+        quantize_checkpoint(str(src), str(src / "."), num_workers=1)
+
+    assert shard1_path.read_bytes() == original_bytes
 
 
 def test_mxfp8_resume_invalidates_cache_on_source_or_destination_change(tmp_path: Path) -> None:

@@ -23,11 +23,7 @@ import marin.inference.vllm_server as vllm_server
 import pytest
 from marin.external_dependencies import VLLM_GPU_RELEASE, VllmGpuWheel
 from marin.inference.vllm_release import vllm_gpu_wheel_for_architecture, vllm_gpu_wheel_provenance
-from marin.inference.vllm_wheel_entrypoint import (
-    configure_nvrtc_linker_path,
-    installed_wheel_url_matches,
-    patch_grugmoe_mxfp8,
-)
+from marin.inference.vllm_wheel_entrypoint import configure_nvrtc_linker_path, installed_wheel_url_matches
 
 # Non-core extensions a real vLLM wheel ships next to the core _C, so every fake install carries them
 # and the discovery path is exercised against real distractors: _moe_C is a compiled extension whose
@@ -54,11 +50,7 @@ def _provenance(wheel: VllmGpuWheel) -> dict[str, object]:
     return json.loads(json.dumps(dataclasses.asdict(vllm_gpu_wheel_provenance(VLLM_GPU_RELEASE, wheel))))
 
 
-def _write_vllm_package(
-    root: Path,
-    core_stems: tuple[str, ...] = ("_C_stable_libtorch",),
-    grugmoe_source: str | None = None,
-) -> None:
+def _write_vllm_package(root: Path, core_stems: tuple[str, ...] = ("_C_stable_libtorch",)) -> None:
     """Write an importable ``vllm`` package whose CLI records the argv it was handed.
 
     ``core_stems`` are the ``_C``-family core extensions the fake wheel ships (empty for a source
@@ -69,12 +61,6 @@ def _write_vllm_package(
     cli.mkdir(parents=True)
     for init_file in (package / "__init__.py", package / "entrypoints" / "__init__.py", cli / "__init__.py"):
         init_file.write_text("")
-    if grugmoe_source is not None:
-        models = package / "model_executor" / "models"
-        models.mkdir(parents=True)
-        for init_file in (package / "model_executor" / "__init__.py", models / "__init__.py"):
-            init_file.write_text("")
-        (models / "grugmoe.py").write_text(grugmoe_source)
     for stem in core_stems:
         (package / f"{stem}.py").write_text("EXTENSION_SENTINEL = True\n")
     for sibling in _CORE_SIBLINGS:
@@ -96,10 +82,9 @@ def _write_installed_wheel(
     direct_url: dict[str, object],
     compute_capability: tuple[int, int],
     core_stems: tuple[str, ...] = ("_C_stable_libtorch",),
-    grugmoe_source: str | None = None,
 ) -> None:
     """Write what ``uvx`` leaves behind: the package, its PEP 610 record, and an importable torch."""
-    _write_vllm_package(root, core_stems, grugmoe_source=grugmoe_source)
+    _write_vllm_package(root, core_stems)
     metadata = root / f"vllm-{VERSION}.dist-info"
     metadata.mkdir()
     (metadata / "METADATA").write_text(f"Metadata-Version: 2.4\nName: vllm\nVersion: {VERSION}\n")
@@ -129,7 +114,6 @@ def _run_entrypoint(
     compute_capability: tuple[int, int] = (9, 0),
     python_path: tuple[Path, ...] = (),
     core_stems: tuple[str, ...] = ("_C_stable_libtorch",),
-    grugmoe_source: str | None = None,
 ):
     install_root = tmp_path / "install"
     install_root.mkdir()
@@ -138,7 +122,6 @@ def _run_entrypoint(
         direct_url=_uvx_direct_url(wheel.url) if direct_url is None else direct_url,
         compute_capability=compute_capability,
         core_stems=core_stems,
-        grugmoe_source=grugmoe_source,
     )
     # command() selects the fork wheel by platform.machine(); pin it to the architecture under test so
     # the run does not depend on the host's (e.g. arm64 macOS, absent from the release manifest). The
@@ -358,92 +341,3 @@ def test_wheel_entrypoint_rejects_an_extension_shadowing_the_verified_wheel(tmp_
         f"vllm._C_stable_libtorch loaded outside the verified distribution: "
         f"{shadow_root / 'vllm' / '_C_stable_libtorch.py'}" in result.stderr
     )
-
-
-_PINNED_GRUGMOE_SNIPPET = """\
-from vllm.model_executor.layers.quantization import QuantizationConfig
-from vllm.model_executor.layers.quantization.fp8 import Fp8Config
-
-
-def _raise_for_unsupported_modes(vllm_config):
-    quant_config = vllm_config.quant_config
-    if quant_config is not None and (
-        (is_tpu and quant_config.get_name() != _UNQUANTIZED_METHOD)
-        or (
-            not is_tpu
-            and (
-                not isinstance(quant_config, Fp8Config)
-                or quant_config.is_checkpoint_fp8_serialized
-            )
-        )
-    ):
-        raise NotImplementedError("unsupported")
-
-
-_EXPERT_WEIGHT_MAPPING = (
-    (
-        "experts.gate_proj.weight",
-        "experts.routed_experts.w13_weight",
-        "w1",
-    ),
-    (
-        "experts.down_proj.weight",
-        "experts.routed_experts.w2_weight",
-        "w2",
-    ),
-    (
-        "experts.up_proj.weight",
-        "experts.routed_experts.w13_weight",
-        "w3",
-    ),
-)
-
-
-def _try_load_grug_expert_weight(name, loaded_weight, params_dict):
-    if len(parts) == 4:
-        prefix, expert_id, projection, suffix = parts
-        if (
-            prefix.rsplit(".", 1)[-1] == "experts"
-            and expert_id.isdecimal()
-            and projection in {"gate_proj", "down_proj", "up_proj"}
-            and suffix == "weight"
-        ):
-            if loaded_weight.ndim != 2:
-                raise ValueError(
-                    f"Split Grug expert weight must be 2D, got "
-                    f"{loaded_weight.ndim}D for {name!r}"
-                )
-            split_expert_id = int(expert_id)
-            name = f"{prefix}.{projection}.weight"
-"""
-
-
-def test_wheel_entrypoint_patches_pinned_grugmoe_mxfp8_and_is_idempotent(tmp_path):
-    """Startup patches the pinned wheel's grugmoe.py for compressed-tensors MXFP8 and skips when already patched."""
-    result, marker = _run_entrypoint(tmp_path, grugmoe_source=_PINNED_GRUGMOE_SNIPPET)
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads(marker.read_text()) == ["serve", "test/model"]
-
-    grugmoe_path = tmp_path / "install" / "vllm" / "model_executor" / "models" / "grugmoe.py"
-    patched = grugmoe_path.read_text(encoding="utf-8")
-    assert "CompressedTensorsConfig" in patched
-    assert "not isinstance(quant_config, CompressedTensorsConfig)" in patched
-    assert '"experts.gate_proj.weight_scale"' in patched
-    assert '"experts.routed_experts.w13_weight_scale"' in patched
-    assert '"experts.routed_experts.w2_weight_scale"' in patched
-    assert 'suffix in {"weight", "weight_scale"}' in patched
-    assert 'name = f"{prefix}.{projection}.{suffix}"' in patched
-
-    # A second pass (or a wheel already carrying marin-community/vllm#156) must be a no-op.
-    assert not patch_grugmoe_mxfp8(grugmoe_path)
-    assert grugmoe_path.read_text(encoding="utf-8") == patched
-
-
-def test_wheel_entrypoint_refuses_unrecognized_grugmoe_before_cli(tmp_path):
-    """An unpatched grugmoe.py whose structure drifted must fail before launching vLLM."""
-    result, marker = _run_entrypoint(tmp_path, grugmoe_source="# drifted grugmoe without expected anchors\n")
-
-    assert result.returncode != 0
-    assert not marker.exists()
-    assert "Expected Fp8Config import not found" in result.stderr
