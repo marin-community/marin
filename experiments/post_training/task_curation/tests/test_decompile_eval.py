@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import os
 import shutil
 
 import pytest
@@ -129,3 +130,20 @@ def test_the_verifier_rewards_a_passing_function_and_zero_for_a_wrong_one(tmp_pa
     assert run_grade_script(task, f"Here is the function:\n\n```c\n{ABSOLUTE_DIFFERENCE}```\n", tmp_path / "pass") == 1.0
     wrong = "int func0(int a, int b) {\n    return a - b;\n}\n"
     assert run_grade_script(task, f"```c\n{wrong}```", tmp_path / "fail") == 0.0
+
+
+def test_a_compile_timeout_is_a_failed_answer(tmp_path, monkeypatch):
+    task = _convert(_row())
+    assert isinstance(task, TaskSpec)
+    compiler = tmp_path / "bin" / "gcc"
+    compiler.parent.mkdir()
+    compiler.write_text("#!/bin/sh\nexec sleep 30\n")
+    compiler.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{compiler.parent}{os.pathsep}{os.environ['PATH']}")
+    reward = run_grade_script(
+        task,
+        f"```c\n{ABSOLUTE_DIFFERENCE}```",
+        tmp_path / "timeout",
+        edits={"COMPILE_TIMEOUT = 120.0": "COMPILE_TIMEOUT = 0.2"},
+    )
+    assert reward == 0.0
