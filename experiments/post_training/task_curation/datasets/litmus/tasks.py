@@ -4,7 +4,6 @@
 """Nvidia Nemotron-RL-litmus-bench-v0.2 train split and its NeMo verification contract."""
 
 import json
-from dataclasses import replace
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
@@ -89,12 +88,13 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
     match = row.data.get("match") or {}
     if match.get("rule") == "abs_window" and match.get("abs_tol", 0.0) < TWO_DECIMAL_TOLERANCE:
         return unsupported("unsupported_float_tolerance", "The absolute window is tighter than two decimals")
-    result = contract_task(
-        row, text_request(row.data, ("litmus_agent_agent",)), LitmusSpec(), required_grader_environment(context)
+    return contract_task(
+        row,
+        text_request(row.data, ("litmus_agent_agent",)),
+        LitmusSpec(),
+        required_grader_environment(context),
+        answer_format=ANSWER_FORMAT,
     )
-    if isinstance(result, ImportRejection):
-        return result
-    return replace(result, task=result.task.model_copy(update={"answer_format": ANSWER_FORMAT}))
 
 
 def _captures_expected(text: str, wrapper: str, value: str, output_regex: str) -> bool:

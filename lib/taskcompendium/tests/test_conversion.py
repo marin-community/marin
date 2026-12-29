@@ -18,7 +18,7 @@ from zephyr.dataset import Dataset
 from zephyr.readers import load_parquet
 
 from taskcompendium.convert.answers import exact_answer_task, source_defect
-from taskcompendium.models import ResourceGroups, Source, TaskSpec, TextMessage
+from taskcompendium.models import PlainText, ResourceGroups, Source, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.conversion import convert_raw_row, convert_source_row
 from taskcompendium.pipeline.execution_telemetry import SourceTelemetry
@@ -46,7 +46,9 @@ from taskcompendium.runtime.resources import inline_resource, resource_bytes
 def convert_answer(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     if not row.data["answer"]:
         return source_defect("missing_answer", "The source has no answer")
-    task = exact_answer_task(row, prompt=row.data["prompt"], answers=(row.data["answer"],), ignore_case=False)
+    task = exact_answer_task(
+        row, prompt=row.data["prompt"], answers=(row.data["answer"],), ignore_case=False, answer_format=PlainText()
+    )
     return cast(TaskSpec, task).model_copy(
         update={"resources": ResourceGroups(worker=(inline_resource("context.txt", b"color context"),))}
     )

@@ -16,7 +16,7 @@ from zephyr.readers import load_parquet
 from zephyr.stage_io import ZephyrWorkerError
 
 from taskcompendium.convert.answers import numeric_answer_task
-from taskcompendium.models import ConversationInput, Source, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, PlainText, Source, TaskSpec, TextMessage
 from taskcompendium.pipeline.curriculum import embedding
 from taskcompendium.pipeline.curriculum.alignment import (
     AnchorKind,
@@ -82,6 +82,7 @@ def task(identifier, prompt="Count two apples.", answer="817", dataset="private-
         tolerance_abs=0,
         tolerance_rel=0,
         evidence={"private": "PRIVATE_EVIDENCE"},
+        answer_format=PlainText(),
     )
     assert isinstance(result, TaskSpec)
     return result

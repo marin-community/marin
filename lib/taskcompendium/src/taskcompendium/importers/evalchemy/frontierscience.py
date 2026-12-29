@@ -19,6 +19,7 @@ from taskcompendium.grader import GraderPackage
 from taskcompendium.models import (
     FileReward,
     GraderMachine,
+    PlainText,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
@@ -58,7 +59,7 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
         label_scores={"VERDICT: CORRECT": 1.0, "VERDICT: INCORRECT": 0.0},
         label_scan="lines",
     )
-    task = answer_task(row, prompt=problem, spec=spec, evidence=row.data)
+    task = answer_task(row, prompt=problem, spec=spec, evidence=row.data, answer_format=PlainText())
     return task.model_copy(update={"tags": ("eval", "benchmark:frontierscience-olympiad")})
 
 
@@ -89,6 +90,7 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
         events=(TextMessage(role="user", content=problem),),
         package=GraderPackage(grader, _RESEARCH_FILES),
         evidence=row.data,
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "benchmark:frontierscience-research")})
 

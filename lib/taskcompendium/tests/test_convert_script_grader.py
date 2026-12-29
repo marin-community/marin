@@ -16,6 +16,7 @@ from taskcompendium.models import (
     ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
+    PlainText,
     Source,
     TaskSpec,
     TextMessage,
@@ -62,7 +63,12 @@ def task(tmp_path) -> TaskSpec:
         timeout=30,
         answer_path="/app/answer.txt",
     )
-    return conversation_task(ROW, events=(TextMessage(role="user", content="Name the flag's colors."),), package=package)
+    return conversation_task(
+        ROW,
+        events=(TextMessage(role="user", content="Name the flag's colors."),),
+        package=package,
+        answer_format=PlainText(),
+    )
 
 
 @pytest.mark.parametrize("answer,expected", [("red blue", 1.0), ("red green", 0.5), ("green", 0.0)])

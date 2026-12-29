@@ -27,6 +27,7 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.importers.evalchemy.code import python_item
+from taskcompendium.models import PlainText
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, RawRow
 from verifyit.spec import ExactSpec
@@ -44,7 +45,7 @@ def decode_prefix(data: dict, _context: ConversionContext, *, prefix: str) -> di
 
 
 def convert_fixture(row: RawRow, _context: ConversionContext):
-    task = answer_task(row, prompt=row.data["prompt"], spec=ExactSpec(expected=("red",)))
+    task = answer_task(row, prompt=row.data["prompt"], spec=ExactSpec(expected=("red",)), answer_format=PlainText())
     return task.model_copy(update={"tags": ("eval",)})
 
 

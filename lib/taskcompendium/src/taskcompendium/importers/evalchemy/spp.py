@@ -27,7 +27,7 @@ from taskcompendium.evaluation.spec import (
     LikelihoodRequest,
 )
 from taskcompendium.importers.fewshot import parquet_documents
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
@@ -202,6 +202,7 @@ def convert_spp_document(row: RawRow, _context: ConversionContext, *, benchmark:
             ignore_whitespace=False,
         ),
         evidence=row.data,
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": (*SPP_TAGS, f"benchmark:{benchmark}")})
 

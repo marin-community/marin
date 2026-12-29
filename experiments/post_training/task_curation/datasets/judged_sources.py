@@ -16,7 +16,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, PlainText, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizationChange, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -38,7 +38,7 @@ CONTEXT_FILE = "conversation.json"
 INVERSE_REPO = "nvidia/Nemotron-RL-InverseIFEval-v1"
 INVERSE_REVISION = "6958020c40dc3df170ed3ef90f88d6c290427148"
 INVERSE_SOURCE_ID = "Nvidia:Nemotron-RL-InverseIFEval-v1"
-INVERSE_VERSION = "inverse-ifeval-checklist-v2"
+INVERSE_VERSION = "inverse-ifeval-checklist-v3"
 INVERSE_NOTES = (
     "TRAIN InverseIFEval with original public user messages and private per-check YES/NO rubrics. The standard "
     "judge scores verifyit's checklist fraction over them, so the native one-call-per-check prompt and its "
@@ -52,7 +52,7 @@ INVERSE_NOTES = (
 HIERARCHY_REPO = "nvidia/Nemotron-System-User-Instruction-Hierarchy-v1"
 HIERARCHY_REVISION = "7f4939cdafbcc7d67aa643157a106f5f96866237"
 HIERARCHY_SOURCE_ID = "Nvidia:Nemotron-System-User-Instruction-Hierarchy-v1"
-HIERARCHY_VERSION = "instruction-hierarchy-checklist-v2"
+HIERARCHY_VERSION = "instruction-hierarchy-checklist-v3"
 HIERARCHY_SUBSETS = ("conflicting", "supplementary", "user_only")
 HIERARCHY_NOTES = (
     "TRAIN source rubrics; original role messages and all private evaluation criteria preserved, with no source "
@@ -66,7 +66,7 @@ HIERARCHY_NOTES = (
 S1_REPO = "ScienceOne-AI/S1-DeepResearch-15k"
 S1_REVISION = "1e9685c7c7277514a7eac1ba286a5b941cfca312"
 S1_SOURCE_ID = "ScienceOne:S1-DeepResearch-15k"
-S1_VERSION = "s1-deepresearch-research-judge-v2"
+S1_VERSION = "s1-deepresearch-research-judge-v3"
 S1_CLOSED_ENDED = "Closed-ended Multi-hop Resolution"
 S1_OPEN_ENDED = "Open-ended Exploration"
 S1_LANGUAGES = frozenset({"en", "zh"})
@@ -207,7 +207,9 @@ def convert_inverse(row: RawRow, context: ConversionContext) -> TaskSpec | Impor
         (inline_resource(CONTEXT_FILE, json.dumps([event.model_dump(mode="json") for event in events]).encode()),),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
-    task = conversation_task(row, events=events, package=package, evidence={"source_row": native})
+    task = conversation_task(
+        row, events=events, package=package, evidence={"source_row": native}, answer_format=StatedFormat()
+    )
     return task.model_copy(
         update={
             "tags": ("train", "instruction-following", "private-checks"),
@@ -254,7 +256,9 @@ def convert_hierarchy(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
         ),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
-    task = conversation_task(row, events=events, package=package, evidence={"source_row": native})
+    task = conversation_task(
+        row, events=events, package=package, evidence={"source_row": native}, answer_format=StatedFormat()
+    )
     return task.model_copy(
         update={
             "tags": ("train", "instruction-following", "instruction-hierarchy", "judge", "checklist"),
@@ -337,7 +341,9 @@ def convert_research(row: RawRow, context: ConversionContext) -> NormalizedTask 
     package = verifyit_package(
         judge, resources, placement=GraderMachine(environment=required_grader_environment(context))
     )
-    task = conversation_task(row, events=events, package=package, evidence={"source_row": native}).model_copy(
+    task = conversation_task(
+        row, events=events, package=package, evidence={"source_row": native}, answer_format=StatedFormat()
+    ).model_copy(
         update={
             "tags": ("train", "deep-research", "judge", "reference" if closed_ended else "checklist", "s1"),
             "labels": {
@@ -386,7 +392,9 @@ def convert_plan(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
         (inline_resource(CONTEXT_FILE, json.dumps([event.model_dump(mode="json") for event in events]).encode()),),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
-    task = conversation_task(row, events=events, package=package, evidence={"source_row": native}).model_copy(
+    task = conversation_task(
+        row, events=events, package=package, evidence={"source_row": native}, answer_format=PlainText()
+    ).model_copy(
         update={
             "tags": ("train", "preparation-planning", "prompt-only-judge"),
             "labels": {"source_id": EDGE_SOURCE_ID, "native_batch_index": str(native["batch_index_id"])},

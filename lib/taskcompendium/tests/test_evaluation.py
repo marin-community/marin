@@ -51,7 +51,7 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import TextMessage
+from taskcompendium.models import PlainText, TextMessage
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, NormalizationChange, NormalizedTask, RawRow, SourceRecipe
@@ -62,7 +62,9 @@ FINAL_ANSWER_ITEM = partial(chat_item, response_selection="final_only")
 def convert_evaluation(row: RawRow, _context: ConversionContext):
     if row.data.get("reject"):
         return source_defect("missing_reference", "The source row has no reference")
-    task = exact_answer_task(row, prompt=row.data["prompt"], answers=("red",), ignore_case=False)
+    task = exact_answer_task(
+        row, prompt=row.data["prompt"], answers=("red",), ignore_case=False, answer_format=PlainText()
+    )
     task = task.model_copy(
         update={"tags": ("eval", "source:fixture"), "labels": {"color": row.data.get("color", "red")}}
     )

@@ -24,7 +24,7 @@ from taskcompendium.evaluation.spec import ChatGeneration, ChatPromptVariant, Ev
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.long_context import official_tokenizer
 from taskcompendium.importers.evalchemy.scorers.longbench_v2 import LONGBENCH_V2_CHOICES
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -78,6 +78,7 @@ def convert_longbench_v2(row: RawRow, context: ConversionContext) -> TaskSpec:
         ),
         # The context is already in the prompt; evidence keeps the row's metadata for review.
         evidence={key: value for key, value in data.items() if key != "context"},
+        answer_format=PlainText(),
     )
     return task.model_copy(
         update={

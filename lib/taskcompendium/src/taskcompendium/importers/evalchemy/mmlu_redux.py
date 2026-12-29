@@ -16,7 +16,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -45,6 +45,7 @@ def convert_mmlu_redux(row: RawRow, context: ConversionContext) -> TaskSpec:
             "zeroeval_mcqa", {"expected": expected}, environment=required_grader_environment(context)
         ),
         evidence={**row.data, "choices": choices},
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:zeroeval", "benchmark:MMLU-Redux")})
 

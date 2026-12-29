@@ -17,7 +17,7 @@ from jsonschema.validators import validator_for
 from taskcompendium.convert.answers import ifeval_task, json_schema_task, source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.convert.json_schema import required_object_conflicts
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import StatedFormat, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
 from verifyit.grade import InvalidTask
@@ -214,6 +214,7 @@ def convert_structured(row: RawRow, _context: ConversionContext) -> TaskSpec | N
         prompt=instruction.replace(*JSON_DELIVERY),
         schema=json.dumps(schema),
         schema_format=SchemaFormat.JSON,
+        answer_format=StatedFormat(),
     )
     if isinstance(task, ImportRejection):
         return task
@@ -267,7 +268,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-structured",
                 source=tasktrove_source(STRUCTURED_CONFIG),
                 convert=TaskTroveConverter(STRUCTURED_CONFIG, convert_structured),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=STRUCTURED_RUBRIC,
                 controls=Controls(),

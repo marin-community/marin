@@ -71,7 +71,12 @@ def normalized_row() -> tuple[dict, TaskSpec]:
         row="laion__all-puzzles-v2/tasks.parquet:0",
         importer_revision="1",
     )
-    task = answer_task(RawRow("fixture", source, {}), prompt="Give the answer.", spec=ExactSpec(expected=("gold",)))
+    task = answer_task(
+        RawRow("fixture", source, {}),
+        prompt="Give the answer.",
+        spec=ExactSpec(expected=("gold",)),
+        answer_format=PlainText(),
+    )
     task = task.model_copy(
         update={
             "resources": ResourceGroups(
@@ -158,6 +163,7 @@ def test_harbor_mcqa_file_format_matches_its_grader(normalized_row, tmp_path, le
         RawRow(original.id, original.source, {}),
         prompt="Choose a fruit. A. Potato B. Apple\nReturn one option letter from A through B.",
         spec=McqSpec(expected="B", options=2),
+        answer_format=PlainText(),
     )
     task = task.model_copy(update={"resources": original.resources})
     files = archive_files(
@@ -357,7 +363,13 @@ def test_harbor_emitted_wrapper_grades_text_and_private_resources(
 ):
     _, original = normalized_row
     source = original.source.model_copy(update={"dataset": "generic"})
-    task = answer_task(RawRow("fixture", source, {}), prompt="Give the answer.", spec=spec, resources=resources)
+    task = answer_task(
+        RawRow("fixture", source, {}),
+        prompt="Give the answer.",
+        spec=spec,
+        resources=resources,
+        answer_format=PlainText(),
+    )
     record = harbor_record(
         {"task_json": task.model_dump_json(), "source_row": task.source.row, "original_path": "fixture-task"},
         fallback_actor_image=BASE_IMAGE,

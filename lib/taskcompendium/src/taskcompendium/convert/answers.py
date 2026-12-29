@@ -86,8 +86,8 @@ def answer_task(
     *,
     prompt: str,
     spec: Spec,
+    answer_format: NormalAnswerFormat,
     answer_type: AnswerType = AnswerType.TEXT,
-    answer_format: NormalAnswerFormat | None = None,
     evidence: Mapping[str, Any] | None = None,
     resources: tuple[TaskResource, ...] = (),
 ) -> TaskSpec:
@@ -101,7 +101,7 @@ def answer_task(
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=package.resources),
         answer_type=answer_type,
-        answer_format=answer_format if answer_format is not None else PlainText(),
+        answer_format=answer_format,
         grader=package.grader,
     )
 
@@ -136,9 +136,9 @@ def math_answer_task(
     *,
     prompt: Any,
     answer: Any,
+    answer_format: NormalAnswerFormat,
     evidence: Mapping[str, Any] | None = None,
     positive_symbols: tuple[str, ...] = (),
-    answer_format: NormalAnswerFormat | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade a symbolic math answer; a boxed reference is unwrapped.
 
@@ -172,6 +172,7 @@ def numeric_answer_task(
     answer: Any,
     tolerance_abs: float,
     tolerance_rel: float,
+    answer_format: NormalAnswerFormat,
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade a numeric literal within absolute and relative tolerances."""
@@ -190,12 +191,19 @@ def numeric_answer_task(
         prompt=problem,
         spec=NumericSpec(reference, tolerance_abs=tolerance_abs, tolerance_rel=tolerance_rel),
         answer_type=AnswerType.NUMBER,
+        answer_format=answer_format,
         evidence=evidence,
     )
 
 
 def mcq_task(
-    row: RawRow, *, prompt: Any, answer: Any, options: int, evidence: Mapping[str, Any] | None = None
+    row: RawRow,
+    *,
+    prompt: Any,
+    answer: Any,
+    options: int,
+    answer_format: NormalAnswerFormat,
+    evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade an option letter; ``prompt`` already lists the ``options`` labeled choices."""
     question, letter = nonempty_text(prompt), nonempty_text(answer)
@@ -203,7 +211,13 @@ def mcq_task(
         return source_defect("missing_prompt", "The question must be a nonempty string")
     if letter is None or len(letter) != 1 or not "A" <= letter.upper() < chr(65 + options):
         return source_defect("invalid_reference", f"The key must be one of {options} option letters: {answer!r}")
-    return answer_task(row, prompt=question, spec=McqSpec(letter.upper(), options=options), evidence=evidence)
+    return answer_task(
+        row,
+        prompt=question,
+        spec=McqSpec(letter.upper(), options=options),
+        answer_format=answer_format,
+        evidence=evidence,
+    )
 
 
 def exact_answer_task(
@@ -212,6 +226,7 @@ def exact_answer_task(
     prompt: Any,
     answers: tuple[str, ...],
     ignore_case: bool,
+    answer_format: NormalAnswerFormat,
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade an answer equal to one of ``answers`` after whitespace normalization."""
@@ -220,7 +235,13 @@ def exact_answer_task(
         return source_defect("missing_prompt", "The question must be a nonempty string")
     if not answers or not all(nonempty_text(item) for item in answers):
         return source_defect("invalid_reference", "Accepted answers must be nonempty strings")
-    return answer_task(row, prompt=question, spec=ExactSpec(tuple(answers), ignore_case=ignore_case), evidence=evidence)
+    return answer_task(
+        row,
+        prompt=question,
+        spec=ExactSpec(tuple(answers), ignore_case=ignore_case),
+        answer_format=answer_format,
+        evidence=evidence,
+    )
 
 
 def ifeval_task(
@@ -254,6 +275,7 @@ def json_schema_task(
     prompt: Any,
     schema: Any,
     schema_format: SchemaFormat,
+    answer_format: NormalAnswerFormat,
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade a reply against ``schema`` (serialized schema text), shipped as the grader's ``schema.json``."""
@@ -266,6 +288,7 @@ def json_schema_task(
         row,
         prompt=instruction,
         spec=JsonSchemaSpec(schema="schema.json", format=schema_format),
+        answer_format=answer_format,
         evidence=evidence,
         resources=(inline_resource("schema.json", document.encode()),),
     )

@@ -31,6 +31,7 @@ from taskcompendium.importers.fewshot import FEWSHOT_SEED, parquet_documents
 from taskcompendium.models import (
     FileReward,
     GraderMachine,
+    PlainText,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
@@ -137,7 +138,11 @@ def convert_python(row: RawRow, context: ConversionContext, *, suite: str) -> Ta
         (*CODE_ASSETS, inline_resource("config.json", json.dumps(config, allow_nan=False, sort_keys=True).encode())),
     )
     task = conversation_task(
-        row, events=(TextMessage(role="user", content=cast(str, prompt)),), package=package, evidence=problem
+        row,
+        events=(TextMessage(role="user", content=cast(str, prompt)),),
+        package=package,
+        evidence=problem,
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", f"benchmark:{suite}", "code")})
 

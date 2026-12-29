@@ -116,6 +116,7 @@ from taskcompendium.models import (
     ExitCodeReward,
     FileReward,
     GraderMachine,
+    PlainText,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
@@ -142,7 +143,9 @@ CORPUS_TRIAL_SEED = 7
 
 
 def convert(row: RawRow, _context: ConversionContext):
-    task = exact_answer_task(row, prompt=row.data["question"], answers=("red",), ignore_case=False)
+    task = exact_answer_task(
+        row, prompt=row.data["question"], answers=("red",), ignore_case=False, answer_format=PlainText()
+    )
     return task.model_copy(update={"tags": ("eval",)})
 
 
@@ -445,7 +448,7 @@ async def test_driver_resumes_partial_archive_after_operational_settings_change(
 
 def convert_mixed_row(row: RawRow, _context: ConversionContext):
     spec = ExactSpec((row.data.get("expected", "Paris"),), ignore_case=False, empty_output=EmptyOutputPolicy.GRADE)
-    task = answer_task(row, prompt=row.data["prompt"], spec=spec, evidence=row.data)
+    task = answer_task(row, prompt=row.data["prompt"], spec=spec, evidence=row.data, answer_format=PlainText())
     if row.data["kind"] == "raw":
         verdicts = tuple(
             json.dumps(
@@ -815,7 +818,7 @@ def convert_judged_row(row, _context):
         completion_policy=JudgeCompletionPolicy.CONTENT,
         transport_budget=row.data.get("judge_budget", 180.0),
     )
-    task = answer_task(row, prompt=row.data["prompt"], spec=judge, evidence=row.data)
+    task = answer_task(row, prompt=row.data["prompt"], spec=judge, evidence=row.data, answer_format=PlainText())
     if row.data.get("scripted"):
         task = task.model_copy(
             update={
@@ -1499,7 +1502,9 @@ STALL = "episode/stall"
 
 
 def convert_episode_row(row: RawRow, _context: ConversionContext):
-    task = exact_answer_task(row, prompt=row.data["question"], answers=("red",), ignore_case=False)
+    task = exact_answer_task(
+        row, prompt=row.data["question"], answers=("red",), ignore_case=False, answer_format=PlainText()
+    )
     environment = EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell",))
     return task.model_copy(update={"tags": ("eval",), "environment_requirements": environment})
 
@@ -2659,7 +2664,9 @@ async def test_episode_requests_keep_a_smaller_output_limit_than_the_protocols(r
 
 
 def convert_ignoring_case(row: RawRow, _context: ConversionContext):
-    task = exact_answer_task(row, prompt=row.data["question"], answers=("red",), ignore_case=True)
+    task = exact_answer_task(
+        row, prompt=row.data["question"], answers=("red",), ignore_case=True, answer_format=PlainText()
+    )
     return task.model_copy(update={"tags": ("eval",)})
 
 

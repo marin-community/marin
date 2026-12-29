@@ -7,7 +7,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import ChatGeneration, EvaluationItem, TextGeneration
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.scorers.instruction_spec import InstructionProfile
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -27,6 +27,7 @@ def convert_instructions(row: RawRow, context: ConversionContext, *, profile: In
             environment=required_grader_environment(context),
         ),
         evidence=dict(row.data),
+        answer_format=PlainText(),
     )
     benchmark = "ifeval" if profile is InstructionProfile.HARNESS else "IFBench"
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:" + benchmark)})

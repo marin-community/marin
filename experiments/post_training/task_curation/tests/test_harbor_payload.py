@@ -7,7 +7,7 @@ from typing import cast
 import pytest
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.harbor.snapshots import file_map_snapshot, task_snapshot
-from taskcompendium.models import ResourceGroups, Source, TaskSpec
+from taskcompendium.models import PlainText, ResourceGroups, Source, TaskSpec
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
 
@@ -29,7 +29,9 @@ from experiments.post_training.task_curation.tasktrove.harbor_export import (
 )
 def test_harbor_filters_disclosed_long_references_without_dropping_short_answers(prompt, reference, leaked):
     source = Source(dataset="fixture", revision="pinned", row="fixture/tasks.parquet:0", importer_revision="1")
-    task = exact_answer_task(RawRow("fixture", source, {}), prompt=prompt, answers=(reference,), ignore_case=False)
+    task = exact_answer_task(
+        RawRow("fixture", source, {}), prompt=prompt, answers=(reference,), ignore_case=False, answer_format=PlainText()
+    )
     task = cast(TaskSpec, task)
     row = {"task_json": task.model_dump_json(), "source_row": source.row, "original_path": "fixture.tar.gz"}
     options = {
@@ -47,7 +49,13 @@ def test_harbor_filters_disclosed_long_references_without_dropping_short_answers
 
 def test_file_map_snapshot_matches_actual_export_archives():
     source = Source(dataset="fixture", revision="pinned", row="fixture/tasks.parquet:0", importer_revision="1")
-    task = exact_answer_task(RawRow("fixture", source, {}), prompt="Name a color", answers=("red",), ignore_case=False)
+    task = exact_answer_task(
+        RawRow("fixture", source, {}),
+        prompt="Name a color",
+        answers=("red",),
+        ignore_case=False,
+        answer_format=PlainText(),
+    )
     task = cast(TaskSpec, task)
     task = task.model_copy(
         update={

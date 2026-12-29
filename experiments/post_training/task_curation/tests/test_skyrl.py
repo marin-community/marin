@@ -33,7 +33,7 @@ from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
 from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import submission_instruction
+from taskcompendium.submission import conversation_messages, submission_instruction
 
 from experiments.post_training.task_curation.datasets.skyrl import code, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files
@@ -95,7 +95,9 @@ ROWS: dict[str, dict] = {
     },
     "dapo_math": {
         "data_source": "math_dapo",
-        "prompt": [{"role": "user", "content": "What is $3 + 4$? Put the final answer in a box."}],
+        "prompt": [
+            {"role": "user", "content": "What is $3 + 4$? The last line of your response should be Answer: $Answer."}
+        ],
         "ability": "MATH",
         "reward_model": {"ground_truth": "7", "style": "rule-lighteval/MATH_v2"},
         "extra_info": {"index": "a1"},
@@ -222,7 +224,7 @@ ANSWERS = {
     "aime24": ("24", "25"),
     "aime_1983_2024": ("\\boxed{42}", "\\boxed{41}"),
     "asdiv": ("\\boxed{9}", "\\boxed{8}"),
-    "dapo_math": ("\\boxed{7}", "\\boxed{6}"),
+    "dapo_math": ("Add them.\n\nAnswer: 7", "Add them.\n\nAnswer: 6"),
     "deepscaler": ("\\boxed{4}", "\\boxed{5}"),
     "gsm8k": ("\\boxed{72}", "\\boxed{24}"),
     "hardmath": ("\\boxed{\\frac{1}{2}}", "\\boxed{2}"),
@@ -347,6 +349,13 @@ def test_gretel_text_to_sql_declares_the_stated_solution_tag_contract():
     assert "<solution>" in task.context.events[-1].content
     checks = {check.check: check.status for check in verify_task(task)}
     assert checks[ANSWER_CONTRACT_CHECK_NAME] is CheckStatus.PASS
+
+
+@pytest.mark.parametrize("name", ["apps", "dapo_math", "eurus2_code", "verifiable_code"])
+def test_source_with_a_stated_format_gets_no_second_instruction(name):
+    """The prompt already asks for a fenced program or an "Answer:" line."""
+    task = converted_task(RECIPES[name], ROWS[name])
+    assert list(task_prompt(task, None, ()).messages) == conversation_messages(task.context.events)
 
 
 def test_eurus2_code_selects_code_rows_and_keeps_every_prompt_message():

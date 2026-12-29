@@ -17,7 +17,7 @@ from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import StatedFormat, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
@@ -168,7 +168,7 @@ def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpe
         for key in ("task_id", "key", "task_source", "kind", "run", "group_id")
         if data.get(key) is not None
     }
-    return proof_task(row, context, contract, f"Prove `{target}` in Lean 4.", evidence)
+    return proof_task(row, context, contract, f"Prove `{target}` in Lean 4.", evidence, answer_format=StatedFormat())
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -200,7 +200,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=_is_initial_segment,
                 ),
                 convert=convert_goedel_prover_v3,
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 controls=LEAN_PROOF_CONTROLS,
                 grader=LEAN_KERNEL_GRADER_PACKAGES,

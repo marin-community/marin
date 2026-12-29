@@ -27,7 +27,7 @@ from taskcompendium.evaluation.spec import (
     TerminusAgent,
     TrialPolicy,
 )
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, RawRow
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
@@ -82,7 +82,7 @@ def coreweave_credentials(monkeypatch):
 
 
 def convert_answer(row: RawRow, _context: ConversionContext) -> TaskSpec:
-    task = answer_task(row, prompt=row.data["prompt"], spec=ExactSpec(expected=("red",)))
+    task = answer_task(row, prompt=row.data["prompt"], spec=ExactSpec(expected=("red",)), answer_format=PlainText())
     return task.model_copy(update={"tags": ("eval",)})
 
 

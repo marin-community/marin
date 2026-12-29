@@ -5,6 +5,7 @@
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import demands_proof, math_answer_task, source_defect, unsupported
+from taskcompendium.models import PlainText
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -60,6 +61,7 @@ def convert_problem(row: RawRow, _context: ConversionContext) -> NormalizedTask 
             "domain": native["domain"],
             "llama8b_solve_rate": native["llama8b_solve_rate"],
         },
+        answer_format=PlainText(),
     )
     if isinstance(task, ImportRejection):
         return task

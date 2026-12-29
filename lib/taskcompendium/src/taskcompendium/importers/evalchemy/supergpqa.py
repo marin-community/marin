@@ -19,7 +19,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -50,6 +50,7 @@ def convert_supergpqa(row: RawRow, context: ConversionContext) -> TaskSpec:
             placement=GraderMachine(environment=required_grader_environment(context)),
         ),
         evidence={**row.data, "options": options},
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:supergpqa", "benchmark:SuperGPQA")})
 

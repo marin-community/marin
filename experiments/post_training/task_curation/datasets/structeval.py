@@ -17,7 +17,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TextMessage
+from taskcompendium.models import PlainText, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizationChange, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -105,7 +105,7 @@ def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask |
         answer_path=DEFAULT_OUTPUT,
     )
     events = (TextMessage(role="user", content=query + COMPLETION_INSTRUCTION),)
-    task = conversation_task(row, events=events, package=package).model_copy(
+    task = conversation_task(row, events=events, package=package, answer_format=PlainText()).model_copy(
         update={
             "tags": ("eval", "structured-output", "path-validation", "structeval"),
             "labels": {

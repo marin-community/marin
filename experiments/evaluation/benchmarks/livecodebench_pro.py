@@ -37,7 +37,7 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -165,7 +165,11 @@ def convert_livecodebench_pro(row: RawRow, context: ConversionContext) -> TaskSp
     )
     events = (TextMessage(role="user", content=PROMPT + data["problem_statement"]),)
     task = conversation_task(
-        row, events=events, package=package, evidence={field: data[field] for field in EVIDENCE_FIELDS}
+        row,
+        events=events,
+        package=package,
+        evidence={field: data[field] for field in EVIDENCE_FIELDS},
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:livecodebench-pro", "benchmark:livecodebench-pro", "code")})
 

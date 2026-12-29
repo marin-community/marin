@@ -12,7 +12,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -74,6 +74,7 @@ def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec
             timeout=60 + JUDGE_STEPS * JUDGE_TRANSPORT_BUDGET,
         ),
         evidence={key: row.data[key] for key in ("source_index", "domain", "type", "high_level_type")},
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:facts-grounding", "benchmark:facts-grounding-v2")})
 

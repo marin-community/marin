@@ -32,6 +32,7 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     ExitCodeReward,
     GraderMachine,
+    PlainText,
     ScriptGrader,
     Source,
     TaskSpec,
@@ -113,7 +114,12 @@ def svamp_row_task(row: RawRow) -> TaskSpec | ImportRejection:
     if not isinstance(body, str) or not isinstance(question, str):
         return source_defect("missing_prompt", "Body and Question must be strings")
     return numeric_answer_task(
-        row, prompt=f"{body.strip()} {question.strip()}", answer=row.data.get("Answer"), tolerance_abs=0, tolerance_rel=0
+        row,
+        prompt=f"{body.strip()} {question.strip()}",
+        answer=row.data.get("Answer"),
+        tolerance_abs=0,
+        tolerance_rel=0,
+        answer_format=PlainText(),
     )
 
 

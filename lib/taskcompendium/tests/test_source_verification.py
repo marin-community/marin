@@ -18,7 +18,7 @@ from zephyr.dataset import Dataset
 
 from taskcompendium.convert.answers import json_schema_task
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import Source, TaskSpec
+from taskcompendium.models import PlainText, Source, TaskSpec
 from taskcompendium.pipeline.audit_schema import TASK_SCHEMA
 from taskcompendium.pipeline.controls import control_suite
 from taskcompendium.pipeline.execution_telemetry import PhaseTelemetry
@@ -64,6 +64,7 @@ def schema_task(task_id: str, schema: dict) -> TaskSpec:
         prompt="Return JSON matching " + json.dumps(schema),
         schema=json.dumps(schema),
         schema_format=SchemaFormat.JSON,
+        answer_format=PlainText(),
     )
     assert isinstance(task, TaskSpec)
     return task

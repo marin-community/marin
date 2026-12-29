@@ -10,7 +10,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.nemotron_ultra import blend_task, text_request
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
-from taskcompendium.models import ResourceGroups, TaskSpec
+from taskcompendium.models import ResourceGroups, StatedFormat, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, OracleCommand, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -26,7 +26,7 @@ UPSTREAM_NAME = "Nemotron-RL-Agentic-Terminal-Pivot-v1"
 """The catalog display name, which the catalog re-titles with its subset and variant."""
 REVISION = "eaef26944643644c8a3dbbf361ce6128142f5976"
 NEMO_REVISION = "951ee9ec835dde26c32302dcb86bcf0ed445bf4d"
-VERSION = "2026.11.15.2"
+VERSION = "2026.12.29.1"
 AGENT = "terminus_judge_string_only_simple_agent"
 FAMILY = "terminal-action"
 INVALID_ANSWER = "invalid_expected_action"
@@ -76,7 +76,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
         timeout=600.0,
         answer_path=ANSWER_PATH,
     )
-    result = blend_task(row, request, package)
+    result = blend_task(row, request, package, answer_format=StatedFormat())
     task = result.task.model_copy(
         update={
             "resources": ResourceGroups(

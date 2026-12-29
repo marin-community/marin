@@ -25,7 +25,7 @@ from verifyit.spec import RUBRIC_PAIRWISE, EmptyOutputPolicy, JudgeSpec, StripRe
 from taskcompendium.convert.answers import answer_task, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
@@ -150,6 +150,7 @@ def convert_econevals(row: RawRow, _context: ConversionContext, *, benchmark: st
         prompt=prompt,
         spec=econevals_spec(prompt, row.data["baseline"]),
         evidence={"uid": row.data["uid"], "category": row.data["category"]},
+        answer_format=PlainText(),
     )
     return task.model_copy(
         update={

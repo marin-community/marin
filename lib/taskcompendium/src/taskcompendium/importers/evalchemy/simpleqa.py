@@ -19,7 +19,7 @@ from taskcompendium.convert.answers import answer_task, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.judge_prompts import simpleqa_spec, simpleqa_verified_spec
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
@@ -74,6 +74,7 @@ def _simpleqa_task(row: RawRow, benchmark: str, judge_spec: Callable[[str, str],
         prompt=row.data["question"],
         spec=judge_spec(row.data["question"], row.data["answer"]),
         evidence=dict(row.data),
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:" + benchmark)})
 

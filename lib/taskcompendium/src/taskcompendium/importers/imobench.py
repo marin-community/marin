@@ -17,7 +17,7 @@ from verifyit.spec import JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
 from taskcompendium.convert.answers import answer_task, nonempty_text, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
@@ -200,7 +200,9 @@ def convert_answerbench(row: RawRow, _context: ConversionContext) -> TaskSpec | 
     problem, answer = nonempty_text(row.data.get("Problem")), nonempty_text(row.data.get("Short Answer"))
     if problem is None or answer is None:
         return source_defect("missing_field", "IMO-AnswerBench rows require Problem and Short Answer")
-    task = answer_task(row, prompt=problem, spec=answer_judge_spec(problem, answer), evidence=dict(row.data))
+    task = answer_task(
+        row, prompt=problem, spec=answer_judge_spec(problem, answer), evidence=dict(row.data), answer_format=PlainText()
+    )
     return task.model_copy(update={"tags": ("eval", "source:imobench", "benchmark:IMO-AnswerBench")})
 
 
@@ -211,7 +213,11 @@ def convert_proofbench(row: RawRow, _context: ConversionContext) -> TaskSpec | I
     if problem is None or solution is None or guidelines is None:
         return source_defect("missing_field", "IMO-ProofBench rows require Problem, Solution and Grading guidelines")
     task = answer_task(
-        row, prompt=problem, spec=proof_judge_spec(problem, solution, guidelines), evidence=dict(row.data)
+        row,
+        prompt=problem,
+        spec=proof_judge_spec(problem, solution, guidelines),
+        evidence=dict(row.data),
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:imobench", "benchmark:IMO-ProofBench")})
 

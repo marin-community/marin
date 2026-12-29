@@ -18,7 +18,7 @@ from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -81,7 +81,7 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> TaskSpec 
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
     prompt = TextMessage(role="user", content=response_instruction(instruction))
-    task = conversation_task(row, events=(prompt,), package=package)
+    task = conversation_task(row, events=(prompt,), package=package, answer_format=StatedFormat())
     task = task.model_copy(update={"tags": ("instruction-following", "multi-turn", "judge", "checklist", "nemotron")})
     return rewritten_task(task, original=instruction, reason=REWRITE_REASON)
 
@@ -109,7 +109,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-multichallenge",
                 source=tasktrove_source(CONFIG),
                 convert=TaskTroveConverter(CONFIG, convert_multichallenge),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 grader=GRADER_PACKAGES,

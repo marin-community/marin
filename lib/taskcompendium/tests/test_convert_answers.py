@@ -43,31 +43,51 @@ def reward(task: TaskSpec | ImportRejection, answer: str) -> float | None:
 @pytest.mark.parametrize(
     "converted,kind,reason",
     [
-        (math_answer_task(ROW, prompt=" ", answer="1"), DEFECT, "missing_prompt"),
-        (math_answer_task(ROW, prompt="Add.", answer=""), DEFECT, "invalid_reference"),
-        (math_answer_task(ROW, prompt="Solve.", answer=r"$\boxed{\epsilon \approx$"), DEFECT, "invalid_reference"),
-        (math_answer_task(ROW, prompt="Divide.", answer=r"\frac{1}{0}"), DEFECT, "invalid_reference"),
+        (math_answer_task(ROW, prompt=" ", answer="1", answer_format=PlainText()), DEFECT, "missing_prompt"),
+        (math_answer_task(ROW, prompt="Add.", answer="", answer_format=PlainText()), DEFECT, "invalid_reference"),
         (
-            numeric_answer_task(ROW, prompt="Add.", answer="seven", tolerance_abs=0, tolerance_rel=0),
+            math_answer_task(ROW, prompt="Solve.", answer=r"$\boxed{\epsilon \approx$", answer_format=PlainText()),
             DEFECT,
             "invalid_reference",
         ),
         (
-            numeric_answer_task(ROW, prompt="Add.", answer=None, tolerance_abs=0, tolerance_rel=0),
+            math_answer_task(ROW, prompt="Divide.", answer=r"\frac{1}{0}", answer_format=PlainText()),
             DEFECT,
             "invalid_reference",
         ),
-        (mcq_task(ROW, prompt="Pick.", answer="E", options=4), DEFECT, "invalid_reference"),
-        (mcq_task(ROW, prompt="Pick.", answer="AB", options=4), DEFECT, "invalid_reference"),
-        (exact_answer_task(ROW, prompt="Name it.", answers=(), ignore_case=False), DEFECT, "invalid_reference"),
         (
-            exact_answer_task(ROW, prompt="Name it.", answers=("Paris", " "), ignore_case=False),
+            numeric_answer_task(
+                ROW, prompt="Add.", answer="seven", tolerance_abs=0, tolerance_rel=0, answer_format=PlainText()
+            ),
+            DEFECT,
+            "invalid_reference",
+        ),
+        (
+            numeric_answer_task(
+                ROW, prompt="Add.", answer=None, tolerance_abs=0, tolerance_rel=0, answer_format=PlainText()
+            ),
+            DEFECT,
+            "invalid_reference",
+        ),
+        (mcq_task(ROW, prompt="Pick.", answer="E", options=4, answer_format=PlainText()), DEFECT, "invalid_reference"),
+        (mcq_task(ROW, prompt="Pick.", answer="AB", options=4, answer_format=PlainText()), DEFECT, "invalid_reference"),
+        (
+            exact_answer_task(ROW, prompt="Name it.", answers=(), ignore_case=False, answer_format=PlainText()),
+            DEFECT,
+            "invalid_reference",
+        ),
+        (
+            exact_answer_task(
+                ROW, prompt="Name it.", answers=("Paris", " "), ignore_case=False, answer_format=PlainText()
+            ),
             DEFECT,
             "invalid_reference",
         ),
         (ifeval_task(ROW, prompt="Write.", constraints=()), UNSUPPORTED, "invalid_constraints"),
         (
-            json_schema_task(ROW, prompt="Return JSON.", schema="", schema_format=SchemaFormat.JSON),
+            json_schema_task(
+                ROW, prompt="Return JSON.", schema="", schema_format=SchemaFormat.JSON, answer_format=PlainText()
+            ),
             DEFECT,
             "invalid_schema",
         ),
@@ -103,14 +123,14 @@ def test_unusable_rows_are_rejected_with_the_defect_named(converted, kind, reaso
     ],
 )
 def test_math_partial_reference_is_rejected_during_conversion(answer):
-    converted = math_answer_task(ROW, prompt="Solve.", answer=answer)
+    converted = math_answer_task(ROW, prompt="Solve.", answer=answer, answer_format=PlainText())
     assert isinstance(converted, ImportRejection)
     assert (converted.kind, converted.reason) == (DEFECT, "invalid_reference")
 
 
 def test_math_choice_with_clock_time_accepts_the_label_and_literal_value():
     answer = r"\textbf{(C)}\ 8:00\text{ p.m.}"
-    task = math_answer_task(ROW, prompt="What time is it?", answer=answer)
+    task = math_answer_task(ROW, prompt="What time is it?", answer=answer, answer_format=PlainText())
 
     assert reward(task, r"\boxed{C}") == 1.0
     assert reward(task, rf"\boxed{{{answer}}}") == 1.0
@@ -121,7 +141,7 @@ def test_math_choice_with_clock_time_accepts_the_label_and_literal_value():
 
 
 def test_math_choice_with_an_ordered_list_accepts_the_members_without_brackets():
-    task = math_answer_task(ROW, prompt="Pick the ordered list.", answer="(C) [1, 2]")
+    task = math_answer_task(ROW, prompt="Pick the ordered list.", answer="(C) [1, 2]", answer_format=PlainText())
 
     assert reward(task, r"\boxed{1, 2}") == 1.0
     assert reward(task, r"\boxed{2, 1}") == 0.0
@@ -137,7 +157,7 @@ def test_math_answer_declares_the_boxed_format_its_prompt_asks_for():
     assert reward(task, "Working: 2 + 3 = 5.\nSo \\boxed{5}.") == 1.0
     assert reward(task, "So \\boxed{6}.") == 0.0
     # Without the declaration the same prompt states a demand the plain-text default cannot meet.
-    undeclared = math_answer_task(ROW, prompt=prompt, answer="5")
+    undeclared = math_answer_task(ROW, prompt=prompt, answer="5", answer_format=PlainText())
     assert isinstance(undeclared, TaskSpec)
     assert isinstance(undeclared.answer_format, PlainText)
     assert answer_contract_check(undeclared).status is CheckStatus.FAIL
@@ -146,35 +166,87 @@ def test_math_answer_declares_the_boxed_format_its_prompt_asks_for():
 @pytest.mark.parametrize(
     "task,answer,expected",
     [
-        (math_answer_task(ROW, prompt="Half of one?", answer=r"\boxed{\frac{1}{2}}"), r"\boxed{\frac{1}{2}}", 1.0),
-        (math_answer_task(ROW, prompt="Half of one?", answer=r"\boxed{\frac{1}{2}}"), r"\boxed{\frac{1}{3}}", 0.0),
-        (math_answer_task(ROW, prompt="Solve.", answer=r"$\boxed{y=2x+1}$"), r"\boxed{y=2x+1}", 1.0),
+        (
+            math_answer_task(ROW, prompt="Half of one?", answer=r"\boxed{\frac{1}{2}}", answer_format=PlainText()),
+            r"\boxed{\frac{1}{2}}",
+            1.0,
+        ),
+        (
+            math_answer_task(ROW, prompt="Half of one?", answer=r"\boxed{\frac{1}{2}}", answer_format=PlainText()),
+            r"\boxed{\frac{1}{3}}",
+            0.0,
+        ),
+        (
+            math_answer_task(ROW, prompt="Solve.", answer=r"$\boxed{y=2x+1}$", answer_format=PlainText()),
+            r"\boxed{y=2x+1}",
+            1.0,
+        ),
         # An ordered pair stays a tuple, so swapping its components is wrong.
-        (math_answer_task(ROW, prompt="Solve.", answer="(1, 2)"), r"\boxed{(1, 2)}", 1.0),
-        (math_answer_task(ROW, prompt="Solve.", answer="(1, 2)"), r"\boxed{(2, 1)}", 0.0),
+        (math_answer_task(ROW, prompt="Solve.", answer="(1, 2)", answer_format=PlainText()), r"\boxed{(1, 2)}", 1.0),
+        (math_answer_task(ROW, prompt="Solve.", answer="(1, 2)", answer_format=PlainText()), r"\boxed{(2, 1)}", 0.0),
         # Integers beyond float precision compare exactly.
         (
-            numeric_answer_task(ROW, prompt="Count.", answer="12345678901234567891", tolerance_abs=0, tolerance_rel=0),
+            numeric_answer_task(
+                ROW,
+                prompt="Count.",
+                answer="12345678901234567891",
+                tolerance_abs=0,
+                tolerance_rel=0,
+                answer_format=PlainText(),
+            ),
             "12345678901234567891",
             1.0,
         ),
         (
-            numeric_answer_task(ROW, prompt="Count.", answer="12345678901234567891", tolerance_abs=0, tolerance_rel=0),
+            numeric_answer_task(
+                ROW,
+                prompt="Count.",
+                answer="12345678901234567891",
+                tolerance_abs=0,
+                tolerance_rel=0,
+                answer_format=PlainText(),
+            ),
             "12345678901234567890",
             0.0,
         ),
-        (numeric_answer_task(ROW, prompt="Count.", answer=7, tolerance_abs=0, tolerance_rel=0), "7", 1.0),
-        (mcq_task(ROW, prompt="Which? A. x B. y C. z D. w", answer="c", options=4), "C", 1.0),
-        (mcq_task(ROW, prompt="Which? A. x B. y C. z D. w", answer="c", options=4), "B", 0.0),
-        (exact_answer_task(ROW, prompt="Capital?", answers=("Paris",), ignore_case=True), "paris", 1.0),
-        (exact_answer_task(ROW, prompt="Capital?", answers=("Paris",), ignore_case=False), "paris", 0.0),
         (
-            json_schema_task(ROW, prompt="Return a count.", schema=COUNT_SCHEMA, schema_format=SchemaFormat.JSON),
+            numeric_answer_task(
+                ROW, prompt="Count.", answer=7, tolerance_abs=0, tolerance_rel=0, answer_format=PlainText()
+            ),
+            "7",
+            1.0,
+        ),
+        (mcq_task(ROW, prompt="Which? A. x B. y C. z D. w", answer="c", options=4, answer_format=PlainText()), "C", 1.0),
+        (mcq_task(ROW, prompt="Which? A. x B. y C. z D. w", answer="c", options=4, answer_format=PlainText()), "B", 0.0),
+        (
+            exact_answer_task(ROW, prompt="Capital?", answers=("Paris",), ignore_case=True, answer_format=PlainText()),
+            "paris",
+            1.0,
+        ),
+        (
+            exact_answer_task(ROW, prompt="Capital?", answers=("Paris",), ignore_case=False, answer_format=PlainText()),
+            "paris",
+            0.0,
+        ),
+        (
+            json_schema_task(
+                ROW,
+                prompt="Return a count.",
+                schema=COUNT_SCHEMA,
+                schema_format=SchemaFormat.JSON,
+                answer_format=PlainText(),
+            ),
             '{"count": 3}',
             1.0,
         ),
         (
-            json_schema_task(ROW, prompt="Return a count.", schema=COUNT_SCHEMA, schema_format=SchemaFormat.JSON),
+            json_schema_task(
+                ROW,
+                prompt="Return a count.",
+                schema=COUNT_SCHEMA,
+                schema_format=SchemaFormat.JSON,
+                answer_format=PlainText(),
+            ),
             '{"count": "three"}',
             0.0,
         ),
@@ -209,6 +281,7 @@ def test_evidence_stays_with_the_grader_and_out_of_the_solver_view():
         tolerance_abs=0,
         tolerance_rel=0,
         evidence=evidence,
+        answer_format=PlainText(),
     )
     assert isinstance(task, TaskSpec)
     (stored,) = [resource for resource in task.resources.verifier if resource.path == EVIDENCE_PATH]

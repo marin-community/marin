@@ -14,7 +14,7 @@ from collections import Counter
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import answer_task, source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
@@ -92,7 +92,10 @@ def convert_puzzle(row: RawRow, _context: ConversionContext) -> TaskSpec | Norma
     if regenerated is not None:
         expected = regenerated
     task = answer_task(
-        row, prompt=replace_phrases(instruction, ANSWER_FILE_DELIVERY), spec=puzzle_spec(expected, answer_type)
+        row,
+        prompt=replace_phrases(instruction, ANSWER_FILE_DELIVERY),
+        spec=puzzle_spec(expected, answer_type),
+        answer_format=PlainText(),
     )
     puzzle_type = str(data.get("ptype", "")).strip().lower().replace("_", "-") or "unknown"
     task = task.model_copy(update={"tags": ("puzzle", "laion", puzzle_type)})

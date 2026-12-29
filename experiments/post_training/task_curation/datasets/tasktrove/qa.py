@@ -17,7 +17,7 @@ from taskcompendium.convert.answers import mcq_task, source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, StatedFormat, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, PlainText, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
@@ -138,17 +138,12 @@ def convert_openqa(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
     prompt = TextMessage(role="user", content=replace_phrases(instruction, OPENQA_DELIVERY))
-    task = conversation_task(row, events=(prompt,), package=package)
-    subject = "knowledge" if isinstance(data.get("expected_answers"), list) else "science"
     # The source rows state their own answer contract in many one-off phrasings (boxed,
     # letter markers, XML tags); the semantic judge reads the whole reply, so the row's
     # own text owns the format and no instruction is appended beside it.
-    task = task.model_copy(
-        update={
-            "answer_format": StatedFormat(),
-            "tags": ("qa", "openqa", "judge", "reference", "nemotron", subject),
-        }
-    )
+    task = conversation_task(row, events=(prompt,), package=package, answer_format=StatedFormat())
+    subject = "knowledge" if isinstance(data.get("expected_answers"), list) else "science"
+    task = task.model_copy(update={"tags": ("qa", "openqa", "judge", "reference", "nemotron", subject)})
     return rewritten_task(task, original=instruction, reason=OPENQA_REWRITE_REASON)
 
 
@@ -239,7 +234,9 @@ def convert_knowledge_mcqa(row: RawRow, _context: ConversionContext) -> TaskSpec
         return source_defect("invalid_reference", f"The key must name a listed option: {answer!r}")
     if labels.count(answer.strip().upper()) > 1:
         return unsupported("unsupported_answer_contract", "The reference names multiple listed options")
-    task = mcq_task(row, prompt=question, answer=answer, options=max(ord(label) - 64 for label in labels))
+    task = mcq_task(
+        row, prompt=question, answer=answer, options=max(ord(label) - 64 for label in labels), answer_format=PlainText()
+    )
     if isinstance(task, ImportRejection):
         return task
     task = task.model_copy(update={"tags": ("qa", "mcq", "nemotron")})

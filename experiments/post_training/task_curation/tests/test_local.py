@@ -21,6 +21,7 @@ from taskcompendium.convert.answers import answer_task, exact_answer_task
 from taskcompendium.models import (
     EnvironmentRequirements,
     GraderMachine,
+    PlainText,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
@@ -79,7 +80,12 @@ def run_recipes(pipelines, input_root, output_root, *, inputs, max_workers, cach
 
 
 def convert_local_answer(row, context):
-    task = answer_task(row, prompt=row.data["prompt"], spec=ExactSpec((row.data["answer"],), ignore_case=False))
+    task = answer_task(
+        row,
+        prompt=row.data["prompt"],
+        spec=ExactSpec((row.data["answer"],), ignore_case=False),
+        answer_format=PlainText(),
+    )
     return task.model_copy(
         update={
             "grader": task.grader.model_copy(
@@ -165,7 +171,9 @@ def test_local_eval_plan_schedules_missing_grader_under_cache(tmp_path):
 
 def answer_from_auxiliary(row, context):
     answer = (context.inputs["answers"] / "answer.txt").read_text()
-    return exact_answer_task(row, prompt=row.data["prompt"], answers=(answer,), ignore_case=False)
+    return exact_answer_task(
+        row, prompt=row.data["prompt"], answers=(answer,), ignore_case=False, answer_format=PlainText()
+    )
 
 
 @pytest.mark.parametrize("prepared", [False, True])
