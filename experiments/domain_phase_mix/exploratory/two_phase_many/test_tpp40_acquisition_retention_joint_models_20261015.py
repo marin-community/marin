@@ -218,9 +218,9 @@ def test_j2_native_parity_fresh_control_union_and_canonical_spawn(tmp_path: Path
         models.JointFit.from_json(stale)
     isolated_payload = nonnull.to_json()
     isolated_payload["feature_runtime"]["numpy"] = "caller-edited-copy"
-    isolated_payload["feature_source_hashes"][next(iter(isolated_payload["feature_source_hashes"]))] = (
-        "caller-edited-copy"
-    )
+    isolated_payload["feature_source_hashes"][
+        next(iter(isolated_payload["feature_source_hashes"]))
+    ] = "caller-edited-copy"
     fresh = models.JointFit.from_json(nonnull.to_json())
     np.testing.assert_array_equal(fresh.predict(early[:3], late[:3]), replay)
 

@@ -488,9 +488,7 @@ def score_all() -> None:
                         score["historical_performance_status"] = (
                             "incomplete_native_query"
                             if checks is None
-                            else "pass"
-                            if all(c["passed"] for c in checks)
-                            else "fail"
+                            else "pass" if all(c["passed"] for c in checks) else "fail"
                         )
                         backend.save_json(folder / "scores.json", score)
                         backend.save_json(

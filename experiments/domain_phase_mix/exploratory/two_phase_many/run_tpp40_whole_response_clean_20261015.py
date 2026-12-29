@@ -44,7 +44,8 @@ SEALS = {
     prior.STAGE1_SEAL: "a8c38029614a5df658743f2a551f38b97f44fe7fcc1590a430b3ac91762b6718",
     KNOWN / "result_manifest_v1.json": "8d6c3fafd825b432e76dc270c1f2c3dbb63c068bd1af0d3ef942f8637ae626e0",
     prior.OUTPUT / "result_manifest_v1.json": "c97acfbf0434a4a2fd818983d966781718d6b6388b828c73a6492e046783a4ed",
-    PARENT / "response_solver_control/result_manifest_v1.json": (
+    PARENT
+    / "response_solver_control/result_manifest_v1.json": (
         "fbdbcd654819d5ad84d4bfa6cf4dcec7a4d7ecb093439f79bb1918bc188c382f"
     ),
 }
@@ -564,9 +565,7 @@ def score_all() -> None:
                     score["historical_performance_status"] = (
                         "incomplete_native_query"
                         if checks is None
-                        else "pass"
-                        if all(item["passed"] for item in checks)
-                        else "fail"
+                        else "pass" if all(item["passed"] for item in checks) else "fail"
                     )
                     score["original_stage2_remains_blocked"] = True
                     save_json(folder / "scores.json", score)

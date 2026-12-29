@@ -408,9 +408,8 @@ def optimize_two_bucket(
             and accounting["predicted"] == original_best["predicted"]
         ):
             candidates = [record for record in candidates if record["trial_id"] != accounting["trial_id"]]
-        best, best_static = (
-            min(candidates, key=candidate_key),
-            min((r for r in candidates if r["tied"]), key=candidate_key),
+        best, best_static = min(candidates, key=candidate_key), min(
+            (r for r in candidates if r["tied"]), key=candidate_key
         )
         # A successful replacement is itself tied, so a single accounting evaluation closes the step.
         replaced = best["trial_id"] != original_best["trial_id"]

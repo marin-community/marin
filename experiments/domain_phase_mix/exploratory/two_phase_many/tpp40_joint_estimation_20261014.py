@@ -257,7 +257,7 @@ def _fit(
         for pi in range(len(parameters)):
             for si in range(len(shape_grid)):
                 for ri in range(len(ridges)):
-                    for gamma in (None,) if known_floor is not None else gammas:
+                    for gamma in ((None,) if known_floor is not None else gammas):
                         trial(si, pi, ri, gamma, "known_floor" if known_floor is not None else "joint_grid")
         if best is None:
             raise ValueError("No finite joint candidate")

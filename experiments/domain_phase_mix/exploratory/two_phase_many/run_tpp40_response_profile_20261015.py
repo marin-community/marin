@@ -273,9 +273,8 @@ def geometry(outer: int) -> dict[str, Any]:
     alpha = float(metadata["alpha"])
     held, tied = split["test"], split["tied_test"]
     total = first[held] + last[held]
-    q0, q1 = (
-        np.vstack((first[held], alpha * total, first[tied])),
-        np.vstack((last[held], (1 - alpha) * total, last[tied])),
+    q0, q1 = np.vstack((first[held], alpha * total, first[tied])), np.vstack(
+        (last[held], (1 - alpha) * total, last[tied])
     )
     indices = np.r_[held, held, tied]
     query = pd.DataFrame(
@@ -504,9 +503,8 @@ def run_context(spec: dict[str, Any]) -> dict[str, Any]:
                     fit = model.fit_response(matrix, observed, 0.6 if arm == ARMS[1] else None, starts)
                     if fit["selected"] is None:
                         raise ArithmeticError("No finite response-profile candidate")
-                    predicted, training = (
-                        model.predict(query_matrix, fit["selected"]),
-                        model.predict(matrix, fit["selected"]),
+                    predicted, training = model.predict(query_matrix, fit["selected"]), model.predict(
+                        matrix, fit["selected"]
                     )
                     unresolved = fit["unresolved"]
                 report = {
